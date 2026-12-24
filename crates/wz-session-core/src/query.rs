@@ -1749,7 +1749,7 @@ pub fn stage_answer<W: StagesReplies + ?Sized>(
         #[cfg(not(feature = "query-reply-err"))]
         QueryAnswer::Err(_) => return Ok(()),
     };
-    replies.stage_reply(ReplyParts {
+    replies.stage_reply(&ReplyParts {
         rid: of.rid,
         keyexpr,
         responder: of.responder,
@@ -2359,7 +2359,7 @@ impl QueryPeer {
                 match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &w.body,
                     spaces,
-                    &mut composed,
+                    (&mut composed).into(),
                 ) {
                     Ok(Some(key)) => Some(key),
                     Ok(None) => return,
@@ -2495,6 +2495,8 @@ impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
 mod in_place;
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
 pub use in_place::request_final;
+#[cfg(wz_asked_requests)]
+pub(crate) use in_place::RequestAsk;
 
 // A peer's query handed to the queryables it reaches one at a time, each with no lock held.
 #[cfg(all(feature = "request-query", feature = "storage-profile"))]
@@ -3060,11 +3062,14 @@ fn owned_publication_outcome<PS: Storage, OS: Storage>(
     request: &RequestOwned,
     spaces: MappingSpaces<'_, PS, OS>,
 ) -> DispatchOutcome {
-    let resolves =
-        match resolve_wireexpr_into(&request.keyexpr.body, spaces, &mut KeyexprBuf::new()) {
-            Ok(key) => key.is_some(),
-            Err(KeyexprPastBound) => resolve_wireexpr_in(&request.keyexpr.body, spaces).is_some(),
-        };
+    let resolves = match resolve_wireexpr_into(
+        &request.keyexpr.body,
+        spaces,
+        (&mut KeyexprBuf::new()).into(),
+    ) {
+        Ok(key) => key.is_some(),
+        Err(KeyexprPastBound) => resolve_wireexpr_in(&request.keyexpr.body, spaces).is_some(),
+    };
     publication_outcome(resolves)
 }
 
@@ -3399,18 +3404,21 @@ impl QueryPeer {
         // that one case is the only one that allocates.
         let mut composed = KeyexprBuf::new();
         let long;
-        let resolved: &str =
-            match resolve_wireexpr_into(&request.keyexpr.body, peer_keyexpr_table, &mut composed) {
-                Ok(Some(r)) => r,
-                Ok(None) => return DispatchOutcome::UNRESOLVED,
-                Err(KeyexprPastBound) => {
-                    long = match resolve_wireexpr_in(&request.keyexpr.body, peer_keyexpr_table) {
-                        Some(r) => r,
-                        None => return DispatchOutcome::UNRESOLVED,
-                    };
-                    &long
-                }
-            };
+        let resolved: &str = match resolve_wireexpr_into(
+            &request.keyexpr.body,
+            peer_keyexpr_table,
+            (&mut composed).into(),
+        ) {
+            Ok(Some(r)) => r,
+            Ok(None) => return DispatchOutcome::UNRESOLVED,
+            Err(KeyexprPastBound) => {
+                long = match resolve_wireexpr_in(&request.keyexpr.body, peer_keyexpr_table) {
+                    Some(r) => r,
+                    None => return DispatchOutcome::UNRESOLVED,
+                };
+                &long
+            }
+        };
 
         // zenoh session.rs:2430 — the completeness filter reads the query's
         // `ext_target`. Absent / BestMatching / All -> None or All (every
@@ -3711,6 +3719,21 @@ impl QueryPeer {
     ) where
         L::Sink: QueryDelivered<X, L::RowId>,
     {
+        // A Query handed as what it asks, the view it was read by let go of.
+        #[cfg(wz_asked_requests)]
+        if let Some(ask) = record.asked() {
+            self.dispatch_asked(
+                queryables,
+                cx,
+                ask,
+                #[cfg(all(feature = "rx-shared-bytes", feature = "request-query"))]
+                record.frame(),
+                MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
+                pending_replies,
+                pending_final_rids,
+            );
+            return;
+        }
         if let Some(request) = record.request_read() {
             self.dispatch_request_in_place(
                 queryables,
@@ -4599,7 +4622,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query(7, 0, Some("home/temp"));
-        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
             assert_eq!(parts.rid, 7, "rid echoed from inbound Request");
             handed.fetch_add(1, Ordering::SeqCst);
         });

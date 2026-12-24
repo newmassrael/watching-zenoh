@@ -137,7 +137,7 @@ fn read_on(session: &Engine) {
 /// the group kept it, and the next walk goes on with the answer from where it stopped, as
 /// a link's does: no declaration told twice, its one Final last. Nothing of it is counted
 /// as dropped. CONTROL: the first declaration left before the socket filled. Turned red by
-/// an answer that sends its Final past the refusal (`MemberAnswer::stopped`), by an owed
+/// an answer that sends its Final past the refusal (`MemberAnswer::step`), by an owed
 /// answer no walk goes on with (`GroupNotes::answer_owed`), by one written again from its
 /// first row, or by a refusal counted as a drop.
 #[cfg(feature = "group-answer-resume")]

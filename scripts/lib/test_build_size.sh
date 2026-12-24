@@ -28,11 +28,16 @@ T="$WZ_ARTIFACTS/target/ab-$label"
 rm -rf "$T"
 export CARGO_TARGET_DIR="$T"
 start=$(date +%s)
-cargo test -p "$crate" "$@" --no-run --quiet
+report="$(mktemp)"
+cargo test -p "$crate" "$@" --no-run --quiet --message-format=json-render-diagnostics >"$report"
 echo "AB build rc=$? seconds=$(($(date +%s) - start))"
 du -sk "$T/debug" >"$T/size.txt"
 echo "AB debug_kb $(cut -f1 "$T/size.txt")"
-find "$T/debug/deps" -maxdepth 1 -type f -perm -u+x ! -name '*.*' -printf '%s\n' >"$T/exe.txt"
+# The executables are the ones cargo's report names: where they lie under the target directory is
+# cargo's own and moves with its version.
+python3 "$PWD/../scripts/lib/verify_plan.py" --executables "$report" >"$T/names.txt"
+rm -f "$report"
+while IFS= read -r exe; do stat -c %s "$exe"; done <"$T/names.txt" >"$T/exe.txt"
 awk '{n++; s+=$1} END {printf "AB executables=%d bytes=%d\n", n, s}' "$T/exe.txt"
 cargo test --no-fail-fast -p "$crate" "$@" --quiet -- --list >"$T/list.txt" 2>&1
 echo "LISTBEGIN"

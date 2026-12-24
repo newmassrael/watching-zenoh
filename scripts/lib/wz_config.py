@@ -749,6 +749,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
     out += validate_retired_limits(data)
     out += validate_profiles(data.get("profile", []), data.get("policy", []))
     out += validate_facts(data.get("protocol_fact", []))
+    out += basis_shape_findings(data)
     out += validate_images(data)
     out += validate_policy_images(data)
     carrier_problems = validate_policy_capabilities(data)
@@ -783,7 +784,7 @@ def validate_decl(data: dict, sources: dict[str, str] | None = None) -> list[str
 IMAGE_KEYS = {"id", "dir"}
 AXIS_KEYS = {"id", "image", "kconfig", "prompt", "default", "help"}
 OPTION_KEYS = {"id", "axis", "kconfig", "prompt", "requires", "implies", "upstream_on", "features",
-               "help"}
+               "help", "basis"}
 RULE_KEYS = {"image", "when", "features", "defaults"}
 
 
@@ -2159,7 +2160,7 @@ LIMIT_KEYS = {"id", "kconfig", "default", "help",
               "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico", "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
-              "derived", "opening", "no_os", "default_from", "layers_owed", "capability", "grows_with"}
+              "derived", "opening", "no_os", "default_from", "layers_owed", "capability", "grows_with", "basis"}
 # Where the machines of a limit's scope read it (deploy/wz-config.toml, "Limits"): from the
 # snapshot their creator hands them, or still from the build's value. A statement of a limit read
 # from the build would be taken and never read, so a reader of a document refuses it by name.
@@ -3502,7 +3503,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY}
+               "original_default", "brought_by", "held_on_by", PACKAGE_ITEM_KEY, "basis"}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -3739,7 +3740,7 @@ def policy_domain(pol: dict, env: dict[str, str], no_os: bool = False,
     return allowed
 
 
-FACT_KEYS = {"id", "pico", "c", "holds", "lacks", "help"}
+FACT_KEYS = {"id", "pico", "c", "holds", "lacks", "help", "basis"}
 FACT_ABIS = ("pico", "c")
 
 
@@ -3977,6 +3978,46 @@ def wire_code_problems(pid: str, pol: dict, choices: list) -> list[str]:
     return []
 
 
+def policy_values(pol: dict) -> list[str]:
+    """The values a policy runs with: a bool's `off` and `on`, a choice's `choices`."""
+    if pol.get("kind") == "bool":
+        return ["off", "on"]
+    return [str(c) for c in pol.get("choices", [])]
+
+
+#: The basis of a value wz declares (docs/design/neutral-basis.md, "Where the basis lives"): the
+#: string of a row of each of `BASIS_ROWS`, and on a policy a table of each of its values to one.
+#: This reader holds where it is and its shape; what a basis says is `neutral_basis_gate.py`'s.
+BASIS_KEY = "basis"
+BASIS_ROWS = ("capability", "axis_option", "limit", "protocol_fact", "profile")
+
+
+def basis_shape_findings(data: dict) -> list[str]:
+    """What is wrong with where a basis is written: a row's is a sentence, and a policy's a table
+    of its own values, each to a sentence."""
+    out: list[str] = []
+    for kind in BASIS_ROWS:
+        for row in data.get(kind, []):
+            said = row.get(BASIS_KEY)
+            if BASIS_KEY in row and (not isinstance(said, str) or not said.strip()):
+                out.append(f"{kind} `{row.get('id', '?')}`: `{BASIS_KEY}` is a sentence, not {said!r}")
+    for pol in data.get("policy", []):
+        if BASIS_KEY not in pol:
+            continue
+        where = f"policy `{pol.get('id', '?')}`"
+        table = pol[BASIS_KEY]
+        if not isinstance(table, dict) or not table:
+            out.append(f"{where}: `{BASIS_KEY}` is a table of each of its values to its basis")
+            continue
+        values = policy_values(pol)
+        for value, said in sorted(table.items()):
+            if value not in values:
+                out.append(f"{where}: `{BASIS_KEY}` names {value!r}, which is not one of its values")
+            elif not isinstance(said, str) or not said.strip():
+                out.append(f"{where}: the basis of {value!r} is a sentence, not {said!r}")
+    return out
+
+
 def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) -> list[str]:
     """What is wrong with a policy's `original_default`: a table of an original (`BASE_ABI`) to
     the value its own build gives the policy, one of the policy's values; zenoh-pico's the
@@ -3991,8 +4032,7 @@ def original_default_problems(pid: str, pol: dict, cap_abis: dict[str, list]) ->
     own = pol[ORIGINAL_DEFAULT_KEY]
     if not isinstance(own, dict) or not own:
         return [f"{where}: `{ORIGINAL_DEFAULT_KEY}` is a table of an original to its own value"]
-    values = (["off", "on"] if pol.get("kind") == "bool"
-              else [str(c) for c in pol.get("choices", [])])
+    values = policy_values(pol)
     out: list[str] = []
     for original, value in sorted(own.items()):
         if original not in BASE_ABI:
@@ -4067,7 +4107,7 @@ def note_original_value_problems(pid: str, pol: dict) -> list[str]:
     return out
 
 
-PROFILE_KEYS = {"id", "help", "policies"}
+PROFILE_KEYS = {"id", "help", "policies", "basis"}
 # The profile that states every policy at its `default`, zenoh-pico's own value.
 STANDARD_PROFILE = "standard"
 # The version of the document's format the readers read, and the values of `zext/transport`, the
@@ -4217,6 +4257,9 @@ ZEXT_LIMIT_TOKEN_RE = re.compile(r"\bZEXT_LIMIT_[A-Z0-9_]*[A-Z0-9]\b")
 #: wz's test hooks, the doors of `crates/wz-capi-core/include/zext_testing.h` (rule H4 of
 #: docs/design/zext-conventions.md): every capability of a test door implies it, and no package has it.
 TEST_DOORS = "testing-doors"
+#: The feature a crate hands its test world or its test hooks to the tests above it by, in every
+#: crate that has one: no program turns it on (`crate_layer_gate.py` TEST-ONLY, `wz_package.py`).
+TEST_SUPPORT_FEATURE = "test-support"
 #: The profiles of the package's libraries and of their like-for-like twins
 #: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
 RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",
@@ -7964,7 +8007,8 @@ def emit_rust_policies(decl: dict) -> str:
     else:
         out += ["use crate::policy_document::{PolicySet, Profile};"]
     out += ["use crate::profile_table::{",
-            "    departure, held_count, joined, OriginalProfile, OwnValue, BUILD_PROFILES,",
+            "    departure, held_count, joined, placed, DeclaredProfile, OriginalProfile, OwnValue,",
+            "    BUILD_PROFILES,",
             "};", ""]
     out += rust_retired_refusals(decl)
     if pols:
@@ -8555,7 +8599,7 @@ def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
                               + rust_statement(pol["id"], stated[pol["id"]]))]
         out += flags
         out += [""] + rust_doc(f"The profile `{prof['id']}`: {' '.join(prof['help'].split())}", "")
-        out += [f"const {profile_const(prof)}: Profile = Profile {{",
+        out += [f"const {profile_const(prof)}: DeclaredProfile = DeclaredProfile {{",
                 f"    id: {rust_word(prof['id'])},"]
         if lines:
             out += ["    statements: PolicySet::declared(&["] + lines + ["    ]),"]
@@ -8567,7 +8611,7 @@ def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
                     "// The set holds a statement only when the build has its policy and value, once.",
                     f"const _: () = assert!({profile_const(prof)}.statements.len() == {count});"]
     out += ["", "/// Every profile the declaration states, which a document names by its id (`zext/profile`)."]
-    head = f"pub const DECLARED_PROFILES: [Profile; {len(profiles)}] ="
+    head = f"pub const DECLARED_PROFILES: [DeclaredProfile; {len(profiles)}] ="
     out += rust_static_array(head, [profile_const(prof) for prof in profiles])
     out += original_profiles_rust(pols)
     return out + ["",
@@ -8576,11 +8620,15 @@ def profiles_rust(pols: list[dict], profiles: list[dict]) -> list[str]:
                   "pub const PROFILE_COUNT: usize =",
                   "    DECLARED_PROFILES.len() + held_count(&ORIGINAL_PROFILES) + BUILD_PROFILES.len();",
                   "",
-                  "/// Every profile the build holds, which a document names by its id (`zext/profile`):",
-                  "/// those the declaration states, the profile of each original the build holds",
-                  "/// ([`ORIGINAL_PROFILES`]), and those the build declares (`crate::profile_table`).",
-                  "pub static PROFILES: [Profile; PROFILE_COUNT] =",
-                  "    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);"]
+                  "/// The row of every profile the build holds: those the declaration states, the profile of",
+                  "/// each original the build holds ([`ORIGINAL_PROFILES`]), and those the build declares",
+                  "/// (`crate::profile_table`). Read only while the build is compiled.",
+                  "pub(crate) const PROFILE_ROWS: [DeclaredProfile; PROFILE_COUNT] =",
+                  "    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);",
+                  "",
+                  "/// Every profile the build holds, which a document names by its id (`zext/profile`), in the",
+                  "/// order of [`PROFILE_ROWS`].",
+                  "pub static PROFILES: [Profile; PROFILE_COUNT] = placed(&PROFILE_ROWS);"]
 
 
 def original_profile_const(original: str) -> str:
@@ -8634,7 +8682,7 @@ def original_profiles_rust(pols: list[dict]) -> list[str]:
         out += ["", *rust_doc(f"The profile `{original}`: every policy a document may state at "
                               f"`{original}`'s own value, so a session opened under it behaves as "
                               f"`{original}` whatever the build's defaults are.", ""),
-                f"const {original_profile_const(original)}: Profile = Profile {{",
+                f"const {original_profile_const(original)}: DeclaredProfile = DeclaredProfile {{",
                 f"    id: {rust_word(original)},"]
         if lines:
             out += ["    statements: PolicySet::declared(&["] + lines + ["    ]),"]
@@ -12511,10 +12559,9 @@ def cmd_selftest() -> int:
                    f"{PICO_ARTIFACT_DEP}/{f}" for f in preset_feature_list("coop", [], good, decl, preset).split(","))
                and preset_feature_list("coop", ["app-transport"], good, decl, preset).endswith(",app-transport")
                and "advanced" not in preset_feature_list("coop", [], good, decl, preset).split(","))
-        # The zenoh-pico preset's tables take their memory on use, as zenoh-pico allocates; the
-        # all-doors library and its like-for-like twin keep the open's (D12).
-        expect("zenoh-pico's preset takes its tables' memory on use and the host profiles at the open",
-               "tables-on-use" in on_preset
+        # Every preset and profile takes its tables' memory at the open (D12), zenoh-pico's too.
+        expect("zenoh-pico's preset and the host profiles take their tables' memory at the open",
+               "tables-on-use" not in on_preset
                and "tables-on-use" not in resolved_features(decl, "pico", resolve([PACKAGE_PICO_PROFILE]))
                and "tables-on-use" not in resolved_features(
                    decl, "pico", resolve([PROFILES / "host-peer.conf"])))
@@ -12845,11 +12892,11 @@ def cmd_selftest() -> int:
     expect("a feature the ABI does not have is a finding",
            any("group" in f for f in check_manifest(decl, "pico", extra)))
     expect("the pico default names what the default option of each global axis names, and a "
-           "default without it is a finding",
-           default_axis_features(decl) == ["tables-on-use"]
-           and "tables-on-use" in good["default"]
+           "default with an option of its own is a finding",
+           default_axis_features(decl) == []
+           and "tables-on-use" not in good["default"]
            and any("default is" in f for f in check_manifest(
-               decl, "pico", {**good, "default": [x for x in good["default"] if x != "tables-on-use"]})))
+               decl, "pico", {**good, "default": [*good["default"], "tables-on-use"]})))
     c_good = manifest_features(MANIFESTS["c"])
     fwd = dict(c_good)
     fwd["query"] = c_good["query"] + ["wz-capi-core?/query"]
@@ -13373,6 +13420,30 @@ def cmd_selftest() -> int:
     expect("a `since` past the catalogue is refused",
            policy_refused('since = 3\nhelp = \'\'\'\nFlush early.', 'since = 9\nhelp = \'\'\'\nFlush early.',
                           "`since`"))
+    def with_basis(kind: str, row_id: str, said: object) -> dict:
+        raw = read_decl_toml(with_policy)
+        next(r for r in raw[kind] if r["id"] == row_id)["basis"] = said
+        return raw
+
+    expect("a policy's basis of each of its values validates, read from its subtable",
+           validate_decl(read_decl_toml(
+               with_policy.replace("since = 3\nhelp = '''\nFlush early.\n'''\n",
+                                   "since = 3\nhelp = '''\nFlush early.\n'''\n"
+                                   '\n[policy.basis]\non = "use: flush at once."\n'))) == []
+           and validate_decl(with_basis("policy", "wire-mode", {"os-default": "use: x."})) == [])
+    expect("a policy's basis that names no value of it is refused",
+           any("`basis` names 'loud'" in p
+               for p in validate_decl(with_basis("policy", "wire-mode", {"loud": "use: x."}))))
+    expect("a policy's basis that is not a table of its values is refused",
+           any("`basis` is a table" in p
+               for p in validate_decl(with_basis("policy", "wire-mode", "use: x.")))
+           and any("the basis of 'off' is a sentence" in p
+                   for p in validate_decl(with_basis("policy", "wire-mode", {"off": " "}))))
+    cap_id = read_decl_toml(with_policy)["capability"][0]["id"]
+    expect("a row's basis is a sentence",
+           validate_decl(with_basis("capability", cap_id, "use: x.")) == []
+           and any(f"capability `{cap_id}`: `basis` is a sentence" in p
+                   for p in validate_decl(with_basis("capability", cap_id, ["use: x."]))))
     expect("a choice listing a value twice is refused",
            policy_refused('["os-default", "on", "off"]', '["os-default", "on", "on"]', "listed twice"))
     expect("a policy declared twice is refused",
@@ -14091,7 +14162,7 @@ Close early.
                in nothing
            and "pub const POLICY_COUNT: usize = 0;\n" in nothing
            and "pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [];\n" in nothing
-           and "pub const DECLARED_PROFILES: [Profile; 0] = [];\n" in nothing
+           and "pub const DECLARED_PROFILES: [DeclaredProfile; 0] = [];\n" in nothing
            and "pub const STATABLE_POLICY_NAMES: [&str; 0] = [];\n" in nothing
            and "const OWN_ZENOH_C: [OwnValue; 0] = [];\n" in nothing
            and '    id: "zenoh-c",\n    statements: PolicySet::new(),\n};\n' in nothing)
@@ -14132,9 +14203,10 @@ Close early.
            in emit_rust_policies({"policies": [p for p in pdecl["policies"] if p["kind"] == "bool"]}))
     expect("a declaration without a profile declares none, and each original's profile states "
            "every policy a document may state",
-           "pub const DECLARED_PROFILES: [Profile; 0] = [];\n" in rpolicies
+           "pub const DECLARED_PROFILES: [DeclaredProfile; 0] = [];\n" in rpolicies
            and "use crate::policy_document::{PolicySet, Profile, Statement};\n" in rpolicies
-           and all(f'const PROFILE_OF_{snake(o).upper()}: Profile = Profile {{\n    id: "{o}",\n'
+           and all(f'const PROFILE_OF_{snake(o).upper()}: DeclaredProfile = DeclaredProfile {{\n'
+                   f'    id: "{o}",\n'
                    "    statements: PolicySet::declared(&[\n" in rpolicies for o in BASE_ABI))
     one = emit_rust_policies({"policies": [p for p in pdecl["policies"] if p["kind"] == "bool"]})
     expect("one policy's literal is past rustfmt's struct width and goes one field a line",
@@ -14297,22 +14369,23 @@ Close early.
     expect("a profile is a constant whose statements follow the declaration's order of policies,"
            " held as the set the build evaluates and asserted to hold each of them",
            "use crate::policy_document::{PolicySet, Profile, Statement};\n" in rprofiles
-           and "const PROFILE_STANDARD: Profile = Profile {\n    id: \"standard\",\n"
+           and "const PROFILE_STANDARD: DeclaredProfile = DeclaredProfile {\n    id: \"standard\",\n"
                "    statements: PolicySet::declared(&[\n"
                "        Statement::new(\"wire-mode\", \"os-default\"),\n"
                "        Statement::new(\"eager-flush\", \"off\"),\n    ]),\n};\n" in rprofiles
            and "const _: () = assert!(PROFILE_STANDARD.statements.len() == 2);\n" in rprofiles
-           and "const PROFILE_QUIET: Profile = Profile {\n    id: \"quiet\",\n"
+           and "const PROFILE_QUIET: DeclaredProfile = DeclaredProfile {\n    id: \"quiet\",\n"
                "    statements: PolicySet::declared(&[\n"
                "        Statement::new(\"wire-mode\", \"off\"),\n"
                "        Statement::new(\"eager-flush\", \"on\"),\n    ]),\n};\n" in rprofiles
            and "const _: () = assert!(PROFILE_QUIET.statements.len() == 2);\n" in rprofiles)
     expect("a profile's doc is its help, and PROFILES holds every profile",
            "/// The profile `quiet`: Flush early, wire off.\nconst PROFILE_QUIET" in rprofiles
-           and "pub const DECLARED_PROFILES: [Profile; 2] = [PROFILE_STANDARD, PROFILE_QUIET];\n"
+           and "pub const DECLARED_PROFILES: [DeclaredProfile; 2] = [PROFILE_STANDARD, PROFILE_QUIET];\n"
                in rprofiles
-           and "pub static PROFILES: [Profile; PROFILE_COUNT] =\n"
-               "    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);\n" in rprofiles)
+           and "pub(crate) const PROFILE_ROWS: [DeclaredProfile; PROFILE_COUNT] =\n"
+               "    joined(&DECLARED_PROFILES, &ORIGINAL_PROFILES, &BUILD_PROFILES);\n" in rprofiles
+           and "pub static PROFILES: [Profile; PROFILE_COUNT] = placed(&PROFILE_ROWS);\n" in rprofiles)
     expect("a statement past rustfmt's call width goes one argument a line",
            rust_statement("p" * 50, "v" * 20)
            == ["        Statement::new(", '            "' + "p" * 50 + '",',
@@ -14335,7 +14408,7 @@ Close early.
     orust = "\n".join(original_profiles_rust(opols)) + "\n"
     expect("each original's profile states every policy a document may state at that original's "
            "own value, and the build compiles whether it holds it from every policy's own value",
-           'const PROFILE_OF_ZENOH_PICO: Profile = Profile {\n    id: "zenoh-pico",\n'
+           'const PROFILE_OF_ZENOH_PICO: DeclaredProfile = DeclaredProfile {\n    id: "zenoh-pico",\n'
            '    statements: PolicySet::declared(&[\n        Statement::new("lean", "on"),\n'
            '        Statement::new("carried", "off"),\n    ]),\n};\n' in orust
            and 'Statement::new("built"' not in orust
@@ -15522,9 +15595,9 @@ Close early.
            == ["    const ALL: [Self; 2] = [Self::A, Self::B];"])
     expect("an array within rustfmt's array width that the line has no room for goes to a line of "
            "its own, as rustfmt lays it",
-           rust_static_array("pub const DECLARED_PROFILES: [Profile; 3] =",
+           rust_static_array("pub const DECLARED_PROFILES: [DeclaredProfile; 3] =",
                              ["PROFILE_STANDARD", "PROFILE_FIXED_KEYS", "PROFILE_EXTENDED"])
-           == ["pub const DECLARED_PROFILES: [Profile; 3] =",
+           == ["pub const DECLARED_PROFILES: [DeclaredProfile; 3] =",
                "    [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];"])
     # The operating-system facilities and the platforms (docs/target-build-contract.md T3, T9).
     expect("a capability that was never assessed for facilities is refused",

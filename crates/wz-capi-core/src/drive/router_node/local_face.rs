@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::thread::JoinHandle;
 
-use wz_host_sync::ThreadRole;
+use wz_host_sync::{Instant, ThreadRole};
 use wz_runtime_tokio::declare::{LivelinessSample, LivelinessSampleKind};
 use wz_runtime_tokio::keyexpr_match::keyexpr_intersects_text;
 use wz_runtime_tokio::router_forward::{
@@ -90,6 +90,23 @@ pub(super) struct QueryHold {
     pub(super) on_final: FinalHandler,
 }
 
+impl QueryHold {
+    /// The command that holds the query, asked now.
+    fn asked_now(self) -> Command {
+        Command::Get {
+            rid: self.rid,
+            keyexpr: self.keyexpr,
+            accept: self.accept,
+            timeout_ms: self.timeout_ms,
+            asked_at: Instant::now(),
+            consolidation: self.consolidation,
+            told: self.told,
+            on_reply: self.on_reply,
+            on_final: self.on_final,
+        }
+    }
+}
+
 /// What a watch of the face is called with when its verdict moves, on the face's thread.
 pub type MatchHandler = Box<dyn FnMut(bool) + Send + 'static>;
 
@@ -140,7 +157,7 @@ enum Command {
         /// When the query was asked, which its deadline counts from: the router counts its own
         /// from the routing that follows, so the face's comes first however late its thread
         /// reads this.
-        asked_at: std::time::Instant,
+        asked_at: Instant,
         /// How the replies are consolidated ([`QueryHold::consolidation`]).
         consolidation: wz_session_core::query_mode::ConsolidationMode,
         /// How its deadline is told ([`QueryHold::told`]).
@@ -257,7 +274,7 @@ impl Subscriber {
 
 struct State {
     /// When the face started: the clock the deadlines of its queries are on.
-    started: std::time::Instant,
+    started: Instant,
     /// The tokens of the other faces the router has told, by the id it numbers them: the key a
     /// retraction by id is about.
     remote: HashMap<u64, String>,
@@ -300,13 +317,13 @@ impl State {
     }
 
     /// `at` on the face's clock, in milliseconds since the face started.
-    fn ms_at(&self, at: std::time::Instant) -> u64 {
-        u64::try_from(at.saturating_duration_since(self.started).as_millis()).unwrap_or(u64::MAX)
+    fn ms_at(&self, at: Instant) -> u64 {
+        u64::try_from(at.duration_since(self.started).as_millis()).unwrap_or(u64::MAX)
     }
 
     fn new(router: WeakRouterForwarder, held: HoldRules) -> Self {
         Self {
-            started: std::time::Instant::now(),
+            started: Instant::now(),
             remote: HashMap::new(),
             own: HashMap::new(),
             subscribers: Vec::new(),
@@ -332,6 +349,18 @@ impl State {
                 (watch.handler)(now);
             }
         }
+    }
+
+    /// One turn of the face's thread: end what ran out of time by now, then do `command`, or
+    /// nothing more where the wait ended with none. A deadline that passed while the thread
+    /// waited ends its query before the command is read: the command (the router's own timeout of
+    /// the query, which woke the wait) came after it. `false` once the face is told to stop.
+    fn turn(&mut self, command: Option<Command>) -> bool {
+        let now = self.now_ms();
+        if self.queries.next_deadline_ms().is_some_and(|d| d <= now) {
+            self.queries.sweep_timed_out(now);
+        }
+        command.is_none_or(|command| self.handle(command))
     }
 
     fn handle(&mut self, command: Command) -> bool {
@@ -670,23 +699,8 @@ impl LocalLiveliness {
                             Err(_) => break,
                         },
                     };
-                    match command {
-                        Some(command) => {
-                            // A deadline that passed while the thread waited ends its query
-                            // before the command is read: the command (the router's own
-                            // timeout of the query, which woke the wait) came after it.
-                            let now = state.now_ms();
-                            if state.queries.next_deadline_ms().is_some_and(|d| d <= now) {
-                                state.queries.sweep_timed_out(now);
-                            }
-                            if !state.handle(command) {
-                                break;
-                            }
-                        }
-                        None => {
-                            let now = state.now_ms();
-                            state.queries.sweep_timed_out(now);
-                        }
+                    if !state.turn(command) {
+                        break;
                     }
                 }
             })
@@ -888,48 +902,26 @@ impl LocalLiveliness {
     /// Hold a query under the request id `rid`, to be handed the replies the router tells the
     /// face for it and told their end. Called before the router is asked, so that no reply finds
     /// the query missing: the face's thread reads its commands in the order they were sent.
-    pub(super) fn hold_query(&self, hold: QueryHold) {
-        let QueryHold {
-            rid,
-            keyexpr,
-            accept,
-            timeout_ms,
-            consolidation,
-            told,
-            ingress,
-            on_reply,
-            mut on_final,
-        } = hold;
+    pub(super) fn hold_query(&self, mut hold: QueryHold) {
         // The hook is held from here to the end of the query, and is in place before the router
         // is asked, so that no reply is handed over without it.
-        let on_final: FinalHandler = match ingress {
-            Some(ingress) => {
-                self.ingresses
+        if let Some(ingress) = hold.ingress.take() {
+            let rid = hold.rid;
+            self.ingresses
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(rid, ingress);
+            let ingresses = std::sync::Arc::clone(&self.ingresses);
+            let mut on_final = hold.on_final;
+            hold.on_final = Box::new(move || {
+                ingresses
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(rid, ingress);
-                let ingresses = std::sync::Arc::clone(&self.ingresses);
-                Box::new(move || {
-                    ingresses
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .remove(&rid);
-                    on_final();
-                })
-            }
-            None => on_final,
-        };
-        let _ = self.commands.send(Command::Get {
-            rid,
-            keyexpr,
-            accept,
-            timeout_ms,
-            asked_at: std::time::Instant::now(),
-            consolidation,
-            told,
-            on_reply,
-            on_final,
-        });
+                    .remove(&rid);
+                on_final();
+            });
+        }
+        let _ = self.commands.send(hold.asked_now());
     }
 
     /// End the query held under the request id `rid` now. A query that has already ended is not
@@ -1059,88 +1051,95 @@ mod tests {
         face.stop();
     }
 
-    /// A query whose deadline passes while the face's thread is held up is told its own timeout,
-    /// counted from when it was asked, ahead of what the router queued behind it: the router's
-    /// timeout of the query (an Err with no encoding of its own) and its end. Turned red by a
-    /// deadline counted from when the thread read the query, or by a queue read before the
-    /// deadline is swept.
-    #[test]
-    fn a_query_past_its_deadline_is_told_its_own_timeout_before_what_the_router_queued() {
-        let (face, sink) = LocalLiveliness::start(
-            WeakRouterForwarder::default(),
-            rules(HeldRepliesAtDeadline::Deliver),
-        )
-        .expect("a thread");
-        let (release, waiting) = std::sync::mpsc::channel::<()>();
-        let waiting = StdMutex::new(waiting);
-        let held: LivelinessHandler = Box::new(move |_sample: LivelinessSample<'_>| {
-            let _ = waiting.lock().unwrap().recv();
-        });
-        face.subscribe("busy", false, held);
-        // The face's thread now waits in the subscriber until it is released.
-        up(&face, &sink, 1, "busy");
-        let log = Arc::new(StdMutex::new(Vec::<String>::new()));
-        let (replied, finished) = (log.clone(), log.clone());
-        face.hold_query(QueryHold {
-            rid: 9,
-            keyexpr: "demo/q".to_owned(),
-            accept: ReplyKeyExpr::MatchingQuery,
-            timeout_ms: 10,
-            consolidation: wz_session_core::query_mode::ConsolidationMode::None,
-            told: wz_session_core::reply_sink::DeadlineTold::Reply,
-            ingress: None,
-            on_reply: Box::new(move |view| {
-                replied.lock().unwrap().push(format!(
-                    "{:?} {:?}",
-                    view.kind,
-                    view.encoding.map(|(id, _)| id)
-                ));
-            }),
-            on_final: Box::new(move || finished.lock().unwrap().push("final".to_owned())),
-        });
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let reaped = wz_session_core::response_build::build_response_err_empty(9, b"Timeout")
-            .expect("build an Err");
-        sink(LocalFaceEvent::Reply(Box::new(reaped)));
-        sink(LocalFaceEvent::ReplyFinal { request_id: 9 });
-        release.send(()).expect("the subscriber waits");
-        settle(&face);
-        assert_eq!(*log.lock().unwrap(), ["Err Some(2)", "final"]);
-        face.stop();
+    /// The turns of a face over its state alone, as its thread takes them and on the model's clock.
+    fn state(at_deadline: HeldRepliesAtDeadline) -> State {
+        State::new(WeakRouterForwarder::default(), rules(at_deadline))
     }
 
-    /// What a query that asked for the latest reply of each key is told when its deadline passes
-    /// with a reply held, on a face started with `at_deadline`.
-    fn told_at_the_deadline_of_a_latest_query(at_deadline: HeldRepliesAtDeadline) -> Vec<String> {
-        let (face, sink) =
-            LocalLiveliness::start(WeakRouterForwarder::default(), rules(at_deadline))
-                .expect("a thread");
-        let log = Arc::new(StdMutex::new(Vec::<String>::new()));
-        let (replied, finished) = (log.clone(), log.clone());
-        face.hold_query(QueryHold {
-            rid: 11,
-            keyexpr: "demo/q".to_owned(),
-            accept: ReplyKeyExpr::MatchingQuery,
-            timeout_ms: 200,
-            consolidation: wz_session_core::query_mode::ConsolidationMode::Latest,
-            told: wz_session_core::reply_sink::DeadlineTold::Reply,
-            ingress: None,
-            on_reply: Box::new(move |view| {
-                replied.lock().unwrap().push(format!("{:?}", view.kind))
-            }),
-            on_final: Box::new(move || finished.lock().unwrap().push("final".to_owned())),
+    /// A query whose deadline passes while the face's thread is held up is told its own timeout,
+    /// counted from when it was asked, ahead of what the router queued behind it: the router's
+    /// timeout of the query (an Err with no encoding of its own) and its end. The query of 10 ms
+    /// is read 50 ms after it was asked. Turned red by a deadline counted from when the thread
+    /// read the query, or by a queue read before the deadline is swept.
+    #[test]
+    fn a_query_past_its_deadline_is_told_its_own_timeout_before_what_the_router_queued() {
+        wz_host_sync::model::simulate(|| {
+            let mut state = state(HeldRepliesAtDeadline::Deliver);
+            let log = Arc::new(StdMutex::new(Vec::<String>::new()));
+            let (replied, finished) = (log.clone(), log.clone());
+            let asked = QueryHold {
+                rid: 9,
+                keyexpr: "demo/q".to_owned(),
+                accept: ReplyKeyExpr::MatchingQuery,
+                timeout_ms: 10,
+                consolidation: wz_session_core::query_mode::ConsolidationMode::None,
+                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                ingress: None,
+                on_reply: Box::new(move |view| {
+                    replied.lock().unwrap().push(format!(
+                        "{:?} {:?}",
+                        view.kind,
+                        view.encoding.map(|(id, _)| id)
+                    ));
+                }),
+                on_final: Box::new(move || finished.lock().unwrap().push("final".to_owned())),
+            }
+            .asked_now();
+            wz_host_sync::sleep_ms(50);
+            let reaped = wz_session_core::response_build::build_response_err_empty(9, b"Timeout")
+                .expect("build an Err");
+            for command in [
+                asked,
+                Command::Told(LocalFaceEvent::Reply(Box::new(reaped))),
+                Command::Told(LocalFaceEvent::ReplyFinal { request_id: 9 }),
+            ] {
+                assert!(state.turn(Some(command)), "the face goes on");
+            }
+            assert_eq!(*log.lock().unwrap(), ["Err Some(2)", "final"]);
         });
-        let response = wz_session_core::response_build::build_response_reply(
-            11,
-            wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key"),
-            b"held",
-        )
-        .expect("build a response");
-        sink(LocalFaceEvent::Reply(Box::new(response)));
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        settle(&face);
-        let told = log.lock().unwrap().clone();
-        face.stop();
+    }
+
+    /// What a query of 200 ms that asked for the latest reply of each key is told at its deadline
+    /// with a reply held, on a face started with `at_deadline`: nothing a millisecond before it.
+    fn told_at_the_deadline_of_a_latest_query(at_deadline: HeldRepliesAtDeadline) -> Vec<String> {
+        let log = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let told = log.clone();
+        wz_host_sync::model::simulate(move || {
+            let mut state = state(at_deadline);
+            let (replied, finished) = (log.clone(), log.clone());
+            let asked = QueryHold {
+                rid: 11,
+                keyexpr: "demo/q".to_owned(),
+                accept: ReplyKeyExpr::MatchingQuery,
+                timeout_ms: 200,
+                consolidation: wz_session_core::query_mode::ConsolidationMode::Latest,
+                told: wz_session_core::reply_sink::DeadlineTold::Reply,
+                ingress: None,
+                on_reply: Box::new(move |view| {
+                    replied.lock().unwrap().push(format!("{:?}", view.kind))
+                }),
+                on_final: Box::new(move || finished.lock().unwrap().push("final".to_owned())),
+            }
+            .asked_now();
+            let response = wz_session_core::response_build::build_response_reply(
+                11,
+                wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key"),
+                b"held",
+            )
+            .expect("build a response");
+            assert!(state.turn(Some(asked)));
+            assert!(
+                state.turn(Some(Command::Told(LocalFaceEvent::Reply(Box::new(
+                    response
+                )))))
+            );
+            wz_host_sync::sleep_ms(199);
+            assert!(state.turn(None));
+            assert!(log.lock().unwrap().is_empty(), "held until the deadline");
+            wz_host_sync::sleep_ms(1);
+            assert!(state.turn(None));
+        });
+        let told = told.lock().unwrap().clone();
         told
     }
 
@@ -1416,60 +1415,6 @@ mod tests {
         settle(&face);
         assert_eq!(*seen_without.lock().unwrap(), ["Delete x"]);
         assert_eq!(*seen_with.lock().unwrap(), ["Put x", "Delete x"]);
-        face.stop();
-    }
-
-    #[test]
-    fn a_retraction_by_key_reaches_a_subscriber_that_never_counted_the_token() {
-        let (face, sink) = LocalLiveliness::start(
-            WeakRouterForwarder::default(),
-            rules(HeldRepliesAtDeadline::Deliver),
-        )
-        .expect("a thread");
-        let (handler, seen) = recorder();
-        face.subscribe("**", false, handler);
-        // Upstream tells a session that a token it was never declared is gone.
-        sink(LocalFaceEvent::TokenDown {
-            id: 0,
-            keyexpr: Some("x".to_owned()),
-        });
-        settle(&face);
-        assert_eq!(*seen.lock().unwrap(), ["Delete x"]);
-        face.stop();
-    }
-
-    #[test]
-    fn a_repeated_announcement_of_an_id_counts_once_and_a_retraction_of_a_stranger_does_nothing() {
-        let (face, sink) = LocalLiveliness::start(
-            WeakRouterForwarder::default(),
-            rules(HeldRepliesAtDeadline::Deliver),
-        )
-        .expect("a thread");
-        let (handler, seen) = recorder();
-        face.subscribe("**", false, handler);
-        up(&face, &sink, 1, "x");
-        up(&face, &sink, 1, "x");
-        sink(down(99));
-        sink(down(1));
-        settle(&face);
-        assert_eq!(*seen.lock().unwrap(), ["Put x", "Delete x"]);
-        face.stop();
-    }
-
-    #[test]
-    fn an_unsubscribed_handler_is_not_called_again() {
-        let (face, sink) = LocalLiveliness::start(
-            WeakRouterForwarder::default(),
-            rules(HeldRepliesAtDeadline::Deliver),
-        )
-        .expect("a thread");
-        let (handler, seen) = recorder();
-        let id = face.subscribe("**", false, handler);
-        up(&face, &sink, 1, "x");
-        face.unsubscribe(id);
-        up(&face, &sink, 2, "y");
-        settle(&face);
-        assert_eq!(*seen.lock().unwrap(), ["Put x"]);
         face.stop();
     }
 

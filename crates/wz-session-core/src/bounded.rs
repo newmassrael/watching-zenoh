@@ -247,7 +247,7 @@ pub trait Storage: 'static {
     /// sequences ([`OwnSlots`](crate::slot_map::OwnSlots)), the rows' one in chunks that are only
     /// ever added on the growable policy (`Chunked`, or a column no value has in a build that
     /// refuses that policy's tables, `heap-tables-refused`); on the lent and the region policies
-    /// the count of slots made and the spans of its two columns
+    /// the count of slots made and the span they lie in, each its metadata and its row
     /// ([`SpanSlots`](crate::slot_map::SpanSlots)), whose rows the table's set lends it for each
     /// operation ([`Self::Lend`]). The on-use policy's rows' column is taken a page at a time
     /// (`on_use::PagedRows`).
@@ -257,8 +257,9 @@ pub trait Storage: 'static {
         Layout = Self::Layout,
     >;
 
-    /// How the rows of this policy's slot maps lie: one place they follow one another from
-    /// ([`Flat`](crate::slot_map::Flat)), or pages listed by their places
+    /// How the rows of this policy's slot maps lie: each past its slot's metadata
+    /// ([`InSlot`](crate::slot_map::InSlot): the lent and the region policies'), one place they
+    /// follow one another from ([`Flat`](crate::slot_map::Flat)), or pages listed by their places
     /// (`slot_map::Paged`: the on-use policy's, and the growable policy's chunks). One for
     /// every table of the policy, so a lend of any of them is read by the bodies of that layout.
     type Layout: crate::slot_map::RowLayout;
@@ -378,16 +379,14 @@ pub trait Storage: 'static {
     /// ends where it starts ([`HeapOnly::granted`]) and is not compiled into the policy's reads.
     type HeapForm: HeapOnly;
 
-    /// Where the peer's side of a table of this policy composes a key it cannot lend while it
-    /// delivers one of the peer's messages (a mapping's literal with the message's suffix after
-    /// it, or a literal of the session's own space): the delivering call's own buffer on the
-    /// growable and the static policy; a row inline in the table where the tables keep what the
-    /// peer writes inline ([`ComposeInline`](crate::wireexpr_resolve::ComposeInline)); and where
-    /// the session keeps it in its pools, the session's one row, kept with their directory
-    /// (`wireexpr_resolve::SessionRoom`), so a face holds no room of its own. Composing a key
-    /// takes no memory after the open on every bounded policy.
+    /// Where a session whose own tables are of this policy composes a key of a peer's it cannot
+    /// lend while it reads one of the peer's records (a mapping's literal with the record's suffix
+    /// after it, or a literal of the session's own space): the reading call's own buffer on the
+    /// growable and the static policy, and one row the session holds with its tables on every other
+    /// ([`ComposeInline`](crate::wireexpr_resolve::ComposeInline)). Composing a key takes no memory
+    /// after the open on every bounded policy.
     #[cfg(feature = "storage-profile")]
-    type Compose: crate::wireexpr_resolve::ComposeRoom<Self::Keys>;
+    type Compose: crate::wireexpr_resolve::ComposeRoom;
 }
 
 /// When a table of a [`Storage`] policy takes the memory its rows lie in ([`Storage::TAKEN`]): a
@@ -560,6 +559,10 @@ macro_rules! zero_empty {
 /// guarantees (a reference, `NonNull`, a `NonZero` integer), so a field of a region that may hold
 /// a counted handle, a transport or a generated value is one of these instead, and the region's
 /// zeroed block holds none of them.
+///
+/// The flag lies first (`repr(C)`): none is written without a byte of the value's place
+/// ([`Self::write_none`]), so a value that ends what is written as a session opens may lie past it.
+#[repr(C)]
 pub struct ZeroOption<T> {
     held: bool,
     value: core::mem::MaybeUninit<T>,
@@ -578,6 +581,20 @@ impl<T> ZeroOption<T> {
             held: true,
             value: core::mem::MaybeUninit::new(value),
         }
+    }
+
+    /// The bytes ahead of the value's place: the flag's, which alone none is written in.
+    pub const FLAG_BYTES: usize = core::mem::offset_of!(Self, value);
+
+    /// Write none at `at`: the flag alone, the value's place left as it lies.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it; what it held is overwritten
+    /// without being dropped.
+    #[inline(always)]
+    pub unsafe fn write_none(at: *mut Self) {
+        // SAFETY: the caller's contract; one field's place is written.
+        unsafe { core::ptr::addr_of_mut!((*at).held).write(false) }
     }
 
     /// Whether a value is held.
@@ -631,6 +648,22 @@ impl<T> ZeroOption<T> {
         }
     }
 
+    /// Let go of the value held where it lies, leaving none.
+    pub fn clear(&mut self) {
+        if core::mem::take(&mut self.held) {
+            // SAFETY: the value is initialised (`held` was set), and `held` is cleared first, so
+            // the value is dropped once.
+            unsafe { self.value.assume_init_drop() }
+        }
+    }
+
+    /// Hold `value`, the value held before let go of where it lay.
+    pub fn put(&mut self, value: T) {
+        self.clear();
+        self.value.write(value);
+        self.held = true;
+    }
+
     /// Hold `value`, answering the value held before.
     pub fn replace(&mut self, value: T) -> Option<T> {
         let before = self.take();
@@ -651,7 +684,7 @@ impl<T> ZeroOption<T> {
 
 impl<T> Drop for ZeroOption<T> {
     fn drop(&mut self) {
-        drop(self.take());
+        self.clear();
     }
 }
 
@@ -690,14 +723,13 @@ unsafe impl<T> ZeroEmpty for ZeroOption<T> {}
 pub unsafe trait ZeroSeqs: Storage {}
 
 /// A policy each of whose tables a peer writes is [`ZeroEmpty`] too: its tables of ids and its
-/// pooled sequences, whatever they hold, its handle to the key arena, its epoch and its room to
-/// compose keys in. A peer's tables of it are empty at all zero bytes, so they are made by their
-/// place written zero, as a region's are, and not field by field.
+/// pooled sequences, whatever they hold, its handle to the key arena and its epoch. A peer's tables
+/// of it are empty at all zero bytes, so they are made by their place written zero, as a region's
+/// are, and not field by field.
 ///
 /// # Safety
 /// `Self: ZeroSeqs`; for every `V`, `T` and `N`, `Self::Ids<V, N>` and `Self::Pooled<T, N>`
-/// are `ZeroEmpty`; `Self::Keys` is `ZeroEmpty`, `Self::Epoch` is zero-sized or `ZeroEmpty`,
-/// and, with `storage-profile`, `Self::Compose` is `ZeroEmpty`.
+/// are `ZeroEmpty`; `Self::Keys` is `ZeroEmpty`, and `Self::Epoch` is zero-sized or `ZeroEmpty`.
 pub unsafe trait ZeroTables: ZeroSeqs {}
 
 // SAFETY: heapless 0.8's `Vec` is its length and an array of `MaybeUninit` rows; a length of zero is
@@ -1141,7 +1173,7 @@ impl Storage for Heap {
     type Epoch = ();
     type HeapForm = ();
     #[cfg(feature = "storage-profile")]
-    type Compose = ();
+    type Compose = crate::wireexpr_resolve::ComposeInFrame;
 
     #[inline(always)]
     fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
@@ -1194,7 +1226,7 @@ impl Storage for Static {
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
-    type Compose = ();
+    type Compose = crate::wireexpr_resolve::ComposeInFrame;
 
     #[inline(always)]
     fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
@@ -1236,7 +1268,7 @@ impl Storage for Lent {
     type Seq<T, const N: usize> = LentSeq<T>;
     type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
         crate::slot_map::SpanSlots<C, N>;
-    type Layout = crate::slot_map::Flat;
+    type Layout = crate::slot_map::InSlot;
     type VecColumn<T, const N: usize> = SpanVec<T, N>;
     type Lend<R> = SetHandle;
     const ROWS_LENT_BY_SET: bool = true;
@@ -1273,9 +1305,7 @@ impl Storage for Lent {
         crate::id_map::SeqAliases<Self::Pooled<(u64, u64), { crate::caps::MAX_REMOTE_DECLS }>>;
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
-    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
-    type Compose = crate::wireexpr_resolve::ComposeInSession;
-    #[cfg(all(feature = "storage-profile", not(feature = "peer-row-pools")))]
+    #[cfg(feature = "storage-profile")]
     type Compose = crate::wireexpr_resolve::ComposeInline;
 
     #[inline(always)]
@@ -1297,8 +1327,8 @@ impl Storage for Lent {
 /// the region's [`KeyArena`](crate::key_arena::KeyArena), as [`Lent`]'s does in the arena's. A table
 /// a peer writes keeps its rows inline at its build capacity, as the static policy's do: the
 /// region holds one face, so there is no pool to share. A key composed while a peer's message is
-/// delivered is composed in a row inline in the table, the session's one as the region holds one
-/// face (`ComposeInline`).
+/// delivered is composed in the one row the session holds for it beside its own tables
+/// (`ComposeInline`).
 pub struct Region;
 
 impl Storage for Region {
@@ -1310,7 +1340,7 @@ impl Storage for Region {
     type Seq<T, const N: usize> = NoRows<T>;
     type SlotColumns<C: crate::slot_map::SlotCell, const N: usize> =
         crate::slot_map::SpanSlots<C, N>;
-    type Layout = crate::slot_map::Flat;
+    type Layout = crate::slot_map::InSlot;
     type VecColumn<T, const N: usize> = SpanVec<T, N>;
     type Lend<R> = SetHandle;
     const ROWS_LENT_BY_SET: bool = true;
@@ -1394,7 +1424,7 @@ unsafe impl ZeroEmpty for SetHandle {}
 /// ([`CountedSeq`](crate::row_pool::CountedSeq)), each NEW row a row of its kind of the session's
 /// budget too, so the session's peers hold what they write to the session's bounds together as a
 /// lent session's pools hold them. A key composed while a peer's message is delivered is composed
-/// in a row inline in the table, as on [`Region`].
+/// in the session's one row, as on [`Region`].
 #[cfg(feature = "alloc")]
 pub struct OnUse;
 
@@ -1532,13 +1562,11 @@ unsafe impl ZeroSeqs for Region {}
 #[cfg(feature = "alloc")]
 unsafe impl ZeroSeqs for OnUse {}
 // SAFETY: its ids are a `FixedIdMap` and its pooled sequences a `BoundedVec` of the static policy,
-// both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`; its room
-// to compose in a `ComposeInline` (`ZeroEmpty`).
+// both `ZeroEmpty`; its key handle a `LentKeys` of none (`ZeroEmpty`); its epoch `()`.
 unsafe impl ZeroTables for Region {}
 // SAFETY: with `peer-row-pools` its ids and its aliases are each a `PooledIdMap` and its pooled
 // sequences `PooledRows`, whose zero head is a table of a shared pool holding none (`ZeroEmpty`);
-// without it, as `Region`'s. Its key handle and its epoch as `Region`'s; its room to compose in
-// a `ComposeInSession`, of no bytes, with the pools, and without them a `ComposeInline`.
+// without it, as `Region`'s. Its key handle and its epoch as `Region`'s.
 unsafe impl ZeroTables for Lent {}
 
 /// The policy this build's features choose, and the default of every container's
@@ -1870,6 +1898,13 @@ pub fn heap_text_copy(s: &str) -> Option<String> {
     let mut copy = String::new();
     push_heap_text(&mut copy, s).ok()?;
     Some(copy)
+}
+
+/// Overwrite `text`, and all the room it was given, and leave it empty: a secret's last holder's
+/// act on it, before its memory is given back.
+#[cfg(feature = "alloc")]
+pub fn wipe_text(text: &mut String) {
+    zeroize::Zeroize::zeroize(text);
 }
 
 /// Append `value` to `rows` on the heap, or hand it back when the heap has no room for one more
@@ -3127,13 +3162,13 @@ unsafe impl LaidOut for Lent {}
 /// ```
 /// use wz_session_core::bounded::{Region, Shape};
 /// use wz_session_core::slot_map::SlotMap;
-/// let lines = SlotMap::<u8, u32, 4, Region>::places(0);
-/// assert_eq!((lines[0].shape, lines[0].room), (Shape::Column, 4));
+/// let line = SlotMap::<u8, u32, 4, Region>::place(0);
+/// assert_eq!((line.shape, line.room), (Shape::Column, 4));
 /// ```
 ///
 /// # Safety
 /// For every `T` and `N`, what `Self::SET_COLUMN` names lies at `LINE_AT` of
-/// `Self::VecColumn<T, N>` and at `META_AT` and `ROWS_AT` of `Self::SlotColumns<T, N>`; and where
+/// `Self::VecColumn<T, N>` and at `ROWS_AT` of `Self::SlotColumns<T, N>`; and where
 /// `Self::ROWS_LENT_BY_SET`, `Self::Lend<R>` is a [`SetHandle`] for every `R`.
 pub unsafe trait Described: Storage {
     /// What a line of a set's column writes.
@@ -3197,11 +3232,59 @@ impl LayoutRefused {
 }
 
 /// The bytes the walk of `lines` at each line's bound takes ([`write_laid_out`]): what a build
-/// lays out for the rows of the sets `lines` describes. Refused past the address space, which the
+/// lays out for the rows of the sets `lines` describes, the slot maps that may lie beside one
+/// another so where `beside` says it ([`fold_laid_out`]). Refused past the address space, which the
 /// `const` of a build turns into a failed build.
-pub const fn laid_out_bytes(lines: &[SeqPlace]) -> Result<usize, LayoutRefused> {
-    match seq_bytes(lines, &RowCounts::BOUND) {
-        Some(bytes) => Ok(bytes),
+pub const fn laid_out_bytes(lines: &[SeqPlace], beside: bool) -> Result<usize, LayoutRefused> {
+    let mut bytes = 0usize;
+    let mut rest = lines;
+    while let [line, tail @ ..] = rest {
+        if !(beside && line.slots.lies_beside()) {
+            bytes = match Arena::stride_bytes(line.room as usize, line.stride as usize) {
+                Some(span) => match bytes.checked_add(span) {
+                    Some(bytes) => bytes,
+                    None => return Err(LayoutRefused::PastAddressSpace),
+                },
+                None => return Err(LayoutRefused::PastAddressSpace),
+            };
+        }
+        rest = tail;
+    }
+    if beside {
+        let (stride, room) = beside_slots(lines);
+        return past_beside(bytes, stride, room);
+    }
+    Ok(bytes)
+}
+
+/// The slot maps of `lines` that lie beside one another ([`SlotsLie::Beside`]): the bytes of a slot
+/// of each together, on an arena's alignment, and the most slots one of them has.
+const fn beside_slots(lines: &[SeqPlace]) -> (usize, usize) {
+    let (mut stride, mut room) = (0usize, 0usize);
+    let mut rest = lines;
+    while let [line, tail @ ..] = rest {
+        if line.slots.lies_beside() {
+            stride = stride.saturating_add(line.stride as usize);
+            if line.room as usize > room {
+                room = line.room as usize;
+            }
+        }
+        rest = tail;
+    }
+    let stride = match Arena::span(stride) {
+        Some(stride) => stride,
+        None => usize::MAX,
+    };
+    (stride, room)
+}
+
+/// `bytes` and `room` slots of `stride` bytes past them.
+const fn past_beside(bytes: usize, stride: usize, room: usize) -> Result<usize, LayoutRefused> {
+    match Arena::stride_bytes(room, stride) {
+        Some(span) => match bytes.checked_add(span) {
+            Some(end) => Ok(end),
+            None => Err(LayoutRefused::PastAddressSpace),
+        },
         None => Err(LayoutRefused::PastAddressSpace),
     }
 }
@@ -3215,10 +3298,9 @@ pub struct LaidLine {
     seq: u32,
     at: u32,
     room: u32,
-    /// The bytes of a row of a column whose rows may be committed late ([`SeqPlace::late`]); zero
-    /// for any other line.
-    #[cfg(feature = "commit-rows")]
-    late_stride: u32,
+    /// The bytes from one slot to the next of a slot map's column, below zero where they lie down
+    /// from the first; zero for any other line.
+    step: i32,
 }
 
 impl LaidLine {
@@ -3232,9 +3314,15 @@ impl LaidLine {
         seq: 0,
         at: 0,
         room: 0,
-        #[cfg(feature = "commit-rows")]
-        late_stride: 0,
+        step: 0,
     };
+
+    /// This write `bytes` further from the description's start: how a test walks tables of two
+    /// blocks as one set.
+    #[cfg(all(test, feature = "commit-rows"))]
+    pub(crate) fn move_seq(&mut self, bytes: usize) {
+        self.seq = u32::try_from(self.seq as usize + bytes).expect("blocks near one another");
+    }
 }
 
 /// Fold `lines` into the writes `out` holds, one for each, each column lent its room at the build's
@@ -3244,13 +3332,33 @@ impl LaidLine {
 /// region's set holds none of, at a column past what a span addresses, past the address space,
 /// and at `out` not of the lines' length; the `const` of a build that folds it turns a refusal
 /// into a failed build, and the fold itself stops nothing.
+///
+/// With `beside`, the slot maps that may lie beside one another ([`SlotsLie::Beside`]) lie past every
+/// other line's rows, a slot of each and then the next of each, down from the end of the bytes. So
+/// what a session's first declarations write is one run, which ends where the rows do, whatever its
+/// tables' bounds; a slot past the bound of the shorter tables leaves their places in it unused, so
+/// only a host whose untouched pages cost nothing asks for it.
 pub const fn fold_laid_out(
     lines: &[SeqPlace],
     out: &mut [LaidLine],
+    beside: bool,
 ) -> Result<usize, LayoutRefused> {
     if lines.len() != out.len() {
         return Err(LayoutRefused::PastRoom);
     }
+    let (mut whole, mut step) = (0usize, 0usize);
+    if beside {
+        whole = match laid_out_bytes(lines, true) {
+            Ok(whole) => whole,
+            Err(refused) => return Err(refused),
+        };
+        (step, _) = beside_slots(lines);
+        if step > i32::MAX as usize {
+            return Err(LayoutRefused::PastSpan);
+        }
+    }
+    // Where the next of the slot maps beside one another puts its first slot.
+    let mut first = whole.saturating_sub(step);
     let mut bytes = 0usize;
     let mut rest = lines;
     let mut writes = out;
@@ -3263,9 +3371,21 @@ pub const fn fold_laid_out(
                 seq: line.seq,
                 at: 0,
                 room: LaidLine::HANDLE,
-                #[cfg(feature = "commit-rows")]
-                late_stride: 0,
+                step: 0,
             },
+            Shape::Column if beside && line.slots.lies_beside() => {
+                if first > u32::MAX as usize {
+                    return Err(LayoutRefused::PastSpan);
+                }
+                let at = first as u32;
+                first = first.saturating_add(line.stride as usize);
+                LaidLine {
+                    seq: line.seq,
+                    at,
+                    room: line.room,
+                    step: (step as i32).wrapping_neg(),
+                }
+            }
             Shape::Column => {
                 if bytes > u32::MAX as usize || line.room == LaidLine::HANDLE {
                     return Err(LayoutRefused::PastSpan);
@@ -3282,8 +3402,7 @@ pub const fn fold_laid_out(
                     seq: line.seq,
                     at: start,
                     room: line.room,
-                    #[cfg(feature = "commit-rows")]
-                    late_stride: if line.late { line.stride } else { 0 },
+                    step: line.slots.step(line.stride),
                 }
             }
             Shape::Seq => return Err(LayoutRefused::OwnSequence),
@@ -3291,14 +3410,15 @@ pub const fn fold_laid_out(
         rest = lines_after;
         writes = writes_after;
     }
-    Ok(bytes)
+    Ok(if beside { whole } else { bytes })
 }
 
-/// The writes of a region's open for the sets `lines` describes ([`fold_laid_out`]): a
+/// The writes of a region's open for the sets `lines` describes ([`fold_laid_out`]), each table's
+/// slots in a run of their own: a
 /// constant of the build, `L` the lines' count.
 pub const fn laid_out<const L: usize>(lines: &[SeqPlace]) -> Result<[LaidLine; L], LayoutRefused> {
     let mut out = [LaidLine::EMPTY; L];
-    match fold_laid_out(lines, &mut out) {
+    match fold_laid_out(lines, &mut out, false) {
         Ok(_) => Ok(out),
         Err(refused) => Err(refused),
     }
@@ -3322,15 +3442,15 @@ impl<const L: usize> LaidLines<L> {
         len: 0,
     };
 
-    /// The writes `lines` fold to. Refused where the fold refuses, and at more than `L` lines;
-    /// the `const` of a build turns a refusal into a failed build.
-    pub const fn of(lines: &[SeqPlace]) -> Result<Self, LayoutRefused> {
+    /// The writes `lines` fold to, `beside` as the fold reads it. Refused where the fold refuses, and
+    /// at more than `L` lines; the `const` of a build turns a refusal into a failed build.
+    pub const fn of(lines: &[SeqPlace], beside: bool) -> Result<Self, LayoutRefused> {
         let mut laid = Self {
             lines: [LaidLine::EMPTY; L],
             len: lines.len(),
         };
         let folded = match laid.lines.split_at_mut_checked(lines.len()) {
-            Some((out, _)) => fold_laid_out(lines, out),
+            Some((out, _)) => fold_laid_out(lines, out, beside),
             None => Err(LayoutRefused::PastRoom),
         };
         match folded {
@@ -3374,15 +3494,33 @@ pub unsafe fn write_laid_out(base: NonNull<u8>, laid: &[LaidLine], rows: NonNull
                 room: line.room,
             };
             // SAFETY: the caller's contract: a column's span, written as the handle is.
-            unsafe { at.cast::<Span>().write(span) };
+            unsafe { write_column(at, span, line.step) };
+        }
+    }
+}
+
+/// Write `span` over the column at `at`, and beside it `step` where the column is a slot map's.
+///
+/// # Safety
+/// `at` is the [`Span`] of a column that holds no value, aligned and reached by nothing else during
+/// the call: a slot map's columns where `step` is not zero, whose slots lie so
+/// ([`write_slot_span`](crate::slot_map::write_slot_span)).
+unsafe fn write_column(at: *mut u8, span: Span, step: i32) {
+    // SAFETY: the caller's contract.
+    unsafe {
+        if step == 0 {
+            at.cast::<Span>().write(span);
+        } else {
+            crate::slot_map::write_slot_span(at, span, step);
         }
     }
 }
 
 /// Commit the rows `laid` lends its sets, by `walk`, which has walked to the first of them: each
-/// column whose rows may be committed late (`SeqPlace::late`) its first `kept` rows and what it
+/// slot map's column its first `kept` rows and what it
 /// keeps of the rest written beside its span, every other column whole, and each in its place, so
-/// the walk is at the last late column's end. `false`, the walk stopped there, when the memory has no
+/// the walk is at the last late column's end; the slot maps that lie beside one another are one
+/// column, the last. `false`, the walk stopped there, when the memory has no
 /// page to give. Run once after [`write_laid_out`], before any table makes a slot.
 ///
 /// # Safety
@@ -3397,26 +3535,61 @@ pub unsafe fn commit_laid_out(
     kept: usize,
     walk: &mut wz_heap::late_commit::OpenCommit,
 ) -> bool {
+    // The end of the slots that lie down from it, their stride and the most one table has.
+    let (mut end, mut stride, mut room) = (0, 0, 0);
     for line in laid {
-        if line.late_stride == 0 {
+        if line.step < 0 {
+            // The first table's first slot is the last whole stride of the rows.
+            if stride == 0 {
+                stride = line.step.unsigned_abs() as usize;
+                end = rows_at
+                    .saturating_add(line.at as usize)
+                    .saturating_add(stride);
+            }
+            room = room.max(line.room as usize);
+        }
+        if line.step <= 0 {
             continue;
         }
         let at = rows_at.saturating_add(line.at as usize);
         // SAFETY: the caller's contract: the columns lie in the block in the lines' order, each on
         // a span's alignment.
-        let late = unsafe { walk.column(at, line.late_stride as usize, line.room as usize, kept) };
+        let late = unsafe { walk.column(at, line.step as usize, line.room as usize, kept) };
         let Some(late) = late else {
             return false;
         };
-        let place = base
-            .as_ptr()
-            .wrapping_add(line.seq as usize)
-            .wrapping_add(crate::slot_map::LATE_AFTER_ROWS);
-        // SAFETY: the caller's contract: `seq` is the rows' span of a slot map's columns, which keep
-        // what is written here beside it ([`SeqPlace::late`]), through the raw pointer.
-        unsafe { place.cast::<wz_heap::late_commit::LateRows>().write(late) };
+        // SAFETY: the caller's contract: a slot map's columns.
+        unsafe { write_late(base, line, late) };
+    }
+    if stride == 0 {
+        return true;
+    }
+    // SAFETY: as above: the slots beside one another lie past every other column.
+    let Some(late) = (unsafe { walk.column_down(end, stride, room, kept) }) else {
+        return false;
+    };
+    for line in laid {
+        if line.step < 0 {
+            // SAFETY: as above.
+            unsafe { write_late(base, line, late) };
+        }
     }
     true
+}
+
+/// Write how far the rows of the slot map `line` names from `base` are committed, `late`.
+///
+/// # Safety
+/// The line's `seq` from `base` is the rows' span of a slot map's columns, which keep what is written
+/// here beside it, reached by nothing else during the call.
+#[cfg(feature = "commit-rows")]
+unsafe fn write_late(base: NonNull<u8>, line: &LaidLine, late: wz_heap::late_commit::LateRows) {
+    let place = base
+        .as_ptr()
+        .wrapping_add(line.seq as usize)
+        .wrapping_add(crate::slot_map::LATE_AFTER_ROWS);
+    // SAFETY: the caller's contract, through the raw pointer.
+    unsafe { place.cast::<wz_heap::late_commit::LateRows>().write(late) };
 }
 
 /// The most rows `laid` lends a column whose rows may be committed late: none of them waits
@@ -3426,7 +3599,7 @@ pub const fn late_room(laid: &[LaidLine]) -> usize {
     let mut most = 0;
     let mut rest = laid;
     while let [line, tail @ ..] = rest {
-        if line.late_stride != 0 && line.room > most {
+        if line.step != 0 && line.room > most {
             most = line.room;
         }
         rest = tail;
@@ -3469,10 +3642,10 @@ impl TestRows {
     /// rows.
     pub(crate) unsafe fn lend(base: NonNull<u8>, lines: &[SeqPlace]) -> Self {
         let mut laid = std::vec![LaidLine::EMPTY; lines.len()];
-        let bytes = fold_laid_out(lines, &mut laid).expect("a region's description");
+        let bytes = fold_laid_out(lines, &mut laid, false).expect("a region's description");
         assert_eq!(
             Ok(bytes),
-            laid_out_bytes(lines),
+            laid_out_bytes(lines, false),
             "the fold takes the walk's bytes"
         );
         let layout =
@@ -3651,11 +3824,40 @@ pub struct SeqPlace {
     pub count: RowCount,
     /// What the line writes at `seq`.
     pub shape: Shape,
-    /// Whether the column is a slot map's rows, which its table reaches one slot after another, so
-    /// the rows past a guaranteed count may be committed as the table first adds a slot there
-    /// ([`commit_laid_out`]).
-    #[cfg(feature = "commit-rows")]
-    pub late: bool,
+    /// Whether the column is a slot map's, and whether its slots may lie beside other tables'.
+    pub slots: SlotsLie,
+}
+
+/// Whether a line of a description ([`SeqPlace`]) is a slot map's column, whose table reaches it one
+/// slot after another: the walk writes how far apart its slots lie beside its span, and its rows past
+/// a guaranteed count may be committed as the table first adds a slot there (`commit_laid_out`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SlotsLie {
+    /// No slot map's.
+    None,
+    /// A slot map's, whose slots follow one another.
+    Apart,
+    /// A slot map's whose slots may lie among those of the description's other such tables, a slot of
+    /// each after a slot of each ([`fold_laid_out`]): one a session takes a row of as it declares.
+    Beside,
+}
+
+impl SlotsLie {
+    /// Whether the slots may lie among other tables'.
+    const fn lies_beside(self) -> bool {
+        matches!(self, Self::Beside)
+    }
+
+    /// The bytes from one slot of `stride` to the next in a run of the table's own; zero for no slot
+    /// map.
+    const fn step(self, stride: u32) -> i32 {
+        match self {
+            Self::None => 0,
+            // The bytes of one row and its metadata.
+            Self::Apart | Self::Beside => stride as i32,
+        }
+    }
 }
 
 /// What a line of a description ([`SeqPlace`]) writes where it names: the one walk of a
@@ -3692,8 +3894,7 @@ impl SeqPlace {
             stride: Self::offset(core::mem::size_of::<T>()),
             count: RowCount::Bound,
             shape: Shape::Seq,
-            #[cfg(feature = "commit-rows")]
-            late: false,
+            slots: SlotsLie::None,
         }
     }
 
@@ -3719,8 +3920,7 @@ impl SeqPlace {
             stride: 0,
             count: RowCount::Bound,
             shape: Shape::Handle,
-            #[cfg(feature = "commit-rows")]
-            late: false,
+            slots: SlotsLie::None,
         }
     }
 
@@ -3734,10 +3934,9 @@ impl SeqPlace {
         at as u32
     }
 
-    /// This line, its rows committed as its table first reaches them where `late` ([`Self::late`]).
-    #[cfg(feature = "commit-rows")]
-    pub(crate) const fn late(self, late: bool) -> Self {
-        Self { late, ..self }
+    /// This line, of a slot map's slots.
+    pub(crate) const fn of_slots(self, slots: SlotsLie) -> Self {
+        Self { slots, ..self }
     }
 
     /// This line, lent by a plan the rows `count` states, at most its room.
@@ -3777,6 +3976,16 @@ impl Span {
             at: offset as u32,
             room,
         })
+    }
+
+    /// The span `at` bytes from the handle, of rows its holder counts.
+    pub(crate) const fn of_at(at: u32) -> Self {
+        Self { at, room: 0 }
+    }
+
+    /// Where the span starts, in bytes from the handle.
+    pub(crate) const fn at(self) -> u32 {
+        self.at
     }
 
     /// How many rows lie in the span.
@@ -3838,7 +4047,7 @@ pub unsafe fn lend_seqs(
                 let span = lend.lend_span(rows, ceiling, stride);
                 // SAFETY: the caller's contract for the column; it is written through the raw
                 // pointer, so no reference to the set that holds it is made.
-                unsafe { at.cast::<Span>().write(span) };
+                unsafe { write_column(at, span, line.slots.step(line.stride)) };
             }
             Shape::Handle => {
                 let handle = Some(lend.base());
@@ -4160,11 +4369,11 @@ impl<T> Drop for LentSeq<T> {
 
 /// A region's description: the lines that place its tables' rows ([`SeqPlace`]) and the offsets of
 /// the tables' handles to the region's key arena, at most `MAX` of each. A constant of the
-/// region's type, joined from its tables' own descriptions (`SlotMap::places` and the like) by
+/// region's type, joined from its tables' own descriptions (`SlotMap::place` and the like) by
 /// const fns, so one walk of it ([`lend_region`](crate::key_arena::lend_region)) joins every table
 /// of a session to its rows and its keys, whichever kinds the build keeps.
 ///
-/// [`SlotMap::places`]: crate::slot_map::SlotMap::places
+/// [`SlotMap::place`]: crate::slot_map::SlotMap::place
 #[derive(Clone, Copy, Debug)]
 pub struct RegionLines<const MAX: usize> {
     seqs: [SeqPlace; MAX],
@@ -4182,8 +4391,7 @@ impl<const MAX: usize> RegionLines<MAX> {
             stride: 0,
             count: RowCount::Bound,
             shape: Shape::Seq,
-            #[cfg(feature = "commit-rows")]
-            late: false,
+            slots: SlotsLie::None,
         }; MAX],
         seq_count: 0,
         keys: [0; MAX],
@@ -4847,6 +5055,13 @@ impl At {
             return None;
         }
         Some(Self(offset as u32))
+    }
+
+    /// Where the row after `sum` bytes of its section lies, in the arena's body where `body` says
+    /// so: `sum` is a sum of spans ([`Arena::span`]), so on [`ARENA_ALIGN`] with nothing to judge.
+    pub const fn after(sum: u32, body: bool) -> Self {
+        debug_assert!((sum as usize).is_multiple_of(ARENA_ALIGN), "a sum of spans");
+        Self((sum & !(ARENA_ROUND_UP as u32)) | if body { IN_BODY } else { 0 })
     }
 
     /// The same offset into the arena's body.
@@ -6136,6 +6351,10 @@ mod tests {
         assert_eq!(At::laid(0), Some(At::START));
         assert_eq!(At::laid(ARENA_ALIGN).map(At::offset), Some(ARENA_ALIGN));
         assert_eq!(At::laid(ARENA_ALIGN + 1), None, "off the alignment");
+        for (sum, body) in [(0, false), (0, true), (48, false), (!15, true)] {
+            let at = At::after(sum, body);
+            assert_eq!((at.offset(), at.is_body()), (sum as usize, body));
+        }
         assert_eq!(At::laid(u32::MAX as usize + 1), None, "past 32 bits");
         assert_eq!(At::START.past(1).offset(), ARENA_ALIGN);
         assert_eq!(At::START.past(0).offset(), 0);
@@ -7596,6 +7815,51 @@ mod tests {
         assert_eq!(ZeroOption::from(Some(3u8)).as_ref(), Some(&3));
     }
 
+    /// A `ZeroOption` lets go of its value where it lies: `put` of the one held before, `clear` of
+    /// the one held, once. Turned red by a `put` that writes over a value held, or by a `clear`
+    /// that leaves the flag set.
+    #[test]
+    fn a_zero_option_lets_go_of_its_value_where_it_lies() {
+        let (first, second) = (std::rc::Rc::new(1u32), std::rc::Rc::new(2u32));
+        let mut place = ZeroOption::NONE;
+        place.clear();
+        place.put(std::rc::Rc::clone(&first));
+        assert_eq!(std::rc::Rc::strong_count(&first), 2);
+        place.put(std::rc::Rc::clone(&second));
+        assert_eq!(std::rc::Rc::strong_count(&first), 1);
+        assert_eq!(place.as_deref(), Some(&2));
+        place.clear();
+        assert!(place.is_none());
+        assert_eq!(std::rc::Rc::strong_count(&second), 1);
+        drop(place);
+        assert_eq!(std::rc::Rc::strong_count(&second), 1, "dropped once");
+    }
+
+    /// None is written in the flag's bytes alone, which lie ahead of the value's place. Turned red
+    /// by a `write_none` that writes the value's place, or by a flag laid out past it.
+    #[test]
+    fn a_zero_options_none_is_written_ahead_of_its_value() {
+        const LEFT: u8 = 0x5a;
+        type Place = ZeroOption<[u64; 4]>;
+        let mut place = core::mem::MaybeUninit::<Place>::uninit();
+        let at = place.as_mut_ptr();
+        // SAFETY: the place is this test's own, aligned for one; its bytes were all written before
+        // they are read, and it is read as a value only once none is written in it.
+        let (past, none) = unsafe {
+            at.cast::<u8>()
+                .write_bytes(LEFT, core::mem::size_of::<Place>());
+            Place::write_none(at);
+            let past = core::slice::from_raw_parts(
+                at.cast::<u8>().add(Place::FLAG_BYTES),
+                core::mem::size_of::<Place>() - Place::FLAG_BYTES,
+            );
+            (past.iter().all(|byte| *byte == LEFT), (*at).is_none())
+        };
+        assert!(past, "the value's place is left as it lay");
+        assert!(none);
+        assert_eq!(Place::FLAG_BYTES, core::mem::align_of::<u64>());
+    }
+
     /// A block of two tables of the lent policy and one of the static policy.
     #[repr(C)]
     struct TwoTables {
@@ -7862,10 +8126,10 @@ mod tests {
     /// fold that rounds a span other than the arena does, or skips a counted line.
     #[test]
     fn the_folded_writes_are_what_the_walk_at_the_bound_writes() {
-        let bytes = laid_out_bytes(&SPANNED_SET).expect("small");
+        let bytes = laid_out_bytes(&SPANNED_SET, false).expect("small");
         let laid = laid_out::<3>(&SPANNED_SET).expect("a region's description");
         let mut folded = [LaidLine::EMPTY; 3];
-        assert_eq!(fold_laid_out(&SPANNED_SET, &mut folded), Ok(bytes));
+        assert_eq!(fold_laid_out(&SPANNED_SET, &mut folded, false), Ok(bytes));
         assert_eq!(folded, laid);
         let layout = std::alloc::Layout::from_size_align(bytes, ARENA_ALIGN).expect("a layout");
         // SAFETY: the layout is of some bytes.
@@ -7912,15 +8176,96 @@ mod tests {
     /// keep a line past the description's.
     #[test]
     fn a_rooms_writes_are_the_descriptions_alone() {
-        let laid = LaidLines::<5>::of(&SPANNED_SET).expect("room for its lines");
+        let laid = LaidLines::<5>::of(&SPANNED_SET, false).expect("room for its lines");
         assert_eq!(
             laid.as_slice(),
             &laid_out::<3>(&SPANNED_SET).expect("a region's description")[..]
         );
-        assert!(LaidLines::<5>::of(&[])
+        assert!(LaidLines::<5>::of(&[], false)
             .expect("room for no line")
             .as_slice()
             .is_empty());
+    }
+
+    /// Slot maps folded beside one another lie past every other line's rows, a slot of each in one
+    /// stride and down from the end of the bytes, whatever their rooms; folded apart, each has a run
+    /// of its own in the lines' order. The bytes are the fold's either way. Turned red by a stride of
+    /// other than the tables' slots, by a room of the smallest table, by another line laid among
+    /// them, or by a table that may not lie beside others put there.
+    #[test]
+    fn slot_maps_folded_beside_one_another_lie_down_from_the_end() {
+        let slots = |seq, room, stride, slots| SeqPlace {
+            seq,
+            room,
+            stride,
+            ..SeqPlace::column::<u64>(0, 1).of_slots(slots)
+        };
+        let lines = [
+            slots(0, 3, 24, SlotsLie::Beside),
+            SeqPlace::column::<u32>(32, 5),
+            slots(64, 9, 48, SlotsLie::Apart),
+            slots(96, 7, 32, SlotsLie::Beside),
+        ];
+        let folded = |beside| {
+            let mut laid = [LaidLine::EMPTY; 4];
+            let bytes = fold_laid_out(&lines, &mut laid, beside).expect("a region's description");
+            assert_eq!(laid_out_bytes(&lines, beside), Ok(bytes));
+            (
+                bytes,
+                laid.map(|line| (line.seq, line.at, line.room, line.step)),
+            )
+        };
+        // 24 and 32 bytes, on an arena's alignment, seven times past 32 bytes and 432.
+        assert_eq!(
+            folded(true),
+            (
+                464 + 7 * 64,
+                [
+                    (0, 464 + 6 * 64, 3, -64),
+                    (32, 0, 5, 0),
+                    (64, 32, 9, 48),
+                    (96, 464 + 6 * 64 + 24, 7, -64)
+                ]
+            )
+        );
+        assert_eq!(
+            folded(false),
+            (
+                80 + 32 + 432 + 224,
+                [
+                    (0, 0, 3, 24),
+                    (32, 80, 5, 0),
+                    (64, 112, 9, 48),
+                    (96, 544, 7, 32)
+                ]
+            )
+        );
+    }
+
+    /// Slot maps beside one another whose bytes pass the address space, or whose first slot lies past
+    /// what a span addresses, are refused; none of them folds as if apart. Turned red by a stride or
+    /// an offset cut to its low bits.
+    #[test]
+    fn slot_maps_past_a_span_are_not_folded_beside_one_another() {
+        let slots = |room, stride| SeqPlace {
+            room,
+            stride,
+            ..SeqPlace::column::<u64>(0, 1).of_slots(SlotsLie::Beside)
+        };
+        let mut two = [LaidLine::EMPTY; 2];
+        assert_eq!(
+            fold_laid_out(&[slots(1, 1 << 31), slots(1, 8)], &mut two, true),
+            Err(LayoutRefused::PastSpan)
+        );
+        assert_eq!(
+            fold_laid_out(&[slots(1 << 16, 1 << 16), slots(2, 16)], &mut two, true),
+            Err(if cfg!(target_pointer_width = "64") {
+                LayoutRefused::PastSpan
+            } else {
+                LayoutRefused::PastAddressSpace
+            })
+        );
+        assert_eq!(fold_laid_out(&[], &mut [], true), Ok(0), "of no line");
     }
 
     /// A description of more lines than its room is refused (in a `const`, the build fails), and
@@ -7929,13 +8274,13 @@ mod tests {
     #[test]
     fn a_description_past_its_room_is_refused() {
         assert_eq!(
-            LaidLines::<2>::of(&SPANNED_SET),
+            LaidLines::<2>::of(&SPANNED_SET, false),
             Err(LayoutRefused::PastRoom)
         );
         assert_eq!(laid_out::<2>(&SPANNED_SET), Err(LayoutRefused::PastRoom));
         let mut more = [LaidLine::EMPTY; 4];
         assert_eq!(
-            fold_laid_out(&SPANNED_SET, &mut more),
+            fold_laid_out(&SPANNED_SET, &mut more, false),
             Err(LayoutRefused::PastRoom)
         );
     }
@@ -7946,10 +8291,10 @@ mod tests {
     #[test]
     fn a_refused_fold_names_its_reason_and_holds_no_writes() {
         assert_eq!(
-            LayoutRefused::of(&LaidLines::<2>::of(&SPANNED_SET)),
+            LayoutRefused::of(&LaidLines::<2>::of(&SPANNED_SET, false)),
             LayoutRefused::PastRoom.reason()
         );
-        assert_eq!(LayoutRefused::of(&laid_out_bytes(&SPANNED_SET)), "");
+        assert_eq!(LayoutRefused::of(&laid_out_bytes(&SPANNED_SET, false)), "");
         assert!(LaidLines::<4>::EMPTY.as_slice().is_empty());
     }
 
@@ -7960,7 +8305,7 @@ mod tests {
     fn a_fold_refuses_a_tables_own_sequence() {
         let mut out = [LaidLine::EMPTY; 1];
         assert_eq!(
-            fold_laid_out(&[SeqPlace::of_room::<u32, 2>(0)], &mut out),
+            fold_laid_out(&[SeqPlace::of_room::<u32, 2>(0)], &mut out, false),
             Err(LayoutRefused::OwnSequence)
         );
     }
@@ -7977,7 +8322,7 @@ mod tests {
         };
         let mut out = [LaidLine::EMPTY; 1];
         assert_eq!(
-            fold_laid_out(&[handle_room], &mut out),
+            fold_laid_out(&[handle_room], &mut out, false),
             Err(LayoutRefused::PastSpan)
         );
         // The most rows of the widest stride a line states: past a 32-bit address space, and on
@@ -7989,14 +8334,14 @@ mod tests {
         };
         #[cfg(target_pointer_width = "32")]
         assert_eq!(
-            fold_laid_out(&[past_all], &mut out),
+            fold_laid_out(&[past_all], &mut out, false),
             Err(LayoutRefused::PastAddressSpace)
         );
         #[cfg(target_pointer_width = "64")]
         {
             let mut two = [LaidLine::EMPTY; 2];
             assert_eq!(
-                fold_laid_out(&[past_all, past_all], &mut two),
+                fold_laid_out(&[past_all, past_all], &mut two, false),
                 Err(LayoutRefused::PastSpan)
             );
         }
@@ -8010,7 +8355,7 @@ mod tests {
             };
             let mut two = [LaidLine::EMPTY; 2];
             assert_eq!(
-                fold_laid_out(&[wide, wide], &mut two),
+                fold_laid_out(&[wide, wide], &mut two, false),
                 Err(LayoutRefused::PastSpan)
             );
         }
@@ -8033,25 +8378,19 @@ mod tests {
         assert_eq!(Span::default().room(), 0);
     }
 
-    /// A room inline in a table composes a key in the row it holds, and of all zero bytes holds
-    /// none.
+    /// A room of one row composes a key in the row it holds, and of all zero bytes holds none.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn an_inline_room_composes_in_its_own_row() {
         use crate::wireexpr_resolve::{ComposeInline, ComposeRoom};
         let mut room = zeroed::<ComposeInline>();
-        // The trait ties the buffer to the frame's borrow, so each use takes it again.
-        assert_eq!(
-            ComposeRoom::<()>::buffer(&mut room, &(), &mut ()).as_str(),
-            ""
-        );
-        assert!(ComposeRoom::<()>::buffer(&mut room, &(), &mut ())
+        // The buffer borrows the room and the frame, so each use takes it again.
+        assert_eq!(room.buffer(&mut Default::default()).as_str(), "");
+        assert!(room
+            .buffer(&mut Default::default())
             .push_str("demo/key")
             .is_ok());
-        assert_eq!(
-            ComposeRoom::<()>::buffer(&mut room, &(), &mut ()).as_str(),
-            "demo/key"
-        );
+        assert_eq!(room.buffer(&mut Default::default()).as_str(), "demo/key");
     }
 
     /// A set's column holds the span its description lent it, not a pointer nor its bound: a list's
@@ -8235,7 +8574,7 @@ mod tests {
         assert_eq!(RowCounts::BOUND.of(&counted), 3);
         assert_eq!(RowCounts::NONE.and(&RowCounts::BOUND).of(&counted), 3);
         assert_eq!(
-            laid_out_bytes(&[counted]),
+            laid_out_bytes(&[counted], false),
             Ok(Arena::stride_bytes(3, core::mem::size_of::<u32>()).expect("small"))
         );
     }

@@ -192,7 +192,6 @@ default = [
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
-    "dial-in-flight",
     "dial-address-reader",
     "endpoint-metadata",
     "handshake-regions",
@@ -673,6 +672,12 @@ link-history-gate = [
     "wz-session-core/link-history-gate",
     "wz-capi-port/link-history-gate",
 ]
+# `replay-cache`: what the replay cache of a message asks of the engine: what the program runs once an
+# answer's Final left (`wz_capi_port::SessionApi::after_answer`), and the declaration of one entity
+# told each link ahead of the turns of the link's replay, so what is asked of the peer next is asked
+# of one that holds it (`wz_capi_port::SessionApi::tell_entity_ahead`). Without it the engine keeps
+# no byte of either. Off by default, as zenoh-pico has no replay cache.
+replay-cache = ["query", "queryable", "wz-session-core/replay-cache", "wz-capi-port/replay-cache"]
 
 # `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
 # and changed in place (`wz_capi_port::SessionApi::entity_settings`,
@@ -855,13 +860,6 @@ tx-fragment-credit = [
 # policy of the same name is on. Without it every profile
 # answers as pico's: dropped at once behind a send, and no face asked.
 tx-held-wait = ["wz-session-core/tx-held-wait", "wz-session-core/carries-tx-held-wait"]
-# `dial-in-flight`: a dial that does not hold the session. The IP stack begins a stream's connect
-# without waiting and the face asks it at each step, and a connect refused once under way passes to
-# the next address of its host, for a session whose policy of the same name is on. The runtime's
-# feature of the same name. Without it, or with the policy off, a dial connects
-# and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open
-# does, so a connect the other end does not answer holds the open or the redial for as long.
-dial-in-flight = ["wz-runtime-coop/dial-in-flight", "wz-session-core/carries-dial-in-flight"]
 # `listen-in-background`: a listen locator the open does not require is tried once and the open
 # goes on, for a session whose policy of the same name is on: one the network refuses is listened
 # on again behind the open at the pace of its retry (the runtime's feature of the same name keeps
@@ -1156,11 +1154,10 @@ face-send-places = ["reader-never-waits"]
 # (`wz-session-core/tx-kept-chain`).
 # The rest of a frame a link's stream did not take is the link's to keep and write on
 # (`wz-runtime-coop/keeps-rest`), as no send waits for the stream to take it.
-# The read writes on its link beside a send that holds it, so the link's conduits keep a lock of
-# their own (`wz-session-core/tx-conduit-lock`).
+# The read writes on its link under the face's place, as every send on the face does, so the
+# link's conduits keep no lock of their own.
 reader-never-waits = [
     "wz-session-core/tx-kept-chain",
-    "wz-session-core/tx-conduit-lock",
     "wz-runtime-coop/keeps-rest",
 ]
 # A bare put a take sent to every group kept for the bare puts after it, which send it with nothing
@@ -1172,12 +1169,13 @@ reader-never-waits = [
 prepared-group-puts = []
 # The Pushes of one publisher on one link handed as a run (`build.rs`, `wz_push_runs`;
 # `docs/design/one-message-paths.md`, R1 and R2): a link's read knows a Push that repeats one of
-# the last it handed by the bytes before its payload, and hands it to that one's subscriber with no
+# the last it handed by the bytes up to its Put's header, and hands it, with its own time, encoding
+# and payload, to that one's subscriber with no
 # key read, no row matched and no lock of the session's taken. Without it each Push is read and
 # matched, as zenoh-pico reads each, and the links' reads keep none. Named by the pico ABI's
-# capability of the same name, which the zenoh-pico preset leaves off. Only a build with a read
-# task beside the program's calls hands runs, so it asks for `threads`.
-push-runs = ["threads"]
+# capability of the same name, which the zenoh-pico preset leaves off. A build of one thread hands
+# them too, each link's read keeping one Push where a build with a read task keeps four.
+push-runs = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's
@@ -1188,6 +1186,14 @@ app-transport = [
     "reader-never-waits",
     "wz-runtime-coop/app-link",
     "wz-session-core/app-link",
+]
+# `app-transport-lend`: the program's stack receives a stream's bytes into the places its session
+# reads them in (the runtime's `app-link-lend`), lent and given back at the session core's transport
+# object, which the pico ABI's capability of the same name is a door to.
+app-transport-lend = [
+    "app-transport",
+    "wz-runtime-coop/app-link-lend",
+    "wz-session-core/app-link-lend",
 ]
 # The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
 # session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
@@ -1511,10 +1517,10 @@ liveliness = [
 liveliness-get = ["liveliness", "query", "wz-session-core/liveliness-get"]
 # The session's own tokens told to its own liveliness subscribers and answering its own liveliness
 # gets, as zenoh's session tells and answers them, where the ABI states it
-# (`CoopConfig::liveliness_to_self`): with `liveliness-get`, a snapshot holds a leg on the session
+# (`CoopConfig::liveliness_to_self`), its liveliness subscribers told of keys: with `liveliness-get`, a snapshot holds a leg on the session
 # beside its legs to the peers (the cfg `wz_own_snapshot`, `build.rs`). zenoh-pico's session tells
 # and asks its peers alone, so the pico ABI names none and its engine carries neither.
-liveliness-to-self = ["liveliness"]
+liveliness-to-self = ["liveliness", "wz-session-core/liveliness-by-key"]
 # The Push: what a put or a delete writes and what a subscriber reads, and the put pipeline that
 # writes it (`engine::put`). A build that only asks, answers and keeps tokens leaves both out.
 push = [
@@ -1965,6 +1971,8 @@ tracing = "0.1.41"
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
 # a face's peer declared it, and what a test's stand-in peer sends.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
+# The seeds the simulated world of the tests runs under (`tests::sim`).
+wz-host-test-support = { path = "../wz-host-test-support" }
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"
 # The network a group test enters for itself (`enter_network`): the host's group tests
@@ -2046,6 +2054,12 @@ wz-capi-port = { path = "../wz-capi-port", default-features = false, features = 
 
 [lints]
 workspace = true
+
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
+replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

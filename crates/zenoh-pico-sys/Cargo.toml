@@ -58,9 +58,10 @@ cmake = "0.1"
 # directly rather than relying on a transitive path.
 cc = "1"
 # bindgen parses zenoh-pico C headers and emits Rust FFI declarations.
-# The 0.71 series tracks the rustc edition cycle; pin compatible with
-# rust-version 1.75 (workspace package).
-bindgen = "0.71"
+# 0.72.1 is the first that reads a struct whose forward declaration comes
+# first (`_z_link_t`) through libclang 22 (rust-lang/rust-bindgen#3278); an
+# older one writes it as a type of one byte.
+bindgen = "0.72.1"
 
 [lints]
 workspace = true

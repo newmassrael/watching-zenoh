@@ -85,10 +85,12 @@ impl GarbageCollector {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::time::{Duration, Instant};
+/// The sweeps beside the storage's owner, under every schedule of the two.
+#[cfg(all(test, feature = "model"))]
+mod searches {
+    use std::time::Duration;
 
+    use wz_host_sync::{model, sleep_ms};
     use wz_session_core::sample::{Sample, TimestampHint};
     use wz_storage::storage_backend::MemoryStorage;
     use wz_storage::storage_service::Lock;
@@ -102,6 +104,11 @@ mod tests {
         ))
     }
 
+    /// The wildcard Puts and Deletes `state` keeps.
+    fn kept(state: &SharedState<MemoryStorage>) -> (usize, usize) {
+        state.with(|st| st.wildcard_registry_lens())
+    }
+
     /// A wildcard Delete of `demo/**` stamped at the NTP64 `time`.
     fn register_wildcard_delete(state: &SharedState<MemoryStorage>, time: u64) {
         state.with(|st| {
@@ -112,7 +119,7 @@ mod tests {
                 || unreachable!("the sample is stamped"),
             );
         });
-        assert_eq!(state.with(|st| st.wildcard_registry_lens()), (0, 1));
+        assert_eq!(kept(state), (0, 1));
     }
 
     fn gc(period_ms: u64, lifespan: Duration) -> GarbageCollectionConfig {
@@ -122,65 +129,74 @@ mod tests {
         }
     }
 
-    /// Turned red by a sweep that never runs, or reads its cutoff from anything but the wall clock
-    /// (an entry ten seconds after the epoch is decades stale against it).
+    /// Turned red by a sweep that never runs or runs before its period has passed, or reads its
+    /// cutoff from anything but the wall clock (an entry ten seconds after the epoch is decades
+    /// stale against it).
     #[test]
-    fn a_stale_wildcard_update_is_swept() {
-        let state = storage();
-        register_wildcard_delete(&state, 10u64 << 32);
-        let _collector = GarbageCollector::spawn(Arc::clone(&state), gc(10, Duration::ZERO), "t")
-            .expect("the host starts a thread");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while state.with(|st| st.wildcard_registry_lens()) != (0, 0) {
-            assert!(Instant::now() < deadline, "the stale entry was never swept");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    fn a_stale_wildcard_update_is_swept_at_the_period() {
+        model::check(|| {
+            let state = storage();
+            register_wildcard_delete(&state, 10u64 << 32);
+            let _collector =
+                GarbageCollector::spawn(Arc::clone(&state), gc(10, Duration::ZERO), "t")
+                    .expect("the host starts a thread");
+            sleep_ms(9);
+            assert_eq!(kept(&state), (0, 1));
+            sleep_ms(2);
+            assert_eq!(kept(&state), (0, 0));
+        });
     }
 
-    /// Turned red by a sweep that does not pass the configured lifespan on.
+    /// Turned red by a sweep that does not pass the configured lifespan on: the sweeps of 10 and
+    /// 20 ms find an entry younger than its 25 ms, and the one of 30 ms an older one.
     #[test]
-    fn an_update_within_its_lifespan_is_kept() {
-        let state = storage();
-        register_wildcard_delete(&state, wall_clock_ntp64());
-        let _collector =
-            GarbageCollector::spawn(Arc::clone(&state), gc(10, Duration::from_secs(3600)), "t")
-                .expect("the host starts a thread");
-        std::thread::sleep(Duration::from_millis(80));
-        assert_eq!(state.with(|st| st.wildcard_registry_lens()), (0, 1));
+    fn an_update_is_kept_within_its_lifespan_and_swept_past_it() {
+        model::check(|| {
+            let state = storage();
+            register_wildcard_delete(&state, wall_clock_ntp64());
+            let _collector =
+                GarbageCollector::spawn(Arc::clone(&state), gc(10, Duration::from_millis(25)), "t")
+                    .expect("the host starts a thread");
+            sleep_ms(29);
+            assert_eq!(kept(&state), (0, 1));
+            sleep_ms(2);
+            assert_eq!(kept(&state), (0, 0));
+        });
     }
 
     /// Turned red by a collector whose drop leaves its sweeps running.
     #[test]
     fn a_dropped_collector_sweeps_no_more() {
-        let state = storage();
-        drop(
-            GarbageCollector::spawn(Arc::clone(&state), gc(10, Duration::ZERO), "t")
-                .expect("the host starts a thread"),
-        );
-        register_wildcard_delete(&state, 10u64 << 32);
-        std::thread::sleep(Duration::from_millis(80));
-        assert_eq!(state.with(|st| st.wildcard_registry_lens()), (0, 1));
+        model::check(|| {
+            let state = storage();
+            drop(
+                GarbageCollector::spawn(Arc::clone(&state), gc(10, Duration::ZERO), "t")
+                    .expect("the host starts a thread"),
+            );
+            register_wildcard_delete(&state, 10u64 << 32);
+            sleep_ms(31);
+            assert_eq!(kept(&state), (0, 1));
+        });
     }
 
     /// Turned red by a collector that holds its storage strongly: the storage would outlive its
     /// owner, and the thread would sweep on over it.
     #[test]
     fn a_live_collector_does_not_keep_its_storage() {
-        let state = storage();
-        let observed = Arc::downgrade(&state);
-        let collector = GarbageCollector::spawn(state, gc(20, Duration::ZERO), "t")
-            .expect("the host starts a thread");
-        assert!(
-            observed.upgrade().is_none(),
-            "the collector holds the storage"
-        );
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !collector._sweeps.is_finished() {
+        model::check(|| {
+            let state = storage();
+            let observed = Arc::downgrade(&state);
+            let collector = GarbageCollector::spawn(state, gc(20, Duration::ZERO), "t")
+                .expect("the host starts a thread");
             assert!(
-                Instant::now() < deadline,
+                observed.upgrade().is_none(),
+                "the collector holds the storage"
+            );
+            sleep_ms(21);
+            assert!(
+                collector._sweeps.is_finished(),
                 "the collector outlived its storage"
             );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        });
     }
 }

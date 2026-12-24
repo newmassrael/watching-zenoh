@@ -696,12 +696,13 @@ const SCOUTING_TIMEOUT_DEFAULT_MS_U32: u32 = if SCOUTING_TIMEOUT_DEFAULT_MS > u3
 
 /// The defaults [`z_scout_options_default`] writes: the configuration's scouting timeout and
 /// what it scouts for, by default.
-static SCOUT_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::Defaults::of::<
+const SCOUT_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::defaults!(
     z_scout_options_t,
->(crate::option_defaults::image!(&[
-    crate::option_defaults::preset!(z_scout_options_t, timeout_ms: u32 = SCOUTING_TIMEOUT_DEFAULT_MS_U32),
-    crate::option_defaults::preset!(z_scout_options_t, what: z_what_t = SCOUTING_WHAT_DEFAULT as z_what_t),
-]));
+    &[
+        crate::option_defaults::preset!(z_scout_options_t, timeout_ms: u32 = SCOUTING_TIMEOUT_DEFAULT_MS_U32),
+        crate::option_defaults::preset!(z_scout_options_t, what: z_what_t = SCOUTING_WHAT_DEFAULT as z_what_t),
+    ]
+);
 
 /// Default scout options (pico `z_scout_options_default`) — the same values
 /// pico's config defaults carry, so the options form and the config form agree.
@@ -711,7 +712,7 @@ static SCOUT_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults
 #[no_mangle]
 pub unsafe extern "C" fn z_scout_options_default(options: *mut z_scout_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &SCOUT_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), SCOUT_DEFAULTS) };
 }
 
 /// What a scout reads from a pico config: each key's value, or pico's default for it.
@@ -772,14 +773,14 @@ type LookupSockets = wz_capi_coop::scout::LookMembers<crate::coop_host::Multicas
 type LookupSockets = wz_capi_coop::scout_datagram::LookSocket<crate::coop_host::Datagram>;
 
 /// The calls of the sockets a session's lookup asks by ([`LookupSockets`]).
-pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
+pub(crate) const LOOKUP: wz_capi_coop::look_up::LookupPort =
     wz_capi_coop::look_up::LookupPort::of::<LookupSockets>();
 
 /// The place a session's lookup holds its sockets and its record in, which a region of the build
 /// has room for (`crate::session_places::engine_places`).
 #[cfg(any(wz_preset_regions, test))]
 pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
-    wz_capi_coop::look_up::lookup_place(&wz_capi_coop::look_up::LookupPort::of::<LookupSockets>());
+    wz_capi_coop::look_up::lookup_place_of::<LookupSockets>();
 
 /// The address and the interface a scout's `locator` names, read by the one reader of a `udp/`
 /// endpoint under the build's `endpoint-pair-rule`, as the session's links and groups are read
@@ -793,7 +794,8 @@ fn scouting_locator(locator: &str) -> Option<UdpEndpoint<'_>> {
         .map_err(|refused| {
             // Its cause in a word, so the log takes no `Debug` form of it.
             let why = refused.as_str();
-            wz_session_core::diag_warn!("scout: the locator {locator} is refused: {why}");
+            let shown = wz_session_core::endpoint::ShownEndpoint(locator);
+            wz_session_core::diag_warn!("scout: the locator {shown} is refused: {why}");
         })
         .ok()
 }
@@ -821,7 +823,7 @@ pub(crate) fn look_ask(
     let read = ScoutConfig::read(Some(cfg))?;
     let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
     Ok(wz_capi_coop::look_up::LookAsk {
-        port: &LOOKUP,
+        port: LOOKUP,
         scout: ScoutAsk::under(
             scouted_address(&locator),
             read.what,
@@ -1222,7 +1224,7 @@ mod tests {
     #[test]
     fn the_scout_default_is_written_by_its_row() {
         // SAFETY: the door fills a struct of its own type.
-        let bytes = crate::option_defaults::defaulted(&SCOUT_DEFAULTS, |at| unsafe {
+        let bytes = crate::option_defaults::defaulted(SCOUT_DEFAULTS, |at| unsafe {
             z_scout_options_default(at.cast());
         });
         // SAFETY: `bytes` holds the struct the door wrote, every field written.

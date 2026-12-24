@@ -58,7 +58,7 @@ use crate::ffi::{guarded, CClosure as FfiClosure};
 #[cfg(any(feature = "advanced", feature = "config-e2e"))]
 use crate::keyexpr::DeclaredKeyexpr;
 use crate::keyexpr::{keyexpr_str, wire_key_of};
-use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
 use crate::result::{
@@ -75,9 +75,8 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// message), a statement the engine does not carry out (a set of links) wz's
 /// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and so is a
 /// retry the engine cannot carry out for this publication on a link (a chain of fragments longer
-/// than the link's queue), and a publication to an engine built without the Push, and any other
-/// refusal the generic error. A blocking publication its
-/// link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
+/// than the link's queue), and a publication to an engine built without the Push. A blocking
+/// publication its link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
 /// pico's failed send too, the code pico's stream write answers when the stream did not take the
 /// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
 /// so is one a callback made that its link had no room for, which the reader may not wait for.
@@ -88,27 +87,35 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// that was gone or failed the write, is pico's failed send as well, the code pico's put answers
 /// where its link failed the send of its batch
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`).
+/// So is every other refusal, a publication its links' codec cannot encode among them: pico's write
+/// tells any failure of its send, its encoding's too, so
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`).
+#[inline]
 pub(crate) fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
-        Err(
-            FanoutError::HeldConduit
-            | FanoutError::Expired
-            | FanoutError::NoRoom
-            | FanoutError::LinkLost,
-        ) => Z_ERR_TRANSPORT_TX_FAILED,
+        Err(refused) => refused_code(refused),
+    }
+}
+
+/// [`publish_code`] of a publication that was refused, one body for the doors that answer it.
+#[cold]
+#[inline(never)]
+fn refused_code(refused: FanoutError) -> ZResult {
+    match refused {
         // A write to a set of nodes one of which nothing reached is sent to none, which its report
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
-        Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
+        FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached) => Z_OK,
         // Only a write that states a retry is answered so: its passes are spent and nothing took
         // it, which the program may act on where pico's congestion drop tells it nothing.
         #[cfg(feature = "publish-retry")]
-        Err(FanoutError::RetrySpent) => crate::result::ZEXT_ERR_BUSY,
-        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush) => {
+        FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
+        FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
-        Err(_) => Z_ERR_GENERIC,
+        _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -141,11 +148,12 @@ pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
 #[cfg(test)]
 mod publish_code_tests {
     use super::publish_code;
-    use crate::result::{Z_ERR_GENERIC, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
+    use crate::result::{Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
     use wz_capi_port::FanoutError;
 
     /// A publication dropped behind a held conduit answers pico's code for a failed send; one the
-    /// engine sent answers `Z_OK` whatever reached it, and any other refusal the generic error.
+    /// engine sent answers `Z_OK` whatever reached it, and a statement or a publication the engine does
+    /// not carry out wz's own code.
     #[test]
     fn a_drop_behind_a_held_conduit_answers_picos_failed_send() {
         assert_eq!(
@@ -154,10 +162,6 @@ mod publish_code_tests {
         );
         assert_eq!(publish_code(Ok(0)), Z_OK);
         assert_eq!(publish_code(Ok(2)), Z_OK);
-        assert_eq!(
-            publish_code(Err(FanoutError::ExceedsCapacity)),
-            Z_ERR_GENERIC
-        );
         assert_eq!(
             publish_code(Err(FanoutError::NotHonoured(
                 wz_capi_port::StatementNotHonoured::Links
@@ -174,6 +178,20 @@ mod publish_code_tests {
             publish_code(Err(FanoutError::NoPush)),
             crate::result::ZEXT_ERR_UNSUPPORTED,
             "an engine built without the Push does not carry out a publication"
+        );
+    }
+
+    /// A publication its links' codec cannot encode, a field past the protocol's bound or a
+    /// timestamp whose id names no clock, answers pico's code for a failed send: zenoh-pico's
+    /// write tells any failure of its send, its encoding among them, so
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`). Turned red by
+    /// an encoding failure left to the generic error.
+    #[test]
+    fn a_publication_its_codec_cannot_encode_answers_picos_failed_send() {
+        assert_eq!(
+            publish_code(Err(FanoutError::ExceedsCapacity)),
+            Z_ERR_TRANSPORT_TX_FAILED
         );
     }
 
@@ -1363,8 +1381,9 @@ fn wall_clock_ntp64() -> u64 {
 /// A program may register a clock and remove it while the session is open, so one session's stamps
 /// can come from both; the one last time given is what keeps them strictly increasing across that,
 /// as pico's keeps them across a clock that steps back. The session's advanced publisher stamps its
-/// samples through the same last time given, as pico's stamps them with this function, and the
-/// session's node clock learns every time given (`SessionTime`).
+/// samples through the same last time given, as pico's stamps them with this function. Where the
+/// session's node holds a clock, that last time is the clock's last stamp (`SessionTime`), so a time
+/// given is also past the times of other nodes the clock absorbed.
 #[no_mangle]
 pub unsafe extern "C" fn z_timestamp_new(
     ts: *mut z_timestamp_t,
@@ -1402,6 +1421,8 @@ fn session_stamp(
     zid: [u8; crate::zid::Z_ID_SIZE],
     ts: &mut z_timestamp_t,
 ) -> ZResult {
+    #[cfg(any(feature = "advanced", feature = "clock-source"))]
+    use crate::last_timestamp::Reading;
     // The session's node clock, lent for the call by the engine that keeps it.
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
     let clock = engine.node_clock().view();
@@ -1412,15 +1433,16 @@ fn session_stamp(
     // program chose.
     #[cfg(feature = "clock-source")]
     let reading = if wz_node_time::instruments::clocks().is_empty() {
-        Some(wall_clock_ntp64())
+        Some(Reading::Read(wall_clock_ntp64()))
     } else {
-        clock_reading(clock)
+        clock_reading(clock).map(Reading::Stamped)
     };
-    #[cfg(not(feature = "clock-source"))]
-    let reading = Some(wall_clock_ntp64());
-    // The node clock learns every time the session gives, where the session has one.
+    #[cfg(all(feature = "advanced", not(feature = "clock-source")))]
+    let reading = Some(Reading::Read(wall_clock_ntp64()));
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
-    let give = |reading| time.give_learned(reading, clock);
+    let give = |reading| time.give_by(reading, clock);
+    #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
+    let reading = Some(wall_clock_ntp64());
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
     let give = |reading| time.give(reading);
     session_timestamp(reading, give, zid, ts)
@@ -1432,9 +1454,9 @@ fn session_stamp(
 /// pico's codes for a time that cannot be read and for a session with no greater time left to give,
 /// which write nothing. Written where the caller's timestamp lies rather than handed back, since a
 /// timestamp handed back had its id, which lies one byte in, moved into place byte by byte.
-fn session_timestamp(
-    reading: Option<u64>,
-    give: impl FnOnce(u64) -> Option<u64>,
+fn session_timestamp<R>(
+    reading: Option<R>,
+    give: impl FnOnce(R) -> Option<u64>,
     zid: [u8; crate::zid::Z_ID_SIZE],
     ts: &mut z_timestamp_t,
 ) -> ZResult {
@@ -1538,18 +1560,23 @@ mod session_timestamp_tests {
     }
 }
 
-/// A program's stamps (`z_timestamp_new`) and the session's advanced publisher's are one order:
-/// both pass through the session's last time given, which the node clock learns. The node clock is
+/// A program's stamps (`z_timestamp_new`) and the session's advanced publisher's are one order,
+/// which is the node clock's own until the session is given a history clock. The node clock is
 /// the advanced plane's in a build with `advanced-node-clock`.
 #[cfg(all(test, feature = "advanced", feature = "advanced-node-clock"))]
 mod one_session_time_tests {
+    use alloc::sync::Arc;
+    use core::ffi::c_void;
+    use core::sync::atomic::{AtomicU32, Ordering};
+
     use wz_node_time::node_clock::{NodeHlc, NodeHlcRef, TimestampingEnabled};
     use wz_session_core::epoch::{EpochSource, EpochUnavailable, SinceEpoch};
     use wz_session_core::ntp64::Ntp64;
+    use wz_session_core::publish_options::PublishError;
     use wz_session_core::WhatAmI;
 
     use super::{session_timestamp, z_timestamp_t};
-    use crate::last_timestamp::SessionTime;
+    use crate::last_timestamp::{HistoryClock, Reading, SessionTime};
 
     const ZID: [u8; crate::zid::Z_ID_SIZE] = [0x4b; crate::zid::Z_ID_SIZE];
 
@@ -1557,11 +1584,12 @@ mod one_session_time_tests {
     const CLOCK_SECS: u64 = 1_000_000;
 
     /// A clock of the program's that stands still, so every step forward is the clocks' order and
-    /// not time passing.
-    struct StandingClock;
+    /// not time passing, counting how often it is read.
+    struct StandingClock(Arc<AtomicU32>);
 
     impl EpochSource for StandingClock {
         fn try_since_epoch(&self) -> Result<SinceEpoch, EpochUnavailable> {
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(SinceEpoch {
                 secs: CLOCK_SECS,
                 nanos: 0,
@@ -1570,165 +1598,289 @@ mod one_session_time_tests {
     }
 
     fn node_clock() -> NodeHlc {
+        node_clock_counting(Arc::default())
+    }
+
+    fn node_clock_counting(reads: Arc<AtomicU32>) -> NodeHlc {
         NodeHlc::for_node_over_source_by(
             &ZID,
             WhatAmI::Peer,
             TimestampingEnabled::all(true),
-            StandingClock,
+            StandingClock(reads),
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
         .with_trusted_only_stamping(false)
     }
 
-    /// What `z_timestamp_new` gives for a clock that reads `reading`, on a session whose node
-    /// clock is `hlc`.
-    fn program(reading: Option<u64>, time: &SessionTime, hlc: NodeHlcRef<'_>) -> u64 {
+    /// The word of the instant the node clock stands at.
+    fn standing() -> u64 {
+        Ntp64::from_unix(CLOCK_SECS, 0).as_word()
+    }
+
+    /// What `z_timestamp_new` answers for `reading`, on a session whose node clock is `hlc`: the
+    /// time given, or the code.
+    fn answered(
+        reading: Reading,
+        time: &SessionTime,
+        hlc: NodeHlcRef<'_>,
+    ) -> Result<u64, crate::result::ZResult> {
         let mut given = z_timestamp_t {
             valid: false,
             id: crate::zid::z_id_t::empty(),
             time: 0,
         };
-        assert_eq!(
-            session_timestamp(
-                reading,
-                |reading| time.give_learned(reading, hlc),
-                ZID,
-                &mut given
-            ),
-            crate::result::Z_OK,
-            "the program is given a time"
-        );
-        given.time
+        let give = |reading| time.give_by(reading, hlc);
+        match session_timestamp(Some(reading), give, ZID, &mut given) {
+            crate::result::Z_OK => Ok(given.time),
+            code => Err(code),
+        }
     }
 
-    /// What the advanced publisher stamps a sample with: the node clock's proposal, as the
-    /// composite takes it, ordered as the pico plane orders it. Both words, the proposal first.
-    fn sample(hlc: NodeHlcRef<'_>, time: &SessionTime) -> (u64, u64) {
-        let proposed = hlc.stamp().expect("a clock under `always` stamps").time;
-        let given = time
-            .order_data_stamp(proposed, hlc)
-            .expect("the session has time left");
-        (proposed, given)
+    /// The program's stamp from a wall clock that reads `wall`.
+    fn program(wall: u64, time: &SessionTime, hlc: NodeHlcRef<'_>) -> u64 {
+        answered(Reading::Read(wall), time, hlc).expect("the program is given a time")
+    }
+
+    /// The program's stamp from a registered clock, read through the node clock.
+    fn registered(time: &SessionTime, hlc: NodeHlcRef<'_>) -> u64 {
+        let stamp = hlc.clock_stamp().expect("the node holds a clock").time;
+        answered(Reading::Stamped(stamp), time, hlc).expect("the program is given a time")
+    }
+
+    /// What the advanced publisher stamps a sample with.
+    fn sample(time: &SessionTime, hlc: NodeHlcRef<'_>) -> u64 {
+        time.history_stamp(hlc).expect("the session has time left")
+    }
+
+    /// A history clock that reads the seconds its context is.
+    fn history_at(secs: usize) -> Option<HistoryClock> {
+        unsafe extern "C" fn read(secs: *mut u64, nanos: *mut u32, at: *mut c_void) -> i8 {
+            // SAFETY: the library hands writable places.
+            unsafe {
+                *secs = at as usize as u64;
+                *nanos = 0;
+            }
+            0
+        }
+        // SAFETY: the read takes its context as a number and may be called from any thread.
+        Some(unsafe { HistoryClock::new(read, core::ptr::without_provenance_mut(secs)) })
+    }
+
+    /// The word of the instant a history clock at `secs` reads.
+    fn history_word(secs: usize) -> u64 {
+        Ntp64::from_unix(secs as u64, 0).as_word()
     }
 
     /// A session that already gave the greatest time there is refuses a sample, as pico refuses
-    /// the put whose `z_timestamp_new` failed.
+    /// the put whose `z_timestamp_new` failed, and refuses the program from either clock.
     #[test]
     fn a_session_with_no_time_left_refuses_a_sample() {
         let node = node_clock();
         let hlc = node.view();
         let time = SessionTime::new();
-        assert_eq!(program(Some(u64::MAX), &time, hlc), u64::MAX);
-        let proposed = hlc.stamp().expect("a clock under `always` stamps").time;
+        assert_eq!(program(u64::MAX, &time, hlc), u64::MAX);
         assert_eq!(
-            time.order_data_stamp(proposed, hlc),
-            Err(wz_session_core::publish_options::PublishError::TimestampExhausted)
+            time.history_stamp(hlc),
+            Err(PublishError::TimestampExhausted)
         );
+        let refused = Err(crate::result::Z_ERR_TIMESTAMP_GENERATION_FAILED);
+        let stamp = hlc.clock_stamp().expect("the node holds a clock").time;
+        assert_eq!(answered(Reading::Stamped(stamp), &time, hlc), refused);
+        assert_eq!(answered(Reading::Read(1), &time, hlc), refused);
     }
 
     /// A program stamp from the wall clock, a sample, a program stamp from the node clock (a
     /// registered clock is read through it), the wall clock again far behind once the clock is
-    /// removed, and a sample: each strictly after the one before, and each sample is the node
-    /// clock's own proposal, because the clock learned every program stamp before it.
+    /// removed, and a sample: each strictly after the one before; a wall clock ahead of them all
+    /// is given as it reads.
     #[test]
     fn a_programs_and_a_publishers_stamps_are_one_order_across_a_change_of_clock() {
         let node = node_clock();
         let hlc = node.view();
         let time = SessionTime::new();
-        let clock = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
-        let within_bound = hlc.max_delta_word().expect("the node holds a clock") / 2;
-
-        let p1 = program(Some(clock + within_bound), &time, hlc);
-        assert_eq!(p1, clock + within_bound, "the wall clock, as it reads");
-        let (proposed, d1) = sample(hlc, &time);
-        assert!(
-            proposed > p1,
-            "the node clock learned the program's stamp: {proposed} after {p1}"
-        );
-        assert_eq!(d1, proposed, "and the sample carries the clock's own time");
-
-        let p2 = program(hlc.clock_stamp().map(|stamp| stamp.time), &time, hlc);
-        assert!(
-            p2 > d1,
-            "the node clock read for the program: {p2} after {d1}"
-        );
-
-        let p3 = program(Some(clock - 3_600 * (1u64 << 32)), &time, hlc);
-        assert_eq!(p3, p2 + 1, "the wall clock is behind: the stamp goes on");
-        let (proposed, d2) = sample(hlc, &time);
-        assert!(
-            proposed > p3,
-            "the node clock learned that stamp too: {proposed} after {p3}"
-        );
-        assert_eq!(d2, proposed);
+        let ahead = standing() + 0x1234_5677;
+        assert_eq!(program(ahead, &time, hlc), ahead, "as the clock reads");
+        assert_eq!(sample(&time, hlc), ahead + 1);
+        assert_eq!(registered(&time, hlc), ahead + 2);
+        let behind = standing() - 3_600 * (1u64 << 32);
+        assert_eq!(program(behind, &time, hlc), ahead + 3);
+        assert_eq!(sample(&time, hlc), ahead + 4);
+        assert_eq!(program(ahead + 9, &time, hlc), ahead + 9);
     }
 
-    /// A time the node clock cannot learn (further ahead of its reading than it accepts) still
-    /// orders the next sample: the last time given steps in where the clock could not.
+    /// A time the node's clock absorbed from another node is behind every stamp the session gives
+    /// after it, whichever clock the stamp is read from. Turned red by a program's stamp given
+    /// beside the node clock's word and not by it.
     #[test]
-    fn a_sample_after_a_stamp_the_clock_could_not_learn_still_comes_after_it() {
+    fn a_stamp_is_past_a_time_the_node_learned() {
+        let within_bound = node_clock().max_delta_word().expect("a clock has a bound") / 2;
+        let stampers: [fn(&SessionTime, NodeHlcRef<'_>) -> u64; 3] = [
+            |time, hlc| program(standing(), time, hlc),
+            registered,
+            sample,
+        ];
+        for stamper in stampers {
+            let node = node_clock();
+            let hlc = node.view();
+            let learned = standing() + within_bound;
+            assert_eq!(hlc.absorb_word(learned), Some(true));
+            assert!(stamper(&SessionTime::new(), hlc) > learned);
+        }
+    }
+
+    /// A stamp reads the node's clock at most once: none for a program's from the wall clock, one
+    /// for a registered clock's and for a sample. Turned red by a stamp the clock learns by
+    /// reading its source again.
+    #[test]
+    fn a_stamp_reads_the_clock_once() {
+        let reads = Arc::new(AtomicU32::new(0));
+        let node = node_clock_counting(Arc::clone(&reads));
+        let hlc = node.view();
+        let time = SessionTime::new();
+        let taken = || reads.swap(0, Ordering::Relaxed);
+        let _ = program(standing() + 200, &time, hlc);
+        assert_eq!(taken(), 0, "the wall clock was read by the program's door");
+        let _ = registered(&time, hlc);
+        assert_eq!(taken(), 1);
+        let _ = sample(&time, hlc);
+        assert_eq!(taken(), 1);
+    }
+
+    /// A history clock behind the node's: a session that gave no time stamps its samples as that
+    /// clock reads, whatever the node's clock learned meanwhile; a session that gave one goes on
+    /// from it. Turned red by a history clock's reading given by the node clock, or by an order
+    /// begun again at the setting.
+    #[test]
+    fn a_history_clock_behind_the_nodes_is_pulled_only_by_what_the_session_gave() {
+        let node = node_clock();
+        let hlc = node.view();
+        let within_bound = hlc.max_delta_word().expect("a clock has a bound") / 2;
+        assert_eq!(hlc.absorb_word(standing() + within_bound), Some(true));
+        let fresh = SessionTime::new();
+        fresh.set_history_clock(history_at(10), hlc);
+        assert_eq!(sample(&fresh, hlc), history_word(10));
+        assert_eq!(sample(&fresh, hlc), history_word(10) + 1);
+        assert_eq!(hlc.absorb_word(standing() + within_bound + 9), Some(true));
+        fresh.set_history_clock(history_at(11), hlc);
+        assert_eq!(sample(&fresh, hlc), history_word(11));
+
+        let given = SessionTime::new();
+        let before = program(standing(), &given, hlc);
+        given.set_history_clock(history_at(10), hlc);
+        let after = sample(&given, hlc);
+        assert!(after > before, "{after} after {before}");
+    }
+
+    /// A history clock far ahead of the node's: the session's stamps go on from it, set and
+    /// unset, and the node's own clock, which does not accept a time so far ahead, stays where it
+    /// is. Turned red by a history clock's reading that moves the node clock, or an unsetting that
+    /// forgets the last time given.
+    #[test]
+    fn a_history_clock_far_ahead_orders_the_session_and_not_the_node() {
         let node = node_clock();
         let hlc = node.view();
         let time = SessionTime::new();
-        let clock = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
-        let beyond_bound = hlc.max_delta_word().expect("the node holds a clock") * 4;
-
-        let p1 = program(Some(clock + beyond_bound), &time, hlc);
-        let (proposed, d1) = sample(hlc, &time);
-        assert!(proposed < p1, "the clock did not learn it: {proposed} {p1}");
-        assert_eq!(d1, p1 + 1);
+        let far = CLOCK_SECS as usize * 2;
+        time.set_history_clock(history_at(far), hlc);
+        assert_eq!(sample(&time, hlc), history_word(far));
+        assert_eq!(program(standing(), &time, hlc), history_word(far) + 1);
+        assert_eq!(registered(&time, hlc), history_word(far) + 2);
+        time.set_history_clock(None, hlc);
+        assert_eq!(sample(&time, hlc), history_word(far) + 3);
+        let own = hlc.clock_stamp().expect("the node holds a clock").time;
+        assert!(own < history_word(far), "the node's own: {own}");
     }
 
-    /// A program and a publisher stamping one session from threads of their own are each given
-    /// times no other stamp of the session has, and each thread's own go forward, in every
-    /// schedule of the two within the model checker's bound. The search must reach more than one
-    /// schedule, or the session's time was not held under a lock the model switches at.
+    /// Run `threads`, each a list of stamps in its order, on threads of a model's run over one
+    /// session: every stamp of all is distinct, and each thread's go forward.
     #[cfg(feature = "model")]
-    #[test]
-    fn programs_and_publishers_on_threads_are_given_distinct_increasing_times() {
-        use alloc::sync::Arc;
+    fn stamps_of_threads_are_one_order(
+        search: wz_host_sync::model::Search,
+        threads: [fn(NodeHlcRef<'_>, &SessionTime) -> alloc::vec::Vec<u64>; 2],
+    ) -> usize {
         use alloc::vec::Vec;
         use wz_platform::sync::Lock;
-        const EACH: usize = 2;
-        let runs = wz_host_sync::model::check_with(wz_host_sync::model::Search::default(), || {
+        wz_host_sync::model::check_with(search, move || {
             let node = Arc::new(node_clock());
             let time = Arc::new(SessionTime::new());
-            let wall = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
-            let start = |stamp: fn(NodeHlcRef<'_>, &SessionTime, u64) -> u64| {
+            let threads = threads.map(|stamps| {
                 let (node, time) = (Arc::clone(&node), Arc::clone(&time));
                 let given = Arc::new(Lock::new(Vec::new()));
                 let kept = Arc::clone(&given);
                 let thread = wz_host_sync::spawn_fn(move || {
-                    for _ in 0..EACH {
-                        let stamped = stamp(node.view(), &time, wall);
-                        kept.with(|kept| kept.push(stamped));
-                    }
+                    let stamped = stamps(node.view(), &time);
+                    kept.with(|kept| *kept = stamped);
                 })
                 .expect("a thread of the model");
                 (thread, given)
-            };
-            let threads = [
-                start(|hlc, time, wall| program(Some(wall), time, hlc)),
-                start(|hlc, time, _| sample(hlc, time).1),
-            ];
+            });
             let mut all = Vec::new();
             for (thread, given) in threads {
                 thread.join();
                 let mine = given.with(core::mem::take);
                 assert!(
                     mine.windows(2).all(|pair| pair[0] < pair[1]),
-                    "one thread's stamps go forward"
+                    "one thread's stamps go forward: {mine:x?}"
                 );
                 all.extend(mine);
             }
             all.sort_unstable();
             assert!(
                 all.windows(2).all(|pair| pair[0] < pair[1]),
-                "no two stamps of the session are the same time"
+                "no two stamps of the session are the same time: {all:x?}"
             );
-            assert_eq!(all.len(), 2 * EACH);
-        });
+            let last = all.last().copied().expect("the threads stamped");
+            let next = program(standing(), &time, node.view());
+            assert!(next > last, "a stamp after them all is past them all");
+        })
+    }
+
+    /// A program and a publisher stamping one session from threads of their own are each given
+    /// times no other stamp of the session has, and each thread's own go forward, in every
+    /// schedule of the two within the model checker's bound. The search must reach more than one
+    /// schedule, or the session's time was not a word the model switches at.
+    #[cfg(feature = "model")]
+    #[test]
+    fn programs_and_publishers_on_threads_are_given_distinct_increasing_times() {
+        let runs = stamps_of_threads_are_one_order(
+            wz_host_sync::model::Search::default(),
+            [
+                |hlc, time| {
+                    alloc::vec![
+                        program(standing(), time, hlc),
+                        program(standing(), time, hlc)
+                    ]
+                },
+                |hlc, time| alloc::vec![sample(time, hlc), sample(time, hlc)],
+            ],
+        );
+        assert!(runs > 1, "the search reached one schedule only");
+    }
+
+    /// A history clock set while a program stamps on another thread: the times given before,
+    /// during and after the setting are one order, though the setting moves the last time given
+    /// from the node clock's word to the session's. Turned red by `apart` said after `gave` is
+    /// read, by `gave` said after `apart` is read, and by a stamp apart given with no lock.
+    #[cfg(feature = "model")]
+    #[test]
+    fn a_history_clock_set_beside_a_stamping_program_keeps_one_order() {
+        let runs = stamps_of_threads_are_one_order(
+            wz_host_sync::model::Search::default(),
+            [
+                |hlc, time| {
+                    alloc::vec![
+                        program(standing(), time, hlc),
+                        program(standing(), time, hlc),
+                        registered(time, hlc)
+                    ]
+                },
+                |hlc, time| {
+                    time.set_history_clock(history_at(10), hlc);
+                    alloc::vec![sample(time, hlc), program(standing(), time, hlc)]
+                },
+            ],
+        );
         assert!(runs > 1, "the search reached one schedule only");
     }
 }
@@ -1854,14 +2006,13 @@ static ADVANCED_DELETE_SEND: SendFacts = SendFacts {
 pub(crate) const PUBLISHER_PUT_SET: &[Preset] = &[];
 
 /// The defaults [`z_publisher_put_options_default`] writes.
-static PUBLISHER_PUT_DEFAULTS: Defaults =
-    Defaults::of::<z_publisher_put_options_t>(image!(PUBLISHER_PUT_SET));
+const PUBLISHER_PUT_DEFAULTS: Defaults = defaults!(z_publisher_put_options_t, PUBLISHER_PUT_SET);
 
 /// Fill default publisher-put options (pico `z_publisher_put_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_put_options_default(options: *mut z_publisher_put_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_PUT_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_PUT_DEFAULTS) };
 }
 
 // --- publisher -------------------------------------------------------------
@@ -1912,22 +2063,27 @@ pub(crate) trait PicoLevels: Sized {
     unsafe fn declared_by(options: *const z_publisher_options_t) -> Result<Self, ZResult>;
 }
 
-/// The levels `z_publisher_options_default` writes, read through the conversions a program's are
-/// read through, so the defaults are stated once, as the C values the options carry.
-const PICO_LEVELS: QosLevels = match (
-    crate::qos::congestion_of(crate::qos::Z_CONGESTION_CONTROL_DROP),
-    crate::qos::priority_of(crate::qos::Z_PRIORITY_DEFAULT),
-    crate::qos::reliability_of(Z_RELIABILITY_RELIABLE),
-) {
-    (Ok(congestion_control), Ok(priority), Ok(reliability)) => QosLevels {
-        congestion_control,
-        priority,
-        is_express: false,
-        reliability,
-        destination: crate::locality::default_locality!("local-subscriber"),
-    },
-    _ => panic!("pico's defaults are values of its enums"),
+/// The levels `z_publisher_options_default` writes, as a publish carries them.
+const PICO_LEVELS: QosLevels = QosLevels {
+    congestion_control: wz_session_core::qos::CongestionControl::Drop,
+    priority: wz_session_core::qos::Priority::DEFAULT,
+    is_express: false,
+    reliability: Reliability::Reliable,
+    destination: crate::locality::default_locality!("local-subscriber"),
 };
+// Each is what the C value the default door writes reads as.
+const _: () = assert!(
+    matches!(
+        crate::qos::congestion_of(crate::qos::Z_CONGESTION_CONTROL_DROP),
+        Ok(wz_session_core::qos::CongestionControl::Drop)
+    ) && matches!(
+        crate::qos::priority_of(crate::qos::Z_PRIORITY_DEFAULT),
+        Ok(wz_session_core::qos::Priority::DEFAULT)
+    ) && matches!(
+        crate::qos::reliability_of(Z_RELIABILITY_RELIABLE),
+        Ok(Reliability::Reliable)
+    )
+);
 
 impl PicoLevels for QosLevels {
     #[inline(never)]
@@ -2509,18 +2665,19 @@ impl WriteFilter {
     /// the encoding it was declared with kept; nothing changes where `change` refuses them, and
     /// its code is answered. `change` is handed whether the publisher is addressed to one node.
     /// Settings `change` leaves as they were change nothing. Otherwise the plain form its filter's
-    /// row keeps, worked out from the settings it was declared with, is withdrawn before the word
-    /// is stored, so a bare write made once this returns goes the general way with the new ones,
-    /// and one in flight is sent wholly with those it read.
+    /// row keeps, worked out from the settings before, is withdrawn before the word is stored, and
+    /// stated again from the word once it is ([`Self::follow_plain`]), so a bare write made once
+    /// this returns is planned with the new ones, and one in flight is sent wholly with those it
+    /// read or goes the general way.
     ///
-    /// Every step is made under one hold of its session (`WriteFilter::change`): the record read
-    /// and made, the plain form withdrawn, the word stored, and a changed destination told to the
-    /// filter's row, which its matching listeners and its status count by; a write reads its reach
-    /// in the word and the engine judges it by that reach
-    /// (`wz_session_core::filter_verdicts::FilterVerdicts::way`). Two changes on two threads are
-    /// so made one after the other, and the row ends at the destination the word ends at. A change
-    /// of its metadata stores the word under the record's lock alone, so the word is stored only
-    /// over the word the change read, and read again where it moved. The record is made at the
+    /// Every step up to that restating is made under one hold of its session
+    /// (`WriteFilter::change`): the record read and made, the plain form withdrawn, the word
+    /// stored, and a changed destination told to the filter's row, which its matching listeners
+    /// and its status count by; a write reads its reach in the word and the engine judges it by
+    /// that reach (`wz_session_core::filter_verdicts::FilterVerdicts::way`). Two changes on two
+    /// threads are so made one after the other, and the row ends at the destination the word ends
+    /// at. A change of its metadata stores the word under the record's lock alone, so the word is
+    /// stored only over the word the change read, and read again where it moved. The record is made at the
     /// first change that needs one, which is refused where the session has no room for it.
     /// Refused with `Z_ERR_GENERIC` for a publisher of a closed session, as its row is.
     #[cfg(feature = "publisher-settings")]
@@ -2529,21 +2686,48 @@ impl WriteFilter {
         engine: &crate::session::EngineHold,
         change: impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
     ) -> Result<(), ZResult> {
-        self.change(engine, |held| match self.change_held(held, &change) {
-            Ok(reach) => (Ok(()), reach),
-            Err(code) => (Err(code), None),
-        })
-        .unwrap_or(Err(Z_ERR_GENERIC))
+        let changed = self
+            .change(engine, |held| match self.change_held(held, &change) {
+                Ok(Some(reach)) => (Ok(true), reach),
+                Ok(None) => (Ok(false), None),
+                Err(code) => (Err(code), None),
+            })
+            .unwrap_or(Err(Z_ERR_GENERIC))?;
+        if changed {
+            self.follow_plain(engine);
+        }
+        Ok(())
     }
 
-    /// [`Self::change_settings`] under the hold `held` is lent under: the destination its
-    /// filter's row is to be reached to where the change moved it.
+    /// Have the plain form its filter's row keeps follow what the publisher sends its writes with
+    /// now: stated again from the levels its word holds, and none where a bare write carries more
+    /// than those levels (`PublisherBits::says_more`) or the encoding it was declared with. What
+    /// every change of its settings and of its metadata ends with, under a hold of its own past
+    /// the reach the change told its row, which lets go of the form. The word is read under that
+    /// hold, so of two changes at once the last to end leaves the form of what both stored.
+    #[cfg(feature = "publisher-settings")]
+    fn follow_plain(&self, engine: &crate::session::EngineHold) {
+        // A session closed meanwhile keeps no row, and no form to follow.
+        let _ = self.change(engine, |held| {
+            let bits = PublisherBits(self.word_held(held).load(Ordering::Relaxed));
+            if bits.says_more() || bits.encoding().is_some() {
+                held.withdraw_plain();
+            } else {
+                held.state_plain();
+            }
+            ((), None)
+        });
+    }
+
+    /// [`Self::change_settings`] under the hold `held` is lent under: `None` where `change` left
+    /// the settings as they were, else the destination its filter's row is to be reached to,
+    /// where the change moved it.
     #[cfg(feature = "publisher-settings")]
     fn change_held(
         &self,
         held: &crate::session::HeldFilter<'_>,
         change: &impl Fn(LiveSettings, bool) -> Result<LiveSettings, ZResult>,
-    ) -> Result<Option<wz_session_core::locality::Locality>, ZResult> {
+    ) -> Result<Option<Option<wz_session_core::locality::Locality>>, ZResult> {
         let addressed = held.addressed();
         let word = self.word_held(held);
         let mut seen = self.sends_held(held);
@@ -2589,7 +2773,8 @@ impl WriteFilter {
             };
             if stored {
                 let destination = levels.destination;
-                return Ok((destination != seen.bits.levels().destination).then_some(destination));
+                let moved = destination != seen.bits.levels().destination;
+                return Ok(Some(moved.then_some(destination)));
             }
             seen = self.sends_held(held);
         }
@@ -2662,8 +2847,9 @@ impl WriteFilter {
 
     /// Send every write from the next on with what `change` makes of its metadata; nothing changes
     /// where the change is refused, and its code is answered. Every refusal is met before a byte is
-    /// copied. The plain form its filter's row keeps is withdrawn before the change is seen, as a
-    /// change of its settings withdraws it ([`Self::change_settings`]).
+    /// copied. The plain form its filter's row keeps follows the change once it is made
+    /// ([`Self::follow_plain`]): none while its record says anything, and the one of its levels
+    /// again once it says nothing.
     #[cfg(feature = "publisher-metadata")]
     fn change_metadata(
         &self,
@@ -2677,7 +2863,6 @@ impl WriteFilter {
         // SAFETY: it fits the room, which stands for the publisher's life, and its bytes are the
         // caller's or the record's own.
         unsafe { changing.write(change) };
-        self.keep_plain(engine, None);
         changing.end(|fields| {
             if fields.says() {
                 word.fetch_or(RECORDS, Ordering::Relaxed);
@@ -2685,6 +2870,7 @@ impl WriteFilter {
                 word.fetch_and(!RECORDS, Ordering::Relaxed);
             }
         });
+        self.follow_plain(engine);
         Ok(())
     }
 }
@@ -3246,6 +3432,20 @@ pub(crate) mod send_rows {
         HANDED.with(|handed| handed.set(facts));
     }
 
+    std::thread_local! {
+        static KEPT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A bare put was sent from its publisher's plan (`super::bare_put`).
+    pub(super) fn keep() {
+        KEPT.with(|kept| kept.set(kept.get() + 1));
+    }
+
+    /// How many bare puts of this thread were sent from their publisher's plan.
+    pub(crate) fn kept() -> usize {
+        KEPT.with(Cell::get)
+    }
+
     /// The row last handed to the write family's body, null before any.
     pub(crate) fn handed() -> *const SendFacts {
         HANDED.with(Cell::get)
@@ -3326,14 +3526,14 @@ mod put_options_tests {
         parts.sent_attachment().ok().flatten().map(<[u8]>::to_vec)
     }
 
-    /// A publisher's put with no options goes through the write family's one body with its row,
-    /// reads no options row there, and answers as one with the default options does: refused for
+    /// A publisher's put with no options that no plan sends goes through the write family's one body
+    /// with its row, reads no options row there, and answers as one with the default options does: refused for
     /// no publisher with its payload spent first, and for no payload. Turned red by a put with no
     /// options that reads an options row (`SendParts::of` taking from NULL options), or one sent by
     /// a body of its own (it hands the one body no row).
     #[test]
     fn a_publisher_put_with_no_options_reads_no_options() {
-        use super::send_rows::{handed, last};
+        use super::send_rows::{handed, kept, last};
         use super::z_publisher_put;
         use crate::result::Z_ERR_NULL;
         // SAFETY: each options struct is a live local its door filled; each moved value is moved
@@ -3374,6 +3574,7 @@ mod put_options_tests {
                 core::ptr::from_ref(&PUT_SEND),
                 "no options row is read"
             );
+            assert_eq!(kept(), 0, "no plan sends what names no publisher");
             assert_eq!(
                 z_publisher_put(core::ptr::null(), core::ptr::null_mut(), core::ptr::null()),
                 Z_ERR_NULL,
@@ -3639,7 +3840,7 @@ mod put_options_tests {
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            let put = defaulted(&PUT_DEFAULTS, |at| z_put_options_default(at.cast()));
+            let put = defaulted(PUT_DEFAULTS, |at| z_put_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_put_options_t| {
                 want.congestion_control = Z_CONGESTION_CONTROL_DROP;
                 want.priority = Z_PRIORITY_DEFAULT;
@@ -3654,7 +3855,7 @@ mod put_options_tests {
             });
             assert_eq!(put, want, "pico's put defaults");
 
-            let del = defaulted(&DELETE_DEFAULTS, |at| z_delete_options_default(at.cast()));
+            let del = defaulted(DELETE_DEFAULTS, |at| z_delete_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_delete_options_t| {
                 want.congestion_control = Z_CONGESTION_CONTROL_DROP;
                 want.priority = Z_PRIORITY_DEFAULT;
@@ -3669,7 +3870,7 @@ mod put_options_tests {
             });
             assert_eq!(del, want, "pico's delete defaults");
 
-            let publisher = defaulted(&PUBLISHER_DEFAULTS, |at| {
+            let publisher = defaulted(PUBLISHER_DEFAULTS, |at| {
                 z_publisher_options_default(at.cast());
             });
             let want = zeroed_with(|want: &mut z_publisher_options_t| {
@@ -3686,13 +3887,13 @@ mod put_options_tests {
             });
             assert_eq!(publisher, want, "pico's publisher defaults");
 
-            let options = defaulted(&PUBLISHER_PUT_DEFAULTS, |at| {
+            let options = defaulted(PUBLISHER_PUT_DEFAULTS, |at| {
                 z_publisher_put_options_default(at.cast());
             });
             let want = zeroed_with(|_: &mut z_publisher_put_options_t| {});
             assert_eq!(options, want, "every publisher put option null");
 
-            let options = defaulted(&PUBLISHER_DELETE_DEFAULTS, |at| {
+            let options = defaulted(PUBLISHER_DELETE_DEFAULTS, |at| {
                 z_publisher_delete_options_default(at.cast());
             });
             let want = zeroed_with(|_: &mut z_publisher_delete_options_t| {});
@@ -3706,7 +3907,7 @@ mod put_options_tests {
     /// left out, or one laid at another level's field.
     #[test]
     fn a_levels_default_lies_where_its_row_reads_it() {
-        use crate::option_defaults::{defaulted, image, write_defaults, Defaults};
+        use crate::option_defaults::{defaulted, defaults, write_defaults, Defaults};
         use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
 
         #[repr(C)]
@@ -3727,10 +3928,10 @@ mod put_options_tests {
             #[cfg(feature = "locality-options-sub")]
             destination: core::mem::offset_of!(Shuffled, destination),
         };
-        static ROW: Defaults = Defaults::of::<Shuffled>(image!(&FACTS.defaults()));
+        const ROW: Defaults = defaults!(Shuffled, &FACTS.defaults());
 
         // SAFETY: the door hands the writer a buffer of the row's size and more.
-        let bytes = defaulted(&ROW, |at| unsafe { write_defaults(at, &ROW) });
+        let bytes = defaulted(ROW, |at| unsafe { write_defaults(at, ROW) });
         // SAFETY: the bytes are a `Shuffled` the writer filled, every field written.
         let read = unsafe { bytes.as_ptr().cast::<Shuffled>().read_unaligned() };
         assert_eq!(read.own, 0, "a byte no level names is zero");
@@ -4886,15 +5087,14 @@ macro_rules! default_levels {
 
 /// The defaults [`z_put_options_default`] writes: pico's levels, where [`PUT_SEND`] reads
 /// them, over a null encoding, stamps and attachment.
-static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&PUT_LEVELS.defaults()));
+const PUT_DEFAULTS: Defaults = defaults!(z_put_options_t, &PUT_LEVELS.defaults());
 
 /// The defaults [`z_delete_options_default`] writes: pico's levels, where [`DELETE_SEND`]
 /// reads them, over null stamps.
-static DELETE_DEFAULTS: Defaults =
-    Defaults::of::<z_delete_options_t>(image!(&DELETE_LEVELS.defaults()));
+const DELETE_DEFAULTS: Defaults = defaults!(z_delete_options_t, &DELETE_LEVELS.defaults());
 
 /// The defaults [`z_publisher_delete_options_default`] writes: null stamps.
-static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
+const PUBLISHER_DELETE_DEFAULTS: Defaults = defaults!(z_publisher_delete_options_t);
 
 /// Fill default put options (pico `z_put_options_default`).
 ///
@@ -4903,7 +5103,7 @@ static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_o
 #[no_mangle]
 pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUT_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUT_DEFAULTS) };
 }
 
 /// Fill default delete options (pico `z_delete_options_default`).
@@ -4913,7 +5113,7 @@ pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
 #[no_mangle]
 pub unsafe extern "C" fn z_delete_options_default(options: *mut z_delete_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &DELETE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), DELETE_DEFAULTS) };
 }
 
 /// Fill default publisher-delete options (pico
@@ -4926,7 +5126,7 @@ pub unsafe extern "C" fn z_publisher_delete_options_default(
     options: *mut z_publisher_delete_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_DELETE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_DELETE_DEFAULTS) };
 }
 
 /// pico `z_reliability_t`, as wide as the target's C ABI makes it (`crate::c_enum`).
@@ -5131,17 +5331,6 @@ pub(crate) unsafe fn write_family(
         } else {
             Ok(None)
         };
-        // A publisher's put that brings nothing of its own is sent from the plan a take of its
-        // filter kept where one stands, before anything else of the write is judged: the plan
-        // stands for every answer those judgements give such a put (`publisher_kept`). Its options
-        // are null, so they move nothing in.
-        if let (WriteSource::Publisher(publisher), Ok(Some(buf))) = (source, &taken) {
-            if write.options.is_null() && stated.is_none() && matches!(retry.admitted(), Ok(None)) {
-                if let Some(sent) = publisher_kept(publisher, buf.flat().unwrap_or_default()) {
-                    return publish_code(sent);
-                }
-            }
-        }
         let parts = SendParts::of(write.options, write.facts);
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
@@ -5200,6 +5389,35 @@ pub(crate) unsafe fn write_family(
             ),
         }
     })
+}
+
+/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own, sent
+/// from the plan a take of its filter kept (`publisher_kept`), before the write is made the
+/// family's ([`write_family`]) and in the door's own frame: the plan stands for every answer the
+/// family's judgements give such a put. The payload is read where the program holds it and spent
+/// once the put is answered. `None`, with nothing sent and nothing spent, for what the family
+/// answers: no plan, no payload, or one of several pieces.
+///
+/// # Safety
+/// `publisher` is null or a live loan; `payload` as [`write_family`] requires a put's.
+#[inline(always)]
+unsafe fn bare_put(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+) -> Option<ZResult> {
+    if payload.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's: a live place of a payload, which nothing else reads or takes until the
+    // put is answered.
+    let held = unsafe { crate::bytes::bytes_ref(core::ptr::addr_of!((*payload)._this).cast()) }?;
+    // SAFETY: the caller's.
+    let sent = unsafe { publisher_kept(publisher, held.flat()?) }?;
+    #[cfg(test)]
+    send_rows::keep();
+    // SAFETY: the caller's payload, let go of once: its bytes were read above and not kept.
+    unsafe { crate::bytes::z_bytes_drop(payload) };
+    Some(publish_code(sent))
 }
 
 /// A bare put of the publisher at `publisher` sent from the plan a take of its filter kept
@@ -5516,7 +5734,7 @@ crate::locality::locality_option_field!(
 pub(crate) const PUBLISHER_SET: &[Preset] = &default_levels!(z_publisher_options_t);
 
 /// The defaults [`z_publisher_options_default`] writes.
-static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(image!(PUBLISHER_SET));
+const PUBLISHER_DEFAULTS: Defaults = defaults!(z_publisher_options_t, PUBLISHER_SET);
 
 /// Default publisher options (pico `z_publisher_options_default`,
 /// `vendor/zenoh-pico/src/api/api.c` @
@@ -5529,7 +5747,7 @@ static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(imag
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_options_default(options: *mut z_publisher_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_DEFAULTS) };
 }
 
 /// Declare a publisher (pico `z_declare_publisher`): a row of the one declaration body
@@ -5545,6 +5763,7 @@ pub unsafe extern "C" fn z_declare_publisher(
 ) -> ZResult {
     crate::door::declare(
         &PUBLISHER,
+        PUBLISHER_MOVES,
         zs,
         publisher.cast(),
         keyexpr,
@@ -5557,7 +5776,7 @@ pub unsafe extern "C" fn z_declare_publisher(
 pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
-    declare: crate::door::Declare::Entity(&PUBLISHER_FACTS),
+    declare: crate::door::Declare::Entity(PUBLISHER_FACTS),
     background: false,
 };
 
@@ -5565,16 +5784,18 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &publisher->_key, keyexpr),`),
 /// whose Interest ends by its id alone.
-pub(crate) static PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Publisher,
     retraction: crate::door::Retraction::ById,
     lends_key: true,
     door: crate::refusal::Door::WriteFilter,
-    ask: crate::door::AskOf::Filter {
-        ask: publisher_asks,
-        encoding: field_at!(z_publisher_options_t, encoding: *mut c_void),
-    },
+    encoding_at: crate::door::encoding_place(
+        field_at!(z_publisher_options_t, encoding: *mut c_void),
+    ),
 };
+
+/// A publisher's ask, handed by its doors beside their row.
+pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filter(publisher_asks);
 
 /// What a publisher's options ask of its session: the levels it sends every write with, remote
 /// alone for one addressed to `node` (`Z_EINVAL` where its destination admits no peer), its
@@ -5583,7 +5804,7 @@ pub(crate) static PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::Entit
 ///
 /// # Safety
 /// `options` is null or valid publisher options.
-unsafe fn publisher_asks<'k>(
+pub(crate) unsafe fn publisher_asks<'k>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
     handle: &crate::session::PicoSessionHandle,
@@ -5655,6 +5876,7 @@ pub(crate) unsafe fn declare_publisher_part(
     unsafe {
         crate::door::declare_read(
             &PUBLISHER_FACTS,
+            PUBLISHER_MOVES,
             session.handle,
             keyexpr,
             None,
@@ -5680,6 +5902,11 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
+    if options.is_null() {
+        if let Some(answer) = bare_put(publisher, payload) {
+            return answer;
+        }
+    }
     write_family(
         WriteSource::Publisher(publisher),
         payload,
@@ -5767,7 +5994,7 @@ pub unsafe extern "C" fn z_declare_subscriber(
     {
         // SAFETY: the caller's; null options state no set.
         unsafe {
-            crate::link_sets::zext_declare_subscriber(
+            crate::link_sets::subscriber_on(
                 zs,
                 subscriber,
                 keyexpr,
@@ -5781,6 +6008,7 @@ pub unsafe extern "C" fn z_declare_subscriber(
     {
         crate::door::declare(
             &SUBSCRIBER,
+            SUBSCRIBER_MOVES,
             zs,
             subscriber.cast(),
             keyexpr,
@@ -5813,6 +6041,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 ) -> ZResult {
     crate::door::declare(
         &BACKGROUND_SUBSCRIBER,
+        SUBSCRIBER_MOVES,
         zs,
         core::ptr::null_mut(),
         keyexpr,
@@ -5825,7 +6054,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),
+    declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
     background: false,
 };
 
@@ -5833,7 +6062,7 @@ pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow 
 pub(crate) static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),
+    declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
     background: true,
 };
 
@@ -5856,7 +6085,7 @@ pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or a subscriber's options.
-unsafe fn subscriber_order(
+pub(crate) unsafe fn subscriber_order(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &crate::session::EngineHold,
@@ -5882,13 +6111,17 @@ unsafe fn subscriber_order(
 /// and not the caller's key, which the record holds as long as it can retract.
 /// Under upstream's `entity-key-declaration` it is announced on that declaration, on a session
 /// that opened at that value ([`crate::door::EntityFacts::key_rule`]).
-pub(crate) static SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Subscriber,
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
-    ask: crate::door::AskOf::Listener(subscriber_order),
+    encoding_at: None,
 };
+
+/// A subscriber's order, handed by its doors beside their rows.
+pub(crate) const SUBSCRIBER_MOVES: crate::door::Moves =
+    crate::door::Moves::Listener(subscriber_order);
 
 // A build without the queryable and the liveliness planes orders a subscriber alone: the engine
 // names no callback of another kind, so this library links neither the refusal of another kind nor

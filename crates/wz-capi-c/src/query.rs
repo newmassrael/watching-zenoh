@@ -49,7 +49,7 @@ use crate::abi::{
 use crate::bytes::{BytesState, Outbound, Payload};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::{keyexpr_str, KeyexprState};
-use crate::option_defaults::{image, preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::publisher::{ZC_LOCALITY_ANY, Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DATA};
 use crate::reply_keyexpr::{parameters_has_anyke, reply_keyexpr_is_covered};
 use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
@@ -885,14 +885,17 @@ const _: () = {
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_options_default(this_: *mut z_queryable_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &QUERYABLE_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), QUERYABLE_DEFAULTS) };
 }
 
 /// The defaults [`z_queryable_options_default`] writes: not complete, any origin.
-static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(image!(&[preset!(
+const QUERYABLE_DEFAULTS: Defaults = defaults!(
     z_queryable_options_t,
-    allowed_origin: c_int = ZC_LOCALITY_ANY
-)]));
+    &[preset!(
+        z_queryable_options_t,
+        allowed_origin: c_int = ZC_LOCALITY_ANY
+    )]
+);
 
 /// Both fields of a `z_queryable_options_t`, resolved, with upstream's defaults
 /// standing in for a NULL pointer, or `Z_EINVAL` for an origin the enum does not name.
@@ -1513,18 +1516,37 @@ pub struct z_query_reply_options_t {
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_options_default(this_: *mut z_query_reply_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &REPLY_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), REPLY_DEFAULTS) };
 }
 
 /// The defaults [`z_query_reply_options_default`] writes: a reply's levels, BLOCK and data
 /// priority, over null pointers and no express.
-static REPLY_DEFAULTS: Defaults = Defaults::of::<z_query_reply_options_t>(image!(&[
-    preset!(
-        z_query_reply_options_t,
-        congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
-    ),
-    preset!(z_query_reply_options_t, priority: c_int = Z_PRIORITY_DATA),
-]));
+const REPLY_DEFAULTS: Defaults = defaults!(
+    z_query_reply_options_t,
+    &[
+        preset!(
+            z_query_reply_options_t,
+            congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
+        ),
+        preset!(z_query_reply_options_t, priority: c_int = Z_PRIORITY_DATA),
+    ]
+);
+
+/// Whether zenoh-c refuses a reply at `ke` under `timestamp` to `query`, which it answers
+/// `Z_EGENERIC` as every failed reply (`zenoh-c/src/queryable.rs` @
+/// `if let Err(e) = reply.wait() {`): zenoh's reply bails for a key outside the query's
+/// (`zenoh/src/api/queryable.rs` @
+/// `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`), and a
+/// timestamp whose id names no clock is one upstream's cannot hold and no peer can read
+/// (`TimestampZid::names_a_clock`).
+fn reply_is_refused(
+    query: &QueryMarshal,
+    ke: &str,
+    timestamp: Option<&wz_session_core::sample::TimestampHint>,
+) -> bool {
+    !reply_keyexpr_is_covered(query.keyexpr.text(), ke, query.anyke)
+        || timestamp.is_some_and(|stamp| !stamp.zid.names_a_clock())
+}
 
 /// Reply to a query (zenoh-c `z_query_reply`), consuming the payload.
 ///
@@ -1585,12 +1607,7 @@ pub unsafe extern "C" fn z_query_reply(
         let Some(payload) = taken else {
             return Z_ENULL;
         };
-        if !reply_keyexpr_is_covered(marshal.keyexpr.text(), ke, marshal.anyke) {
-            // zenoh's reply bails for a key outside the query's
-            // (`zenoh/src/api/queryable.rs` @
-            // `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`),
-            // which zenoh-c answers `Z_EGENERIC` as every failed reply
-            // (`zenoh-c/src/queryable.rs` @ `if let Err(e) = reply.wait() {`).
+        if reply_is_refused(marshal, ke, timestamp.as_ref()) {
             return crate::result::Z_EGENERIC;
         }
         // R2947 — `is_express`, read only when options were given, as upstream
@@ -1647,18 +1664,21 @@ pub unsafe extern "C" fn z_query_reply_del_options_default(
     this_: *mut z_query_reply_del_options_t,
 ) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &REPLY_DEL_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), REPLY_DEL_DEFAULTS) };
 }
 
 /// The defaults [`z_query_reply_del_options_default`] writes: the levels of a put reply
 /// ([`z_query_reply_options_default`]) over null pointers and no express.
-static REPLY_DEL_DEFAULTS: Defaults = Defaults::of::<z_query_reply_del_options_t>(image!(&[
-    preset!(
-        z_query_reply_del_options_t,
-        congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
-    ),
-    preset!(z_query_reply_del_options_t, priority: c_int = Z_PRIORITY_DATA),
-]));
+const REPLY_DEL_DEFAULTS: Defaults = defaults!(
+    z_query_reply_del_options_t,
+    &[
+        preset!(
+            z_query_reply_del_options_t,
+            congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
+        ),
+        preset!(z_query_reply_del_options_t, priority: c_int = Z_PRIORITY_DATA),
+    ]
+);
 
 /// zenoh-c `z_query_reply_err_options_t` (`zenoh_commons.h:1086-1091`) — 8
 /// bytes, one field.
@@ -1683,11 +1703,11 @@ pub unsafe extern "C" fn z_query_reply_err_options_default(
     this_: *mut z_query_reply_err_options_t,
 ) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &REPLY_ERR_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), REPLY_ERR_DEFAULTS) };
 }
 
 /// The defaults [`z_query_reply_err_options_default`] writes: a null encoding.
-static REPLY_ERR_DEFAULTS: Defaults = Defaults::of::<z_query_reply_err_options_t>(&[]);
+const REPLY_ERR_DEFAULTS: Defaults = defaults!(z_query_reply_err_options_t);
 
 /// Answer a query with an application-level ERROR (zenoh-c
 /// `z_query_reply_err`).
@@ -1799,12 +1819,7 @@ pub unsafe extern "C" fn z_query_reply_del(
         let Some(ke) = (unsafe { keyexpr_str(key_expr) }) else {
             return Z_ENULL;
         };
-        if !reply_keyexpr_is_covered(marshal.keyexpr.text(), ke, marshal.anyke) {
-            // zenoh's reply bails for a key outside the query's
-            // (`zenoh/src/api/queryable.rs` @
-            // `if !self._accepts_any_replies() && !self.key_expr().intersects(&sample.key_expr) {`),
-            // which zenoh-c answers `Z_EGENERIC` as every failed reply
-            // (`zenoh-c/src/queryable.rs` @ `if let Err(e) = reply.wait() {`).
+        if reply_is_refused(marshal, ke, timestamp.as_ref()) {
             return crate::result::Z_EGENERIC;
         }
         // R2947 — `is_express`, read only when options were given, as upstream
@@ -2369,6 +2384,77 @@ mod tests {
             );
             z_query_drop(std::ptr::null_mut());
         }
+    }
+
+    /// A reply stamped by an id of no set byte, which names no clock, is refused at the door with
+    /// the one failure zenoh-c's `z_query_reply` answers
+    /// (`zenoh-c/src/queryable.rs` @ `if let Err(e) = reply.wait() {`), and nothing of it is queued: no zenoh
+    /// reply carries such a timestamp, whose id is a `uhlc::ID`, never zero
+    /// (`commons/zenoh-codec/src/core/timestamp.rs` @ `let id = uhlc::ID::try_from(&id[..size]).map_err(|_| DidntRead)?;`).
+    /// The CONTROL is the same reply under an id with one byte set. Turned red by a door, a put's
+    /// or a delete's, that queues a reply whatever its timestamp names.
+    #[test]
+    fn a_reply_stamped_by_an_id_that_names_no_clock_is_refused_at_the_door() {
+        let view = QueryRef::new(11, "demo/**", wz_session_core::sample::QosLevel::DEFAULT);
+        let mut marshal = QueryMarshal::new(&view);
+        marshal.bind();
+        let key = std::ffi::CString::new("demo/a").unwrap();
+        let mut ke = crate::abi::z_view_keyexpr_t::null_value();
+        // SAFETY: a live local and a NUL-terminated key.
+        assert_eq!(
+            unsafe { crate::keyexpr::z_view_keyexpr_from_str(&mut ke, key.as_ptr()) },
+            Z_OK
+        );
+        let mut answered = Vec::new();
+        for first in [1_u8, 0] {
+            let mut stamp = crate::timestamp::z_timestamp_t::from_parts(7, &[first]);
+            let text = std::ffi::CString::new("stamped").unwrap();
+            // SAFETY: every pointer is a live local; the payload is moved into the reply.
+            let code = unsafe {
+                let mut payload: crate::abi::z_owned_bytes_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::bytes::z_bytes_copy_from_str(&mut payload, text.as_ptr()),
+                    Z_OK
+                );
+                let mut options: z_query_reply_options_t = std::mem::zeroed();
+                z_query_reply_options_default(&mut options);
+                options.timestamp = &mut stamp;
+                z_query_reply(
+                    marshal.as_loaned(),
+                    crate::keyexpr::z_view_keyexpr_loan(&ke),
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                    &mut options,
+                )
+            };
+            answered.push((code, marshal.replies.get_mut().len()));
+        }
+        assert_eq!(
+            answered[0],
+            (Z_OK, 1),
+            "CONTROL: a reply stamped by a named clock is queued"
+        );
+        assert_eq!(
+            answered[1],
+            (crate::result::Z_EGENERIC, 1),
+            "a reply stamped by no clock is refused, and nothing of it is queued"
+        );
+        let mut stamp = crate::timestamp::z_timestamp_t::from_parts(7, &[0]);
+        // SAFETY: every pointer is a live local.
+        let code = unsafe {
+            let mut options: z_query_reply_del_options_t = std::mem::zeroed();
+            z_query_reply_del_options_default(&mut options);
+            options.timestamp = &mut stamp;
+            z_query_reply_del(
+                marshal.as_loaned(),
+                crate::keyexpr::z_view_keyexpr_loan(&ke),
+                &mut options,
+            )
+        };
+        assert_eq!(
+            (code, marshal.replies.get_mut().len()),
+            (crate::result::Z_EGENERIC, 1),
+            "nor is a delete stamped by no clock"
+        );
     }
 
     /// R2261 — a query whose source info is whatever the test hands it.

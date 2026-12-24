@@ -18,7 +18,9 @@ use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal}
 #[cfg(feature = "interceptors")]
 use wz_open_plan::policy_statement::PolicyStatement;
 use wz_open_plan::session_defaults::SessionDefaults;
-use wz_open_plan::startup_phase::{endpoint_policy, PhaseBudget, PhasePolicy};
+use wz_open_plan::startup_phase::{
+    endpoint_policy, endpoint_schedule, PhaseArm, PhaseBudget, PhasePolicy,
+};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::retry_period::RetryPolicy;
@@ -159,7 +161,7 @@ fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
     {
         let policy = &plan.session_policy;
         Ok(crate::DialFrom::LookedUp(crate::look_up::LookAsk {
-            port: &crate::scout::HOST_LOOKUP,
+            port: crate::scout::HOST_LOOKUP,
             // Each Scout names no asker, as zenoh's client's do.
             scout: wz_capi_port::ScoutAsk::under(
                 (scouting.group, scouting.port),
@@ -286,6 +288,7 @@ impl PlannedOpen {
         let dial_set = dial_set(plan.role);
         let max_faces = faces_beside_dial_role(&plan, dial_set)?;
         let accept_pending = accept_pending_of(&plan)?;
+        let dials_behind = dials_behind(&plan);
         #[cfg(feature = "routing-namespace")]
         let namespace = match plan.namespace.as_deref() {
             Some(text) => Some(
@@ -420,7 +423,11 @@ impl PlannedOpen {
             endpoints: engine_count(&plan.connect),
             dial_set,
             persistence: OpenPersistence {
-                connect: retry_of(connect.policy.budget),
+                connect: if dials_behind {
+                    OpenRetry::Behind
+                } else {
+                    retry_of(connect.policy.budget)
+                },
                 connect_required: connect.policy.exit_on_failure,
                 listen: retry_of(listen.policy.budget),
                 listen_required: listen.policy.exit_on_failure,
@@ -441,7 +448,7 @@ impl PlannedOpen {
                 .spoken_in(choices.wire_dialect),
             timeouts: SessionTimeouts {
                 accepting_inactivity_ms: plan.accept.timeout_ms,
-                ..SessionTimeouts::from_build().with_open_timeout(plan.dial.open_timeout)
+                ..SessionTimeouts::from_build()
             },
             open_timeout_ms,
             redial_ms: reconnect.map(|(wait, _)| wait),
@@ -479,14 +486,12 @@ impl PlannedOpen {
             #[cfg(not(feature = "liveliness-get"))]
             interest_timeout: None,
             namespace,
-            // The open waits for the nodes its gossip names within the window the plan read off
-            // `scouting/delay`, and for none where the document's open does not wait.
+            // The nodes its gossip names are waited for once the session is open, in the one window
+            // of its start conditions (`crate::start_window`), and not in its dials.
             #[cfg(feature = "gossip")]
             gossip: plan.gossip.map(|policy| crate::GossipAsk {
                 policy,
-                start_window_ms: plan.dial.start_window.map_or(0, |window| {
-                    u32::try_from(window.as_millis()).unwrap_or(u32::MAX)
-                }),
+                start_window_ms: 0,
             }),
             // A plan read for a build without gossip holds none.
             #[cfg(not(feature = "gossip"))]
@@ -751,11 +756,33 @@ fn retry_of(budget: PhaseBudget) -> OpenRetry {
     }
 }
 
+/// Whether zenoh connects `endpoint` of `plan` behind its open: a peer's or a router's that may
+/// fail and is dialled again, on a task of its own
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `self.spawn_peer_connector(endpoint.clone()).await`).
+/// A client's open waits for its one link whatever its endpoints state.
+pub(crate) fn dialled_behind(plan: &OpenPlan, endpoint: &str) -> bool {
+    plan.role != WhatAmI::Client
+        && endpoint_policy(plan.dial.policy, endpoint)
+            .arm(endpoint_schedule(plan.dial.schedule, endpoint))
+            == PhaseArm::RetryInBackground
+}
+
+/// Whether the open of `plan` waits for none of the endpoints it dials, each connected behind it
+/// ([`dialled_behind`]): what it waits for after that is its start window
+/// (`crate::start_window`).
+fn dials_behind(plan: &OpenPlan) -> bool {
+    !plan.connect.is_empty()
+        && plan
+            .connect
+            .iter()
+            .all(|endpoint| dialled_behind(plan, endpoint))
+}
+
 /// The failure policy and the retry schedules every endpoint of a phase runs under: the phase's
 /// own, with each endpoint's `#exit_on_failure` on top, as zenoh resolves it per endpoint
 /// (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`). An endpoint's
 /// `#retry_period_*` is its link's own, read by the link from the text it is handed
-/// (`LinkSettings::with_endpoint_config`) over these schedules, so endpoints that state
+/// (`LinkSettings::read_endpoint_config`) over these schedules, so endpoints that state
 /// different waits share a phase.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct EndpointsPhase {
@@ -876,7 +903,7 @@ mod tests {
             dial_role::<CoopBuild>(mode),
             StatedEndpoints {
                 connect: connect.iter().map(|e| String::from(*e)).collect(),
-                listen: Vec::new(),
+                listen: Default::default(),
             },
             Some(document),
             Original::ZenohC,
@@ -1330,8 +1357,8 @@ mod tests {
             plain.config.persistence.connect_pace
         );
         assert_eq!(dial, [tailed]);
-        let link =
-            wz_session_core::link_settings::LinkSettings::default().with_endpoint_config(tailed);
+        let mut link = wz_session_core::link_settings::LinkSettings::default();
+        link.read_endpoint_config(tailed);
         let pace = open.config.persistence.connect_pace.of_endpoint(&link);
         assert_ne!(pace, open.config.persistence.connect_pace, "the link's own");
         assert_eq!(
@@ -1400,8 +1427,8 @@ mod tests {
             let plan = OpenPlan::resolve::<CoopBuild>(
                 dial_role::<CoopBuild>(Some("peer")),
                 StatedEndpoints {
-                    connect: Vec::new(),
-                    listen: vec![String::from(listen)],
+                    connect: Default::default(),
+                    listen: vec![String::from(listen)].into(),
                 },
                 Some(r#"{ mode: "peer" }"#),
                 Original::ZenohC,
@@ -1501,6 +1528,45 @@ mod tests {
         .expect("a plan this engine opens");
         assert_eq!(untold.config.wire_dialect, WireDialect::Pico);
         assert!(!untold.config.tx_queue.tells_its_end, "pico's says nothing");
+    }
+
+    /// A peer whose endpoints may fail and are dialled again opens before any of them answers;
+    /// one that must reach them, one that tries them once, and a client (the CONTROLs) wait.
+    /// Turned red by a factory that hands the engine the budget alone (`dials_behind`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_peers_endpoints_that_may_fail_are_dialled_behind_its_open() {
+        let connect = |document, mode, endpoints: &[&str]| {
+            opened(document, Some(mode), endpoints)
+                .config
+                .persistence
+                .connect
+        };
+        let peer = r#"{ mode: "peer" }"#;
+        assert_eq!(connect(peer, "peer", ROUTER), OpenRetry::Behind);
+        assert_eq!(
+            connect(peer, "peer", &["tcp/127.0.0.1:7447#exit_on_failure=true"]),
+            OpenRetry::Endless,
+            "an endpoint the open fails without"
+        );
+        assert_eq!(
+            connect(
+                r#"{ mode: "peer", connect: { timeout_ms: 0 } }"#,
+                "peer",
+                ROUTER
+            ),
+            OpenRetry::Once,
+            "endpoints tried once"
+        );
+        assert_eq!(
+            connect(
+                r#"{ mode: "client", connect: { timeout_ms: -1, exit_on_failure: false } }"#,
+                "client",
+                ROUTER
+            ),
+            OpenRetry::Endless,
+            "a client"
+        );
     }
 
     #[test]
@@ -1695,7 +1761,7 @@ mod tests {
             let crate::DialFrom::LookedUp(ask) = &once.dial_from else {
                 panic!("a client with nothing to dial looks its node up");
             };
-            assert!(core::ptr::eq(ask.port, &crate::scout::HOST_LOOKUP));
+            assert!(ask.port.is(crate::scout::HOST_LOOKUP));
             assert!(
                 ask.asks_again,
                 "zenoh's lookup asks again within its budget"
@@ -2384,7 +2450,6 @@ mod tests {
         );
         let config = &open.config;
         assert_eq!(config.open_timeout_ms, 3000);
-        assert_eq!(config.timeouts.opening_ms, 3000);
         assert_eq!(config.timeouts.accepting_inactivity_ms, 4000);
         assert_eq!(config.accept_pending, 1);
         let stated = |pending: usize| {
@@ -2512,45 +2577,45 @@ mod tests {
         assert_eq!(told.config.max_faces, admitted.saturating_sub(1));
     }
 
-    /// A peer's open waits for the nodes its gossip names for the document's `scouting/delay`,
+    /// A peer's open waits for its start conditions for the document's `scouting/delay`,
     /// upstream's 500 ms where it states none, and for none where its
-    /// `open/return_conditions/connect_scouted` is off. Turned red by a gossip ask that does not
-    /// take the plan's start window.
+    /// `open/return_conditions/connect_scouted` is off; the declarations of the peers it reaches
+    /// are among them unless its `declares` is off. The nodes its gossip names are waited for in
+    /// that window and in no other. Turned red by a window that does not take the plan's delay or
+    /// key, or a gossip ask that waits beside it.
     #[cfg(feature = "gossip")]
     #[test]
-    fn a_peers_open_waits_for_the_nodes_its_gossip_names_for_its_scouting_delay() {
-        let window = |extra: &str| {
-            opened(
-                &format!(
-                    r#"{{ mode: "peer", listen: {{ endpoints: [] }}, scouting: {{ multicast: {{ enabled: false }}{extra} }} }}"#
-                ),
-                Some("peer"),
-                ROUTER,
-            )
-            .config
-            .gossip
-            .map(|ask| ask.start_window_ms)
-        };
-        assert_eq!(
-            window(""),
-            Some(500),
-            "a document that states no delay waits upstream's"
-        );
-        assert_eq!(
-            window(", delay: 1500"),
-            Some(1500),
-            "a stated delay is the window"
-        );
-        let unwaited = opened(
-            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { enabled: false } }, open: { return_conditions: { connect_scouted: false } } }"#,
-            Some("peer"),
-            ROUTER,
-        );
-        assert_eq!(
-            unwaited.config.gossip.map(|ask| ask.start_window_ms),
-            Some(0),
-            "an open that does not wait for what it connects behind it waits for no told node"
-        );
+    fn a_peers_open_waits_for_its_start_conditions_in_one_window() {
+        let ms = |ms| Some(core::time::Duration::from_millis(ms));
+        for (keys, waits) in [
+            (
+                "scouting: { multicast: { enabled: false } }",
+                (ms(500), true),
+            ),
+            (
+                "scouting: { multicast: { enabled: false }, delay: 1500 }",
+                (ms(1500), true),
+            ),
+            (
+                "open: { return_conditions: { connect_scouted: false } }",
+                (None, true),
+            ),
+            (
+                "open: { return_conditions: { declares: false } }",
+                (ms(500), false),
+            ),
+        ] {
+            let document = format!(r#"{{ mode: "peer", listen: {{ endpoints: [] }}, {keys} }}"#);
+            let plan = plan(&document, Some("peer"), ROUTER).expect("a document this engine reads");
+            let window = crate::start_window::StartWindow::of(&plan);
+            assert_eq!(window.waits(), waits, "{keys}");
+            let open = PlannedOpen::of(plan, choices()).expect("a plan this engine opens");
+            assert_eq!(
+                open.config.gossip.map(|ask| ask.start_window_ms),
+                Some(0),
+                "{keys}: its dials wait for no node the gossip names"
+            );
+        }
     }
 
     /// A peer's document has its session answer Scouts on its scouting group, as upstream's node

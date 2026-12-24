@@ -28,15 +28,10 @@ pub(in crate::engine) use on_use::image_block_layout;
 pub(in crate::engine) use on_use::lend_session;
 
 /// What the open lent that the engine's place does not keep as it was lent ([`lend_session`]): the
-/// places of the faces' rooms, and the Router of the dial role's link where its row lies inline in the engine's place.
-/// Everything else the lend made is written where the engine keeps it, or lent the session's links
-/// there.
+/// Router of the dial role's link where its row lies inline in the engine's place, and the rows of the
+/// session's gossip. Everything else the lend made is written where the engine keeps it, or lent the
+/// session's links there.
 pub(in crate::engine) struct LentBeside {
-    /// Where the receive buffers of the groups the session may join come from
-    /// (`SessionLinks::lend_groups`).
-    #[cfg(feature = "group")]
-    pub(in crate::engine) groups:
-        <crate::LinkCount as wz_runtime_coop::link_cells::CountKind>::Groups,
     /// The Router of the dial role's link, which the read steps itself (`direct`), where its row
     /// lies inline in the engine's place and the session's policy rejoins in Routers.
     #[cfg(all(
@@ -44,8 +39,6 @@ pub(in crate::engine) struct LentBeside {
         feature = "reassembly-router"
     ))]
     pub(in crate::engine) router: Option<SessionReassembly>,
-    /// The places of the faces' rooms, a row for each set of face tables (`LinkRooms::init_at`).
-    pub(in crate::engine) room_places: RoomPlaces,
     /// The rows of the session's gossip, every row filled, taken by the open as it makes the
     /// gossip; none for a session that does not gossip.
     #[cfg(wz_gossip_rows)]
@@ -61,29 +54,27 @@ pub(in crate::engine) type VacantOf<T> = wz_session_core::placed::Vacant<T>;
 #[cfg(wz_on_use)]
 pub(in crate::engine) type VacantOf<T> = crate::engine::state_places::OwnVacant<T>;
 
+/// The owner of a value written in its place ([`VacantOf`]).
+#[cfg(not(wz_on_use))]
+pub(in crate::engine) type PlacedOf<T> = wz_session_core::placed::Placed<T>;
+/// See the form of a build that lays the session's block out.
+#[cfg(wz_on_use)]
+pub(in crate::engine) type PlacedOf<T> = crate::engine::state_places::OwnPlaced<T>;
+
 /// What the open fills or keeps once nothing after it refuses, made by the lend before any part is
 /// written where the engine keeps it ([`lend_session`]): where the session's block holds its tables,
 /// placed in the lend's one pass of the arena and refused with it; where the tables take their
 /// memory on use, taken of the allocator before the first part is written. So nothing the open
 /// makes of the memory refuses after the lend.
-pub(in crate::engine) struct OpenPlaces<L: CoopLinks + 'static, C: ClockSource + Clone + 'static> {
-    /// The place of the faces' rooms (`LinkRooms::init_at`).
-    pub(in crate::engine) rooms_at: VacantOf<LinkRooms<L::Waits>>,
-    /// The place of the session's link admission.
+pub(in crate::engine) struct OpenPlaces<C: ClockSource + Clone + 'static> {
+    /// The session's link admission, written in its place over its rows, of the arena where it
+    /// holds the tables and of the heap where they take their memory on use.
     #[cfg(feature = "link-admission")]
-    pub(in crate::engine) admission_at: VacantOf<Admission<C>>,
-    /// The session's link admission, over its rows of the arena where it holds the tables and of
-    /// the heap where they take their memory on use, written in its place once nothing after it
-    /// refuses.
-    #[cfg(feature = "link-admission")]
-    pub(in crate::engine) admission: Admission<C>,
+    pub(in crate::engine) admission: PlacedOf<Admission<C>>,
     /// The place of the cell of the session's entropy source (`ArenaPlan::lay_entropy`), of the
     /// bytes `entropy_cell_bytes` gives for the source of the links.
     #[cfg(not(wz_on_use))]
     pub(in crate::engine) entropy_at: core::ptr::NonNull<u8>,
-    /// The rows of the ports the config lists, one for each port.
-    #[cfg(feature = "listen")]
-    pub(in crate::engine) port_rows: ListenRows<ListenerOf<L>, crate::StatePolicy>,
     /// The session's runtime, its task and timer tables made once for the session's life: in the
     /// arena's span where the arena holds it, of the allocator where the tables take their memory
     /// on use.
@@ -142,7 +133,7 @@ pub(in crate::engine) struct Lent<
     /// What was lent beside the engine's place.
     pub(in crate::engine) beside: LentBeside,
     /// What the open fills or keeps.
-    pub(in crate::engine) places: OpenPlaces<L, C>,
+    pub(in crate::engine) places: OpenPlaces<C>,
     /// The read slots and send places of the faces, the dial role's first, each with a Router of
     /// its own over the session's chain buffers.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -150,6 +141,9 @@ pub(in crate::engine) struct Lent<
     /// The rows of the groups the config states, each made where it lies: their one owner.
     #[cfg(feature = "group")]
     pub(in crate::engine) groups: group::GroupRows<SinkOf<L>, C, GroupOf<L>, Abi>,
+    /// The rows of the ports the config lists, one for each port, none made.
+    #[cfg(feature = "listen")]
+    pub(in crate::engine) port_rows: ListenRows<ListenerOf<L>, crate::StatePolicy>,
     /// The place of each face's claim: a read that leads a pass holds what it claims there.
     #[cfg(wz_leaders)]
     pub(in crate::engine) claim_room: direct::ClaimRoom<L, C, Abi>,
@@ -167,9 +161,8 @@ pub(in crate::engine) struct Lent<
     /// allocated.
     #[cfg(feature = "connectivity")]
     pub(in crate::engine) watchers: Placed<FacePlane<Abi>>,
-    /// The session's waits, taken once for its life of the links made at their place, once they
-    /// were lent their wake ([`session_waits`]).
-    pub(in crate::engine) waits: L::Waits,
+    /// The faces' rooms, written in their place with the session's waits ([`session_rooms`]).
+    pub(in crate::engine) rooms: PlacedOf<LinkRooms<L::Waits>>,
 }
 
 /// Lend `links` the one wake their waits park on, at `place` (`SessionLinks::lend_wake`): before
@@ -188,26 +181,38 @@ pub(in crate::engine) unsafe fn lend_wake<L: CoopLinks>(
     unsafe { links.lend_wake(place) }.map_err(|bytes| OpenError::from(heap_refused(bytes)))
 }
 
-/// The session's waits, taken once for its life (`SessionLinks::waits`), after any wake its links
+/// The faces' rooms written in `rooms_at` over `places`, with the session's waits, which are taken
+/// there, once for its life (`SessionLinks::waits`), after any wake its links
 /// are lent (`SessionLinks::lend_wake`): its wake is made of them, and its rooms wait with them, so a stack whose waits
 /// are made anew at each ask (a port of the session's own) wakes the waits the reader waits on.
 /// What the stack's waits keep for each of the `handles` the session's links may hold at once is
 /// kept now: a link placed, accepted or dialled after the open takes nothing of the heap for its
 /// wait.
 #[inline(always)]
-pub(in crate::engine) fn session_waits<L: CoopLinks>(
+pub(in crate::engine) fn session_rooms<L: CoopLinks>(
     links: &L,
+    rooms_at: VacantOf<LinkRooms<L::Waits>>,
+    places: RoomPlaces,
     handles: usize,
-) -> Result<L::Waits, OpenError> {
-    let waits = links.waits();
-    waits.hold_links(handles).map_err(|refused| match refused {
-        wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
-            OpenError::from(ArenaRefused::NoMemory { bytes })
-        }
-        #[cfg(windows)]
-        wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => OpenError::NoWait { code },
-    })?;
-    Ok(waits)
+) -> Result<PlacedOf<LinkRooms<L::Waits>>, OpenError> {
+    // SAFETY: the place was lent for the rooms alone, aligned for them and valid for writes of
+    // them, where they stay until their owner drops them.
+    let rooms = unsafe {
+        rooms_at.fill(|at| LinkRooms::init_at(NonNull::new_unchecked(at), || links.waits(), places))
+    };
+    rooms
+        .waits()
+        .hold_links(handles)
+        .map_err(|refused| match refused {
+            wz_runtime_coop::session_drive::LinksRefused::NoMemory { bytes } => {
+                OpenError::from(ArenaRefused::NoMemory { bytes })
+            }
+            #[cfg(windows)]
+            wz_runtime_coop::session_drive::LinksRefused::NoWait { code } => {
+                OpenError::NoWait { code }
+            }
+        })?;
+    Ok(rooms)
 }
 
 /// The rows of the session's link admission where the tables take their memory on use, a row of
@@ -304,19 +309,16 @@ pub(in crate::engine) unsafe fn let_go_state<
     let whole = written == Written::Whole;
     // The session's hold of its time base, the watch of the word that its clock moved on, is let
     // go of where it lies after every other part but the arena, each of which may hold a copy of
-    // the clock (`TimeBaseClock::of`). Its watch of the session's wake goes first: a later watch
-    // takes the place of the open's, whose drop returns once the time base holds no clone of that
-    // waker, so the wake, a field of the engine's half, closes its handles with no word of the
-    // program's left to wake them. The lend writes no watch: an open refused after its lend lets
+    // the clock (`TimeBaseClock::of`). Its watch of the session's wake stops first:
+    // the stop returns once the time base holds no clone of that waker, so the wake, a field of
+    // the engine's half, closes its handles with no word of the program's left to wake them. The lend writes no watch: an open refused after its lend lets
     // go of the parts it wrote while the opener holds the config's hold.
     #[cfg(feature = "time-base")]
     if whole {
         // SAFETY: the caller's, for the held parts, which `Written::Whole` names whole.
         let moves = unsafe { (*core).holds.time.as_ref() };
         if let Some(moves) = moves {
-            // SAFETY: the watch stays where it lies until its drop below.
-            unsafe { core::pin::Pin::new_unchecked(moves) }
-                .watch(core::task::Waker::noop().clone());
+            moves.stop();
         }
     }
     // SAFETY: the caller's, for each part `written` names; a part it does not is passed over.

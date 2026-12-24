@@ -219,7 +219,7 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 
 | leg(s) | test (crate) | network |
 |---|---|---|
-| scouting-multicast-loopback, responder-multicast, scout-autoconnect-dials-what-answered | scouting_multicast_loopback, scouting_responder_multicast, scouting_autoconnect_loopback (wz-runtime-tokio) | multicast-loopback |
+| scouting-multicast-loopback, responder-multicast | scouting_multicast_loopback, scouting_responder_multicast (wz-runtime-tokio) | multicast-loopback |
 | moved-scouting-socket-both-ends | scouting_socket_move_loopback (wz-runtime-tokio), `IP_MULTICAST_ALL` arm | multicast-loopback |
 | multicast-pubsub-loopback(.qos), compressing-group, router-group-face(-stats, -meter), multicast-iface, v6-multicast-membership | multicast_pubsub_loopback (wz-runtime-tokio) | multicast-loopback; IPv6 group; one case reads its device with `ip route get` and one builds a namespace (`+pairs`) |
 | host-multicast-roundtrip, demo.scouting-active | multicast_host_roundtrip (wz-runtime-tokio) | multicast-loopback |
@@ -234,7 +234,7 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | Layer Z: pico-zscout-legs-hold-in-a-namespace-with-no-default-route-against-a-zenohd; Layer C1cc: the-scouting-legs-hold-in-a-namespace-with-no-default-route | the two no-default-route witnesses, which re-run legs of their files in a namespace they build | multicast-loopback, with the test's own pairs |
 | pico-raweth-scenario-on-wz | pico_raweth_on_wz_capi (three tests) | multicast-loopback, with raw sockets. pico_open_failure_on_wz_capi stays out: its `reth/` case is a failed open on both libraries (the test refuses a case the real library opens), so it is no raw-socket leg |
 | a-c-abi-session-scouts-and-is-found, a-scout-carries-the-configured-multicast-ttl, autoconnect-decides-… | scouting_open, scouting_ttl, scouting_autoconnect (wz-capi-c) | multicast-loopback |
-| cooperative-groups-on-the-host-s-sockets(-one-thread) | `host_group::` unit tests of the library and of its test module (wz-capi-coop) | multicast-loopback |
+| cooperative-groups-on-the-host-s-sockets(-one-thread, -pipeline) | `host_group::` unit tests of the library and of its test module (wz-capi-coop) | multicast-loopback |
 | group-links-on-one-port-read-their-own-groups, a-member-s-datagram-reaches-another-from-its-own-port | `multicast::tests::` and `group::tests::` unit tests (wz-runtime-posix) | multicast-loopback |
 | a-pico-c-abi-session-joins-the-group-its-connect-names | connect_group_roundtrip (wz-capi-pico) | multicast-loopback |
 | sessions-scout-role | sessions_driver_scout_binary (wz-ap-demo) | multicast-loopback |

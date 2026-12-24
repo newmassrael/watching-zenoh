@@ -8,6 +8,9 @@
 //! delivery runs inside `z_put`, on the calling thread (`local_delivery_thread`), which is what a
 //! plain subscriber in the same session shows here as the control. An offloaded one must not run
 //! there, and must not hold the put while its callback is busy.
+//!
+//! What a lane's thread did is waited for by its own word (`Ctx`), never by the clock, and a lane
+//! held is let go by the test, so a run's verdict is the same however slow the machine.
 
 // A session that delivers its own puts to its own subscribers: the engine's does under
 // `local-subscriber`.
@@ -19,10 +22,8 @@
 
 use crate::opened::Opened;
 use std::ffi::{c_void, CString};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::thread::ThreadId;
-use std::time::{Duration, Instant};
 
 use wz_capi_c::abi::{
     z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_moved_config_t,
@@ -50,44 +51,85 @@ use wz_capi_c::sub::{
 /// What a callback saw and how it was told to behave. Leaked for the test's life: the library
 /// may call it until the C `drop(context)` has run, which the tests wait for.
 struct Ctx {
-    /// The number each sample carries (its payload's length less one) and the thread it ran on.
-    seen: Mutex<Vec<(usize, ThreadId)>>,
-    /// The first call waits until `released` is set, so a lane fills behind it.
+    /// The first call waits until the lane is released, so a lane fills behind it. One made on
+    /// the test's own thread does not: nobody would let it go.
     hold_first: bool,
-    entered: AtomicBool,
-    released: AtomicBool,
-    drops: AtomicUsize,
+    test: ThreadId,
+    told: Mutex<Told>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Told {
+    /// The number each sample carries (its payload's length less one) and the thread it ran on.
+    seen: Vec<(usize, ThreadId)>,
+    released: bool,
+    drops: usize,
+}
+
+impl Ctx {
+    /// Waits until what was told is `enough`, for as long as that takes.
+    fn wait_until(&self, enough: impl Fn(&Told) -> bool) {
+        let told = self.told.lock().unwrap();
+        drop(self.changed.wait_while(told, |told| !enough(told)).unwrap());
+    }
+
+    fn tell<R>(&self, change: impl FnOnce(&mut Told) -> R) -> R {
+        let out = change(&mut self.told.lock().unwrap());
+        self.changed.notify_all();
+        out
+    }
+
+    fn seen(&self) -> Vec<(usize, ThreadId)> {
+        self.told.lock().unwrap().seen.clone()
+    }
+
+    fn numbers(&self) -> Vec<usize> {
+        self.seen().into_iter().map(|(n, _)| n).collect()
+    }
+
+    fn drops(&self) -> usize {
+        self.told.lock().unwrap().drops
+    }
+}
+
+/// Lets a held lane go when the test lets go of it, on a failed assertion too: a session that
+/// closes waits for its lanes, and one still held would never end.
+struct Held(&'static Ctx);
+
+impl Held {
+    fn release(self) {}
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.tell(|told| told.released = true);
+    }
 }
 
 fn new_ctx(hold_first: bool) -> &'static Ctx {
     Box::leak(Box::new(Ctx {
-        seen: Mutex::new(Vec::new()),
         hold_first,
-        entered: AtomicBool::new(false),
-        released: AtomicBool::new(false),
-        drops: AtomicUsize::new(0),
+        test: std::thread::current().id(),
+        told: Mutex::default(),
+        changed: Condvar::new(),
     }))
 }
 
 unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, ctx: *mut c_void) {
     let ctx = &*(ctx as *const Ctx);
     let n = z_bytes_len(z_sample_payload(sample)).saturating_sub(1);
-    let first = {
-        let mut seen = ctx.seen.lock().unwrap();
-        seen.push((n, std::thread::current().id()));
-        seen.len() == 1
-    };
-    if first && ctx.hold_first {
-        ctx.entered.store(true, Ordering::SeqCst);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !ctx.released.load(Ordering::SeqCst) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+    let first = ctx.tell(|told| {
+        told.seen.push((n, std::thread::current().id()));
+        told.seen.len() == 1
+    });
+    if first && ctx.hold_first && std::thread::current().id() != ctx.test {
+        ctx.wait_until(|told| told.released);
     }
 }
 
 unsafe extern "C" fn on_drop(ctx: *mut c_void) {
-    (*(ctx as *const Ctx)).drops.fetch_add(1, Ordering::SeqCst);
+    (*(ctx as *const Ctx)).tell(|told| told.drops += 1);
 }
 
 unsafe fn closure_of(ctx: &'static Ctx) -> z_owned_closure_sample_t {
@@ -221,28 +263,6 @@ unsafe fn undeclare(mut sub: z_owned_subscriber_t) {
     );
 }
 
-fn wait_until(mut done: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if done() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    done()
-}
-
-fn wait_for_entered(ctx: &Ctx) {
-    assert!(
-        wait_until(|| ctx.entered.load(Ordering::SeqCst)),
-        "the offloaded callback never ran"
-    );
-}
-
-fn numbers(ctx: &Ctx) -> Vec<usize> {
-    ctx.seen.lock().unwrap().iter().map(|(n, _)| *n).collect()
-}
-
 /// The control runs inline: a plain subscriber's callback has run on this thread when `z_put`
 /// returns. The offloaded one runs elsewhere, and while it is still busy with the sample the put
 /// has already returned.
@@ -253,6 +273,7 @@ fn an_offloaded_callback_runs_off_the_putting_thread_while_a_plain_one_runs_inli
     let session = unsafe { open_peer() };
     let plain = new_ctx(false);
     let lane = new_ctx(true);
+    let held = Held(lane);
     // SAFETY: the session is live.
     let (rc, offloaded) =
         unsafe { declare_offloaded(&session, KEY, lane, Some(WZ_CAPI_C_OVERLOAD_REJECT)) };
@@ -262,23 +283,21 @@ fn an_offloaded_callback_runs_off_the_putting_thread_while_a_plain_one_runs_inli
     // SAFETY: the session is live.
     unsafe { put_n(&session, KEY, 0) };
     let here = std::thread::current().id();
-    let plain_seen = plain.seen.lock().unwrap().clone();
     assert_eq!(
-        plain_seen,
+        plain.seen(),
         vec![(0, here)],
         "the control runs inside the put"
     );
 
-    // The callback waits until released, which happens only below: had it run inside the put, the
-    // put would have returned only after its ten-second wait, and on this thread.
-    wait_for_entered(lane);
-    let lane_seen = lane.seen.lock().unwrap().clone();
+    // Released only below, so the put returned while the callback was still busy.
+    lane.wait_until(|told| !told.seen.is_empty());
+    let lane_seen = lane.seen();
     assert_eq!(lane_seen.len(), 1);
     assert_ne!(
         lane_seen[0].1, here,
         "an offloaded callback ran on the putting thread"
     );
-    lane.released.store(true, Ordering::SeqCst);
+    held.release();
 
     // SAFETY: both subscribers and the session are live and owned here.
     unsafe {
@@ -297,13 +316,14 @@ fn reject_refuses_what_the_lane_cannot_hold_and_counts_it() {
     // SAFETY: a fresh session owned by this test until it is closed.
     let session = unsafe { open_peer() };
     let ctx = new_ctx(true);
+    let held = Held(ctx);
     // SAFETY: the session is live.
     let (rc, sub) =
         unsafe { declare_offloaded(&session, KEY, ctx, Some(WZ_CAPI_C_OVERLOAD_REJECT)) };
     assert_eq!(rc, Z_OK);
     // SAFETY: the session and the subscriber are live.
     unsafe { put_n(&session, KEY, 0) };
-    wait_for_entered(ctx);
+    ctx.wait_until(|told| !told.seen.is_empty());
     let events = unsafe { stats_of(&sub) }.event_capacity as usize;
     assert!(events >= 1);
     let extra = 3;
@@ -312,10 +332,8 @@ fn reject_refuses_what_the_lane_cannot_hold_and_counts_it() {
         unsafe { put_n(&session, KEY, n) };
     }
     // SAFETY: as above.
-    assert!(wait_until(
-        || unsafe { stats_of(&sub) }.refused_events_full == extra as u64
-    ));
     let full = unsafe { stats_of(&sub) };
+    assert_eq!(full.refused_events_full, extra as u64);
     assert_eq!(full.queued_events, events as u64);
     assert_eq!(full.evicted, 0);
     assert_eq!(
@@ -324,9 +342,9 @@ fn reject_refuses_what_the_lane_cannot_hold_and_counts_it() {
     );
     assert_eq!(full.overload, WZ_CAPI_C_OVERLOAD_REJECT);
 
-    ctx.released.store(true, Ordering::SeqCst);
-    assert!(wait_until(|| numbers(ctx).len() >= events));
-    assert_eq!(numbers(ctx), (0..events).collect::<Vec<_>>());
+    held.release();
+    ctx.wait_until(|told| told.seen.len() >= events);
+    assert_eq!(ctx.numbers(), (0..events).collect::<Vec<_>>());
 
     // SAFETY: the subscriber and the session are live and owned here.
     unsafe {
@@ -343,13 +361,14 @@ fn keep_latest_takes_out_the_newest_waiting_and_delivers_the_last_put() {
     // SAFETY: a fresh session owned by this test until it is closed.
     let session = unsafe { open_peer() };
     let ctx = new_ctx(true);
+    let held = Held(ctx);
     // SAFETY: the session is live.
     let (rc, sub) =
         unsafe { declare_offloaded(&session, KEY, ctx, Some(WZ_CAPI_C_OVERLOAD_KEEP_LATEST)) };
     assert_eq!(rc, Z_OK);
     // SAFETY: the session and the subscriber are live.
     unsafe { put_n(&session, KEY, 0) };
-    wait_for_entered(ctx);
+    ctx.wait_until(|told| !told.seen.is_empty());
     let events = unsafe { stats_of(&sub) }.event_capacity as usize;
     let extra = 3;
     let last = events + extra - 1;
@@ -358,17 +377,15 @@ fn keep_latest_takes_out_the_newest_waiting_and_delivers_the_last_put() {
         unsafe { put_n(&session, KEY, n) };
     }
     // SAFETY: as above.
-    assert!(wait_until(
-        || unsafe { stats_of(&sub) }.evicted == extra as u64
-    ));
     let full = unsafe { stats_of(&sub) };
+    assert_eq!(full.evicted, extra as u64);
     assert_eq!(full.refused_events_full, 0);
     assert_eq!(full.queued_events, events as u64);
     assert_eq!(full.overload, WZ_CAPI_C_OVERLOAD_KEEP_LATEST);
 
-    ctx.released.store(true, Ordering::SeqCst);
-    assert!(wait_until(|| numbers(ctx).len() >= events));
-    let seen = numbers(ctx);
+    held.release();
+    ctx.wait_until(|told| told.seen.len() >= events);
+    let seen = ctx.numbers();
     assert_eq!(seen.len(), events);
     assert_eq!(seen.last(), Some(&last));
     assert_eq!(seen[..events - 1], (0..events - 1).collect::<Vec<_>>()[..]);
@@ -394,7 +411,7 @@ fn block_is_refused_and_the_callback_is_dropped_once() {
         unsafe { declare_offloaded(&session, KEY, stated, Some(WZ_CAPI_C_OVERLOAD_BLOCK)) };
     assert_eq!(rc, Z_EUNAVAILABLE);
     assert!(!unsafe { z_internal_subscriber_check(&sub) });
-    assert_eq!(stated.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(stated.drops(), 1);
 
     let asked = new_ctx(false);
     // SAFETY: as above.
@@ -404,7 +421,7 @@ fn block_is_refused_and_the_callback_is_dropped_once() {
     if policy == wz_session_core::policy::SubscriberOverload::Block {
         assert_eq!(rc, Z_EUNAVAILABLE);
         assert!(!unsafe { z_internal_subscriber_check(&sub) });
-        assert_eq!(asked.drops.load(Ordering::SeqCst), 1);
+        assert_eq!(asked.drops(), 1);
     } else {
         assert_eq!(rc, Z_OK);
         // SAFETY: the subscriber is live.
@@ -440,7 +457,8 @@ fn a_declaration_that_states_nothing_takes_reject() {
         );
         // SAFETY: the session and the subscriber are live.
         unsafe { put_n(&session, KEY, 2) };
-        assert!(wait_until(|| numbers(ctx) == [2]));
+        ctx.wait_until(|told| !told.seen.is_empty());
+        assert_eq!(ctx.numbers(), [2]);
         // SAFETY: the subscriber is live and owned here.
         unsafe { undeclare(sub) };
     }
@@ -465,7 +483,7 @@ fn a_value_that_names_no_answer_is_invalid() {
     };
     assert_eq!(rc, Z_EINVAL);
     assert!(!unsafe { z_internal_subscriber_check(&sub) });
-    assert_eq!(ctx.drops.load(Ordering::SeqCst), 1);
+    assert_eq!(ctx.drops(), 1);
     // SAFETY: the session is live and owned here.
     unsafe { close_session(session) };
 }
@@ -508,15 +526,14 @@ fn undeclaring_stops_the_lane_and_drops_the_callback_once() {
     assert_eq!(rc, Z_OK);
     // SAFETY: the session and the subscriber are live.
     unsafe { put_n(&session, KEY, 4) };
-    assert!(wait_until(|| numbers(ctx) == [4]));
+    ctx.wait_until(|told| !told.seen.is_empty());
     // SAFETY: the subscriber is live and owned here.
     unsafe { undeclare(sub) };
-    assert!(wait_until(|| ctx.drops.load(Ordering::SeqCst) == 1));
+    ctx.wait_until(|told| told.drops > 0);
     // SAFETY: the session is live.
     unsafe { put_n(&session, KEY, 5) };
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(numbers(ctx), [4]);
-    assert_eq!(ctx.drops.load(Ordering::SeqCst), 1);
-    // SAFETY: the session is live and owned here.
+    // SAFETY: the session is live and owned here; its close ends every lane it ran.
     unsafe { close_session(session) };
+    assert_eq!(ctx.numbers(), [4]);
+    assert_eq!(ctx.drops(), 1);
 }

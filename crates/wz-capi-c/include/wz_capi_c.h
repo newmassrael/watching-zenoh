@@ -223,8 +223,9 @@ z_result_t wz_capi_c_config_disposition(const char *path, int32_t *out);
  * as the JSON5 `zenohd -c` reads.
  *
  * NOT zc_config_to_string, which echoes back EXACTLY the keys YOU
- * stated and nothing else. This one RESOLVES them, so the document it
- * writes also carries every honoured key you never mentioned -- which
+ * stated and nothing else, less the key material (the *_base64 members)
+ * and what else upstream writes in no document. This one RESOLVES them,
+ * so the document it writes also carries every honoured key you never mentioned -- which
  * is what a real zenoh node would have run with. A caller writing a
  * file for zenohd wants this one; a caller echoing its own
  * configuration wants that one.
@@ -2419,11 +2420,19 @@ typedef struct wz_capi_c_transfer_endpoint_options_t {
 } wz_capi_c_transfer_endpoint_options_t;
 
 /* One receiver of a message sent: 24 bytes on every target. An element of
- * an array, so it has no struct_size and never grows. */
+ * an array, so it has no struct_size and never grows.
+ *
+ * A node all zero is one the program does not know. Where the protocol puts
+ * samples to nodes, the first node that answers the offer under number is
+ * then the receiver's until the message is over, WHATEVER it answers: one
+ * that is busy, or refuses, holds the receiver as one that takes it does, so
+ * give each node of a deployment a number of its own. What another node says
+ * under the number after is not taken, and counted
+ * (wz_capi_c_transfer_endpoint_get_counts). */
 typedef struct wz_capi_c_transfer_recipient_t {
   uint64_t number; /* the number the protocol knows it by */
   z_id_t node;     /* the node its samples are put to, on a channel whose
-                      samples are put to one */
+                      samples are put to one; all zero, not known */
 } wz_capi_c_transfer_recipient_t;
 
 /* A sample to put: 56 bytes on a 64-bit target, 40 on a 32-bit one, with no
@@ -2482,6 +2491,19 @@ typedef struct wz_capi_c_transfer_endpoint_event_t {
   size_t whole_len;
   uint64_t key; /* the key of the instance of the message received */
 } wz_capi_c_transfer_endpoint_event_t;
+
+/* What an endpoint counted since it was made: 16 bytes on every target, with
+ * no padding. */
+typedef struct wz_capi_c_transfer_endpoint_counts_t {
+  size_t struct_size; /* sizeof this struct, set by the program */
+#if SIZE_MAX == 0xFFFFFFFFu
+  uint32_t reserved_size; /* zero; struct_size takes 8 bytes on every target */
+#endif
+  uint64_t other_answers; /* the answers, words on an end and aborts not
+                             taken, as another node had answered first under
+                             the number of a receiver whose node the program
+                             did not say */
+} wz_capi_c_transfer_endpoint_counts_t;
 
 /* The bytes of storage an endpoint of shape takes: places times
  * place_bytes. Z_OK; Z_ENULL for a NULL shape or out; Z_EINVAL for a
@@ -2549,8 +2571,10 @@ z_result_t wz_capi_c_transfer_endpoint_receive(
  * Z_OK; Z_ENULL for a NULL or dropped endpoint, or a NULL message or
  * recipients with a length; Z_EINVAL for a message with no bytes or more than
  * the protocol moves, no receiver, one receiver named twice, a number that
- * does not fit its place in the protocol, or a protocol whose messages state
- * a key; WZ_CAPI_C_E_FULL while the endpoint holds as many messages or
+ * does not fit its place in the protocol, a receiver whose node is all zero
+ * where the protocol puts to a node before an answer to an offer on a key
+ * could say which, or a protocol whose messages state a key;
+ * WZ_CAPI_C_E_FULL while the endpoint holds as many messages or
  * receivers as its shape does, or a protocol with no id moves the same
  * message already. Nothing is sent on a refusal, and refusal says why. */
 z_result_t wz_capi_c_transfer_endpoint_send(
@@ -2623,6 +2647,13 @@ z_result_t wz_capi_c_transfer_endpoint_settle(
     const wz_capi_c_loaned_transfer_endpoint_t *this_,
     wz_capi_c_transfer_put_outcome_t outcome, uint64_t now_ms);
 
+/* Write what the endpoint counted since it was made into out. Z_OK;
+ * Z_ENULL for a NULL or dropped endpoint or a NULL out; Z_EINVAL for a
+ * struct_size short of the struct; nothing is written on an error. */
+z_result_t wz_capi_c_transfer_endpoint_get_counts(
+    const wz_capi_c_loaned_transfer_endpoint_t *this_,
+    wz_capi_c_transfer_endpoint_counts_t *out);
+
 /* Write what came of a message since the last event into out. Z_OK;
  * WZ_CAPI_C_E_NOT_FOUND when there is none, out holding
  * WZ_CAPI_C_TRANSFER_EVENT_NONE; Z_ENULL for a NULL or dropped endpoint or a NULL out; Z_EINVAL
@@ -2691,12 +2722,11 @@ wz_capi_c_internal_transfer_endpoint_null(wz_capi_c_owned_transfer_endpoint_t *t
 bool wz_capi_c_internal_transfer_endpoint_check(
     const wz_capi_c_owned_transfer_endpoint_t *this_);
 
-#if defined(Z_FEATURE_UNSTABLE_API)
 /* An endpoint bound to a session, which carries its samples and keeps its
  * time: the pico ABI's zext_transfer_endpoint_bind and _drive, one body
- * behind both (revision @abi-revision(transfer-endpoint-binding-capi-c)).
- * In builds with the transport events listener, which is unstable in
- * zenoh-c. */
+ * behind both (revision @abi-revision(transfer-endpoint-binding-capi-c)),
+ * in every build with the endpoint, with zenoh-c's unstable API or without
+ * (revision @abi-revision(capi-c-transfer-binding-stable)). */
 
 /* How an endpoint is bound to its session
  * (wz_capi_c_transfer_endpoint_bind): 16 bytes on every target, with no
@@ -2759,7 +2789,6 @@ z_result_t wz_capi_c_transfer_endpoint_bind(
  * endpoint bound to no session. */
 z_result_t wz_capi_c_transfer_endpoint_drive(
     const wz_capi_c_loaned_transfer_endpoint_t *this_, uint64_t *next_ms);
-#endif /* Z_FEATURE_UNSTABLE_API */
 
 #ifdef __cplusplus
 }

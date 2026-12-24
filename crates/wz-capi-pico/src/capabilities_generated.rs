@@ -86,7 +86,6 @@ capabilities! {
     80 "tx-expiry-run"
     81 "tx-fragment-credit"
     82 "tx-held-wait"
-    84 "dial-in-flight"
     85 "dial-address-reader"
     86 "config-limits"
     87 "interest-future"
@@ -189,12 +188,14 @@ capabilities! {
     188 "group-answer-resume"
     189 "zenoh-session-rules"
     190 "listen-set"
+    191 "app-transport-lend"
 }
 
 retired_capabilities! {
     15 "advanced-miss-self-retract"
     79 "tx-probe"
     83 "tx-stream-owed"
+    84 "dial-in-flight"
     98 "outbound-key-canon"
     155 "window-joins"
     159 "rest-puts"

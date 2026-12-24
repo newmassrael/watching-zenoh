@@ -271,9 +271,12 @@ unsafe fn make(
 fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, usize) {
     let world = World::new();
     let heard = AtomicUsize::new(0);
+    // A get's closure is dropped at the end of its get, which the turns after the write or the
+    // sessions' close bring.
+    let dropped = AtomicUsize::new(0);
     // SAFETY: every pointer is to a live value of this frame or a session of the world's; each
-    // owned value starts null and is let go before the world ends, and `heard` outlives both
-    // sessions.
+    // owned value starts null and is let go before the world ends, and `heard` and `dropped`
+    // outlive both sessions.
     unsafe {
         let listening = world.listening();
         let mut subscriber = subscribe(&listening, &heard);
@@ -308,7 +311,7 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
             Some(Failure::Failed) => world.answer_next_send(&client, ZEXT_LINK_FAILED, Taken::All),
             Some(Failure::Unnamed) => world.answer_next_send(&client, UNNAMED, Taken::All),
         }
-        let code = make(write, zs, &writers, &AtomicUsize::new(0));
+        let code = make(write, zs, &writers, &dropped);
         if write == Write::BatchFlush {
             let _ = zp_batch_stop(zs);
         }
@@ -327,7 +330,7 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
 /// pico ABI's client opens at `send-without-link = refuse`. The CONTROL is each write on a link
 /// that takes it, answered `Z_OK` and heard by the listening session's subscriber (a get by
 /// nobody, as nothing answers its key). Turned red by a write whose unicast link took nothing
-/// answered as one sent (`leg_outcome` reading a link that is down as one the publish skips, or
+/// answered as one sent (`leg_failure` reading a link that is down as one the publish skips, or
 /// `leg_sent` reading a send its link lost as taken), a get whose request its link lost answered
 /// as one that reached nobody (`face_took`), a flush that answers `Z_OK` whatever its link's
 /// write came to (`SessionLinkActions::flushed`, `batch_door`), or a flush that waits on a link
@@ -963,7 +966,10 @@ fn a_view_past_the_bound_is_kept_by_no_row_and_cut_by_no_message() {
         let zs = z_session_loan(client.place());
         world.turns_to_rest();
 
-        for (len, sent) in [(bound + 1, Z_OK), (past_a_message, Z_ERR_GENERIC)] {
+        for (len, sent) in [
+            (bound + 1, Z_OK),
+            (past_a_message, Z_ERR_TRANSPORT_TX_FAILED),
+        ] {
             let text = "k".repeat(len);
             let mut view: crate::abi::z_view_keyexpr_t = core::mem::zeroed();
             assert_eq!(

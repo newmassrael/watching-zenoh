@@ -87,7 +87,8 @@
 //!   rather than silently absorbed.
 //!
 //! no-alloc LATEST is a NAMED NON-divergence rather than a gap: pico's cache is
-//! unbounded HEAP (`~/zenoh-pico/src/collections/list.c:262`), so there is no
+//! unbounded HEAP (`vendor/zenoh-pico/src/collections/list.c` @
+//! `_z_slist_t *node = (_z_slist_t *)z_malloc(node_size);`), so there is no
 //! no-alloc design to port — pico's "MCU" profile has an allocator and wz's
 //! no-alloc profile is a strictly stronger target the reference never had.
 //!
@@ -120,14 +121,8 @@
 //! `set(Z_FEATURE_UNSTABLE_API 0`), so a default build has no
 //! such symbol to match — the same reason `z_queryable_id` was not a gap in R3a.
 //!
-//! The **querier family** (`z_declare_querier` / `z_querier_get`) is withheld
-//! and NAMED: it is not a bound get. pico's querier owns a DECLARED entity —
-//! `_z_declare_querier` emits a `Declare(DeclareQuerier)` so matching queryables
-//! learn of it ahead of any query, and `z_querier_get` reuses that declaration's
-//! id. wz has no querier declaration to bind (no `DeclareQuerier` emit path), so
-//! mapping it onto a repeated `z_get` would produce a querier that never
-//! declares — observably different on the wire for anything watching matching
-//! status. That is a real seam, not a cost, and it is a follow-up round.
+//! The **querier family** (`z_declare_querier` / `z_querier_get`) is not a bound get either:
+//! pico's querier owns a DECLARED entity, so it lives with its declaration in `querier.rs`.
 
 use core::ffi::c_void;
 
@@ -148,7 +143,7 @@ use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::wire_key_of;
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::pubsub::{z_loaned_sample_t, SampleCell, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
 use crate::reply_keyexpr::{parameters_has_anyke, z_reply_keyexpr_t};
@@ -163,7 +158,7 @@ pub use crate::lent_reply::*;
 pub use crate::query_values::*;
 
 /// pico `Z_GET_TIMEOUT_DEFAULT` = 10000 ms
-/// (`~/zenoh-pico/include/zenoh-pico/config.h.in:208`).
+/// (`vendor/zenoh-pico/include/zenoh-pico/config.h.in` @ `#define Z_GET_TIMEOUT_DEFAULT 10000`).
 ///
 /// Load-bearing, and NOT interchangeable with "no timeout": pico's `z_get`
 /// rewrites `timeout_ms == 0` to this value before issuing
@@ -988,9 +983,7 @@ pub(crate) const DEFAULT_GET_CONGESTION: crate::qos::z_congestion_control_t =
 
 /// The defaults [`z_get_options_default`] writes: a get's shape at pico's defaults, the moved
 /// fields null.
-static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(crate::option_defaults::image!(
-    &shape_defaults!(z_get_options_t)
-));
+const GET_DEFAULTS: Defaults = defaults!(z_get_options_t, &shape_defaults!(z_get_options_t));
 
 /// Fill default get options (pico `z_get_options_default`,
 /// `src/api/api.c:1723-1741`).
@@ -1003,7 +996,7 @@ static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(crate::option_de
 #[no_mangle]
 pub unsafe extern "C" fn z_get_options_default(options: *mut z_get_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &GET_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), GET_DEFAULTS) };
 }
 
 /// The effective timeout for a get, applying pico's `0 → default` rewrite
@@ -1281,9 +1274,10 @@ fn write_query<'a>(query: &mut QueryAsk<'a>, parameters: &'a [u8]) {
     let parts = &mut query.parts;
     parts.parameters = parameters;
     // pico's `pen_qry->_anyke` is the OR of the option and the selector the caller wrote by hand:
-    // `_anyke_in_parameters || _anyke_option` (`~/zenoh-pico/src/net/primitives.c:575-582`). The
-    // get's row judges each reply by the acceptance it reads off the query in the session's
-    // dialect, zenoh-pico's for this ABI, so the door judges none.
+    // `_anyke_in_parameters || _anyke_option` (`vendor/zenoh-pico/src/net/primitives.c` @
+    // `pq->_anyke = _anyke_in_parameters || _anyke_option;`). The get's row judges each reply by
+    // the acceptance it reads off the query in the session's dialect, zenoh-pico's for this ABI, so
+    // the door judges none.
     parts.anyke = parts.anyke && !parameters_has_anyke(parameters);
     // A slot the session core's composition does not write stays at the query's default.
     parts.consolidation = if COMPOSED.consolidation.is_some() {
@@ -1658,7 +1652,7 @@ pub(crate) unsafe fn get_on_session(
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct of this door.
     let options = unsafe { options.as_ref() };
-    let at = options.map_or(MovedAt::NONE, z_get_options_t::moved_at);
+    let at = options.map_or(MovedAt::NONE, |options| options.moved_at());
     // SAFETY: as above: each moved field is null or a moved value of its kind.
     let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
     // Named by the order until the session is read, which names the key's wire form.
@@ -1697,7 +1691,7 @@ pub(crate) unsafe fn get_on_session(
     // it for the call alone.
     #[cfg(feature = "link-report")]
     if let Some(report) = unsafe { ext.report() } {
-        query.link_report = Some(report);
+        query.link_report = Some(wz_session_core::link_report::ReportRef::of(report));
     }
     // A target reaches here only from `zext_get`'s destination, admitted by the session's
     // snapshot, so only a build whose domain allows the `targeted-query` policy on can be
@@ -1742,10 +1736,8 @@ pub(crate) unsafe fn get_on_querier(
     callback: *mut z_moved_closure_reply_t,
 ) -> ZResult {
     // SAFETY: the caller's: null or a live struct of this door.
-    let at = unsafe { options.as_ref() }.map_or(
-        MovedAt::NONE,
-        crate::querier::z_querier_get_options_t::moved_at,
-    );
+    let options = unsafe { options.as_ref() };
+    let at = options.map_or(MovedAt::NONE, |options| options.moved_at());
     // SAFETY: as above: each moved field is null or a moved value of its kind.
     let (token, moved) = unsafe { (taken_token(at), Moved::take(at)) };
     // SAFETY: the caller's.
@@ -1814,12 +1806,7 @@ pub(crate) unsafe fn snapshot_on_session(
     // SAFETY: the caller's: null or a live struct of this door.
     let options = unsafe { options.as_ref() };
     // SAFETY: as above: its token is null or a moved token.
-    let token = unsafe {
-        taken_token(options.map_or(
-            MovedAt::NONE,
-            crate::liveliness::z_liveliness_get_options_t::moved_at,
-        ))
-    };
+    let token = unsafe { taken_token(options.map_or(MovedAt::NONE, |options| options.moved_at())) };
     let standing_ms = options.map_or(0, |options| options.timeout_ms);
     // SAFETY: the caller's.
     let closure = or_answer!(unsafe { adopted(callback) });
@@ -3448,8 +3435,9 @@ mod tests {
         );
     }
 
-    /// A named mode is kept, even under a time range, and a value outside pico's enum is refused.
-    /// Turned red by a raw value read as AUTO.
+    /// A named mode is kept, even under a time range: pico resolves only AUTO
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @ `if (consolidation == Z_CONSOLIDATION_MODE_AUTO) {`).
+    /// A value outside pico's enum is refused. Turned red by a raw value read as AUTO.
     #[test]
     fn a_named_consolidation_is_kept_and_a_raw_one_is_refused() {
         let named = |mode, parameters: &str| {
@@ -3680,7 +3668,7 @@ mod tests {
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            let get = defaulted(&GET_DEFAULTS, |at| z_get_options_default(at.cast()));
+            let get = defaulted(GET_DEFAULTS, |at| z_get_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_get_options_t| {
                 want.consolidation = z_query_consolidation_t {
                     mode: Z_CONSOLIDATION_MODE_AUTO,
@@ -3696,7 +3684,7 @@ mod tests {
             });
             assert_eq!(get, want, "pico's get defaults");
 
-            let querier = defaulted(&QUERIER_DEFAULTS, |at| z_querier_options_default(at.cast()));
+            let querier = defaulted(QUERIER_DEFAULTS, |at| z_querier_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_querier_options_t| {
                 want.consolidation = z_query_consolidation_t {
                     mode: Z_CONSOLIDATION_MODE_AUTO,
@@ -3712,7 +3700,7 @@ mod tests {
             });
             assert_eq!(querier, want, "pico's querier defaults");
 
-            let querier_get = defaulted(&QUERIER_GET_DEFAULTS, |at| {
+            let querier_get = defaulted(QUERIER_GET_DEFAULTS, |at| {
                 z_querier_get_options_default(at.cast());
             });
             let want = zeroed_with(|_: &mut z_querier_get_options_t| {});
@@ -3724,7 +3712,7 @@ mod tests {
                     z_liveliness_get_options_default, z_liveliness_get_options_t,
                     LIVELINESS_GET_DEFAULTS,
                 };
-                let liveliness = defaulted(&LIVELINESS_GET_DEFAULTS, |at| {
+                let liveliness = defaulted(LIVELINESS_GET_DEFAULTS, |at| {
                     assert_eq!(z_liveliness_get_options_default(at.cast()), Z_OK);
                 });
                 let want = zeroed_with(|_: &mut z_liveliness_get_options_t| {});

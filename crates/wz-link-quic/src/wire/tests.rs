@@ -19,7 +19,7 @@ use wz_runtime_coop::session_drive::NoWaits;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::udp_link::Received;
 use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
-use wz_tls_rustls::{Clock, Identity, Roots, RustlsTrust, WALL_CLOCK};
+use wz_tls_rustls::{Clock, Identity, Roots, RustlsTrust, SharedIdentity, WALL_CLOCK};
 
 use super::*;
 use crate::{QuicHost, QuicTls, MIXED_RELIABILITY_MTU};
@@ -73,7 +73,7 @@ impl DatagramSocket for Udp {
 /// An authority, and the identity of a server it issued for `localhost` and 127.0.0.1.
 struct Pki {
     roots: &'static Roots,
-    server: &'static Identity,
+    server: SharedIdentity,
 }
 
 fn leak<T>(value: T) -> &'static T {
@@ -96,7 +96,7 @@ impl Pki {
         let cert = params.signed_by(&key, &ca, &ca_key).expect("a server");
         Self {
             roots: leak(Roots::of(Some(ca.pem().as_bytes())).expect("the roots")),
-            server: leak(
+            server: Arc::new(
                 Identity::from_pem(cert.pem().as_bytes(), key.serialize_pem().as_bytes())
                     .expect("the server's identity"),
             ),
@@ -105,16 +105,16 @@ impl Pki {
 
     /// A host that dials with these roots and listens with this identity.
     fn host(&self) -> QuicHost<Udp> {
-        host(Some(self.server), Some(self.roots))
+        host(Some(self.server.clone()), Some(self.roots))
     }
 }
 
-fn host(identity: Option<&'static Identity>, roots: Option<&'static Roots>) -> QuicHost<Udp> {
+fn host(identity: Option<SharedIdentity>, roots: Option<&'static Roots>) -> QuicHost<Udp> {
     QuicHost::new((), tls(identity, roots))
 }
 
 /// The TLS of a host that listens with `identity` and dials with `roots`.
-fn tls(identity: Option<&'static Identity>, roots: Option<&'static Roots>) -> QuicTls {
+fn tls(identity: Option<SharedIdentity>, roots: Option<&'static Roots>) -> QuicTls {
     QuicTls::chain(RustlsTrust {
         identity,
         roots,
@@ -204,7 +204,10 @@ impl DatagramSocket for Lossy {
 
 /// A host of [`Lossy`] sockets counted on `tally`, which listens and dials as `pki`'s hosts do.
 fn lossy_host(pki: &Pki, tally: &Arc<Tally>) -> QuicHost<Lossy> {
-    QuicHost::new(Arc::clone(tally), tls(Some(pki.server), Some(pki.roots)))
+    QuicHost::new(
+        Arc::clone(tally),
+        tls(Some(pki.server.clone()), Some(pki.roots)),
+    )
 }
 
 const LOOPBACK: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -236,6 +239,19 @@ fn meet(
 
 /// [`meet`] at a listener made already.
 fn meet_at(
+    dialler: &QuicHost<Udp>,
+    listening: QuicListener<Udp>,
+    carriage: QuicCarriage,
+) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
+    let met = connect_at(dialler, listening, carriage);
+    for end in [&met.0, &met.1] {
+        end.session_established();
+    }
+    met
+}
+
+/// [`meet_at`], the session over the connection not established yet on either end.
+fn connect_at(
     dialler: &QuicHost<Udp>,
     listening: QuicListener<Udp>,
     carriage: QuicCarriage,
@@ -376,6 +392,55 @@ fn a_best_effort_batch_crosses_on_a_datagram_and_is_read_behind_its_length() {
     // And back, the listener's end sending apart as well.
     assert_eq!(accepted.send_apart(b"back"), Ok(true));
     assert_eq!(read(&dial, &accepted, 6), frame(b"back"));
+}
+
+/// What the peer sends beside the control stream is not read before the session over the connection
+/// is established, though it came first: the handshake is on that stream, and a session that reads
+/// anything else during it ends. Then all of it is read, the reader due at once and its owner
+/// woken, since no wait on the socket finds what was taken off it already. Turned red by a read that
+/// takes another stream (`Conn::read_order`) or a datagram (`Conn::next_datagram`) from the start,
+/// or an establishment that tells the reader nothing (`Conn::establish`).
+#[test]
+fn what_comes_beside_the_control_stream_is_read_once_the_session_is_established() {
+    let pki = Pki::new();
+    let mut host = pki.host();
+    let wakes = Arc::new(Wakes::default());
+    host.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
+    let carriage = QuicCarriage::from(QuicStreams {
+        multistream: QuicStreamChoice::Auto,
+        mixed_rel: QuicStreamChoice::Enabled,
+    });
+    let listening = host.listen(LOOPBACK, carriage).expect("a listener");
+    let (dial, accepted, _listening) = connect_at(&host, listening, carriage);
+    let opening = frame(b"opens the stream");
+    write_all(&dial, &opening, Priority::Control);
+    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+
+    let data = frame(b"on a priority's stream");
+    write_all(&accepted, &data, Priority::Data);
+    assert_eq!(accepted.send_apart(b"apart"), Ok(true));
+    // Both came, and the dialler's reads until now found nothing of them.
+    until(|| {
+        let came = dial.with(|conn| {
+            let stream = !conn.peer_uni.is_empty();
+            stream && conn.conn.stats().frame_rx.datagram > 0
+        });
+        (came == Some(true)).then_some(())
+    });
+    assert_eq!(dial.try_read(&mut [0u8; 8]), Ok(None));
+    assert_ne!(dial.step_due_ms(), Some(0), "nothing is due to be read");
+
+    let control = frame(b"the handshake's last");
+    write_all(&accepted, &control, Priority::Control);
+    assert_eq!(read(&dial, &accepted, control.len()), control);
+
+    let woken = wakes.0.load(Ordering::SeqCst);
+    dial.session_established();
+    assert_eq!(dial.step_due_ms(), Some(0), "what waited is due");
+    assert!(wakes.0.load(Ordering::SeqCst) > woken, "the owner is woken");
+    let apart = frame(b"apart");
+    let waited = read(&dial, &accepted, data.len() + apart.len());
+    assert_eq!(waited, [data.as_slice(), apart.as_slice()].concat());
 }
 
 /// The application protocol a connection's handshake agreed on.
@@ -587,7 +652,7 @@ fn a_datagram_the_peer_never_takes_ends_the_connection_behind_what_it_sent() {
         multistream: QuicStreamChoice::Auto,
         mixed_rel: QuicStreamChoice::Enabled,
     });
-    let listener = tls(Some(pki.server), Some(pki.roots));
+    let listener = tls(Some(pki.server.clone()), Some(pki.roots));
     let mut config = ServerConfig::clone(
         &crate::server_config(listener.server().expect("a server"), carriage).expect("a config"),
     );
@@ -982,7 +1047,7 @@ fn a_connection_of_a_host_told_to_close_at_expiry_answers_what_is_left_of_its_pe
     let wall = Clock(|| Some((ENDS_4096 - 2, 250_000_000)));
     let told: QuicHost<Udp> = QuicHost::new(
         (),
-        tls(Some(pki.server), Some(pki.roots)).closing_at_expiry(Some(wall)),
+        tls(Some(pki.server.clone()), Some(pki.roots)).closing_at_expiry(Some(wall)),
     );
     for carriage in [
         QuicCarriage::from(QuicStreams::DEFAULT),
@@ -1033,7 +1098,7 @@ fn a_server_the_dials_roots_do_not_reach_is_refused() {
 fn a_host_opens_only_the_ends_its_trust_makes() {
     let pki = Pki::new();
     let dial_only = host(None, Some(pki.roots));
-    let listen_only = host(Some(pki.server), None);
+    let listen_only = host(Some(pki.server.clone()), None);
     assert!(matches!(
         dial_only.listen(LOOPBACK, QuicStreams::DEFAULT.into()),
         Err(LinkOpenError::Unsupported)

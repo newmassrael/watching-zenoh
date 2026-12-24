@@ -495,6 +495,143 @@ fn a_sample_whose_send_failed_answers_a_later_query() {
     assert_eq!(answered.0, [Some(0)]);
 }
 
+/// The encoding and the attachment a put names go out with the sample itself, and not only with
+/// the record its cache answers with; a put that names neither goes out with neither. Turned red
+/// by a stamp that leaves either out of the options the host sends with, which a test of the
+/// cache's answer does not see.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
+#[cfg(all(feature = "pubsub-encoding", feature = "pubsub-attachment"))]
+#[test]
+fn a_puts_encoding_and_attachment_go_out_with_it() {
+    let block = block_on("demo/with", plain(), None);
+    let hlc = NodeHlc::disabled();
+    let mut sent = Vec::new();
+    for options in [
+        AdvancedPutOptions::default()
+            .with_encoding(EncodingHint {
+                packed_id: 0x0B,
+                schema: None,
+            })
+            .with_attachment(b"side-band".to_vec()),
+        AdvancedPutOptions::default(),
+    ] {
+        block
+            .put_with(hlc.view(), b"x", options, |payload, options| {
+                sent.push((
+                    options.encoding.as_ref().map(|e| e.view().packed_id),
+                    options.attachment.map(<[u8]>::to_vec),
+                ));
+                Ok(payload.len())
+            })
+            .expect("a put is accepted");
+    }
+    assert_eq!(
+        sent,
+        [(Some(0x0B), Some(b"side-band".to_vec())), (None, None)]
+    );
+}
+
+/// A chunk of shared memory put through the publisher is kept and answered as the chunk, so a
+/// subscriber that recovers it is sent its descriptor; the bytes put after it are answered as
+/// bytes, the CONTROL. Turned red by a put that keeps a copy of the chunk's bytes, or an answer
+/// that stages one.
+#[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
+#[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
+#[cfg(feature = "transport-shm")]
+#[test]
+fn a_chunk_is_kept_and_answered_as_the_chunk() {
+    use wz_session_core::extshm::{ShmReservation, ShmSendBuffer, ShmSendHandle};
+    use wz_session_core::query_sink::PartsBody;
+
+    /// A chunk of a test's own.
+    struct Page;
+
+    impl ShmSendBuffer for Page {
+        fn bytes(&self) -> &[u8] {
+            b"chunk"
+        }
+        fn protocol(&self) -> u32 {
+            0
+        }
+        fn receiver_view(&self) -> Option<wz_session_core::link::RxBytes> {
+            None
+        }
+        fn reserve_for_receiver(self: Arc<Self>) -> Box<dyn ShmReservation> {
+            unreachable!("nothing here sends a descriptor")
+        }
+    }
+
+    impl ShmChunk for Page {
+        fn bytes(&self) -> &[u8] {
+            b"chunk"
+        }
+        fn send_handle(self: Arc<Self>) -> ShmSendHandle {
+            ShmSendHandle::new(self)
+        }
+        fn into_any(self: Arc<Self>) -> Arc<dyn core::any::Any + Send + Sync> {
+            self
+        }
+    }
+
+    /// Each answered payload, and whether it was answered as a chunk.
+    #[derive(Default)]
+    struct Answered(Vec<(Vec<u8>, bool)>);
+
+    impl ReplyOut for Answered {
+        fn send(&mut self, parts: AnswerParts<'_>) -> Result<(), ReplyError> {
+            self.0.push((
+                parts.body.bytes().expect("a payload in one slice").to_vec(),
+                matches!(parts.body, PartsBody::Shared(_)),
+            ));
+            Ok(())
+        }
+        fn send_err(&mut self, _: ErrParts<'_>) -> Result<(), ReplyError> {
+            Ok(())
+        }
+        fn with_responder(&mut self, _: &[u8], _: u32) {}
+        fn clear_responder(&mut self) {}
+        fn responder(&self) -> Option<(&[u8], u32)> {
+            None
+        }
+    }
+
+    let store = CacheStore::new(CacheConfig {
+        max_samples: 2,
+        ..CacheConfig::default()
+    });
+    let block = block_on("demo/chunk", plain(), Some(store.clone()));
+    let hlc = NodeHlc::disabled();
+    let page = Arc::new(Page);
+    let chunk: Arc<dyn ShmChunk> = page.clone();
+    block
+        .put_shm_with(hlc.view(), &chunk, AdvancedPutOptions::default(), |_| Ok(5))
+        .expect("a chunk is accepted");
+    assert_eq!(
+        Arc::strong_count(&page),
+        3,
+        "the test's two handles and the cache's"
+    );
+    block
+        .put_with(
+            hlc.view(),
+            b"bytes",
+            AdvancedPutOptions::default(),
+            |p, _| Ok(p.len()),
+        )
+        .expect("a put is accepted");
+
+    let mut answered = Answered::default();
+    store.query_handler(|| 0)(
+        &QueryRef::new(0, "demo/chunk", QosLevel::DEFAULT),
+        &mut answered,
+    );
+    assert_eq!(
+        answered.0,
+        [(b"chunk".to_vec(), true), (b"bytes".to_vec(), false)]
+    );
+}
+
 /// The numbers of the samples a cache answered with, in order.
 #[cfg(any(feature = "contract-zenoh", not(feature = "contract-zenoh-pico")))]
 #[cfg(any(feature = "number-after-time", not(feature = "number-before-time")))]
@@ -1062,6 +1199,11 @@ fn a_node_without_a_clock_proposes_the_wall_clocks_time() {
         proposed >> 32 > 1_700_000_000,
         "the wall clock's seconds: {}",
         proposed >> 32
+    );
+    assert_eq!(
+        clock_proposal(NodeHlc::disabled().view()),
+        Ok(None),
+        "which is no proposal of a clock"
     );
 }
 

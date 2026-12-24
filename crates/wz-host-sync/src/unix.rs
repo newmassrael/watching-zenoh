@@ -16,7 +16,9 @@ pub(crate) use pairs::{wait, wake_all, wake_one};
 pub(crate) use ulock::{wait, wake_all, wake_one};
 
 /// `ns` nanoseconds as the `timespec` the system's calls take, its seconds held to the largest
-/// a `time_t` holds.
+/// a `time_t` holds. Apple's own wait takes nanoseconds, so there only the pairs a test builds
+/// call it.
+#[cfg(any(test, not(target_vendor = "apple")))]
 fn timespec_of(ns: u64) -> libc::timespec {
     libc::timespec {
         tv_sec: libc::time_t::try_from(ns / 1_000_000_000).unwrap_or(libc::time_t::MAX),
@@ -384,54 +386,41 @@ mod pairs {
 
     #[cfg(test)]
     mod tests {
-        extern crate std;
-
         use super::*;
 
-        use std::sync::Arc;
-        use std::time::{Duration, Instant};
-
-        /// A word that no longer reads the value is not waited on, and a word another thread
-        /// changes and wakes ends the wait; a word nothing changes is waited on until its
-        /// deadline. Turned red by a wait that does not read the word under the pair's lock (the
-        /// first wait sleeps to its deadline) or a wake that misses a thread asleep on the pair
-        /// (the second wait runs to its five seconds).
+        /// A word that no longer reads the value is not waited on, and one another thread changes
+        /// and wakes ends the wait: two threads hand one word to and fro, each asleep on it until
+        /// the other's turn ends, with no deadline. A word nothing changes is waited on until its
+        /// deadline. Turned red by a wait that does not read the word under the pair's lock, or a
+        /// wake that misses a thread asleep on the pair (either way a thread that never wakes).
         #[test]
         fn a_word_sleeps_on_its_pair_until_it_changes_and_is_woken() {
-            let word = Arc::new(AtomicU32::new(1));
-            let started = Instant::now();
-            wait(&word, 0, Some(super::super::monotonic_ns() + 5_000_000_000));
-            assert!(
-                started.elapsed() < Duration::from_secs(1),
-                "a word that moved is not waited on"
-            );
-
-            word.store(0, Ordering::SeqCst);
-            let waker = {
-                let word = word.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(20));
-                    word.store(1, Ordering::SeqCst);
-                    wake_one(&word);
-                })
+            const TURNS: u32 = 100;
+            let word = &AtomicU32::new(0);
+            wait(word, 1, None);
+            let take_turns = move |first: u32| {
+                for turn in (first..TURNS).step_by(2) {
+                    loop {
+                        let now = word.load(Ordering::SeqCst);
+                        if now == turn {
+                            break;
+                        }
+                        wait(word, now, None);
+                    }
+                    word.store(turn + 1, Ordering::SeqCst);
+                    wake_one(word);
+                }
             };
-            let deadline = super::super::monotonic_ns() + 5_000_000_000;
-            let started = Instant::now();
-            while word.load(Ordering::SeqCst) == 0 && super::super::monotonic_ns() < deadline {
-                wait(&word, 0, Some(deadline));
-            }
-            waker.join().expect("the waker ran");
-            assert!(
-                started.elapsed() < Duration::from_secs(4),
-                "the wake ended the wait"
-            );
+            std::thread::scope(|threads| {
+                threads.spawn(move || take_turns(1));
+                take_turns(0);
+            });
+            assert_eq!(word.load(Ordering::SeqCst), TURNS, "every turn was taken");
 
-            let still = AtomicU32::new(0);
-            let deadline = super::super::monotonic_ns() + 30_000_000;
+            let deadline = super::super::monotonic_ns() + 10_000_000;
             while super::super::monotonic_ns() < deadline {
-                wait(&still, 0, Some(deadline));
+                wait(word, TURNS, Some(deadline));
             }
-            assert!(super::super::monotonic_ns() >= deadline);
         }
     }
 }
@@ -639,51 +628,60 @@ fn cpus_online() -> Option<usize> {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod cpus_tests {
+    /// The calling thread's mask of CPUs.
+    fn mask() -> libc::cpu_set_t {
+        // SAFETY: a zeroed set is an empty one, live for the call that writes the calling thread's
+        // mask into it.
+        unsafe {
+            let mut set: libc::cpu_set_t = core::mem::zeroed();
+            let read = libc::sched_getaffinity(0, core::mem::size_of_val(&set), &mut set);
+            assert_eq!(read, 0, "CONTROL: a mask");
+            set
+        }
+    }
+
+    /// Hold the calling thread to `set`: whether it was.
+    fn hold_to(set: &libc::cpu_set_t) -> bool {
+        // SAFETY: a live set, which the call reads.
+        unsafe { libc::sched_setaffinity(0, core::mem::size_of_val(set), set) == 0 }
+    }
+
+    /// Gives the calling thread its mask back: a run of the tests on one thread goes on in it.
+    struct GivesBack(libc::cpu_set_t);
+
+    impl Drop for GivesBack {
+        fn drop(&mut self) {
+            let _ = hold_to(&self.0);
+        }
+    }
+
     /// A thread held to one CPU of those it may run on is told one CPU, and the count it was told
     /// before is the count of its mask. CONTROL: the thread may run on at least one CPU before it
     /// is held, and the mask the count is read against is the one the call reads. Turned red by a
     /// count read off the CPUs online (`_SC_NPROCESSORS_ONLN`), which a mask does not move.
     #[test]
     fn a_thread_held_to_one_cpu_is_told_one() {
-        std::thread::spawn(|| {
-            let size = core::mem::size_of::<libc::cpu_set_t>();
-            // SAFETY: a zeroed set is an empty one, live for the call that writes the calling
-            // thread's mask into it; the macros read only that set.
-            let (mask, first) = unsafe {
-                let mut set: libc::cpu_set_t = core::mem::zeroed();
-                assert_eq!(
-                    libc::sched_getaffinity(0, size, &mut set),
-                    0,
-                    "CONTROL: a mask"
-                );
-                let first = (0..usize::try_from(libc::CPU_SETSIZE).expect("a size"))
-                    .find(|&cpu| libc::CPU_ISSET(cpu, &set))
-                    .expect("CONTROL: a CPU the thread may run on");
-                (
-                    usize::try_from(libc::CPU_COUNT(&set)).expect("a count"),
-                    first,
-                )
-            };
-            assert_eq!(
-                super::cpus_allowed(),
-                Some(mask),
-                "CONTROL: the mask's count"
-            );
-            // SAFETY: as above, a set of the one CPU the thread already may run on.
-            let held = unsafe {
-                let mut set: libc::cpu_set_t = core::mem::zeroed();
-                libc::CPU_SET(first, &mut set);
-                libc::sched_setaffinity(0, size, &set)
-            };
-            assert_eq!(held, 0, "the thread was held to one CPU");
-            assert_eq!(
-                super::cpus_allowed(),
-                Some(1),
-                "one CPU told once held to one"
-            );
-        })
-        .join()
-        .expect("the thread ran");
+        let before = GivesBack(mask());
+        // SAFETY: the macros read only the set, and write only the empty one made here.
+        let (count, one) = unsafe {
+            let first = (0..usize::try_from(libc::CPU_SETSIZE).expect("a size"))
+                .find(|&cpu| libc::CPU_ISSET(cpu, &before.0))
+                .expect("CONTROL: a CPU the thread may run on");
+            let mut one: libc::cpu_set_t = core::mem::zeroed();
+            libc::CPU_SET(first, &mut one);
+            (libc::CPU_COUNT(&before.0), one)
+        };
+        assert_eq!(
+            super::cpus_allowed(),
+            usize::try_from(count).ok(),
+            "CONTROL: the mask's count"
+        );
+        assert!(hold_to(&one), "the thread was held to one CPU");
+        assert_eq!(
+            super::cpus_allowed(),
+            Some(1),
+            "one CPU told once held to one"
+        );
     }
 }
 

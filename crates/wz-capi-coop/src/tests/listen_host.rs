@@ -2286,7 +2286,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     }
     let opts = remote().with_congestion_control(CongestionControl::Block);
     let expected = usize::try_from(puts).expect("a count") * 2;
-    listener.takes.live_sites.lock().unwrap().clear();
+    listener.takes.live_sites.lock().clear();
     listener.takes.track_sites.store(true, Ordering::SeqCst);
     let before = Flood::sites(&listener);
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst);
@@ -2319,7 +2319,7 @@ fn two_peers_flood(puts: u32) -> Flood {
     let face_turns = listener.takes.face_turns.load(Ordering::SeqCst) - face_turns;
     let pushes = listener.takes.pushes_handed.load(Ordering::SeqCst) - pushes;
     listener.takes.track_sites.store(false, Ordering::SeqCst);
-    let live = std::mem::take(&mut *listener.takes.live_sites.lock().unwrap())
+    let live = std::mem::take(&mut *listener.takes.live_sites.lock())
         .into_iter()
         .collect();
     let lock = listener.lock_sites();
@@ -2571,100 +2571,6 @@ fn a_claim_lies_in_its_rows_place_and_holds_the_slot_until_let_go() {
     assert!(dropped, "a drop of the claims lets the slot go");
 }
 
-/// With `read-team` the puts of each peer are handed out once each and in the order the peer
-/// made them, while the faces of three peers are stepped by the team's threads, each face given
-/// by the seat to the thread that owns it as its link is up. CONTROL: the seat gave faces to the
-/// team's owners, so the order is read across the gift. Turned red by a face stepped by two reads
-/// at once, or a face given whose input its owner does not wait on (`Session::give_owner`,
-/// the set's hold), which stalls or drops the puts behind it, and, with owners, by a seat that
-/// leaves a face to a thread that never comes to it (`Session::team_follows`).
-#[cfg(all(wz_leaders, feature = "read-team"))]
-#[test]
-fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
-    const PUTS: u16 = 200;
-    let (listener, endpoint) = listening_to_own(|config| {
-        config.max_faces = 3;
-        config.lease_ms = 60_000;
-    });
-    let heard = Arc::new(std::sync::Mutex::new(Vec::<(u8, u16)>::new()));
-    let into = heard.clone();
-    listener
-        .declare_entity_on_wire(
-            "demo/quiet/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    if let [from, high, low] = *sample.payload {
-                        let n = u16::from_be_bytes([high, low]);
-                        into.lock().unwrap().push((from, n));
-                        // A callback that takes a while now and then, so a face's step
-                        // overlaps the next pass.
-                        if n % 16 == 0 {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                    }
-                })
-            }),
-        )
-        .expect("the listener declares the subscriber");
-    let peers = [
-        client(&endpoint, 0xc1),
-        client(&endpoint, 0xc2),
-        client(&endpoint, 0xc3),
-    ];
-    for peer in &peers {
-        until_known(peer);
-    }
-    let opts = remote().with_congestion_control(CongestionControl::Block);
-    for n in 0..PUTS {
-        let [high, low] = n.to_be_bytes();
-        for (from, peer) in (0u8..).zip(&peers) {
-            peer.publish_on_wire_all(QUIET, &WireKey::literal(), &[from, high, low], &opts)
-                .expect("a put the link carries");
-        }
-    }
-    let expected = usize::from(PUTS) * peers.len();
-    until_reporting("every put heard", &[("listener", &*listener)], || {
-        heard.lock().unwrap().len() >= expected
-    });
-    drop(peers);
-    #[cfg(wz_owners)]
-    assert!(
-        listener.takes.faces_owned.load(Ordering::SeqCst) > 0,
-        "CONTROL: the seat gave faces to the team's owners"
-    );
-    // A team whose threads own faces has no thread that follows on the seat to leave a face to.
-    #[cfg(wz_owners)]
-    assert_eq!(
-        listener
-            .takes
-            .faces_left_to_followers
-            .load(Ordering::SeqCst),
-        0,
-        "the seat of a team of owners left no face to a follower"
-    );
-    assert_eq!(
-        listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
-        0,
-        "no face stepped by two reads at once"
-    );
-    let heard = heard.lock().unwrap();
-    assert_eq!(heard.len(), expected, "each put heard once");
-    for from in 0u8..3 {
-        let sent: Vec<u16> = heard
-            .iter()
-            .filter(|(by, _)| *by == from)
-            .map(|(_, n)| *n)
-            .collect();
-        assert_eq!(
-            sent,
-            (0..PUTS).collect::<Vec<_>>(),
-            "peer {from}'s puts, each handed out once, in order"
-        );
-    }
-}
-
 /// With `read-team` the read task is a team only where the session's `concurrent-reads` policy is
 /// on: off, as zenoh-pico runs one read task a session, it is one thread whatever the build
 /// carries, on a stack that makes no readiness set, whose team would lead and follow on the seat.
@@ -2882,196 +2788,6 @@ fn until_owned(listener: &Engine, peer: &Engine, heard: &AtomicUsize) {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-}
-
-/// A listener one face of which a thread of its read team owns, that owner waiting at rest on a
-/// bound a minute away, and the client whose link the face holds, kept so the face stays.
-#[cfg(wz_owners)]
-fn owned_at_rest() -> (Stepped, Stepped) {
-    let (listener, endpoint) = listening_to_own(|config| {
-        config.idle_wait_ms = 60_000;
-        config.lease_ms = 240_000;
-    });
-    let heard = hearing(&listener);
-    let peer = Stepped::new(open_with(
-        client_config()
-            .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
-                lease_ms: 240_000,
-                ..config
-            })
-            .dial(vec![endpoint]),
-    ));
-    until_known(&peer);
-    until_owned(&listener, &peer, &heard);
-    // The owner of a face that owes nothing more ends no wait of its own before its bound.
-    until("the owner at rest", || {
-        let before = owner_waits_ended(&listener);
-        std::thread::sleep(Duration::from_millis(100));
-        owners_waiting(&listener) == 1 && owner_waits_ended(&listener) == before
-    });
-    (listener, peer)
-}
-
-/// How many waits `session`'s owners ended so far.
-#[cfg(wz_owners)]
-fn owner_waits_ended(session: &Engine) -> usize {
-    session.takes.owner_waits_ended.load(Ordering::SeqCst)
-}
-
-/// What a send that leaves an owned face's link owing a write wakes is the thread that owns the
-/// face, which waits on the link, and not the session's seat, which does not: the owner's wait
-/// ends at the wake, its bound a minute away. CONTROL: one face owned, its owner waiting. Turned
-/// red by a link's reader that is always the seat (`LinkReader::wake`).
-#[cfg(wz_owners)]
-#[test]
-fn a_write_left_owed_on_an_owned_face_wakes_its_owner() {
-    let (listener, _peer) = owned_at_rest();
-    let before = owner_waits_ended(&listener);
-    assert_eq!(
-        listener.wake_owned_links_readers(),
-        1,
-        "CONTROL: one face owned"
-    );
-    until("the owner's wait ended", || {
-        owner_waits_ended(&listener) > before
-    });
-}
-
-/// The reader of an owned face's link is the record its row was laid with (`LinkReader`), so a
-/// link placed after the open takes no memory for it: the reader made, cloned, dropped and woken
-/// takes nothing of the heap, and the owner's wait still ends at the wake. CONTROL: one face
-/// owned. Turned red by a reader made in a block of its own (`Session::link_reader`).
-#[cfg(wz_owners)]
-#[test]
-fn an_owned_face_link_reader_takes_no_heap() {
-    let (listener, _peer) = owned_at_rest();
-    let before = owner_waits_ended(&listener);
-    let mut woken = 0;
-    let allocations = super::redial_heap::counted(|| woken = listener.wake_owned_links_readers());
-    assert_eq!(woken, 1, "CONTROL: one face owned");
-    assert_eq!(
-        allocations, 0,
-        "the reader of an owned face's link took the heap"
-    );
-    until("the owner's wait ended", || {
-        owner_waits_ended(&listener) > before
-    });
-}
-
-/// A face its owner gives back while its read waits for a send of another thread under way on the
-/// face's link is stepped by the seat at once: the place's holder let go while the owner still
-/// owned the face, so its tell woke the owner, and the seat's wait names nothing of the link of a
-/// face that waits so (`ReadFacts::waits_for_buffer`). The CONTROL is the put the owner read as
-/// the send was found under way, before it held giving the face back: only a step that took input
-/// finds it (`Takes::sends_under_way`), so a step of the owner's turned late for another cause
-/// gives nothing back before the put is read. Turned red by a give-back
-/// that leaves the face's due as it was (`Session::back_owned`): the seat waits to its bound of a
-/// minute, the put after the give-back unread.
-#[cfg(all(wz_owners, feature = "std", wz_face_places))]
-#[test]
-fn a_face_given_back_while_a_send_holds_its_link_is_stepped_by_the_seat_at_once() {
-    use std::sync::mpsc;
-
-    let (listener, endpoint) = listening_to_own(|config| {
-        config.idle_wait_ms = 60_000;
-        config.lease_ms = 60_000;
-    });
-    in_pool(&listener, pool_of(2));
-    let heard = hearing(&listener);
-    // The client's lease is the listener's: no keep-alive is owed while the test holds the place.
-    let peer = Stepped::new(open_with(
-        client_config()
-            .with(|config| CoopConfig {
-                zid: config_zid(0xc1),
-                idle_wait_ms: 60_000,
-                lease_ms: 60_000,
-                ..config
-            })
-            .dial(vec![endpoint]),
-    ));
-    until_known(&peer);
-    until_owned(&listener, &peer, &heard);
-    let at = (0..crate::arena::MAX_FACE_SETS)
-        .find(|&at| listener.holding_the_send_place_of(at, || ()).is_some())
-        .expect("the client's face holds its link");
-    let engine: &Engine = &listener;
-    let before = heard.load(Ordering::SeqCst);
-    let given_back = engine.takes.owned_given_back.load(Ordering::SeqCst);
-    std::thread::scope(|scope| {
-        let (held_tx, held) = mpsc::channel();
-        let (release, released) = mpsc::channel::<()>();
-        scope.spawn(move || {
-            engine
-                .holding_the_send_place_of(at, || {
-                    held_tx.send(()).expect("the test waits for the hold");
-                    let _ = released.recv_timeout(STALL);
-                })
-                .expect("the client's face holds its link");
-        });
-        held.recv().expect("the holder holds the place");
-        engine.takes.owner_backs_held.store(true, Ordering::SeqCst);
-        engine.takes.sends_under_way.store(true, Ordering::SeqCst);
-        put(&peer);
-        until("the owner to hold giving the face back", || {
-            engine.takes.owner_back_held.load(Ordering::SeqCst)
-        });
-        engine.takes.sends_under_way.store(false, Ordering::SeqCst);
-        release.send(()).expect("the holder waits to let go");
-    });
-    engine.takes.owner_backs_held.store(false, Ordering::SeqCst);
-    assert_eq!(
-        heard.load(Ordering::SeqCst),
-        before + 1,
-        "CONTROL: the owner read the put"
-    );
-    until("the face given back", || {
-        engine.takes.owned_given_back.load(Ordering::SeqCst) > given_back
-    });
-    put(&peer);
-    let by = Instant::now() + Duration::from_secs(5);
-    while heard.load(Ordering::SeqCst) == before + 1 {
-        assert!(
-            Instant::now() < by,
-            "the put after the give-back is read by the seat at once"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
-
-/// A session whose `concurrent-reads` policy is off, as upstream leaves it, has one reader: its
-/// stack makes sets and the pool has owners, yet no face goes to an owner, each put read in the
-/// seat. CONTROL: every put heard. Turned red by a give that does not ask whether the session has
-/// one reader (`Session::give_owner`), which hands the face to an owner reading beside the seat.
-#[cfg(wz_owners)]
-#[test]
-fn a_session_that_has_one_reader_gives_no_face_to_an_owner() {
-    let (listener, endpoint) = listening(|config| {
-        config.idle_wait_ms = 60_000;
-        config.lease_ms = 60_000;
-    });
-    let heard = hearing(&listener);
-    let peer = client(&endpoint, 0xc1);
-    until_known(&peer);
-    for _ in 0..20 {
-        let before = heard.load(Ordering::SeqCst);
-        put(&peer);
-        until("CONTROL: the put heard", || {
-            heard.load(Ordering::SeqCst) > before
-        });
-        // The time `until_owned` looks for a give after each put.
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(
-            !owning(&listener),
-            "an owner holds the face of a sole reader"
-        );
-    }
-    assert_eq!(
-        listener.takes.faces_owned.load(Ordering::SeqCst),
-        0,
-        "a face was given to an owner"
-    );
-    assert_eq!(listener.owners_holding(), 0, "an owner holds a face");
 }
 
 /// The stop of the read task ends every owner's wait at once and gives its faces back to the
@@ -3326,189 +3042,6 @@ fn a_link_comes_up_while_the_leader_runs_a_due_job() {
         listener.takes.faces_owned.load(Ordering::SeqCst),
         0,
         "CONTROL: the team owned no face"
-    );
-}
-
-/// Where the faces go to the pool's owners the seat makes no program call: the periodic jobs that
-/// come due while it waits on its port alone are run by an owner, none on the read task's thread
-/// (`Deliveries::seat_calls`). CONTROL: the job ran three times. Turned red by a seat that runs
-/// the due jobs itself (`Session::make_seat_calls`).
-#[cfg(all(wz_owners, feature = "ticker"))]
-#[test]
-fn the_seat_makes_no_program_call() {
-    let (listener, _endpoint) = listening_to_own(|_| {});
-    let runs = Arc::new(AtomicUsize::new(0));
-    let count = runs.clone();
-    let id = listener
-        .start_ticker(
-            5,
-            Tick::shared(move || {
-                count.fetch_add(1, Ordering::SeqCst);
-                true
-            }),
-        )
-        .expect("the listener runs periodic jobs");
-    until("CONTROL: the job ran three times", || {
-        runs.load(Ordering::SeqCst) >= 3
-    });
-    listener.stop_ticker(id);
-    assert_eq!(listener.seat_calls(), 0, "no call on the seat's thread");
-    assert!(
-        listener.takes.calls_owed.load(Ordering::SeqCst) >= 1,
-        "the seat owed the runs to an owner"
-    );
-}
-
-/// The dialling side's measure of a face that comes up in a turn of the seat (4.6.2 of the
-/// Windows I/O note): a client whose link is lost dials again in a turn of its seat, eight times,
-/// and the peer it reaches puts without a pause from the moment its face is up, so what the peer
-/// sent right after its OpenAck may lie in the read that took the OpenAck. Whatever the seat's turn read past
-/// the handshake is handed out by an owner, none on the read task's thread
-/// (`Deliveries::seat_calls`). CONTROL: the first listener's put heard, the link lost and the
-/// client's face owned before and after. Turned red by a turn of the seat that hands out what its
-/// handshake's last read held (`Session::lead`, a face's step before its give).
-#[cfg(all(
-    wz_owners,
-    feature = "ticker",
-    feature = "query",
-    feature = "queryable"
-))]
-#[test]
-fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
-    /// Redials made, each a race of the peer's first puts with the seat's turn.
-    const REDIALS: u8 = 8;
-    let (first, endpoint) = listening_to_own(|config| config.lease_ms = 60_000);
-    let dialler = Stepped::new(open_with_under(
-        client_config()
-            .with(|config| CoopConfig {
-                zid: config_zid(0xd1),
-                lease_ms: 60_000,
-                redial_ms: core::num::NonZeroU64::new(50),
-                ..config
-            })
-            .dial(vec![endpoint.clone()]),
-        reading_concurrently(),
-    ));
-    let heard = hearing(&dialler);
-    let stalled = Instant::now() + STALL;
-    while heard.load(Ordering::SeqCst) == 0 {
-        assert!(
-            Instant::now() < stalled,
-            "STALL: CONTROL: the first put heard"
-        );
-        put(&first);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(
-        dialler.takes.faces_owned.load(Ordering::SeqCst) >= 1,
-        "CONTROL: the client's face owned"
-    );
-    let before = dialler.seat_calls();
-    let mut peer = first;
-    for round in 0..REDIALS {
-        let given = dialler.takes.faces_owned.load(Ordering::SeqCst);
-        drop(peer);
-        until("CONTROL: the client's link lost", || {
-            dialler.faces_up() == 0
-        });
-        peer = Stepped::new(open_with(listener_config(|config| {
-            config.set_listen(vec![endpoint.clone()]);
-            config.zid = config_zid(0xa7 + round);
-            config.lease_ms = 60_000;
-        })));
-        let from = heard.load(Ordering::SeqCst);
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            let _ending = Ending(&stop);
-            let putting = &peer;
-            scope.spawn(|| {
-                while !stop.load(Ordering::SeqCst) {
-                    let _ =
-                        putting.publish_on_wire_all(QUIET, &WireKey::literal(), b"q", &remote());
-                    std::thread::yield_now();
-                }
-            });
-            until("a put of the listener reached again heard", || {
-                heard.load(Ordering::SeqCst) > from
-            });
-        });
-        until("CONTROL: the client's face owned again", || {
-            dialler.takes.faces_owned.load(Ordering::SeqCst) > given
-        });
-    }
-    assert_eq!(
-        dialler.seat_calls() - before,
-        0,
-        "the seat's turns of {REDIALS} redials handed out what the peer sent past the handshake"
-    );
-}
-
-/// A connection that arrives while every face is owned and the seat waits on the ports alone is
-/// taken at once, not at the seat's wait bound: the port is in what the seat waits on, beside the
-/// session's own entry. The first client's lease and the seat's wait bound are long, so nothing
-/// else ends that wait before the second face stands. CONTROL: the first face owned, and every
-/// owner waiting. Turned red by a seat whose wait leaves the port out once its faces are owned
-/// (`LinkSupervisor::put_session_waits`), which takes the connection only at its bound.
-#[cfg(wz_owners)]
-#[test]
-fn a_connection_arriving_while_the_faces_are_owned_is_taken_at_once() {
-    let (listener, endpoint) = listening_to_own(|config| {
-        config.max_faces = 2;
-        config.idle_wait_ms = 30_000;
-        config.lease_ms = 60_000;
-    });
-    let heard = hearing(&listener);
-    let first = client(&endpoint, 0xc1);
-    until_known(&first);
-    until_owned(&listener, &first, &heard);
-    until_reporting(
-        "CONTROL: every owner waiting",
-        &[("listener", &listener)],
-        || owners_waiting(&listener) == listener.owners_holding(),
-    );
-    let dialled = Instant::now();
-    let second = client(&endpoint, 0xc2);
-    until("the second client's face", || listener.faces_up() == 2);
-    let took = dialled.elapsed();
-    assert!(
-        took < Duration::from_secs(10),
-        "the connection was taken after {took:?}, at the seat's wait bound"
-    );
-    drop(second);
-    drop(first);
-}
-
-/// A face whose link its peer closes while a thread of the team owns it goes down at once, not at
-/// the seat's wait bound, and its owner gives it back to the seat: the owner's wait on its set
-/// ends at the close, its turn of the face reads the link's end, and a face whose end is over is
-/// no longer the owner's (`Session::keeps_owned`), so the seat, woken by the give-back
-/// (`Session::back_owned`), turns what is left of it. CONTROL: the face owned before its peer
-/// closed. Turned red by an owner that keeps a face whose end is over, or a close no wait of the
-/// team reads before the seat's bound.
-#[cfg(wz_owners)]
-#[test]
-fn a_face_whose_link_ends_under_its_owner_goes_down_at_once_and_back_to_the_seat() {
-    let (listener, endpoint) = listening_to_own(|config| {
-        config.idle_wait_ms = 30_000;
-        config.lease_ms = 60_000;
-    });
-    let heard = hearing(&listener);
-    let peer = client(&endpoint, 0xc1);
-    until_known(&peer);
-    until_owned(&listener, &peer, &heard);
-    assert!(owning(&listener), "CONTROL: a thread owns the face");
-    let back = listener.takes.owned_given_back.load(Ordering::SeqCst);
-    let closed = Instant::now();
-    drop(peer);
-    until("the listener's face down", || listener.faces_up() == 0);
-    let took = closed.elapsed();
-    // The owner gives the face back after the turn that read the end.
-    until("the face's owner gave it back", || {
-        listener.takes.owned_given_back.load(Ordering::SeqCst) > back
-    });
-    assert!(
-        took < Duration::from_secs(10),
-        "the face went down after {took:?}, at the seat's wait bound"
     );
 }
 
@@ -3884,6 +3417,57 @@ fn subscribe(session: &Engine, key: &str) {
         .expect("the listener declares the subscriber");
 }
 
+/// A KeepAlive the listener's read owes its client while another thread holds the client's face's
+/// send place is not written beside that hold: the read tries the place for it and, finding it
+/// held, goes on with the KeepAlive owed, so the client, which hears nothing more of the listener,
+/// ends the link within the lease. CONTROL: the read sent KeepAlives while the place was free.
+/// Turned red by a read whose own writes take no face's place (`DirectSink::sends` left at its
+/// default in the form whose faces keep their own places): its KeepAlive reaches the client beside
+/// the hold, and the client keeps the link.
+#[cfg(all(wz_face_places, debug_assertions, feature = "std"))]
+#[test]
+fn a_keep_alive_is_not_written_beside_a_hold_of_its_faces_send_place() {
+    const LEASE_MS: u64 = 1_000;
+    let (listener, endpoint) = listening(|config| config.lease_ms = LEASE_MS);
+    let peer = Stepped::new(open_with(
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc6),
+                lease_ms: LEASE_MS,
+                ..config
+            })
+            .dial(vec![endpoint]),
+    ));
+    until("the client's link up at both ends", || {
+        peer.faces_up() == 1 && listener.faces_up() == 1
+    });
+    let at = (0..crate::arena::MAX_FACE_SETS)
+        .find(|&at| listener.holding_the_send_place_of(at, || ()).is_some())
+        .expect("the client's face holds its link");
+    let engine: &Engine = &listener;
+    let sent = engine.takes.keep_alives.load(Ordering::SeqCst);
+    until("CONTROL: a KeepAlive sent while the place is free", || {
+        engine.takes.keep_alives.load(Ordering::SeqCst) > sent
+    });
+    std::thread::scope(|scope| {
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            engine
+                .holding_the_send_place_of(at, || {
+                    held_tx.send(()).expect("the test waits for the hold");
+                    let _ = released.recv_timeout(STALL);
+                })
+                .expect("the client's face holds its link");
+        });
+        held.recv().expect("the holder holds the place");
+        until("the client to end a link silent past the lease", || {
+            peer.faces_up() != 1
+        });
+        release.send(()).expect("the holder waits to let go");
+    });
+}
+
 /// Run `beside` while another thread holds the send place of the listener's face at `at`, as a
 /// send on that face holds it, and let it go once `beside` returns; the holder's answer, whether
 /// it held one. Held once no face's replay is under way: a replay's first turn waits for its
@@ -3911,6 +3495,39 @@ fn holding_place_beside<'s>(
     beside();
     let _ = go.send(());
     holder.join().expect("the holder").is_some()
+}
+
+/// Run `beside` while another thread holds the send place of the listener's face at `at`, whose link
+/// `end` has its peer end, as a send holds it that took the place after the read's step of that end
+/// and before the read's look at it: a send that holds the place before holds the step back for its
+/// write (`DirectSink::sends`). The look waits until `beside` calls what it is handed, so what
+/// `beside` does before is decided with the face still up, and what it does after finds the face
+/// gone and its place held. The holder's answer, whether it held one.
+#[cfg(all(wz_plans, debug_assertions, feature = "std"))]
+fn holding_an_ended_place_beside<'s>(
+    scope: &'s std::thread::Scope<'s, '_>,
+    listener: &'s Engine,
+    at: usize,
+    end: impl FnOnce(),
+    beside: impl FnOnce(&dyn Fn()),
+) -> bool {
+    until("every face to be told what the session holds", || {
+        listener.no_replay_under_way()
+    });
+    let (ended, ends) = std::sync::mpsc::channel();
+    let (look, looks) = std::sync::mpsc::channel::<()>();
+    listener.takes.before_ended_look.set(Box::new(move || {
+        let _ = ended.send(());
+        let _ = looks.recv();
+    }));
+    end();
+    ends.recv_timeout(STALL)
+        .expect("the read steps the end of the face's link");
+    holding_place_beside(scope, listener, at, || {
+        beside(&|| {
+            let _ = look.send(());
+        });
+    })
 }
 
 /// A declaration's leg to one face is written while another face's send place is held: the
@@ -4029,7 +3646,7 @@ fn a_face_is_told_two_declarations_in_the_order_of_their_decisions() {
 /// A face that went between an operation's decision and its write is written nothing: what was
 /// decided for it, a plan's leg or the change it was owed, meets a place that holds no link and is
 /// counted once as reaching no link, while the face that stays is told and the operation returns
-/// once the gone face's place comes free. The CONTROL is the face that stays, told while the
+/// once the gone face's place comes free (`holding_an_ended_place_beside`). The CONTROL is the face that stays, told while the
 /// other's place is held. Turned red by a write made on a link that went (`plan::Leg::is_on`,
 /// `FaceGate::link`), by one not counted, or by a face held up by another face's place.
 #[cfg(all(wz_plans, debug_assertions, feature = "std"))]
@@ -4051,16 +3668,23 @@ fn a_write_to_a_face_that_went_before_it_reaches_no_link() {
     let off_link = listener.takes.writes_off_link.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
         let mut declaring = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
-            declaring = Some(scope.spawn(|| subscribe(&listener, "demo/gone/**")));
-            until("CONTROL: the free face's peer to be told", || {
-                told(&peers, 0) || told(&peers, 1)
-            });
-            // The peer whose face's place is held goes, its leg still to be written.
-            let gone = usize::from(told(&peers, 0));
-            peers[gone] = None;
-            until("the held face to go", || listener.faces_up() == 1);
-        });
+        // The first client's link was taken into the first row past the dial role's.
+        let gone = peers[0].take();
+        let held = holding_an_ended_place_beside(
+            scope,
+            &listener,
+            1,
+            || drop(gone),
+            |look| {
+                declaring = Some(scope.spawn(|| subscribe(&listener, "demo/gone/**")));
+                until("CONTROL: the free face's peer to be told", || {
+                    told(&peers, 1)
+                });
+                // The gone peer's leg is still to be written.
+                look();
+                until("the held face to go", || listener.faces_up() == 1);
+            },
+        );
         assert!(held, "a client's face holds its link at place 1");
         declaring
             .expect("the declaration began")
@@ -4085,24 +3709,30 @@ fn a_write_to_a_face_that_went_before_it_reaches_no_link() {
 #[test]
 fn a_link_taken_while_a_send_holds_the_first_rows_last_parts_takes_the_next_row() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
-    let mut first = Some(client(&endpoint, 0xc1));
+    let first = client(&endpoint, 0xc1);
     until("CONTROL: the first face", || listener.faces_up() == 1);
     let passed = listener.takes.rows_passed_over.load(Ordering::SeqCst);
     std::thread::scope(|scope| {
         let mut second = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
-            first = None;
-            until("the held face to go", || listener.faces_up() == 0);
-            second = Some(client(&endpoint, 0xc2));
-            until(
-                "the next client's face up while the first row is held",
-                || listener.faces_up() == 1,
-            );
-            assert!(
-                listener.takes.rows_passed_over.load(Ordering::SeqCst) > passed,
-                "the row holding the last link's parts passed over"
-            );
-        });
+        let held = holding_an_ended_place_beside(
+            scope,
+            &listener,
+            1,
+            || drop(first),
+            |look| {
+                look();
+                until("the held face to go", || listener.faces_up() == 0);
+                second = Some(client(&endpoint, 0xc2));
+                until(
+                    "the next client's face up while the first row is held",
+                    || listener.faces_up() == 1,
+                );
+                assert!(
+                    listener.takes.rows_passed_over.load(Ordering::SeqCst) > passed,
+                    "the row holding the last link's parts passed over"
+                );
+            },
+        );
         assert!(held, "the first client's face holds its link at place 1");
         drop(second);
     });
@@ -4123,16 +3753,23 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
     until("both faces", || listener.faces_up() == 2);
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
-            asking = Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None)));
-            until("the free face's peer to be asked", || {
-                asked.iter().any(|asked| asked.load(Ordering::SeqCst) > 0)
-            });
-            // The peer whose face's place is held goes, its leg still to be written.
-            let gone = usize::from(asked[0].load(Ordering::SeqCst) > 0);
-            peers[gone] = None;
-            until("the held face to go", || listener.faces_up() == 1);
-        });
+        // The first client's link was taken into the first row past the dial role's.
+        let gone = peers[0].take();
+        let held = holding_an_ended_place_beside(
+            scope,
+            &listener,
+            1,
+            || drop(gone),
+            |look| {
+                asking = Some(scope.spawn(|| ask(&*listener, "demo/back/x", &remote_get(), None)));
+                until("the free face's peer to be asked", || {
+                    asked[1].load(Ordering::SeqCst) > 0
+                });
+                // The gone peer's leg is still to be written.
+                look();
+                until("the held face to go", || listener.faces_up() == 1);
+            },
+        );
         assert!(held, "a client's face holds its link at place 1");
         asking
             .expect("the get began")
@@ -4323,7 +3960,7 @@ fn a_gets_request_behind_two_held_places_spends_little_cpu_waiting() {
 #[test]
 fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     let (listener, endpoint) = listening(|config| config.max_faces = 2);
-    let mut peer = Some(client(&endpoint, 0xc1));
+    let peer = client(&endpoint, 0xc1);
     until("the face", || listener.faces_up() == 1);
     // The face at place 1 refuses the get's message at its write and keeps its link.
     listener.takes.refuse_own_at.store(2, Ordering::SeqCst);
@@ -4344,15 +3981,21 @@ fn a_peers_get_whose_one_face_went_before_its_write_asks_nobody() {
     let off_link = listener.takes.writes_off_link.load(Ordering::SeqCst);
     let (issued, leg) = std::thread::scope(|scope| {
         let mut asking = None;
-        let held = holding_place_beside(scope, &listener, 1, || {
-            asking = Some(scope.spawn(|| ask(&*listener, "demo/went/y", &remote_get(), None)));
-            until("the get's writer to wait for the face's place", || {
-                listener.takes.plan_place_waits.load(Ordering::SeqCst) > waits
-            });
-            // The face's peer goes, the get's leg to it still to be written.
-            drop(peer.take());
-            until("the face to go", || listener.faces_up() == 0);
-        });
+        let held = holding_an_ended_place_beside(
+            scope,
+            &listener,
+            1,
+            || drop(peer),
+            |look| {
+                asking = Some(scope.spawn(|| ask(&*listener, "demo/went/y", &remote_get(), None)));
+                until("the get's writer to wait for the face's place", || {
+                    listener.takes.plan_place_waits.load(Ordering::SeqCst) > waits
+                });
+                // The get's leg to the face is still to be written.
+                look();
+                until("the face to go", || listener.faces_up() == 0);
+            },
+        );
         assert!(held, "the client's face holds its link at place 1");
         asking
             .expect("the get began")

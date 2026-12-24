@@ -247,26 +247,6 @@ dependencies = [
 
 [[package]]
 name = "bindgen"
-version = "0.71.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f58bf3d7db68cfbac37cfc485a8d711e87e064c3d0fe0435b92f7a407f9d6b3"
-dependencies = [
- "bitflags 2.11.1",
- "cexpr",
- "clang-sys",
- "itertools",
- "log",
- "prettyplease",
- "proc-macro2",
- "quote",
- "regex",
- "rustc-hash",
- "shlex",
- "syn 2.0.117",
-]
-
-[[package]]
-name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
@@ -275,6 +255,8 @@ dependencies = [
  "cexpr",
  "clang-sys",
  "itertools",
+ "log",
+ "prettyplease",
  "proc-macro2",
  "quote",
  "regex",
@@ -1656,7 +1638,7 @@ version = "0.17.3+10.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cef2a00ee60fe526157c9023edab23943fae1ce2ab6f4abb2a807c1746835de9"
 dependencies = [
- "bindgen 0.72.1",
+ "bindgen",
  "bzip2-sys",
  "cc",
  "libc",
@@ -1724,7 +1706,7 @@ checksum = "112b39cec0b298b6c1999fee3e31427f74f676e4cb9879ed1a121b43661a4154"
 name = "lwip-sys"
 version = "0.1.0"
 dependencies = [
- "bindgen 0.71.1",
+ "bindgen",
  "cc",
 ]
 
@@ -4729,6 +4711,7 @@ dependencies = [
  "wz-heap",
  "wz-host-net",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-link-quic",
  "wz-node-time",
  "wz-open-plan",
@@ -5152,6 +5135,7 @@ dependencies = [
  "log",
  "socket2",
  "windows-sys 0.61.2",
+ "wz-codegen-build",
  "wz-dgram-dest",
 ]
 
@@ -5511,6 +5495,7 @@ version = "0.1.0"
 name = "wz-runtime-freertos"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "freertos-sys",
  "wz-runtime-coop",
  "wz-session-core",
@@ -5673,6 +5658,7 @@ dependencies = [
  "wz-runtime-core",
  "wz-session-core",
  "wz-session-core-test-support",
+ "wz-session-wire-fixtures",
  "wz-switchboard-schema",
  "zeroize",
  "zmij",
@@ -6009,6 +5995,7 @@ dependencies = [
  "wz-session-core",
  "wz-shm-host",
  "wz-storage",
+ "wz-workload",
  "zenoh-buffers",
  "zenoh-codec",
  "zenoh-collections",
@@ -6130,7 +6117,7 @@ dependencies = [
 name = "zenoh-pico-sys"
 version = "0.1.0"
 dependencies = [
- "bindgen 0.71.1",
+ "bindgen",
  "cc",
  "cmake",
  "dunce",
@@ -6208,10 +6195,10 @@ dependencies = [
  "event-listener",
  "futures",
  "tokio",
+ "wz-host-test-support",
  "zenoh-buffers",
  "zenoh-collections",
  "zenoh-core",
- "zenoh-result",
 ]
 
 [[package]]

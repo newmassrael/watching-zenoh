@@ -39,8 +39,9 @@ pub trait RouterEngine: RouterLocks {
     type OffloadRefused: fmt::Display;
 
     /// What the router sends a multicast group's publications through: the producer of the
-    /// group's pipeline, which the engine's group loop drains.
-    #[cfg(feature = "router-multicast-faces")]
+    /// group's pipeline, which the engine's group loop drains. Asked of every engine, whether or
+    /// not this build routes to groups: another engine of the same build may turn that on, and one
+    /// that joins none names a type of no value (`core::convert::Infallible`).
     type GroupTx: Send + 'static;
 
     /// The engine's runtime services, whose mutex the node's registry of links is kept under
@@ -48,19 +49,15 @@ pub trait RouterEngine: RouterLocks {
     /// node asks it.
     type Runtime: wz_runtime_core::Runtime;
 
-    /// The longest message, in bytes, a receiver of this engine stages from a chain of fragments:
-    /// the bound the node's own publications are held to before any face is sent them.
-    /// `usize::MAX` declares none.
-    const REASSEMBLY_CHAIN_CAP: usize;
-
     /// Put `send` on the group `tx` is the producer of. `true` when it is on the group's queue;
     /// `false` when it was dropped (no link attached, no room in its deadline, or refused).
-    #[cfg(feature = "router-multicast-faces")]
     fn group_push(tx: &Self::GroupTx, send: wz_session_core::owned_send::OwnedSend) -> bool;
 
     /// Where the router's relay holds the chunk a shared-memory descriptor names while it routes
-    /// the message ([`ShmRelay`]): the engine's reader of the
-    /// process's segments.
+    /// the message ([`ShmRelay`]): the engine's reader of the process's segments, and in an engine
+    /// whose own build reads none [`NoSharedMemory`](crate::shm_relay::NoSharedMemory). An engine
+    /// learns that this item and the next are declared from the statement of this crate's build
+    /// script, since another crate of the build may turn the feature on.
     #[cfg(feature = "transport-shm")]
     fn shm_resolver() -> Arc<dyn ShmResolver + Send + Sync>;
 

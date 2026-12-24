@@ -127,6 +127,14 @@ pub trait PlaceWire {
     /// Whether the transport's session ended, after which nothing drains its link.
     fn ended(&self) -> bool;
 
+    /// A batch a window filled left on `priority`'s conduit, for a message that did not fit it: the
+    /// link may keep it behind a batch a less urgent conduit's window holds open, which the
+    /// transport then sends. Asked under the conduit's lock. The default has no other conduit.
+    #[cfg(wz_bands_share_ring)]
+    fn filled(&self, priority: Priority) {
+        let _ = priority;
+    }
+
     /// Whether the place tells its sender that the link failed a batch it handed it
     /// ([`PushOutcome::Lost`]). A wire whose sender counts what it handed its socket as sent (a
     /// group's) says no, and the place records no loss for it, which no one would read.
@@ -185,7 +193,7 @@ pub trait PlaceWire {
     /// Whether a chain on `priority`'s conduit, of which `before_last` bytes lie before its last
     /// fragment, may begin within `deadline`: asked once its first fragment is written and before
     /// that fragment is numbered. `None` where it may, and the push's answer where it may not. A
-    /// transport that bounds its chains no further than by the reassembly bound admits every one.
+    /// transport that bounds its chains no further admits every one.
     #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
     fn admit_chain(
         &self,
@@ -898,263 +906,19 @@ fn digest_on(digest: u64, bytes: &[u8]) -> u64 {
     })
 }
 
-/// A send place's lender and wire for one call, as the place's one body reaches them: what lets
-/// that body be compiled once for every lender and every wire (`IoOf`). Each method is the
-/// lender's or the wire's of the same name.
-trait PlaceIo {
-    /// The lender's `BatchLend::offer`.
-    fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
-    /// The lender's `BatchLend::offer_parked`, which only a window's push asks
-    /// (`PlaceState::park_batch`).
-    #[cfg(all(wz_data_send, any(wz_link_parks, test)))]
-    fn offer_parked_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer;
-    /// The lender's `BatchLend::release`.
-    fn release(&mut self);
-    #[cfg(any(feature = "transport-compression", wz_data_send))]
-    fn written(&self, len: usize) -> &[u8];
-    /// The wire's `PlaceWire::offer`.
-    fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer;
-    fn wait_room(&self, wait_us: u64) -> Waited;
-    fn ended(&self) -> bool;
-    fn gave_up(&self, bytes: usize);
-    #[cfg(feature = "link-loss-count")]
-    fn lost_messages(&self, messages: LostMessages, priority: Priority, reliable: bool);
-    #[cfg(all(feature = "transport-stats", wz_place_loss))]
-    fn dropped_for_room(&self, messages: u32);
-    /// The wire's `PlaceWire::TELLS_LOSS`.
-    fn tells_loss(&self) -> bool;
-}
-
-/// What the body of a push reaches besides: the lender's bytes and claims, and the wire's room.
-#[cfg(wz_data_send)]
-trait PushIo: PlaceIo {
-    fn capacity(&self) -> usize;
-    fn bytes(&mut self) -> &mut [u8];
-    // Told only to a lender that counts where it lent: a link's ring keeps no count.
-    #[cfg(any(not(wz_ring_place), test))]
-    fn began(&mut self);
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc"),
-        any(not(wz_ring_place), test)
-    ))]
-    fn reopened(&mut self, what: BatchFor);
-    fn keeps_open(&self) -> bool;
-    /// The lender's `BatchLend::reserve`.
-    fn claim(&mut self, want: usize, what: BatchFor, room: Option<&mut PushDeadline>) -> Reserved;
-    #[cfg(wz_whole_frames)]
-    fn send_whole(
-        &mut self,
-        priority: Priority,
-        reliable: bool,
-        want: usize,
-        deadline: &mut PushDeadline,
-        frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
-    ) -> WholeFrame;
-    // Asked only of a lender whose bytes can be taken back while they are claimed.
-    #[cfg(any(not(wz_ring_place), test))]
-    fn holds_claim(&mut self) -> bool;
-    fn unlent(&self) -> Result<PushOutcome, SendWireError>;
-    fn fell_short(&self) -> Result<PushOutcome, SendWireError>;
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc")
-    ))]
-    fn admit_chain(
-        &self,
-        priority: Priority,
-        before_last: usize,
-        deadline: &PushDeadline,
-    ) -> Option<Result<PushOutcome, SendWireError>>;
-    #[cfg(all(
-        feature = "tx-fragment-credit",
-        all(
-            feature = "transport-fragmentation",
-            any(feature = "transport-tx-lend", feature = "alloc")
-        ),
-        wz_data_send
-    ))]
-    fn take_fragment(&self) -> bool;
-    #[cfg(not(all(
-        feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc")
-    )))]
-    fn past_batch(&self) -> Result<PushOutcome, SendWireError>;
-}
-
-/// What the place's body reaches its lender and wire through: the push's where the build pushes,
-/// the place's alone where it sends no network message. The body is generic over it, so a build
-/// with one place compiles it for that place's adapter, which inlines; a build with more hands it
-/// the adapter as one `dyn` type ([`as_body`]), so the body is compiled once for all of them.
-#[cfg(wz_data_send)]
-trait Io: PushIo {}
-#[cfg(wz_data_send)]
-impl<T: PushIo + ?Sized> Io for T {}
-#[cfg(not(wz_data_send))]
-trait Io: PlaceIo {}
-#[cfg(not(wz_data_send))]
-impl<T: PlaceIo + ?Sized> Io for T {}
-
-/// `io` as the place's body takes it: as the one `dyn` adapter where the build compiles more
-/// than one place (`wz_place_one_body`, stated by `build.rs`), so their bodies are one.
-#[cfg(wz_place_one_body)]
-fn as_body<'a, T: PushIo + 'a>(io: &'a mut T) -> &'a mut (dyn PushIo + 'a) {
-    io
-}
-
-/// `io` as the place's body takes it: as itself where the build compiles one place, whose body
-/// is then that place's alone, its adapter's calls inlined.
-#[cfg(not(wz_place_one_body))]
-fn as_body<T>(io: &mut T) -> &mut T {
-    io
-}
-
-/// The lender and the wire of one call of a [`SendPlace`].
+/// The lender and the wire of one call of a [`SendPlace`], as the place's body reaches them: one
+/// pair, so the body is compiled for its place's own lender and wire and each call it makes of
+/// them inlines where it is made.
 struct IoOf<'a, L, W: ?Sized> {
     lend: &'a mut L,
     wire: &'a W,
 }
 
-impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
-    fn offer_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer {
-        self.lend.offer(self.wire, len, priority, reliable)
-    }
-
-    #[cfg(all(wz_data_send, any(wz_link_parks, test)))]
-    fn offer_parked_lent(&mut self, len: usize, priority: Priority, reliable: bool) -> PlaceOffer {
-        self.lend.offer_parked(self.wire, len, priority, reliable)
-    }
-
-    fn release(&mut self) {
-        self.lend.release(self.wire);
-    }
-
-    #[cfg(any(feature = "transport-compression", wz_data_send))]
-    fn written(&self, len: usize) -> &[u8] {
-        self.lend.written(len)
-    }
-
-    fn offer(&self, datagram: &[u8], priority: Priority, reliable: bool) -> PlaceOffer {
-        self.wire.offer(datagram, priority, reliable)
-    }
-
-    fn wait_room(&self, wait_us: u64) -> Waited {
-        self.wire.wait_room(wait_us)
-    }
-
-    fn ended(&self) -> bool {
-        self.wire.ended()
-    }
-
-    fn gave_up(&self, bytes: usize) {
-        self.wire.gave_up(bytes);
-    }
-
-    #[cfg(feature = "link-loss-count")]
-    fn lost_messages(&self, messages: LostMessages, priority: Priority, reliable: bool) {
-        self.wire.lost_messages(messages, priority, reliable);
-    }
-
-    #[cfg(all(feature = "transport-stats", wz_place_loss))]
-    fn dropped_for_room(&self, messages: u32) {
-        self.wire.dropped_for_room(messages);
-    }
-
+impl<L, W: PlaceWire + ?Sized> IoOf<'_, L, W> {
+    /// The wire's [`PlaceWire::TELLS_LOSS`].
     #[inline(always)]
     fn tells_loss(&self) -> bool {
         W::TELLS_LOSS
-    }
-}
-
-#[cfg(wz_data_send)]
-impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
-    fn capacity(&self) -> usize {
-        self.lend.capacity()
-    }
-
-    fn bytes(&mut self) -> &mut [u8] {
-        self.lend.bytes()
-    }
-
-    #[cfg(any(not(wz_ring_place), test))]
-    fn began(&mut self) {
-        self.lend.began();
-    }
-
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc"),
-        any(not(wz_ring_place), test)
-    ))]
-    fn reopened(&mut self, what: BatchFor) {
-        self.lend.reopened(what);
-    }
-
-    fn keeps_open(&self) -> bool {
-        self.lend.keeps_open()
-    }
-
-    fn claim(&mut self, want: usize, what: BatchFor, room: Option<&mut PushDeadline>) -> Reserved {
-        self.lend.reserve(self.wire, want, what, room)
-    }
-
-    #[cfg(wz_whole_frames)]
-    fn send_whole(
-        &mut self,
-        priority: Priority,
-        reliable: bool,
-        want: usize,
-        deadline: &mut PushDeadline,
-        frame: &mut dyn FnMut(&mut [u8]) -> Result<usize, CodecError>,
-    ) -> WholeFrame {
-        self.lend
-            .send_whole(self.wire, priority, reliable, want, deadline, frame)
-    }
-
-    #[cfg(any(not(wz_ring_place), test))]
-    fn holds_claim(&mut self) -> bool {
-        self.lend.holds_claim(self.wire)
-    }
-
-    fn unlent(&self) -> Result<PushOutcome, SendWireError> {
-        self.lend.unlent(self.wire)
-    }
-
-    fn fell_short(&self) -> Result<PushOutcome, SendWireError> {
-        self.lend.fell_short(self.wire)
-    }
-
-    #[cfg(all(
-        feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc")
-    ))]
-    fn admit_chain(
-        &self,
-        priority: Priority,
-        before_last: usize,
-        deadline: &PushDeadline,
-    ) -> Option<Result<PushOutcome, SendWireError>> {
-        self.wire.admit_chain(priority, before_last, deadline)
-    }
-
-    #[cfg(all(
-        feature = "tx-fragment-credit",
-        all(
-            feature = "transport-fragmentation",
-            any(feature = "transport-tx-lend", feature = "alloc")
-        ),
-        wz_data_send
-    ))]
-    fn take_fragment(&self) -> bool {
-        self.wire.take_fragment()
-    }
-
-    #[cfg(not(all(
-        feature = "transport-fragmentation",
-        any(feature = "transport-tx-lend", feature = "alloc")
-    )))]
-    fn past_batch(&self) -> Result<PushOutcome, SendWireError> {
-        self.wire.past_batch()
     }
 }
 
@@ -1266,13 +1030,11 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         &mut self.lend
     }
 
-    /// Frame by `frame_budget`, cut chains on the ring of `sn_mask` and refuse one past
-    /// `max_reassembly_bytes`: the limits of a transport whose sender states them with each
-    /// message, as a link's are its channel's.
-    pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn, max_reassembly_bytes: usize) {
+    /// Frame by `frame_budget` and cut chains on the ring of `sn_mask`: the limits of a
+    /// transport whose sender states them with each message, as a link's are its channel's.
+    pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn) {
         self.state.limits.frame_budget = frame_budget;
         self.state.limits.sn_mask = sn_mask;
-        self.state.limits.max_reassembly_bytes = max_reassembly_bytes;
     }
 
     /// The channel and number of the frame open at the end of the batch, which a message of its
@@ -1331,7 +1093,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         L: BatchLend<W>,
     {
         let (state, mut io) = self.io(wire);
-        state.discard(as_body(&mut io));
+        state.discard(&mut io);
     }
 
     /// Forget what the batch holds: its bytes went with the lender's, so nothing of it is sent or
@@ -1367,7 +1129,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     {
         let (state, mut io) = self.io(wire);
         state.lost = false;
-        state.flush(as_body(&mut io));
+        state.flush(&mut io);
         W::TELLS_LOSS && state.take_lost()
     }
 
@@ -1379,7 +1141,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         L: BatchLend<W>,
     {
         let (state, mut io) = self.io(wire);
-        state.offer_held(as_body(&mut io))
+        state.offer_held(&mut io)
     }
 
     /// Offer `datagram`, a transport message no frame carries (the group's JOIN, its Close), to
@@ -1395,7 +1157,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         L: BatchLend<W>,
     {
         let (state, mut io) = self.io(wire);
-        state.send_unframed(as_body(&mut io), datagram)
+        state.send_unframed(&mut io, datagram)
     }
 
     /// Whether the batch window is open.
@@ -1440,9 +1202,9 @@ impl PlaceState {
     }
 
     /// Let go of what the batch holds, and of the lender's bytes with it.
-    fn discard<I: Io + ?Sized>(&mut self, io: &mut I) {
+    fn discard<L: BatchLend<W>, W: PlaceWire + ?Sized>(&mut self, io: &mut IoOf<'_, L, W>) {
         if self.claimed {
-            io.release();
+            io.lend.release(io.wire);
         }
         self.lose_batch();
     }
@@ -1456,7 +1218,7 @@ impl PlaceState {
     /// The link failed a batch: recorded for the push or the flush that sent it where `io`'s wire
     /// tells its sender so ([`PlaceWire::TELLS_LOSS`]), and nowhere else.
     #[inline(always)]
-    fn lose<I: PlaceIo + ?Sized>(&mut self, io: &I) {
+    fn lose<L, W: PlaceWire + ?Sized>(&mut self, io: &IoOf<'_, L, W>) {
         if io.tells_loss() {
             self.lost = true;
         }
@@ -1502,8 +1264,7 @@ impl PlaceState {
     }
 
     /// [`SendPlace::flush`].
-    #[cfg_attr(wz_place_one_body, inline(never))]
-    fn flush<I: Io + ?Sized>(&mut self, io: &mut I) {
+    fn flush<L: BatchLend<W>, W: PlaceWire + ?Sized>(&mut self, io: &mut IoOf<'_, L, W>) {
         #[cfg(wz_place_keeps)]
         if self.held() {
             let _ = self.offer_held(io);
@@ -1517,7 +1278,10 @@ impl PlaceState {
     // behind a kept batch each offer it again, and one copy serves the three.
     #[cfg(wz_place_keeps)]
     #[inline(never)]
-    fn offer_held<I: Io + ?Sized>(&mut self, io: &mut I) -> bool {
+    fn offer_held<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+    ) -> bool {
         if !self.held() {
             return false;
         }
@@ -1533,7 +1297,7 @@ impl PlaceState {
 
     /// Send the stop fragment owed behind the kept datagram, which has just left.
     #[cfg(wz_place_keeps)]
-    fn pay_stop<I: Io + ?Sized>(&mut self, io: &mut I) {
+    fn pay_stop<L: BatchLend<W>, W: PlaceWire + ?Sized>(&mut self, io: &mut IoOf<'_, L, W>) {
         #[cfg(all(
             feature = "tx-fragment-credit",
             all(
@@ -1557,8 +1321,11 @@ impl PlaceState {
     }
 
     /// [`SendPlace::send_unframed`].
-    #[cfg_attr(wz_place_one_body, inline(never))]
-    fn send_unframed<I: Io + ?Sized>(&mut self, io: &mut I, datagram: &[u8]) -> bool {
+    fn send_unframed<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+        datagram: &[u8],
+    ) -> bool {
         self.flush(io);
         if self.held() {
             return false;
@@ -1566,9 +1333,9 @@ impl PlaceState {
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
             let batch = crate::compression::compress_batch(datagram);
-            return io.offer(&batch, Priority::Control, true) == PlaceOffer::Sent;
+            return io.wire.offer(&batch, Priority::Control, true) == PlaceOffer::Sent;
         }
-        io.offer(datagram, Priority::Control, true) == PlaceOffer::Sent
+        io.wire.offer(datagram, Priority::Control, true) == PlaceOffer::Sent
     }
 
     /// The lane the batch rides: its frame's or fragment's, the lean message's, or the default
@@ -1588,18 +1355,22 @@ impl PlaceState {
 
     /// Offer the batch to the socket as it is written, or as the group's compression wraps it:
     /// the claim on the lender's bytes ends unless the socket has no room for it.
-    fn offer_batch<I: Io + ?Sized>(&mut self, io: &mut I) -> PlaceOffer {
+    fn offer_batch<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+    ) -> PlaceOffer {
         let lane = self.lane();
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
-            let batch = crate::compression::compress_batch(io.written(self.len));
-            let offered = io.offer(&batch, lane.priority, lane.reliable);
+            let batch = crate::compression::compress_batch(io.lend.written(self.len));
+            let offered = io.wire.offer(&batch, lane.priority, lane.reliable);
             if offered != PlaceOffer::Full {
-                io.release();
+                io.lend.release(io.wire);
             }
             return offered;
         }
-        io.offer_lent(self.len, lane.priority, lane.reliable)
+        io.lend
+            .offer(io.wire, self.len, lane.priority, lane.reliable)
     }
 
     /// Send the batch (@ `static z_result_t _z_transport_tx_flush_buffer(`): a socket with no
@@ -1612,7 +1383,12 @@ impl PlaceState {
     // Out of line: a push, a chain and a flush each send the batch from places of their own, and
     // the hand-over inlined at each of them cost more than the call.
     #[inline(never)]
-    fn send_batch<I: Io + ?Sized>(&mut self, io: &mut I, may_wait: bool, own: bool) -> bool {
+    fn send_batch<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+        may_wait: bool,
+        own: bool,
+    ) -> bool {
         if self.len == 0 || self.held() {
             return false;
         }
@@ -1629,10 +1405,10 @@ impl PlaceState {
                 self.open = false;
                 return false;
             }
-            if !may_wait || io.ended() {
+            if !may_wait || io.wire.ended() {
                 break offered;
             }
-            let _ = io.wait_room(u64::MAX);
+            let _ = io.wire.wait_room(u64::MAX);
         };
         let given_up = offered.given_up();
         #[cfg(all(wz_place_loss, wz_data_send))]
@@ -1649,9 +1425,9 @@ impl PlaceState {
     /// messages that loses are told its wire as lost, and, of a batch given up for want of room
     /// ([`PlaceOffer::NoRoom`]), charged to it as dropped, each once.
     #[cfg(wz_place_loss)]
-    fn settle_loss<I: PlaceIo + ?Sized>(
+    fn settle_loss<L, W: PlaceWire + ?Sized>(
         &mut self,
-        io: &I,
+        io: &IoOf<'_, L, W>,
         lane: Lane,
         offered: PlaceOffer,
         messages: u32,
@@ -1661,7 +1437,7 @@ impl PlaceState {
             return;
         }
         #[cfg(feature = "link-loss-count")]
-        io.lost_messages(
+        io.wire.lost_messages(
             LostMessages {
                 all,
                 #[cfg(feature = "link-loss-detail")]
@@ -1674,7 +1450,7 @@ impl PlaceState {
         let _ = lane;
         #[cfg(feature = "transport-stats")]
         if offered.let_go_for_room() {
-            io.dropped_for_room(all);
+            io.wire.dropped_for_room(all);
         }
     }
 
@@ -1683,7 +1459,11 @@ impl PlaceState {
     /// that sent it (`Self::pushed`). The wire's holder, which saw the stack fail it, counts
     /// it lost where readers that send nothing read it. A datagram the socket had no room for is
     /// still claimed, and the claim goes with it.
-    fn settle<I: Io + ?Sized>(&mut self, io: &mut I, offered: PlaceOffer) {
+    fn settle<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+        offered: PlaceOffer,
+    ) {
         if matches!(offered, PlaceOffer::Failed | PlaceOffer::Closed) {
             self.lose(io);
         }
@@ -1694,10 +1474,10 @@ impl PlaceState {
             self.settle_loss(io, lane, offered, messages);
         }
         if offered != PlaceOffer::Sent {
-            io.gave_up(self.len);
+            io.wire.gave_up(self.len);
         }
         if offered == PlaceOffer::Full {
-            io.release();
+            io.lend.release(io.wire);
         }
         self.claimed = false;
         self.len = 0;
@@ -1729,7 +1509,8 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     ///
     /// # Errors
     ///
-    /// A chain longer than the group's reassembly bound, refused before a fragment of it leaves.
+    /// A chain its wire does not admit, refused before a fragment of it leaves, or one cut where
+    /// the budget of its fragments ran out (`tx-fragment-credit`).
     pub fn push<W: PlaceWire + ?Sized>(
         &mut self,
         wire: &W,
@@ -1765,16 +1546,11 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         L: BatchLend<W>,
     {
         let Self { lend, sns, state } = self;
-        let mut io = IoOf { lend, wire };
-        let io = as_body(&mut io);
-        // Where the build carries priorities a link's place numbers one conduit and a group's
-        // each priority's: both are taken as the counts' one unsized form, so the body is one.
-        #[cfg(all(wz_place_one_body, feature = "transport-qos"))]
-        let sns: &mut PlaceSn = sns;
+        let io = &mut IoOf { lend, wire };
         if W::KEEPS_CHAINS {
-            state.push_within::<true, _, _>(io, sns, message, body, ride, deadline)
+            state.push_within::<true, _, _, _>(io, sns, message, body, ride, deadline)
         } else {
-            state.push_within::<false, _, _>(io, sns, message, body, ride, deadline)
+            state.push_within::<false, _, _, _>(io, sns, message, body, ride, deadline)
         }
     }
 
@@ -1801,8 +1577,7 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         L: BatchLend<W>,
     {
         let Self { lend, state, .. } = self;
-        let mut io = IoOf { lend, wire };
-        state.push_lean(as_body(&mut io), message, body, reserved, deadline)
+        state.push_lean(&mut IoOf { lend, wire }, message, body, reserved, deadline)
     }
 
     /// [`Self::push`] with no wait for room, whatever `tx_queue` gives the message: what a group
@@ -1856,7 +1631,11 @@ impl PlaceState {
     /// leave together; a link with no room for it now leaves it to the send. Whether it was given
     /// up for want of room, as `Self::send_batch` answers.
     #[cfg(any(wz_link_parks, test))]
-    fn park_batch<I: Io + ?Sized>(&mut self, io: &mut I, may_wait: bool) -> bool {
+    fn park_batch<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+        may_wait: bool,
+    ) -> bool {
         if self.len == 0 || self.held() {
             return false;
         }
@@ -1865,7 +1644,9 @@ impl PlaceState {
             return self.send_batch(io, may_wait, false);
         }
         let lane = self.lane();
-        let offered = io.offer_parked_lent(self.len, lane.priority, lane.reliable);
+        let offered = io
+            .lend
+            .offer_parked(io.wire, self.len, lane.priority, lane.reliable);
         if offered == PlaceOffer::Full {
             return self.send_batch(io, may_wait, false);
         }
@@ -1877,14 +1658,14 @@ impl PlaceState {
     /// frames numbered from `sns`. `KEEPS` is the wire's [`PlaceWire::KEEPS_CHAINS`]: a wire
     /// that keeps none has senders that hold no promise of room and never come back, so neither
     /// is asked about.
-    #[cfg_attr(wz_place_one_body, inline(never))]
     fn push_within<
         const KEEPS: bool,
-        I: Io + ?Sized,
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
         S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
     >(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         message: PlaceMessage,
         body: WireWriter<'_>,
@@ -1943,6 +1724,10 @@ impl PlaceState {
             };
             #[cfg(not(any(wz_link_parks, test)))]
             let given_up = self.send_batch(io, may_wait, false);
+            #[cfg(wz_bands_share_ring)]
+            if ride.in_window {
+                io.wire.filled(lane.priority);
+            }
             // The message goes no further than the batch its link failed, whose loss is its answer:
             // written all the same, it would be answered as failed and reach the peer
             // (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -2002,7 +1787,7 @@ impl PlaceState {
                 self.open = true;
                 self.opened();
                 #[cfg(any(not(wz_ring_place), test))]
-                io.began();
+                io.lend.began();
                 Ok(self.written(io, message.express, ride.in_window, may_wait))
             }
             // The chain's first fragment is written in the bytes the frame was claimed, where they
@@ -2011,9 +1796,14 @@ impl PlaceState {
             Err(CodecError::BufferOverflow) => {
                 if !self.spans_batch(io) {
                     self.release(io);
-                    return io.fell_short();
+                    return io.lend.fell_short(io.wire);
                 }
-                self.chain::<KEEPS, _, _>(io, sns, lane, *deadline, body)
+                let chained = self.chain::<KEEPS, _, _, _>(io, sns, lane, *deadline, body);
+                #[cfg(wz_bands_share_ring)]
+                if ride.in_window {
+                    io.wire.filled(lane.priority);
+                }
+                chained
             }
             Err(error) => {
                 self.release(io);
@@ -2028,9 +1818,13 @@ impl PlaceState {
     /// where the lender settled it; where it sends the frame through a claim instead, whether the
     /// link already answered that it has the frame's room.
     #[cfg(wz_whole_frames)]
-    fn push_whole<I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
+    fn push_whole<
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         lane: Lane,
         body: WireWriter<'_>,
@@ -2053,7 +1847,14 @@ impl PlaceState {
                 body.call(out)
             })
         };
-        match io.send_whole(lane.priority, lane.reliable, want, deadline, &mut frame) {
+        match io.lend.send_whole(
+            io.wire,
+            lane.priority,
+            lane.reliable,
+            want,
+            deadline,
+            &mut frame,
+        ) {
             WholeFrame::Claim { room_asked } => Continue(room_asked),
             WholeFrame::Past => Continue(false),
             WholeFrame::NoRoom(LinkRoom::Gone) => Break(Err(writer_gone())),
@@ -2073,9 +1874,9 @@ impl PlaceState {
     /// answers as a batch's (`Self::send_batch`).
     #[cfg(wz_whole_frames)]
     #[inline(always)]
-    fn handed_whole<I: PlaceIo + ?Sized>(
+    fn handed_whole<L, W: PlaceWire + ?Sized>(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         lane: Lane,
         offered: PlaceOffer,
         len: usize,
@@ -2094,28 +1895,31 @@ impl PlaceState {
             if !given_up {
                 self.lose(io);
             }
-            io.gave_up(len);
+            io.wire.gave_up(len);
         }
         given_up
     }
 
     /// The bytes the batch may fill: the frame budget, no more than a batch the lender lends
     /// holds.
-    fn batch<I: Io + ?Sized>(&self, io: &I) -> usize {
-        core::cmp::min(self.limits.frame_budget, io.capacity())
+    fn batch<L: BatchLend<W>, W: PlaceWire + ?Sized>(&self, io: &IoOf<'_, L, W>) -> usize {
+        core::cmp::min(self.limits.frame_budget, io.lend.capacity())
     }
 
     /// Whether the bytes claimed hold a whole batch.
-    fn spans_batch<I: Io + ?Sized>(&self, io: &I) -> bool {
+    fn spans_batch<L: BatchLend<W>, W: PlaceWire + ?Sized>(&self, io: &IoOf<'_, L, W>) -> bool {
         let batch = self.batch(io);
-        io.written(batch).len() >= batch
+        io.lend.written(batch).len() >= batch
     }
 
     /// Whether the lender still holds the bytes of the open batch; where it does not, the batch
     /// is lost with them.
-    fn claim_holds<I: Io + ?Sized>(&mut self, io: &mut I) -> bool {
+    fn claim_holds<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+    ) -> bool {
         #[cfg(any(not(wz_ring_place), test))]
-        if !io.holds_claim() {
+        if !io.lend.holds_claim(io.wire) {
             self.lose_batch();
             self.lose(io);
             return false;
@@ -2126,9 +1930,9 @@ impl PlaceState {
 
     /// Claim the lender's bytes for a new batch that opens with a `kind` on `lane`, where the
     /// batch holds none, with its link's room asked as `room` says.
-    fn claim<I: Io + ?Sized>(
+    fn claim<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         lane: Lane,
         kind: BatchKind,
         room: RoomAsk<'_>,
@@ -2146,9 +1950,9 @@ impl PlaceState {
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     ))]
-    fn claim_fragment<I: Io + ?Sized>(
+    fn claim_fragment<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         lane: Lane,
         span: &crate::frame_encode::FragmentSpan,
         room: RoomAsk<'_>,
@@ -2159,9 +1963,9 @@ impl PlaceState {
 
     /// [`Self::claim`] of `want` bytes. Bytes the batch holds already are its, and no room is
     /// asked for them.
-    fn claim_up_to<I: Io + ?Sized>(
+    fn claim_up_to<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         lane: Lane,
         kind: BatchKind,
         want: usize,
@@ -2181,7 +1985,7 @@ impl PlaceState {
             RoomAsk::Within(deadline) => Some(deadline),
             _ => None,
         };
-        let answer = io.claim(want, what, within);
+        let answer = io.lend.reserve(io.wire, want, what, within);
         self.claimed = answer == Reserved::Claimed;
         answer
     }
@@ -2191,19 +1995,18 @@ impl PlaceState {
     // Out of line: every refusal of a push or a chain lets the bytes go, and a lender's giving
     // back inlined at each of them cost more than the call.
     #[inline(never)]
-    fn release<I: Io + ?Sized>(&mut self, io: &mut I) {
+    fn release<L: BatchLend<W>, W: PlaceWire + ?Sized>(&mut self, io: &mut IoOf<'_, L, W>) {
         if self.claimed && self.len == 0 && !self.held() {
-            io.release();
+            io.lend.release(io.wire);
             self.claimed = false;
         }
     }
 
     /// [`SendPlace::push_lean`].
     #[cfg(feature = "transport-lowlatency")]
-    #[cfg_attr(wz_place_one_body, inline(never))]
-    fn push_lean<I: Io + ?Sized>(
+    fn push_lean<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         message: PlaceMessage,
         body: WireWriter<'_>,
         reserved: bool,
@@ -2243,7 +2046,7 @@ impl PlaceState {
                 self.open = false;
                 self.opened();
                 #[cfg(any(not(wz_ring_place), test))]
-                io.began();
+                io.lend.began();
                 let given_up = self.send_batch(io, may_wait, true);
                 Ok(self.pushed(io, given_up))
             }
@@ -2251,7 +2054,7 @@ impl PlaceState {
             // lender's to answer, and one past the batch is refused.
             Err(CodecError::BufferOverflow) if !self.spans_batch(io) => {
                 self.release(io);
-                io.fell_short()
+                io.lend.fell_short(io.wire)
             }
             Err(error) => {
                 self.release(io);
@@ -2278,15 +2081,15 @@ impl PlaceState {
 
     /// A message was written into the batch: the batch leaves now unless the window it rides
     /// (`in_window`) holds it and the message is not express (@ `// Flush buffer or increase batch`).
-    fn written<I: Io + ?Sized>(
+    fn written<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         express: bool,
         in_window: bool,
         may_wait: bool,
     ) -> PushOutcome {
         let given_up =
-            (express || !in_window || !io.keeps_open()) && self.send_batch(io, may_wait, true);
+            (express || !in_window || !io.lend.keeps_open()) && self.send_batch(io, may_wait, true);
         self.pushed(io, given_up)
     }
 
@@ -2298,7 +2101,11 @@ impl PlaceState {
     /// message's datagram the socket had no room for, which the place gave up (`given_up`), is
     /// congested on any wire: what its link let go of for want of room is not answered sent.
     #[inline(always)]
-    fn pushed<I: PlaceIo + ?Sized>(&mut self, io: &I, given_up: bool) -> PushOutcome {
+    fn pushed<L, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &IoOf<'_, L, W>,
+        given_up: bool,
+    ) -> PushOutcome {
         if io.tells_loss() && self.take_lost() {
             PushOutcome::Lost
         } else if given_up {
@@ -2311,7 +2118,11 @@ impl PlaceState {
     /// Whether the batch has room for a message: nothing is kept, or the kept datagram left when
     /// offered again, at once or after one wait of the host within the message's wait, which the
     /// wait spends.
-    fn room<I: Io + ?Sized>(&mut self, io: &mut I, deadline: &mut PushDeadline) -> bool {
+    fn room<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+        deadline: &mut PushDeadline,
+    ) -> bool {
         // A build whose places keep nothing has nothing to offer first.
         #[cfg(not(wz_place_keeps))]
         {
@@ -2330,17 +2141,17 @@ impl PlaceState {
     // a place that keeps nothing never makes.
     #[cfg(wz_place_keeps)]
     #[inline(never)]
-    fn room_behind_held<I: Io + ?Sized>(
+    fn room_behind_held<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         deadline: &mut PushDeadline,
     ) -> bool {
         if !self.offer_held(io) {
             return true;
         }
         let wait_us = deadline.ask().wait_us();
-        if wait_us > 0 && !io.ended() {
-            let waited = io.wait_room(wait_us);
+        if wait_us > 0 && !io.wire.ended() {
+            let waited = io.wire.wait_room(wait_us);
             if waited.room && !self.offer_held(io) {
                 deadline.spend(waited.waited_us);
                 return true;
@@ -2356,14 +2167,14 @@ impl PlaceState {
     ///
     /// The one place a write meets the end of the batch, which is the end of the window the writer
     /// is given.
-    fn write_at<I: Io + ?Sized>(
+    fn write_at<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         at: usize,
         write: impl FnOnce(&mut Layout<'_>) -> Result<(), CodecError>,
     ) -> Result<usize, CodecError> {
         let end = self.batch(io);
-        let bytes = io.bytes();
+        let bytes = io.lend.bytes();
         // A lender may lend fewer bytes than its capacity for one batch: the batch ends there.
         let end = core::cmp::min(end, bytes.len());
         let room = bytes.get_mut(at..end).ok_or(CodecError::BufferOverflow)?;
@@ -2376,9 +2187,9 @@ impl PlaceState {
     // where its transport is lean, one with no frame, and each copy of the write cost more than
     // the call.
     #[inline(never)]
-    fn write_message<I: Io + ?Sized>(
+    fn write_message<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         at: usize,
         head: Option<FrameHead>,
         body: WireWriter<'_>,
@@ -2398,15 +2209,20 @@ impl PlaceState {
     /// carries it (`tx-fragment-credit`), whatever the queue's policy, so its peer lets go of
     /// what it staged then and not at the next chain. A sender that may not wait and comes back
     /// for its message (`PushDeadline::keeps_chain`) has the chain kept there instead
-    /// (`Self::resume_chain`). The chain is measured by its first fragment and refused past the
-    /// group's reassembly bound before that fragment leaves.
+    /// (`Self::resume_chain`). The chain is measured by its first fragment, and admitted by the
+    /// link before that fragment leaves.
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     ))]
-    fn chain<const KEEPS: bool, I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
+    fn chain<
+        const KEEPS: bool,
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         lane: Lane,
         deadline: PushDeadline,
@@ -2418,7 +2234,7 @@ impl PlaceState {
             self.limits.sn_mask,
             ext_qos(lane.priority),
         );
-        self.chain_from::<KEEPS, _, _>(io, sns, lane, deadline, body, plan)
+        self.chain_from::<KEEPS, _, _, _>(io, sns, lane, deadline, body, plan)
     }
 
     /// The chain kept on the place for its sender (`KeptChain`), gone on with where that sender
@@ -2442,9 +2258,13 @@ impl PlaceState {
     /// a sender that comes back with the cut message after it goes on from where it was cut.
     /// `None` where no chain is kept, or once the message has cut it.
     #[cfg(all(feature = "tx-kept-chain", feature = "transport-fragmentation"))]
-    fn resume_chain<I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
+    fn resume_chain<
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         lane: Lane,
         ride: PlaceRide,
@@ -2455,7 +2275,9 @@ impl PlaceState {
         let its_sender = kept.sender == deadline.sender() && kept.lane == lane;
         if its_sender && kept.digest == message_digest(body) {
             self.kept = None;
-            return Some(self.chain_from::<true, _, _>(io, sns, lane, *deadline, body, kept.plan));
+            return Some(
+                self.chain_from::<true, _, _, _>(io, sns, lane, *deadline, body, kept.plan),
+            );
         }
         #[cfg(wz_chain_to_end)]
         if !its_sender && kept.to_end {
@@ -2494,14 +2316,14 @@ impl PlaceState {
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     ))]
-    #[cfg_attr(wz_place_one_body, inline(never))]
     fn chain_from<
         const KEEPS: bool,
-        I: Io + ?Sized,
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
         S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
     >(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         lane: Lane,
         mut deadline: PushDeadline,
@@ -2522,7 +2344,7 @@ impl PlaceState {
             // the first's steps are not compiled twice over.
             if span.first {
                 #[cfg(any(not(wz_ring_place), test))]
-                io.reopened(BatchFor {
+                io.lend.reopened(BatchFor {
                     priority: lane.priority,
                     reliable: lane.reliable,
                     kind: BatchKind::Fragment,
@@ -2546,7 +2368,7 @@ impl PlaceState {
                     Reserved::Claimed => {}
                     Reserved::Unlent => {
                         self.cut_chain(io, sns, lane, span.sn, !probing);
-                        return io.unlent();
+                        return io.lend.unlent(io.wire);
                     }
                     Reserved::NoRoom(LinkRoom::Gone) => return Err(writer_gone()),
                     // A sender that comes back for its message has the chain kept here, its
@@ -2584,7 +2406,7 @@ impl PlaceState {
                 // one; one that cannot cuts the chain, outside the budget, as one with no room,
                 // its stop written in the bytes the fragment was claimed.
                 #[cfg(feature = "tx-fragment-credit")]
-                if deadline.credits_fragments() && !io.take_fragment() {
+                if deadline.credits_fragments() && !io.wire.take_fragment() {
                     self.cut_chain(io, sns, lane, span.sn, !probing);
                     self.release(io);
                     return Err(SendWireError::FragmentTxBudgetExhausted);
@@ -2601,14 +2423,11 @@ impl PlaceState {
             // fragment is written while the plan waits on one. Asked of the span, the test the
             // steps before the write already made would have the write compiled once for each.
             if plan.awaits_measure() {
-                if len > self.limits.max_reassembly_bytes {
-                    self.release(io);
-                    return Err(SendWireError::ExceedsReassemblyCap);
-                }
                 // Only a sender that does not wait, or a budget of fragments, refuses a chain.
                 if KEEPS || cfg!(feature = "tx-fragment-credit") {
                     let before_last = span.fragments_after(len).saturating_mul(self.batch(io));
-                    if let Some(answer) = io.admit_chain(lane.priority, before_last, &deadline) {
+                    if let Some(answer) = io.wire.admit_chain(lane.priority, before_last, &deadline)
+                    {
                         self.release(io);
                         return answer;
                     }
@@ -2616,7 +2435,7 @@ impl PlaceState {
                 plan.measure(len);
             }
             #[cfg(any(not(wz_ring_place), test))]
-            io.began();
+            io.lend.began();
             let _ = sns.mint(lane.priority, lane.reliable);
             self.len = written;
             self.head = Some(FrameHead { lane, sn: span.sn });
@@ -2670,9 +2489,9 @@ impl PlaceState {
     // Out of line: inlined in the chain's loop, the first fragment and the ones after it were
     // compiled a write each.
     #[inline(never)]
-    fn write_span<I: Io + ?Sized>(
+    fn write_span<L: BatchLend<W>, W: PlaceWire + ?Sized>(
         &self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         span: &crate::frame_encode::FragmentSpan,
         message: crate::frame_encode::FragmentBody<'_>,
         lane: Lane,
@@ -2707,9 +2526,13 @@ impl PlaceState {
     // alone, which stays out of line itself, and the loss it is told is read nowhere.
     #[cfg_attr(feature = "link-loss-detail", inline(never))]
     #[cfg_attr(not(feature = "link-loss-detail"), inline(always))]
-    fn cut_chain<I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
+    fn cut_chain<
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         lane: Lane,
         sn: Sn,
@@ -2732,13 +2555,13 @@ impl PlaceState {
         any(feature = "transport-tx-lend", feature = "alloc"),
         wz_data_send
     ))]
-    fn tell_cut<I: PlaceIo + ?Sized>(&self, io: &I, lane: Lane) {
+    fn tell_cut<L, W: PlaceWire + ?Sized>(&self, io: &IoOf<'_, L, W>, lane: Lane) {
         if self.loss.data != 0 {
             let cut = LostMessages {
                 all: 0,
                 framed_data: 1,
             };
-            io.lost_messages(cut, lane.priority, lane.reliable);
+            io.wire.lost_messages(cut, lane.priority, lane.reliable);
         }
     }
 
@@ -2758,9 +2581,13 @@ impl PlaceState {
     ))]
     // Out of line in a build whose cut is inlined at each of its places (`Self::cut_chain`).
     #[cfg_attr(not(feature = "link-loss-detail"), inline(never))]
-    fn owe_stop<I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
+    fn owe_stop<
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         lane: Lane,
         sn: Sn,
@@ -2791,12 +2618,16 @@ impl PlaceState {
         ),
         wz_data_send
     ))]
-    fn send_stop<I: Io + ?Sized>(&mut self, io: &mut I, stop: FrameHead) -> bool {
+    fn send_stop<L: BatchLend<W>, W: PlaceWire + ?Sized>(
+        &mut self,
+        io: &mut IoOf<'_, L, W>,
+        stop: FrameHead,
+    ) -> bool {
         use crate::frame_encode::write_stop_fragment;
 
         let span = crate::frame_encode::FragmentSpan::stop(stop.sn);
         if self.claim_fragment(io, stop.lane, &span, RoomAsk::Asked) != Reserved::Claimed {
-            let _ = io.unlent();
+            let _ = io.lend.unlent(io.wire);
             return false;
         }
         let ext_qos = ext_qos(stop.lane.priority);
@@ -2810,7 +2641,7 @@ impl PlaceState {
                 self.head = Some(stop);
                 self.open = false;
                 #[cfg(any(not(wz_ring_place), test))]
-                io.began();
+                io.lend.began();
                 let _ = self.send_batch(io, false, false);
                 true
             }
@@ -2827,9 +2658,14 @@ impl PlaceState {
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
     )))]
-    fn chain<const KEEPS: bool, I: Io + ?Sized, S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized>(
+    fn chain<
+        const KEEPS: bool,
+        L: BatchLend<W>,
+        W: PlaceWire + ?Sized,
+        S: AsRef<[[Sn; 2]]> + AsMut<[[Sn; 2]]> + ?Sized,
+    >(
         &mut self,
-        io: &mut I,
+        io: &mut IoOf<'_, L, W>,
         sns: &mut PlaceSn<S>,
         lane: Lane,
         deadline: PushDeadline,
@@ -2837,7 +2673,7 @@ impl PlaceState {
     ) -> Result<PushOutcome, SendWireError> {
         let _ = (sns, lane, deadline, body);
         self.release(io);
-        io.past_batch()
+        io.wire.past_batch()
     }
 }
 
@@ -2845,13 +2681,13 @@ impl PlaceState {
 /// congested where the link has no room, refused as its writer's where that went, and the
 /// lender's answer where it lent no bytes.
 #[cfg(wz_data_send)]
-fn claim_answer<I: Io + ?Sized>(
+fn claim_answer<L: BatchLend<W>, W: PlaceWire + ?Sized>(
     claimed: Reserved,
-    io: &I,
+    io: &IoOf<'_, L, W>,
 ) -> Result<(), Result<PushOutcome, SendWireError>> {
     match claimed {
         Reserved::Claimed => Ok(()),
-        Reserved::Unlent => Err(io.unlent()),
+        Reserved::Unlent => Err(io.lend.unlent(io.wire)),
         Reserved::NoRoom(LinkRoom::Gone) => Err(Err(writer_gone())),
         Reserved::NoRoom(_) => Err(Ok(PushOutcome::Congested)),
     }
@@ -3097,7 +2933,6 @@ mod tests {
         GroupTxLimits {
             frame_budget: batch,
             sn_mask: mask_from_res(0x02),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         }

@@ -150,7 +150,9 @@ impl DriveThread {
     /// program's transport, which a step re-entered there would take the session under.
     #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     pub(crate) fn refuses_step(&self) -> Option<ZResult> {
-        if !self.here() {
+        // Read once for the step: the drive thread's word and the transport's are of one reader.
+        let word = wz_platform::os::current_word();
+        if word != self.word {
             return Some(ZEXT_ERR_NOT_DRIVE_THREAD);
         }
         if self.stepping.load(Ordering::Acquire) {
@@ -160,7 +162,7 @@ impl DriveThread {
         if self
             .transport
             .as_ref()
-            .is_some_and(|transport| transport.in_program_call())
+            .is_some_and(|transport| transport.in_program_call(word))
         {
             return Some(ZEXT_ERR_STEP_REENTERED);
         }
@@ -178,38 +180,62 @@ impl DriveThread {
         0
     }
 
-    /// Run `step` as the session's step: marked as under way for its length, however it ends, and
-    /// begun and ended with what other threads left due on the program's transport made.
+    /// Run `step` as the session's step ([`Self::begin_step`]).
     #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
     pub(crate) fn step<R>(&self, step: impl FnOnce() -> R) -> R {
-        struct Stepping<'a>(&'a DriveThread);
-        impl Drop for Stepping<'_> {
-            fn drop(&mut self) {
-                // What another thread left due on the program's transport (a close, a drained) is
-                // made here, on the drive thread with nothing of the session held, however the
-                // step ended, an unwound one too, and still inside its mark, so a program that
-                // steps from that call is refused as a step inside a step.
-                #[cfg(feature = "app-transport")]
-                if let Some(transport) = self.0.transport.as_ref() {
-                    transport.settle();
-                }
-                self.0.stepping.store(false, Ordering::Release);
-            }
-        }
+        let stepping = self.begin_step();
+        let stepped = step();
+        stepping.end();
+        stepped
+    }
+
+    /// Begin the session's step: marked as under way until what this answers goes, however the
+    /// step ends, and begun and ended with what other threads left due on the program's transport
+    /// made. For a caller whose step has one body with a drive thread or without one; the step
+    /// done, it ends it ([`Stepping::end`]).
+    #[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+    #[inline(always)]
+    pub(crate) fn begin_step(&self) -> Stepping<'_> {
         self.stepping.store(true, Ordering::Release);
-        let _stepping = Stepping(self);
+        let stepping = Stepping(self);
         // The step's waits and writes start from a transport that owes the program nothing, so
         // none of them settles on its own.
         #[cfg(feature = "app-transport")]
         if let Some(transport) = self.transport.as_ref() {
             transport.settle();
         }
-        let stepped = step();
-        // The step is over and the drive thread holds nothing of the session: what it told the
-        // library's log is handed on here, inside the step's mark, so a sink that steps the
-        // session from its `write` is refused as a step inside a step.
+        stepping
+    }
+}
+
+/// The mark of a step under way on its session's drive thread ([`DriveThread::begin_step`]).
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+pub(crate) struct Stepping<'a>(&'a DriveThread);
+
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+impl Stepping<'_> {
+    /// The step is over and the drive thread holds nothing of the session: what it told the
+    /// library's log is handed on, still inside the step's mark, so a sink that steps the session
+    /// from its `write` is refused as a step inside a step.
+    #[inline(always)]
+    pub(crate) fn end(self) {
         wz_session_core::diag::flush();
-        stepped
+    }
+}
+
+#[cfg(any(feature = "session-step", not(feature = "multi-thread")))]
+impl Drop for Stepping<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        // What another thread left due on the program's transport (a close, a drained) is made
+        // here, on the drive thread with nothing of the session held, however the step ended, an
+        // unwound one too, and still inside its mark, so a program that steps from that call is
+        // refused as a step inside a step.
+        #[cfg(feature = "app-transport")]
+        if let Some(transport) = self.0.transport.as_ref() {
+            transport.settle();
+        }
+        self.0.stepping.store(false, Ordering::Release);
     }
 }
 
@@ -366,7 +392,7 @@ mod world_tests {
     use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED};
     use crate::session::{engine_held, session_handle};
     use crate::session_step::{zext_session_step, zext_session_step_report_t};
-    use crate::sim_world::{Node, World, FRAME};
+    use crate::sim_world::{Node, World, OPENED_BATCH, OPENED_FRAME};
 
     /// A session's place, carried whole to another thread so its pointer keeps where it may reach.
     #[derive(Clone, Copy)]
@@ -895,14 +921,14 @@ mod world_tests {
     /// (`SEND_CAP`), and one in each slot of the link's send ring behind it, each slot holding
     /// one batch at the least (`wz_capi_coop::arena::LINK_TX_SLOTS`).
     fn frames_a_drained_link_takes() -> usize {
-        wz_capi_coop::arena::LINK_TX_SLOTS + usize::from(SEND_CAP >= FRAME)
+        wz_capi_coop::arena::LINK_TX_SLOTS + usize::from(SEND_CAP >= OPENED_FRAME)
     }
 
     /// As much of [`LARGE_PAYLOAD`] as a link that has nothing to send takes at once in any build
     /// whose program takes a frame in one send: the frames it takes
     /// (`frames_a_drained_link_takes`), with a quarter of them left for the frames' heads.
     fn chain_a_drained_link_takes() -> &'static [u8] {
-        let most = frames_a_drained_link_takes() * FRAME / 4 * 3;
+        let most = frames_a_drained_link_takes() * OPENED_FRAME / 4 * 3;
         &LARGE_PAYLOAD[..most.min(LARGE_PAYLOAD.len())]
     }
 
@@ -943,7 +969,7 @@ mod world_tests {
     ) -> (usize, usize) {
         // A put that waited for room would take its blocking wait, a second at the least.
         let at_once = std::time::Duration::from_millis(500);
-        let held = frames_a_drained_link_takes() * FRAME / (payload.len() + 64);
+        let held = frames_a_drained_link_takes() * OPENED_FRAME / (payload.len() + 64);
         let (mut taken, mut refused) = (0_usize, 0_usize);
         for at in 0..count {
             let began = std::time::Instant::now();
@@ -1044,7 +1070,7 @@ mod world_tests {
     )]
     fn an_application_driven_chain_on_a_link_that_would_block_waits_for_nothing() {
         let chain = chain_a_drained_link_takes();
-        assert!(chain.len() > FRAME, "CONTROL: a sample past a frame");
+        assert!(chain.len() > OPENED_FRAME, "CONTROL: a sample past a frame");
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
             let heard = AtomicUsize::new(0);
             let (world, listening, driven, mut subscriber) = capped_world(&heard);
@@ -1082,7 +1108,7 @@ mod world_tests {
 
     /// The largest put one batch carries, its message's head given room of its own: a put whose
     /// frame is as long as the link's frames are.
-    const LARGEST_PUT: usize = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES - 96;
+    const LARGEST_PUT: usize = OPENED_BATCH - 96;
 
     static LARGEST_PAYLOAD: [u8; LARGEST_PUT] = [0x3c; LARGEST_PUT];
 
@@ -1228,9 +1254,9 @@ mod world_tests {
     #[test]
     fn a_chain_its_link_cannot_take_at_once_is_taken_once_put_again_after_steps() {
         // One put places at most the link's transmit slots and one send of the program; a chain
-        // twice that is cut on its first put whatever the build's batch, where a host profile's
-        // batch of 65535 takes a chain of 70,000 whole.
-        let placed = FRAME * wz_capi_coop::arena::LINK_TX_SLOTS + SEND_CAP;
+        // twice that is cut on its first put whatever batch a session opens at, where one of 65535
+        // takes a chain of 70,000 whole.
+        let placed = OPENED_FRAME * wz_capi_coop::arena::LINK_TX_SLOTS + SEND_CAP;
         let payload: &'static [u8] = if LARGE_PAYLOAD.len() > 2 * placed {
             &LARGE_PAYLOAD
         } else {
@@ -1239,7 +1265,7 @@ mod world_tests {
         let chain = payload.len();
         // The puts of the chain refused past which it never went on: each put places a fragment
         // in each slot of the link's send ring at the least, each fragment past half a frame.
-        let puts = chain.div_ceil(wz_capi_coop::arena::LINK_TX_SLOTS * FRAME / 2) + 1;
+        let puts = chain.div_ceil(wz_capi_coop::arena::LINK_TX_SLOTS * OPENED_FRAME / 2) + 1;
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
             let heard = AtomicUsize::new(0);
             let world = World::new();

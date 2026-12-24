@@ -1,0 +1,24 @@
+title = "the open driven by the engine's step: one start, one wait, one dial"
+design = "docs/size/steps/open-engine-driven.md"
+section = "8"
+status = "not-started"
+families = ["open-close", "links"]
+cases = ["*"]
+owner = "one-owner"
+# These steps do not win the open call: they move its connection to the engine's steps and remove
+# almost none of it. Two promises, each set against its own (note, section 7), single-threaded at
+# 673a74dc849: the open that waits, the default, 83,668 instructions until the link stands against
+# the reference's 150,576, won; the open that returns, a switch not built, 42,825 by the count
+# against 27,042, of which the config is 10,972. The cell open/call counts as lost until the switch
+# stands, and is won with it only where the config goes to its floor, about 3,500, and the rest from
+# 31,853 to 23,542, both other lanes'. zenoh-pico's z_open returns once connected, which the default
+# keeps
+# (`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {`).
+# The bytes of the redial's dial (DIAL-1, nostd +1872, pdef +1864, api +2296) are owed here.
+estimate = [300, 800]
+deletes = [
+    "Session::open_links_seated and settle_groups, the open's own turn of ports, groups and dial",
+    "read_until_open, open_besides and StartWindow::hold, three waits of one open",
+    "open_held_links, open_held_links_to_start and start_held_links beside open_links_until",
+    "OpenUntil and AfterStart as two values; dial_opened, links_held and ProgramDrive::drives",
+]

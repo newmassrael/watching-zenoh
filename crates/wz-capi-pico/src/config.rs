@@ -161,14 +161,13 @@ mod entries {
         len: u32,
     }
 
-    /// The values [`ConfigEntries::walk`] reads under `key`, from the row before `left` back:
-    /// none until the first of `key`'s is `found`, then each whose key shares its bucket.
+    /// The values [`ConfigEntries::walk`] reads under `key`, from the row before `left` back: each
+    /// whose key shares its bucket.
     #[derive(Clone)]
     struct Walk<'a> {
         entries: &'a ConfigEntries,
         key: u8,
         left: usize,
-        found: bool,
     }
 
     impl<'a> Iterator for Walk<'a> {
@@ -178,19 +177,12 @@ mod entries {
         // the rows and the read of a row's value of its own.
         #[inline(never)]
         fn next(&mut self) -> Option<&'a str> {
-            let rows = self.entries.held_rows();
-            while let Some(at) = self.left.checked_sub(1) {
-                self.left = at;
-                let row = rows.get(at)?;
-                self.found = self.found || row.key == self.key;
-                if !self.found || (row.key ^ self.key) & BUCKET_MASK != 0 {
-                    continue;
-                }
-                if let Some(value) = self.entries.row_value(row) {
-                    return Some(value);
-                }
-            }
-            None
+            let rows = self.entries.held_rows().get(..self.left)?;
+            let at = rows
+                .iter()
+                .rposition(|row| (row.key ^ self.key) & BUCKET_MASK == 0);
+            self.left = at.unwrap_or(0);
+            self.entries.row_value(rows.get(at?)?)
         }
     }
 
@@ -211,7 +203,10 @@ mod entries {
     /// zenoh-pico frees the value it replaces. No held value is ever moved: zenoh-pico's borrow of
     /// one key stays valid across inserts of others, and a C caller may hold it that long. The
     /// cost is that dead text is not taken back while the config lives; an insert that finds the
-    /// text after the last value short is refused.
+    /// text after the last value short is refused. In a build that reads certificate material a
+    /// value can be a private key or a pre-shared one, so the text a value replaced lay in is wiped
+    /// with zeros, as every value's is when the config is dropped, and a copy takes the values
+    /// alone.
     ///
     /// Only what the table holds is ever written: the rows before `held` and the text before
     /// `end`. The rest of either is left as the place held it, so making a config costs the
@@ -275,6 +270,17 @@ mod entries {
         }
     }
 
+    #[cfg(any(
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "tls-mbedtls"
+    ))]
+    impl Drop for ConfigEntries {
+        fn drop(&mut self) {
+            self.wipe(0, self.end);
+        }
+    }
+
     impl ConfigEntries {
         /// Writes an empty table at `at` in place: its two counts, and none of its rows or text,
         /// which hold nothing until an insert writes them.
@@ -292,15 +298,61 @@ mod entries {
         /// # Safety
         /// As [`Self::write_empty`].
         pub(super) unsafe fn write_copy(&self, at: *mut Self) {
-            let (rows, text) = (self.held_rows(), self.written_text());
-            addr_of_mut!((*at).rows)
-                .cast::<Row>()
-                .copy_from_nonoverlapping(rows.as_ptr(), rows.len());
-            addr_of_mut!((*at).text)
-                .cast::<u8>()
-                .copy_from_nonoverlapping(text.as_ptr(), text.len());
+            let rows = self.held_rows();
+            let rows_at = addr_of_mut!((*at).rows).cast::<Row>();
+            let text_at = addr_of_mut!((*at).text).cast::<u8>();
+            #[cfg(not(any(
+                feature = "transport-link-tls",
+                feature = "transport-link-quic",
+                feature = "tls-mbedtls"
+            )))]
+            let end = {
+                let text = self.written_text();
+                rows_at.copy_from_nonoverlapping(rows.as_ptr(), rows.len());
+                text_at.copy_from_nonoverlapping(text.as_ptr(), text.len());
+                text.len()
+            };
+            // The values lie apart in the source's text, so together they reach no further than it.
+            #[cfg(any(
+                feature = "transport-link-tls",
+                feature = "transport-link-quic",
+                feature = "tls-mbedtls"
+            ))]
+            let end = {
+                let mut end = 0usize;
+                for (index, row) in rows.iter().enumerate() {
+                    let value = self.row_bytes(row).unwrap_or(&[]);
+                    text_at
+                        .add(end)
+                        .copy_from_nonoverlapping(value.as_ptr(), value.len());
+                    rows_at.add(index).write(Row {
+                        start: end as u32,
+                        len: value.len() as u32,
+                        ..*row
+                    });
+                    end = end.saturating_add(value.len());
+                }
+                end
+            };
             addr_of_mut!((*at).held).write(rows.len());
-            addr_of_mut!((*at).end).write(text.len());
+            addr_of_mut!((*at).end).write(end);
+        }
+
+        /// Overwrites the `len` bytes of the text at `start`, which hold no value any more.
+        #[cfg(any(
+            feature = "transport-link-tls",
+            feature = "transport-link-quic",
+            feature = "tls-mbedtls"
+        ))]
+        fn wipe(&mut self, start: usize, len: usize) {
+            if let Some(room) = self
+                .text
+                .get_mut()
+                .get_mut(start..)
+                .and_then(|rest| rest.get_mut(..len))
+            {
+                wz_platform::secret_bytes::wipe_room(room);
+            }
         }
 
         /// The rows held.
@@ -325,16 +377,21 @@ mod entries {
             unsafe { core::slice::from_raw_parts(text.as_ptr().cast::<u8>(), text.len()) }
         }
 
-        /// The value of `key` with its terminator, as its place holds it: the one lookup of a key,
-        /// which the Rust side's read and the C side's borrow both take. A key whose values are
-        /// pushed reads as the last one pushed, as zenoh-pico's map hands the value it pushed last
-        /// (`vendor/zenoh-pico/src/collections/list.c` @ `lst->_next = xs;`, which
-        /// `_z_hashmap_get` finds first). Out of line: an open reads several keys, and each read
-        /// inlined carried the search of the rows of its own.
-        #[inline(never)]
-        pub(super) fn stored(&self, key: u8) -> Option<&[u8]> {
-            let row = self.held_rows().iter().rev().find(|row| row.key == key)?;
-            self.row_bytes(row)
+        /// The row `key` holds its last value in: the one lookup of a key, which its read, its walk
+        /// and its insert all take.
+        fn last_held(&self, key: u8) -> Option<usize> {
+            self.held_rows().iter().rposition(|row| row.key == key)
+        }
+
+        /// Whether a value is held under any key of `keys`.
+        #[cfg(any(
+            feature = "transport-link-tls",
+            feature = "transport-link-quic",
+            feature = "tls-mbedtls",
+            feature = "unstable-api"
+        ))]
+        pub(crate) fn holds_any(&self, keys: core::ops::RangeInclusive<u8>) -> bool {
+            self.held_rows().iter().any(|row| keys.contains(&row.key))
         }
 
         /// The bytes `row` spans, its terminator last.
@@ -353,12 +410,15 @@ mod entries {
             Some(unsafe { core::str::from_utf8_unchecked(value) })
         }
 
-        /// The value of `key`, without its terminator: the last one pushed of a key whose values
-        /// are pushed, as [`Self::stored`] reads it.
-        // Out of line: each reader of a config key inlined the row's span and its check.
+        /// The value of `key`, without its terminator, which lies after it in the text: the last one
+        /// pushed of a key whose values are pushed, as zenoh-pico's map hands the value it pushed
+        /// last (`vendor/zenoh-pico/src/collections/list.c` @ `lst->_next = xs;`, which
+        /// `_z_hashmap_get` finds first).
+        // Out of line: an open reads several keys, and each read inlined carried the search of
+        // the rows and the read of a row's value of its own.
         #[inline(never)]
         pub(crate) fn get(&self, key: u8) -> Option<&str> {
-            self.walk(key).next()
+            self.row_value(self.held_rows().get(self.last_held(key)?)?)
         }
 
         /// The values zenoh-pico's open reads under `key`, in its order: the value held last
@@ -377,8 +437,7 @@ mod entries {
             Walk {
                 entries: self,
                 key,
-                left: self.held_rows().len(),
-                found: false,
+                left: self.last_held(key).map_or(0, |at| at.saturating_add(1)),
             }
         }
 
@@ -398,8 +457,8 @@ mod entries {
             // The borrow is taken of the text's cell, at the offset of the value found, and not of
             // the shared slice the value is read as, which the next insert leaves no longer valid.
             let text = self.text.get().cast::<u8>().cast_const();
-            self.stored(key).map(|stored| {
-                text.wrapping_add(stored.as_ptr().addr().wrapping_sub(text.addr()))
+            self.get(key).map(|value| {
+                text.wrapping_add(value.as_ptr().addr().wrapping_sub(text.addr()))
                     .cast::<c_char>()
             })
         }
@@ -412,8 +471,7 @@ mod entries {
         /// @ `_z_hashmap_remove(map, k, f_f);`), which moves where the key's value is read among
         /// the values of the keys of its bucket ([`Self::walk`]).
         pub(crate) fn insert(&mut self, key: u8, value: &str) -> ZResult {
-            let found = self.held_rows().iter().rposition(|row| row.key == key);
-            self.write(found, key, value)
+            self.write(self.last_held(key), key, value)
         }
 
         /// Keeps `value` under `key` beside every value the key holds, in a row of its own, or
@@ -462,10 +520,19 @@ mod entries {
             }
             // The rows held after the replaced one move down over it, in their order; their values
             // stay where they lie in the text.
-            // `at` is a held row (`rposition`), so the rows from it to `held` are at least one and
-            // the turn by one lies within them; the test of an empty range states that to the
-            // compiler, which keeps `rotate_left`'s assertion, a panic, without it.
+            // `at` is a held row (`Self::last_held`), so the rows from it to `held` are at least
+            // one and the turn by one lies within them; the test of an empty range states that to
+            // the compiler, which keeps `rotate_left`'s assertion, a panic, without it.
             if let Some(at) = replaced {
+                // Wiped after the value was written, which may be a borrow of this one.
+                #[cfg(any(
+                    feature = "transport-link-tls",
+                    feature = "transport-link-quic",
+                    feature = "tls-mbedtls"
+                ))]
+                if let Some(&row) = self.held_rows().get(at) {
+                    self.wipe(row.start as usize, row.len as usize);
+                }
                 if let Some(rows) = self
                     .rows
                     .get_mut(at..self.held)
@@ -542,25 +609,25 @@ mod entries {
                     continue;
                 }
                 let Some(room) = self.text.get_mut().get_mut(cursor..) else {
-                    return Z_ERR_CONFIG_FAILED_INSERT;
+                    return self.refused_past_the_values(need);
                 };
                 let mut sink = Place { room, len: 0 };
                 if value.write_text(&mut sink).is_err() {
-                    return Z_ERR_CONFIG_FAILED_INSERT;
+                    return self.refused_past_the_values(need);
                 }
                 let len = sink.len;
                 let Some(terminator) = cursor
                     .checked_add(len)
                     .and_then(|at| self.text.get_mut().get_mut(at))
                 else {
-                    return Z_ERR_CONFIG_FAILED_INSERT;
+                    return self.refused_past_the_values(need);
                 };
                 *terminator = MaybeUninit::new(0);
                 cursor = cursor.saturating_add(len).saturating_add(1);
             }
             // A writer that wrote other pieces than it measured is refused before a row moves.
             if self.end.checked_add(need) != Some(cursor) {
-                return Z_ERR_CONFIG_FAILED_INSERT;
+                return self.refused_past_the_values(need);
             }
             // The rows: every row of a key written goes, the others keep their order, and each
             // key's values follow them, its first named held last.
@@ -570,6 +637,12 @@ mod entries {
                     break;
                 };
                 if writes.has(row.key) {
+                    #[cfg(any(
+                        feature = "transport-link-tls",
+                        feature = "transport-link-quic",
+                        feature = "tls-mbedtls"
+                    ))]
+                    self.wipe(row.start as usize, row.len as usize);
                     continue;
                 }
                 if let Some(slot) = self.rows.get_mut(kept) {
@@ -608,6 +681,20 @@ mod entries {
             self.held = kept;
             self.end = cursor;
             Z_OK
+        }
+
+        /// The refusal of [`Self::insert_each`] once it began to write `need` bytes of text past the
+        /// values held: what it wrote is no value's.
+        #[cfg(feature = "config-document")]
+        fn refused_past_the_values(&mut self, need: usize) -> ZResult {
+            #[cfg(any(
+                feature = "transport-link-tls",
+                feature = "transport-link-quic",
+                feature = "tls-mbedtls"
+            ))]
+            self.wipe(self.end, need);
+            let _ = need;
+            Z_ERR_CONFIG_FAILED_INSERT
         }
 
         /// The bytes of the value written at `start` with its terminator, the text before `to`
@@ -848,8 +935,72 @@ mod entries {
             assert!(text.iter().all(|&byte| byte == UNTOUCHED), "text written");
         }
 
-        /// A copy writes the rows and the text its source holds, dead text included, and none of
-        /// the storage past them, which reads as the copy's place held it and not as the source's.
+        /// The bytes of the text of the table at `at` before `to`.
+        ///
+        /// # Safety
+        /// `at` is a place whose every byte was written, borrowed by nothing.
+        #[cfg(any(
+            feature = "transport-link-tls",
+            feature = "transport-link-quic",
+            feature = "tls-mbedtls"
+        ))]
+        unsafe fn text_at<'a>(at: *const ConfigEntries, to: usize) -> &'a [u8] {
+            let text = at
+                .cast::<u8>()
+                .add(core::mem::offset_of!(ConfigEntries, text));
+            core::slice::from_raw_parts(text, to)
+        }
+
+        /// A value replaced is overwritten where it lay, by an insert and by a document's write, a
+        /// copy holds none of it, and a config dropped in its place leaves no value there: the
+        /// place is this test's own, so it reads no memory given back. Turned red by a write that
+        /// leaves the replaced text (`write`, `insert_each`), a copy of the whole text
+        /// (`write_copy`) or a table with no `Drop`.
+        #[cfg(any(
+            feature = "transport-link-tls",
+            feature = "transport-link-quic",
+            feature = "tls-mbedtls"
+        ))]
+        #[test]
+        fn a_replaced_or_dropped_value_leaves_no_byte() {
+            const SECRET: &str = "0badc0de";
+            let holds = |text: &[u8]| {
+                text.windows(SECRET.len())
+                    .any(|bytes| bytes == SECRET.as_bytes())
+            };
+            let mut place = place_filled(0xA5);
+            let at = place.as_mut_ptr();
+            // SAFETY: a place for one table that holds none; the table is dropped once, below,
+            // and the place's bytes are all written.
+            unsafe {
+                ConfigEntries::write_empty(at);
+                assert_eq!((*at).insert(1, SECRET), Z_OK);
+                assert_eq!((*at).insert(2, "kept"), Z_OK);
+                assert!(holds(text_at(at, 64)), "CONTROL: it lies in the text");
+                assert_eq!((*at).insert(1, "other"), Z_OK);
+                assert!(!holds(text_at(at, 64)), "replaced");
+                assert_eq!((*at).get(1), Some("other"));
+                assert_eq!((*at).get(2), Some("kept"));
+
+                assert_eq!((*at).insert(1, SECRET), Z_OK);
+                let mut copied = place_filled(0xA5);
+                let copy = copied.as_mut_ptr();
+                (*at).write_copy(copy);
+                assert_eq!((*copy).get(1), Some(SECRET));
+                assert_eq!((*copy).get(2), Some("kept"));
+                assert_eq!((*copy).insert(3, "after"), Z_OK);
+                assert_eq!((*copy).get(2), Some("kept"));
+                core::ptr::drop_in_place(copy);
+                assert!(!holds(text_at(copy, 64)), "a dropped copy");
+
+                assert!(holds(text_at(at, 64)), "CONTROL: the source keeps its own");
+                core::ptr::drop_in_place(at);
+                assert!(!holds(text_at(at, 64)), "dropped");
+            }
+        }
+
+        /// A copy writes the rows and the text its source holds, dead text included but in a build
+        /// that reads certificate material, and none of the storage past them, which reads as the copy's place held it and not as the source's.
         /// Turned red by a copy of the whole table.
         #[test]
         fn a_copy_writes_only_what_its_source_holds() {
@@ -862,7 +1013,16 @@ mod entries {
             assert_eq!(from.insert(1, "peer"), Z_OK);
             assert_eq!(from.insert(2, "tcp/0.0.0.0:7447"), Z_OK);
             assert_eq!(from.insert(1, "client"), Z_OK);
-            let end = "peer".len() + "tcp/0.0.0.0:7447".len() + "client".len() + 3;
+            let dead = if cfg!(any(
+                feature = "transport-link-tls",
+                feature = "transport-link-quic",
+                feature = "tls-mbedtls"
+            )) {
+                0
+            } else {
+                "peer".len() + 1
+            };
+            let end = dead + "tcp/0.0.0.0:7447".len() + "client".len() + 2;
 
             const UNTOUCHED: u8 = 0x5A;
             let mut place = place_filled(UNTOUCHED);
@@ -887,6 +1047,21 @@ mod entries {
                 text.iter().all(|&byte| byte == UNTOUCHED),
                 "text copied whole"
             );
+        }
+
+        /// A run of keys is held where a value of any of its keys is, the first and the last among
+        /// them, and by no key beside it. Turned red by a range that leaves out one of its ends or
+        /// takes the key before or past it.
+        #[cfg(feature = "unstable-api")]
+        #[test]
+        fn a_run_of_keys_is_held_where_any_of_it_is() {
+            for (key, held) in [(4, false), (5, true), (6, true), (7, true), (8, false)] {
+                let mut entries = ConfigEntries::default();
+                assert!(!entries.holds_any(5..=7));
+                assert_eq!(entries.insert(0, "far"), Z_OK);
+                assert_eq!(entries.insert(key, "value"), Z_OK);
+                assert_eq!(entries.holds_any(5..=7), held, "{key}");
+            }
         }
 
         /// A replaced key's row is taken out of where it stood and held last, the rows after it
@@ -1026,6 +1201,10 @@ pub(crate) struct ConfigState {
     /// handshakes of its listener entry, or the session's (`zext/listen-entries`).
     #[cfg(feature = "listen-set")]
     pub(crate) listen_shares: wz_session_core::listen_shares::ListenShares,
+    /// Whether the config was made by an insert into a null one, which zenoh-pico's config of no
+    /// property is: a key it does not hold is read as none, where a default config's is read as
+    /// its default ([`default_value`]).
+    pub(crate) made_of_null: bool,
     pub(crate) entries: ConfigEntries,
 }
 
@@ -1055,6 +1234,9 @@ impl ConfigState {
     /// earlier value: the one place a value enters a config, so no door records one unjudged. A
     /// build without it records the key as any other, as zenoh-pico's config holds a key its open
     /// does not read.
+    // Out of line: the door inserts into the config it is handed or into the one it makes of a null
+    // one, and each inlined carried the walk of the rows.
+    #[inline(never)]
     pub(crate) fn insert(&mut self, key: u8, value: &str) -> ZResult {
         #[cfg(feature = "config-limits")]
         if key == crate::config_limits::ZEXT_CONFIG_LIMITS_KEY {
@@ -1115,6 +1297,19 @@ impl ConfigState {
         self.entries.insert_each(values)
     }
 
+    /// A config that holds no key, in a slot of its own ([`Self::place`]), made of a null one or not
+    /// ([`Self::made_of_null`]); null when the pool of configs has no free slot.
+    // One body for the two doors that make a config of no key.
+    #[inline(never)]
+    fn made(made_of_null: bool) -> *mut ConfigState {
+        let Some(state) = Self::place(None) else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: `place` wrote a config there, which nothing else reaches yet.
+        unsafe { (*state).made_of_null = made_of_null };
+        state
+    }
+
     /// A config in a slot of its own, empty or a copy of `from`, written in place; `None` when the
     /// pool of configs has no free slot. Released by [`free_config`].
     fn place(from: Option<&ConfigState>) -> Option<*mut ConfigState> {
@@ -1155,6 +1350,7 @@ impl ConfigState {
             addr_of_mut!((*at).region).write(None);
             #[cfg(feature = "listen-set")]
             addr_of_mut!((*at).listen_shares).write(Default::default());
+            addr_of_mut!((*at).made_of_null).write(false);
             return;
         };
         // Destructured whole, so a field added to the struct is refused here until it is written
@@ -1186,7 +1382,9 @@ impl ConfigState {
             region,
             #[cfg(feature = "listen-set")]
             listen_shares,
+            made_of_null,
         } = from;
+        addr_of_mut!((*at).made_of_null).write(*made_of_null);
         entries.write_copy(addr_of_mut!((*at).entries));
         addr_of_mut!((*at).policies).write(policies.clone());
         #[cfg(feature = "app-transport")]
@@ -1247,14 +1445,14 @@ pub unsafe extern "C" fn z_config_default(config: *mut z_owned_config_t) -> ZRes
         if config.is_null() {
             return Z_ERR_NULL;
         }
-        *config = z_owned_config_t::null_value();
-        let Some(state) = ConfigState::place(None) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
+        let state = ConfigState::made(false);
         *config = z_owned_config_t {
             handle: state as *mut c_void,
             _pad: [core::ptr::null_mut(); 3],
         };
+        if state.is_null() {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        }
         Z_OK
     })
 }
@@ -1264,7 +1462,10 @@ pub unsafe extern "C" fn z_config_default(config: *mut z_owned_config_t) -> ZRes
 /// A new row past the config's `CONFIG_ENTRIES`, or a value its `CONFIG_TEXT_BYTES`
 /// of text have no room for, is refused with `_Z_ERR_CONFIG_FAILED_INSERT`, pico's code for an
 /// insert it could not make (`vendor/zenoh-pico/src/protocol/config.c` @
-/// `ret = _Z_ERR_CONFIG_FAILED_INSERT;`), and the config keeps what it held.
+/// `ret = _Z_ERR_CONFIG_FAILED_INSERT;`), and the config keeps what it held. A null config is
+/// zenoh-pico's config of no property (`vendor/zenoh-pico/src/api/api.c` @
+/// `_z_config_t _z_config_null(void) { return _z_str_intmap_make(); }`), so an insert makes one of
+/// it that holds the value alone; a refused insert leaves it null.
 #[no_mangle]
 pub unsafe extern "C" fn zp_config_insert(
     config: *mut z_loaned_config_t,
@@ -1275,15 +1476,26 @@ pub unsafe extern "C" fn zp_config_insert(
         if config.is_null() || value.is_null() {
             return Z_ERR_NULL;
         }
-        let handle = (*config).handle;
-        if handle.is_null() {
-            return Z_ERR_NULL;
-        }
-        let state = &mut *(handle as *mut ConfigState);
         let Some(val) = crate::abi::text_of(CStr::from_ptr(value).to_bytes()) else {
             return Z_EINVAL;
         };
-        state.insert(key, val)
+        let mut state = (*config).handle as *mut ConfigState;
+        let null = state.is_null();
+        if null {
+            state = ConfigState::made(true);
+            if state.is_null() {
+                return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+            }
+        }
+        let code = (*state).insert(key, val);
+        if null {
+            if code == Z_OK {
+                (*config).handle = state as *mut c_void;
+            } else {
+                free_config(state as *mut c_void);
+            }
+        }
+        code
     })
 }
 
@@ -1318,7 +1530,12 @@ pub unsafe extern "C" fn zp_config_get(config: *const z_loaned_config_t, key: u8
         state
             .entries
             .c_str(key)
-            .or_else(|| default_value(key).map(CStr::as_ptr))
+            .or_else(|| {
+                if state.made_of_null {
+                    return None;
+                }
+                default_value(key).map(CStr::as_ptr)
+            })
             .unwrap_or(core::ptr::null())
     })
 }
@@ -1340,7 +1557,8 @@ fn default_value(key: u8) -> Option<&'static CStr> {
     }
 }
 
-/// Deep-copy a config (pico `z_config_clone`).
+/// Deep-copy a config (pico `z_config_clone`). The copy of a null config is a null one: a config of
+/// no property, as `zp_config_insert` reads it.
 #[no_mangle]
 pub unsafe extern "C" fn z_config_clone(
     dst: *mut z_owned_config_t,
@@ -1350,8 +1568,12 @@ pub unsafe extern "C" fn z_config_clone(
         if dst.is_null() {
             return Z_ERR_NULL;
         }
-        let Some(state) = handle_ref::<z_loaned_config_t, ConfigState>(src) else {
+        if src.is_null() {
             return Z_ERR_NULL;
+        }
+        let Some(state) = handle_ref::<z_loaned_config_t, ConfigState>(src) else {
+            *dst = z_owned_config_t::null_value();
+            return Z_OK;
         };
         let Some(cloned) = ConfigState::place(Some(state)) else {
             *dst = z_owned_config_t::null_value();
@@ -1599,8 +1821,7 @@ mod tests {
         // SAFETY: the config is live and holds a `ConfigState`.
         let state = unsafe { &*(config.0.handle as *const ConfigState) };
         assert_eq!(state.get(Z_CONFIG_LISTEN_KEY), Some(""));
-        assert_eq!(state.entries.stored(Z_CONFIG_LISTEN_KEY), Some(&[0u8][..]));
-        assert_eq!(state.entries.stored(Z_CONFIG_MODE_KEY), None);
+        assert!(state.entries.c_str(Z_CONFIG_MODE_KEY).is_none());
     }
 
     /// An insert of a key held replaces its value, and the door lends the new one; the key holds
@@ -1705,7 +1926,7 @@ mod tests {
     /// insert that replaces a key's value holds it last, so a bucket's other key replaced after
     /// the connect locators is read among them no more. Turned red by a read of the key's own
     /// values alone (`ConfigEntries::walk`'s bucket), or a replacement kept where the key stood
-    /// (`ConfigEntries::insert`'s `rposition` and the rotation in `write`).
+    /// (`ConfigEntries::insert`'s `last_held` and the rotation in `write`).
     #[test]
     fn a_keys_values_are_read_with_its_buckets_values_held_before_it() {
         let mut state = ConfigState::default();
@@ -1741,6 +1962,19 @@ mod tests {
         assert_eq!(state.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY), Some("false"));
         assert_eq!(state.get(Z_CONFIG_CONNECT_KEY), Some("tcp/10.0.0.2:7447"));
         assert_eq!(state.get(Z_CONFIG_MODE_KEY), Some("peer"));
+    }
+
+    /// A key no row holds reads no value, by its walk as by its read, where another key of its
+    /// bucket holds one: the bucket is read from the key's own last value on. Turned red by a walk
+    /// that starts at the last row held (`ConfigEntries::walk`'s `left`).
+    #[test]
+    fn a_key_not_held_reads_no_value_of_its_bucket() {
+        let mut state = ConfigState::default();
+        assert_eq!(state.insert(Z_CONFIG_TLS_ENABLE_MTLS_KEY, "true"), Z_OK);
+        let connect = state.values(Z_CONFIG_CONNECT_KEY);
+        assert!(connect.is_empty());
+        assert_eq!(connect.iter().next(), None);
+        assert_eq!(state.get(Z_CONFIG_CONNECT_KEY), None);
     }
 
     /// The listen key is read as the connect key is: a key of its bucket held before it is a second
@@ -1901,10 +2135,10 @@ mod tests {
     fn every_held_value_reads_back_whole_after_each_write() {
         fn check(entries: &ConfigEntries, expected: &[(u8, &str)]) {
             for &(key, value) in expected {
-                let stored = entries.stored(key).expect("a held key");
-                let (terminator, body) = stored.split_last().expect("a terminated value");
-                assert_eq!(*terminator, 0, "key {key}");
-                assert_eq!(core::str::from_utf8(body), Ok(value), "key {key}");
+                let lent = entries.c_str(key).expect("a held key");
+                // SAFETY: a held value is terminated in the text of `entries`, borrowed here.
+                let lent = unsafe { CStr::from_ptr(lent) };
+                assert_eq!(lent.to_str(), Ok(value), "key {key}");
                 assert_eq!(entries.get(key), Some(value), "key {key}");
             }
         }
@@ -1958,6 +2192,47 @@ mod tests {
         assert_eq!(config.insert(Z_CONFIG_LISTEN_KEY, "tcp/0.0.0.0:7447"), Z_OK);
         assert!(clone.get(Z_CONFIG_LISTEN_KEY).is_null());
         assert_ne!(clone.get(Z_CONFIG_MODE_KEY), config.get(Z_CONFIG_MODE_KEY));
+    }
+
+    /// A null config is zenoh-pico's config of no property: it is copied as one, an insert makes one
+    /// of it that holds the value and none of the defaults, and so is a copy of that; an insert
+    /// refused leaves it null. Turned red by an insert or a clone that refuses it, by one that reads
+    /// the defaults in the keys it does not hold, or by a copy that forgets which it is of.
+    #[test]
+    fn an_insert_into_a_null_config_makes_one_of_that_value_alone() {
+        let null = || Config(z_owned_config_t::null_value());
+        let held = |config: &Config| !config.0.handle.is_null();
+
+        let (mut config, mut copy) = (null(), Config::new());
+        // SAFETY: live configs; the copy's place held one, which the test gives up first.
+        unsafe {
+            z_config_drop(z_config_move(&mut copy.0));
+            assert_eq!(z_config_clone(&mut copy.0, z_config_loan(&config.0)), Z_OK);
+        }
+        assert!(!held(&copy));
+
+        let long = value_of(caps::CONFIG_TEXT_BYTES, b'a');
+        assert_eq!(
+            config.insert(Z_CONFIG_LISTEN_KEY, &long),
+            Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert!(!held(&config));
+
+        assert_eq!(config.insert(Z_CONFIG_LISTEN_KEY, "tcp/[::]:7447"), Z_OK);
+        // SAFETY: as above, the copy null since.
+        unsafe {
+            assert_eq!(z_config_clone(&mut copy.0, z_config_loan(&config.0)), Z_OK);
+        }
+        for config in [&config, &copy] {
+            assert!(held(config));
+            assert_eq!(
+                config.text(Z_CONFIG_LISTEN_KEY).as_deref(),
+                Some("tcp/[::]:7447")
+            );
+            for (key, _) in PICO_DEFAULTS {
+                assert_eq!(config.text(key), None, "{key:#x}");
+            }
+        }
     }
 
     /// The doors refuse a null config and a null value, and a value that is not UTF-8.

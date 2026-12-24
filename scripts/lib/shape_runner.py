@@ -18,11 +18,47 @@ and a change to the planner keeps every shape's key. A change here moves every s
 
 ## What it does
 
-`--cwd D [--env K=V]... [--inputs I] -- cargo ...`: binds the words the planner leaves to the
+`--cwd D [--env K=V]... [--inputs I] [--slot NAME] -- cargo ...`: binds the words the planner leaves to the
 machine (`@ROOT@` the checkout the unit runs in, `{host}` its toolchain's host), runs the cargo
 command in that directory with those variables added, and prints one line, PASS or FAIL, then on a
 failure the build's first error lines and its tail, as `wz_build_evidence` prints a failed build. A
 shape whose target has no standard library on this machine is not built and says NO-TARGET.
+
+## A build of no commit
+
+Every shape runs with `WZ_SOURCE_COMMIT=release`, whatever the caller's environment holds: the build
+scripts that put the commit in a binary (`crates/wz-zenoh/build.rs`, `plugin_version.rs` of
+`wz-codegen-build`) then ask git nothing and watch none of its files. What a shape says is a function of
+its sources. With the commit in it, the crates that state one and all above them were built again at every
+commit whose sources are the same, and a run read refs no unit names, which bx judges again in the whole
+tree: the same form twice, twenty times on 2026-12-24. No shape runs what it builds, so no word of a
+version is lost; a unit's own `--env` stands over it.
+
+## A target directory of a few, so that shapes run side by side
+
+Shapes that build into one target directory run one at a time, whatever cores the machine gives them: cargo
+holds the directory for the length of a build. On 2026-12-24 bx read 43 batches of the landing's forms:
+13,703 of their 13,896 seconds were spent under the one directory's exclusive key, and half of the cargo
+runs given eight cores or more never held more than 1.2 of them. With `--slot NAME` a run builds into one of
+`SLOTS` directories, `target/forms/<n>` of its checkout: the one the name hashes to, which holds what the
+last run of that name built, or the next that is free, held by an flock of `<n>.lock` beside it for as long
+as the run lives (a run that is killed lets go of it). With none free it waits for the first to be.
+
+The directory is given to cargo as `--target-dir` and not as `CARGO_TARGET_DIR`: the compiler cache of
+the fleet keys a compile by every `CARGO_*` variable the compiler sees, and a directory in one would give
+each slot a cache of its own. A unit's key does not hold the slot it ran in.
+
+bx runs units at once in copies of the checkout, and binds into each the checkout's own build caches: the
+directories git ignores that hold a `CACHEDIR.TAG`. Cargo tags the directory it is given, a slot, so a run
+tags the checkout's `target` itself before it takes one. Without it each copy has slots of its own, which
+start empty and which no other run waits for. In a checkout whose `target` no run has tagged yet, the
+units of the first batch are such copies.
+
+`WZ_FORM_TARGETS` names another place for the slots (an absolute path) and `WZ_FORM_SLOTS` another number of
+them. A tmpfs is such a place for a measurement and for nothing else: the slots are kept for the next run,
+so no run knows itself the last and none removes them, a killed one least of all, and bx, whose runs see no
+tmpfs but `/dev/shm`, removes nothing there. Whoever measures removes the directory they named; the landing
+names none and keeps its slots on the disk, where bx keeps and trims a tree's build caches.
 
 ## The key's soundness, checked on every pass
 
@@ -42,7 +78,7 @@ here from what cargo writes; bx RFC 0084 makes the same trace from the run's sys
 take its place. A pass whose reads cannot be read (an artifact with no dep-info) says UNAUDITED and
 is unmeasured.
 
-    python3 scripts/lib/shape_runner.py --cwd D [--env K=V]... [--inputs I] -- cargo ...
+    python3 -I scripts/lib/shape_runner.py --cwd D [--env K=V]... [--inputs I] [--slot NAME] -- cargo ...
     python3 scripts/lib/shape_runner.py --selftest
 
 Exit: 0 the shape compiled (and read nothing its key leaves out); 1 it did not; 2 usage; 3
@@ -54,17 +90,23 @@ what its key leaves out.
 from __future__ import annotations
 
 import base64
+import contextlib
+import io
+import itertools
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
-from typing import Callable, Iterable, NamedTuple
+from typing import Callable, Iterable, Iterator, NamedTuple
 
+#: How a program is started: `subprocess.run`, or a selftest's stand-in of it.
+Run = Callable[..., subprocess.CompletedProcess]
 #: The planner's word for the root of the checkout a unit runs in.
 ROOT = "@ROOT@"
 #: The planner's word for the host triple of the toolchain where a unit runs.
@@ -90,6 +132,20 @@ BUILD_EVIDENCE = "scripts/lib/build-evidence.sh"
 FIRST_LINES = 16
 TAIL_LINES = 30
 SAY = "preflight:"
+#: What every shape is told of the commit it is built at ("A build of no commit").
+OF_NO_COMMIT = "WZ_SOURCE_COMMIT=release"
+#: How many target directories the shapes run with `--slot` share, and the variable that says another number.
+SLOTS = 4
+SLOTS_ENV = "WZ_FORM_SLOTS"
+#: Where they are below the checkout, and the variable that names another place, by its absolute path.
+SLOT_PLACE = "target/forms"
+PLACE_ENV = "WZ_FORM_TARGETS"
+#: What marks a directory a build cache, and how such a file begins (the Cache Directory Tagging Specification).
+TAG = "CACHEDIR.TAG"
+TAG_TEXT = ("Signature: 8a477f597d28d172789f06886806bc55\n"
+            "# Target directories of cargo builds (scripts/lib/shape_runner.py): what is lost is built again.\n")
+#: How often a run that found every slot held asks again, in seconds.
+SLOT_ASK_SECS = 0.2
 
 
 def error_markers(text: str) -> re.Pattern[str]:
@@ -160,6 +216,66 @@ def with_messages(argv: list[str]) -> list[str] | None:
         return None
     at = argv.index("--") if "--" in argv else len(argv)
     return argv[:at] + [MESSAGE_FORMAT] + argv[at:]
+
+
+# -- the slots -------------------------------------------------------------------------------------
+
+
+def slots_of(root: Path, env: dict[str, str]) -> tuple[Path, int]:
+    """(where the slots are, how many) for the checkout at `root`; ValueError for a word of the
+    environment that says neither."""
+    place, count = env.get(PLACE_ENV) or "", env.get(SLOTS_ENV) or str(SLOTS)
+    if place and not os.path.isabs(place):
+        raise ValueError(f"{PLACE_ENV} takes an absolute path, and was given {place!r}")
+    if not count.isdecimal() or int(count) < 1:
+        raise ValueError(f"{SLOTS_ENV} takes a number from 1, and was given {count!r}")
+    return Path(place) if place else root / SLOT_PLACE, int(count)
+
+
+def tag(target: Path) -> None:
+    """Marks the checkout's `target` a build cache, unless it is marked: whole or not at all, whoever else does."""
+    at = target / TAG
+    if at.is_file():
+        return
+    target.mkdir(parents=True, exist_ok=True)
+    # A name no other run is given: two copies that share the directory may give two runs one process id.
+    fd, made = tempfile.mkstemp(prefix=f"{TAG}.", dir=target)
+    with open(fd, "w", encoding="utf-8") as out:
+        out.write(TAG_TEXT)
+    os.chmod(made, 0o644)
+    os.replace(made, at)
+
+
+def slot_order(name: str, count: int) -> list[int]:
+    """The slots a run of `name` asks, its own first."""
+    first = zlib.crc32(name.encode("utf-8")) % count
+    return [(first + i) % count for i in range(count)]
+
+
+@contextlib.contextmanager
+def slot(name: str, place: Path, count: int, wait: Callable[[float], object] = time.sleep) -> Iterator[Path]:
+    """The first free slot of `name`'s order, held until the context ends; where each is held, `wait`
+    is called and they are asked again. The lock's descriptor is
+    this process's alone, so a build it leaves behind holds the directory by cargo's own lock."""
+    import fcntl  # noqa: PLC0415 -- not on Windows, where no unit asks for a slot
+
+    place.mkdir(parents=True, exist_ok=True)
+    while True:
+        for n in slot_order(name, count):
+            with open(place / f"{n}.lock", "a", encoding="utf-8") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                yield place / str(n)
+                return
+        wait(SLOT_ASK_SECS)
+
+
+def into(argv: list[str], target: Path) -> list[str]:
+    """The cargo command building into `target`, said before a clippy's own `--`."""
+    at = argv.index("--") if "--" in argv else len(argv)
+    return argv[:at] + ["--target-dir", str(target)] + argv[at:]
 
 
 def depinfo_rules(text: str) -> tuple[list[str], dict[str, str | None]]:
@@ -304,19 +420,18 @@ def _cargo_words(argv: list[str]) -> tuple[list[str], list[str]]:
     return head, picked
 
 
-def covered_dirs(where: Path, argv: list[str], env: dict[str, str]) -> list[str]:
+def covered_dirs(where: Path, argv: list[str], env: dict[str, str], run: Run = subprocess.run) -> list[str]:
     """The directories outside the checkout a key holds by the lock and the toolchain: the build's
     target directory (`cargo metadata`), cargo's home and the toolchain's sysroot."""
     head, picked = _cargo_words(argv)
     out: list[str] = []
-    meta = subprocess.run([*head, "metadata", "--format-version", "1", "--no-deps", *picked], cwd=where, env=env,
+    meta = run([*head, "metadata", "--format-version", "1", "--no-deps", *picked], cwd=where, env=env,
                           capture_output=True, text=True, check=False)
     if meta.returncode == 0:
         out.append(str(json.loads(meta.stdout).get("target_directory") or ""))
     out.append(env.get("CARGO_HOME") or str(Path.home() / ".cargo"))
     rustc = ["rustc", *head[1:]]
-    sysroot = subprocess.run([*rustc, "--print", "sysroot"], cwd=where, env=env, capture_output=True, text=True,
-                             check=False)
+    sysroot = run([*rustc, "--print", "sysroot"], cwd=where, env=env, capture_output=True, text=True, check=False)
     if sysroot.returncode == 0:
         out.append(sysroot.stdout.strip())
     return [d for d in out if d]
@@ -329,32 +444,34 @@ def _read_file(path: str) -> str | None:
         return None
 
 
-def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str | None = None) -> int:
+def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str | None = None,
+              name: str | None = None, *, run: Run = subprocess.run,
+              clock: Callable[[], float] = time.monotonic) -> int:
     """One unit: build the shape, say PASS or FAIL; NO_TARGET when the machine has no standard
     library for its target. With `inputs` (`encode_inputs`), a pass is checked against what the
     build read: UNSOUND when it read what the key leaves out, UNAUDITED when its reads could not be
-    read."""
+    read. With `name` it builds into a slot of that name (`slot`)."""
     where = root / cwd
     host: str | None = None
 
     def host_of() -> str:
         nonlocal host
         if host is None:
-            done = subprocess.run(["rustc", "-vV"], cwd=where, capture_output=True, text=True, check=False)
+            done = run(["rustc", "-vV"], cwd=where, capture_output=True, text=True, check=False)
             m = re.search(r"(?m)^host: (\S+)", done.stdout)
             if m is None:
                 raise RuntimeError(f"rustc -vV named no host: {done.stderr.strip()}")
             host = m.group(1)
         return host
 
-    env_words, argv = bound(root, env, argv, host_of)
+    env_words, argv = bound(root, [OF_NO_COMMIT, *env], argv, host_of)
     shown_cmd = f"cd {cwd} && " + (" ".join(f"{k}={shlex.quote(v)}" for k, v in env_words.items()) + " "
                                    if env_words else "") + shlex.join(argv)
     if "--target" in argv:
         target = argv[argv.index("--target") + 1]
         if not target.endswith(".json"):
-            done = subprocess.run(["rustc", "--print", "target-libdir", "--target", target], cwd=where,
-                                  capture_output=True, text=True, check=False)
+            done = run(["rustc", "--print", "target-libdir", "--target", target], cwd=where, capture_output=True,
+                       text=True, check=False)
             libdir = done.stdout.strip()
             if done.returncode != 0 or not libdir or not Path(libdir).is_dir():
                 print(f"{SAY} NO-TARGET this machine's toolchain has no standard library for {target}: "
@@ -367,10 +484,23 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
               flush=True)
         command, listing = argv, None
     run_env = {**os.environ, **env_words}
-    started = time.monotonic()
-    done = subprocess.run(command, cwd=where, env=run_env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT if listing is None else subprocess.PIPE, text=True, check=False)
-    secs = round(time.monotonic() - started)
+    asked = clock()
+    with contextlib.ExitStack() as held:
+        if name is not None:
+            try:
+                place, count = slots_of(root, run_env)
+            except ValueError as err:
+                print(f"{SAY} {err}", file=sys.stderr)
+                return 2
+            if place == root / SLOT_PLACE:
+                tag(place.parent)
+            target = held.enter_context(slot(name, place, count))
+            print(f"{SAY} slot {target.name} of {count} in {place}, after {round(clock() - asked)}s", flush=True)
+            command, argv = into(command, target), into(argv, target)
+        started = clock()
+        done = run(command, cwd=where, env=run_env, stdout=subprocess.PIPE,
+                   stderr=subprocess.STDOUT if listing is None else subprocess.PIPE, text=True, check=False)
+        secs = round(clock() - started)
     said = done.stdout if listing is None else done.stderr
     if done.returncode != 0:
         print(f"{SAY} FAIL (exit {done.returncode}, {secs}s) {shown_cmd}", flush=True)
@@ -387,7 +517,7 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
         print("\n".join(f"  no dep-info: {u}" for u in reads.unread[:NAMED_READS]), flush=True)
         return UNAUDITED
     files, links = listing
-    left_out = unkeyed(reads, str(root), files, links, covered_dirs(where, argv, run_env), env_words)
+    left_out = unkeyed(reads, str(root), files, links, covered_dirs(where, argv, run_env, run), env_words)
     if left_out:
         print(f"{SAY} UNSOUND ({secs}s) it compiled and read {len(left_out)} thing(s) its key leaves out, so a "
               f"change to them would keep its key: {shown_cmd}", flush=True)
@@ -399,22 +529,24 @@ def run_shape(root: Path, cwd: str, env: list[str], argv: list[str], inputs: str
     return 0
 
 
-def parse(args: list[str]) -> tuple[str, list[str], list[str], str | None] | str:
-    """(the directory, the variables, the cargo command, the key's listing or None) of a command line,
+def parse(args: list[str]) -> tuple[str, list[str], list[str], str | None, str | None] | str:
+    """(the directory, the variables, the cargo command, the key's listing or None, the slot's name or None) of a command line,
     or why it is refused. Read by hand: the command after `--` holds a `--` of its own (a clippy's
     lints)."""
-    cwd, env, inputs, i = ".", [], None, 0
+    cwd, env, inputs, name, i = ".", [], None, None, 0
     while i < len(args) and args[i] != "--":
-        if args[i] in ("--cwd", "--env", "--inputs") and i + 1 < len(args):
+        if args[i] in ("--cwd", "--env", "--inputs", "--slot") and i + 1 < len(args):
             if args[i] == "--cwd":
                 cwd = args[i + 1]
             elif args[i] == "--inputs":
                 inputs = args[i + 1]
+            elif args[i] == "--slot":
+                name = args[i + 1]
             else:
                 env.append(args[i + 1])
             i += 2
             continue
-        return f"takes --cwd D, --env K=V, --inputs I and -- cargo ..., and was given {args[i]}"
+        return f"takes --cwd D, --env K=V, --inputs I, --slot NAME and -- cargo ..., and was given {args[i]}"
     command = args[i + 1:]
     if not command or command[0] != "cargo":
         return f"runs a cargo command, and was given {command}"
@@ -425,7 +557,95 @@ def parse(args: list[str]) -> tuple[str, list[str], list[str], str | None] | str
             decode_inputs(inputs)
         except ValueError as err:
             return str(err)
-    return cwd, env, command, inputs
+    if name is not None and any(w == "--target-dir" or w.startswith("--target-dir=") for w in command):
+        return "gives a slot its target directory, and the command names one"
+    return cwd, env, command, inputs, name
+
+
+def _slot_cases(expect: Callable[..., None]) -> None:
+    """The slots, over a directory of their own."""
+    # Red if a slot reaches cargo by a variable, which would split the compiler cache by slot, or lands
+    # after a clippy's own `--`.
+    expect("a slot is cargo's option, before a clippy's lints",
+           into(["cargo", "clippy", "-p", "x", "--", "-D", "warnings"], Path("/t/1"))
+           == ["cargo", "clippy", "-p", "x", "--target-dir", "/t/1", "--", "-D", "warnings"]
+           and into(["cargo", "check"], Path("/t/1")) == ["cargo", "check", "--target-dir", "/t/1"])
+    expect("a name asks every slot once, and first the same one each time",
+           sorted(slot_order("wz-link", 4)) == [0, 1, 2, 3] and slot_order("wz-link", 4) == slot_order("wz-link", 4)
+           and len({slot_order(f"c{i}", 4)[0] for i in range(40)}) == 4)
+    expect("the slots are below the checkout's target, and the environment names another place and number",
+           slots_of(Path("/r"), {}) == (Path("/r/target/forms"), SLOTS)
+           and slots_of(Path("/r"), {PLACE_ENV: "/dev/shm/f", SLOTS_ENV: "8"}) == (Path("/dev/shm/f"), 8))
+    wrong = [_refused(lambda env=env: slots_of(Path("/r"), env))
+             for env in ({PLACE_ENV: "forms"}, {SLOTS_ENV: "0"}, {SLOTS_ENV: "two"})]
+    expect("a place that is not absolute and a number of none are refused",
+           all(isinstance(w, ValueError) for w in wrong), wrong)
+    with tempfile.TemporaryDirectory() as tmp:
+        place = Path(tmp) / "forms"
+        own, other = slot_order("c", 2)
+        with slot("c", place, 2) as first, slot("c", place, 2) as second:
+            # Red if two runs at once share a directory, or the second waits while one is free.
+            expect("a second run of one name takes the free slot", (first, second) == (place / str(own), place / str(other)))
+        # Red if a slot stays held once its run ended, or a name leaves its own slot when it is free.
+        with slot("c", place, 2) as again:
+            expect("a slot is free once its run ends, and a name returns to its own", again == place / str(own))
+        # Red if the slot does not reach the command, or the run does not say which it had.
+        told = io.StringIO()
+        ran: list[list[str]] = []
+        commits: list[str | None] = []
+        ticks = itertools.count()
+
+        def shape(env: list[str]) -> int:
+            """A run of `cargo check` in a slot of "c": a cargo that passes, and a clock a second on at each reading."""
+            def run(command: list[str], env: dict[str, str], **_: object) -> subprocess.CompletedProcess:
+                ran.append(command)
+                commits.append(env.get("WZ_SOURCE_COMMIT"))
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            return run_shape(Path(tmp), ".", env, ["cargo", "check"], name="c", run=run, clock=lambda: float(next(ticks)))
+
+        with contextlib.redirect_stdout(told):
+            status = shape([f"{PLACE_ENV}={place}", f"{SLOTS_ENV}=2"])
+        expect("a run builds into its slot and says it",
+               status == 0 and ran == [["cargo", "check", "--target-dir", str(place / str(own))]]
+               and f"slot {own} of 2 in {place}, after 1s" in told.getvalue(), (ran, told.getvalue()))
+        # Red if a unit is built at its commit: every commit of the same sources is another build of it.
+        expect("every unit is built as of no commit, and what it ran says so",
+               commits == ["release"] and "&& WZ_SOURCE_COMMIT=release " in told.getvalue(), (commits, told.getvalue()))
+        with contextlib.redirect_stdout(io.StringIO()):
+            shape([f"{PLACE_ENV}={place}", f"{SLOTS_ENV}=2", "WZ_SOURCE_COMMIT=0123"])
+        expect("a unit's own word of its commit stands", commits == ["release", "0123"], commits)
+        # Red if a run leaves the checkout's target unmarked, whose slots each copy of it then has alone, or
+        # writes over the mark that is there, or marks a place the environment named.
+        expect("a place the environment names is not marked", not (Path(tmp) / "target").exists() and not (place / TAG).exists())
+        with contextlib.redirect_stdout(io.StringIO()):
+            status = shape([f"{PLACE_ENV}=", f"{SLOTS_ENV}="])
+        marked = Path(tmp) / "target" / TAG
+        expect("the checkout's target is marked a build cache before a slot of it is taken",
+               status == 0 and marked.read_text(encoding="utf-8") == TAG_TEXT
+               and sorted(p.name for p in marked.parent.iterdir()) == [TAG, "forms"])
+        marked.write_text("another's", encoding="utf-8")
+        tag(marked.parent)
+        expect("a mark that is there is left as it is", marked.read_text(encoding="utf-8") == "another's")
+        with contextlib.redirect_stderr(io.StringIO()) as why:
+            before = len(ran)
+            status = shape([f"{SLOTS_ENV}=none"])
+        expect("a number of slots that is none runs nothing",
+               status == 2 and len(ran) == before and SLOTS_ENV in why.getvalue(), why.getvalue())
+        # Red if a run takes a slot another holds, or gives up on one: the lock is of the descriptor, which
+        # the system closes with a run however it ends, and the run that waits then takes the slot.
+        waits: list[float] = []
+        with contextlib.ExitStack() as holder:
+            holder.enter_context(slot("c", place / "one", 1))
+
+            def let_go(secs: float) -> None:
+                waits.append(secs)
+                if len(waits) == 2:
+                    holder.close()
+
+            with slot("c", place / "one", 1, wait=let_go) as taken:
+                expect("a run waits for the one slot while another holds it, and takes it once it is let go",
+                       taken == place / "one" / "0" and waits == [SLOT_ASK_SECS] * 2, (taken, waits))
 
 
 def selftest() -> int:
@@ -463,10 +683,12 @@ def selftest() -> int:
     parsed = parse(["--cwd", "crates", "--env", "A=1", "--", "cargo", "clippy", "-p", "x", "--", "-D", "warnings"])
     # Red if a clippy's own `--` ends the command, or a variable or the directory is lost.
     expect("a command line with a clippy's lints", parsed == ("crates", ["A=1"],
-                                                               ["cargo", "clippy", "-p", "x", "--", "-D", "warnings"], None),
+                                                               ["cargo", "clippy", "-p", "x", "--", "-D", "warnings"], None, None),
            parsed)
     refused = [parse(a) for a in (["--cwd"], ["--x", "--", "cargo"], ["--", "rustc"], ["--env", "A", "--", "cargo"],
-                                  ["--inputs", "not-a-listing", "--", "cargo", "check"])]
+                                  ["--inputs", "not-a-listing", "--", "cargo", "check"],
+                                  ["--slot", "x", "--", "cargo", "check", "--target-dir", "t"])]
+    _slot_cases(expect)
     word = encode_inputs(["crates/a/src/lib.rs", "crates/a/Cargo.toml", "crates/a/src/lib.rs"], ["vendor/sub"])
     # Red if the listing loses a file or a gitlink on its way to the unit, or keeps a repeat.
     expect("a key's listing is one word and reads back as it was",
@@ -547,8 +769,8 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(got, str):
         print(f"{SAY} shape_runner.py {got}", file=sys.stderr)
         return 2
-    cwd, env, command, inputs = got
-    return run_shape(Path(__file__).resolve().parents[2], cwd, env, command, inputs)
+    cwd, env, command, inputs, name = got
+    return run_shape(Path(__file__).resolve().parents[2], cwd, env, command, inputs, name)
 
 
 if __name__ == "__main__":

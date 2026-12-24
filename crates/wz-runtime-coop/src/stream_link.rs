@@ -67,6 +67,7 @@ use core::ffi::c_int;
 use core::fmt::Debug;
 use core::mem::MaybeUninit;
 use core::net::{IpAddr, SocketAddr};
+use core::ptr::NonNull;
 #[cfg(feature = "link-interfaces")]
 use wz_session_core::link::{InterfaceBounds, InterfaceNames};
 
@@ -91,9 +92,9 @@ use crate::erased_socket::{
     StreamSide,
 };
 use crate::link_storage::{RxRegion, TxRegion};
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::session_drive::WaitOn;
 use crate::session_drive::{CloseClock, CloseTurn, LinkProto, OnUnit, PostedRead};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::session_drive::{LinkWait, WaitOn};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::DatagramSocket;
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
@@ -170,6 +171,38 @@ pub fn ms_until_unix(at_unix: u64, wall: WallClock) -> u64 {
             at_unix.saturating_mul(1_000).saturating_sub(now_ms)
         }
         None => u64::MAX,
+    }
+}
+
+/// Whether the build links a stream that may hold its input in places of its own
+/// (`StreamSocket::HOLDS_INPUT`). The receive asks it before each thing it does for such a stream, as
+/// a constant the compiler drops the rest by before it lays the body out: a build without one keeps
+/// the body it has.
+const PLACED_READS: bool = cfg!(feature = "placed-reads");
+
+/// Input a stream holds in a place of its own, lent to its link to read where it lies
+/// (`StreamSocket::hold_input`).
+#[derive(Debug)]
+pub struct HeldInput(NonNull<[u8]>);
+
+impl HeldInput {
+    /// The input that lies in `run`.
+    ///
+    /// # Safety
+    /// Every byte of `run` is written, and until the link lets go of the input
+    /// (`StreamSocket::let_go_input`) or the stream is dropped the run stays where it is, reached by
+    /// this value alone.
+    pub const unsafe fn over(run: NonNull<[u8]>) -> Self {
+        Self(run)
+    }
+
+    /// The bytes.
+    ///
+    /// # Safety
+    /// The caller reads and writes them no more once it lets go of the input.
+    unsafe fn bytes<'a>(self) -> &'a mut [u8] {
+        // SAFETY: as `Self::over` was promised, and the caller's.
+        unsafe { &mut *self.0.as_ptr() }
     }
 }
 
@@ -314,6 +347,15 @@ pub trait StreamSocket: Sized {
         false
     }
 
+    /// The session over the connection is established. A connection that carries more than its one
+    /// stream reads that stream alone until then, for the handshake is on it and nothing orders it
+    /// before what the peer sends beside it once it is established itself: upstream starts the
+    /// read tasks of a link and of its companion only then
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `associated_link.start_rx(transport, other_lease);`). The provided form reads one stream.
+    #[cfg(feature = "quic")]
+    fn session_established(&self) {}
+
     /// How long ago, in milliseconds, the connection last took a frame of [`Self::send_apart`],
     /// `None` before the first: the companion's last word, which the session keeps alive by its
     /// own clock since the peer leases it apart. The provided form never sent one.
@@ -399,6 +441,27 @@ pub trait StreamSocket: Sized {
         self.try_read(buf)
     }
 
+    /// Whether the stream holds its input in places of its own, where the link reads it
+    /// ([`Self::hold_input`]) rather than in its buffer: that takes only a batch that lies whole in
+    /// no place, read there by [`Self::try_read`]. The provided answer is no.
+    #[cfg(feature = "placed-reads")]
+    const HOLDS_INPUT: bool = false;
+
+    /// The oldest input that lies in one piece, for the link to read where it lies until it lets
+    /// go of it ([`Self::let_go_input`]); an empty run and `None` as [`Self::try_read`] answers
+    /// `0` and `None`. Asked only of a stream that holds its input ([`Self::HOLDS_INPUT`]).
+    #[cfg(feature = "placed-reads")]
+    fn hold_input(&self) -> Result<Option<HeldInput>, Self::Error> {
+        Ok(None)
+    }
+
+    /// The link reads nothing of what it held ([`Self::hold_input`]) any more: its first `read`
+    /// bytes are read, and the next hold begins behind them.
+    #[cfg(feature = "placed-reads")]
+    fn let_go_input(&self, read: usize) {
+        let _ = read;
+    }
+
     /// Where the read the stream last posted ([`Self::read_posted`]) stands. The provided answer
     /// is that none is, which a stream whose reads complete in the call answers always.
     fn posted_read(&self) -> PostedRead {
@@ -452,10 +515,40 @@ pub trait StreamSocket: Sized {
         Ok(true)
     }
 
+    /// What a dial answers for `why`, the failure [`Self::connected`] answered. The provided form is
+    /// the other end not taking the link, as a refused connection is; a secure channel tells a
+    /// memory with no room and a policy that makes no session apart.
+    fn open_refused(why: Self::Error) -> LinkOpenError {
+        let _ = why;
+        LinkOpenError::Refused
+    }
+
+    /// Wait up to `timeout_us` microseconds for what the stream being made waits for
+    /// ([`Self::connected`] answered `Ok(false)`), and answer how many were spent. The provided form
+    /// is a wait for room, as a stack reports the end of a connect.
+    fn wait_opening(&self, timeout_us: u64) -> u64 {
+        self.wait_writable(timeout_us).1
+    }
+
+    /// What a thread other than the link's waits on for the stream to be made or refused, while
+    /// [`Self::connected`] answers `Ok(false)`: the wait of a session with nothing else to do ends
+    /// as the network answers its dial. `None`, the provided form, for a stream whose stack gives
+    /// no such wait, which is asked at the pace of a dial under way.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn opening_wait(&self) -> Option<LinkWait> {
+        None
+    }
+
+    /// Whether [`Self::opening_wait`] may name a wait: a build whose streams never do leaves the
+    /// gathering of such an entry out.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    const NAMES_OPENING: bool = false;
+
     /// End the stream's sending direction: the peer reads every byte written before, then the end
     /// of the stream (a TCP stream's FIN). The receiving direction stays open, so what the peer
     /// still sends is read rather than refused, and the connection ends whole when the stream is
-    /// let go of.
+    /// let go of. It may come beside a wait for room of another thread
+    /// ([`Self::wait_writable`]), which it ends, and the write behind that wait fails.
     fn shutdown(&self);
 
     /// Whether every byte written before the stream's sending direction ended
@@ -620,6 +713,10 @@ impl<'a> DialPeer<'a> {
 pub fn endpoint_buffers(
     endpoint: &str,
 ) -> Result<wz_session_core::locator_grammar::StreamBuffers, LinkOpenError> {
+    // An endpoint with no config states none: its text is not read again to say so.
+    if wz_session_core::locator_grammar::endpoint_config(endpoint).is_empty() {
+        return Ok(wz_session_core::locator_grammar::StreamBuffers::NONE);
+    }
     crate::locator_text::link_config(endpoint)
         .map(|row| row.buffers)
         .map_err(|_| LinkOpenError::Unsupported)
@@ -642,6 +739,37 @@ pub fn refuse_stated_buffers(endpoint: &str) -> Result<(), LinkOpenError> {
 pub fn refuse_stated_buffers(endpoint: &str) -> Result<(), LinkOpenError> {
     let _ = endpoint;
     Ok(())
+}
+
+/// `stream`, begun without waiting ([`StreamDial::dial_for`]), waited for in the call until it is
+/// made, for at most `wait_ms` milliseconds; `u64::MAX` is no bound. One the other end has not
+/// answered by then is given up and refused, as one it did not take is, so a host that drops the
+/// dial holds the caller no longer than that, and not for the stack's own time to give up. For a
+/// caller that needs its link made as the call returns; a session a program steps asks the stream
+/// at its steps instead.
+pub fn made_within<S: StreamSocket>(stream: S, wait_ms: u64) -> Result<S, LinkOpenError> {
+    made_in_waits(stream, wait_ms.saturating_mul(1_000), u64::MAX)
+}
+
+/// [`made_within`], for at most `left_us` microseconds in waits of at most `each_us` each.
+pub(crate) fn made_in_waits<S: StreamSocket>(
+    mut stream: S,
+    mut left_us: u64,
+    each_us: u64,
+) -> Result<S, LinkOpenError> {
+    loop {
+        match stream.connected() {
+            Ok(true) => return Ok(stream),
+            Ok(false) => {}
+            Err(why) => return Err(S::open_refused(why)),
+        }
+        if left_us == 0 {
+            stream.shutdown();
+            return Err(LinkOpenError::Refused);
+        }
+        // A wait that tells no time still spends the bound, so it is over whatever the stack says.
+        left_us = left_us.saturating_sub(stream.wait_opening(left_us.min(each_us)).max(1));
+    }
 }
 
 /// How a stack opens the connected streams its `tcp/` links run over: a value the stack holds,
@@ -671,30 +799,17 @@ pub trait StreamDial {
         self.dial(to)
     }
 
-    /// Dial `to` as one address of `peer`, the endpoint the stack dials: what the stack calls for
-    /// every stream it dials, waited for or not. `wait` is how long, in milliseconds, the
-    /// connection is waited for in the call: one the other end has not answered by then is given up
-    /// and refused ([`LinkOpenError::Refused`]), as one it did not take is, so a host that drops
-    /// the dial holds whoever dials no longer than its session gives an endpoint
-    /// (`SessionLinks::hold_dials_to`), and not for the stack's own time to give up (minutes,
-    /// where the stack sends its SYN again and again); `u64::MAX` is no bound. `None` waits for
-    /// nothing, the stream left under way as [`Self::dial_started`] leaves one. A stream that names
-    /// no peer of its own (a plain connection) is the dial of the address; a secure channel checks
-    /// the server by the host `peer` names, and takes the material of that endpoint. The provided
-    /// form is the dial of the address: for a dial that sizes no socket, which refuses an endpoint
-    /// that states a buffer ([`refuse_stated_buffers`]), and whose stack holds its connect to a
-    /// bound of its own (lwIP's, polled to `DIAL_TIMEOUT_MS`) or cannot wait on it apart.
-    fn dial_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait: Option<u64>,
-    ) -> Result<Self::Stream, LinkOpenError> {
+    /// Begin a dial of `to` as one address of `peer`, the endpoint the stack dials, without waiting
+    /// for its connection, as [`Self::dial_started`] does: what the stack calls for every stream it
+    /// dials. Whoever holds the stream asks it ([`StreamSocket::connected`]) and gives it up once
+    /// its time is spent, or waits for it in the call ([`made_within`]). A stream that names no peer
+    /// of its own (a plain connection) is the dial of the address; a secure channel checks the
+    /// server by the host `peer` names, and takes the material of that endpoint. The provided form
+    /// is the dial of the address: for a dial that sizes no socket, which refuses an endpoint that
+    /// states a buffer ([`refuse_stated_buffers`]).
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
         refuse_stated_buffers(peer.endpoint())?;
-        match wait {
-            Some(_) => self.dial(to),
-            None => self.dial_started(to),
-        }
+        self.dial_started(to)
     }
 
     /// Whether the dial opens streams at all. A stack asks before it claims any buffer, so a
@@ -2764,7 +2879,7 @@ mod tx_half {
         ))]
         locks: crate::lockset::Lockset,
         /// What the last frame written to the stream found of its room, and a question of room since:
-        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`].
+        /// [`HAD_ROOM`], [`MET_FULL`] or [`WAIT_SPENT`], and [`WAITS`] while one of them waits.
         #[cfg(not(feature = "keeps-rest"))]
         full: AtomicU8,
         /// Where the frames of room the link promised are counted ([`TxHold::promise`]): the word
@@ -2786,6 +2901,10 @@ mod tx_half {
     /// The stream took nothing for a whole wait (`TxHalf::full`).
     #[cfg(not(feature = "keeps-rest"))]
     const WAIT_SPENT: u8 = 2;
+
+    /// A sender waits for the stream's room now (`TxHalf::full`).
+    #[cfg(not(feature = "keeps-rest"))]
+    const WAITS: u8 = 3;
 
     /// A hold of the half stands (`TxHalf::word`).
     #[cfg(feature = "keeps-rest")]
@@ -2924,6 +3043,19 @@ mod tx_half {
         #[cfg(not(feature = "keeps-rest"))]
         pub(super) fn note_spent(&self) {
             self.full.store(WAIT_SPENT, Ordering::Relaxed);
+        }
+
+        /// Note that a sender waits for the stream's room from here ([`Self::waits`]), until what
+        /// it found is noted.
+        #[cfg(not(feature = "keeps-rest"))]
+        pub(super) fn note_waits(&self) {
+            self.full.store(WAITS, Ordering::Relaxed);
+        }
+
+        /// Whether a sender waits for the stream's room now.
+        #[cfg(not(feature = "keeps-rest"))]
+        pub(super) fn waits(&self) -> bool {
+            self.full.load(Ordering::Relaxed) == WAITS
         }
 
         /// Note whether the stream was found full ([`Self::met_full`]).
@@ -3476,7 +3608,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         not(feature = "session-slot")
     ))]
     fn stream_holds_unread(&self) -> bool {
-        !self.starved() && self.stream_socket().holds_unread()
+        // The stream first: a plain socket holds none, and its link's buffer is not asked.
+        self.stream_socket().holds_unread() && !self.starved()
     }
 
     /// Never: the build links no stream that tells of input it holds.
@@ -3488,6 +3621,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     #[inline(always)]
     fn stream_holds_unread(&self) -> bool {
         false
+    }
+
+    /// Whether the link's stream holds its input in places of its own, where the receive reads it
+    /// (`StreamSocket::HOLDS_INPUT`).
+    #[inline(always)]
+    fn reads_in_place(&self) -> bool {
+        PLACED_READS && self.datagram().is_none() && self.stream_socket().holds_its_input()
     }
 
     /// Whether the link's last read found its pool dry and it is dry still: it reads nothing its
@@ -3555,6 +3695,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if self.reading_through() {
             return self.room_through(bytes, held);
         }
+        // Only the batch the front answered lies in no place whole: what follows it is read where
+        // it lies.
+        if PLACED_READS && self.reads_in_place() {
+            return need.min(bytes.len());
+        }
         #[cfg(feature = "session-unicast-accept")]
         if pooled && held > 0 {
             let part = bytes.get(..held).unwrap_or_default();
@@ -3574,6 +3719,11 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// as zenoh-pico compacts its buffer only before such a read
     /// (`vendor/zenoh-pico/src/transport/unicast/read.c` @
     /// `_z_zbuf_set_rpos(&ztu->_common._zbuf, _z_zbuf_get_rpos(&ztu->_common._zbuf) - _Z_MSG_LEN_ENC_SIZE);`).
+    ///
+    /// A stream that holds its input in places of its own is read there
+    /// (`StreamSocket::hold_input`), each place let go of as the receive that read it ends, so the
+    /// stream may fill it again. A batch cut at a place's end is taken into the buffer, which then
+    /// holds that batch and nothing behind it.
     // Out of line: the session's turn reaches it through one arm of the link's tag, and the copy
     // the compiler inlines there is larger than this body and a call (measured on the twin and
     // the client, size ledger, about 700 B each).
@@ -3597,10 +3747,22 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // The count of the buffer's holders is read beside its bytes, so a payload that shares the
         // buffer is seen where the link would write below where it has read to; only a buffer of a
         // pool counts its holders.
-        let Some((mut bytes, mut holders)) = buf.bytes_watched() else {
+        //
+        // Input that lies in the stream's places is read there with no buffer: `bytes` are then what
+        // was held of them last, none before the first ask.
+        let mut in_place =
+            PLACED_READS && self.reads_in_place() && self.rx.spent.get() == self.rx.held.get();
+        let view = if PLACED_READS && in_place {
+            self.rx.spent.set(0);
+            self.rx.held.set(0);
+            Some((Default::default(), None))
+        } else {
+            buf.bytes_watched()
+        };
+        let Some((mut bytes, mut holders)) = view else {
             return false;
         };
-        let pooled = holders.is_some();
+        let mut pooled = holders.is_some();
         let mut start = self.rx.spent.get();
         let mut held = self.rx.held.get();
         // Whether the stack may hold more than the buffer took, as the last read left it
@@ -3650,6 +3812,19 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         }
                     }
                 }
+                // Read through where the link's buffer takes it alone: the front is taken there, and
+                // answers the same.
+                #[cfg(feature = "handshake-sieve")]
+                Front::TooLong
+                    if PLACED_READS
+                        && in_place
+                        && self.stream().is_some_and(|state| state.reads_through) =>
+                {
+                    unit = Front::Partial {
+                        need: STREAM_BATCH_LENGTH_BYTES,
+                    };
+                    continue;
+                }
                 // A handshake message longer than the buffer is read through, what the session
                 // does not run passed over; any other unit is answered as the framing answers a
                 // unit it cannot read.
@@ -3693,9 +3868,23 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     break None;
                 }
                 Front::Partial { need } => {
+                    // The part of a batch at a place's end is taken into the buffer, and the place
+                    // let go of. With no buffer free it stays where it lies, read again by the next
+                    // receive.
+                    if PLACED_READS && in_place && start < held {
+                        (bytes, holders) = match buf.bytes_watched() {
+                            Some(view) => view,
+                            None => break None,
+                        };
+                        pooled = holders.is_some();
+                        self.stream_socket().let_go_input(start);
+                        in_place = false;
+                        start = 0;
+                        held = 0;
+                    }
                     // Nothing before the part of a batch is lent any more: it moves to the front,
                     // so the rest is read behind it and the whole batch fits where it lies.
-                    if start > 0 {
+                    if start > 0 && !(PLACED_READS && in_place) {
                         // A payload may keep bytes of a lent batch below `start`, which a move
                         // or a start-over at the front would write: the part goes to another
                         // buffer of the pool instead, read where it was asked again once one is
@@ -3732,9 +3921,35 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         held = held.wrapping_sub(start);
                         start = 0;
                     }
-                    let room = self.room_end(bytes, held, need, pooled);
+                    // What was held in a place is read to its end, empty batches alone.
+                    if PLACED_READS && in_place && held > 0 {
+                        bytes = Default::default();
+                        self.stream_socket().let_go_input(held);
+                        start = 0;
+                        held = 0;
+                    }
+                    // A place has no room asked of it, so none is ever read full: the stream itself
+                    // tells of what it holds past the place (`holds_unread`).
+                    let room = if PLACED_READS && in_place {
+                        usize::MAX
+                    } else {
+                        self.room_end(bytes, held, need, pooled)
+                    };
                     let asked = room.saturating_sub(held);
-                    match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
+                    let read = if PLACED_READS && in_place {
+                        self.stream_socket().hold_input().map(|input| {
+                            input.map(|input| {
+                                // SAFETY: let go of here alone, before the next hold and as the
+                                // receive ends, and `bytes` is not reached past either: the next
+                                // hold writes it anew.
+                                bytes = unsafe { input.bytes() };
+                                bytes.len()
+                            })
+                        })
+                    } else {
+                        self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled)
+                    };
+                    match read {
                         Ok(Some(0)) => {
                             // With the room the read was asked for: a read of no room reads no
                             // bytes whatever its peer did.
@@ -3791,7 +4006,15 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
         // this link's (`held`, `spent`), so its buffer stays its own while one is there; no read
         // is posted into it (`Self::read_room`).
-        if pooled && start == held {
+        if PLACED_READS && in_place {
+            // The callback returned, so the stream may write over what was read: let go of now, not
+            // at the next receive, so a stream whose link keeps up finds the place free.
+            if held > 0 {
+                self.stream_socket().let_go_input(start);
+            }
+            start = 0;
+            held = 0;
+        } else if pooled && start == held {
             start = 0;
             held = 0;
             buf.idle();
@@ -4164,8 +4387,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // The bytes are copied into a slot the link lends and sent as one, so a frame handed over as
     // bytes takes the steps of a lent one, and the stream's answer to it is a lent frame's. The
     // heap profile's link sends through its own type's slot entries instead
-    // (`LinkBody::send_blocking`).
-    #[cfg(any(test, not(all(feature = "alloc", not(feature = "session-slot")))))]
+    // (`LinkBody::send_prioritized`).
+    #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
+    pub(crate) fn send_prioritized(
+        &self,
+        bytes: &[u8],
+        reliability: Reliability,
+        priority: Priority,
+    ) -> LinkSendOutcome {
+        crate::link_storage::send_copied(self, bytes, reliability, priority)
+    }
+
+    #[cfg(test)]
     pub(crate) fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
         crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
@@ -4363,6 +4596,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             return Some(self.send_datagram_frame(peer, slot, start, len));
         }
         Some(self.hand_over(slot, start, len, reliability, priority))
+    }
+
+    /// Whether a frame handed over waits in the ring behind one the session still writes. A
+    /// datagram leaves as it is handed over, whatever is lent before it.
+    #[cfg(wz_bands_share_ring)]
+    pub(crate) fn tx_held_back(&self) -> bool {
+        self.datagram().is_none() && self.tx.hold().region().holds_back()
     }
 
     // As an offer: a frame no send place keeps (a KeepAlive, a handshake's message, a frame handed
@@ -4658,10 +4898,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // The link's peer went quiet past its lease: its close waits for no room.
+    // The link's peer went quiet past its lease: its close waits for no room, and neither does a
+    // send that waits for it now.
     pub(crate) fn peer_gone(&self) {
         if let Some(state) = self.stream() {
             state.wait_no_more();
+            #[cfg(not(feature = "keeps-rest"))]
+            self.end_wait();
         }
     }
 
@@ -4939,6 +5182,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         if let Some(state) = self.stream() {
             state.keep_waits(&shape.pipeline);
         }
+        #[cfg(feature = "quic")]
+        self.stream_socket().session_established();
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         {
             // A frame carried apart counts no length in its batch (`Self::batch_length_prefixed_for`)
@@ -5180,9 +5425,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // The receive buffer is written by a receive alone (`receive`: its read of the stream and the
     // move to the front before it), never by a service, which waits and writes what is owed, so
-    // what a receive lent lies there until the link is next asked to receive.
+    // what a receive lent lies there until the link is next asked to receive. What it lent of the
+    // stream's own places the stream may write over once the receive returned.
     pub(crate) fn lends_until_next_receive(&self) -> bool {
-        true
+        !self.reads_in_place()
     }
 
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -5371,11 +5617,7 @@ mod tests {
         let to = SocketAddr::from(([127, 0, 0, 1], 7447));
         let sized = DialPeer::of("tcp/127.0.0.1:7447#so_rcvbuf=4096");
         assert!(matches!(
-            plain.dial_for(to, sized, Some(u64::MAX)),
-            Err(LinkOpenError::Unsupported)
-        ));
-        assert!(matches!(
-            plain.dial_for(to, sized, None),
+            plain.dial_for(to, sized),
             Err(LinkOpenError::Unsupported)
         ));
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -5385,11 +5627,11 @@ mod tests {
         ));
         assert_eq!(plain.0.get(), 0, "nothing dialled");
         assert!(matches!(
-            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447"), Some(u64::MAX)),
+            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447")),
             Err(LinkOpenError::Refused)
         ));
         assert!(matches!(
-            plain.dial_for(to, DialPeer::NONE, Some(u64::MAX)),
+            plain.dial_for(to, DialPeer::NONE),
             Err(LinkOpenError::Refused)
         ));
         assert_eq!(
@@ -5762,7 +6004,12 @@ mod tests {
             self.room_waits.borrow_mut().push(timeout_us);
             let beside = self.beside_wait.borrow_mut().take();
             if let Some(beside) = beside {
+                let was_shut = self.shut.get();
                 beside();
+                // The end of the sending half ends the wait, as a socket's poll answers it.
+                if self.shut.get() && !was_shut {
+                    return (true, 0);
+                }
             }
             if let Some(takes) = self.trickle.get() {
                 self.takes.set(Some(takes));
@@ -6682,7 +6929,9 @@ mod tests {
         link.pipe().pieces.borrow_mut().push_back(piece.to_vec());
     }
 
-    fn received(link: &StreamFlow) -> Option<Vec<u8>> {
+    fn received<P: crate::erased_socket::PlacedSockets>(
+        link: &super::StreamFlow<P>,
+    ) -> Option<Vec<u8>> {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
@@ -7784,6 +8033,164 @@ mod tests {
             "CONTROL: a block of 254 bytes and no zero"
         );
         rest_reads_to_the_end_of_the_unit(&framing, &long);
+    }
+
+    /// A stream that holds its input in places of its own, one for each piece the test puts, and
+    /// lends its link the oldest to read where it lies.
+    #[cfg(feature = "placed-reads")]
+    #[derive(Default)]
+    struct Placing {
+        pieces: RefCell<VecDeque<Vec<u8>>>,
+        /// How much of the oldest piece is read.
+        read: Cell<usize>,
+        /// The link holds the oldest piece.
+        held: Cell<bool>,
+        /// The bytes read into the link's buffer.
+        copied: Cell<usize>,
+    }
+
+    #[cfg(feature = "placed-reads")]
+    impl Placing {
+        fn put(&self, piece: &[u8]) {
+            self.pieces.borrow_mut().push_back(piece.to_vec());
+        }
+
+        /// The next `n` bytes of the oldest piece are read, and a piece read to its end goes.
+        fn spend(&self, n: usize) {
+            let mut pieces = self.pieces.borrow_mut();
+            let read = self.read.get() + n;
+            let whole = pieces.front().is_none_or(|piece| read == piece.len());
+            if whole {
+                pieces.pop_front();
+            }
+            self.read.set(if whole { 0 } else { read });
+        }
+    }
+
+    #[cfg(feature = "placed-reads")]
+    impl StreamSocket for Placing {
+        type Error = Broken;
+        type Carried = crate::erased_socket::Present;
+
+        const HOLDS_INPUT: bool = true;
+
+        fn ends(&self) -> StreamEnds<'_> {
+            StreamEnds::Ip {
+                proto: LinkProto::Tcp,
+                local: SocketAddr::from(([10, 0, 0, 2], 40_000)),
+                peer: SocketAddr::from(([10, 0, 0, 1], 7447)),
+            }
+        }
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+            Ok(bytes.len())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+            assert!(!self.held.get(), "read past what the link holds");
+            let read = self.read.get();
+            let n = match self.pieces.borrow().front() {
+                Some(piece) => {
+                    let n = buf.len().min(piece.len() - read);
+                    buf[..n].copy_from_slice(&piece[read..read + n]);
+                    n
+                }
+                None => return Ok(None),
+            };
+            self.copied.set(self.copied.get() + n);
+            self.spend(n);
+            Ok(Some(n))
+        }
+
+        fn hold_input(&self) -> Result<Option<HeldInput>, Broken> {
+            assert!(!self.held.get(), "held twice");
+            let mut pieces = self.pieces.borrow_mut();
+            let Some(piece) = pieces.front_mut() else {
+                return Ok(None);
+            };
+            self.held.set(true);
+            let run = NonNull::from(&mut piece[self.read.get()..]);
+            // SAFETY: the piece's bytes stay where they are and are reached by the link alone until
+            // it lets go of them, which is what `held` and `spend` keep.
+            Ok(Some(unsafe { HeldInput::over(run) }))
+        }
+
+        fn let_go_input(&self, read: usize) {
+            assert!(self.held.replace(false), "let go of nothing held");
+            self.spend(read);
+        }
+
+        fn shutdown(&self) {}
+    }
+
+    /// A link over [`Placing`] that collects a cut batch in `buffer`.
+    #[cfg(feature = "placed-reads")]
+    fn placing(buffer: RxRegion) -> super::StreamFlow<OneStream<Placing>> {
+        super::StreamFlow::over(Placing::default(), buffer, slots())
+            .expect("the place holds the socket's type")
+    }
+
+    /// A batch cut at a place's end while the pool has no buffer stays in its place, whole, and its
+    /// link waits for a buffer; a batch that lies whole in the place is read with none. Once a
+    /// buffer is free the cut batch is collected there, and it alone: the next is read in its place
+    /// again. Turned red by a part let go of before a buffer is had, whose bytes are lost, and by a
+    /// link that claims a buffer for a batch it reads where it lies.
+    #[cfg(all(feature = "placed-reads", feature = "session-unicast-accept"))]
+    #[test]
+    fn a_batch_cut_at_a_places_end_waits_there_for_a_buffer() {
+        let pool = pool(1);
+        let other = pooled(pool);
+        let first = batch(b"first");
+        queue(&other, &first[..4]);
+        assert_eq!(received(&other), None);
+        assert_eq!(pool.in_use(), 1, "CONTROL: the pool is dry");
+        let link = placing(RxRegion::pooled(pool));
+        let stream = link.held::<Placing>();
+        let cut = batch(b"cut here");
+        stream.put(&[batch(b"whole").as_slice(), &cut[..5]].concat());
+        stream.put(&cut[5..]);
+        assert_eq!(received(&link).as_deref(), Some(&b"whole"[..]));
+        assert!(!link.waits_for_buffer(), "it asked for none");
+        assert_eq!(received(&link), None);
+        assert!(link.waits_for_buffer());
+        assert_eq!(stream.copied.get(), 0);
+        queue(&other, &first[4..]);
+        assert_eq!(received(&other).as_deref(), Some(&b"first"[..]));
+        assert_eq!(received(&link).as_deref(), Some(&b"cut here"[..]));
+        assert_eq!(stream.copied.get(), cut.len());
+        stream.put(&batch(b"next"));
+        assert_eq!(received(&link).as_deref(), Some(&b"next"[..]));
+        assert_eq!(stream.copied.get(), cut.len(), "read where it lies");
+        assert_eq!(pool.in_use(), 0);
+        assert_eq!(link.lost(), None);
+    }
+
+    /// A handshake message longer than the link's buffer is read through from the places it lies
+    /// in, whole in one or a byte in each, and the batch behind it after it; a frame as long ends
+    /// the link. Turned red by a unit too long for the buffer answered where it lies, which ends the
+    /// link on the handshake.
+    #[cfg(all(feature = "placed-reads", feature = "handshake-sieve"))]
+    #[test]
+    fn a_handshake_longer_than_the_buffer_is_read_through_from_its_places() {
+        let (wire, without) = init_syn_with_auth();
+        let stream = [batch(&wire), batch(b"next")].concat();
+        for piece in [stream.len(), 50, 1] {
+            let link = placing(buffer());
+            for part in stream.chunks(piece) {
+                link.held::<Placing>().put(part);
+            }
+            assert_eq!(received(&link), Some(without.clone()), "pieces of {piece}");
+            assert_eq!(received(&link), Some(b"next".to_vec()), "pieces of {piece}");
+            assert_eq!(link.lost(), None, "pieces of {piece}");
+        }
+        let link = placing(buffer());
+        let mut frame = std::vec![0x05; 40];
+        frame[1] = 0;
+        link.held::<Placing>().put(&batch(&frame));
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     /// A stream whose reads are posted into the buffer they are given and complete there later, as
@@ -10052,6 +10459,32 @@ mod tests {
             assert_eq!(*link.pipe().room_waits.borrow(), given_back);
         }
 
+        /// A send that waits for its stream's room when the link's peer is told gone ends there, its
+        /// stream's sending half ended: the send answers the writer gone. CONTROL: one wait was made,
+        /// of the whole wait. A peer told gone with no send waiting leaves the stream its sending
+        /// half, for the link's Close. Turned red by a `peer_gone` that leaves the wait to its
+        /// bound, or that ends the stream of a link no send waits on.
+        #[test]
+        fn a_send_waiting_for_room_ends_as_its_peer_is_told_gone() {
+            let link = std::rc::Rc::new(shaped(WAIT_US));
+            let told = std::rc::Rc::clone(&link);
+            *link.pipe().beside_wait.borrow_mut() =
+                Some(std::boxed::Box::new(move || told.peer_gone()));
+            assert_eq!(
+                send_lent(&link, b"first", Some(0)),
+                LinkSendOutcome::Dropped(LinkDropCause::WriterGone)
+            );
+            assert_eq!(*link.pipe().room_waits.borrow(), [WAIT_US], "CONTROL");
+            assert_eq!(link.pipe().shutdowns.get(), 1);
+
+            let link = shaped(WAIT_US);
+            link.pipe().room_after_wait.set(Some(64));
+            assert_eq!(send_lent(&link, b"first", Some(3)), LinkSendOutcome::Sent);
+            link.peer_gone();
+            assert_eq!(link.pipe().shutdowns.get(), 0, "no send waits");
+            assert_eq!(send_lent(&link, b"close", None), LinkSendOutcome::Sent);
+        }
+
         /// A failure of the stream ends the link with the stream's own cause. Turned red by a write
         /// that reads a failure as a stream with no room.
         #[test]
@@ -12284,10 +12717,9 @@ mod tests {
         }
 
         /// A session over `link`, established with a conduit for each priority, whose stream took
-        /// the first bytes of a data frame and no more since: a blocking message for each key of
-        /// `window` in the Data conduit's open window, and behind the owed frame an express one
-        /// of the more urgent DataHigh conduit (`home/express`), which leaves its own window and
-        /// none other and waits in the link.
+        /// the first bytes of a data frame and no more since: behind the owed frame an express
+        /// message of the more urgent DataHigh conduit (`home/express`), which waits in the link,
+        /// and then a blocking message for each key of `window` in the Data conduit's open window.
         #[cfg(all(
             feature = "transport-batching",
             feature = "transport-qos",
@@ -12308,36 +12740,49 @@ mod tests {
                 .send_push_literal_qos("home/first", b"F", true, Priority::Data)
                 .expect("begun: the stream takes a part");
             actions.batch_start().expect("a window opens");
-            let blocking = |key: &str, express: bool, priority: Priority| {
-                let mut push = wz_session_core::push_build::build_push_literal(key, b"B")
-                    .expect("a literal Put encodes");
-                wz_session_core::declare_ext_qos::set_push_qos(
-                    &mut push,
-                    QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
-                )
-                .expect("a message's extension chain takes its QoS");
-                actions
-                    .send_network_message_qos(
-                        wz_session_core::network_message::NetworkMessage::Push(
-                            alloc::boxed::Box::new(push),
-                        ),
-                        true,
-                        express,
-                        priority,
-                    )
-                    .expect("the message is handed over");
-            };
+            send_blocking(actions, "home/express", b"B", true, Priority::DataHigh);
             for key in window {
-                blocking(key, false, Priority::Data);
+                send_blocking(actions, key, b"B", false, Priority::Data);
             }
-            blocking("home/express", true, Priority::DataHigh);
+        }
+
+        /// A reliable message of `payload` on `key` that may not be dropped, sent on `priority`.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn send_blocking(
+            actions: &SessionHandle<Stopped, Heap, Shared>,
+            key: &str,
+            payload: &[u8],
+            express: bool,
+            priority: Priority,
+        ) {
+            let mut push = wz_session_core::push_build::build_push_literal(key, payload)
+                .expect("a literal Put encodes");
+            wz_session_core::declare_ext_qos::set_push_qos(
+                &mut push,
+                QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+            )
+            .expect("a message's extension chain takes its QoS");
+            actions
+                .send_network_message_qos(
+                    wz_session_core::network_message::NetworkMessage::Push(alloc::boxed::Box::new(
+                        push,
+                    )),
+                    true,
+                    express,
+                    priority,
+                )
+                .expect("the message is handed over");
         }
 
         /// A window's batch flushed while the stream owes the rest of a frame and another frame
         /// waits behind it is not lost: the batch is published in the link's ring behind what is
-        /// before it, and leaves behind the frame that waited. The CONTROL is the wire before the flush, which holds none of
-        /// the window's message. Turned red by a link that answers the flushed batch with no room
-        /// (`NoRoom`) and drops it.
+        /// before it, and leaves behind the frame that waited. The CONTROL is the wire before the
+        /// flush, which holds none of the window's message. Turned red by a link that answers the
+        /// flushed batch with no room (`NoRoom`) and drops it.
         #[cfg(all(
             feature = "transport-batching",
             feature = "transport-qos",
@@ -12367,6 +12812,108 @@ mod tests {
             let express = at(b"home/express").expect("the express message left");
             assert!(express < second, "behind the frame that waited: {wire:?}");
             assert!(!actions.take_congestion_close(), "nothing closes");
+        }
+
+        /// An express message behind an owed frame leaves once the stream takes bytes, whatever the
+        /// window of a less urgent conduit holds open, and the window's message is not lost: it is on
+        /// the wire once the window is flushed. The CONTROL is the wire before the stream takes more,
+        /// which holds neither. Turned red by an express send that leaves the batch lent before its
+        /// own open (`flush_express` without `send_batches_before`), or a link that answers the
+        /// flushed batch with no room and drops it.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn an_express_message_waits_for_no_window_of_a_less_urgent_conduit() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            window_behind_a_waiting_frame(&actions, &link, &["home/second"]);
+            send_blocking(&actions, "home/urgent", b"B", true, Priority::DataHigh);
+            assert!(
+                !written(&link, b"home/second") && !written(&link, b"home/urgent"),
+                "CONTROL: both behind the owed frame"
+            );
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            assert!(
+                written(&link, b"home/urgent"),
+                "the express message waits for the window"
+            );
+            actions.batch_flush().expect("the window is flushed");
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            assert!(
+                written(&link, b"home/second"),
+                "the window's message is lost"
+            );
+            assert!(!actions.take_congestion_close(), "nothing closes");
+        }
+
+        /// Whether `bytes` are among what the stream of `link` took.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn written(link: &Heap, bytes: &[u8]) -> bool {
+            let wire = pipe(link).writes.borrow().concat();
+            wire.windows(bytes.len()).any(|at| at == bytes)
+        }
+
+        /// A session with a conduit for each priority, its window open and holding a message of the
+        /// Data conduit (`home/window`), over a stream that takes everything.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn holding_a_data_window(actions: &SessionHandle<Stopped, Heap, Shared>) {
+            assert!(
+                actions.set_qos_offer(true),
+                "the session carries a conduit for each priority"
+            );
+            actions.enter_established();
+            actions.batch_start().expect("a window opens");
+            send_blocking(actions, "home/window", b"B", false, Priority::Data);
+        }
+
+        /// A batch of the DataHigh conduit a window filled leaves as the message that did not fit it
+        /// is sent, whatever the Data conduit's window holds open before it. The CONTROLs are the
+        /// wire before the batch is full, which holds nothing of the window, and the message that did
+        /// not fit, which the window holds. Turned red by an overflow that leaves the batch lent
+        /// before its own open (`PlaceWire::filled` not told of the batch that left).
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn a_full_batch_waits_for_no_window_of_a_less_urgent_conduit() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            holding_a_data_window(&actions);
+            // One such message fits the session's batch and two do not.
+            let payload = [0x5a; 600];
+            send_blocking(&actions, "home/high0", &payload, false, Priority::DataHigh);
+            assert!(
+                !written(&link, b"home/window") && !written(&link, b"home/high0"),
+                "CONTROL: both in the window"
+            );
+            send_blocking(&actions, "home/high1", &payload, false, Priority::DataHigh);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            assert!(
+                written(&link, b"home/high0"),
+                "the full batch waits for the window"
+            );
+            assert!(
+                !written(&link, b"home/high1"),
+                "CONTROL: the window is still open"
+            );
         }
 
         /// Two sessions on one thread, each over a stream its peer does not read while the other

@@ -194,12 +194,12 @@ macro_rules! declare_options {
 }
 
 /// The defaults the `*_options_default` doors of options with a rule write: no set, no rule.
-static RULED_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_subscriber_options_t>(&[]);
+const RULED_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::defaults!(sized zext_subscriber_options_t);
 
 /// The defaults the `*_options_default` doors of options without a rule write: no set.
-static STATED_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_liveliness_token_options_t>(&[]);
+const STATED_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::defaults!(sized zext_liveliness_token_options_t);
 
 /// What a declaring door's options at `ext`, read as `shape` says, state, admitted on the session
 /// `zs` names: no set for null options or a set of no slot; the size rule's code for options it
@@ -347,7 +347,7 @@ declare_options!(zext_subscriber_options_t, ruled, hears: true);
 #[no_mangle]
 pub unsafe extern "C" fn zext_subscriber_options_default(options: *mut zext_subscriber_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &RULED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), RULED_DEFAULTS) };
 }
 
 /// The options of `zext_declare_queryable` beside upstream's, read from a struct the program sized
@@ -398,7 +398,7 @@ declare_options!(zext_queryable_options_t, ruled, hears: false);
 #[no_mangle]
 pub unsafe extern "C" fn zext_queryable_options_default(options: *mut zext_queryable_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &RULED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), RULED_DEFAULTS) };
 }
 
 /// The options of `zext_declare_querier` beside upstream's, read from a struct the program sized
@@ -449,7 +449,7 @@ declare_options!(zext_querier_options_t, ruled, hears: false);
 #[no_mangle]
 pub unsafe extern "C" fn zext_querier_options_default(options: *mut zext_querier_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &RULED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), RULED_DEFAULTS) };
 }
 
 /// The options of `zext_liveliness_declare_token` beside upstream's, read from a struct the program sized
@@ -492,7 +492,7 @@ pub unsafe extern "C" fn zext_liveliness_token_options_default(
     options: *mut zext_liveliness_token_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &STATED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), STATED_DEFAULTS) };
 }
 
 /// The options of `zext_liveliness_declare_subscriber` beside upstream's, read from a struct the program sized
@@ -535,7 +535,7 @@ pub unsafe extern "C" fn zext_liveliness_subscriber_options_default(
     options: *mut zext_liveliness_subscriber_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &STATED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), STATED_DEFAULTS) };
 }
 
 /// The options of `zext_declare_keyexpr` beside upstream's, read from a struct the program sized
@@ -581,7 +581,7 @@ declare_options!(zext_keyexpr_options_t, plain);
 #[no_mangle]
 pub unsafe extern "C" fn zext_keyexpr_options_default(options: *mut zext_keyexpr_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &STATED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), STATED_DEFAULTS) };
 }
 
 /// `z_declare_keyexpr`, the declaration told to the nodes behind the links `ext` states only
@@ -593,11 +593,27 @@ pub unsafe extern "C" fn zext_keyexpr_options_default(options: *mut zext_keyexpr
 ///
 /// # Safety
 /// As `z_declare_keyexpr`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
 #[cfg(feature = "keyexpr-on-links")]
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_keyexpr(
+    zs: *const z_loaned_session_t,
+    declared: *mut z_owned_keyexpr_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    ext: *const zext_keyexpr_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { keyexpr_on(zs, declared, keyexpr, ext) }
+}
+
+/// [`zext_declare_keyexpr`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_declare_keyexpr`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[cfg(feature = "keyexpr-on-links")]
+#[inline(never)]
+pub(crate) unsafe fn keyexpr_on(
     zs: *const z_loaned_session_t,
     declared: *mut z_owned_keyexpr_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -623,10 +639,27 @@ pub unsafe extern "C" fn zext_declare_keyexpr(
 ///
 /// # Safety
 /// As `z_declare_subscriber`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_subscriber(
+    zs: *const z_loaned_session_t,
+    subscriber: *mut z_owned_subscriber_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut z_moved_closure_sample_t,
+    options: *const z_subscriber_options_t,
+    ext: *const zext_subscriber_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { subscriber_on(zs, subscriber, keyexpr, callback, options, ext) }
+}
+
+/// [`zext_declare_subscriber`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_declare_subscriber`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn subscriber_on(
     zs: *const z_loaned_session_t,
     subscriber: *mut z_owned_subscriber_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -638,6 +671,7 @@ pub unsafe extern "C" fn zext_declare_subscriber(
     unsafe {
         crate::door::declare_on(
             &crate::pubsub::SUBSCRIBER,
+            crate::pubsub::SUBSCRIBER_MOVES,
             zs,
             subscriber.cast(),
             keyexpr,
@@ -654,10 +688,27 @@ pub unsafe extern "C" fn zext_declare_subscriber(
 ///
 /// # Safety
 /// As `z_declare_queryable`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_queryable(
+    zs: *const z_loaned_session_t,
+    queryable: *mut z_owned_queryable_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut z_moved_closure_query_t,
+    options: *const z_queryable_options_t,
+    ext: *const zext_queryable_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { queryable_on(zs, queryable, keyexpr, callback, options, ext) }
+}
+
+/// [`zext_declare_queryable`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_declare_queryable`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn queryable_on(
     zs: *const z_loaned_session_t,
     queryable: *mut z_owned_queryable_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -669,6 +720,7 @@ pub unsafe extern "C" fn zext_declare_queryable(
     unsafe {
         crate::door::declare_on(
             &crate::query::QUERYABLE,
+            crate::query::QUERYABLE_MOVES,
             zs,
             queryable.cast(),
             keyexpr,
@@ -685,10 +737,26 @@ pub unsafe extern "C" fn zext_declare_queryable(
 ///
 /// # Safety
 /// As `z_liveliness_declare_token`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_liveliness_declare_token(
+    zs: *const z_loaned_session_t,
+    token: *mut z_owned_liveliness_token_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    _options: *const z_liveliness_token_options_t,
+    ext: *const zext_liveliness_token_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { token_on(zs, token, keyexpr, _options, ext) }
+}
+
+/// [`zext_liveliness_declare_token`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_liveliness_declare_token`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn token_on(
     zs: *const z_loaned_session_t,
     token: *mut z_owned_liveliness_token_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -699,6 +767,7 @@ pub unsafe extern "C" fn zext_liveliness_declare_token(
     unsafe {
         crate::door::declare_on(
             &crate::liveliness::TOKEN,
+            crate::liveliness::TOKEN_MOVES,
             zs,
             token.cast(),
             keyexpr,
@@ -716,10 +785,27 @@ pub unsafe extern "C" fn zext_liveliness_declare_token(
 ///
 /// # Safety
 /// As `z_liveliness_declare_subscriber`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
+    zs: *const z_loaned_session_t,
+    subscriber: *mut z_owned_subscriber_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    callback: *mut z_moved_closure_sample_t,
+    options: *mut z_liveliness_subscriber_options_t,
+    ext: *const zext_liveliness_subscriber_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { liveliness_subscriber_on(zs, subscriber, keyexpr, callback, options, ext) }
+}
+
+/// [`zext_liveliness_declare_subscriber`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_liveliness_declare_subscriber`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn liveliness_subscriber_on(
     zs: *const z_loaned_session_t,
     subscriber: *mut z_owned_subscriber_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -731,6 +817,7 @@ pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
     unsafe {
         crate::door::declare_on(
             &crate::liveliness::LIVELINESS_SUBSCRIBER,
+            crate::liveliness::LIVELINESS_SUBSCRIBER_MOVES,
             zs,
             subscriber.cast(),
             keyexpr,
@@ -747,10 +834,26 @@ pub unsafe extern "C" fn zext_liveliness_declare_subscriber(
 ///
 /// # Safety
 /// As `z_declare_querier`; `ext` must be null or options of their `struct_size`.
-// Out of line: its upstream twin is this door stating no set, and calls it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn zext_declare_querier(
+    zs: *const z_loaned_session_t,
+    querier: *mut z_owned_querier_t,
+    keyexpr: *const z_loaned_keyexpr_t,
+    options: *mut z_querier_options_t,
+    ext: *const zext_querier_options_t,
+) -> ZResult {
+    // SAFETY: the caller's.
+    unsafe { querier_on(zs, querier, keyexpr, options, ext) }
+}
+
+/// [`zext_declare_querier`], which its upstream twin asks for too, stating no set.
+///
+/// # Safety
+/// As [`zext_declare_querier`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+pub(crate) unsafe fn querier_on(
     zs: *const z_loaned_session_t,
     querier: *mut z_owned_querier_t,
     keyexpr: *const z_loaned_keyexpr_t,
@@ -761,6 +864,7 @@ pub unsafe extern "C" fn zext_declare_querier(
     unsafe {
         crate::door::declare_on(
             &crate::querier::QUERIER,
+            crate::querier::QUERIER_MOVES,
             zs,
             querier.cast(),
             keyexpr,
@@ -863,35 +967,35 @@ pub(crate) mod tests {
     #[test]
     fn the_declaring_options_keep_the_size_rule() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &RULED_DEFAULTS,
+            RULED_DEFAULTS,
             &zext_subscriber_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
             |at| unsafe { zext_subscriber_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &RULED_DEFAULTS,
+            RULED_DEFAULTS,
             &zext_querier_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
             |at| unsafe { zext_querier_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &RULED_DEFAULTS,
+            RULED_DEFAULTS,
             &zext_queryable_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
             |at| unsafe { zext_queryable_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &STATED_DEFAULTS,
+            STATED_DEFAULTS,
             &zext_liveliness_token_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
             |at| unsafe { zext_liveliness_token_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &STATED_DEFAULTS,
+            STATED_DEFAULTS,
             &zext_liveliness_subscriber_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
@@ -899,7 +1003,7 @@ pub(crate) mod tests {
         );
         #[cfg(feature = "keyexpr-on-links")]
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &STATED_DEFAULTS,
+            STATED_DEFAULTS,
             &zext_keyexpr_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.

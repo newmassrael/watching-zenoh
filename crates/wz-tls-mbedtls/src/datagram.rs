@@ -25,7 +25,7 @@ use wz_runtime_coop::dtls_open::DtlsOpen;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::tls_stream::ChannelError;
 use wz_runtime_coop::udp_link::{
-    bind_refused, dial_bind, DatagramLink, DatagramSocket, Received, SERVICE_WAIT_MS,
+    bind_refused, dial_bind, DatagramLink, DatagramSocket, OnDatagram, Received, SERVICE_WAIT_MS,
 };
 use wz_runtime_coop::ClockSource;
 use wz_session_core::link::{LinkKind, LostCause};
@@ -1005,7 +1005,7 @@ where
     // from there, and stays there until its reader takes it; a record cut to that room, longer
     // than a frame of this link's MTU, is dropped. `f` reads holding no session's turn, so it may
     // send through the port.
-    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, Self::Error> {
+    fn lend_recv(&self, mut f: OnDatagram<'_>) -> Result<bool, Self::Error> {
         let _lend = self.memory.lends.take();
         if self.memory.lent_len.load(Ordering::Acquire) == 0 {
             let mut lent = self.memory.lent.borrow_mut();
@@ -1023,7 +1023,7 @@ where
         let taken = {
             let lent = self.memory.lent.borrow();
             let len = self.memory.lent_len.load(Ordering::Acquire);
-            f(lent.bytes.get(..len).unwrap_or_default(), lent.from)
+            f.call(lent.bytes.get(..len).unwrap_or_default(), lent.from)
         };
         if taken {
             self.memory.lent_len.store(0, Ordering::Release);
@@ -1858,7 +1858,9 @@ mod tests {
         let _library = library();
         let (client, port, _to_client, _to_server) = meet();
         assert_eq!(
-            port.lend_recv(&mut |_, _| panic!("a handshake's records are lent nothing")),
+            port.lend_recv(OnDatagram::new(&mut |_: &[u8], _: SocketAddr| panic!(
+                "a handshake's records are lent nothing"
+            ))),
             Ok(false)
         );
         assert_eq!(
@@ -1870,14 +1872,14 @@ mod tests {
         let mut lent = Vec::new();
         for take in [false, false, true, true] {
             assert_eq!(
-                port.lend_recv(&mut |bytes, from| {
+                port.lend_recv(OnDatagram::new(&mut |bytes: &[u8], from: SocketAddr| {
                     lent.push((bytes.to_vec(), from));
                     if take {
                         port.send_to(from, b"back")
                             .expect("an answer while it reads");
                     }
                     take
-                }),
+                })),
                 Ok(true)
             );
             if !take {
@@ -1897,7 +1899,9 @@ mod tests {
             expected
         );
         assert_eq!(
-            port.lend_recv(&mut |_, _| panic!("nothing is left")),
+            port.lend_recv(OnDatagram::new(&mut |_: &[u8], _: SocketAddr| panic!(
+                "nothing is left"
+            ))),
             Ok(false)
         );
         let mut buf = [0u8; 16];

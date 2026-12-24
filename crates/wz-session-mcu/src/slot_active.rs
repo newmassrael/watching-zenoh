@@ -182,6 +182,10 @@ impl<
         );
     }
 
+    fn takes_asks(&self) -> bool {
+        self.inner.takes_asks()
+    }
+
     /// Answers the record beside it and sends nothing: the record lies on the receive, and a
     /// put or a query written now would be on top of it. What is due is left to the next
     /// `AppWake`, raised at the top of the drive loop's next step, which polls and states the

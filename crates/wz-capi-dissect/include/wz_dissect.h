@@ -1988,7 +1988,7 @@
  *
  * SO THE DOCUMENT CARRIES THE LIST. Its envelope reads
  *
- *     {"document":{"name":"census","revision":30,
+ *     {"document":{"name":"census","revision":31,
  *                  "planes":["exchanges","interests","keyexprs","nodes",
  *                            "payloads"]}, ...}
  *
@@ -2034,13 +2034,13 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":103,"key":"kind","values":[...],
+ *     {"name":"fields","revision":105,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
  *                  "shapes":[["end","name","selector_path","start"]]}, ...]}
  *
- *     {"name":"census","revision":30,"key":"mode","values":[...],
+ *     {"name":"census","revision":31,"key":"mode","values":[...],
  *      "carries":null}
  *
  * `null` is a VALUE here and not an absence: it says the word is a PASSENGER --
@@ -2080,6 +2080,7 @@
  * @carries fields completed passenger
  * @carries fields control passenger
  * @carries fields counter_reason passenger
+ * @carries fields declined_by passenger
  * @carries fields direction passenger
  * @carries fields displaced passenger
  * @carries fields ended_by passenger
@@ -2387,7 +2388,7 @@ extern "C" {
  * wz_dissect_declarations_diagnose to learn which line and why. */
 #define WZ_DISSECT_ERR_DECLARATION (-5)
 /* The message's bytes are GONE from this reader. A retention ceiling
- * trimmed them, the list was evicted, or the record names a message this
+ * let go of them while its record and rows stay, the list was evicted, or the record names a message this
  * handle no longer holds. POSITIONAL: a NEWER message of the same list still
  * answers, so grey this one out and carry on. */
 #define WZ_DISSECT_ERR_BYTES_RETIRED (-6)
@@ -2476,7 +2477,7 @@ extern "C" {
  * define, calls the function, and refuses when the two disagree.
  *
  * @unknown ABI not-an-enumeration */
-#define WZ_DISSECT_ABI_REVISION 73
+#define WZ_DISSECT_ABI_REVISION 74
 
 /* Symbol/memory-contract revision. Not a JSON-shape revision. This is the
  * revision the LOADED library reports; the block above says why it exists
@@ -2718,6 +2719,16 @@ int wz_dissect_pcap_summary(const unsigned char *bytes, size_t len, char **out);
  * ceiling's, so read that against both. Census 30, fields 86, summary 11,
  * session_table 17, selection 9, retention 6, health 7, selection_since 7 and
  * row_facts 26 carry it.
+ *
+ * AND WHAT IT TOOK FROM MESSAGES YOU STILL HAVE: `bodies`, how many messages
+ * whose rows stay had their bodies let go of to stay inside
+ * `caps.stream_bytes_total`, and `body_bytes`, the bytes that went with them.
+ * These two are what you lost. `stream_bytes` is not: it counts what the
+ * reassembled streams stopped holding, and a message whose stream has gone is
+ * still read from the bytes the handle keeps for it. A message joined out of
+ * fragments is counted at its fragments and not a second time. Census 31,
+ * fields 104, summary 13, session_table 19, selection 10, retention 9,
+ * health 9, selection_since 8, transfers 6 and row_facts 45 carry them.
  *
  * And the group counts `scouting`: the SCOUT and HELLO datagrams a
  * `frames_per_flow` ceiling evicted from a flow's scouting list. It shares
@@ -3265,7 +3276,7 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * answers the same question through wz_dissect_live_session_table, with the
  * same document; its limits are the handle's, chosen at open.
  *
- *     {"document":{"name":"session_table","revision":18},"ok":true,
+ *     {"document":{"name":"session_table","revision":19},"ok":true,
  *      "sessions":[{"initiator":"a1a1a1a1","acceptor":"b2b2b2b2","link":"tcp",
  *                   "phase":"established","encrypted":"clear",
  *                   "first_seen_ts_ns":"1700000000000000000",
@@ -4275,7 +4286,7 @@ int wz_dissect_pcap_session_table_keyed(const unsigned char *bytes, size_t len,
  * says of each message which transfer it is of; this says of each transfer
  * what became of it:
  *
- *     {"document":{"name":"transfers","revision":5},"ok":true,
+ *     {"document":{"name":"transfers","revision":6},"ok":true,
  *      "transfers":[{"flow":{...},"sender_end":"a","protocol":"handover-a",
  *         "id":N,"transfer_row":N,"state":"released","begun":{"at":AT},"last":{"at":AT},
  *         "offer":SAID,"offer_seen":true,
@@ -4812,8 +4823,17 @@ int wz_dissect_selector_fields(char **out);
  * Every row is a tree OR a `declined` string with the reason. The walk is
  * checked against the session that framed the message, so a coordinate that
  * does not name the message the session framed yields a refusal rather than
- * a confident tree about other bytes. Bytes a bounded read trimmed decline
- * the same way.
+ * a confident tree about other bytes. A message whose body was let go of to
+ * stay inside the byte ceiling declines too, and says so: since field-document
+ * revision 104 (row-facts 45) `declined_by` stands beside every `declined`,
+ * `retired` for that cause and `null` for any other. `retired` is one word in
+ * every document: `undecided_by` of a selection and `state` of a field-values
+ * record say the same thing with it. Such a row is a loss of this reader and
+ * says nothing against the capture. A datagram row is read out of the container
+ * you hand in, so it has its walk whatever the handle let go of, but for the row
+ * that completed a message joined out of fragments, which declines.
+ *
+ * @values fields declined_by
  *
  * max_messages_shown_per_flow: 0 is UNBOUNDED, matching the command line's
  * default, and a capture holds an unbounded number of messages -- pass a
@@ -5381,7 +5401,13 @@ int wz_dissect_pcap_fields_limited(const unsigned char *bytes, size_t len,
  *                 the row a match; all misses make it a miss.
  *   `undecided`   records were judged and this capture does not carry what
  *                 deciding needs -- a keyexpr that never bound, an absent
- *                 clock.
+ *                 clock, a body the byte ceiling took before the selector was
+ *                 first asked. For that last cause, and no other, a row of the
+ *                 selection documents has `undecided_by` `retired` after its
+ *                 `selected` (selection revision 10, selection_since 8), and a
+ *                 row of these its `declined_by`: the message was in the
+ *                 capture and this reader no longer has it, so a later look at
+ *                 it here will not decide either.
  *   `unjudged`    the row's message did not decode, so it carries nothing a
  *                 term can read; and EVERY row, whatever it carries, when the
  *                 selector is AMBIGUOUS in this capture (see THE SELECTOR
@@ -7626,7 +7652,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * The document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":103,"key":"state",
+ *     "value_families":[{"name":"fields","revision":105,"key":"state",
  *                        "values":["decoded","encoding_mismatch",...]}, ...]
  *
  * every key in every document whose VALUE this build draws from a closed set,
@@ -8089,18 +8115,15 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  *                    WZ_DISSECT_LIMITS_LIVE_TAP, none under
  *                    WZ_DISSECT_LIMITS_NONE.
  *
- * WHAT THE BYTE CEILING TAKES, AND WHAT IT NEVER DOES. It decides which bytes
- * the handle can still hand back, never which messages decode. A message is
- * decoded from the reader's own copy of its unit as the unit completes, before
- * the ceiling trims; a held message whose bytes the ceiling takes keeps its
- * record and its rows; and from then wz_dissect_live_message_bytes answers
- * WZ_DISSECT_ERR_BYTES_RETIRED for it. Every byte the ceiling takes is counted in
- * `dropped_by_limits.stream_bytes`. So a message LARGER than the ceiling is
- * decoded and has a record and rows like any other, and its bytes are retired
- * from the moment it completes, because its first byte has already gone. To
- * make the handle hold the bytes of every row your list holds, set
- * `frames_total` to the list's row limit and this ceiling at least as large as
- * the bytes those rows span in one direction: the stream then follows the rows.
+ * WHAT THE PER-DIRECTION CEILING TAKES. The STREAM's copy, never a message: the
+ * handle goes on holding the bytes of a held message whose stream has gone, so
+ * the message reads as it did and wz_dissect_live_message_bytes still answers for
+ * it. Every byte it takes is counted in `dropped_by_limits.stream_bytes`. What
+ * bounds the bodies themselves is `stream_bytes_total` below, and nothing else
+ * does: with that ceiling at none a handle keeps every body its rows have,
+ * whatever this one says. (Before field-document revision 104 this ceiling
+ * retired the bytes of the rows it passed, and the handle held a decoded copy of
+ * each that no ceiling bounded and no figure counted.)
  *
  * A FRAGMENT CHAIN HAS A CEILING OF ITS OWN, `chain_bytes` (ABI 64): the bytes
  * one chain may join into a message. `0` keeps the preset's, 65,536 under
@@ -8112,27 +8135,59 @@ int wz_dissect_live_open_bounded(uint64_t frames_per_flow, uint64_t frames_total
  * its own. The byte ceiling above plays no part in it. It is echoed as
  * `dropped_by_limits.caps.chain_bytes`, always a number.
  *
- * A TOTAL BYTE CEILING, `stream_bytes_total` (ABI 67): the reassembled bytes
- * every TCP flow keeps TOGETHER, both directions of each. The per-direction
- * ceiling bounds memory by twice the number of flows times itself (8 GiB at
- * 1,024 flows of 4 MiB a direction); this is the figure you size memory by.
- * Past it the OLDEST bytes held go, whichever flow and direction holds them:
- * "oldest" is the order the bytes arrived in, the packet that carried the first
- * byte each direction still holds, and within one packet the order of the
- * flows. Like the per-direction ceiling it takes bytes and never messages: a
- * held message whose bytes it takes keeps its record and rows, and from then
- * wz_dissect_live_message_bytes answers WZ_DISSECT_ERR_BYTES_RETIRED for it.
- * Every byte it takes is counted in `dropped_by_limits.stream_bytes`, beside
- * what the per-direction ceiling took, and the figure is echoed as
+ * THE CEILING OVER EVERY BODY, `stream_bytes_total` (ABI 67): the bytes this
+ * handle holds that messages are read from, in ALL. That is every TCP flow's
+ * reassembled stream, the plaintext of the flows and streams it opened, the
+ * datagrams it was pushed, and the bytes it goes on holding for a message
+ * whose stream has gone. One figure for all of them and the one you size memory
+ * by; `held.body_bytes` of the retention document is what stands against it now.
+ * A body is held ONCE: a message joined out of fragments is read from the
+ * fragments' bytes, and is a copy of its own only once the row of one of its
+ * fragments is gone.
+ *
+ * PAST IT THE OLDEST BODIES GO, AND NOTHING ELSE. "Oldest" is by the packet that
+ * brought it, whichever flow or list has it, and within one packet a fixed order.
+ * The message keeps its record, its rows and everything already said of it: its
+ * names, keys, sizes and headers read on, its verdicts stand, and what a census
+ * counted stays counted. Its body is what is gone, a payload of 16 bytes or more
+ * in it, and every function that would read one says that it is:
+ *
+ *   wz_dissect_live_message_bytes and wz_dissect_live_reassembled_bytes
+ *                    WZ_DISSECT_ERR_BYTES_RETIRED, for this message alone.
+ *   field and row-facts documents
+ *                    the row has `declined` and `declined_by` `retired`.
+ *   selection documents
+ *                    `undecided` with `undecided_by` `retired`, under a selector
+ *                    that asks what the row carried (`value`, `e2e`, a path into
+ *                    a payload or through the transport message around a record)
+ *                    and is asked for the first time after the body went. A
+ *                    `yes` or a `no` wz_dissect_live_selection_since said before
+ *                    stands. `key`, `kind`, `bytes`, `len(...)` and the paths into
+ *                    a record's own headers are decided as before.
+ *   field values     `state` `retired`, with no `values`.
+ *   census           what it folded before stands; a payload first read
+ *                    afterwards is counted under `retired` in the payload plane.
+ *
+ * WHAT ARRIVES IS READABLE FIRST. The newest bodies go last, so when what arrived
+ * between two of your calls comes to less than the ceiling, every one of those
+ * bodies is there for the second call, however much the handle had held before.
+ * When MORE than the ceiling arrives between two calls, the oldest of it has gone
+ * before you could ask: those rows are issued, numbered and written like any
+ * other, with the answers above, and `dropped_by_limits.bodies` moves by as many.
+ * A message larger than the whole ceiling is one of those: it is decoded and has
+ * its record and rows, and its body is gone as it completes. Set the ceiling
+ * above what arrives between two of your calls, or call more often.
+ *
+ * Each body it takes is counted in `dropped_by_limits.bodies` and its bytes in
+ * `body_bytes`, and the ceiling is echoed as
  * `dropped_by_limits.caps.stream_bytes_total`, `null` where none is in force.
  * `0` keeps the preset's: none under WZ_DISSECT_LIMITS_NONE, and under
  * WZ_DISSECT_LIMITS_LIVE_TAP 83,886,080 (80 MiB: ten flows of both directions'
  * ceiling, as frames_total is ten flows of frames_per_flow). A value too large
- * for size_t is WZ_DISSECT_ERR_INVALID_ARG. What it costs: a pass over the TCP
- * flows per segment that adds bytes, and per run of bytes given up once the
- * ceiling is reached, proportional to the flows held. The two byte ceilings
- * apply together, and the bytes a held TLS record still covers are not taken
- * before the record goes.
+ * for size_t is WZ_DISSECT_ERR_INVALID_ARG. What it costs: a pass over the flows
+ * per packet that adds bytes, and per body or run of bytes given up once the
+ * ceiling is reached, proportional to the flows held and not to the messages.
+ * The bytes a held TLS record still covers are not taken before the record goes.
  *
  * WHAT THE CHAIN CEILING COSTS. A chain's buffer grows with the fragments it
  * stages, so a ceiling of 16 MiB costs nothing until a message that large
@@ -8810,7 +8865,8 @@ int wz_dissect_live_message_bytes(const wz_dissect_live *h,
  * record whose message did not complete a chain (every scouting record, every
  * row whose carried_state is not `reassembled`) -- per RECORD, so the next one
  * may answer, and asking again for this one never will;
- * WZ_DISSECT_ERR_BYTES_RETIRED for a record this handle no longer holds.
+ * WZ_DISSECT_ERR_BYTES_RETIRED for a record this handle no longer holds, or whose
+ * fragments' bytes it let go of to stay inside `stream_bytes_total`.
  * `needed` is zero on both failures.
  *
  * WARNING: THESE ARE NOT CAPTURE BYTES. Offsets into this buffer are offsets into the
@@ -9229,12 +9285,12 @@ int wz_dissect_pcap_local_options_of_link_type(
  * caller that asks in turn under no more selectors than the handle keeps
  * memories for pays that for each of them from its second call on. The planes
  * begin again, over what is held (T back to 0), only where a fold cannot go on
- * at all: a flow that appeared in front of the datagram flows or left a flow
- * table, a message decoded after a packet that followed it, a handshake that
- * changes who owns a message already folded (see below), a selector whose
- * memory was given up to make room for another (with the default of one
- * memory, every change of selector), a call the progress callback stopped,
- * and exchanges still open that alone outgrow four times the messages held.
+ * at all: a flow that left a flow table, a message decoded after a packet
+ * that followed it, a handshake that changes who owns a message already folded
+ * (see below), a selector whose memory was given up to make room for another
+ * (with the default of one memory, every change of selector), a call the
+ * progress callback stopped, and exchanges still open that alone outgrow four
+ * times the messages held.
  * The node plane begins again with the others and they with it, so every plane
  * of one document covers the messages its "observed" names. What the planes
  * keep per row is given up for the rows no list holds as it doubles, so it
@@ -9262,13 +9318,15 @@ int wz_dissect_pcap_local_options_of_link_type(
  * WHAT STILL FOLDS AGAIN, AND WHY. The planes begin again where a handshake
  * changes the owner of a message already folded: one that arrives after its
  * flow's traffic (a capture that began mid-session and sees the handshake
- * again), one on a list before lists already given a session (which renumbers
- * their sessions), a flow whose front a ceiling trimmed before its session was
+ * again), a flow whose front a ceiling trimmed before its session was
  * known, and, for a selector with a `zid`, `zids` or `session` term, every
  * handshake that names a node, since the term is read against the nodes the
  * capture names.
  *
- * What no longer folds again. Each scouting list is read once as it grows, and
+ * What no longer folds again. A flow that appears in front of others, as every
+ * TCP connection does in front of the UDP flows, and a session named on it
+ * number the ones behind them again; the planes keep what they folded of those
+ * under the new numbers. Each scouting list is read once as it grows, and
  * again only when the ceiling trims its front; what it named is applied to the
  * census at every call. Each exchange still open is judged once, when the walk
  * that took it ends, and keeps its verdict until a response to it arrives, so a
@@ -9329,7 +9387,7 @@ int wz_dissect_live_session_table(const wz_dissect_live *h, char **out);
  * that redraws a table of many sessions once a second reads them all to find
  * the few that changed. This function writes only those:
  *
- *     {"document":{"name":"session_table","revision":18},"ok":true,
+ *     {"document":{"name":"session_table","revision":19},"ok":true,
  *      "window":{"after_seq":C,"through_seq":T,"whole":false},
  *      "sessions":[{"row_id":R,"change_seq":S,"initiator":...},...],
  *      "gone":[{"row_id":R,"change_seq":S},...],
@@ -9381,7 +9439,7 @@ int wz_dissect_live_session_table_since(wz_dissect_live *h, uint64_t after_seq,
  * `window.through_seq` the last document gave you; where `window.whole` is
  * true, replace what you hold.
  *
- *     {"document":{"name":"transfers","revision":5},"ok":true,
+ *     {"document":{"name":"transfers","revision":6},"ok":true,
  *      "window":{"after_seq":C,"through_seq":T,"whole":false},
  *      "transfers":[{"row_id":R,"change_seq":S,"flow":{...},"list_id":L,
  *                    ...},...],
@@ -9627,9 +9685,10 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * resolution), and a counter's verdict depends on the frames of its slot before
  * it in the document (so a front trim, or a zid learned late, moves it).
  *
- * A row whose message bytes the per-direction byte ceiling has since discarded
+ * A row whose body the byte ceiling (`stream_bytes_total`) has since let go of
  * reads, if it is asked for again, as `declined` in place of its walk: /name,
- * /fields, /carried, /above_transport, /first_byte, /l2, /declined, since
+ * /fields, /carried, /above_transport, /first_byte, /l2, /declined,
+ * /declined_by (since field-document revision 104), since
  * field-document revision 64 /transport_header and /unnamed_extensions, and since
  * revision 81 /packet_comments (`null`: the packet is no longer in hand) swap. The
  * row you hold stays true -- the bytes were the message's when it was written --
@@ -9657,7 +9716,7 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * declaration text. A different `declarations` text empties it, so ask from 0
  * after changing it. The comparison is of whole rows, and it is made only when
  * it could find something: a capture that only grew (the same message lists and
- * new ones after them, every new message after the last one seen, the same
+ * new ones, every new message after the last one seen, the same
  * capture origin, and no session given to a flow that had carried a network
  * message) cannot have moved a row held, because a row is a function of
  * its own frame and of the capture's PREFIX up to it, and the list is empty
@@ -9668,7 +9727,7 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  *
  * NOT CLAIMED. A row this handle never wrote has no digest and is never listed
  * (a first call with a cursor above 0 holds nothing to compare against). A row
- * whose message bytes a ceiling has since discarded reads `declined` when asked
+ * whose body the byte ceiling has since let go of reads `declined` when asked
  * again, and that is not a correction -- the row you hold stays true -- so it is
  * never listed.
  *
@@ -9678,9 +9737,9 @@ int wz_dissect_live_fields_where(wz_dissect_live *h,
  * when all of these hold, and is otherwise the whole capture's, exactly as it
  * was before:
  *   - the capture is the last one plus messages that sort after it: no list
- *     that appeared or left in front of another (a stream flow in front of the
- *     datagram flows), no message decoded after a packet that followed it (a
- *     stream segment held behind a gap). A list trimmed at its FRONT is not a
+ *     that left (one that appeared is no reason, wherever it stands among the
+ *     others), no message decoded after a packet that followed it (a stream
+ *     segment held behind a gap). A list trimmed at its FRONT is not a
  *     reason: the walk goes on from the first message it did not see;
  *   - the capture's origin is unchanged, and so is the session of every flow
  *     that has carried a network message. A session that opens on a flow whose
@@ -9793,7 +9852,7 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * writes them (`1`, `4.1`, `$.x`), at most 64. `after_seq` is the cursor, as
  * for wz_dissect_live_fields_since.
  *
- *     {"document":{"name":"field_values","revision":6},
+ *     {"document":{"name":"field_values","revision":8},
  *      "window":{"after_seq":0,"through_seq":2},"paths":["1"],
  *      "records":[{"seq":1,"record":0,"time_ns":1000000,"keyexpr":"demo/pose",
  *                  "keyexpr_source":"wire","segment":null,
@@ -9813,7 +9872,12 @@ int wz_dissect_live_fields_since_window(wz_dissect_live *h,
  * `typed_value` and `enum_number` as the field document writes them), `refused`
  * carries `why`, `encoding_mismatch` the encoding the sample `declared`, and
  * `not_on_the_wire` and `keyexpr_unresolved` nothing more. A record no rule
- * covers is not written.
+ * covers is not written. Since values-document revision 7 `state` can also be
+ * `retired`, which the field document says of a whole row instead: the record's
+ * payload was let go of to stay inside `stream_bytes_total` before this walk
+ * reached it. It carries nothing more, its `seq`, `time_ns` and `keyexpr` read as
+ * ever, and asking again will not bring values. A payload that arrived since the
+ * last call is not one, unless more than the ceiling arrived with it.
  *
  * HOW ITS FORMAT WAS CHOSEN, at values-document revision 5. A `decoded` and a
  * `refused` record close, after their other keys, on the field document's
@@ -9993,6 +10057,90 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
                                               uint64_t after_seq,
                                               uint64_t max_rows, char **out);
 
+/* One question of wz_dissect_live_field_values_asked: a payload field path, and
+ * the key it is asked about. Two pointers, laid down for good, and like
+ * wz_dissect_proto_file it is raw memory a consumer fills by OFFSET. */
+typedef struct wz_dissect_value_question {
+    /* NUL-terminated UTF-8: the path, as a decoded field's `path` writes it. */
+    const char *path;
+    /* NUL-terminated UTF-8: the key expression whose messages it is asked of,
+     * or NULL for every message the selector picks. */
+    const char *keyexpr;
+} wz_dissect_value_question;
+
+/* (ABI 74) -- wz_dissect_live_field_values_since_window ASKED BY QUESTIONS THAT
+ * NAME THEIR KEYS, and with at most `max_value_bytes` bytes of each value.
+ *
+ * WHAT IT IS FOR. A message can carry one byte string of two megabytes beside a
+ * few numbers, and a cell that shows the start of it does not need the rest. And
+ * a consumer that draws path `1` of one key and path `1` of another wants each
+ * from its own key's messages, in one call.
+ *
+ *     static const wz_dissect_value_question ask[2] = {
+ *         {"1", "demo/pose"}, {"4.1", "demo/image/front"}};
+ *     wz_dissect_live_field_values_asked(h, decls, "", ask, 2, 256, cursor, 0,
+ *                                        &doc);
+ *
+ * THE QUESTIONS. A value is written when its path was asked of the key its
+ * message is read under: the record's `keyexpr`, and for a message a transfer
+ * moved the key it was announced by. So a message that came in pieces is asked
+ * about by its own key. A message no question is of is not decoded and has no
+ * record. Two records are written whatever was asked, because their key is not
+ * known to be another: one whose key id no declaration resolves
+ * (`keyexpr_unresolved`), and a piece of a transfer that did not complete its
+ * message. At most 64 questions; one asked twice is written once, and `paths`
+ * lists each path once, in the order first asked.
+ *
+ * THE LIMIT. At most `max_value_bytes` bytes of a string or a byte string are
+ * written into `typed_value`, and 0 is no limit. Under a limit every entry of
+ * `values` ends with two more keys, at values-document revision 8:
+ *
+ *     {"path":"4.1","type":"bytes","typed_value":"AAEC...","enum_number":null,
+ *      "whole_bytes":2000000,"cut":true}
+ *
+ * `whole_bytes` is the size of the whole value, a string's in UTF-8, and `null`
+ * for a value that is neither a string nor a byte string; `cut` is whether what
+ * is written is less than that. The bytes counted are the value's own, not the
+ * base64 or the escapes that spell it. A cut string ends at a character, so it
+ * can be up to three bytes shorter than the limit. With 0 the two keys are not
+ * written and the document is the older function's.
+ *
+ * WHAT THE LIMIT SAVES, AND WHAT IT DOES NOT. The decoder is given the limit: it
+ * keeps the first bytes of a value and steps over the rest by the length its
+ * format wrote before it, so what follows the limit is neither copied, escaped,
+ * spelled in base64 nor, in a string, checked for being UTF-8 -- a protobuf, CBOR
+ * or CDR string that stops being UTF-8 past the limit is read and not refused.
+ * Three values are read to their end and not copied, because nothing states
+ * where or how long that is: a JSON string, a CDR `wstring`, and the text of a
+ * protobuf field no schema names. A message that arrived in fragments is read
+ * where the fragments lie by a `text`, `cdr` or `cbor` rule, by a described
+ * record and by a `protobuf` rule whose schema is declared, and put together once
+ * to be read by another; a payload whose declared encoding is a text, a JSON or
+ * a CBOR one is checked against it whole.
+ *
+ * WHAT THE HANDLE KEEPS IS THE LIMIT'S TOO. Of each payload the selector picks it
+ * keeps the first bytes the limit of the call that met the message asked for. A
+ * later call under a larger limit, or none, reads the rest from the message, and
+ * where its body was let go of in between (`stream_bytes_total`) the record is
+ * `retired`, as one let go of before it was met is.
+ *
+ * @bound max_value_bytes work-ceiling -- a value is read and copied no further
+ * than it but for the three above, and one it cuts says so (`cut`) beside its
+ * whole size (`whole_bytes`).
+ *
+ * @bound max_rows work-ceiling -- as for
+ * wz_dissect_live_field_values_since_window.
+ *
+ * WZ_DISSECT_ERR_INVALID_ARG for a NULL pointer (`keyexpr` alone may be NULL),
+ * text that is not UTF-8, no question or more than 64, a path that is empty or
+ * holds a control character or edge whitespace, and a `keyexpr` that is not a key
+ * expression. Otherwise refused as wz_dissect_live_field_values_since is. `h` is
+ * not const, for wz_dissect_live_fields_since's reason. */
+int wz_dissect_live_field_values_asked(
+    wz_dissect_live *h, const char *declarations, const char *selector,
+    const wz_dissect_value_question *questions, size_t question_count,
+    uint64_t max_value_bytes, uint64_t after_seq, uint64_t max_rows, char **out);
+
 /* (ABI 55) -- THE ROWS AFTER A CURSOR WITHOUT THEIR FIELD TREES, in CBOR: the
  * `row_facts` document, into a buffer YOU own.
  *
@@ -10071,6 +10219,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @values row_facts completed
  * @values row_facts control
  * @values row_facts counter_reason
+ * @values row_facts declined_by
  * @values row_facts direction
  * @values row_facts displaced
  * @values row_facts ended_by
@@ -10130,6 +10279,7 @@ int wz_dissect_live_field_values_since_window(wz_dissect_live *h,
  * @carries row_facts completed passenger
  * @carries row_facts control passenger
  * @carries row_facts counter_reason passenger
+ * @carries row_facts declined_by passenger
  * @carries row_facts direction passenger
  * @carries row_facts displaced passenger
  * @carries row_facts ended_by passenger
@@ -10320,6 +10470,43 @@ int wz_dissect_live_row_facts_since_flagged(
     const char *declarations, uint64_t after_seq, uint64_t max_rows,
     uint32_t flags, unsigned char *out, size_t cap, size_t *needed);
 
+/* (ABI 74) -- wz_dissect_live_row_facts_since_flagged WITH AT MOST
+ * `max_value_bytes` BYTES OF EACH VALUE: with `max_value_bytes` 0 it is that
+ * function, byte for byte.
+ *
+ * WHAT IT IS FOR. A row's `payload_decode` writes every field of its payload, so
+ * a row whose message carries one byte string of two megabytes was an answer of
+ * more than that, spelled twice, for a list that shows one line of it.
+ *
+ * Under a limit a string's or byte string's `value` and `typed_value` hold at
+ * most that many of its bytes, and every entry of every `fields` list of a
+ * `payload_decode` ends with `whole_bytes` and `cut` (row-facts revision 46), by
+ * the rules of wz_dissect_live_field_values_asked: what is counted, where a
+ * string is cut, what is not checked and what is still read to its end are the
+ * same there and here. A `value` that states a count of bytes states the whole
+ * value's. A field walked without its type has a null `typed_value`, and its two
+ * keys are said of `value`.
+ *
+ * The digests `revised` is found by are of the rows as written, so the handle's
+ * memory holds one limit: a call under another begins the memory again, as
+ * another declaration text does, and that document writes every head.
+ *
+ * @bound max_value_bytes work-ceiling -- as for
+ * wz_dissect_live_field_values_asked.
+ *
+ * @bound max_rows work-ceiling -- as for wz_dissect_live_row_facts_since.
+ *
+ * @bound cap buffer-capacity -- the size of YOUR buffer, as for
+ * wz_dissect_live_row_facts_since: below the length nothing is written.
+ *
+ * Refused as wz_dissect_live_row_facts_since_flagged is. `h` is not const, for
+ * wz_dissect_live_fields_since's reason. */
+int wz_dissect_live_row_facts_limited(
+    wz_dissect_live *h, const unsigned char *bytes, size_t len,
+    const char *declarations, uint64_t after_seq, uint64_t max_rows,
+    uint32_t flags, uint64_t max_value_bytes, unsigned char *out, size_t cap,
+    size_t *needed);
+
 /* (ABI 42) -- THE CALLBACK A LONG CALL ASKS HOW IT IS GOING, and that can stop it.
  *
  * WHAT IT IS FOR. A census or a field document over a capture of 100 MB takes tens
@@ -10434,8 +10621,10 @@ int wz_dissect_live_set_progress(wz_dissect_live *h,
  *
  * @values selection direction
  * @values selection selected
+ * @values selection undecided_by
  * @carries selection direction passenger
- * @carries selection selected passenger */
+ * @carries selection selected passenger
+ * @carries selection undecided_by passenger */
 int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
                               char **out);
 
@@ -10465,20 +10654,20 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  * ceiling took 20 times and never beginning again after the first call.
  * The folds begin again from the first message, and every row is read, when:
  *   - the capture is not the last one plus messages that sort after it: a list
- *     that appeared or left in front of another (a stream flow in front of the
- *     datagram flows), a message decoded after a packet that followed it (a
- *     stream segment held behind a gap);
+ *     that left (one that appeared is no reason, wherever it stands among the
+ *     others), a message decoded after a packet that followed it (a stream
+ *     segment held behind a gap);
  *   - the capture's origin moved, or a handshake changed the session of a
- *     message already folded: one that arrives after its flow's traffic, or on
- *     a list before lists already given a session. A session that opens on a
- *     flow whose messages so far are its handshake's changes nothing folded and
- *     is NOT a reason, so a peer that reconnects costs each time what arrived
- *     with it;
+ *     message already folded: one that arrives after its flow's traffic. A
+ *     session that opens on a flow whose messages so far are its handshake's
+ *     changes nothing folded and is NOT a reason, so a peer that reconnects
+ *     costs each time what arrived with it;
  *   - the selector has a `zid`, `zids` or `session` term and a message named
  *     another node or gave a flow its session, or it has a `zenoh` term and a
  *     flow's zenoh word moved;
- *   - the selector is another one, or a `flow` term in it names a list id the
- *     handle had not numbered;
+ *   - the selector is another one, or it has a `flow` or a `row` term and what
+ *     the term picks moved: a `flow` term names a list id the handle had not
+ *     numbered, or a flow appeared in front of one it picks;
  *   - what the folds keep that is not a row's (the exchanges still open) is
  *     more than four entries per message the handle holds, and a thousand
  *     more. What they keep of the rows a ceiling took is given up before that,
@@ -10505,7 +10694,7 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  * had issued) and, from revision 2, whether this call CONTINUED the selector's
  * memory (true) or BEGAN it (false); see WHAT THE HANDLE REMEMBERS.
  *
- *     {"document":{"name":"selection_since","revision":7},
+ *     {"document":{"name":"selection_since","revision":8},
  *      "window":{"after_seq":7,"through_seq":9,"continued":true},
  *      "rows":[{"seq":8,"direction":"b","list_id":3,"anchor":7,"batch_index":0,
  *               "selected":"undecided"}, ...],
@@ -10537,6 +10726,10 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  * one in `was`. Apply `revised` to the words you hold and append `rows`; you never
  * need to ask for the whole walk to be sure, and a word you hold is as true as the
  * last document you read. A row it does not name has the word you hold.
+ * A BODY LET GO OF IS NOT A CHANGE OF WORD: a `yes` or a `no` said while the row
+ * had its body stands under this selector's memory and is not under `revised`.
+ * Where the memory begins again (`continued` false) the row is asked anew, and is
+ * `undecided` with `undecided_by` `retired` if the answer was in the body.
  *
  * WHAT THE HANDLE REMEMBERS. The words it said last time, one per row it still
  * holds, for ONE selector, named by the text you pass; the handle keeps one such
@@ -10581,9 +10774,11 @@ int wz_dissect_live_selection(wz_dissect_live *h, const char *selector,
  *
  * @values selection_since direction
  * @values selection_since selected
+ * @values selection_since undecided_by
  * @values selection_since was
  * @carries selection_since direction passenger
  * @carries selection_since selected passenger
+ * @carries selection_since undecided_by passenger
  * @carries selection_since was passenger */
 int wz_dissect_live_selection_since(wz_dissect_live *h, const char *selector,
                                     uint64_t after_seq, char **out);
@@ -10773,7 +10968,7 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *
  *     {"document":{"name":"retention","revision":R},
  *      "held":{"frames":F,"scouting":S,"serial_frames":L,"skipped":K,
- *              "stream_bytes":B,"stream_flows":N,"datagram_flows":M,
+ *              "stream_bytes":B,"body_bytes":A,"stream_flows":N,"datagram_flows":M,
  *              "fullest_window":{"messages":W,"stream_bytes":X},
  *              "oldest_ts_ns":T},
  *      "released_with_containers":{"containers":C,"messages":G,"scouting":H,
@@ -10808,14 +11003,18 @@ int wz_dissect_live_set_selector_memories(wz_dissect_live *h, size_t n,
  *     drain, and it is not a byte count. held.scouting is the same for
  *     scouting datagrams, which a drain also hands out one record each.
  *   - held.stream_bytes is the reassembled bytes RETAINED, over both directions
- *     of every TCP flow. It is the one place this library holds bytes; a
- *     datagram flow holds decoded messages only and no byte figure is invented
- *     for it. It is not the count of bytes ever reassembled, which a trim does
- *     not lower. Under a message ceiling (frames_per_flow, frames_total) the
- *     stream is released behind the oldest held message, so it follows
- *     held.frames and reaches caps.stream_bytes_per_direction only in a flow
- *     whose held messages span that much; those releases are not counted in
+ *     of every TCP flow. It is not the count of bytes ever reassembled, which a
+ *     trim does not lower. Under a message ceiling (frames_per_flow,
+ *     frames_total) the stream is released behind the oldest held message, so it
+ *     follows held.frames and reaches caps.stream_bytes_per_direction only in a
+ *     flow whose held messages span that much; those releases are not counted in
  *     dropped_by_limits.stream_bytes.
+ *   - held.body_bytes (retention revision 9) is every byte held that a message is
+ *     read from, held.stream_bytes among them: the streams, the plaintext of what
+ *     this handle opened, the datagrams it was pushed and what it keeps of the
+ *     messages a stream has let go of. The figure to read against
+ *     caps.stream_bytes_total, and one that ceiling never lets past itself, but
+ *     for the bytes a held TLS record still covers.
  *   - held.serial_frames is the part of held.frames that is a serial line. No
  *     ceiling bounds it, so it is left out of fullest_window: a caption that
  *     sees frames far above fullest_window.messages has a serial line to thank.
@@ -10899,10 +11098,14 @@ int wz_dissect_live_retention(const wz_dissect_live *h, char **out);
  *     not changed. It grows with the rows a consumer has paged through, which is
  *     why a consumer that pages a whole capture holds more than one that read the
  *     first window.
- *   - lists.joined is the messages that completed a fragment chain, joined: the
- *     only copy of those bytes, kept so wz_dissect_live_reassembled_bytes can
- *     hand them back. It follows the chains' content, not the row count, and it
- *     costs a walk of the facts the lists keep to report.
+ *   - lists.unit_log is the bytes of the messages themselves, where a list and
+ *     not a stream holds them, and lists.joined how a message that completed a
+ *     fragment chain is read back: the places of its fragments while their rows
+ *     are held, and a joined copy where one of those rows is gone. With
+ *     streams.kept and plaintext they are every body the handle holds, each
+ *     once, so "total" has them all; wz_dissect_live_options.stream_bytes_total
+ *     bounds them together. What "total" has over that ceiling is the rows, what
+ *     was said of them, and room the buffers hold ready.
  *   - lists.chains is the chain each fragment row belongs to and what became of
  *     it, which every list that has seen a fragment keeps, whether it holds its
  *     rows as entries or whole.

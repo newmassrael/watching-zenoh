@@ -739,11 +739,8 @@ mod feature_bits_generated {
 
 // A struct written field by field where it is kept, so no frame holds a copy of the whole value:
 // the session's kernel and a transport table's rows are made so. Named by its textual scope
-// (`#[macro_use]`, declared before the modules that expand it), as the macro above is.
-#[cfg(any(
-    all(feature = "storage-profile", feature = "session-unicast"),
-    feature = "app-link"
-))]
+// (`#[macro_use]`, declared before the modules that expand it), as the macro above is, and by its
+// path where an engine makes a value in a place of this crate's (`placed::ValuePlace::write_with`).
 #[macro_use]
 mod write_fields;
 
@@ -1083,6 +1080,10 @@ pub mod query_plane;
 #[cfg(feature = "storage-profile")]
 pub mod query_rows;
 
+// What a program runs once the answer to a query is over, in its own memory.
+#[cfg(feature = "replay-cache")]
+pub mod after_answer;
+
 // R3011 (open-debt item 850) — the receive-side storage profile: a decoded
 // message whose byte fields are ranges of the frame it was decoded from, built
 // on SCE's origin seam (`try_into_owned_in_origin`). AP-only for the reason
@@ -1395,6 +1396,10 @@ pub mod zid_hex;
 // (no `serde_json`) admin / config JSON emitters (`adminspace`, `config`, the C
 // library's admin space). It needs no allocator, so no cfg gates it: every emitter reaches it.
 pub mod json;
+
+// The start of a long text, cut at a character: what a reader shows of a value longer than it was
+// asked for. Unconditional, because it needs nothing.
+pub mod utf8_prefix;
 
 // One document, two encodings: the structured writer (`doc_out::DocOut`) a
 // dissection document is written through, with a JSON and a CBOR encoding
@@ -2080,6 +2085,17 @@ pub mod oldest_instant;
 ))]
 pub mod byte_log;
 
+// A unit's bytes with its bodies let go, for the message list that keeps rows
+// past its holder's byte ceiling. Gated as that list is.
+#[cfg(all(
+    feature = "alloc",
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-close",
+    feature = "codec-frame"
+))]
+mod unit_skeleton;
+
 // R311y579 (G3 + G6-serde) — the LEAF-SCALAR field walker: a dissection that
 // reports, per scalar, the byte span it was decoded from, in a wz-owned view
 // model that can carry `serde` derives the codegen'd mirrors cannot. Gated on
@@ -2087,6 +2103,11 @@ pub mod byte_log;
 // reads every message it sees and encodes none.
 #[cfg(feature = "dissect")]
 pub mod dissect;
+
+// The same messages read from their first bytes, for a reader that shows the
+// start of a large payload and must not pay for its end.
+#[cfg(feature = "dissect")]
+pub mod unit_front;
 
 // The field tree as a selector's path sees it, and the declared shape of every
 // tree [`dissect`] can produce.

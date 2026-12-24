@@ -1,0 +1,22 @@
+title = "a kept Push is known by its bytes up to its Put's header, and a repeat reads its own time"
+design = "docs/size/steps/rx-session.md"
+section = "2.21"
+status = "branch"
+branch = "rxs-front-1224"
+change = "I5ce5132948d4e4c3b8b22e624f9764af6ae0f800"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on the receive of a Put with a time (note 2.17): from 5,556 to below 3,952. Measured in the build of
+# threads, 69c8dff1743 to 43226dc9b13: a time 5,335 to 3,762 (the reference 3,986), sixteen of them 39,272 to
+# 15,875 (25,121), an encoding 3,771 (3,789), a time in two slices 3,897 (3,952); cells lost 101 to 82.
+# Images, main a7f89afbc80 to 43226dc9b13, flash: nostd +0, pdef -112, api -80, ship -8; ram the same.
+# Owed by it: a Push that is no repeat pays its look, 122 with an attachment. The memory of an open is a
+# page more, 200,704 to 204,800: which place passed the page is not known yet, and the next step owes it back.
+# Owed here by the steps before it (rxs-K to rxs-B1), measured on 72740394ec0 against main cbb475cae40 in
+# the build of threads, L1 misses of a gathered receive: with a time 466 to 645, with an attachment 473 to
+# 747, of deletes with options 460 to 643 where the reference's is 508, a cell lost by it. What this step
+# does not repay of them is rxs-V's. The second session's stack in the build of one thread is 7,320 to 7,416
+# by the same steps: the frame of read_direct, which ST-RX3 takes.
+deletes = ["the front kept up to a payload's length", "the refusal to keep a Put with a time or an encoding"]
+after = ["rxs-O"]

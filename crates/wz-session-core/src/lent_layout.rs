@@ -135,6 +135,41 @@ impl<'w> Layout<'w> {
         }
     }
 
+    /// The next `len` bytes of the window, for a writer that knows what its message takes and lays
+    /// it in one run. `None` where the window holds fewer, which is left as it was, and where there
+    /// is no window: the writer asks there whether its message is to be laid at all
+    /// ([`Self::passes`]).
+    #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
+    #[inline(always)]
+    pub(crate) fn run(&mut self, len: usize) -> Option<&'w mut [u8]> {
+        if len > self.rest.len() {
+            return None;
+        }
+        let (run, rest) = core::mem::take(&mut self.rest).split_at_mut_checked(len)?;
+        self.rest = rest;
+        Some(run)
+    }
+
+    /// Whether a message of `len` bytes that found no run ([`Self::run`]) is answered with nothing
+    /// laid: a count counts it, and the window too short for it counts it past its end and takes no
+    /// store after it, as it does once the message's first store that does not fit is made.
+    /// `false`, with nothing changed, for a sink, which takes the message's stores.
+    ///
+    /// A sender asks a batch it is filling for the room of each message, and a batch that is full
+    /// refuses one for every batch it sends, so the refusal is part of a stream of long messages.
+    #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
+    #[inline(never)]
+    pub(crate) fn passes(&mut self, len: usize) -> bool {
+        let room = self.rest.len();
+        debug_assert!(len > room, "a message the window holds is laid in its run");
+        if self.sink.is_some() {
+            return false;
+        }
+        self.rest = Default::default();
+        self.count_past(len, room);
+        true
+    }
+
     /// `value` as the codec runtime writes a VLE, encoded by the codec crate's one encoder where it
     /// lies in the window. The room is asked for once, for the longest encoding: a window with
     /// less left takes the value as one store ([`Self::vle_apart`]).
@@ -230,8 +265,16 @@ impl<'w> Layout<'w> {
     #[cold]
     #[inline(never)]
     fn past(&mut self, value: &[u8], dropped: usize) {
+        self.count_past(value.len(), dropped);
+    }
+
+    /// `len` bytes that found no room in the window, which gave up the `dropped` bytes it had left.
+    // Out of line: a store past the window and a message passed whole count by this one body.
+    #[cold]
+    #[inline(never)]
+    fn count_past(&mut self, len: usize, dropped: usize) {
         self.whole = self.whole.saturating_sub(dropped);
-        self.beyond = self.beyond.saturating_add(value.len());
+        self.beyond = self.beyond.saturating_add(len);
     }
 
     /// [`Self::past`] for a layout in turn: counted, and written to its sink while the sink has
@@ -454,6 +497,53 @@ mod tests {
         let mut out = Layout::window(&mut large);
         out.bytes(&[0x22, 0x33]);
         assert_eq!(out.left(), Some(1), "a byte left over");
+    }
+
+    /// A run is the window's next bytes, and what follows goes after it. One the window has no room
+    /// for is refused with the window as it was, a message passed as too long for it closes the
+    /// window to every store after it, and a layout of no window gives no run: a count counts the
+    /// message, and a sink is to be written it. Turned red by a run that hands the part that fits, by
+    /// a passed message that leaves the window open to a shorter store, or by one a sink never sees.
+    #[cfg(all(feature = "storage-profile", feature = "codec-push", feature = "alloc"))]
+    #[test]
+    fn a_run_is_the_windows_next_bytes_or_none_of_them() {
+        let mut exact = [0u8; 4];
+        let mut out = Layout::window(&mut exact);
+        out.byte(0x11);
+        out.run(2)
+            .expect("two bytes")
+            .copy_from_slice(&[0x22, 0x33]);
+        out.byte(0x44);
+        assert_eq!(out.stored(), Ok(4));
+        assert_eq!(exact, [0x11, 0x22, 0x33, 0x44]);
+
+        let mut small = [0u8; 2];
+        let mut out = Layout::window(&mut small);
+        assert!(out.run(3).is_none());
+        assert_eq!(out.left(), Some(2), "a refused run takes nothing");
+        assert!(out.passes(3));
+        out.byte(0x11);
+        assert_eq!(out.stored(), Err(CodecError::BufferOverflow));
+        assert_eq!(small, [0; 2], "nothing after the refusal");
+
+        let mut count = Layout::count();
+        assert!(count.run(1).is_none());
+        count.byte(0x11);
+        assert!(count.passes(300));
+        assert_eq!(count.counted(), 301);
+
+        let mut stores = 0usize;
+        let mut on = |_: &[u8]| {
+            stores += 1;
+            Ok(())
+        };
+        let mut turn = Layout::in_turn(crate::tx_buf::InTurn::new(&mut on));
+        assert!(turn.run(1).is_none());
+        assert!(!turn.passes(1), "a sink is written the message");
+        assert_eq!(turn.counted(), 0);
+        turn.byte(0x11);
+        turn.finish().expect("the sink takes it");
+        assert_eq!(stores, 1);
     }
 
     /// A VLE is laid out as the codec runtime writes one, at each width it changes at and at the

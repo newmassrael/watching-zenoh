@@ -50,14 +50,17 @@ mod generated;
 pub use generated::*;
 
 /// How a session writes an Err, read off its policy where its writer is made: the key the Err
-/// names (`reply-err-key`) and the QoS it goes at (`reply-err-qos`). A build of one value of
-/// each holds no byte of it.
+/// names (`reply-err-key`), the QoS it goes at (`reply-err-qos`) and whether one stands in the
+/// place of a reply it cannot write (`unwritable-reply`). A build of one value of each holds no
+/// byte of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ErrForm {
     /// The key an Err names.
     pub key: ReplyErrKey,
     /// The QoS an Err goes at.
     pub qos: ReplyErrQos,
+    /// What a reply the session cannot write is answered by.
+    pub unwritable: UnwritableReply,
 }
 
 impl ErrForm {
@@ -66,7 +69,17 @@ impl ErrForm {
         Self {
             key: policy.reply_err_key(),
             qos: policy.reply_err_qos(),
+            unwritable: policy.unwritable_reply(),
         }
+    }
+
+    /// Whether an Err stands in the place of a reply the session cannot write: where
+    /// `unwritable-reply` answers so and the build writes an Err (`query-reply-err`). Known when the
+    /// build is compiled where its domain holds one value, so nothing that writes such an Err is
+    /// linked there.
+    pub const fn answers_unwritable(self) -> bool {
+        cfg!(feature = "query-reply-err")
+            && matches!(in_build(self.unwritable), UnwritableReply::AnswerErr)
     }
 }
 
@@ -849,7 +862,6 @@ mod tests {
         carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");
         carried!(TxHeldWait, "carries-tx-held-wait");
-        carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(HandshakeSieve, "carries-handshake-sieve");
         carried!(ClientConnectHoldsEndpoint, "carries-connect-holds-endpoint");
@@ -928,6 +940,7 @@ mod tests {
         zenoh_rule!(StaleSnChain, End, Keep);
         zenoh_rule!(ReplyExtChain, Refuse, ReadPast);
         zenoh_rule!(ReplyErrQos, DataBlock, Query);
+        zenoh_rule!(UnwritableReply, Refuse, AnswerErr);
         zenoh_rule!(RequestTarget, Omit, Carry);
         zenoh_rule!(ConsolidationNumbering, NoneAtZero, AutoAtZero);
         zenoh_rule!(LivelinessInterestQos, Omit, Carry);
@@ -1353,6 +1366,19 @@ mod tests {
             original_default("reply-err-qos", Original::ZenohC),
             Some("query")
         );
+        // zenoh-pico fails a reply it cannot write to its replier; zenoh's and zenoh-c's get an Err.
+        assert_eq!(
+            original_default("unwritable-reply", Original::ZenohPico),
+            None
+        );
+        assert_eq!(
+            original_default("unwritable-reply", Original::Zenoh),
+            Some("answer-err")
+        );
+        assert_eq!(
+            original_default("unwritable-reply", Original::ZenohC),
+            Some("answer-err")
+        );
         // zenoh-pico's accept task closes a connection it has no room for unread; zenoh writes a
         // Close that says why, and zenoh-c's listener is zenoh's.
         assert_eq!(original_default("link-refusal", Original::ZenohPico), None);
@@ -1566,6 +1592,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).reply_err_qos(),
                     ReplyErrQos::DataBlock
+                );
+            }
+            if !UnwritableReply::STATED && !UnwritableReply::own_allowance_stated(pico) {
+                assert!(UnwritableReply::DOMAIN.contains(UnwritableReply::Refuse));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).unwritable_reply(),
+                    UnwritableReply::Refuse
                 );
             }
             if !RequestTarget::STATED && !RequestTarget::own_allowance_stated(pico) {
@@ -1939,6 +1972,7 @@ mod tests {
         pico!(InitialPushInterestId, InitialPushInterestId::Zero);
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
+        pico!(UnwritableReply, UnwritableReply::Refuse);
         pico!(RequestTarget, RequestTarget::Omit);
         pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
         pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);

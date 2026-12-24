@@ -78,6 +78,7 @@ use crate::e2e_slots::{
     read_unjudged, Outcome, Reception, SlotLedger, Unjudged, UNREADABLE_PAYLOAD,
 };
 use crate::e2e_words::E2eWords;
+use crate::list_moves::ListMoves;
 use crate::payload::formats::{first_segment_covering, SegmentKey, TransferBinding};
 use crate::rule_list::RuleList;
 use crate::segment_chain::{Carrier, KeyRef, SegmentLedger};
@@ -109,6 +110,14 @@ pub(crate) mod record_key {
                 list,
                 produced,
                 record,
+            }
+        }
+
+        /// The key of the same record, its list where `moves` says it stands.
+        pub(super) fn relisted(self, moves: &crate::list_moves::ListMoves) -> Self {
+            Self {
+                list: moves.list(self.list),
+                ..self
             }
         }
     }
@@ -225,11 +234,10 @@ pub(crate) struct Sample<'a> {
     pub(crate) keyexpr: Option<&'a str>,
     /// The id and suffix of a reference neither answered.
     pub(crate) missed: Option<(u64, Option<&'a str>)>,
-    /// The payload as carried.
+    /// The bytes of the payload's slot.
     pub(crate) payload: &'a [u8],
-    /// The payload rides elsewhere (shared memory): the bytes above are a
-    /// descriptor, not the sample.
-    pub(crate) elsewhere: bool,
+    /// Whether they are the sample.
+    pub(crate) slot: crate::payload::Slot,
     /// The zid of the direction it travelled, when the capture named it.
     pub(crate) sender: Option<&'a [u8]>,
     /// The capture's instant for its packet, in nanoseconds.
@@ -273,7 +281,8 @@ impl Judged {
         transfer: None,
     };
 
-    /// A sample whose key did not resolve, so no rule can be said to cover it.
+    /// A sample whose key did not resolve, so no rule can be said to cover it, or
+    /// whose frame was let go of before the judge read it.
     const UNDECIDED: Self = Self {
         words: None,
         #[cfg(feature = "dissect")]
@@ -504,6 +513,35 @@ impl E2eJudgements {
         );
     }
 
+    /// Name every judged record and every transfer's beginning by where `moves`
+    /// says its list stands now.
+    fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            judges_frames: _,
+            kept,
+            #[cfg(feature = "dissect")]
+            begun,
+            #[cfg(feature = "dissect")]
+                unnumbered: _,
+            #[cfg(feature = "dissect")]
+            cut,
+            #[cfg(feature = "dissect")]
+            ending,
+        } = self;
+        kept.rewrite_in_order(|record, _| *record = record.relisted(moves));
+        #[cfg(feature = "dissect")]
+        {
+            begun.rewrite_in_order(|_, met| met.list = moves.list(met.list));
+            for list in cut {
+                *list = moves.list(*list);
+            }
+            *ending = core::mem::take(ending)
+                .into_iter()
+                .map(|(list, last, number)| (moves.list(list), last, number))
+                .collect();
+        }
+    }
+
     /// Let go of the judgements of the rows of the list at `list` older than
     /// `first_held`, which no reader can ask for again.
     #[cfg(feature = "dissect")]
@@ -583,6 +621,22 @@ pub(crate) struct E2eJudging {
 }
 
 impl E2eJudging {
+    /// Name every list the judging keeps something of by where `moves` says it
+    /// stands now.
+    pub(crate) fn relist(&mut self, moves: &ListMoves) {
+        let Self {
+            rules: _,
+            frames,
+            pieces,
+            transfers,
+            kept,
+        } = self;
+        frames.relist(moves);
+        pieces.renumber_lists(|list| moves.list(list));
+        transfers.relist(moves);
+        Arc::make_mut(kept).relist(moves);
+    }
+
     /// A judging that has met no sample.
     pub(crate) fn new(rules: JudgingRules) -> Self {
         let judges_frames = rules.judges_frames();
@@ -667,6 +721,20 @@ impl E2eJudging {
 
     /// What one sample comes to: a piece, a frame, or neither.
     fn judged(&mut self, sample: &Sample<'_>) -> Judged {
+        if sample.slot == crate::payload::Slot::Retired {
+            // What a rule would have made of it is not known; that none covers
+            // its key is.
+            let covered = sample.keyexpr.is_none_or(|key| {
+                self.rules.profile_for(key).is_some()
+                    || self.rules.transfer_for(key).is_some()
+                    || self.rules.segment_for(SegmentKey::Resolved(key)).is_some()
+            });
+            return if covered {
+                Judged::UNDECIDED
+            } else {
+                Judged::NONE
+            };
+        }
         if let Some(piece) = self.piece(sample) {
             return piece;
         }
@@ -674,7 +742,7 @@ impl E2eJudging {
             return Judged::UNDECIDED;
         };
         let Some(message) = self.transfer(keyexpr, sample) else {
-            let payload = (!sample.elsewhere).then_some(sample.payload);
+            let payload = sample.slot.is_here().then_some(sample.payload);
             return self.frame(keyexpr, payload, sample);
         };
         let whole = message.whole.as_ref();
@@ -697,7 +765,7 @@ impl E2eJudging {
     /// What a sample under `keyexpr` is of a transfer, when its key is bound to
     /// a channel of one.
     fn transfer(&mut self, keyexpr: &str, sample: &Sample<'_>) -> Option<TransferMessage> {
-        if sample.elsewhere || sample.carrier != Carrier::Push {
+        if !sample.slot.is_here() || sample.carrier != Carrier::Push {
             return None;
         }
         let binding = self.rules.transfer_for(keyexpr)?;
@@ -722,7 +790,7 @@ impl E2eJudging {
     /// The judgement of a sample a segment rule's profile recognises as a
     /// piece, or `None` for one that is not a piece.
     fn piece(&mut self, sample: &Sample<'_>) -> Option<Judged> {
-        if self.rules.segments.is_empty() || sample.elsewhere {
+        if self.rules.segments.is_empty() || !sample.slot.is_here() {
             return None;
         }
         let (covering, key) = match (sample.keyexpr, sample.missed) {

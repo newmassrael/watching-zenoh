@@ -30,7 +30,7 @@ use crate::abi::{z_loaned_keyexpr_t, z_loaned_session_t, z_moved_bytes_t, z_move
 use crate::bytes::{delete_outbound, publish_outbound, take_outbound, take_payload};
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
-use crate::option_defaults::{image, preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::publisher::{
     congestion_of, priority_of, z_congestion_control_t, z_priority_t, zc_locality_t,
     ZC_LOCALITY_ANY, Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DATA,
@@ -287,21 +287,24 @@ unsafe fn resolve_delete_options(
 #[no_mangle]
 pub unsafe extern "C" fn z_put_options_default(this_: *mut z_put_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &PUT_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), PUT_DEFAULTS) };
 }
 
 /// The defaults [`z_put_options_default`] writes: a push's levels over null pointers and no
 /// express.
-static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&[
-    preset!(
-        z_put_options_t,
-        congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
-    ),
-    preset!(z_put_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    preset!(z_put_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
-    preset!(z_put_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
-]));
+const PUT_DEFAULTS: Defaults = defaults!(
+    z_put_options_t,
+    &[
+        preset!(
+            z_put_options_t,
+            congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
+        ),
+        preset!(z_put_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        preset!(z_put_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
+        preset!(z_put_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
+    ]
+);
 
 /// Fill in the default delete options (zenoh-c `z_delete_options_default`).
 ///
@@ -310,21 +313,24 @@ static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&[
 #[no_mangle]
 pub unsafe extern "C" fn z_delete_options_default(this_: *mut z_delete_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &DELETE_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), DELETE_DEFAULTS) };
 }
 
 /// The defaults [`z_delete_options_default`] writes: a push's levels over a null timestamp and
 /// no express.
-static DELETE_DEFAULTS: Defaults = Defaults::of::<z_delete_options_t>(image!(&[
-    preset!(
-        z_delete_options_t,
-        congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
-    ),
-    preset!(z_delete_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    preset!(z_delete_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
-    preset!(z_delete_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
-]));
+const DELETE_DEFAULTS: Defaults = defaults!(
+    z_delete_options_t,
+    &[
+        preset!(
+            z_delete_options_t,
+            congestion_control: z_congestion_control_t = Z_CONGESTION_CONTROL_DROP
+        ),
+        preset!(z_delete_options_t, priority: z_priority_t = Z_PRIORITY_DATA),
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        preset!(z_delete_options_t, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
+        preset!(z_delete_options_t, allowed_destination: zc_locality_t = ZC_LOCALITY_ANY),
+    ]
+);
 
 /// Publish `payload` on `key_expr` (zenoh-c `z_put`).
 ///
@@ -430,7 +436,7 @@ pub(crate) unsafe fn put_published(
         // build before the owned family shipped. A payload that is a chunk of
         // shared memory goes out as its descriptor on either (R3059).
         // SAFETY: the caller's contract for the handle.
-        let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr, held.engine_ref()) };
+        let wire = unsafe { crate::keyexpr::keyexpr_wire(key_expr, held.engine_ref()) };
         // A large plain payload the session copies into its provider, so that a peer that
         // negotiated shared memory is sent its descriptor.
         #[cfg(all(
@@ -441,7 +447,7 @@ pub(crate) unsafe fn put_published(
             return Ok(publish_promoted(
                 held.engine_ref(),
                 keyexpr,
-                mapping,
+                &wire,
                 handle,
                 &publish,
             ));
@@ -449,7 +455,7 @@ pub(crate) unsafe fn put_published(
         Ok(publish_outbound(
             held.engine_ref(),
             keyexpr,
-            mapping,
+            &wire,
             payload,
             &publish,
         ))
@@ -458,8 +464,7 @@ pub(crate) unsafe fn put_published(
 
 /// Publish a put whose payload the session copied into its provider, as the port publishes a
 /// buffer of shared memory: its descriptor to a face that negotiated shared memory, and its bytes
-/// to any other and to the session's own subscribers, under the declared id where the key was
-/// declared (`mapping`).
+/// to any other and to the session's own subscribers, named as `wire` says.
 #[cfg(all(
     feature = "zenoh-c-shared-memory",
     not(feature = "zenoh-c-no-unstable-api")
@@ -467,20 +472,14 @@ pub(crate) unsafe fn put_published(
 pub(crate) fn publish_promoted(
     engine: &crate::session::Engine,
     keyexpr: &str,
-    mapping: Option<wz_session_core::wire_id::ExprId>,
+    wire: &wz_capi_port::WireKey,
     handle: wz_session_core::extshm::ShmSendHandle,
     options: &PublishOptions,
 ) -> Result<usize, wz_capi_port::FanoutError> {
     // The session is stamped here, as `crate::bytes::publish_outbound` stamps a put of bytes.
     #[cfg(feature = "os-host")]
     let options = &*crate::session::own_publication(engine, options);
-    wz_capi_port::SessionApi::publish_shm_on_wire_all(
-        engine,
-        keyexpr,
-        &crate::bytes::wire_key(mapping),
-        handle,
-        options,
-    )
+    wz_capi_port::SessionApi::publish_shm_on_wire_all(engine, keyexpr, wire, handle, options)
 }
 
 /// Delete the data behind `key_expr` (zenoh-c `z_delete`).
@@ -549,8 +548,8 @@ pub(crate) unsafe fn delete_stated(
         let publish = stated_on(held.publication_options(keyexpr, publish), &statement);
         // The DEL half of the same aliasing choice — see `z_put`.
         // SAFETY: the caller's contract for the handle.
-        let mapping = unsafe { crate::keyexpr::keyexpr_mapping(key_expr, held.engine_ref()) };
-        match delete_outbound(held.engine_ref(), keyexpr, mapping, &publish) {
+        let wire = unsafe { crate::keyexpr::keyexpr_wire(key_expr, held.engine_ref()) };
+        match delete_outbound(held.engine_ref(), keyexpr, &wire, &publish) {
             Ok(_) => Z_OK,
             Err(why) => publish_refusal(why),
         }

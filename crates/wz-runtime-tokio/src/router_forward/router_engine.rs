@@ -27,16 +27,21 @@ impl RouterEngine for PlainLocks {
     type OffloadRefused = std::io::Error;
     #[cfg(feature = "router-multicast-faces")]
     type GroupTx = crate::multicast_pipeline::MulticastTxProducer;
+    /// A build whose accept loop joins no group hands its router none.
+    #[cfg(not(feature = "router-multicast-faces"))]
+    type GroupTx = core::convert::Infallible;
     type Runtime = crate::runtime_impl::TokioRuntime;
 
-    const REASSEMBLY_CHAIN_CAP: usize = crate::reassembly::REASSEMBLY_CHAIN_CAP;
-
     /// The process's reader, whose storage holds the default client set (the POSIX client)
-    /// unless the application replaced it. The router core's `transport-shm` is turned on by
-    /// this crate's alone, so the two agree on whether the engine names one.
-    #[cfg(feature = "transport-shm")]
+    /// unless the application replaced it.
+    #[cfg(all(wz_router_transport_shm, feature = "transport-shm"))]
     fn shm_resolver() -> std::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
         std::sync::Arc::new(wz_shm_host::shm_reader::ShmReaderResolver::global())
+    }
+
+    #[cfg(all(wz_router_transport_shm, not(feature = "transport-shm")))]
+    fn shm_resolver() -> std::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
+        std::sync::Arc::new(wz_router_core::shm_relay::NoSharedMemory)
     }
 
     #[cfg(feature = "router-multicast-faces")]
@@ -50,7 +55,15 @@ impl RouterEngine for PlainLocks {
         )
     }
 
-    #[cfg(feature = "transport-shm")]
+    #[cfg(not(feature = "router-multicast-faces"))]
+    fn group_push(
+        tx: &core::convert::Infallible,
+        _: wz_session_core::owned_send::OwnedSend,
+    ) -> bool {
+        match *tx {}
+    }
+
+    #[cfg(wz_router_transport_shm)]
     fn relay_holds(
         relay: &wz_router_core::shm_relay::ShmRelay<Self>,
     ) -> &dyn wz_session_core::extshm::ShmRelayHolds {

@@ -37,9 +37,8 @@ pub(super) struct RoomLink {
     /// What the router asked to be called when the link makes room, as a real writer's queue
     /// keeps it.
     waker: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// Whether an ask that waits (a blocking message's, with a time to wait) blocks until
-    /// [`Self::release`], as a writer's queue blocks the sender of a message that may not be
-    /// dropped. An ask that does not wait is answered by `full`, as before.
+    /// Whether an ask that waits (one with a time to wait, of a message that may be dropped or
+    /// not) blocks until [`Self::release`], as a writer's queue blocks its sender. An ask that does not wait is answered by `full`, as before.
     stalls: AtomicBool,
     /// Whether an ask is blocked now.
     waiting: AtomicBool,
@@ -144,22 +143,18 @@ impl BoxedLinkDriver for RoomLink {
         *self.waker.lock().expect("waker") = waker;
     }
     fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> RoomAnswer {
-        if self.stalls.load(Ordering::SeqCst) {
-            if let RoomWait::Block { wait_us } = wait {
-                if wait_us > 0 {
-                    self.waiting.store(true, Ordering::SeqCst);
-                    let (released, signal) = &self.released;
-                    let mut released = released.lock().expect("released");
-                    while !*released {
-                        released = signal.wait(released).expect("released");
-                    }
-                    self.waiting.store(false, Ordering::SeqCst);
-                    return RoomAnswer {
-                        room: LinkRoom::Free,
-                        waited_us: 1,
-                    };
-                }
+        if self.stalls.load(Ordering::SeqCst) && wait.wait_us() > 0 {
+            self.waiting.store(true, Ordering::SeqCst);
+            let (released, signal) = &self.released;
+            let mut released = released.lock().expect("released");
+            while !*released {
+                released = signal.wait(released).expect("released");
             }
+            self.waiting.store(false, Ordering::SeqCst);
+            return RoomAnswer {
+                room: LinkRoom::Free,
+                waited_us: 1,
+            };
         }
         let control_has_room =
             priority == Priority::Control && self.control_open.load(Ordering::SeqCst);
@@ -1587,19 +1582,24 @@ fn the_credit_stage_and_its_view_can_be_shared_between_threads() {
     >();
 }
 
-/// A put of the node's own session that may not be dropped waits for room without the tables.
-/// The route is made with the tables read, and the wait used to be made inside it, so that while a
-/// publisher waited for room (up to `wait_before_close`, 5 s) nothing could take the tables for
-/// writing: a face could not come up, a topology list could not be taken in, a dial that had
-/// completed could not be registered. With a publisher that puts without pause that was the whole
-/// time. The wait is the publisher's own now, made after the tables are released, and the node
-/// goes on while it waits.
+/// A put of the node's own session waits for room without the tables, one that may be dropped as one
+/// that may not. The route is made with the tables read, and while a publisher waits inside it (up
+/// to `wait_before_close`, or for each fragment of a droppable chain) nothing can take the tables
+/// for writing: a face cannot come up, a topology list cannot be taken in, a dial that has
+/// completed cannot be registered. Turned red by a `defers` that leaves either put its send
+/// inside the route.
 #[test]
-fn a_blocking_local_put_waits_for_room_without_the_tables() {
+fn a_local_put_waits_for_room_without_the_tables() {
+    for congestion in [CongestionControl::Block, CongestionControl::Drop] {
+        a_put_waits_for_room_without_the_tables(congestion);
+    }
+}
+
+fn a_put_waits_for_room_without_the_tables(congestion: CongestionControl) {
     let rig = Rig::new(true);
     rig.link.stall_waits();
     let mut options = PublishOptions::put();
-    options.qos = Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block));
+    options.qos = Some(QosLevel::DEFAULT.with_congestion(congestion));
 
     let mut node_went_on = false;
     std::thread::scope(|scope| {
@@ -1612,11 +1612,12 @@ fn a_blocking_local_put_waits_for_room_without_the_tables() {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
-        // The publisher is waiting for room. The node must still be able to write its tables.
+        // The publisher is waiting for room. The node must still be able to write its tables: a
+        // write is taken here, as a tick takes one only where a tree is due.
         let (done, finished) = std::sync::mpsc::channel();
         let fwd = &rig.fwd;
         let node = scope.spawn(move || {
-            fwd.tick();
+            drop(fwd.tables.write());
             let _ = done.send(());
         });
         node_went_on = finished.recv_timeout(Duration::from_secs(2)).is_ok();
@@ -1630,11 +1631,12 @@ fn a_blocking_local_put_waits_for_room_without_the_tables() {
     });
     assert!(
         node_went_on,
-        "the tick, which writes the tables, waited for a publisher that was waiting for room"
+        "a write of the tables waited for a publisher that was waiting for room \
+         ({congestion:?})"
     );
     assert!(
         rig.link.sent() > rig.baseline,
-        "the put left once the link had room: the wait was moved, not dropped"
+        "the put left once the link had room: the wait was moved, not dropped ({congestion:?})"
     );
 }
 

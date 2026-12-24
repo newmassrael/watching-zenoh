@@ -269,7 +269,8 @@ own rule names.
 
 - **L2** stays the size lane's (`size.md`). After L1 its resident gain is the executed code it takes:
   4 KiB a process for each page of the laid-out run it removes.
-- **L3** is carried, for the zenoh-pico preset, by the heap lanes' tables taken on use: the owner's
+- **L3** was carried, for the zenoh-pico preset, by the heap lanes' tables taken on use, which the
+  ruling of 2026-12-23 withdraws (`docs/size/steps/tables-at-open.md`): the owner's
   ruling of 2026-11-27 gives that preset the `on-use` storage, which `docs/size/steps/heap-native.md` N5 writes into
   its defconfig after R2 to R4. Its section 5 estimates, a pubsub pair: the session arena 160 to 0,
   the brk heap +12 to +24 (the state, the rows used, two batch buffers a link, the keys), and the read

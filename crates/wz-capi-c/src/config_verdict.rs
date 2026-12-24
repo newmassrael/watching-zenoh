@@ -48,8 +48,9 @@
 //! not meeting:
 //!
 //!   * `zc_config_to_string` renders `ConfigState` — EXACTLY the keys THIS
-//!     CALLER STATED, and nothing else. It is a round trip: what comes out
-//!     re-inserts identically. It is upstream's door and answers upstream's
+//!     CALLER STATED, and nothing else, but for the members upstream writes in
+//!     no document, its key material among them. It is a round trip: what comes
+//!     out re-inserts identically. It is upstream's door and answers upstream's
 //!     question.
 //!   * [`wz_capi_c_config_to_json5`] renders `ZenohNodeConfig` — the config a
 //!     STOCK ZENOH NODE would have been started with, every honoured key
@@ -264,11 +265,11 @@ pub(crate) unsafe fn node_config(
     let Some(state) = (unsafe { config_state(config as *mut z_loaned_config_t) }) else {
         return Err(Refusal::Door(DoorRefusal::NoConfig));
     };
-    let nested = state.render_nested().map_err(|why| match why {
+    let nested = state.read_nested().map_err(|why| match why {
         NestRefused::Conflict(conflict) => Refusal::Nest(conflict),
         NestRefused::NoRoom => Refusal::Door(DoorRefusal::NoRoom),
     })?;
-    ZenohNodeConfig::from_json5(&nested)
+    ZenohNodeConfig::from_json5(nested.expose())
         .map(|ingest| ingest.config)
         .map_err(Refusal::Ingest)
 }

@@ -19,13 +19,13 @@ generator of the Visual Studio installation the plan's toolset chooses (below), 
 compiler vcvarsall.bat sets up, configured on that installation; -Generator names another, and then
 CMake picks its installation.
 
-The plan also names the MSVC toolset, the version its cl states and the CMake version every build the
-size lane grades is made with (pico_windows_package.py MSVC_TOOLSET, MSVC_COMPILER and CMAKE_VERSION).
+The plan also names the MSVC toolset and the CMake version every build the size lane grades is made with
+(pico_windows_package.py MSVC_TOOLSET and CMAKE_VERSION).
 The installation built with is the one whose default toolset is that one, in full, whatever else the host has installed at other defaults for other
 work (on a host with Visual Studio 2022 for that, Build Tools 2026 beside it); vcvarsall.bat of that
 installation sets up the toolset (-vcvars_ver), and the CMake used must state that version. A host
-with no such installation, or another CMake, is refused before anything is built, and a cl that states
-another version than the plan's compiler before the reading is written. A host given a
+with no such installation, or another CMake, is refused before anything is built. The version its cl
+states is written in the reading, and the judge compares it with nothing built by another. A host given a
 plan by hand installs that CMake first on PATH with
 python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt.
 
@@ -59,7 +59,8 @@ Platform run, the single library without std of the width (x86 alike, with its a
   scp -r pc3-win:C:/wzsize/reading "$out/"
   python3 scripts/lib/pico_windows_package.py --size-judge "$zip" "$out/reading"
 
-The judge holds the two DLLs to one linker: a reference linked by another linker than the one that
+The judge holds the two DLLs to one compiler, by the record of the package's build the artifact holds
+beside the zip (inputs\), so this host's cl is the one the package was built with, and to one linker: a reference linked by another linker than the one that
 linked the package (MSBuild's own link.exe above all) is a finding and not a figure.
 
 The like-for-like verdict (pico_windows_package.py --size-features) builds wz's libraries, so it runs on
@@ -86,7 +87,7 @@ Remove-TypeData System.Array -ErrorAction SilentlyContinue
 $Utf8 = New-Object System.Text.UTF8Encoding $false
 $CRLF = [string][char]13 + [string][char]10
 $Q = '"'
-$PlanSchema = 'wz-pico-size-windows-plan/3'
+$PlanSchema = 'wz-pico-size-windows-plan/4'
 $ReadingSchema = 'wz-pico-size-windows-reading/2'
 
 function Fail([string]$why) {
@@ -241,10 +242,8 @@ if ($null -eq $planDoc.reference_switches -or $null -eq $planDoc.reference_cmake
     Fail 'the plan names no switches or CMake arguments of the reference'
 }
 $script:Toolset = "$($planDoc.msvc_toolset)"
-$compilerPin = "$($planDoc.msvc_compiler)"
 $cmakePin = "$($planDoc.cmake_version)"
 if ($script:Toolset -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "the plan names no MSVC toolset ('$script:Toolset')" }
-if ($compilerPin -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "the plan names no MSVC compiler ('$compilerPin')" }
 if ($cmakePin -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { Fail "the plan names no CMake version ('$cmakePin')" }
 
 if (-not (Test-Path -LiteralPath $Work)) { [void](New-Item -ItemType Directory -Path $Work) }
@@ -326,13 +325,6 @@ $maker = @($said | Where-Object { $_ -match '^cmake version' } | Select-Object -
 $linkerSaid = @($said | Where-Object { $_ -match '^LLD [0-9]' } | Select-Object -First 1)
 if ($linkerSaid.Count -ne 1) { Fail-WithLog "$Linker did not state its version as LLD does" $versionLog }
 if ($compiler.Count -ne 1 -or $maker.Count -ne 1) { Fail-WithLog 'the toolchain did not state its versions' $versionLog }
-# A row is compared by the compiler's version, which the toolset's name does not give, so a reading of
-# another one is not made.
-$banner = "$($compiler[0])".Trim()
-if ($banner -notmatch ('^Microsoft \(R\) C/C\+\+ Optimizing Compiler Version ' + [regex]::Escape($compilerPin) + ' for ')) {
-    Fail ("the toolset $script:Toolset states '$banner', not the plan's compiler ${compilerPin}: " +
-          'install the toolset whose cl states it, or move the pin and read the rows again')
-}
 
 # -- the reading ---------------------------------------------------------------------------------------
 

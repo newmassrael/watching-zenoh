@@ -413,8 +413,6 @@ fn stream_unit(wire: &[u8]) -> Vec<u8> {
 /// each carries its own chain fold, so a property of one is not a property of the
 /// other. This is the capture that reaches the stream loop's.
 pub fn stream_chain_sequence_capture(chains: usize) -> Vec<u8> {
-    const ISN: u32 = 1000;
-    const PORT: u16 = 43210;
     let record = push(sender_space(0, Some("chain/joined")), &[7u8; 8]);
     let split = record.len() / 2;
     let mut units = full_handshake()
@@ -432,6 +430,49 @@ pub fn stream_chain_sequence_capture(chains: usize) -> Vec<u8> {
             stream_unit(&fragment_wire(sn + 1, false, &record[split..])),
         ));
     }
+    stream_session_capture(&units)
+}
+
+/// One TCP session that carries `messages` Pushes of `payload` bytes each, one
+/// after the other, every one in as many fragments as a stream's two-byte length
+/// asks for: the traffic of an application whose messages are far larger than a
+/// batch. Every message completes its chain and decodes, under a chain ceiling
+/// (`DissectionLimits::chain_bytes`) that admits it.
+pub fn large_message_stream_capture(messages: usize, payload: usize) -> Vec<u8> {
+    message_stream_capture_in_pieces(messages, &alloc::vec![7u8; payload], LARGEST_PIECE)
+}
+
+/// What one fragment of [`large_message_stream_capture`] carries, inside the
+/// 65,535 bytes a unit's length can say.
+pub const LARGEST_PIECE: usize = 60_000;
+
+/// [`large_message_stream_capture`] of a payload the caller made, every fragment
+/// carrying `piece` bytes of the message: two captures of as many rows can so
+/// carry payloads of different sizes.
+pub fn message_stream_capture_in_pieces(messages: usize, payload: &[u8], piece: usize) -> Vec<u8> {
+    let record = push(sender_space(0, Some("large/message")), payload);
+    let mut units: Vec<(bool, Vec<u8>)> = full_handshake()
+        .into_iter()
+        .map(|(from_low, wire)| (from_low, stream_unit(&wire)))
+        .collect();
+    let pieces = record.len().div_ceil(piece);
+    for message in 0..messages {
+        for (at, carried) in record.chunks(piece).enumerate() {
+            let sn = (message * pieces + at) as u64;
+            units.push((
+                true,
+                stream_unit(&fragment_wire(sn, at + 1 < pieces, carried)),
+            ));
+        }
+    }
+    stream_session_capture(&units)
+}
+
+/// The Ethernet pcap of one TCP session whose segments are `units`, each
+/// `(from_low, bytes)`, a millisecond apart.
+fn stream_session_capture(units: &[(bool, Vec<u8>)]) -> Vec<u8> {
+    const ISN: u32 = 1000;
+    const PORT: u16 = 43210;
     // Each direction's sequence number advances by what that direction sent.
     let (mut low, mut high) = (ISN, ISN);
     let packets: Vec<Vec<u8>> = units
@@ -460,8 +501,6 @@ pub fn stream_chain_sequence_capture(chains: usize) -> Vec<u8> {
 /// of 65,536 and well inside a raised one. The joined bytes are no message a
 /// decoder reads; what the capture answers is whether the chain completes.
 pub fn oversized_chain_stream_capture() -> Vec<u8> {
-    const ISN: u32 = 1000;
-    const PORT: u16 = 43210;
     let piece = alloc::vec![0x5Au8; 40_000];
     let mut units: Vec<(bool, Vec<u8>)> = full_handshake()
         .into_iter()
@@ -469,26 +508,7 @@ pub fn oversized_chain_stream_capture() -> Vec<u8> {
         .collect();
     units.push((true, stream_unit(&fragment_wire(0, true, &piece))));
     units.push((true, stream_unit(&fragment_wire(1, false, &piece))));
-    let (mut low, mut high) = (ISN, ISN);
-    let packets: Vec<Vec<u8>> = units
-        .iter()
-        .map(|(from_low, unit)| {
-            let next = if *from_low { &mut low } else { &mut high };
-            let seq = *next;
-            *next += unit.len() as u32;
-            if *from_low {
-                tcp_segment(LOW, PORT, HIGH, 7447, seq, unit)
-            } else {
-                tcp_segment(HIGH, 7447, LOW, PORT, seq, unit)
-            }
-        })
-        .collect();
-    let refs: Vec<(u32, u32, &[u8])> = packets
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (0u32, (i as u32) * 1_000, p.as_slice()))
-        .collect();
-    crate::pcap::write(crate::link::LINKTYPE_ETHERNET, &refs)
+    stream_session_capture(&units)
 }
 
 /// When the segment that fills a gap arrives, in

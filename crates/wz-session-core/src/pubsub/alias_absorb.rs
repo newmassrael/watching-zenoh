@@ -12,6 +12,7 @@ use crate::id_map::{key_text_within, PeerAliasRow, PeerIds};
 use crate::transport_profile::owned::DeclareOwnedVariant;
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::resolve_declared_keyexpr_into_over;
+use crate::wireexpr_resolve::KeyexprOut;
 
 impl<P: Storage> SubscriberPeer<P> {
     /// R121d — absorb a `Declare` envelope's inner body so the
@@ -40,6 +41,7 @@ impl<P: Storage> SubscriberPeer<P> {
         keys: &P::Keys,
         body: &DeclareOwnedVariant,
         own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
+        out: KeyexprOut<'_>,
     ) {
         match body {
             DeclareOwnedVariant::CodecZenohDeclKexpr(d) => {
@@ -63,18 +65,13 @@ impl<P: Storage> SubscriberPeer<P> {
                 // `WireexprLocal` (peer's-space) arm and a zenoh peer's scope —
                 // which names an id WE declared — resolved to nothing.
                 //
-                // S9a — resolved into a bounded buffer and bound from it, so
+                // S9a — resolved into `out` and bound from it, so
                 // the fixed backing does the whole absorb without the heap.
-                let mut frame = Default::default();
                 let literal = match resolve_declared_keyexpr_into_over(
                     &d.keyexpr.body,
                     self.naming.spaces(keys),
                     own,
-                    crate::wireexpr_resolve::ComposeRoom::buffer(
-                        &mut self.compose,
-                        keys,
-                        &mut frame,
-                    ),
+                    out,
                 ) {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
@@ -140,8 +137,8 @@ impl<P: Storage> SubscriberPeer<P> {
     /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same two arms by the same rules, over the
     /// declaration as it is decoded where its frame lies. The keyexpr a `DeclKexpr`
     /// declares is resolved by the one rule both forms share
-    /// ([`crate::wireexpr_resolve::resolve_declared_keyexpr_view`]), into a
-    /// bounded buffer, so the slot profile absorbs an alias without the heap and
+    /// ([`crate::wireexpr_resolve::resolve_declared_keyexpr_view`]), into
+    /// `out`, so the slot profile absorbs an alias without the heap and
     /// without the owned `DeclareOwned` it could not build. Every other arm is
     /// another registry's, as in the owned form. The alias is bound and unbound under
     /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
@@ -153,6 +150,7 @@ impl<P: Storage> SubscriberPeer<P> {
         body: &wz_codecs::declare::DeclareViewVariant<'_>,
         own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
+        out: KeyexprOut<'_>,
     ) {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         match body {
@@ -171,16 +169,11 @@ impl<P: Storage> SubscriberPeer<P> {
                     self.naming.count_alias_refused(keys);
                     return;
                 }
-                let mut frame = Default::default();
                 let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                     &d.keyexpr.body,
                     self.naming.spaces(keys).from_sender(sender),
                     own,
-                    crate::wireexpr_resolve::ComposeRoom::buffer(
-                        &mut self.compose,
-                        keys,
-                        &mut frame,
-                    ),
+                    out,
                 ) {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
@@ -283,5 +276,77 @@ impl<P: Storage> PeerNaming<P> {
                 crate::row_pool::PeerSlot::Aliases,
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::SubscriberPeer;
+    use crate::bounded::InlineKeys;
+    use wz_codecs::lent::{
+        DeclKexpr, DeclareVariant, UndeclKexpr, Wireexpr, WireexprLocal, WireexprVariant,
+    };
+
+    /// Take `body`, as a peer's `Declare` carries it, into the side's alias table.
+    fn absorb(
+        peer: &mut SubscriberPeer<crate::bounded::Profile>,
+        keys: &InlineKeys,
+        body: DeclareVariant<'_>,
+    ) {
+        let body = body
+            .try_into_owned_in::<crate::transport_profile::TransportStorage>()
+            .unwrap();
+        peer.absorb_declare(
+            keys,
+            &body,
+            None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
+    }
+
+    /// The declaration of `id` as the whole key `key`.
+    fn declared(id: u64, key: &str) -> DeclareVariant<'_> {
+        DeclareVariant::CodecZenohDeclKexpr(DeclKexpr {
+            id,
+            keyexpr: Wireexpr {
+                body: WireexprVariant::WireexprLocal(WireexprLocal {
+                    id: 0,
+                    suffix_len: Some(key.len() as u64).into(),
+                    suffix: Some(sce_forge_runtime::codec::Text::try_from(key).unwrap()).into(),
+                }),
+            },
+            ..Default::default()
+        })
+    }
+
+    /// A peer's alias is bound by its declaration, replaced by another of the same id and gone
+    /// with its undeclaration, which touches no other. Turned red by a write of the table that
+    /// lands on another row or leaves one behind.
+    #[test]
+    fn a_peers_alias_is_bound_replaced_and_unbound_in_its_table() {
+        let keys = InlineKeys;
+        let mut peer = SubscriberPeer::new();
+        absorb(&mut peer, &keys, declared(7, "home/a"));
+        absorb(&mut peer, &keys, declared(8, "home/b"));
+        absorb(&mut peer, &keys, declared(7, "home/c"));
+        assert_eq!(peer.alias_count(&keys), 2, "a redeclared id takes no row");
+        assert_eq!(
+            peer.resolve_inbound_mapping(&keys, 7).as_deref(),
+            Some("home/c")
+        );
+        absorb(
+            &mut peer,
+            &keys,
+            DeclareVariant::CodecZenohUndeclKexpr(UndeclKexpr {
+                id: 7,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(peer.alias_count(&keys), 1);
+        assert_eq!(peer.resolve_inbound_mapping(&keys, 7), None);
+        assert_eq!(
+            peer.resolve_inbound_mapping(&keys, 8).as_deref(),
+            Some("home/b")
+        );
     }
 }

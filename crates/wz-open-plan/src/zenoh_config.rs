@@ -131,6 +131,7 @@ pub use wz_routing_graph::{AutoConnectStrategies, AutoConnectStrategy};
 use core::num::NonZeroU16;
 use wz_routing_graph::Zid;
 pub use wz_routing_graph::{link_weights_from_config, DuplicateLinkWeight, TransportWeight};
+use wz_session_core::endpoint::ShownEndpoint;
 use wz_session_core::json::escape_into;
 use wz_session_core::json5::{number_as_u64, Json5Value};
 use wz_session_core::limit_binding::{LimitValue, Quota, UNBOUNDED};
@@ -240,7 +241,8 @@ impl EndpointList {
     }
 }
 
-/// A reason a topology cannot work, stated before anything is started.
+/// A reason a topology cannot work, stated before anything is started. An endpoint in it is as the
+/// document gives it but for its secrets, which it holds as [`ShownEndpoint`] shows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigDefect {
     /// An endpoint with no `<proto>/<address>` split at all.
@@ -780,12 +782,12 @@ pub fn validate_labelled_topology(
     // does not parse is named rather than dropped: dropping it would widen
     // nothing while the operator believes it did.
     let mut outside: Vec<(String, EndpointFace)> = Vec::new();
+    // Every endpoint a verdict names is held as it is shown, since a verdict is what gets printed.
     for endpoint in external {
+        let shown = ShownEndpoint(endpoint).to_string();
         match EndpointFace::of(endpoint) {
-            Some(face) => outside.push((endpoint.clone(), face)),
-            None => out.push(TopologyDefect::MalformedExternalListener {
-                endpoint: endpoint.clone(),
-            }),
+            Some(face) => outside.push((shown, face)),
+            None => out.push(TopologyDefect::MalformedExternalListener { endpoint: shown }),
         }
     }
     // A declaration the set already answers is reported against the node that
@@ -842,12 +844,12 @@ pub fn validate_labelled_topology(
             if reached {
                 externally_answered.push(ExternallyAnswered {
                     node: name.clone(),
-                    endpoint: endpoint.clone(),
+                    endpoint: ShownEndpoint(endpoint).to_string(),
                 });
             } else {
                 out.push(TopologyDefect::DanglingConnectTarget {
                     node: name.clone(),
-                    endpoint: endpoint.clone(),
+                    endpoint: ShownEndpoint(endpoint).to_string(),
                 });
             }
         }
@@ -885,7 +887,7 @@ pub fn validate_labelled_topology(
                         claimants.push(index);
                     }
                 }
-                None => seen.push((face, endpoint.clone(), vec![index])),
+                None => seen.push((face, ShownEndpoint(endpoint).to_string(), vec![index])),
             }
         }
     }
@@ -975,7 +977,7 @@ pub struct AdminspaceConfig {
 }
 
 // Held where every reader of a credential reaches it, the document's typed form among them.
-pub use crate::secret_text::SecretText;
+pub use crate::secret_text::{EndpointTexts, SecretText};
 
 /// The topology-and-transport subset of a stock zenoh node's config.
 ///
@@ -998,9 +1000,9 @@ pub struct ZenohNodeConfig {
     /// `mode`.
     pub mode: WhatAmI,
     /// `listen/endpoints`.
-    pub listen: Vec<String>,
+    pub listen: EndpointTexts,
     /// `connect/endpoints`.
-    pub connect: Vec<String>,
+    pub connect: EndpointTexts,
     /// `scouting/multicast/enabled`.
     pub multicast_scouting: bool,
     /// R2567 — `transport/auth/usrpwd/dictionary_file`, the responder-side
@@ -1044,7 +1046,7 @@ pub struct ZenohNodeConfig {
     /// accepts.
     pub pubkey_public_key_pem: Option<String>,
     /// R2627 — `transport/auth/pubkey/private_key_pem`. See `pubkey_public_key_pem`.
-    pub pubkey_private_key_pem: Option<String>,
+    pub pubkey_private_key_pem: Option<SecretText>,
     /// R2627 — `transport/auth/pubkey/public_key_file`. See `pubkey_public_key_pem`.
     pub pubkey_public_key_file: Option<String>,
     /// R2627 — `transport/auth/pubkey/private_key_file`. See `pubkey_public_key_pem`.
@@ -1612,8 +1614,8 @@ impl Default for ZenohNodeConfig {
             // resolves to, and [`LIBRARY_DEFAULT_MODE`] is where that fact is
             // graded against upstream.
             mode: LIBRARY_DEFAULT_MODE,
-            listen: Vec::new(),
-            connect: Vec::new(),
+            listen: EndpointTexts::default(),
+            connect: EndpointTexts::default(),
             multicast_scouting: true,
             // R2567 — absent, which is upstream's default too: `UsrPwdConf`'s
             // dictionary_file is an `Option` with no default path, and a node
@@ -1808,7 +1810,7 @@ impl ZenohNodeConfig {
     pub fn pubkey_pem_config(&self) -> crate::pubkey_pem::PubKeyPemConfig<'_> {
         crate::pubkey_pem::PubKeyPemConfig {
             public_key_pem: self.pubkey_public_key_pem.as_deref(),
-            private_key_pem: self.pubkey_private_key_pem.as_deref(),
+            private_key_pem: self.pubkey_private_key_pem.as_ref().map(SecretText::expose),
             public_key_file: self.pubkey_public_key_file.as_deref(),
             private_key_file: self.pubkey_private_key_file.as_deref(),
         }
@@ -1890,19 +1892,19 @@ impl ZenohNodeConfig {
             for endpoint in endpoints {
                 match endpoint.split_once('/') {
                     None => out.push(ConfigDefect::MalformedEndpoint {
-                        endpoint: endpoint.clone(),
+                        endpoint: ShownEndpoint(endpoint).to_string(),
                         list,
                     }),
                     Some((proto, _)) => {
                         if !ZENOH_LINK_PROTOCOLS.contains(&proto) {
                             out.push(ConfigDefect::UnknownProtocol {
-                                endpoint: endpoint.clone(),
-                                protocol: String::from(proto),
+                                endpoint: ShownEndpoint(endpoint).to_string(),
+                                protocol: ShownEndpoint(proto).to_string(),
                                 list,
                             });
                         } else if compiled_in_schemes.is_some_and(|s| !s.contains(&proto)) {
                             out.push(ConfigDefect::ProtocolNotCompiledIn {
-                                endpoint: endpoint.clone(),
+                                endpoint: ShownEndpoint(endpoint).to_string(),
                                 protocol: String::from(proto),
                                 list,
                             });
@@ -1914,7 +1916,7 @@ impl ZenohNodeConfig {
         for (i, endpoint) in self.listen.iter().enumerate() {
             if self.listen[..i].contains(endpoint) {
                 out.push(ConfigDefect::DuplicateListenEndpoint {
-                    endpoint: endpoint.clone(),
+                    endpoint: ShownEndpoint(endpoint).to_string(),
                 });
             }
         }
@@ -8462,8 +8464,10 @@ impl ZenohNodeConfig {
         source: &str,
         reading: ConfigReading,
     ) -> Result<ZenohConfigIngest, ConfigIngestError> {
-        let mut doc = wz_session_core::json5::parse(source).map_err(ConfigIngestError::Syntax)?;
-        let Json5Value::Object(members) = &mut doc else {
+        let mut doc = crate::secret_text::WipedDocument(
+            wz_session_core::json5::parse(source).map_err(ConfigIngestError::Syntax)?,
+        );
+        let Json5Value::Object(members) = &mut doc.0 else {
             return Err(ConfigIngestError::NotAnObject);
         };
         // wz's own member is no key of zenoh's: it is taken out before the boundary below, which
@@ -8531,7 +8535,7 @@ impl ZenohNodeConfig {
             ModeRead::Value(v) => {
                 // The limits the `zext` member resolved above bound the list.
                 admit_connect_list(v.len(), &out.policies.limits.runtime)?;
-                out.connect = v;
+                out.connect = v.into();
                 named.push("connect/endpoints");
             }
             ModeRead::ForOtherModes => other_modes.push("connect/endpoints"),
@@ -8587,7 +8591,7 @@ impl ZenohNodeConfig {
             EndpointElements::Strings,
         )? {
             ModeRead::Value(v) => {
-                out.listen = v;
+                out.listen = v.into();
                 named.push("listen/endpoints");
             }
             ModeRead::ForOtherModes => other_modes.push("listen/endpoints"),
@@ -8697,7 +8701,7 @@ impl ZenohNodeConfig {
             "transport/auth/pubkey/private_key_pem",
             "an RSA private key as PKCS#1 PEM text",
         )? {
-            out.pubkey_private_key_pem = Some(v);
+            out.pubkey_private_key_pem = Some(SecretText::new(v));
             named.push("transport/auth/pubkey/private_key_pem");
         }
         if let Some(v) = want_string(
@@ -10642,6 +10646,50 @@ mod tests {
         assert!(c.validate().is_empty(), "{:?}", c.validate());
     }
 
+    /// No verdict on a document, and no print of it, holds a key an endpoint's config states.
+    /// Turned red by any of the endpoints a defect is made with taken as it stands.
+    #[test]
+    fn no_verdict_and_no_print_holds_an_endpoints_key() {
+        const KEY: &str = "0badc0de";
+        let keyed = |endpoint: &str| format!("{endpoint}#psk={KEY}");
+        let node = ZenohNodeConfig {
+            id: Some(String::from("A")),
+            ..Default::default()
+        }
+        .listening_on(keyed("no-slash"))
+        .listening_on(format!("bad#psk={KEY}/x"))
+        .listening_on(keyed("tls/10.0.0.1:1"))
+        .listening_on(keyed("tls/10.0.0.1:1"))
+        .connecting_to(keyed("tls/10.0.0.9:1"))
+        .connecting_to(keyed("tls/10.0.0.8:1"));
+        let other = ZenohNodeConfig {
+            id: Some(String::from("B")),
+            ..Default::default()
+        }
+        .listening_on(keyed("tls/10.0.0.1:1"));
+
+        let mut verdicts = vec![format!("{node:?}")];
+        let own = node.validate_for_build(Some(&["tcp"]));
+        assert_eq!(own.len(), 7, "{own:?}");
+        verdicts.extend(own.iter().map(|d| format!("{d:?} {d}")));
+        let topology = validate_topology_with_external(
+            &[node, other],
+            &[
+                keyed("tls/10.0.0.8:1"),
+                keyed("tls/10.0.0.1:1"),
+                keyed("tls/10.0.0.7:1"),
+                keyed("nowhere"),
+            ],
+        );
+        assert_eq!(topology.externally_answered.len(), 1, "{topology:?}");
+        assert_eq!(topology.defects.len(), 5, "{topology:?}");
+        verdicts.push(format!("{topology:?}"));
+        for verdict in verdicts {
+            assert!(!verdict.contains(KEY), "{verdict}");
+            assert!(verdict.contains("bytes>"), "{verdict}");
+        }
+    }
+
     #[test]
     fn the_validator_names_each_defect() {
         let c = ZenohNodeConfig {
@@ -11125,6 +11173,20 @@ mod tests {
         );
     }
 
+    /// A width of a sequence number other than the build's default that its domain allows, or the
+    /// default where the domain is that one width.
+    fn a_chosen_width() -> wz_session_core::policy::SnResolution {
+        use wz_session_core::policy::SnResolution;
+        use wz_session_core::policy_binding::PolicyValue;
+        SnResolution::WIDTHS
+            .into_iter()
+            .find(|width| {
+                *width != <SnResolution as PolicyValue>::DEFAULT
+                    && <SnResolution as PolicyValue>::DOMAIN.contains(*width)
+            })
+            .unwrap_or(<SnResolution as PolicyValue>::DEFAULT)
+    }
+
     /// The emit and the ingest are inverses over [`HONOURED_CONFIG_KEYS`].
     ///
     /// This is the property that keeps the two directions from drifting: a
@@ -11145,7 +11207,7 @@ mod tests {
                 mode: WhatAmI::Router,
                 batch_size: 4096,
                 lease_ms: 7000,
-                sn_resolution: wz_session_core::policy::SnResolution::Bits8,
+                sn_resolution: a_chosen_width(),
                 tx_queue: wz_session_core::session_init_params::TxQueueConf {
                     batching: false,
                     allocation: wz_session_core::link::QueueAllocation::Init,
@@ -11246,9 +11308,15 @@ mod tests {
     /// does not actually consult would report itself honoured while doing
     /// nothing — the exact failure the ignored list exists to prevent. Each
     /// key is driven to a value that differs from the default and the ingest
-    /// is required to move.
+    /// is required to move. A probe that states a value the build's domain of the
+    /// key's policy leaves out is refused at the key by that value, which only a
+    /// reader of the key can do.
     #[test]
     fn every_honoured_key_is_actually_read() {
+        use wz_session_core::policy::SnResolution;
+        use wz_session_core::policy_binding::PolicyValue;
+        const WIDTH_KEY: &str = "transport/link/tx/sequence_number_resolution";
+        const WIDTH: SnResolution = SnResolution::Bits16;
         let cases = HONOURED_KEY_PROBES;
         // The case list IS the table, so a key added to one and not the other
         // fails here rather than going unmeasured. R2230 widened the table to
@@ -11274,6 +11342,17 @@ mod tests {
                             if path == key && *named == capability
                     ),
                     "{key} is out of this build and its fixture states an instruction: {refused:?}"
+                );
+                continue;
+            }
+            if *key == WIDTH_KEY && !<SnResolution as PolicyValue>::DOMAIN.contains(WIDTH) {
+                assert_eq!(
+                    ZenohNodeConfig::from_json5(doc).err(),
+                    Some(ConfigIngestError::OutOfRange {
+                        path: WIDTH_KEY,
+                        value: WIDTH.zenoh_name().into(),
+                    }),
+                    "{key} states a width out of this build's domain"
                 );
                 continue;
             }
@@ -13576,7 +13655,12 @@ mod tests {
         assert!(ingest.ignored.is_empty(), "{:?}", ingest.ignored);
         let c = &ingest.config;
         assert_eq!(c.pubkey_public_key_pem.as_deref(), Some("PUB-PEM"));
-        assert_eq!(c.pubkey_private_key_pem.as_deref(), Some("PRI-PEM"));
+        assert_eq!(
+            c.pubkey_private_key_pem.as_ref().map(SecretText::expose),
+            Some("PRI-PEM")
+        );
+        let printed = format!("{c:?}");
+        assert!(!printed.contains("PRI-PEM"), "{printed}");
         assert_eq!(c.pubkey_public_key_file.as_deref(), Some("/pub.pem"));
         assert_eq!(c.pubkey_private_key_file.as_deref(), Some("/pri.pem"));
 
@@ -15677,24 +15761,31 @@ mod wz_member_tests {
     }
 
     /// The document's key ids are read into the node with its policies, and the export reads
-    /// back to the same key ids.
+    /// back to the same key ids. The endpoint's key-wire form is one the build's domain allows:
+    /// the literal one, or the build's default where the domain leaves it out.
     #[cfg(feature = "shared-key-ids")]
     #[test]
     fn the_key_ids_of_the_member_are_read_and_exported_again() {
         use wz_session_core::policy::KeyWireForm;
-        use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
+        use wz_session_core::shared_key_ids::{form_in_domain, KeyIds, KeyIdsAtOpen};
 
-        let read = ZenohNodeConfig::from_json5(
-            r#"{ mode: "peer", zext: { "key-ids": {
-                dictionary: [ { id: 41, key: "lab/rig/alpha" }, { id: 40, key: "lab/rig" } ],
-                links: [ { locator: "tcp/192.0.2.7:7447", form: "literal" } ] } } }"#,
-        )
+        let form = if form_in_domain(KeyWireForm::Literal) {
+            KeyWireForm::Literal
+        } else {
+            <KeyWireForm as PolicyValue>::DEFAULT
+        };
+        let read = ZenohNodeConfig::from_json5(&format!(
+            r#"{{ mode: "peer", zext: {{ "key-ids": {{
+                dictionary: [ {{ id: 41, key: "lab/rig/alpha" }}, {{ id: 40, key: "lab/rig" }} ],
+                links: [ {{ locator: "tcp/192.0.2.7:7447", form: "{}" }} ] }} }} }}"#,
+            form.id()
+        ))
         .expect("the member reads");
         let expected = KeyIdsAtOpen {
             ids: Some(std::sync::Arc::new(
                 KeyIds::new([(40, "lab/rig"), (41, "lab/rig/alpha")]).expect("valid"),
             )),
-            links: vec![("tcp/192.0.2.7:7447".to_owned(), KeyWireForm::Literal)],
+            links: vec![("tcp/192.0.2.7:7447".to_owned(), form)],
         };
         assert_eq!(read.config.key_ids, expected);
         assert_eq!(
@@ -15740,7 +15831,10 @@ mod wz_member_tests {
         }
     }
 
-    /// A build without the capability refuses the member by name and opens nothing on it.
+    /// A build without the capability refuses the member by name and opens nothing on it. Which
+    /// capability the refusal names is the session core's reading: the key-wire forms, which read
+    /// the member, where the build has none of them, and the dictionary where it has the forms
+    /// alone.
     #[cfg(not(feature = "shared-key-ids"))]
     #[test]
     fn a_key_ids_member_is_refused_by_a_build_without_the_capability() {
@@ -15752,10 +15846,15 @@ mod wz_member_tests {
             matches!(error, ConfigIngestError::PoliciesRefused { .. }),
             "{error:?}"
         );
+        let error = error.to_string();
         assert!(
-            error
-                .to_string()
-                .contains("a build without the `shared-key-ids` capability"),
+            error.contains(
+                "`zext/key-ids`, which a build without the `key-wire-forms` capability does not \
+                 read"
+            ) || error.contains(
+                "`zext/key-ids/dictionary`, which a build without the `shared-key-ids` \
+                 capability does not read"
+            ),
             "{error}"
         );
     }

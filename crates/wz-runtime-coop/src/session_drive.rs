@@ -637,7 +637,8 @@ pub struct LinkWait {
     pub face: u16,
     /// Whether the entry's input is read by the session's own turn and by no face's step or port
     /// (`Self::for_turn`): a wait that finds it ready owes the session that turn, named so with
-    /// no search of what the session waits on. Held in the room the flags leave, as `port` is.
+    /// no search of what the session waits on. Beside a face it is the answer of the dial under
+    /// way in that face's row (`Self::for_dial`). Held in the room the flags leave, as `port` is.
     pub owes_turn: bool,
 }
 
@@ -662,6 +663,22 @@ impl LinkWait {
             owes_turn: true,
             ..Self::input(on)
         }
+    }
+
+    /// This wait as the one for the answer of the dial under way in the face row `row`
+    /// ([`PendingDial::answer_wait`]): a wait that finds it ready owes the dial a look, and the
+    /// face, which has no link yet, no step.
+    #[must_use]
+    pub fn for_dial(self, row: usize) -> Self {
+        Self {
+            owes_turn: true,
+            ..self.of_face(row)
+        }
+    }
+
+    /// Whether the entry waits for the answer of a dial under way ([`Self::for_dial`]).
+    pub const fn answers_dial(&self) -> bool {
+        self.owes_turn && self.face != 0
     }
 
     /// A wait for the input of `on` or for room on it.
@@ -712,8 +729,8 @@ impl LinkWait {
         }
     }
 
-    /// The row of the face whose input the entry waits on (`Self::of_face`), none for an entry
-    /// of a port, a wake or a dial.
+    /// The row of the face the entry is named by, whose input it waits on (`Self::of_face`) or whose
+    /// dial's answer (`Self::for_dial`), none for an entry of a port or a wake.
     pub fn face_row(&self) -> Option<usize> {
         self.face.checked_sub(1).map(usize::from)
     }
@@ -766,7 +783,23 @@ pub const LOOK_US: u64 = 1_000;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 #[inline]
 pub fn wait_ms(timeout_us: u64) -> u32 {
-    u32::try_from(timeout_us.div_ceil(1_000)).unwrap_or(u32::MAX)
+    // Rounded up by the sum: a quotient and its remainder are two divisions for one answer, and a
+    // bound the sum stops short of is past a `u32` either way.
+    u32::try_from(timeout_us.saturating_add(999) / 1_000).unwrap_or(u32::MAX)
+}
+
+/// What an entry holds to read, as its stack tells it without a wait ([`LinkWaits::holds`]). An
+/// entry its stack has no word on is no entry that holds something: read so, a session over the
+/// system's sockets would turn each row and make each receive call at every step.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkHolds {
+    /// Nothing to read.
+    Nothing,
+    /// Something to read, which the next read of the link takes.
+    Something,
+    /// The stack keeps no word of it: only a wait finds out.
+    Untold,
 }
 
 /// The waits of one stack's links, made by a thread that does not drive them and with nothing of
@@ -876,6 +909,35 @@ pub trait LinkWaits: Send + Sync {
     fn any_ready(&self, on: &[LinkWait]) -> bool {
         let _ = on;
         true
+    }
+
+    /// Whether this stack ever tells what an entry holds ([`Self::holds`]): a session over one
+    /// that never does leaves the asking out of its build. The provided form never does.
+    const TELLS: bool = false;
+
+    /// What `on`, a link, a port or an opening of this stack's, holds to read now, told with no
+    /// lock, no call of the system's and no wake kept. What came to it before the look is seen by
+    /// it, and stays to be seen until a read left `on` with nothing, so a session that looks at
+    /// every step misses nothing that comes between two looks. [`LinkHolds::Untold`] for an entry
+    /// the stack has no word of its own on, which only a wait finds out; the provided form's
+    /// answer, and one a stack gives an entry for as long as it stands.
+    fn holds(&self, on: WaitOn) -> LinkHolds {
+        let _ = on;
+        LinkHolds::Untold
+    }
+
+    /// The bits of [`Self::marks`] that say `on` holds something ([`Self::holds`]), for as long as
+    /// `on` stands; `None` for an entry this stack marks in no word, the provided form's answer.
+    fn mark_of(&self, on: WaitOn) -> Option<u32> {
+        let _ = on;
+        None
+    }
+
+    /// What every link of this stack's holds, one word read once: a link whose bits
+    /// ([`Self::mark_of`]) are clear holds nothing, as [`Self::holds`] tells it. A bit may be shared,
+    /// so one that is set has its link asked. The provided form marks none.
+    fn marks(&self) -> u32 {
+        0
     }
 
     /// A readiness set of this stack's, made for one thread that owns some of a session's links
@@ -3231,27 +3293,6 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = cells;
     }
 
-    /// Whether a stream dial the stack begins from now on is left under way, asked at each step
-    /// for its connection ([`Self::begin_initiator`]), or connects and waits for its connection
-    /// in the call that begins it, as zenoh-pico's open does: the `dial-in-flight` policy of the
-    /// session the links serve, told before the session dials. A stack told nothing leaves its
-    /// dials under way. The default ignores it, as a stack whose dials do not wait does.
-    #[cfg(feature = "dial-in-flight")]
-    fn dial_in_flight(&mut self, in_flight: bool) {
-        let _ = in_flight;
-    }
-
-    /// The longest, in milliseconds, a stream dial the stack makes in the call that begins it
-    /// waits for its connection from now on: the time the session the links serve gives one
-    /// endpoint, told before the session dials, so a host that drops the dial holds the call no
-    /// longer than the session would wait for it, in a build without `dial-in-flight` and under
-    /// that policy off alike. A dial left under way is held to the same time by the session that
-    /// asks it. A stack told nothing waits as its dial does. The default ignores it, as a stack
-    /// whose dials do not wait does.
-    fn hold_dials_to(&mut self, wait_ms: u64) {
-        let _ = wait_ms;
-    }
-
     /// Whether every stream link the stack makes from now on, dialled or taken off a port, reads a
     /// handshake message longer than its buffer through, the extensions its session does not run
     /// passed over ([`StreamFlow::read_handshakes_through`]), or ends on it as zenoh-pico's link
@@ -3460,16 +3501,14 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         peer: crate::stream_link::DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
+        begun: &mut crate::dial::Begun<Self::Dial>,
         place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<
-        crate::dial::Begun<DialBegun<Self::Dial>>,
-        wz_session_core::transport_refusal::Refusal,
-    >
+    ) -> Result<(), wz_session_core::transport_refusal::Refusal>
     where
         Self: Sized,
     {
         let _ = carrier;
-        crate::dial::begin::<N, Self>(peer, self, place)
+        crate::dial::begin::<N, Self>(peer, self, begun, place)
     }
 
     /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
@@ -3859,21 +3898,13 @@ pub trait PendingDial<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::l
         }
     }
 
-    /// Whether the dial's answer is handed in between the session's steps, on the thread that
-    /// steps it (a program's transport bound to its drive thread): the step after the answer is
-    /// the first that can read it, so each step asks the dial, as it asks a port whose open is
-    /// under way. `false`, the default, for a dial the stack gives no word of, which is asked
-    /// at the pace of a dial under way (`faces::DIAL_LOOK_MS`).
-    fn answered_between_steps(&self) -> bool {
-        false
-    }
-
-    /// What a wait names the dial's answer by: an entry whose room comes once the stack answers
-    /// the dial, made or refused, so a read that waits is ended by the answer itself and asks the
-    /// dial at once. `None`, the default, for a dial the stack gives no word of: its look is
-    /// paced on the session's clock, which a clock the program moves does not move while the
-    /// program waits in its open, so a dial whose word comes only then would be asked never again.
-    fn answer_wait(&self) -> Option<WaitOn> {
+    /// What a wait names the dial's answer by: an entry that ends once the stack has something to
+    /// say of the dial, its connection made or refused or the next records of its handshake there,
+    /// so a session that waits is woken by the answer itself and asks the dial at once. `None`, the
+    /// default, for a dial the stack gives no word of: its look is paced on the session's clock,
+    /// which a clock the program moves does not move while the program waits in its open, so a dial
+    /// whose word comes only then would be asked never again.
+    fn answer_wait(&self) -> Option<LinkWait> {
         None
     }
 
@@ -4461,10 +4492,16 @@ impl<
         session.serve_due(Some(&mut self.cap), transport, now_ms, on_event)
     }
 
-    /// One unit of the link's input handed to the session at `now_ms`
-    /// ([`LinkRecord::take_input_now`]): whether a unit was taken.
-    pub fn take_input_now<F: EventSink>(&mut self, now_ms: u64, on_event: &mut F) -> bool {
-        self.record.take_input_now(&self.peer, now_ms, on_event)
+    /// Up to `most` units of the link's input handed to the session at `now_ms`
+    /// ([`LinkRecord::take_input_now`]): how many were taken.
+    pub fn take_input_now<F: EventSink>(
+        &mut self,
+        now_ms: u64,
+        most: usize,
+        on_event: &mut F,
+    ) -> usize {
+        self.record
+            .take_input_now(&self.peer, now_ms, most, on_event)
     }
 
     /// The first instant at which this session's bookkeeping falls due ([`LinkRecord::due_ms`]).
@@ -4509,7 +4546,14 @@ impl<
     /// ([`MaybeUninit::write`]); one that lends back anything else has written no Router, and no
     /// record is made: `None`, with what it was to be made of dropped. `place` is overwritten
     /// without dropping what it held. The iteration cap of `fields` is a loop's, and not read.
+    ///
+    /// What a driver that holds the record in a row of its own and steps it itself makes it with
+    /// ([`Self::service_due`], [`Self::take_input_now`]): it holds no runtime, and drops the
+    /// record in its place once no step of it is under way.
+    // Always inlined: what the record is made of is written in it from where the caller made it,
+    // and lies whole in no frame on the way.
     #[cfg(feature = "reassembly")]
+    #[inline(always)]
     pub fn with_router_in(
         place: &mut MaybeUninit<Self>,
         fields: PumpFields<C, L, D, K>,
@@ -4558,7 +4602,10 @@ impl<
             LinkSession::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).session)
                     .cast::<MaybeUninit<LinkSession<C, L, D, K>>>(),
-                fields,
+                fields.link,
+                fields.actions,
+                fields.entropy,
+                fields.config.role,
             );
         }
     }
@@ -4592,16 +4639,17 @@ impl<
             .service_due(&mut self.transport, now_ms, on_event)
     }
 
-    /// One unit of the link's input handed to the session at `now_ms`
-    /// ([`LinkSession::take_input_now`]): whether a unit was taken.
+    /// Up to `most` units of the link's input handed to the session at `now_ms`
+    /// ([`LinkSession::take_input_now`]): how many were taken.
     pub fn take_input_now<F: EventSink>(
         &mut self,
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
+        most: usize,
         on_event: &mut F,
-    ) -> bool {
+    ) -> usize {
         self.session
-            .take_input_now(&mut self.transport, peer, now_ms, on_event)
+            .take_input_now(&mut self.transport, peer, now_ms, most, on_event)
     }
 
     /// The first instant at which this session's bookkeeping falls due ([`LinkSession::due_ms`]).
@@ -4641,26 +4689,21 @@ impl<
     /// Build the session IN `place` and lend it: the engine is made in its field and
     /// initialised there, and every other field is written where it lies, so no copy of the
     /// session or of its machine is ever on the stack. `place` is overwritten without dropping
-    /// what it held. The handshake bounds of `fields` are the transport's, which its owner built
-    /// with them, and its iteration cap a loop's: neither is read here.
+    /// what it held. It is handed the session's own parts alone: the handshake bounds of a pump's
+    /// config are the transport's, which its owner built with them, and its iteration cap a loop's.
     ///
     /// Never inlined, for the stack: the engine's initial transition runs in here, and what
     /// the machine calls beneath (the transition sets, the actions, the hash of the initial
     /// sequence number) is on the stack for as long as it runs. Inlined into the caller of a
     /// slot, that caller's frame would be under all of it.
     #[inline(never)]
-    pub fn init_in(place: &mut MaybeUninit<Self>, fields: PumpFields<C, L, D, K>) -> &mut Self {
-        let PumpFields {
-            link,
-            actions,
-            entropy,
-            config,
-        } = fields;
-        let SessionDriveConfig {
-            timeouts: _,
-            role,
-            max_iters: _,
-        } = config;
+    pub fn init_in(
+        place: &mut MaybeUninit<Self>,
+        link: L,
+        actions: SessionHandle<C, D, K>,
+        entropy: EntropyOf<C, D, K>,
+        role: SessionRole,
+    ) -> &mut Self {
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a `Self` (it is `place`), each field is written
         // exactly once below through its own address, and the engine is used only after its
@@ -4812,19 +4855,24 @@ impl<
         None
     }
 
-    /// One unit of the link's input handed to the session at `now_ms` through `transport`, with
-    /// none of the bookkeeping of [`Self::service_due`] ([`UnicastTransport::input_at`]): whether
-    /// a unit was taken. None is taken while the Router is not lent to the receive, when the link
+    /// The link's input handed to the session at `now_ms` through `transport`, a unit and on for
+    /// as long as the link holds the next whole, up to `most` units (`Self::take_input`), with none
+    /// of the bookkeeping of [`Self::service_due`] ([`UnicastTransport::input_at`]): how many were
+    /// taken. None is taken while the Router is not lent to the receive, when the link
     /// holds nothing, or when the link is gone, which the session is then told.
     pub fn take_input_now<R: RxReassembly, F: EventSink>(
         &mut self,
         transport: &mut UnicastTransport<R>,
         peer: &PeerCommon<K::Word>,
         now_ms: u64,
+        most: usize,
         on_event: &mut F,
-    ) -> bool {
+    ) -> usize {
         let turn = transport.input_at(now_ms);
-        turn.ready() && matches!(self.take_or_lose(turn, peer, on_event), Some((_, true)))
+        if !turn.ready() {
+            return 0;
+        }
+        self.take_or_lose(turn, peer, most, on_event)
     }
 
     /// The first instant, in the session's monotonic milliseconds, at which this session's
@@ -4997,38 +5045,39 @@ impl<
         self.link.service_within(session_us.min(runtime_us));
     }
 
-    /// Hand the session one unit of input through `turn`, and when the link had none and is gone
-    /// (a stream whose peer closed it), tell the session, after everything queued before the end
-    /// was read, which ends the turn: `None`. Otherwise the turn back, with whether a unit was
-    /// taken.
-    fn take_or_lose<'t, R: RxReassembly, F: EventSink>(
+    /// Hand the session up to `most` units of input through `turn` ([`Self::take_input`]), and
+    /// when the link had none and is gone (a stream whose peer closed it), tell the session, after
+    /// everything queued before the end was read. How many units were taken.
+    fn take_or_lose<R: RxReassembly, F: EventSink>(
         &mut self,
-        mut turn: InputTurn<'t, R>,
+        mut turn: InputTurn<'_, R>,
         peer: &PeerCommon<K::Word>,
+        most: usize,
         on_event: &mut F,
-    ) -> Option<(InputTurn<'t, R>, bool)> {
-        let took = self.take_input(&mut turn, peer, on_event);
-        if took {
-            return Some((turn, true));
+    ) -> usize {
+        let taken = self.take_input(&mut turn, peer, most, on_event);
+        if taken == 0 {
+            if let Some(cause) = self.link.lost() {
+                turn.lose(&mut self.engine, cause, on_event);
+            }
         }
-        if let Some(cause) = self.link.lost() {
-            turn.lose(&mut self.engine, cause, on_event);
-            return None;
-        }
-        Some((turn, false))
+        taken
     }
 
     /// Hand the session one unit of input through `turn`, when the link has one: the datagram the
     /// link lends, read where the link holds it and its records dispatched one at a time, each
-    /// outcome reported as it happens. An established session's sink that runs on
-    /// ([`EventSink::runs_on`]) is handed the next unit the link holds as well, in the same lend.
-    /// Whether a unit was handed.
+    /// outcome reported as it happens. An established session is handed the next whole unit the link
+    /// holds as well, in the same lend, at the walk's one reading of the clock, up to `most` units:
+    /// a link's buffer holds more small units than one face's turn may take. Its sink says at each
+    /// whether it reads on ([`EventSink::reads_on`]), and one it does not read on to stays in the
+    /// link. How many units were handed.
     fn take_input<R: RxReassembly, F: EventSink>(
         &mut self,
         turn: &mut InputTurn<'_, R>,
         peer: &PeerCommon<K::Word>,
+        most: usize,
         on_event: &mut F,
-    ) -> bool {
+    ) -> usize {
         // Inside the lend: what the observer does runs on the stack above the receive. A Push
         // record arrives as `IterationEvent::InPlace`, lent where the datagram lies; a Fragment is
         // staged into its slot from where the link holds it. Which path the unit took is counted.
@@ -5042,7 +5091,15 @@ impl<
         if runs {
             on_event.takes_units(true);
         }
-        let took = link.lend(OnUnit::new(&mut |unit: &[u8]| {
+        let mut units = 0_usize;
+        link.lend(OnUnit::new(&mut |unit: &[u8]| {
+            // Asked of a unit the link found and not after the one before it: most takes find one
+            // unit, and those ask nothing.
+            if units != 0 && !on_event.reads_on() {
+                link.keep();
+                return;
+            }
+            units = units.wrapping_add(1);
             // Whether another record is taken is the session's sink's to say; whether the
             // datagram stays where it lies is the link's, read once for the datagram.
             let datagram =
@@ -5061,14 +5118,14 @@ impl<
                 link.keep();
                 return;
             }
-            if runs && on_event.runs_on() {
+            if runs && units < most {
                 link.read_on();
             }
         }));
         if runs {
             on_event.takes_units(false);
         }
-        took
+        units
     }
 }
 
@@ -5097,9 +5154,9 @@ impl<
         R: RxReassembly,
     > FaceRx for PumpRx<'_, C, L, D, K, R>
 {
-    fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
+    fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize {
         self.session
-            .take_input_now(self.transport, self.peer, now_ms, sink)
+            .take_input_now(self.transport, self.peer, now_ms, most, sink)
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -5286,33 +5343,6 @@ where
         core::ptr::addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
         Ok(task.start_in())
     }
-}
-
-/// [`spawn_session_with_router`] with no task and no loop: the record of the session's link
-/// built in `place`, its Router written by `make_router` in the transport's own field, for a
-/// driver that holds the record in a row of its own and steps it itself
-/// ([`LinkRecord::service_due`], [`LinkRecord::take_input_now`]), so it holds no runtime. The
-/// place is the caller's (a field of the session's region, or a span of its arena), and the caller
-/// drops the record in it once no step of it is under way. `None` when the maker did not build
-/// the Router in its place, with what the record was to be made of dropped.
-/// Out of line, as the task's future is: the record is built in its place, apart from the
-/// caller's frame.
-#[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
-#[inline(never)]
-pub fn place_record_with_router<C, L, R, M, K, D>(
-    place: &mut MaybeUninit<LinkRecord<C, L, D, R, K>>,
-    fields: PumpFields<C, L, D, K>,
-    make_router: M,
-) -> Option<&mut LinkRecord<C, L, D, R, K>>
-where
-    C: ClockSource + 'static,
-    L: SessionDatagramLink + 'static,
-    R: RxReassembly + 'static,
-    M: MakeRouter<R>,
-    K: LockKind,
-    D: BoxedLinkDriver + ?Sized + 'static,
-{
-    LinkRecord::with_router_in(place, fields, |router| make_router.make_in(router))
 }
 
 /// The task a session runs as on the heap profile ([`spawn_session_with_router`]): a future of a
@@ -6424,12 +6454,12 @@ mod wake_budget_tests {
         let (_hold, mut pump, actions, now_ms) = still_pump();
         actions.set_app_wake_deadline_ms(Some(now_ms));
         let mut wakes = 0;
-        let taken = pump.take_input_now(now_ms, &mut |event: IterationEvent<'_, '_>| {
+        let taken = pump.take_input_now(now_ms, 1, &mut |event: IterationEvent<'_, '_>| {
             if matches!(event, IterationEvent::AppWake) {
                 wakes += 1;
             }
         });
-        assert!(!taken, "a link with nothing gave a unit");
+        assert_eq!(taken, 0, "a link with nothing gave a unit");
         assert_eq!(wakes, 0, "the take of input raised the deadline");
         assert!(
             actions.app_wake_deadline_ms().is_some(),
@@ -6628,7 +6658,11 @@ mod wake_budget_tests {
         let now_ms = clock.now_monotonic_ms();
         let peer = actions.new_peer();
         let mut place = alloc::boxed::Box::new(MaybeUninit::uninit());
-        let pump = place_record_with_router(
+        let router = CountedRouter {
+            made: Rc::clone(&made),
+            policy: wz_session_core::policy::SessionPolicy::defaults(),
+        };
+        let pump = LinkRecord::with_router_in(
             &mut *place,
             PumpFields {
                 link: Rc::clone(&link),
@@ -6640,10 +6674,7 @@ mod wake_budget_tests {
                     max_iters: None,
                 },
             },
-            CountedRouter {
-                made: Rc::clone(&made),
-                policy: wz_session_core::policy::SessionPolicy::defaults(),
-            },
+            |place| router.make_in(place),
         )
         .expect("the maker builds the Router in its place");
         assert_eq!(
@@ -6656,13 +6687,14 @@ mod wake_budget_tests {
             !link.budgets.borrow().is_empty(),
             "the holder's service stepped the link"
         );
-        assert!(
-            !pump.take_input_now(&peer, now_ms, &mut |_event: IterationEvent<'_, '_>| {}),
+        assert_eq!(
+            pump.take_input_now(&peer, now_ms, 1, &mut |_event: IterationEvent<'_, '_>| {}),
+            0,
             "a link with nothing gave a unit"
         );
         let running = Rc::strong_count(&link);
         assert!(running > before, "the pump holds its link");
-        // SAFETY: the record was written in the place by `place_record_with_router`, and the
+        // SAFETY: the record was written in the place by `LinkRecord::with_router_in`, and the
         // borrow of it it handed back is not used again.
         unsafe { place.assume_init_drop() };
         assert!(
@@ -7376,18 +7408,14 @@ mod wake_budget_tests {
         let clock = CoopTime::new(&runtime);
         let (actions, _hold, _key) = held(Null, clock.clone());
         let now_ms = clock.now_monotonic_ms();
-        let fields = PumpFields {
-            link: Rc::new(Recording::default()),
-            actions,
-            entropy: SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
-            config: SessionDriveConfig {
-                timeouts: SessionTimeouts::from_build(),
-                role: SessionRole::Acceptor,
-                max_iters: None,
-            },
-        };
         let mut session_place = MaybeUninit::<LinkSession<Stopped, Rc<Recording>>>::uninit();
-        let session = LinkSession::init_in(&mut session_place, fields);
+        let session = LinkSession::init_in(
+            &mut session_place,
+            Rc::new(Recording::default()),
+            actions,
+            SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
+            SessionRole::Acceptor,
+        );
         let mut transport_place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport = UnicastTransport::init_in(
             &mut transport_place,
@@ -7623,7 +7651,7 @@ mod wake_budget_tests {
         use core::cell::Cell;
         use core::sync::atomic::{AtomicU64, Ordering};
 
-        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::driver_loop::{EventSink, IterationEvent};
         use wz_session_core::handshake_encode::encode_keep_alive;
         use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
@@ -7755,6 +7783,114 @@ mod wake_budget_tests {
                 "a flooded session takes a unit at every step, and a silent one none"
             );
             at
+        }
+
+        /// A link that holds some whole units, each a KeepAlive of the peer's, and hands the next in
+        /// the same receive where it is asked to, as a stream's buffer does.
+        struct Whole {
+            left: Cell<usize>,
+            on: Cell<bool>,
+            kept: Cell<bool>,
+        }
+
+        impl SessionDatagramLink for Whole {
+            fn service(&self) {}
+
+            fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+                let lent = self.left.get() != 0;
+                while self.left.get() != 0 {
+                    self.on.set(false);
+                    self.kept.set(false);
+                    f(&encode_keep_alive());
+                    if self.kept.get() {
+                        break;
+                    }
+                    self.left.set(self.left.get() - 1);
+                    if !self.on.get() {
+                        break;
+                    }
+                }
+                lent
+            }
+
+            fn keeps_input(&self) -> bool {
+                true
+            }
+
+            fn keep(&self) {
+                self.kept.set(true);
+            }
+
+            fn read_on(&self) {
+                self.on.set(true);
+            }
+        }
+
+        /// A sink that counts how often it is asked whether it reads on, and answers `on`.
+        struct Asked {
+            on: bool,
+            asks: Cell<usize>,
+        }
+
+        impl EventSink for Asked {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn reads_on(&self) -> bool {
+                self.asks.set(self.asks.get() + 1);
+                self.on
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        /// One take of an established session over a link holding `held_units` units, by a sink that
+        /// answers `on`, up to `most`: how many units it took, how many the link holds still, and
+        /// how often the sink was asked.
+        fn taken(held_units: usize, most: usize, on: bool) -> (usize, usize, usize) {
+            let now_us = Arc::new(AtomicU64::new(START_US));
+            let runtime = CoopRuntime::try_new(Moved(now_us)).expect("the heap has room");
+            let clock = CoopTime::new(&runtime);
+            let (actions, _hold, _key) = held(super::Null, clock);
+            let link = Rc::new(Whole {
+                left: Cell::new(held_units),
+                on: Cell::new(false),
+                kept: Cell::new(false),
+            });
+            let config = SessionDriveConfig {
+                timeouts: SessionTimeouts::from_build(),
+                role: SessionRole::Initiator,
+                max_iters: None,
+            };
+            let mut pump = SessionPump::try_new(
+                runtime,
+                Rc::clone(&link),
+                actions,
+                SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
+                config,
+            )
+            .expect("the heap has room");
+            pump.record.session.engine.process_event(E::InitAckReceived);
+            pump.record.session.engine.process_event(E::OpenAckReceived);
+            assert!(pump.is_established(), "CONTROL: a take of several units");
+            let mut sink = Asked {
+                on,
+                asks: Cell::new(0),
+            };
+            let units = pump.take_input_now(START_US / 1_000, most, &mut sink);
+            (units, link.left.get(), sink.asks.get())
+        }
+
+        /// A take asks its sink whether it reads on at the units behind its first alone: one that
+        /// finds one unit asks nothing, one the sink does not read on to stays in the link
+        /// uncounted, and the bound ends a take with no question. Turned red by a take that asks
+        /// after each unit, that counts or hands over the unit its sink refused, or that lets it go
+        /// (`LinkSession::take_input`).
+        #[test]
+        fn a_take_asks_its_sink_at_the_units_behind_its_first_alone() {
+            assert_eq!(taken(1, 32, true), (1, 0, 0), "one unit asks nothing");
+            assert_eq!(taken(3, 32, true), (3, 0, 2), "every unit held");
+            assert_eq!(taken(3, 32, false), (1, 2, 1), "the refused one stays");
+            assert_eq!(taken(3, 2, true), (2, 1, 1), "the bound");
         }
 
         /// Turned red by a step that hands the session's timers the time only when it found no
@@ -8113,6 +8249,9 @@ mod wait_ms_tests {
         assert_eq!(wait_ms(1_000), 1);
         assert_eq!(wait_ms(1_500), 2);
         assert_eq!(wait_ms(LOOK_US), 1, "a look is a millisecond");
+        let most_us = u64::from(u32::MAX) * 1_000;
+        assert_eq!(wait_ms(most_us - 1), u32::MAX, "the last a u32 holds");
+        assert_eq!(wait_ms(most_us + 1), u32::MAX, "one past it");
         assert_eq!(wait_ms(u64::MAX), u32::MAX, "past a u32, its most");
     }
 }

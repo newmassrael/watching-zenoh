@@ -110,7 +110,7 @@ use crate::wireexpr_resolve::resolve_wireexpr_viewed;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::KeyexprBuf;
 #[cfg(feature = "storage-profile")]
-use crate::wireexpr_resolve::{KeyexprOut, KeyexprRow};
+use crate::wireexpr_resolve::KeyexprRow;
 // R311y739 — the two-space PAIR: `dispatch_messages` and the record dispatch name it in their
 // signatures, while only the `Declare` arm inside them resolves and so carries `codec-declare`.
 // A slot build that reads no Declare names it nowhere.
@@ -380,7 +380,7 @@ impl TokenNews {
     pub fn sample(&self) -> LivelinessSample<'_> {
         LivelinessSample {
             kind: self.holding.kind(),
-            keyexpr: KeyexprOut::as_str(&self.key),
+            keyexpr: self.key.as_str(),
             token_id: self.token_id,
         }
     }
@@ -395,6 +395,14 @@ impl TokenNews {
     /// hear (`RemoteTokens::dispatch_declare_historical`).
     pub fn historical(&self) -> bool {
         self.historical
+    }
+
+    /// The key's place, for a token that is no news and is handed out by its key alone: one that
+    /// answers a pending liveliness get. A record's token is one or the other, so a caller lends one
+    /// place for both.
+    #[cfg(feature = "liveliness-get")]
+    pub fn key_room(&mut self) -> &mut KeyexprRow {
+        &mut self.key
     }
 
     /// The link of the face the token came over: the rows it reaches are those whose links admit
@@ -414,8 +422,8 @@ impl TokenNews {
         historical: bool,
         link: FaceLink,
     ) -> bool {
-        KeyexprOut::clear(&mut self.key);
-        if KeyexprOut::push_str(&mut self.key, keyexpr).is_err() {
+        self.key.clear();
+        if self.key.push_str(keyexpr).is_err() {
             return false;
         }
         self.holding = holding;
@@ -1586,7 +1594,7 @@ impl<C: LivelinessSampleSink, P: Storage> LivelinessSubscriberTable<C, P> {
         after: Option<u64>,
     ) -> Option<(u64, &'p str)> {
         let (peer, keys) = peer.parts();
-        peer.next_known_token(keys, self, interest_id, after)
+        peer.next_known_token(keys, self.pattern_of(interest_id)?, after)
     }
 
     /// Drain a `&[NetworkMessage]` through `Self::dispatch_declare`
@@ -1758,18 +1766,13 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteTokens<P>> {
             .replay_known_tokens(self.lent(), subs, cx, interest_id)
     }
 
-    /// The token of this peer subscriber `interest_id` of `subs` is owed next by its history: the one of the
-    /// lowest id above `after` (any, for `None`) whose keyexpr intersects the subscriber's
-    /// pattern. `None` once there is none, for an id no slot holds, and on a backing with no peer
-    /// token table. The scan is over at most `caps::MAX_REMOTE_DECLS` rows.
-    pub fn next_known_token<L: LocalLivelinessSubscribers>(
-        self,
-        subs: &L,
-        interest_id: u64,
-        after: Option<u64>,
-    ) -> Option<(u64, &'v str)> {
+    /// The token of this peer a walk of what the session knows on `pattern` reads next, a
+    /// subscriber's history or a snapshot's answer: the one of the lowest id above `after` (any,
+    /// for `None`) whose keyexpr intersects it. `None` once there is none, and on a backing with
+    /// no peer token table. The scan is over at most `caps::MAX_REMOTE_DECLS` rows.
+    pub fn next_known_token(self, pattern: &str, after: Option<u64>) -> Option<(u64, &'v str)> {
         let (table, keys) = self.parts();
-        table.next_known_token(keys, subs, interest_id, after)
+        table.next_known_token(keys, pattern, after)
     }
 }
 
@@ -2186,7 +2189,11 @@ impl<P: Storage> RemoteTokens<P> {
                 let resolved = self.0.resolved(
                     keys,
                     TOKEN,
-                    resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, &mut composed),
+                    resolve_wireexpr_viewed(
+                        &decl.keyexpr.body,
+                        peer_keyexpr_table,
+                        (&mut composed).into(),
+                    ),
                 );
                 self.told_declared(keys, decl.id, resolved, told)
             }
@@ -2221,7 +2228,11 @@ impl<P: Storage> RemoteTokens<P> {
                 let resolved = self.0.resolved(
                     keys,
                     TOKEN,
-                    resolve_wireexpr_into(&decl.keyexpr.body, peer_keyexpr_table, &mut composed),
+                    resolve_wireexpr_into(
+                        &decl.keyexpr.body,
+                        peer_keyexpr_table,
+                        (&mut composed).into(),
+                    ),
                 );
                 self.told_declared(keys, decl.id, resolved, told)
             }
@@ -2477,8 +2488,9 @@ impl<P: Storage> RemoteTokens<P> {
         // finds the lowest matching id above the last one fired.
         let mut replayed = 0usize;
         let mut after: Option<u64> = None;
-        while let Some((token_id, keyexpr)) =
-            self.next_known_token(keys, &*subs, interest_id, after)
+        while let Some((token_id, keyexpr)) = subs
+            .pattern_of(interest_id)
+            .and_then(|pattern| self.next_known_token(keys, pattern, after))
         {
             let Some((id, row)) = subs.row_of(interest_id) else {
                 break;
@@ -2502,15 +2514,14 @@ impl<P: Storage> RemoteTokens<P> {
         replayed
     }
 
-    /// The token of this peer subscriber `interest_id` of `subs` is owed next by its history: the one of the
-    /// lowest id above `after` (any, for `None`) whose keyexpr intersects the subscriber's
-    /// pattern. `None` once there is none, for an id no slot holds, and on a backing with no peer
-    /// token table. The scan is over at most `caps::MAX_REMOTE_DECLS` rows.
-    pub(crate) fn next_known_token<'a, L: LocalLivelinessSubscribers>(
+    /// The token of this peer a walk of what the session knows on `pattern` reads next: the one
+    /// of the lowest id above `after` (any, for `None`) whose keyexpr intersects it. `None` once
+    /// there is none, and on a backing with no peer token table. The scan is over at most
+    /// `caps::MAX_REMOTE_DECLS` rows.
+    pub(crate) fn next_known_token<'a>(
         &'a self,
         keys: &'a P::Keys,
-        subs: &L,
-        interest_id: u64,
+        pattern: &str,
         after: Option<u64>,
     ) -> Option<(u64, &'a str)> {
         #[cfg(feature = "storage-profile")]
@@ -2519,7 +2530,6 @@ impl<P: Storage> RemoteTokens<P> {
             if !peer_token_table.is_bound() {
                 return None;
             }
-            let pattern = subs.pattern_of(interest_id)?;
             // R2662 (open-debt item 763) — INTERSECTION. A TOKEN's keyexpr may itself be a
             // pattern: `local_token.rs` @ `pub fn register` constrains only the id, the byte
             // length and the table capacity, and upstream's `declare_token` takes a
@@ -2544,7 +2554,7 @@ impl<P: Storage> RemoteTokens<P> {
         }
         #[cfg(not(feature = "storage-profile"))]
         {
-            let _ = (keys, subs, interest_id, after);
+            let _ = (keys, pattern, after);
             None
         }
     }

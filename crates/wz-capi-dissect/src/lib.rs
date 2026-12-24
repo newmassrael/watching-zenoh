@@ -533,6 +533,12 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // 73, for `wz_dissect_declarations_from_proto_many`: one declaration text
     // for a list of keys and root messages of one `.proto` schema, as the
     // `declarations_from_proto_many` document. The memory rule does not move.
+    // 74, for `wz_dissect_live_field_values_asked` and
+    // `wz_dissect_live_row_facts_limited`: the values and the row facts with at
+    // most a given number of bytes of each string and byte string, and the
+    // values asked for by questions that each name a key. The two documents
+    // gain `whole_bytes` and `cut` on a value of those doors; the memory rule
+    // does not move.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -550,7 +556,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 73;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 74;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -5826,7 +5832,7 @@ pub unsafe extern "C" fn wz_dissect_live_session_table(
 /// replaces what it holds: at a cursor of 0, where the rows are the full
 /// door's in its order, and at a cursor this handle cannot answer from (past
 /// the last it handed back, or below a gone row it has let go). The members
-/// after the rows are the full door's. Session table revision 18.
+/// after the rows are the full door's. Session table revision 19.
 ///
 /// `handle` is `mut`, unlike the full door's: the handle's memory of what
 /// it has written moves with every call.
@@ -6180,8 +6186,18 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_since(
     after_seq: u64,
     out: *mut *mut c_char,
 ) -> c_int {
-    // SAFETY: the caller contract above is the helper's.
-    unsafe { field_values_door(handle, declarations, selector, paths, after_seq, 0, out) }
+    // SAFETY: the caller contract above is that door's.
+    unsafe {
+        wz_dissect_live_field_values_since_window(
+            handle,
+            declarations,
+            selector,
+            paths,
+            after_seq,
+            0,
+            out,
+        )
+    }
 }
 
 /// (ABI 59) — [`wz_dissect_live_field_values_since`] FOR THE RECORDS OF AT MOST
@@ -6228,13 +6244,21 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_since_window(
     max_rows: u64,
     out: *mut *mut c_char,
 ) -> c_int {
+    if paths.is_null() {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    let Ok(paths) = unsafe { std::ffi::CStr::from_ptr(paths) }.to_str() else {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    };
     // SAFETY: the caller contract above is the helper's.
     unsafe {
         field_values_door(
             handle,
             declarations,
             selector,
-            paths,
+            paths.into(),
+            wz_capture::value_limit::ValueLimit::NONE,
             after_seq,
             max_rows,
             out,
@@ -6242,33 +6266,147 @@ pub unsafe extern "C" fn wz_dissect_live_field_values_since_window(
     }
 }
 
-/// The body both values doors share, so a window of `0` cannot differ from the
-/// door that has none.
+/// One question of [`wz_dissect_live_field_values_asked`]: a payload field path,
+/// and the key it is asked about.
+///
+/// The C name is `wz_dissect_value_question`. The layout is two pointers in this
+/// order, laid down for good: a consumer fills it by offset. Pinned by
+/// `the_value_question_layout_is_pinned` and the C consumer's `offsetof` block.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct WzDissectValueQuestion {
+    /// NUL-terminated UTF-8: the path, as a decoded field's `path` writes it.
+    pub path: *const c_char,
+    /// NUL-terminated UTF-8: the key expression whose messages it is asked of,
+    /// or null for every message the selector picks.
+    pub keyexpr: *const c_char,
+}
+
+/// (ABI 74) — [`wz_dissect_live_field_values_since_window`] ASKED BY QUESTIONS
+/// THAT NAME THEIR KEYS, and with at most `max_value_bytes` bytes of each value.
+///
+/// # What a consumer was paying for
+///
+/// A message that carries one byte string of two megabytes beside a few numbers
+/// cost a call the whole string, base64 and all, for a cell that shows its first
+/// line. And a plot of one path under two keys had to ask twice, or ask once
+/// and be written both keys' messages under every path.
+///
+/// # The questions
+///
+/// Each names a `path` and, where `keyexpr` is not null, the key expression
+/// whose messages it is asked of: a value is written when its path was asked of
+/// its message's key. The key is the one the message is read under, so a
+/// message that came in pieces, or moved by a transfer, is asked about by its
+/// own key and not by the key its pieces came on. A message no question is of
+/// is not decoded and has no record. At most 64 questions; one asked twice is
+/// written once.
+///
+/// # The limit
+///
+/// At most `max_value_bytes` bytes of a string or byte string are written, and
+/// `0` is no limit. Under a limit every value carries `whole_bytes`, the size
+/// of the whole value (a string's in UTF-8, and `null` for a value of any other
+/// type), and `cut`, whether what is written is less than that. A cut string
+/// ends at a character. The decoder is given the limit, so a value whose format
+/// wrote its length first costs what is written of it
+/// ([`wz_capture::value_limit`] says which do not).
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null pointer, text that is not UTF-8, no
+/// question or more than 64, a path that is empty or has a control character or
+/// edge whitespace, and a `keyexpr` that is no key expression this build
+/// matches. Otherwise those of [`wz_dissect_live_field_values_since`].
 ///
 /// # Safety
-/// The contract of [`wz_dissect_live_field_values_since`].
-unsafe fn field_values_door(
+/// The contract of [`wz_dissect_live_field_values_since`], with `questions`
+/// pointing to `question_count` readable [`WzDissectValueQuestion`] values whose
+/// members are NUL-terminated C strings, `keyexpr` alone allowed to be null.
+/// `questions` may be null only when `question_count` is 0.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn wz_dissect_live_field_values_asked(
     handle: *mut live::LiveDissection,
     declarations: *const c_char,
     selector: *const c_char,
-    paths: *const c_char,
+    questions: *const WzDissectValueQuestion,
+    question_count: usize,
+    max_value_bytes: u64,
     after_seq: u64,
     max_rows: u64,
     out: *mut *mut c_char,
 ) -> c_int {
-    if handle.is_null()
-        || declarations.is_null()
-        || selector.is_null()
-        || paths.is_null()
-        || out.is_null()
-    {
+    // An empty list is refused with every other list that asks nothing.
+    if questions.is_null() || question_count == 0 {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // Before the list is read: a count that is not one would have it read far
+    // past what the caller meant.
+    if question_count > wz_capture::field_values::MAX_PATHS {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above; non-null was checked just now.
+    let given = unsafe { core::slice::from_raw_parts(questions, question_count) };
+    let mut asked = Vec::with_capacity(given.len());
+    for question in given {
+        if question.path.is_null() {
+            return WZ_DISSECT_ERR_INVALID_ARG;
+        }
+        // SAFETY: caller contract above.
+        let Ok(path) = unsafe { std::ffi::CStr::from_ptr(question.path) }.to_str() else {
+            return WZ_DISSECT_ERR_INVALID_ARG;
+        };
+        let keyexpr = if question.keyexpr.is_null() {
+            None
+        } else {
+            // SAFETY: caller contract above.
+            match unsafe { std::ffi::CStr::from_ptr(question.keyexpr) }.to_str() {
+                Ok(keyexpr) => Some(keyexpr),
+                Err(_) => return WZ_DISSECT_ERR_INVALID_ARG,
+            }
+        };
+        asked.push(wz_capture::field_values::Question { path, keyexpr });
+    }
+    // SAFETY: the caller contract above is the helper's.
+    unsafe {
+        field_values_door(
+            handle,
+            declarations,
+            selector,
+            wz_capture::field_values::Asked::Questions(&asked),
+            wz_capture::value_limit::ValueLimit::at_most(max_value_bytes),
+            after_seq,
+            max_rows,
+            out,
+        )
+    }
+}
+
+/// The body the values doors share, so a window of `0` cannot differ from the
+/// door that has none, nor a limit of `0` from the door that takes none.
+///
+/// # Safety
+/// The contract of [`wz_dissect_live_field_values_since`], but for the paths,
+/// which its caller has read.
+#[allow(clippy::too_many_arguments)]
+unsafe fn field_values_door(
+    handle: *mut live::LiveDissection,
+    declarations: *const c_char,
+    selector: *const c_char,
+    asked: wz_capture::field_values::Asked<'_>,
+    limit: wz_capture::value_limit::ValueLimit,
+    after_seq: u64,
+    max_rows: u64,
+    out: *mut *mut c_char,
+) -> c_int {
+    if handle.is_null() || declarations.is_null() || selector.is_null() || out.is_null() {
         return WZ_DISSECT_ERR_INVALID_ARG;
     }
     // SAFETY: caller contract above.
-    let (Ok(declarations), Ok(selector), Ok(paths)) = (
+    let (Ok(declarations), Ok(selector)) = (
         unsafe { std::ffi::CStr::from_ptr(declarations) }.to_str(),
         unsafe { std::ffi::CStr::from_ptr(selector) }.to_str(),
-        unsafe { std::ffi::CStr::from_ptr(paths) }.to_str(),
     ) else {
         return WZ_DISSECT_ERR_INVALID_ARG;
     };
@@ -6281,7 +6419,8 @@ unsafe fn field_values_door(
         declarations,
         selector,
         &filter,
-        paths,
+        asked,
+        limit,
         after_seq,
         max_rows,
     ) {
@@ -6373,6 +6512,7 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since(
             max_rows,
             wz_capture::fields_json::Heads::Every,
             wz_capture::numbered_keys::Keys::Text,
+            wz_capture::value_limit::ValueLimit::NONE,
             out,
             cap,
             needed,
@@ -6444,6 +6584,60 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
     cap: usize,
     needed: *mut usize,
 ) -> c_int {
+    // SAFETY: the contract above is that door's.
+    unsafe {
+        wz_dissect_live_row_facts_limited(
+            handle,
+            bytes,
+            len,
+            declarations,
+            after_seq,
+            max_rows,
+            flags,
+            0,
+            out,
+            cap,
+            needed,
+        )
+    }
+}
+
+/// (ABI 74) — [`wz_dissect_live_row_facts_since_flagged`] WITH AT MOST
+/// `max_value_bytes` BYTES OF EACH VALUE: with `max_value_bytes` 0 it is that
+/// door, byte for byte, the older door being this one's body with no limit.
+///
+/// Under a limit every field of every `payload_decode` block carries
+/// `whole_bytes` and `cut`, as a value of
+/// [`wz_dissect_live_field_values_asked`] does and by the same rules, and its
+/// `value` and `typed_value` hold at most that many bytes of a string or byte
+/// string. The decoder is given the limit, so a row whose payload holds one
+/// value of two megabytes costs what is written of it to escape, to spell in
+/// base64 and to digest.
+///
+/// The handle's memory holds rows under one limit: a call under another begins
+/// it again, as another declaration text does, so that call writes every head.
+///
+/// # Errors
+///
+/// [`wz_dissect_live_row_facts_since_flagged`]'s.
+///
+/// # Safety
+/// [`wz_dissect_live_row_facts_since`]'s.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn wz_dissect_live_row_facts_limited(
+    handle: *mut live::LiveDissection,
+    bytes: *const u8,
+    len: usize,
+    declarations: *const c_char,
+    after_seq: u64,
+    max_rows: u64,
+    flags: u32,
+    max_value_bytes: u64,
+    out: *mut u8,
+    cap: usize,
+    needed: *mut usize,
+) -> c_int {
     if flags & !ROW_FACTS_FLAGS != 0 {
         if !needed.is_null() {
             // SAFETY: non-null; a writable `size_t` by the caller contract.
@@ -6476,6 +6670,7 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
             max_rows,
             heads,
             keys,
+            wz_capture::value_limit::ValueLimit::at_most(max_value_bytes),
             out,
             cap,
             needed,
@@ -6483,7 +6678,7 @@ pub unsafe extern "C" fn wz_dissect_live_row_facts_since_flagged(
     }
 }
 
-/// The body both row-facts since doors share, so a door with flags of 0 cannot
+/// The body the row-facts since doors share, so a door with flags of 0 cannot
 /// differ from the door that takes none.
 ///
 /// # Safety
@@ -6498,6 +6693,7 @@ unsafe fn row_facts_since_door(
     max_rows: u64,
     heads: wz_capture::fields_json::Heads,
     keys: wz_capture::numbered_keys::Keys,
+    limit: wz_capture::value_limit::ValueLimit,
     out: *mut u8,
     cap: usize,
     needed: *mut usize,
@@ -6524,6 +6720,7 @@ unsafe fn row_facts_since_door(
         handle.discard_row_facts();
         return WZ_DISSECT_ERR_DECLARATION;
     }
+    map.limit_values(limit);
     let capture: &[u8] = if len == 0 {
         &[]
     } else {
@@ -7764,6 +7961,10 @@ mod tests {
     // `wz_dissect_declarations_from_proto_many` across the boundary: the text it
     // writes is held in `wz-capture`.
     mod from_proto_many;
+
+    // The values and the row facts under a limit on each value, and the values
+    // asked for by questions that name their keys.
+    mod value_limit;
 
     /// How `document` opens: `{` and its envelope, at the revision its history
     /// names newest. The revision a consumer branches on is pinned as a literal
@@ -9295,7 +9496,7 @@ mod tests {
     /// third class an over-inclusive name sweep claims, and splitting it is
     /// how this workspace keeps such a literal out of the population.
     const NO_CAPS_NO_BITE: &str = "\"dropped_by_limits\":{\"frames\":0,\
-         \"stream_bytes\":0,\"skipped\":0,\"flows\":0,\"scouting\":0,\"scout_askers\":0,\
+         \"stream_bytes\":0,\"skipped\":0,\"flows\":0,\"scouting\":0,\"scout_askers\":0,\"bodies\":0,\"body_bytes\":0,\
          \"caps\":{\"frames_per_flow\":null,\"frames_total\":null,\
          \"stream_bytes_per_direction\":null,\"stream_bytes_total\":null,\
          \"chain_bytes\":65536,\
@@ -9309,7 +9510,7 @@ mod tests {
     /// `flows: 1` reads as `1 of 1024` and a reader can see which ceiling was
     /// nearest without one having to bite.
     const LIVE_TAP_ONE_FLOW_BIT: &str = "\"dropped_by_limits\":{\"frames\":0,\
-         \"stream_bytes\":0,\"skipped\":0,\"flows\":1,\"scouting\":0,\"scout_askers\":0,\
+         \"stream_bytes\":0,\"skipped\":0,\"flows\":1,\"scouting\":0,\"scout_askers\":0,\"bodies\":0,\"body_bytes\":0,\
          \"caps\":{\"frames_per_flow\":10000,\"frames_total\":100000,\
          \"stream_bytes_per_direction\":4194304,\"stream_bytes_total\":83886080,\
          \"chain_bytes\":65536,\
@@ -9724,6 +9925,27 @@ mod tests {
         let mut out = (wire.len() as u16).to_le_bytes().to_vec();
         out.extend_from_slice(&wire);
         out
+    }
+
+    /// A `Put` of `payload` on `demo/temp` in one Frame at `sn`, length-prefixed.
+    fn framed_put(sn: u8, payload: &[u8]) -> Vec<u8> {
+        framed_frame(
+            sn,
+            &wz_codecs::lent::Push {
+                header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
+                keyexpr: literal("demo/temp"),
+                body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
+                    payload_len: Some(payload.len() as u64).into(),
+                    extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
+                        extensions: None,
+                        payload: wz_codecs::Bytes::try_from(payload).unwrap(),
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        )
     }
 
     /// A capture in which every analysis plane has something to say: two nodes
@@ -11877,7 +12099,12 @@ mod tests {
         // 73, for `wz_dissect_declarations_from_proto_many`: one symbol, a
         // `char*` released by `wz_dissect_string_free`, and a new struct it
         // takes, `wz_dissect_proto_binding`, read during the call.
-        assert_eq!(wz_dissect_abi_version(), 73);
+        // 74, for `wz_dissect_live_field_values_asked` and
+        // `wz_dissect_live_row_facts_limited`: two symbols, a `char*` released
+        // by `wz_dissect_string_free` and a buffer the caller owns, and a new
+        // struct the first takes, `wz_dissect_value_question`, read during the
+        // call.
+        assert_eq!(wz_dissect_abi_version(), 74);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT
@@ -14471,7 +14698,11 @@ mod tests {
                 unsafe { wz_dissect_live_close(handle) };
                 wz_capture::cbor_of_json::json_of_cbor(&bytes).expect("the bytes are one item")
             })
-            .chain([row_facts_with_an_unchanged_head(), row_facts_numbered()])
+            .chain([
+                row_facts_with_an_unchanged_head(),
+                row_facts_numbered(),
+                value_limit::row_facts_document(),
+            ])
             .collect()
     }
 
@@ -14546,6 +14777,7 @@ mod tests {
             .collect();
         docs.push(field_values_of_pieces());
         docs.push(transfers::field_values_document());
+        docs.push(value_limit::values_document());
         docs
     }
 
@@ -17580,6 +17812,10 @@ mod tests {
         unsafe { wz_dissect_live_close(handle) };
         docs.push(first);
         docs.push(second);
+        // And one whose oldest bodies the byte ceiling took before it was asked.
+        let handle = handle_with_bodies_let_go();
+        docs.push(live_selection_since(handle, OF_A_BODY, 0).expect("a selector over a body"));
+        unsafe { wz_dissect_live_close(handle) };
         docs
     }
 
@@ -17814,7 +18050,30 @@ mod tests {
         let handle = replay(&capture, WZ_DISSECT_LIMITS_NONE).expect("the replay opens");
         docs.push(live_selection(handle, "zid == cbf383be").expect("an ambiguous selector"));
         unsafe { wz_dissect_live_close(handle) };
+        let handle = handle_with_bodies_let_go();
+        docs.push(live_selection(handle, OF_A_BODY).expect("a selector over a body"));
+        unsafe { wz_dissect_live_close(handle) };
         docs
+    }
+
+    /// A selector no row answers once its body is gone.
+    const OF_A_BODY: &str = "Frame.sn >= 0";
+
+    /// A handle that holds four puts of one flow and, under its byte ceiling, the
+    /// bodies of the last two.
+    fn handle_with_bodies_let_go() -> *mut live::LiveDissection {
+        let units: Vec<Vec<u8>> = (0..4).map(|sn| framed_put(sn, &[7u8; 32])).collect();
+        let handle = Box::into_raw(Box::new(live::LiveDissection::new(
+            wz_capture::DissectionLimits {
+                stream_bytes_total: Some(2 * units[0].len()),
+                ..Default::default()
+            },
+        )));
+        for (i, unit) in units.iter().enumerate() {
+            let seq = 1000 + (i * unit.len()) as u32;
+            push_live(handle, i as u64 * 1_000_000, &tcp_packet(seq, unit));
+        }
+        handle
     }
 
     /// Two spellings of zids that share their first eight digits, and two that
@@ -21633,9 +21892,10 @@ mod tests {
         use wz_session_core::json5::Json5Value as V;
         let interleaved = pcap_prefix(&interleaved_packets(), interleaved_packets().len());
         let byte_ceiling = wz_capture::DissectionLimits {
-            stream_bytes_per_direction: Some(9),
+            stream_bytes_total: Some(200),
             ..Default::default()
         };
+        let bodied = pcap_prefix(&interleaved_puts(), interleaved_puts().len());
         let frame_ceiling = wz_capture::DissectionLimits {
             frames_per_flow: Some(4),
             ..Default::default()
@@ -21653,7 +21913,7 @@ mod tests {
             .collect();
         let captures = [
             ("interleaved", interleaved.clone(), Default::default(), ""),
-            ("interleaved, bytes", interleaved.clone(), byte_ceiling, ""),
+            ("interleaved, bytes", bodied, byte_ceiling, ""),
             ("interleaved, frames", interleaved, frame_ceiling, ""),
             (
                 "exchange",
@@ -22379,7 +22639,18 @@ mod tests {
     /// ISSUED in arrival order. A single flow cannot tell a row's position in the
     /// document from its sequence number, because the two coincide.
     fn interleaved_packets() -> Vec<Vec<u8>> {
-        let keepalive = [1u8, 0, 0x04];
+        interleaved_packets_of(|_| vec![1u8, 0, 0x04])
+    }
+
+    /// [`interleaved_packets`] whose stream messages have a body a byte ceiling
+    /// can take, which a keep-alive has not.
+    fn interleaved_puts() -> Vec<Vec<u8>> {
+        interleaved_packets_of(|sn| framed_put(sn, &[7u8; 32]))
+    }
+
+    /// The interleaving, with `unit` the framing unit each stream sends in the
+    /// round it is given.
+    fn interleaved_packets_of(unit: impl Fn(u8) -> Vec<u8>) -> Vec<Vec<u8>> {
         let (init_a, init_b, init_c) = (
             framed_init(&[1, 2, 3, 4]),
             framed_init(&[5, 6, 7, 8]),
@@ -22395,16 +22666,17 @@ mod tests {
         wz_packet_fixtures::set_tcp_source_port(&mut second, 1112);
         p.push(second);
         c += init_c.len() as u32;
-        for _ in 0..4 {
-            p.push(tcp_packet(a, &keepalive));
-            a += keepalive.len() as u32;
-            let mut on_second = tcp_packet(c, &keepalive);
+        for round in 0..4 {
+            let message = unit(round);
+            p.push(tcp_packet(a, &message));
+            a += message.len() as u32;
+            let mut on_second = tcp_packet(c, &message);
             wz_packet_fixtures::set_tcp_source_port(&mut on_second, 1112);
             p.push(on_second);
-            c += keepalive.len() as u32;
+            c += message.len() as u32;
             p.push(scout_to_group([192, 168, 1, 5], 43210));
-            p.push(tcp_packet_reverse(b, &keepalive));
-            b += keepalive.len() as u32;
+            p.push(tcp_packet_reverse(b, &message));
+            b += message.len() as u32;
         }
         p
     }
@@ -23894,7 +24166,7 @@ mod tests {
             ),
             (
                 "a trim of the frames",
-                interleaved.clone(),
+                interleaved,
                 wz_capture::DissectionLimits {
                     frames_per_flow: Some(3),
                     ..Default::default()
@@ -23904,9 +24176,9 @@ mod tests {
             ),
             (
                 "a trim of the bytes",
-                interleaved,
+                pcap_prefix(&interleaved_puts(), interleaved_puts().len()),
                 wz_capture::DissectionLimits {
-                    stream_bytes_per_direction: Some(9),
+                    stream_bytes_total: Some(200),
                     ..Default::default()
                 },
                 "",
@@ -24868,16 +25140,16 @@ mod tests {
     /// witness sits on the side that can name the limit.
     #[test]
     fn the_byte_door_tells_retained_retired_and_no_source_apart() {
-        // Eight bytes per direction, which two framed KeepAlives (three bytes
-        // each) walk past on the third push.
+        // Two messages' bytes, which the third push walks past.
+        let units: Vec<Vec<u8>> = (0..4).map(|sn| framed_put(sn, &[7u8; 32])).collect();
         let limits = wz_capture::DissectionLimits {
-            stream_bytes_per_direction: Some(8),
+            stream_bytes_total: Some(2 * units[0].len()),
             ..wz_capture::DissectionLimits::default()
         };
         let handle = Box::into_raw(Box::new(live::LiveDissection::new(limits)));
-        let unit = [1u8, 0, KIND_KEEPALIVE];
-        for (i, seq) in [1000u32, 1003, 1006, 1009].into_iter().enumerate() {
-            push_live(handle, i as u64 * 1_000_000, &tcp_packet(seq, &unit));
+        for (i, unit) in units.iter().enumerate() {
+            let seq = 1000 + (i * unit.len()) as u32;
+            push_live(handle, i as u64 * 1_000_000, &tcp_packet(seq, unit));
         }
         push_live(
             handle,
@@ -24912,7 +25184,7 @@ mod tests {
         // NEWEST: still held, and still the message it says it is.
         assert_eq!(
             live_bytes(handle, stream[stream.len() - 1]),
-            Ok(vec![KIND_KEEPALIVE]),
+            Ok(units[3][2..].to_vec()),
             "the bytes handed back are not the message the record names"
         );
         // DATAGRAM: never had a byte source here, and never will.

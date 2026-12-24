@@ -17,7 +17,7 @@ use wz_capi_c::config::{
     z_internal_config_check, zc_config_from_file, zc_config_from_file_substr, zc_config_from_str,
     zc_config_get_from_str, zc_config_insert_json5, zc_config_to_string,
 };
-use wz_capi_c::result::{ZResult, Z_EINVAL, Z_EPARSE, Z_OK};
+use wz_capi_c::result::{ZResult, Z_EINVAL, Z_EPARSE, Z_EUNAVAILABLE, Z_OK};
 use wz_capi_c::string::{
     z_internal_string_check, z_string_data, z_string_drop, z_string_len, z_string_loan,
 };
@@ -113,17 +113,17 @@ fn drop_config(cfg: &mut z_owned_config_t) {
 #[test]
 fn an_insert_the_heap_has_no_room_for_is_refused_as_invalid_and_stores_nothing() {
     let mut cfg = default_config();
-    for key in [c"scouting/multicast/enabled", c"zext/wz-fixture"] {
+    let unset = (Z_OK, Some(String::from("null")));
+    for (key, unstored) in [
+        (c"scouting/multicast/enabled", unset),
+        (c"zext/wz-fixture", (Z_EUNAVAILABLE, None)),
+    ] {
         assert_eq!(
             refused(|| insert(&mut cfg, key, c"false")),
             Z_EINVAL,
             "{key:?}"
         );
-        assert_eq!(
-            get(&cfg, key),
-            (Z_EPARSE, None),
-            "{key:?} must not be stored"
-        );
+        assert_eq!(get(&cfg, key), unstored, "{key:?} must not be stored");
         assert_eq!(insert(&mut cfg, key, c"false"), Z_OK, "{key:?}");
         assert_eq!(
             get(&cfg, key),

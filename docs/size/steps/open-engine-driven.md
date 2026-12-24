@@ -1,0 +1,365 @@
+# The open driven by the engine's step (replacement OE)
+
+Status: design, 2026-12-24, replacement **OE** (`deploy/size-steps/register/OE.toml`), lane
+`one-owner`. Kind: a structural replacement, judged at its completion (section 9). Nothing here is
+built. **M** marks a reading of a counted run or of a library's machine code, **R** a reading of the
+source at `b860a986a68`, **E** an estimate. Counted figures are instructions, of the
+single-threaded package form at `d2cae01c119` where no other form is named; s1 is the session
+that listens, s2 the one that dials and declares.
+
+## 0. What it is for, and what it does not do
+
+**It moves work out of the open's call; it removes almost none of it.** The connection's making is
+the same work whoever's call it runs in: of the 80,767 of s2's open call **M**, about 43,000 would
+be done by the first steps instead. The call and the `links` phase together are 86,325 **M**
+before, and stay about that. The default open waits, as zenoh-pico's does, so **the default's call
+does not become cheaper**; only a program that states the returning open sees a shorter call. The
+default's promise is won as it stands, 83,668 against 150,576; the returning open's is not won by
+these steps (section 7).
+
+What it is worth beside the count: one body that opens, waits and tells, where there are five
+places today (section 3), and an open that a program with a loop of its own does not block on.
+
+zenoh-pico's `z_open` returns once connected
+(`vendor/zenoh-pico/src/net/session.c` @ `z_result_t _z_open(_z_session_rc_t *zn, _z_config_t *config, const _z_id_t *zid) {`,
+its contract in the comment above it: `_Z_RES_OK` when the primary transport is established).
+That stays the default's contract.
+
+## 1. zenoh-pico's open, by line
+
+Bytes of the bodies are those the sibling notes read (`links-open.md` 3, `ww-e-chart.md`,
+`sessions-map.md`), `-` where none did.
+
+| body | lines | B | what it does | where wz does it |
+|---|---|---:|---|---|
+| `z_open` | `api.c` 917-976 | - | options, zid, the session made (`_z_session_rc_init`), `_z_open`, the config moved in, the tasks registered, the executor started; any refusal drops the session | `open_of`, `place_session`, `steps_past_place` |
+| `_z_open` | `session.c` 510- | 505 | the two locator lists read by key; a scout where both are empty | `read_open`, `Lookup` |
+| `_z_open_locators` | `session.c` 407-475 | - | counts judged, the four persistence keys read and judged | `read_open`, `OpenRetry` |
+| `_z_open_locators_peer` | `session.c` 318-396 | 423 | the listener bound (with its retry), one connect locator only where nothing listens, the others handed to a background task | `open_ports`, `rest_or_require`, `open_besides` |
+| `_z_open_bind_listener` | `session.c` 292-316 | - | bind, sleep, bind again until the listen timeout | the port's paced retry |
+| `_z_open_connect_locator` | `session.c` 189-266 | 1,385 | each locator pending: transport opened, retryable kept, other refused; sleeps by back-off until the timeout | the link's chart (`unicast_link`: Dialing, Backoff) |
+| `_z_new_transport` | `manager.c` | 845 | link opened, handshake run, transport made | `dial_endpoint`, `begin_handshake` |
+| `_z_unicast_handshake_open` | `transport.c` 95-200 | 850 | InitSyn, InitAck, OpenSyn, OpenAck, blocking, one deadline | the handshake's chart, stepped |
+| `_zp_start_transport_tasks` | `session.c` | 394 | keep-alive, lease, read, add-peers tasks | one step serves them all |
+| `_z_client_reopen_task_fn` | `session.c` 554-616 | 977 | **the same `_z_open` again**, 1 s later on a retryable refusal, then every cached declaration sent | the same link chart; `replay` |
+
+What to keep of it: there is one opening body, and a reopen is that body again; wz has that for the
+link (the chart), not for the session. What not to copy: it blocks with a sleep, so nothing else of
+the program runs, and a reopen blocks its executor.
+
+## 2. What the open costs today
+
+| s2, the open call **M** | instructions | after the move |
+|---|---:|---|
+| `place_session`: config judged, memory taken, tables made | 18,303 | stays: the start |
+| `open_links` | 31,381 | moves |
+| of it the first look: dial begun and link's session made | 12,766 | moves |
+| of it `read_until_open`: the handshake | 17,745 | moves |
+| the two declarations | 19,225 | 7,436 stay |
+| of them the declaration sent (`tell_owed_faces`) | 11,789 | moves: the link's first replay sends it |
+| the config's documents | 9,552 | stays |
+| the config's keys | 1,196 | stays |
+| the rest | 1,110 | stays |
+| **sum** | **80,767** | **37,597 stay, 43,170 move** |
+
+- The replay's own cost is not the 11,789: it tells a set and not one at a time, so the moved sum is
+  an upper bound of what the steps then pay **E**.
+- s1's call is 92,494 **M**, of which `open_links` 53,954 (it binds, and waits for its dial):
+  38,540 stay.
+- **The multi-threaded package form is already at the dial**: its `open_links` is 8,015 of s2's
+  call and 7,654 of s1's **M** (at `3277bf771a9`), as that program steps its session and opens
+  under `OpenUntil::DialBegun`. What is left to move there is the dial's beginning.
+
+## 3. What opens today, and what is deleted
+
+**R**, bytes **M** from the single-threaded package library at `d2cae01c119`.
+
+| body | B | what becomes of it |
+|---|---:|---|
+| `Session::open_links`, `open_links_seated` (`engine/direct.rs`) | 2,222 | deleted: the start states the opening and takes no seat; ports, groups and the dial are duties of the step |
+| `settle_groups` | 1,787 | deleted: `group_turn` is what a step runs for the row already |
+| `read_until_open`, `groups_open`, `open_read` | 651 | become the one wait (section 4.3) |
+| `open_besides` | in the above | deleted: its two conditions are the chart's `Settling` |
+| `open_links_until`, `open_assembled`, `open_assembled_until` (`engine.rs`) | - | one `start` and one `wait_open` |
+| `open_held_links`, `open_held_links_to_start`, `start_held_links`, `mod held` | - | the chart's `Held` and its one event |
+| `OpenUntil`, `AfterStart` | - | one value, how far the opener steps (4.3) |
+| `Session::dial_opened`, `links_held`, `ProgramDrive::drives` | 3 of RAM | one byte, the chart's state, and the drive's bit of it |
+| `StartWindow::hold` (`start_window.rs`) | - | deleted: a sleep of 10 ms in a loop, for which the wait of 4.3 steps |
+| `open_ports` | 732 | kept, called by the step |
+
+Not touched: the link's chart `sources/session/unicast_link.scxml` and its duties (dial,
+handshake, back-off). **The redial is that chart already**, so opening again after a loss is no
+third body; its dial is `Begun::begin_next`, `answer_dial` and `poll_in` of the redial lane
+(`1182aaff38d`, not on main), over which OE-2 is written and after which it lands.
+
+## 4. The structure
+
+### 4.1 One chart for the session's opening
+
+`sources/session/session_open.scxml`, a `statechart`, one a session, its state one byte. It
+says when a session is open; how one link comes up stays `unicast_link`'s.
+
+| state | on entry | event | to |
+|---|---|---|---|
+| `Held` | - | `open.start` | `Binding` |
+| | | `open.close` | `Closed` |
+| `Binding` | `bind_and_join` | `ports.done` (each listener listens, waits for its program or is passed over; each group's JOIN left) | `Connecting` |
+| | | `ports.refused` (required, its retry over) | `Failed` |
+| `Connecting` | `dial_first` | `link.stands` (up past its replay's first turn) | `Settling` |
+| | | `dial.rests` (nothing to dial, or a listener or group stands for it) | `Settling` |
+| | | `dial.ended` (the link's chart ended the session) | `Failed` |
+| `Settling` | - | `besides.done` (every other endpoint answered or given up; the start window's conditions met) | `Open` |
+| | | `window.over` | `Open` |
+| | | `besides.short` (required) | `Failed` |
+| `Open` | `tell_opened` | `open.close` | `Closed` |
+| `Failed` | `tell_opened` | - | - |
+| `Closed` | - | - | - |
+
+`open.close` leads from every state but `Failed` to `Closed`. Success, failure and time over
+meet in the one duty `tell_opened`: it keeps the result, wakes who waits, and is entered once, as no
+transition returns to `Connecting`. A lost link moves the link's chart alone; the session stays
+`Open`, as today.
+
+### 4.2 The seam
+
+- **The chart**: the seven states, which event ends the wait, that the end is told once.
+- **The engine**: the duties (`bind_and_join`, `dial_first` through the dial role's look,
+  `tell_opened`) and the raising of the events from what a step already reads (`rest_or_require`,
+  `besides_pending`, `told_pending`, `stands`, `settled`).
+- **The link's chart**: untouched. The two meet by the host's events, as the handshake's chart and
+  the link's do, so **nothing is asked of SCE**: no region, no invoke, no new kind. What must hold is
+  what holds for `unicast_link`: one event at a time, a transition out of a state that asks nothing
+  costs a table's row.
+- **The deadline of a dialled handshake has one owner, the link's chart**: `Handshaking` is given up
+  at the deadline its dial was given (`LinkTimes::open_timeout_ms`), which zenoh-pico's one deadline
+  over its four messages is. The session machine's own (`SessionTimeouts::opening_ms`) bounded the
+  same wait a second time, and a reading that woke late found the machine's first and answered
+  another failure; the engine leaves it unbounded. The opening's chart holds no such deadline either:
+  it hears `dial.ended`. An accepted link's bound and the bounds of one exchange are other waits and
+  stay where they are.
+
+### 4.3 The start, and one wait over it
+
+`start(session)` makes no step. The opener then steps as far as one value says:
+
+| value | the opener | who |
+|---|---|---|
+| `Opened`, the default | steps until `Open` or `Failed` | zenoh-pico's contract; every session today |
+| `Stepped` | makes one step that waits for nothing | a session its program drives: its transport's events arrive after the call, so a wait inside it would never end (`OpenUntil::DialBegun` today) |
+| `Started` | makes none | the returning open |
+
+The wait is **who steps while the state is not final**: the opener takes the reader's seat where it
+is free and steps; where another reader sits, it waits on that reader's wake. So where nobody runs
+the session the opener does, and that covers the open that hands a session to a program's driver
+(`wz-zenoh` `for_driver`): today it returns at the dial and its window then passes with nobody
+stepping, always with no link, where upstream waits up to `scouting/delay` for its start conditions
+(`zenoh/src/net/runtime/orchestrator.rs` @ `&& tokio::time::timeout(delay, self.state.start_conditions.notified())`).
+Such an open is `Opened` with the window as `Settling`'s time, where the transport can answer inside
+the call; the lane that repairs it now writes the opener's steps by hand, and OE-3 takes that body
+into this one. A driver whose program supplies the transport's events on the opener's own thread
+stays `Stepped`.
+
+### 4.4 One dial
+
+A dial is **begun**, **moved by the engine's steps** and **ended in one place**, and the first open
+and every redial are that dial. `dial_endpoint` of the link's chart is entered from `Idle`,
+`Backoff` and a lost link alike; it begins (`DialOver::begin`, `Begun::begin_next`), a step asks
+(`poll_in`), `answer_dial` places the link or the refusal and passes to the host's next address.
+No opening has a dial of its own, whoever waits for it: the wait of 4.3 is above the steps, never
+in the dial. zenoh-pico blocks in `connect` in both; copied into a step that would stop every
+other link of the session for as long as one peer is silent, which is what the redial lane mended.
+
+- **`LNK-4` is withdrawn.** It opened a link in its call over a `connect` that blocks. Kept for a
+  waiting open alone it would be a second dial body beside the redial's, which this replacement
+  does not allow. What it deleted that does not depend on blocking (a claim in one place, one read
+  of the resolver's address) is read again under `DIAL-1`.
+- **`DIAL-1`** (`docs/design/coop-dial-paths.md` 7 on the redial lane: the dial's begin, asks and
+  answer, nostd +1,872, pdef +1,864, api +2,296 **M**) becomes this replacement's step OE-2b, and
+  its row's owner this lane's, once the redial lane has landed and OE-2 takes the body. Its bytes
+  are part of this replacement's account: completion asks for them back, not for a new base.
+
+### 4.5 The switch
+
+No new policy: `link-activation` has the value. `at-open` (default, upstream's) is `Opened`;
+`at-first-run` is `Started`. Today its second value holds links back only where the read task does
+not start with the open. **It is widened to every session**: the links open at the engine's first
+step, whoever makes it (the library's task, a task the program runs, or the program's step). A build
+or profile that states `at-first-run` with a read task the open starts then sees its open return
+sooner and a refusal arrive later; none in this repository does **R** (`deploy/wz-config.toml` states
+`at-open` in both profiles that name it). A package's profile states it where its reference does so.
+
+## 5. What a program sees of the returning open
+
+**How a failure is known.** `z_open` still refuses at once what it can judge without a link: a
+malformed config, a refused policy, no memory, no endpoint at all. After that:
+
+1. `z_session_is_closed` answers true: a failed opening closes its session, as a failed open does.
+2. The step that found it answers `ZEXT_ERR_SESSION_CLOSED`, as today.
+3. **Why** is new: `zext_session_get_state` (`session-state`) answers the code `z_open` would have
+   answered, in one of the six reserved bytes of `zext_session_state_t`, 0 while none failed. No new
+   function and no new size; the revision is recorded in the ABI register.
+
+Under `Opened` the answer of the call is the whole of it, as now. No callback is added: it would be a
+new door, and a program that wants to be told already has the step's answer.
+
+**A single-threaded program that does not step.** Nothing happens: no dial, no bind, no bytes, no
+time-out, and no failure is told, as no code of the library runs. `zp_read`, `zp_spin_once`,
+`zp_send_keep_alive`, `zp_send_join` and `zext_session_step` are steps. A put, a declaration and a
+get are **not**: a call that sometimes connects is a call whose cost and stack nobody can state. The
+time of the connect persistence counts from the first step, not from the open, so a program that
+steps late is not refused for the time it did not run.
+
+**Calls before the session is open.** The contract `zext/session.h` states for a session its program
+drives ("before the session holds a transport") holds unchanged, and is the returning open's:
+
+| call | before it is open | after it failed |
+|---|---|---|
+| declare, undeclare | kept in the session's tables; told by the link's first replay | `ZEXT_ERR_SESSION_CLOSED` |
+| put, delete | nothing sent or kept: `ZEXT_ERR_TRANSPORT_TX_FAILED` under `send-without-link` `refuse`, `Z_OK` under `accept`; counted either way; the session's own subscribers are served | `ZEXT_ERR_SESSION_CLOSED` |
+| get | `Z_OK`, its closure dropped before it returns, as with no link today | `ZEXT_ERR_SESSION_CLOSED` |
+| batch call | `ZEXT_ERR_TRANSPORT_NOT_AVAILABLE` | `ZEXT_ERR_SESSION_CLOSED` |
+| close | the dial let go, the ports closed, no Close where no handshake completed | `Z_OK` |
+
+A put is not queued for the link: it would need memory after the open, and a sample delivered seconds
+late is not what the call promised.
+
+## 6. Memory, stack and images
+
+- **Allocation at the open alone.** The start takes all of the session's memory; the opening's
+  duties write into places the plan laid out (the dial role's row, the groups' rows, the ports').
+  The state of the chart lies in the engine's half. The proof is the refusing-allocator test of the
+  steps after the start, not a reading.
+- **RAM**: three bytes go and one comes, inside the same alignment: 0.
+- **Images** (nostd, pdef, api, ship): each at most 0 at completion **E**, -300 to -800 where groups
+  are built: 4,660 B of bodies go in the package library against a chart's table, its duties'
+  dispatch and the wait, taken as 2,400. The base is the main before the redial's dial, so OE-2b's
+  1,872 to 2,296 are owed here; that estimate does not hold them, as no line reading has. **A chart
+  costs a build that has only one value of the policy its table too**; if OE-1 grows nostd, the chart's `Held` and `Settling` are gated
+  (`sce:requires`) before anything else is tried.
+- **Stack**: s2's opening chain is 7,680 **M**: `open_links` 448, two looks 2,352, the dial below
+  them 4,880. As a step's it is the same chain under the step in place of `open_links`; the phase
+  that dials again already peaks at 7,168 **M**, so about 7,200 for every open **E**. Under `Started`
+  the open's own peak is `place_session`'s 6,240 **M**. Neither reaches the reference's 5,272 and
+  2,952: the stack table's steps are apart from this and still owed.
+
+## 7. The numbers it is judged by
+
+s2's open, single-threaded, at main 673a74dc849 **M**; what stands beside an **E** is a count over
+those readings and not a run.
+
+**Two promises, each set against the same promise.** The reference's open call begins a connection
+that does not block, makes one turn of its link's work (2,983) and returns: nothing is sent to the
+peer in it and nothing is waited for. Its handshake and its first declarations are the four turns
+(14,863) of the phase after it. It has no open that waits.
+
+| promise | ours **M** | the reference **M** | |
+|---|---:|---:|---|
+| the open that waits, the default: from the call until the link stands (`open/up`) | 83,668 | 150,576 | won |
+| the open that returns: its call alone (`open/call`) | not built; 42,825 **E** | 27,042 | read once the switch stands |
+
+The cell `open/call` as it is read today sets the default's 76,219 against 27,042, one promise
+against another. **It is counted as lost until the switch stands**, and the steps of this note do
+not win it: they bring it to 42,825 **E**. In the multi-threaded form the call is 40,130 against
+40,615, its opener returning at the dial already.
+
+### 7.1 The call by its stages
+
+| stage | single-threaded **M** | multi-threaded **M** | the reference **M** | OE-1 | the returning open **E** |
+|---|---:|---:|---:|---:|---:|
+| the config: its document read | 9,511 | 5,600 | 0 | 0 | 9,511 |
+| the config: its defaults and its inserts | 1,461 | 1,474 | 0 | 0 | 1,461 |
+| the pools laid | 17,576 | 18,340 | 9,611 | 0 | 17,576 |
+| the link dialled | 3,912 | 3,350 | 3,356 | 0 | 3,912 |
+| the handshake begun | 3,807 | 0 | 0 | 0 | moves |
+| the handshake's turns | 17,574 | 0 | 0 | 0 | moves |
+| the rest of the open, the reference's starting its worker | 2,798 | 2,550 | 5,790 | 0 | 2,798 |
+| the declarations written in the tables | 6,711 | 7,742 | 6,272 | 0 | 6,711 |
+| the declarations sent in their calls | 12,013 | 0 | 0 | 0 | moves |
+| the rest | 856 | 1,074 | 2,013 | 0 | 856 |
+| **sum** | **76,219** | **40,130** | **27,042** | **0** | **42,825** |
+
+- **OE-1 takes nothing off any stage.** It is the chart in place of the words; no work moves with it.
+  OE-2 to OE-3 move the opening's work under the engine's step, which the waiting open makes in its
+  own call: 0 in that column too. What moves, moves with `Started` (OE-4): 21,381 of the handshake
+  and 12,013 of the declarations.
+- The dial is counted in the call, where the reference has its own. Under `Started` it is begun by
+  the first step instead (4.3), which would read 3,912 less; the cell is not to be won by that, and
+  completion is judged with the dial added back.
+- **The call is read as two values, the config and the rest**, as the scene reads its config inside
+  the open's phase and the reference reads its own table there too: single-threaded 76,219 is 10,972
+  and 65,247, multi-threaded 40,130 is 7,074 and 33,056, the returning open's 42,825 is 10,972 and
+  31,853 **E**. The document is read by a door the program calls, not by `z_open`.
+- **Two rests, never one.** The *whole call's* rest is what the open that waits reads **M**: 65,247 at
+  673a74dc849; 63,471 beside a config of 7,989, together 71,460, with the document's steps on it.
+  The *returning open's* rest is that less the 33,394 which moves out of the call, a count **E**:
+  31,853 of the first, 30,077 of the second if what moves is unchanged. Section 7.2 and the budget
+  under it are of the returning open's rest alone, at 673a74dc849.
+- The document's 9,511 holds one line only the single-threaded profile states, a limit, for 3,911:
+  `LimitEntry::id` is asked 67 times a session, each name compared from its start.
+
+### 7.2 What has to go for the returning open to win
+
+42,825 less 27,042 is 15,783, and two values hold it, neither of them this lane's:
+
+| value | from **E** | to **E** | less | owner |
+|---|---:|---:|---:|---|
+| the config: its document, defaults and inserts | 10,972 | 3,500, the floor counted by its lane | 7,472 | RL-8's data lane |
+| the rest: of it the pools laid, 17,576 (`read_open` 4,669, `ArenaPlan::put`, `lay_out_judged`) | 31,853 | 23,888, the pools at the reference's 9,611 | 7,965 | the allocation's lane |
+| **the call** | **42,825** | **27,388** | 15,437 | |
+
+**With both at those values the call is still 346 over.** The config at its floor leaves the rest
+23,542 to win, 8,311 less than the 31,853 it is, so the pools have to come below the reference's own by
+about 350, or that much has to go from the 14,277 of the rest that is no pool: the dial 3,912, the
+tables' writes 6,711, the rest of the open 2,798 and 856. Neither value alone wins it. What is
+designed so far is less (the plan's first rows, 2,300; the document's names, blanks, limits and place,
+2,950; the config's keys in one walk, 700, all **E** of the readings at d2cae01c119), so **the
+cell is not proven won by any design yet**.
+
+**The three bodies the 8,311 has to come from, in the order they are built.** The first column is
+read **M** at 673a74dc849; the second is what each has to come to for the sum, a budget and not a
+count of its design:
+
+| body | is **M** | has to be | less | what goes | step, owner |
+|---|---:|---:|---:|---|---|
+| the plan counted at the open: `Session::from_config` 3,731, `table_rows` 378, `abi_rows` 350 | 4,459 | 400 | 4,059 | every offset is the build's; the open compares what the config states with it | the plan laid out when the build is compiled, the allocation's lane; then ST-8a1, ST-8a2 |
+| the config read again: `read_open` 4,669, `state_input` 634, `place_session`'s own 490, a second `LinkStatements::of_node` 116 | 5,909 | 3,700 | 2,209 | the keys found one by one (`ConfigEntries::get`, `open_persistence`), the snapshots composed twice (608), the input built from the reading (634): each value written once in the session's head | ST-8j, this lane |
+| the tables lent: the assembly's own 1,242, `PicoPlaces::laid` 632, `FaceTable::take` 618, `engine_of` 405, `lay_peer_pools` 270, the program's queues 236, `TransportRows::laid` 221, the runtime's 177, the ports' closure 104 | 3,905 | 1,860 | 2,045 | a table's words computed, returned and written again; a head zero bytes state already | ST-8c built, ST-8f, this lane |
+| **sum** | **14,273** | **5,960** | **8,313** | | |
+
+The budget leaves nothing over. ST-8c, the plan's first rows and the document read in place took the
+assembly from 10,447 to 8,391 and the rest of the whole call 2,871 **M** (78e6abb20fb against
+cbb475cae40, other steps between them). A body that stops above its budget has to be paid by the
+declarations' writes in the tables, 6,711, or the dial, 3,912, and this table is then drawn again.
+
+## 8. The steps
+
+Each is one landing with its tests; the deltas of the images go to the step's file.
+
+| step | what | tests that hold it |
+|---|---|---|
+| OE-1 | the chart and its one byte in place of `dial_opened`, `links_held`, `ProgramDrive::drives`; `OpenUntil` and `AfterStart` one value. No behaviour moves | every transition of the chart, refused ones with it; the life words' tests |
+| OE-2 | ports, groups and the first dial are the step's duties; `open_links_seated` and `settle_groups` deleted. After the redial lane | the opening's frame order over the simulated transport, unchanged; a step that opens takes nothing of the allocator |
+| OE-2b | `DIAL-1`: the bodies of that dial read by line and folded (the answer 909, `LinkShape::link` 893, `begin_next` 651, `poll_in` 346, `pump` 325 **M**; the copy of the shape in the dial, 104 B) | a step asks a silent peer and returns; a host's second address after the first's refusal, at the open and at a redial, one test over both |
+| OE-3 | one wait; `read_until_open`, `open_besides` and `StartWindow::hold` deleted; the driver's open under it | an open with no reader steps itself; one with a reader does not take its seat; success, refusal and time over each told once |
+| OE-4 | `at-first-run` for every session, the failure's code in `zext_session_state_t`, the header's text | section 5's table, a row a test; a program that never steps sends nothing; the code after a failed opening |
+| OE-5 | the frames: the opening's stages under the step | the frame gate |
+
+## 9. Completion
+
+The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);
+one dial for the first open and the redial; RAM 0; none of the bodies of
+section 3 left beside the new ones; the open of a session, its start, its held links and its driver's
+open through one `start` and one wait; the two promises of section 7 measured, each against its own,
+and written here whatever they read, each call as two values, the config and the rest. The cell
+`open/call` is won only where, with the switch on, the two are below 27,042 together: the config at
+its floor of about 3,500 and the rest below 23,542, from 31,853.
+
+## 10. Decided (2026-12-24)
+
+1. `at-first-run` is widened to every session (4.5). The default open's promise stays, connected or
+   an error when it returns, and a test holds it.
+2. The failure's code lies in a reserved byte (section 5), 0 for no failure; every place that makes
+   the structure is checked to write that byte 0 first. An ABI record, no size moves.
+3. The connect persistence is counted from the first step: it bounds the time of trying, and a
+   program that starts a session long before it steps it would otherwise fail without one try. For
+   the open that waits the two moments are one, which a test holds.

@@ -128,7 +128,7 @@ fn heard_of_a_course(seed: u64, keeps: bool) -> (Vec<(u8, String, Vec<u8>)>, usi
 /// other keys and with times of their own come between. The CONTROL is that the read that keeps
 /// Pushes handed repeats and the other none. Turned red by a Push kept past a row written or
 /// withdrawn (`Session::rows_moves`), past a record that is no Push (`PushRepeats::forget`), or known
-/// by fewer bytes than those before its payload's length.
+/// by fewer bytes than those up to its Put's header.
 #[test]
 fn the_pushes_of_a_run_are_heard_as_each_read_apart() {
     each_seed(|seed| {
@@ -146,6 +146,73 @@ fn the_pushes_of_a_run_are_heard_as_each_read_apart() {
             2,
             "CONTROL: the last subscriber hears its own two"
         );
+    });
+}
+
+/// A Push stamped by its sender is known by the bytes before its time as one that says none is:
+/// each after the first is handed as a repeat with its own time and payload, as a read of it hands
+/// them, and one that says no time between them is another Push's repeat, handed with none. Turned
+/// red by a read that keeps no Push with a time, or that hands the time of the one it kept.
+#[test]
+fn each_stamped_push_after_the_first_is_handed_as_a_repeat_with_its_time() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        type Times = Vec<(Option<u64>, Vec<u8>)>;
+        let heard = Arc::new(Mutex::new(Times::new()));
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let time = sample.timestamp.map(|(time, _)| time);
+                        into.lock().unwrap().push((time, sample.payload.to_vec()));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let time = Some(super::router_stamp(0).time);
+        // A build of one thread keeps one Push, so each of the other form puts the last out.
+        let kept = usize::from(cfg!(feature = "threads"));
+        let course: [(Command, Option<u64>, &[u8], usize); 7] = [
+            (Command::PushStamped("demo/x", b"one"), time, b"one", 0),
+            (Command::PushStamped("demo/x", b"two"), time, b"two", 1),
+            (Command::Push("demo/x", b"bare"), None, b"bare", 1),
+            (Command::Push("demo/x", b"more"), None, b"more", 2),
+            (
+                Command::PushStamped("demo/x", b"three"),
+                time,
+                b"three",
+                2 + kept,
+            ),
+            (
+                Command::Push("demo/x", b"again"),
+                None,
+                b"again",
+                2 + 2 * kept,
+            ),
+            (
+                Command::PushStamped("demo/x", b"four"),
+                time,
+                b"four",
+                2 + 3 * kept,
+            ),
+        ];
+        let mut told = Times::new();
+        for (command, time, payload, handed) in course {
+            router.send(command);
+            told.push((time, payload.to_vec()));
+            sim.reads_until(&engine, "the sample", || {
+                heard.lock().unwrap().len() >= told.len()
+            });
+            assert_eq!(*heard.lock().unwrap(), told);
+            assert_eq!(repeats(&engine), handed, "{payload:?}");
+        }
     });
 }
 
@@ -174,6 +241,35 @@ fn each_push_after_the_first_on_a_key_is_handed_as_a_repeat() {
     });
 }
 
+/// The Push repeated last is compared first, so the Pushes of one publisher are each known by one
+/// compare, however many others the link keeps and whichever place theirs was kept in. The CONTROL
+/// is that each was handed as a repeat. Red on a search that begins at the first place at each
+/// record, where several are kept.
+#[cfg(feature = "std")]
+#[test]
+fn the_pushes_of_one_publisher_are_each_known_by_one_compare() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        let count = || heard.lock().unwrap().len();
+        for (at, key) in ["demo/x", "demo/y", "demo/y"].into_iter().enumerate() {
+            router.send(Command::Push(key, b"v"));
+            sim.reads_until(&engine, "a publisher's", || count() == at + 1);
+        }
+        assert_eq!(repeats(&engine), 1, "CONTROL: the second of demo/y's");
+        for n in 1..=4 {
+            let compared = crate::engine::compared_here();
+            router.send(Command::Push("demo/y", b"v"));
+            sim.reads_until(&engine, "a repeat", || count() == 3 + n);
+            assert_eq!(repeats(&engine), 1 + n, "CONTROL: a repeat");
+            assert_eq!(crate::engine::compared_here() - compared, 1);
+        }
+    });
+}
+
 /// The takes of the session's lock that handing the Pushes of one frame on one key made: those of
 /// the Pushes a record's dispatch handed, each under a take of its own, and those a run made
 /// (`repeats`), beside the repeats it handed.
@@ -188,12 +284,12 @@ fn takes_of_a_frame(
     let takes = &engine.takes;
     let (pushes, ran) = (takes.pushes_handed.load(Ordering::SeqCst), repeats(engine));
     let heard = count();
-    takes.live_sites.lock().unwrap().clear();
+    takes.live_sites.lock().clear();
     takes.track_sites.store(true, Ordering::SeqCst);
     router.send(Command::PushBatch("demo/x", n));
     sim.reads_until(engine, "the frame", || count() == heard + usize::from(n));
     takes.track_sites.store(false, Ordering::SeqCst);
-    let of_runs: usize = std::mem::take(&mut *takes.live_sites.lock().unwrap())
+    let of_runs: usize = std::mem::take(&mut *takes.live_sites.lock())
         .into_iter()
         .filter(|((file, _), _)| file.ends_with("repeats.rs"))
         .map(|(_, took)| took)
@@ -680,8 +776,13 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
             "CONTROL: all but the first are repeats"
         );
         let heads = heads.lock().unwrap();
-        assert!(heads[0].is_some(), "CONTROL: a Push read names its buffer");
-        assert!(heads[1].is_some());
+        // A pool with no other buffer free lends none on: the one link of one thread's.
+        assert_eq!(
+            heads[0].is_some(),
+            cfg!(feature = "threads"),
+            "CONTROL: a Push read names its buffer where another is free"
+        );
+        assert_eq!(heads[1].is_some(), heads[0].is_some());
         assert!(
             heads[1..9].iter().all(|head| *head == heads[1]),
             "one frame's"

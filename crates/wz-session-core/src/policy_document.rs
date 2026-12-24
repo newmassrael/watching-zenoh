@@ -70,7 +70,9 @@ use core::fmt;
 use core::ops::ControlFlow;
 
 use crate::keyexpr_canon::KeyexprRefusal;
-use crate::limit_binding::{write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED};
+use crate::limit_binding::{
+    order_by_id, write_outside, LimitEntry, LimitIds, LimitValue, Outside, UNBOUNDED,
+};
 use crate::limits::{
     RuntimeLimits, SessionLimits, BUILD_CONSTANT_LIMITS, CAPACITY_LIMITS, RUNTIME_LIMITS,
     RUNTIME_LIMIT_COUNT, SESSION_LIMITS, SESSION_LIMIT_COUNT,
@@ -241,17 +243,12 @@ impl PolicySet {
     /// holds the value, the resolution judges, as it judges a statement of a slice.
     pub fn state<'a>(&mut self, statement: Statement<'a>) -> Result<(), Reason<'a>> {
         let (policy, value) = (statement.policy, statement.value);
-        let Some((entry, held)) = POLICIES
-            .iter()
-            .zip(self.values.iter_mut())
-            .find(|(entry, _)| entry.is_named(policy))
-        else {
+        let Some((entry, held)) = self.row_of(policy) else {
             return Err(Reason::UnknownPolicy { policy, value });
         };
-        let place = entry.values().position(value);
-        match place.and_then(|place| u8::try_from(place.checked_add(1)?).ok()) {
-            Some(place) => {
-                *held = place;
+        match byte_of(entry, value) {
+            Some(byte) => {
+                *held = byte;
                 Ok(())
             }
             None => Err(Reason::UnknownValue {
@@ -262,28 +259,66 @@ impl PolicySet {
         }
     }
 
-    /// Whether the set states the policy whose id is `policy`.
-    pub fn holds(&self, policy: &str) -> bool {
-        POLICIES
-            .iter()
-            .zip(self.values.iter())
-            .any(|(entry, held)| *held != 0 && entry.is_named(policy))
+    /// `value` stated for the policy whose id is `policy`, for a reader whose text states each
+    /// policy once: `false`, the set left as it was, for a policy the set states already as for
+    /// what [`Self::state`] refuses. One search of the build's policies finds the policy, whether
+    /// it is stated and where it is held.
+    pub fn state_once(&mut self, policy: &str, value: &str) -> bool {
+        let Some((entry, held)) = self.row_of(policy) else {
+            return false;
+        };
+        if *held != 0 {
+            return false;
+        }
+        match byte_of(entry, value) {
+            Some(byte) => {
+                *held = byte;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The build's policy whose id is `policy`, and the byte the set holds its value in.
+    fn row_of(&mut self, policy: &str) -> Option<(&'static PolicyEntry, &mut u8)> {
+        let place = PolicyEntry::place_in(&POLICIES, policy)?;
+        Some((POLICIES.get(place)?, self.values.get_mut(place)?))
     }
 
     /// The id of the value the set states for the policy whose id is `policy`, which is the
     /// build's own; `None` when it states none.
     pub fn value_of(&self, policy: &str) -> Option<&'static str> {
-        let (entry, held) = POLICIES
-            .iter()
-            .zip(self.values.iter())
-            .find(|(entry, _)| entry.is_named(policy))?;
-        let place = usize::from(*held).checked_sub(1)?;
-        entry.values().get(place)
+        let row = PolicyEntry::place_in(&POLICIES, policy)?;
+        let place = usize::from(*self.values.get(row)?).checked_sub(1)?;
+        POLICIES.get(row)?.values().get(place)
+    }
+
+    /// The first policy at or after `from` in [`POLICIES`] the set states, by its place there, and
+    /// the byte the set holds for it. The bytes of policies it does not state are passed over a
+    /// word at a time, so a walk of the set is of what it states, not of the build's table.
+    fn next_stated(&self, from: usize) -> Option<(usize, u8)> {
+        const WORD: usize = size_of::<usize>();
+        let mut at = from;
+        while let Some(whole) = self.values.get(at..).and_then(<[u8]>::first_chunk::<WORD>) {
+            let word = usize::from_le_bytes(*whole);
+            if word != 0 {
+                // The first byte that is not zero is the lowest such of the word.
+                let place = word.trailing_zeros() >> 3;
+                let byte = word.checked_shr(place << 3)?.to_le_bytes()[0];
+                return Some((at.checked_add(place as usize)?, byte));
+            }
+            at = at.saturating_add(WORD);
+        }
+        // The bytes short of a word, a byte each: gathered into one, they were a second loop whose
+        // counts every word before them kept.
+        let rest = self.values.get(at..)?;
+        let place = rest.iter().position(|byte| *byte != 0)?;
+        Some((at.checked_add(place)?, *rest.get(place)?))
     }
 
     /// Whether the set states nothing.
     pub fn is_empty(&self) -> bool {
-        self.values.iter().all(|held| *held == 0)
+        self.next_stated(0).is_none()
     }
 
     /// How many policies the set states.
@@ -341,6 +376,13 @@ impl PolicySet {
     }
 }
 
+/// The byte a [`PolicySet`] holds for `value` of the policy `entry`: one more than its place among
+/// the policy's values; `None` for a value the policy does not have.
+fn byte_of(entry: &PolicyEntry, value: &str) -> Option<u8> {
+    let place = entry.values().place_of(value)?;
+    u8::try_from(place.checked_add(1)?).ok()
+}
+
 /// One more than the place of `word` among `values`, the byte a [`PolicySet`] holds for it; none
 /// for a word `values` does not have, or one past the places a byte holds.
 const fn held_place(values: ValueNames, word: &str) -> Option<u8> {
@@ -371,11 +413,10 @@ impl Iterator for SetStatements {
     type Item = Statement<'static>;
 
     fn next(&mut self) -> Option<Statement<'static>> {
-        while let (Some(entry), Some(held)) =
-            (POLICIES.get(self.next), self.set.values.get(self.next))
-        {
-            self.next = self.next.saturating_add(1);
-            let value = usize::from(*held)
+        while let Some((at, held)) = self.set.next_stated(self.next) {
+            self.next = at.saturating_add(1);
+            let entry = POLICIES.get(at)?;
+            let value = usize::from(held)
                 .checked_sub(1)
                 .and_then(|place| entry.values().get(place));
             if let Some(value) = value {
@@ -402,6 +443,14 @@ pub struct LimitSet {
     unbounded: [usize; LIMIT_SET_WORDS],
     /// The whole number stated for each limit, where it states one; `0` elsewhere.
     integers: [usize; SESSION_LIMIT_COUNT],
+}
+
+/// The places of [`SESSION_LIMITS`] in the order of their ids.
+static SESSION_LIMITS_BY_ID: [u8; SESSION_LIMIT_COUNT] = order_by_id(&SESSION_LIMITS);
+
+/// The place in [`SESSION_LIMITS`] of the limit whose id is `id`.
+fn session_limit(id: &str) -> Option<usize> {
+    LimitEntry::place_by(&SESSION_LIMITS_BY_ID, &SESSION_LIMITS, id)
 }
 
 /// How many words keep a bit for each limit of [`SESSION_LIMITS`].
@@ -443,21 +492,40 @@ impl LimitSet {
         self.integers.get(index).copied().map(LimitValue::Integer)
     }
 
+    /// Each limit the set states, by its place in [`SESSION_LIMITS`] and with its entry and its
+    /// value, in the order of that table: the bits of what is stated are walked, not the table.
+    fn stated(
+        &self,
+    ) -> impl Iterator<Item = (usize, &'static LimitEntry<SessionLimits>, LimitValue)> + '_ {
+        self.stated
+            .iter()
+            .enumerate()
+            .flat_map(|(word, bits)| {
+                let mut left = *bits;
+                core::iter::from_fn(move || {
+                    let lowest = left.trailing_zeros() as usize;
+                    // The word without its lowest bit, none once it holds none.
+                    left &= left.checked_sub(1)?;
+                    word.checked_mul(usize::BITS as usize)?.checked_add(lowest)
+                })
+            })
+            .filter_map(|index| Some((index, SESSION_LIMITS.get(index)?, self.held(index)?)))
+    }
+
     /// `statement` held in the set: refused, the set left as it was, for an id that is no limit of
     /// a session the build has, and for a limit the set states already, as the resolution refuses a
     /// limit a layer states twice. The value the resolution judges, as it judges a statement of a
     /// slice.
     pub fn state<'a>(&mut self, statement: LimitStatement<'a>) -> Result<(), Reason<'a>> {
         let limit = statement.limit;
-        let Some((index, entry)) = SESSION_LIMITS
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.id() == limit)
-        else {
+        let Some(index) = session_limit(limit) else {
             return Err(Reason::UnknownLimit { limit });
         };
-        let (Some((word, bit)), Some(integer)) = (Self::bit(index), self.integers.get_mut(index))
-        else {
+        let (Some(entry), Some((word, bit)), Some(integer)) = (
+            SESSION_LIMITS.get(index),
+            Self::bit(index),
+            self.integers.get_mut(index),
+        ) else {
             return Err(Reason::UnknownLimit { limit });
         };
         let (Some(stated), Some(unbounded)) =
@@ -478,10 +546,7 @@ impl LimitSet {
 
     /// The value the set states for the limit whose id is `limit`; `None` when it states none.
     pub fn value_of(&self, limit: &str) -> Option<LimitValue> {
-        SESSION_LIMITS
-            .iter()
-            .position(|entry| entry.id() == limit)
-            .and_then(|index| self.held(index))
+        session_limit(limit).and_then(|index| self.held(index))
     }
 
     /// Whether the set states nothing.
@@ -599,23 +664,33 @@ impl From<SessionPolicy> for Base {
 /// (`crate::profile_table`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Profile {
-    /// The profile's id, as a document names it.
-    pub id: &'static str,
+    /// Its place in the build's table, which its id is read by.
+    at: u8,
     /// The values the profile states, by the build's table ([`PolicySet::declared`]).
     pub statements: PolicySet,
 }
 
 impl Profile {
+    /// The profile at `at` of the build's table, which states `statements`.
+    pub(crate) const fn at(at: u8, statements: PolicySet) -> Self {
+        Self { at, statements }
+    }
+
+    /// The profile's id, as a document names it.
+    pub const fn id(&self) -> &'static str {
+        crate::profile_table::id_at(self.at)
+    }
+
     /// The profile of the build whose id is `id`. A door that takes a name finds the profile here
     /// once and carries it: a resolution is handed the profile, not its name.
     pub fn find(id: &str) -> Option<&'static Profile> {
-        PROFILES.iter().find(|profile| profile.id == id)
+        PROFILES.iter().find(|profile| profile.id() == id)
     }
 
     /// The profile as a layer, whose values take [`Origin::Profile`].
     pub const fn layer(&'static self) -> Layer<'static, 'static> {
         Layer {
-            origin: Origin::Profile(self.id),
+            origin: Origin::Profile(self.id()),
             statements: Stated::Set(&self.statements),
         }
     }
@@ -629,7 +704,7 @@ impl Profile {
         #[cfg(wz_profile_when_built)]
         if let Some((_, unapplied)) = crate::profile_table::BUILD_PROFILE_UNAPPLIED
             .iter()
-            .find(|(id, _)| *id == self.id)
+            .find(|(id, _)| *id == self.id())
         {
             return unapplied;
         }
@@ -643,7 +718,7 @@ impl Profile {
         let found = BUILD_PROFILE_LIMITS
             .iter()
             .enumerate()
-            .find(|(_, (id, _))| *id == self.id);
+            .find(|(_, (id, _))| *id == self.id());
         match found.and_then(|(at, (_, limits))| Some((u8::try_from(at).ok()?, *limits))) {
             Some((at, limits)) => (LimitOrigin::Profile(at), StatedLimits::Placed(limits)),
             None => (LimitOrigin::BuildDefault, StatedLimits::Placed(&[])),
@@ -698,11 +773,8 @@ impl Provenance {
     /// Where the value of the policy whose id is `policy` came from, or `None` for an id that
     /// names no policy.
     pub fn origin(&self, policy: &str) -> Option<Origin> {
-        POLICIES
-            .iter()
-            .zip(self.origins)
-            .find(|(entry, _)| entry.is_named(policy))
-            .map(|(_, origin)| origin)
+        let place = PolicyEntry::place_in(&POLICIES, policy)?;
+        self.origins.get(place).copied()
     }
 
     /// Each policy with the origin of its value, in the order of the generated `POLICIES`.
@@ -1280,7 +1352,7 @@ impl fmt::Display for Refusal<'_> {
                     "{layer} names the profile `{profile}`, and the build has no such profile \
                      (its profiles: "
                 )?;
-                write_ids(f, PROFILES.iter().map(|known| known.id))?;
+                write_ids(f, PROFILES.iter().map(Profile::id))?;
                 f.write_str(")")
             }
             Reason::UnknownMember { member } => write!(
@@ -1527,22 +1599,25 @@ fn select_each<'a>(
     ControlFlow::Continue(())
 }
 
-/// Each policy `set` states, with its place in `table` and the place of its value: a place of
-/// `0` states nothing, and one past the policy's values none either.
+/// Each policy `set` states, with its place in `table` and the place of its value, in the order of
+/// `table`: a byte past the policy's values states nothing.
 fn placed<'t, 's>(
     table: &'t [PolicyEntry; POLICY_COUNT],
     set: &'s PolicySet,
 ) -> impl Iterator<Item = (usize, &'t PolicyEntry, usize)> + use<'t, 's> {
-    table
-        .iter()
-        .zip(set.values.iter())
-        .enumerate()
-        .filter_map(|(index, (entry, held))| {
-            let place = usize::from(*held)
-                .checked_sub(1)
-                .filter(|place| *place < entry.value_count())?;
-            Some((index, entry, place))
-        })
+    let mut next = 0;
+    core::iter::from_fn(move || {
+        let (index, held) = set.next_stated(next)?;
+        next = index.saturating_add(1);
+        Some((index, held))
+    })
+    .filter_map(|(index, held)| {
+        let entry = table.get(index)?;
+        let place = usize::from(held)
+            .checked_sub(1)
+            .filter(|place| *place < entry.value_count())?;
+        Some((index, entry, place))
+    })
 }
 
 /// The value at `place` of the policy `entry` selected in `snapshot`, which a refusal leaves as it
@@ -1577,10 +1652,8 @@ fn select_policy<'a>(
     statement: &Statement<'a>,
 ) -> Result<usize, Reason<'a>> {
     let (policy, value) = (statement.policy, statement.value);
-    let Some((index, entry)) = table
-        .iter()
-        .enumerate()
-        .find(|(_, entry)| entry.is_named(policy))
+    let Some((index, entry)) =
+        PolicyEntry::place_in(table, policy).and_then(|index| Some((index, table.get(index)?)))
     else {
         return Err(Reason::UnknownPolicy { policy, value });
     };
@@ -1605,7 +1678,7 @@ fn select_at<'a>(
     if entry.binding() == Binding::Build {
         return Err(Reason::BuildBound { policy: id, value });
     }
-    let Some(place) = entry.values().position(value) else {
+    let Some(place) = entry.values().place_of(value) else {
         return Err(Reason::UnknownValue {
             policy: id,
             value,
@@ -1631,19 +1704,11 @@ enum FoundLimit {
 impl FoundLimit {
     /// Where the limit whose id is `id` is, or `None` for an id the build has no limit of.
     fn find(id: &str) -> Option<Self> {
-        if let Some((index, entry)) = SESSION_LIMITS
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.id() == id)
-        {
-            return Some(Self::Session(index, entry));
+        if let Some(index) = session_limit(id) {
+            return Some(Self::Session(index, SESSION_LIMITS.get(index)?));
         }
-        if let Some((index, entry)) = RUNTIME_LIMITS
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.id() == id)
-        {
-            return Some(Self::Runtime(index, entry));
+        if let Some(index) = LimitEntry::place_in(&RUNTIME_LIMITS, id) {
+            return Some(Self::Runtime(index, RUNTIME_LIMITS.get(index)?));
         }
         CAPACITY_LIMITS
             .iter()
@@ -1895,10 +1960,7 @@ fn select_limit_each<'a>(
             }
         }
         StatedLimits::Set(set) => {
-            for (index, entry) in SESSION_LIMITS.iter().enumerate() {
-                let Some(value) = set.held(index) else {
-                    continue;
-                };
+            for (index, entry, value) in set.stated() {
                 outcome(select_found(
                     session,
                     runtime.as_deref_mut(),
@@ -2156,7 +2218,7 @@ pub fn resolve_layers_into<'a>(
         write_limits(
             session,
             runtime.as_deref_mut(),
-            Origin::Profile(profile.id),
+            Origin::Profile(profile.id()),
             profile.limit_layer().1,
         )?;
     }
@@ -2229,7 +2291,7 @@ pub fn resolve_placed_into(
     policy: &mut SessionPolicy,
     session: &mut SessionLimits,
 ) -> Result<(), PlaceRefusal> {
-    let profile_origin = layers.profile.map(|profile| Origin::Profile(profile.id));
+    let profile_origin = layers.profile.map(|profile| Origin::Profile(profile.id()));
     let at = |layer: Origin| move |refused: Refused<'static>| PlaceRefusal { layer, refused };
     for (origin, statements) in [
         (
@@ -2267,10 +2329,7 @@ fn write_policy_set(snapshot: &mut SessionPolicy, set: &PolicySet) -> Result<(),
 /// Each limit of a session `set` states selected in `session`, in the order of
 /// [`SESSION_LIMITS`], up to the first that is refused.
 fn write_limit_set(session: &mut SessionLimits, set: &LimitSet) -> Result<(), Refused<'static>> {
-    for (index, entry) in SESSION_LIMITS.iter().enumerate() {
-        let Some(value) = set.held(index) else {
-            continue;
-        };
+    for (index, entry, value) in set.stated() {
         select_limit_place(entry, session, value).map_err(|why| Refused::Limit {
             limit: LimitAt::session(index),
             why,
@@ -2884,7 +2943,7 @@ mod tests {
                 .expect("the build has the policy and the value");
         }
         assert_eq!(set.len(), 2);
-        assert!(set.holds("event-ring-full") && !set.holds("key-set"));
+        assert!(set.value_of("event-ring-full").is_some() && set.value_of("key-set").is_none());
         let resolved = |statements| {
             resolve(
                 SessionPolicy::defaults(),
@@ -2903,6 +2962,88 @@ mod tests {
             from_set.provenance.origin("subscriber-overload"),
             Some(Origin::Api)
         );
+    }
+
+    /// A walk of a set finds each policy it states and no other, in the order of the build's table,
+    /// wherever two stated ones lie beside each other, a word apart or at the table's end. Turned
+    /// red by a word passed over that holds a stated policy, or by a walk that ends before the
+    /// last policies, fewer than a word.
+    #[test]
+    fn a_walk_of_a_set_finds_what_it_states_and_no_more() {
+        assert_eq!(PolicySet::new().next_stated(0), None);
+        for first in 0..POLICY_COUNT {
+            for second in first..POLICY_COUNT {
+                let mut set = PolicySet::new();
+                set.values[first] = 1;
+                set.values[second] = 1;
+                let mut stated = std::vec![first];
+                if second != first {
+                    stated.push(second);
+                }
+                let walked: std::vec::Vec<_> =
+                    placed(&POLICIES, &set).map(|(index, _, _)| index).collect();
+                assert_eq!(walked, stated);
+                assert_eq!(set.iter().count(), stated.len());
+                assert!(!set.is_empty());
+                // The byte handed is the policy's own, not a neighbour's of its word.
+                set.values[second] = 0x82;
+                set.values[first] = 0x81;
+                assert_eq!(set.next_stated(0), Some((first, 0x81)));
+                let after = (second != first).then_some((second, 0x82));
+                assert_eq!(set.next_stated(first + 1), after);
+            }
+        }
+    }
+
+    /// A walk of a set of limits finds each it states with its value, in the order of the table,
+    /// the first and the last of a word among them. Turned red by a bit left in place, which a
+    /// walk never passes, or by one read in another word's place.
+    #[test]
+    fn a_walk_of_a_set_of_limits_finds_what_it_states_and_no_more() {
+        assert_eq!(LimitSet::new().stated().count(), 0);
+        let mut all = LimitSet::new();
+        for (index, entry) in SESSION_LIMITS.iter().enumerate().rev() {
+            let value = if index % 2 == 0 {
+                LimitValue::Unbounded
+            } else {
+                LimitValue::Integer(index)
+            };
+            let statement = LimitStatement::new(entry.id(), value);
+            let mut one = LimitSet::new();
+            one.state(statement).expect("a limit of the build");
+            all.state(statement).expect("a limit of the build");
+            let walked: std::vec::Vec<_> = one.stated().map(|(at, _, held)| (at, held)).collect();
+            assert_eq!(walked, [(index, value)]);
+        }
+        let walked: std::vec::Vec<_> = all.stated().map(|(at, _, _)| at).collect();
+        assert_eq!(
+            walked,
+            (0..SESSION_LIMITS.len()).collect::<std::vec::Vec<_>>()
+        );
+    }
+
+    /// A set stated once a policy takes the first value of each and refuses the second, the same
+    /// one again too, and refuses a policy or a value the build does not have, each time left as
+    /// it was; a policy refused for its value may be stated after it. Turned red by a second value
+    /// that replaces the first, or by a refused one that is held.
+    #[test]
+    fn a_set_stated_once_refuses_the_second_value_of_a_policy() {
+        let mut set = PolicySet::new();
+        assert!(!set.state_once("key-set", "ajar"));
+        assert!(!set.state_once("no-such-policy", "open"));
+        assert!(set.is_empty());
+        assert!(set.state_once("key-set", "closed"));
+        assert!(!set.state_once("key-set", "open"));
+        assert!(!set.state_once("key-set", "closed"));
+        assert_eq!((set.len(), set.value_of("key-set")), (1, Some("closed")));
+        for entry in &POLICIES {
+            let mut own = PolicySet::new();
+            let mut values = entry.values().iter();
+            let first = values.next().expect("a policy has a value");
+            assert!(own.state_once(entry.id(), first), "{}", entry.id());
+            assert!(!values.any(|value| own.state_once(entry.id(), value)));
+            assert_eq!(own.value_of(entry.id()), Some(first));
+        }
     }
 
     /// A set keeps the last value stated of a policy, where a slice refuses the second statement;
@@ -2996,6 +3137,37 @@ mod tests {
             Some(Origin::Api)
         );
         assert!(LimitSet::new().is_empty() && !set.is_empty());
+    }
+
+    /// Each limit of the two tables is found by its id and no other: the ids of one length are
+    /// told apart by their bytes, and an id a byte longer, a byte shorter or empty names none.
+    /// Turned red by a search that takes a limit by its length or by the start of its id.
+    #[test]
+    fn a_limit_is_found_by_its_whole_id_alone() {
+        fn finds<S: LimitIds>(table: &[LimitEntry<S>], found: fn(&str) -> Option<usize>) {
+            assert_eq!(found(""), None);
+            for (at, entry) in table.iter().enumerate() {
+                let id = entry.id();
+                assert_eq!(found(id), Some(at), "{id}");
+                // Before every id of its length, past every one, and past its own alone.
+                for first in ["\0", "\u{7f}"] {
+                    let other = alloc::format!("{first}{}", &id[1..]);
+                    assert_eq!(found(&other), None, "{id}");
+                }
+                let next = alloc::format!("{}\u{7f}", &id[..id.len() - 1]);
+                assert_eq!(found(&next), None, "{id}");
+                assert_eq!(found(&alloc::format!("{id}_")), None, "{id}");
+                // As long as the id by the byte a row counts in, and 256 longer.
+                let long = alloc::format!("{id}{}", "_".repeat(256));
+                assert_eq!(found(&long), None, "{id}");
+                assert!(!entry.is_named(&id[1..]) && !entry.is_named(&id[..id.len() - 1]));
+                assert!(!entry.is_named(""), "{id}");
+            }
+        }
+        finds(&SESSION_LIMITS, session_limit);
+        finds(&RUNTIME_LIMITS, |asked| {
+            LimitEntry::place_in(&RUNTIME_LIMITS, asked)
+        });
     }
 
     /// A set keeps each limit's value apart, `unbounded` and a whole number alike, the last limit
@@ -4055,7 +4227,7 @@ mod tests {
     #[test]
     fn a_profiles_name_is_the_builds_row_or_the_refusal_of_its_layer() {
         for profile in PROFILES.iter() {
-            assert_eq!(profile_named(profile.id, Origin::Api), Ok(profile));
+            assert_eq!(profile_named(profile.id(), Origin::Api), Ok(profile));
         }
         for layer in [Origin::Document, Origin::Api] {
             let refusal = profile_named("no-such-profile", layer).unwrap_err();
@@ -4395,6 +4567,80 @@ mod tests {
         }
     }
 
+    /// Of several statements the build refuses, the open answers the refusal of the first by the
+    /// build's table, in whatever order they were stated: the document's before the caller's, and
+    /// a policy's before a limit's. Turned red by a walk of what a layer states that does not go
+    /// by the table's order, or by layers composed in another.
+    #[test]
+    fn of_several_refused_the_tables_first_is_answered() {
+        let answer = |document: (&PolicySet, &LimitSet), api: &PolicySet| {
+            let layers = PlacedLayers {
+                document: Some(document),
+                api: Some(api),
+                ..PlacedLayers::default()
+            };
+            let (mut policy, mut limits) = (SessionPolicy::defaults(), SessionLimits::defaults());
+            resolve_placed_into(layers, &mut policy, &mut limits).map_err(PlaceRefusal::named)
+        };
+        let (no_policy, no_limit) = (PolicySet::new(), LimitSet::new());
+
+        // A policy's first refused value, for each policy with one.
+        let policies: Vec<Statement<'static>> = POLICIES
+            .iter()
+            .filter_map(|entry| {
+                entry
+                    .values()
+                    .iter()
+                    .map(|value| Statement::new(entry.id(), value))
+                    .find(|statement| {
+                        let mut set = PolicySet::new();
+                        set.state(*statement).expect("the build's own");
+                        answer((&set, &no_limit), &no_policy).is_err()
+                    })
+            })
+            .collect();
+        let limits: Vec<LimitStatement<'static>> = SESSION_LIMITS
+            .iter()
+            .map(|entry| LimitStatement::new(entry.id(), LimitValue::Integer(0)))
+            .filter(|statement| {
+                let mut set = LimitSet::new();
+                set.state(*statement).expect("the build's own");
+                answer((&no_policy, &set), &no_policy).is_err()
+            })
+            .collect();
+        assert!(limits.len() > 1, "no two bounds refuse 0");
+
+        for (at, first) in policies.iter().enumerate() {
+            let mut alone = PolicySet::new();
+            alone.state(*first).expect("the build's own");
+            let refusal = answer((&alone, &no_limit), &no_policy);
+            let mut all = PolicySet::new();
+            for statement in policies.iter().skip(at).rev() {
+                all.state(*statement).expect("the build's own");
+            }
+            let mut stated = LimitSet::new();
+            stated.state(limits[0]).expect("the build's own");
+            assert_eq!(answer((&all, &stated), &no_policy), refusal, "{first:?}");
+            // The caller's layer comes after the document's, whichever policy each refuses.
+            let mut lowest = PolicySet::new();
+            lowest.state(policies[0]).expect("the build's own");
+            assert_eq!(answer((&alone, &no_limit), &lowest), refusal, "{first:?}");
+        }
+        for (at, first) in limits.iter().enumerate() {
+            let mut alone = LimitSet::new();
+            alone.state(*first).expect("the build's own");
+            let mut all = LimitSet::new();
+            for statement in limits.iter().skip(at).rev() {
+                all.state(*statement).expect("the build's own");
+            }
+            assert_eq!(
+                answer((&no_policy, &all), &no_policy),
+                answer((&no_policy, &alone), &no_policy),
+                "{first:?}"
+            );
+        }
+    }
+
     /// A limit's place is found by its id in a constant, in the session's table and then past it
     /// in the runtime's, and an id of no limit has none. Turned red by a place counted from the
     /// wrong table.
@@ -4641,7 +4887,7 @@ mod tests {
             // zenoh-pico's wherever the build runs every default. The declaration states only
             // profiles of a general use: one deployment's profile is a row of the session-profile
             // file its package hands the build.
-            let held: Vec<String> = PROFILES.iter().map(|p| format!("`{}`", p.id)).collect();
+            let held: Vec<String> = PROFILES.iter().map(|p| format!("`{}`", p.id())).collect();
             assert_eq!(held[..2], ["`standard`", "`extended`"].map(String::from));
             assert_eq!(
                 format!("{refusal}"),

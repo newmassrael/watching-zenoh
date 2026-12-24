@@ -2982,7 +2982,10 @@ pub async fn dial_endpoint(connect: &str, cfg: &DialConfig) -> io::Result<Dialed
     let locator = plan_endpoint(connect).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("wz dial: malformed / unsupported --connect {connect:?}: {e:?}"),
+            format!(
+                "wz dial: malformed / unsupported --connect {:?}: {e:?}",
+                crate::ShownEndpoint(connect)
+            ),
         )
     })?;
     dial_locator(locator, cfg).await
@@ -4045,7 +4048,10 @@ pub async fn accept_endpoint(listen: &str, cfg: &AcceptConfig) -> io::Result<Dia
     let locator = plan_endpoint(listen).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("wz listen: malformed / unsupported --listen {listen:?}: {e:?}"),
+            format!(
+                "wz listen: malformed / unsupported --listen {:?}: {e:?}",
+                crate::ShownEndpoint(listen)
+            ),
         )
     })?;
     accept_locator(locator, cfg).await
@@ -4090,7 +4096,10 @@ pub async fn bind_endpoint_with_config(
     let locator = plan_endpoint(listen).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("wz listen: malformed / unsupported --listen {listen:?}: {e:?}"),
+            format!(
+                "wz listen: malformed / unsupported --listen {:?}: {e:?}",
+                crate::ShownEndpoint(listen)
+            ),
         )
     })?;
     bind_locator(locator, cfg).await
@@ -5847,8 +5856,8 @@ pub async fn initiate_and_open_session_with_offer(
 /// [`wz_session_core::session_actions::SessionLinkActions`]' own public surface,
 /// which is where the negotiable state lives: `set_ext_chain` (the InitSyn ext
 /// chain, e.g. announcing a protocol patch level other than
-/// [`wz_session_core::extpatch::CURRENT_PATCH`]), `install_auth_dispatch`,
-/// `set_max_reassembly_bytes`. Nothing here widens that surface; it makes the
+/// [`wz_session_core::extpatch::CURRENT_PATCH`]), `install_auth_dispatch`.
+/// Nothing here widens that surface; it makes the
 /// EXISTING surface reachable at the one instant when installing on it still
 /// changes the wire.
 ///
@@ -6990,7 +6999,10 @@ pub async fn open_session_static_config(
 
     if let Some(endpoint) = resolved.listen.as_ref() {
         let endpoint = endpoint.as_str();
-        log::info!("wz session-open: static listen endpoint {endpoint:?} (mode=peer)");
+        log::info!(
+            "wz session-open: static listen endpoint {:?} (mode=peer)",
+            crate::ShownEndpoint(endpoint)
+        );
         let accepted = accept_endpoint(endpoint, accept_cfg)
             .await
             .map_err(OpenError::Dial)?;
@@ -7004,6 +7016,7 @@ pub async fn open_session_static_config(
 
     let dial = async {
         for locator in locators.iter() {
+            let shown = crate::ShownEndpoint(locator.as_str());
             // Fresh growth state per locator, matching `peer_connector_retry`
             // building its `period` on entry (orchestrator.rs:787-788).
             let mut period = retry.map(|r| r.policy.period());
@@ -7020,7 +7033,7 @@ pub async fn open_session_static_config(
                 {
                     Ok(opened) => return Ok(opened),
                     Err(e) => {
-                        log::warn!("wz session-open: static locator {locator:?} failed: {e:?}");
+                        log::warn!("wz session-open: static locator {shown:?} failed: {e:?}");
                     }
                 }
                 // Upstream's no-retry arm: one attempt, then the next locator.
@@ -7029,7 +7042,7 @@ pub async fn open_session_static_config(
                     .filter(|_| retry.is_some_and(|r| r.retries()))
                 else {
                     log::warn!(
-                        "wz session-open: static locator {locator:?} not retried; trying next"
+                        "wz session-open: static locator {shown:?} not retried; trying next"
                     );
                     break;
                 };
@@ -7039,7 +7052,7 @@ pub async fn open_session_static_config(
                 // outer bound below rather than from a second deadline here.
                 let wait_ms = period.next_ms();
                 log::info!(
-                    "wz session-open: static locator {locator:?} unreachable; retry in {wait_ms}ms"
+                    "wz session-open: static locator {shown:?} unreachable; retry in {wait_ms}ms"
                 );
                 clock.sleep(wait_ms).await;
             }

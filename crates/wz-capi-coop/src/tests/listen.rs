@@ -38,7 +38,9 @@ use wz_session_core::WhatAmI;
 
 use super::get::remote_get;
 use super::get::{ask, Leg};
-use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial, SESSION_HOST};
+use super::sim::{
+    each_seed, HandedSession, IpEngine, SetClock, Sim, SimStream, SimTcpDial, SESSION_HOST,
+};
 #[cfg(all(
     feature = "push",
     any(
@@ -53,8 +55,7 @@ use super::sim::{each_seed, HandedSession, IpEngine, Sim, SimStream, SimTcpDial,
 ))]
 use super::DoorPut;
 use super::{client_config, config_zid};
-use crate::CoopConfig;
-use crate::EngineHold;
+use crate::{CoopConfig, CoopLinks, EngineHold, Session};
 
 /// A session of the world that listens on a `tcp/` port the world's stack picks on the host `at`
 /// and dials nothing, with the endpoint it is bound to, held by the test: handed to the world
@@ -142,9 +143,9 @@ fn world_reader(
 /// What `arrive` brings to `listener`, a session the test reads on its own thread: the listener is
 /// handed to the world while a client's open waits on its answer, until it holds `faces` faces and
 /// the world rests, and is then the test's to read again.
-pub(super) fn arrived<T>(
+pub(super) fn arrived<T, L: CoopLinks + 'static>(
     sim: &Sim,
-    listener: &EngineHold<IpEngine>,
+    listener: &EngineHold<Session<L, SetClock>>,
     faces: usize,
     arrive: impl FnOnce() -> T,
 ) -> T {
@@ -159,7 +160,10 @@ pub(super) fn arrived<T>(
 }
 
 /// A subscriber on `key` of `session`, and how many samples it has heard.
-pub(super) fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
+pub(super) fn counting<L: CoopLinks + 'static>(
+    session: &Session<L, SetClock>,
+    key: &'static str,
+) -> Arc<AtomicUsize> {
     let heard = Arc::new(AtomicUsize::new(0));
     let count = heard.clone();
     session
@@ -243,7 +247,7 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
 }
 
 /// `peer` puts `payload` on `key`, remote only.
-pub(super) fn put(peer: &IpEngine, key: &str, payload: &[u8]) {
+pub(super) fn put<L: CoopLinks + 'static>(peer: &Session<L, SetClock>, key: &str, payload: &[u8]) {
     peer.publish_on_wire_all(
         key,
         &WireKey::literal(),
@@ -1468,12 +1472,41 @@ fn a_connection_that_never_speaks_is_let_go_when_the_bound_passes() {
     });
 }
 
+/// A peer opens beside a connection whose handshake is under way and goes nowhere, with the clock
+/// standing still: the handshake holds one of the places `accept_pending` gives and neither the
+/// port nor the read, so the peer waits for no bound of it. The CONTROL is that the silent
+/// connection is held before and after with no face up of its own. Turned red by a read that waits
+/// on the link it took before it looks at its port again. Run under each seed of `SEEDS`.
+#[test]
+fn a_peer_opens_while_another_connections_handshake_goes_nowhere() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |config| config.accept_pending = 2);
+        let silent = raw_dial(&endpoint, 3);
+        sim.turns_to_rest();
+        assert!(
+            !closed_by_peer(&silent) && listener.faces_up() == 0,
+            "CONTROL: the silent connection is held, no face up"
+        );
+        let since = sim.clock().now_us();
+        let client = world_client(&sim, &endpoint, 4, 0xc1);
+        sim.turns_until("the client's face", || {
+            listener.faces_up() == 1 && client.faces_up() == 1
+        });
+        assert_eq!(sim.clock().now_us(), since, "the peer waited for a bound");
+        assert!(
+            !closed_by_peer(&silent),
+            "CONTROL: the handshake under way is not disturbed"
+        );
+    });
+}
+
 /// A connection taken on a port is let go at the bound the port's statement names for the exchange
 /// of its handshake under way: the Init's where its InitSyn never comes, the Open's, counted from
 /// the InitAck, where its OpenSyn does not. The CONTROL is the session's other port, which states
 /// nothing: the same two connections to it are kept to the bound of the whole handshake. Turned red
 /// by a bound that does not reach the timers of a link taken on a port
-/// (`TransportState::build_wire`), or by one port's read for another's links. Run under each seed
+/// (`TransportState::place_wire`), or by one port's read for another's links. Run under each seed
 /// of `SEEDS`, the clock moved 10 ms a turn.
 #[cfg(feature = "link-times")]
 #[test]
@@ -1748,7 +1781,7 @@ fn the_puts_of_one_stream_batch_are_handed_where_they_lie_in_a_few_reads() {
 
 /// A read whose step left a link holding input goes on with it at once, with no wait worked out
 /// for it: here a second batch lies whole in the stream link's buffer behind the first. The read
-/// steps the link itself (`direct`): the one step of the face takes both, one take a batch, so the
+/// steps the link itself (`direct`): the one step of the face takes both units, so the
 /// wait, the look at the life and the pump's deadlines are paid once for the two. The listener is
 /// read on the test's thread, the client handed to the world. Turned red by a read that ends after
 /// the first batch while the link holds the second, or by a step that takes one batch a read
@@ -1796,7 +1829,7 @@ fn a_read_goes_on_with_the_input_its_step_left_held() {
             assert_eq!(
                 listener.takes.pump_reads.load(Ordering::SeqCst) - takes,
                 2,
-                "one take a batch, in the one step"
+                "each batch a unit, both in the one step"
             );
         }
     });
@@ -2420,11 +2453,7 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
         let session: &IpEngine = &listener;
         let (take, takes) = channel::<()>();
         let (held, holds) = channel::<()>();
-        *session
-            .takes
-            .judged_whole
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(move || {
+        session.takes.judged_whole.set(Box::new(move || {
             let _ = take.send(());
             let _ = holds.recv();
         }));
@@ -2450,14 +2479,7 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
                     .with_congestion_control(CongestionControl::Drop),
             );
             // A judgement that never ran lets the holder go, untaken.
-            drop(
-                session
-                    .takes
-                    .judged_whole
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take(),
-            );
+            drop(session.takes.judged_whole.take());
             (answer, holder.join().expect("the holder"))
         });
         assert!(
@@ -2471,12 +2493,53 @@ fn under_every_face_a_place_taken_after_the_judgement_is_waited_for() {
     });
 }
 
+/// How long the reads' thread is given to step a link's end, of the host's time.
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+const END_STEPPED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A read held before its look at a link whose session its step ended (`hold_the_ended_look`).
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+struct EndedLook {
+    ended: std::sync::mpsc::Receiver<()>,
+    look: std::sync::mpsc::Sender<()>,
+}
+
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+impl EndedLook {
+    /// Wait until the read stepped the end, the face's send place let go of by that step.
+    fn ended(&self) {
+        self.ended
+            .recv_timeout(END_STEPPED_WITHIN)
+            .expect("the read steps the end of the face's link");
+    }
+
+    /// Let the read look at the loss.
+    fn goes_on(&self) {
+        let _ = self.look.send(());
+    }
+}
+
+/// Hold the next read of `session` that steps a link's end before its look at that loss: where a
+/// send that takes the face's place holds it as the face goes. A send that holds it before holds
+/// the step back for its write (`DirectSink::sends`).
+#[cfg(all(debug_assertions, feature = "std", wz_face_places, wz_place_waits))]
+fn hold_the_ended_look(session: &IpEngine) -> EndedLook {
+    let (ended, ends) = std::sync::mpsc::channel();
+    let (look, looks) = std::sync::mpsc::channel::<()>();
+    session.takes.before_ended_look.set(Box::new(move || {
+        let _ = ended.send(());
+        let _ = looks.recv();
+    }));
+    EndedLook { ended: ends, look }
+}
+
 /// A link taken while a send still holds the parts of the last link of the one row the listener
 /// has room for is refused, as one past `max_faces` is: a row whose last link's parts are held is
 /// not a free place, the read waits for no send, and a face never waits for one
-/// (`Session::row_for`). The client whose face holds the row goes while the test's thread holds
-/// the row's place, and a connection made then is closed, its row passed over, no face up; the
-/// reads, on a thread of their own, return while the place is held. Once the place is let go of,
+/// (`Session::row_for`). The client whose face holds the row goes, the test's thread taking the row's
+/// place between the read's step of that end and its look at it (`hold_the_ended_look`), and a
+/// connection made while the place is held is closed, its row passed over, no face up; the reads,
+/// on a thread of their own, return while the place is held. Once the place is let go of,
 /// the next client's link is taken into that row and its face comes up. The order of the locks
 /// bars a read inside a send's hold on one thread, so the reads run on a second thread, joined
 /// inside the hold.
@@ -2523,10 +2586,13 @@ fn a_link_taken_while_its_only_row_holds_the_last_links_parts_is_refused_and_the
         // Dialled once the held face went, and read on the read's thread, which outlives the hold.
         let refused = std::sync::OnceLock::new();
         std::thread::scope(|scope| {
+            let look = hold_the_ended_look(session);
+            first.send(super::Command::Close);
+            let going = scope.spawn(|| reads_until(&|| session.faces_up() == 0));
+            look.ended();
             let held = listener.holding_the_send_place_of(1, || {
-                first.send(super::Command::Close);
-                scope
-                    .spawn(|| reads_until(&|| session.faces_up() == 0))
+                look.goes_on();
+                going
                     .join()
                     .expect("the read's thread returns while the place is held");
                 assert_eq!(listener.faces_up(), 0, "the held face went");
@@ -2562,9 +2628,9 @@ fn a_link_taken_while_its_only_row_holds_the_last_links_parts_is_refused_and_the
 /// A link taken while a send still holds the parts of the last link of the first free row is
 /// taken into the next free row, at once: the held row is passed over, as it is not a free place
 /// yet (`Session::row_for`), and the read waits for no send. The client whose face holds the first
-/// row goes while the test's thread holds that row's place; the next client's link is taken at
-/// the second row while the place is still held, the reads on a thread of their own, and its face
-/// comes up.
+/// row goes, the test's thread taking that row's place between the read's step of that end and its
+/// look at it (`hold_the_ended_look`); the next client's link is taken at the second row while the
+/// place is still held, the reads on a thread of their own, and its face comes up.
 ///
 /// # Control
 ///
@@ -2605,10 +2671,13 @@ fn a_link_taken_while_the_first_free_row_holds_the_last_links_parts_takes_the_ne
             }
         };
         let second = std::thread::scope(|scope| {
+            let look = hold_the_ended_look(session);
+            first.send(super::Command::Close);
+            let going = scope.spawn(|| reads_until(&|| session.faces_up() == 0));
+            look.ended();
             let held = listener.holding_the_send_place_of(1, || {
-                first.send(super::Command::Close);
-                scope
-                    .spawn(|| reads_until(&|| session.faces_up() == 0))
+                look.goes_on();
+                going
                     .join()
                     .expect("the read's thread returns while the place is held");
                 assert_eq!(listener.faces_up(), 0, "the held face went");
@@ -4231,7 +4300,10 @@ fn quiet_beside_a_keeping_client(
 
 /// `listener` read as its read task reads it (`Session::read_as_task`) until its `faces` faces
 /// are found quiet.
-pub(super) fn read_until_quiet(listener: &IpEngine, faces: usize) {
+pub(super) fn read_until_quiet<L: CoopLinks + 'static>(
+    listener: &Session<L, SetClock>,
+    faces: usize,
+) {
     const READS: usize = 64;
     let mut reads = 0;
     while listener.quiet_faces() != faces {
@@ -4789,7 +4861,7 @@ fn read_until_untaken(listener: &IpEngine) {
 
 /// A peer's declaration owes the session's turn where a filter of the session meets it, and
 /// changes nothing a read's wait names, so the wait after it finds the session's entries as the
-/// one before left them and takes no lock (`ReaderOwn::kept_ms`). CONTROL: the declaration is
+/// one before left them and takes no lock (`SessionWaits::KEPT`). CONTROL: the declaration is
 /// read and its turn served. Turned red by a turn that has each next wait put them anew, whatever
 /// owed it (`Session::session_turn`). Run under each seed of `SEEDS`.
 // The seat's read of an established face, which no read makes where the team's threads own the
@@ -4831,7 +4903,7 @@ fn a_wait_after_a_declaration_takes_nothing_of_the_session() {
 }
 
 /// A message read off a face leaves the session's entries of the wait after it as they were, so
-/// that wait takes no lock, whichever thread's read stepped the face (`ReaderOwn::kept_ms`).
+/// that wait takes no lock, whichever thread's read stepped the face (`SessionWaits::KEPT`).
 /// CONTROL: the put is heard. Turned red by a pass that has the next wait put them anew for each
 /// face it lends another read's step (`Session::lead`). Run under each seed of `SEEDS`.
 #[cfg(not(wz_owners))]
@@ -4859,7 +4931,7 @@ fn a_wait_after_a_message_takes_nothing_of_the_session() {
 
 /// A session whose wait for input is bounded at nothing, as one the application drives is, keeps
 /// the session's entries of a wait for the next as one with a bound does, so the read after a
-/// message takes no lock of the session (`ReaderOwn::kept_ms`). CONTROL: a read that takes nothing,
+/// message takes no lock of the session (`SessionWaits::KEPT`). CONTROL: a read that takes nothing,
 /// and the put heard. Turned red by entries kept under a bound of 0 read as none kept, which puts
 /// them anew under the session's lock at every read (`Session::seat_wait`). Run under each seed of
 /// `SEEDS`.
@@ -6028,12 +6100,7 @@ fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize,
             heard: heard.load(Ordering::SeqCst),
             owned: side.takes.faces_owned.load(Ordering::SeqCst)
                 > side.takes.owned_given_back.load(Ordering::SeqCst),
-            sites: side
-                .takes
-                .live_sites
-                .lock()
-                .map(|sites| sites.clone())
-                .unwrap_or_default(),
+            sites: side.takes.live_sites.lock().clone(),
         });
         if rest == trips + 1 {
             return false;
@@ -6253,7 +6320,7 @@ impl Work {
 /// wake, the one read, the one write and the one try of the face's read slot; its takes of the
 /// session's lock are the dispatch of the sample and the put's decision, beside zenoh-pico's takes
 /// of its session's mutex and its transmit mutex, and its wait takes none, on the side that listens too,
-/// whose ports' entries the last wait left in its rows (`ReaderOwn::kept_ms`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
+/// whose ports' entries the last wait left in its rows (`SessionWaits::KEPT`). Where a key's Pushes are handed as a run (`wz_push_runs`), each sample of
 /// a steady trip repeats the Push kept on its key and is handed with nothing of the session held
 /// (`Session::begin_repeat`). The read
 /// pass reads the session's own due off the word its last hold left, with no take (`SessionDue`),
@@ -6551,4 +6618,258 @@ fn the_one_readers_takes_of_the_lock_do_not_grow_with_its_messages() {
              may take it: {sites:?}"
         );
     });
+}
+
+/// What the checker searches of a listener read as a team (`wz_host_sync::model`): every schedule
+/// of one preemption of the threads that call it, and a sample of the others.
+#[cfg(all(
+    wz_owners,
+    wz_face_places,
+    wz_runtime_link_owes,
+    feature = "driven-reader",
+    feature = "model",
+    feature = "push"
+))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use wz_host_sync::model::scope;
+    use wz_host_sync::Parker;
+    use wz_session_core::policy::ConcurrentReads;
+
+    /// The bound of the listener's waits and its lease, past everything a search does.
+    const WAIT_MS: u32 = 10_000;
+
+    /// A listener whose read gives its faces to a team's owners, and where it is reached.
+    fn teamed(sim: &Sim) -> (EngineHold<IpEngine>, String) {
+        world_listener_under(
+            sim,
+            SESSION_HOST,
+            |config| {
+                config.idle_wait_ms = WAIT_MS;
+                config.lease_ms = WAIT_MS.into();
+            },
+            |config| {
+                let mut policy = crate::engine::resolve_policy(config);
+                policy
+                    .select_concurrent_reads(ConcurrentReads::On)
+                    .expect("a build carrying concurrent-reads admits it on");
+                policy
+            },
+        )
+    }
+
+    /// A client of the listener at `endpoint` whose lease is the listener's.
+    fn client_of(endpoint: &str) -> crate::tests::Stated {
+        client_config()
+            .with(|config| CoopConfig {
+                zid: config_zid(0xc1),
+                idle_wait_ms: WAIT_MS,
+                lease_ms: WAIT_MS.into(),
+                ..config
+            })
+            .dial(vec![endpoint.to_owned()])
+    }
+
+    /// How many samples `session` heard on `demo/up/**`, each unparking `in_step` from its
+    /// callback.
+    fn hearing(session: &IpEngine, in_step: &Arc<Parker>) -> Arc<AtomicUsize> {
+        let heard = Arc::new(AtomicUsize::new(0));
+        let (count, in_step) = (heard.clone(), in_step.clone());
+        session
+            .declare_entity_on_wire(
+                "demo/up/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        in_step.unpark();
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        heard
+    }
+
+    /// How many faces of `session` its owners hold.
+    fn owned(session: &IpEngine) -> usize {
+        let takes = &session.takes;
+        takes.faces_owned.load(Ordering::SeqCst) - takes.owned_given_back.load(Ordering::SeqCst)
+    }
+
+    /// A face whose owner's step found a send of another thread under way on the face's link goes
+    /// back to the seat, which steps it at once, whichever of the two ends first: the send's let go
+    /// tells the owner while the owner owns the face, and the seat's wait names nothing of the link
+    /// of a face that waits so (`ReadFacts::waits_for_buffer`). The send is the listener's own put,
+    /// held in its write until the owner's step hands out the client's put; the callback runs inside
+    /// the step, so the send may end before the step looks at the link, and the face then stays the
+    /// owner's. CONTROL: the owner read the put in every schedule, and the search met both ends: a
+    /// face given back, and a face kept. The put after is heard with the clock standing. Turned red
+    /// by a give-back that wakes no driver of the seat (`Session::back_owned`), where the send ends
+    /// between the owner's look at the link and its give-back: the driver waits on, the seat free,
+    /// to its bound, the put unread. A verdict taken as the callback returns, before the step is
+    /// over, would call the face given back in the schedules that keep it.
+    #[test]
+    fn a_face_given_back_while_a_send_holds_its_link_is_stepped_by_the_seat_at_once() {
+        /// More turns than the world needs to carry one put across, the clock standing.
+        const TURNS: usize = 64;
+        /// Turns beside the owner's step that leave the seat's driver waiting to its bound: the
+        /// first takes the connection, and what it owes ends the wait after it at once.
+        const BESIDE_TURNS: usize = 4;
+        let (backs, kepts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (seen_backs, seen_kepts) = (backs.clone(), kepts.clone());
+        every_schedule(move |sim| {
+            let (engine, endpoint) = teamed(sim);
+            let listener = sim.hand_team(engine, 1);
+            let (sending, stepping) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let heard = hearing(&listener, &stepping);
+            let client = sim.open_handed(host(3), client_of(&endpoint));
+            let answered = counting(&client, "demo/down/**");
+            sim.turns_until("the client's face, owned", || {
+                listener.faces_up() == 1 && client.faces_up() == 1 && owned(&listener) == 1
+            });
+            sim.turns_to_rest();
+            put(&client, "demo/up/x", b"1");
+            // A connection that never speaks ends the seat's wait, so the seat turns beside the
+            // owner.
+            let _stray = raw_dial(&endpoint, 9);
+            let now_us = sim.clock().now_us();
+            let mut owner = listener.take_owner();
+            let (send_begun, step_begun, first) =
+                (sending.clone(), stepping.clone(), Cell::new(true));
+            sim.beside_stream_writes(move || {
+                if first.replace(false) {
+                    send_begun.unpark();
+                    step_begun.park();
+                }
+            });
+            scope(|threads| {
+                let stepped = threads.spawn(move || {
+                    sending.park();
+                    owner.turn(now_us, &mut Vec::new());
+                    owner
+                });
+                put(&listener, "demo/down/x", b"2");
+                for _ in 0..BESIDE_TURNS {
+                    sim.turn();
+                }
+                listener.give_owner_back(stepped.join());
+            });
+            sim.stop_beside_stream_writes();
+            assert_eq!(
+                heard.load(Ordering::SeqCst),
+                1,
+                "CONTROL: the owner read the put"
+            );
+            let met = if owned(&listener) == 0 {
+                &seen_backs
+            } else {
+                &seen_kepts
+            };
+            met.fetch_add(1, Ordering::SeqCst);
+            put(&client, "demo/up/x", b"3");
+            let arrived =
+                || heard.load(Ordering::SeqCst) == 2 && answered.load(Ordering::SeqCst) == 1;
+            for _ in 0..TURNS {
+                sim.turn();
+            }
+            if !arrived() {
+                sim.turns_with_time(10, "the put after the step", arrived);
+                panic!(
+                    "the put after the step was read {} ms late",
+                    (sim.clock().now_us() - now_us) / 1_000
+                );
+            }
+        });
+        assert!(
+            backs.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the owner gave the face back"
+        );
+        assert!(
+            kepts.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the send ended before the step looked at the link"
+        );
+    }
+
+    /// The same give-back while the read task waits, which holds the seat as it waits and steps a
+    /// face only where its row is due or its link has input: the face given back is due at once,
+    /// where the send that let go of the link told the owner. CONTROL: the owner owned the face and
+    /// read the put in every schedule, and the search met a face given back and a face kept. The put
+    /// after is heard before the read's next wait at rest, the clock standing. Turned red by a
+    /// give-back that leaves the face's due as it was (`Session::back_owned`), where the send ends
+    /// between the owner's look at the link and its give-back: no wait names the link, the put
+    /// unread.
+    #[test]
+    fn a_face_given_back_while_the_read_task_waits_is_stepped_at_once() {
+        let (backs, kepts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (seen_backs, seen_kepts) = (backs.clone(), kepts.clone());
+        every_schedule(move |sim| {
+            let (engine, endpoint) = teamed(sim);
+            let (sending, stepping) = (Arc::new(Parker::new()), Arc::new(Parker::new()));
+            let heard = hearing(&engine, &stepping);
+            let client = arrived(sim, &engine, 1, || {
+                sim.open_ip_on(host(3), client_of(&endpoint))
+            });
+            let _answered = counting(&client, "demo/down/**");
+            let _client = sim.beside(&client);
+            let listener = Rc::new(sim.hand_owners(engine.clone(), 1));
+            let armed = Rc::new(Cell::new(false));
+            let (send_begun, step_begun, send_armed) = (sending.clone(), stepping, armed.clone());
+            sim.beside_stream_writes(move || {
+                if send_armed.replace(false) {
+                    send_begun.unpark();
+                    step_begun.park();
+                }
+            });
+            let (team, clock) = (listener.clone(), sim.clock());
+            let (backs, kepts) = (seen_backs.clone(), seen_kepts.clone());
+            sim.read_task_at_each_rest(&engine, move |rest| {
+                if rest > 0 {
+                    assert_eq!(
+                        heard.load(Ordering::SeqCst),
+                        2,
+                        "the put after the step, read before the read waits at rest again"
+                    );
+                    return false;
+                }
+                assert_eq!(owned(&team), 1, "CONTROL: the client's face, owned");
+                put(&client, "demo/up/x", b"1");
+                let now_us = clock.now_us();
+                let mut owner = team.take_owner();
+                armed.set(true);
+                scope(|threads| {
+                    let sending = sending.clone();
+                    let stepped = threads.spawn(move || {
+                        sending.park();
+                        owner.turn(now_us, &mut Vec::new());
+                        owner
+                    });
+                    put(&team, "demo/down/x", b"2");
+                    team.give_owner_back(stepped.join());
+                });
+                assert_eq!(
+                    heard.load(Ordering::SeqCst),
+                    1,
+                    "CONTROL: the owner read the put"
+                );
+                let met = if owned(&team) == 0 { &backs } else { &kepts };
+                met.fetch_add(1, Ordering::SeqCst);
+                put(&client, "demo/up/x", b"3");
+                true
+            });
+            sim.stop_beside_stream_writes();
+        });
+        assert!(
+            backs.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the owner gave the face back"
+        );
+        assert!(
+            kepts.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the send ended before the step looked at the link"
+        );
+    }
 }

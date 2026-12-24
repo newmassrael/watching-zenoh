@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -26,7 +26,7 @@ use zenoh::query::{Query, Queryable, Reply};
 use zenoh::sample::{Locality, SampleKind};
 use zenoh::{Session, Wait};
 
-use wz_host_sync::ThreadRole;
+use wz_host_sync::{Condvar, Mutex, ThreadRole};
 use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_storage::replica_exchange::{
@@ -124,7 +124,7 @@ where
 /// the thread; a pull under way ends at its next query.
 pub struct DigestAligner {
     _subscriber: DigestSubscriber,
-    _puller: Puller,
+    _puller: Puller<DigestDiff>,
 }
 
 impl DigestAligner {
@@ -176,21 +176,18 @@ impl DigestAligner {
 /// The thread a [`DigestAligner`] pulls on. Dropping it stops the thread without waiting for
 /// it: a query under way runs to its end, at most its timeout, and the thread holds the storage
 /// only weakly meanwhile.
-struct Puller {
-    pending: Arc<Pending<DigestDiff>>,
+struct Puller<T> {
+    pending: Arc<Pending<T>>,
 }
 
-impl Puller {
-    fn spawn(
-        pending: Arc<Pending<DigestDiff>>,
-        work: impl FnOnce() + Send + 'static,
-    ) -> io::Result<Self> {
-        PULL.builder().spawn(work)?;
+impl<T> Puller<T> {
+    fn spawn(pending: Arc<Pending<T>>, work: impl FnOnce() + Send + 'static) -> io::Result<Self> {
+        PULL.spawn(work)?;
         Ok(Self { pending })
     }
 }
 
-impl Drop for Puller {
+impl<T> Drop for Puller<T> {
     fn drop(&mut self) {
         self.pending.stop();
     }
@@ -223,7 +220,7 @@ impl<T> Default for Pending<T> {
 impl<T> Pending<T> {
     /// Queue `item` for `peer`, in place of what waited for it.
     fn push(&self, peer: &str, item: T) {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.queue.lock();
         if queue.stopped {
             return;
         }
@@ -233,7 +230,7 @@ impl<T> Pending<T> {
 
     /// The next peer and its item, waiting for one; `None` once stopped.
     fn next(&self) -> Option<(String, T)> {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.queue.lock();
         loop {
             if queue.stopped {
                 return None;
@@ -241,25 +238,19 @@ impl<T> Pending<T> {
             if let Some(next) = queue.by_peer.pop_first() {
                 return Some(next);
             }
-            queue = self
-                .ready
-                .wait(queue)
-                .unwrap_or_else(PoisonError::into_inner);
+            queue = self.ready.wait(queue);
         }
     }
 
     fn stop(&self) {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.queue.lock();
         queue.stopped = true;
         queue.by_peer.clear();
         self.ready.notify_all();
     }
 
     fn stopped(&self) -> bool {
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stopped
+        self.queue.lock().stopped
     }
 }
 

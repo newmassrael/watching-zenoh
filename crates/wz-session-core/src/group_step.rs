@@ -1144,7 +1144,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         params: &'s MulticastParams,
         parts: &'s mut StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
         stats: &'s R,
-        clock: Option<&'s dyn StepClock>,
+        clock: Option<StepClock<'s>>,
     ) -> StepReads<'s, 'p, 't, W, P, L, H, Q, R, MAX_PEERS, G, W2>
     where
         L: ?Sized,
@@ -1173,15 +1173,20 @@ pub enum ReadOne {
     Empty,
 }
 
-/// The clock a run of a step's reads that waits in the socket's receive reads after each wait
-/// ([`GroupStep::waits_until`]).
-pub trait StepClock {
+/// What a step's reads ask of their clock ([`StepClock`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClockAsk {
     /// A reading of the clock, in microseconds.
-    fn now_us(&self) -> u64;
+    NowUs,
+    /// The reading held, in microseconds, in the milliseconds of the session's epoch, which the
+    /// datagrams read after a wait are stamped with.
+    MsAt(u64),
+}
 
-    /// The reading `now_us` in the milliseconds of the session's epoch, which the datagrams read
-    /// after a wait are stamped with.
-    fn ms_at(&self, now_us: u64) -> u64;
+crate::thin_fn! {
+    /// The clock a run of a step's reads that waits in the socket's receive reads after each wait
+    /// ([`GroupStep::waits_until`]).
+    pub struct StepClock: Fn(ask: ClockAsk) -> u64;
 }
 
 /// The reads of one step of a group's session as a face's receive (`FaceRx`), so the walk every
@@ -1212,7 +1217,7 @@ pub struct StepReads<
     params: &'s MulticastParams,
     parts: &'s mut StepParts<'p, 't, L, H, Q, MAX_PEERS, G, W2>,
     stats: &'s R,
-    clock: Option<&'s dyn StepClock>,
+    clock: Option<StepClock<'s>>,
 }
 
 impl<W, P, L, H, Q, R, const MAX_PEERS: usize, G, W2>
@@ -1288,13 +1293,13 @@ where
                     let kept = self
                         .parts
                         .link
-                        .await_input(left_us, walk.now_us, &mut || clock.now_us());
-                    let now_us = clock.now_us();
+                        .await_input(left_us, walk.now_us, &mut || clock.call(ClockAsk::NowUs));
+                    let now_us = clock.call(ClockAsk::NowUs);
                     // A run that ends at a wait that kept nothing goes on at its reading too: the
                     // step ends as one that found the socket empty.
                     let walk = &mut self.step.walk;
                     walk.now_us = now_us;
-                    walk.now_ms = clock.ms_at(now_us);
+                    walk.now_ms = clock.call(ClockAsk::MsAt(now_us));
                     walk.read = 0;
                     walk.run = if kept { StepRun::Reads } else { StepRun::Over };
                 }
@@ -1330,8 +1335,9 @@ where
         }
     }
 
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
-        self.take_run(sink)
+    // A datagram a take, bounded by the step's own reads (`Self::takes_on`).
+    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, sink: &mut F) -> usize {
+        usize::from(self.take_run(sink))
     }
 
     // The members are judged once a step, where its time came, and nothing is served between two
@@ -1703,11 +1709,6 @@ mod tests {
             self.takes()
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -1839,17 +1840,15 @@ mod tests {
         fn of(readings: &[u64]) -> Self {
             Self(core::cell::RefCell::new(readings.iter().copied().collect()))
         }
-    }
 
-    #[cfg(feature = "session-unicast")]
-    impl StepClock for Readings {
-        fn now_us(&self) -> u64 {
-            let next = self.0.borrow_mut().pop_front();
-            next.expect("a reading for each the run makes")
-        }
-
-        fn ms_at(&self, now_us: u64) -> u64 {
-            now_us / 1_000
+        fn ask(&self, ask: ClockAsk) -> u64 {
+            match ask {
+                ClockAsk::NowUs => {
+                    let next = self.0.borrow_mut().pop_front();
+                    next.expect("a reading for each the run makes")
+                }
+                ClockAsk::MsAt(now_us) => now_us / 1_000,
+            }
         }
     }
 
@@ -1891,11 +1890,6 @@ mod tests {
             now_us >= self.owed_at
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -1922,10 +1916,15 @@ mod tests {
             host: &mut Beacon,
             chains: &mut NoChains,
         };
-        let now_ms = clock.ms_at(since_us);
+        let now_ms = clock.ask(ClockAsk::MsAt(since_us));
         step.reading(now_ms, most, &*parts.link, false);
         step.waits_until(since_us, deadline_us);
-        let mut reads = step.reads(&mine, &mut parts, &(), Some(clock));
+        let mut reads = step.reads(
+            &mine,
+            &mut parts,
+            &(),
+            Some(StepClock::over(clock, Readings::ask)),
+        );
         let mut read = FaceRead::over(&mut reads);
         assert_eq!(
             read.walk(ReadInput::Due, now_ms, hand),
@@ -2186,7 +2185,12 @@ mod tests {
             };
             step.reading(0, NonZeroUsize::MIN, &*parts.link, false);
             step.waits_until(0, 100);
-            let mut reads = step.reads(&mine, &mut parts, &(), Some(&clock));
+            let mut reads = step.reads(
+                &mine,
+                &mut parts,
+                &(),
+                Some(StepClock::over(&clock, Readings::ask)),
+            );
             FaceRead::over(&mut reads).walk(ReadInput::Due, 0, &mut hand);
             assert_eq!(reads.ended(), None, "the step begins");
             assert_eq!(hand.waits.len(), waits, "stops inside: {stops}");
@@ -2354,11 +2358,6 @@ mod tests {
                 has > 0
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
 
@@ -2435,11 +2434,6 @@ mod tests {
         impl EventSink for Heard<'_> {
             fn event(&mut self, _event: IterationEvent<'_, '_>) {
                 self.0.borrow_mut().push("record");
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

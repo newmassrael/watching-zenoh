@@ -426,7 +426,8 @@ pub enum ReassembledBytes<'a> {
     /// The buffer the chain was joined in — the referent of the row's
     /// `above_transport.fields` and `above_transport.carried` spans.
     Joined(std::borrow::Cow<'a, [u8]>),
-    /// The record names no message this handle still holds.
+    /// The record names no message this handle still holds, or one whose joined
+    /// buffer it let go of to stay inside the byte ceiling.
     Retired,
     /// The record's message did not complete a fragment chain, so there is no
     /// joined buffer to hand back — structurally, for this record.
@@ -1212,6 +1213,10 @@ impl LiveDissection {
             Err(_) => return ReassembledBytes::Retired,
         };
         match &frame.carried {
+            // What the frame has in its place is a stand-in.
+            wz_session_core::passive::Carried::Reassembled { .. } if frame.body.is_let_go() => {
+                ReassembledBytes::Retired
+            }
             // Owned: the joined buffer lives in the decoded frame, which is the
             // reader's only while it reads it (open-debt item 924).
             wz_session_core::passive::Carried::Reassembled { joined, .. } => {
@@ -1352,11 +1357,10 @@ impl LiveDissection {
     /// The planes are kept between calls, so a census drawn again folds the
     /// messages that arrived, whether or not a ceiling trimmed a list since. They
     /// begin again, over what is held, only where a fold cannot go on at all (a
-    /// flow that appeared among the stream flows or left the table, a handshake
-    /// that changes who owns a message already folded (one that arrives after
-    /// traffic of its flow, or on a list before lists already given a session;
-    /// the handshake of a session that opens after the others changes nothing
-    /// folded and the planes go on), a message that sorts before one
+    /// flow that left the table, a handshake that changes who owns a message
+    /// already folded (one that arrives after traffic of its flow; the
+    /// handshake that opens a session changes nothing folded and the planes go
+    /// on, wherever its flow stands among the others), a message that sorts before one
     /// already folded, a stopped call, a selector whose memory was given up to
     /// make room for another, which with the default of one memory
     /// ([`Self::set_selector_memories`]) is every change of selector) and where
@@ -1936,7 +1940,15 @@ impl LiveDissection {
         paths: &str,
         after_seq: u64,
     ) -> Result<String, wz_capture::field_values::ValuesError> {
-        self.field_values_since_windowed(declarations, selector, filter, paths, after_seq, 0)
+        self.field_values_since_windowed(
+            declarations,
+            selector,
+            filter,
+            paths.into(),
+            wz_capture::value_limit::ValueLimit::NONE,
+            after_seq,
+            0,
+        )
     }
 
     /// [`Self::field_values_since`] for the records of at most `max_rows`
@@ -1960,12 +1972,20 @@ impl LiveDissection {
     /// every message that arrived, as [`Self::field_values_since`]'s does, and the
     /// payloads it picked past the window are kept until a cursor passes them
     /// ([`Self::memory`] counts them as `values`).
+    ///
+    /// `questions` is a path list, or questions that each name the key they are
+    /// asked about; `limit` is how much of one string or byte string is written,
+    /// each value then with its size
+    /// ([`wz_capture::value_limit`]).
+    // Eight: the ask's six, the window and the handle, each the door's own.
+    #[allow(clippy::too_many_arguments)]
     pub fn field_values_since_windowed(
         &mut self,
         declarations: &str,
         selector: &str,
         filter: &wz_capture::filter::Filter,
-        paths: &str,
+        questions: wz_capture::field_values::Asked<'_>,
+        limit: wz_capture::value_limit::ValueLimit,
         after_seq: u64,
         max_rows: u64,
     ) -> Result<String, wz_capture::field_values::ValuesError> {
@@ -1984,7 +2004,8 @@ impl LiveDissection {
                 declarations,
                 selector,
                 filter,
-                paths,
+                asked: questions,
+                limit,
                 after_seq,
                 through_seq,
             },

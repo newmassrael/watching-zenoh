@@ -474,6 +474,11 @@ def artifact_entry(decl: dict, platform: dict, row: dict, relpath: str, blob: by
     if held:
         raise Refusal(f"{row['id']}'s file was built instrumented (it holds {', '.join(held)}), and a package carries what "
                       "runs, with no counters or checks of a test build")
+    for_tests = sorted(package for package, on in (resolved or {}).items()
+                       if wz_config.TEST_SUPPORT_FEATURE in on)
+    if for_tests:
+        raise Refusal(f"{row['id']}'s build has `{wz_config.TEST_SUPPORT_FEATURE}` on in {', '.join(for_tests)}, "
+                      "which tests alone turn on")
     stamp = measured["abi_stamp"]
     if stamp["family"] != row["family"]:
         raise Refusal(f"{row['id']}'s stamp says family {stamp['family']!r}, not {row['family']!r}")
@@ -2925,6 +2930,9 @@ def _selftest_cases() -> int:
                 lambda notes_of=notes_of, imports=imports: artifact_entry(
                     decl, platform, pico, "lib/libwz_capi_pico.so",
                     _synthetic(pico, needs, imports=imports, notes_of=notes_of), pico_features))
+    refuses("a build with a test world in it", "zenoh, which tests alone turn on",
+            lambda: artifact_entry(decl, platform, demo, "bin/wz-ap-demo", _synthetic(demo, needs, roles=["publish"]),
+                                   demo_features, {**demo_resolved, "zenoh": ["engine-coop", "test-support"]}))
     refuses("a stamp of another family", "family",
             lambda: artifact_entry(decl, platform, pico, "lib/libwz_capi_pico.so",
                                    _synthetic(pico, needs, family="capi-c"), pico_features))
@@ -3450,7 +3458,8 @@ def _selftest_cases() -> int:
 
     nostd = str(ROOT / "crates" / ".cargo" / "capi-nostd.toml")
     form_files = [str(ROOT / "crates" / ".cargo" / f"{name}.toml")
-                  for name in (capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS)]
+                  for name in (capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS,
+                               capi_library_build.BIND_NOW)]
     expect("the packaging rule's configuration is named after the library's own and its form's, before the features",
            configs_of(shipped_lib) == [nostd, *form_files, str(pathlib.Path("/t/ship.toml"))]
            and shipped_lib[-2:] == ["--features", "abi/os-host"])
@@ -3465,7 +3474,7 @@ def _selftest_cases() -> int:
         expect(f"the pico C library for {plat['id']} is built in the package form less its packed relocations, "
                "in a target directory of its own",
                library_form(plat) == (capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS,
-                                      capi_library_build.RUN_TEXT)
+                                      capi_library_build.BIND_NOW, capi_library_build.RUN_TEXT)
                and configs_of(formed) == [nostd, *form_files] and all(pathlib.Path(f).is_file() for f in form_files)
                and where is not None and where.name == FORM_TARGET
                and formed[formed.index("--target-dir") + 1] == str(where)
@@ -4049,8 +4058,9 @@ def _selftest_packed_relocs(decl: dict, expect) -> None:
     host = next(p for p in decl["platforms"] if p["id"] == "linux-x86_64-glibc")
     board = next(p for p in decl["platforms"] if p["id"] == "linux-aarch64-glibc")
     android = next(p for p in decl["platforms"] if p["libc"] == "bionic")
-    packed, unwind, sort, listed = (capi_library_build.PACKED_RELOCS, capi_library_build.DISCARD_UNWIND,
-                                    capi_library_build.SORT_SECTIONS, capi_library_build.RUN_TEXT)
+    packed, unwind, sort, bound, listed = (
+        capi_library_build.PACKED_RELOCS, capi_library_build.DISCARD_UNWIND, capi_library_build.SORT_SECTIONS,
+        capi_library_build.BIND_NOW, capi_library_build.RUN_TEXT)
     # Red when a row that states no floor, or one older than the first loader of DT_RELR, packs them.
     expect("a row that states no floor leaves them unpacked, and its linker is not probed",
            "states no libc_floor" in packed_relocs_refusal(host, probe("")) and asked == [])
@@ -4075,10 +4085,10 @@ def _selftest_packed_relocs(decl: dict, expect) -> None:
                "links (GNU ld, cc where no linker is named)",
                packed_relocs_refusal(newer, probe("")) == ""
                and asked == [(("cc",), (capi_library_build.GNU_LD,), "x86_64", "glibc")]
-               and library_form(newer, probe=probe("")) == (packed, unwind, sort, listed))
+               and library_form(newer, probe=probe("")) == (packed, unwind, sort, bound, listed))
         expect("a linker that does not write them leaves them unpacked, by its own words",
                packed_relocs_refusal(newer, probe("old ld")) == "old ld"
-               and library_form(newer, probe=probe("old ld")) == (unwind, sort, listed))
+               and library_form(newer, probe=probe("old ld")) == (unwind, sort, bound, listed))
         os.environ[linker_variable(host)] = "gcc -m64"
         asked.clear()
         packed_relocs_refusal({**newer, "libc_floor": "2.40"}, probe(""))

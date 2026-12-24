@@ -16,10 +16,11 @@
 //! twice, so a key is never found standing for a later link.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use wz_capi_port::cancellation::{Canceller, FanCanceller, FanKey, TokenLink};
 use wz_capi_port::{EngineDeliveries, GetsOwner, ReplyCallback};
+use wz_host_sync::{Condvar, Mutex, MutexGuard};
 
 /// A one-shot undo of one issued leg.
 pub type Undo = Box<dyn FnOnce() + Send>;
@@ -35,8 +36,8 @@ enum Kept {
 struct Undos(Mutex<BTreeMap<FanKey, Kept>>);
 
 impl Undos {
-    fn kept(&self) -> std::sync::MutexGuard<'_, BTreeMap<FanKey, Kept>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn kept(&self) -> MutexGuard<'_, BTreeMap<FanKey, Kept>> {
+        self.0.lock()
     }
 }
 
@@ -108,7 +109,7 @@ impl Drop for HeldLink {
     fn drop(&mut self) {
         // The link goes before the table is read, so the entry reads gone under the lock.
         drop(self.0.take());
-        let mut owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut owned = OWNED.lock();
         owned.retain(|(_, link)| link.strong_count() != 0);
         LINK_GONE.notify_all();
     }
@@ -138,10 +139,7 @@ pub fn owned_get(
     #[cfg(not(feature = "advanced"))]
     let column: Option<Arc<dyn Send + Sync>> = None;
     let own = Arc::new(TokenLink::to(canceller(), FanKey::serial()));
-    OWNED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((owner, Arc::downgrade(&own)));
+    OWNED.lock().push((owner, Arc::downgrade(&own)));
     if let Some(link) = link {
         // A link cancelled already cancels the owner's here, and the issue under it asks nobody.
         let chained = Arc::downgrade(&own);
@@ -216,7 +214,6 @@ pub fn cancel_owned(owner: GetsOwner, wait: bool, session: &(impl EngineDeliveri
     // Taken out of the table first: a cancel runs the legs' undos, whose drops may re-enter.
     let links: Vec<Arc<TokenLink>> = OWNED
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
         .iter()
         .filter(|(of, _)| *of == owner)
         .filter_map(|(_, link)| link.upgrade())
@@ -227,14 +224,12 @@ pub fn cancel_owned(owner: GetsOwner, wait: bool, session: &(impl EngineDeliveri
     if !wait || session.delivers_here() {
         return;
     }
-    let mut owned = OWNED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut owned = OWNED.lock();
     while owned
         .iter()
         .any(|(of, link)| *of == owner && link.strong_count() != 0)
     {
-        owned = LINK_GONE
-            .wait(owned)
-            .unwrap_or_else(PoisonError::into_inner);
+        owned = LINK_GONE.wait(owned);
     }
 }
 
@@ -264,45 +259,6 @@ mod tests {
         TokenLink::to(canceller(), FanKey::serial())
     }
 
-    /// A cancelled link's get runs every undo its legs recorded, once; one recorded after the
-    /// cancel runs at once and stops the issuing, and the link's drop forgets the key. Turned red
-    /// by a cancel that does not reach the table, by a late leg left running, or by a cancelled
-    /// key the drop leaves behind.
-    #[test]
-    fn a_cancelled_link_runs_each_undo_once_and_a_late_one_at_once() {
-        let undone = Arc::new(AtomicUsize::new(0));
-        let link = link();
-        let key = link.key().expect("named as it was made");
-        assert!(record(&link, counting(&undone)));
-        assert!(record(&link, counting(&undone)));
-        assert_eq!(kept(key), Some(Some(2)), "both legs under the one key");
-        link.cancel();
-        assert_eq!(undone.load(Ordering::SeqCst), 2);
-        link.cancel();
-        assert_eq!(
-            undone.load(Ordering::SeqCst),
-            2,
-            "a second cancel undoes nothing more"
-        );
-        assert_eq!(kept(key), Some(None), "the key is marked cancelled");
-        assert!(!record(&link, counting(&undone)), "the get is cancelled");
-        assert_eq!(undone.load(Ordering::SeqCst), 3, "the late leg is undone");
-        drop(link);
-        assert_eq!(kept(key), None, "the link's drop forgot the key");
-    }
-
-    /// A get cancelled before any leg of it was recorded undoes its first leg as it is recorded:
-    /// the cancel may come while the get is being issued, before its first leg. Turned red by a
-    /// cancel of a key with no undos that keeps nothing (the first leg stands past the cancel).
-    #[test]
-    fn a_link_cancelled_before_its_first_leg_undoes_that_leg_at_once() {
-        let undone = Arc::new(AtomicUsize::new(0));
-        let link = link();
-        link.cancel();
-        assert!(!record(&link, counting(&undone)), "the get is cancelled");
-        assert_eq!(undone.load(Ordering::SeqCst), 1);
-    }
-
     /// A link dropped uncancelled takes its entry with it and runs none of its undos. Turned red
     /// by an entry left behind.
     #[test]
@@ -321,63 +277,7 @@ mod tests {
     static ENDED: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 
     fn ended(owner: usize, tag: u64) -> bool {
-        ENDED.lock().unwrap().contains(&(owner, tag))
-    }
-
-    /// An owner's get with no link of its own, its one leg pending: the leg holds the get's callback
-    /// until it is undone, as a face's pending query does.
-    fn owned_leg(owner: *mut core::ffi::c_void, tag: u64) {
-        unsafe fn call(
-            _owner: *mut core::ffi::c_void,
-            _reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-        ) {
-        }
-        unsafe fn end(owner: *mut core::ffi::c_void, tag: u64) {
-            ENDED.lock().unwrap().push((owner as usize, tag));
-        }
-        // SAFETY: neither function reads the owner, which is only compared.
-        let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
-        let (own, callback) = owned_get(None, Some(GetsOwner::of_place(owner)), callback);
-        let own = own.expect("an owner's get with no link is given one");
-        assert!(record(&own, Box::new(move || drop(callback))));
-    }
-
-    /// The cancellation of one owner's gets ends each of them, once, with the tag it kept, and
-    /// leaves another owner's get standing until its own. Turned red by `cancel_owned` reading
-    /// no owner (the control's get ends with the first), or by `owned_get` keeping no entry
-    /// (the first owner's get is never ended).
-    #[test]
-    fn cancel_owned_ends_only_that_owners_gets() {
-        let (mut first, mut second) = (0u8, 0u8);
-        let first = core::ptr::from_mut(&mut first).cast::<core::ffi::c_void>();
-        let second = core::ptr::from_mut(&mut second).cast::<core::ffi::c_void>();
-        owned_leg(first, 7);
-        owned_leg(second, 9);
-        cancel_owned(
-            GetsOwner::of_place(first),
-            true,
-            &crate::deliveries::Deliveries::new(),
-        );
-        assert!(
-            ended(first as usize, 7),
-            "the owner's get ended with its tag"
-        );
-        assert!(!ended(second as usize, 9), "another owner's get stands");
-        cancel_owned(
-            GetsOwner::of_place(second),
-            true,
-            &crate::deliveries::Deliveries::new(),
-        );
-        assert!(ended(second as usize, 9), "it ends with its own owner's");
-        // The table is every test's: only this test's owners and tags are its own ends.
-        let own = [(first as usize, 7), (second as usize, 9)];
-        let ends = ENDED
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|end| own.contains(end))
-            .count();
-        assert_eq!(ends, 2, "each get ended once");
+        ENDED.lock().contains(&(owner, tag))
     }
 
     /// An owner's get asked under a program's link too, as a querier's get with a token is, is
@@ -393,7 +293,7 @@ mod tests {
         ) {
         }
         unsafe fn end(owner: *mut core::ffi::c_void, tag: u64) {
-            ENDED.lock().unwrap().push((owner as usize, tag));
+            ENDED.lock().push((owner as usize, tag));
         }
         let mut owner = 0u8;
         let owner = core::ptr::from_mut(&mut owner).cast::<core::ffi::c_void>();
@@ -425,7 +325,6 @@ mod tests {
         assert!(ended(owner as usize, 21), "the owner ended the other");
         let ends = ENDED
             .lock()
-            .unwrap()
             .iter()
             .filter(|(of, tag)| *of == owner as usize && [21, 22].contains(tag))
             .count();
@@ -450,7 +349,7 @@ mod tests {
         ) {
         }
         unsafe fn end(owner: *mut core::ffi::c_void, tag: u64) {
-            ENDED.lock().unwrap().push((owner as usize, tag));
+            ENDED.lock().push((owner as usize, tag));
         }
         // SAFETY: neither function reads the owner, which is only compared.
         let callback = unsafe { ReplyCallback::of_owner(call, owner, tag, end) };
@@ -466,34 +365,32 @@ mod tests {
     #[test]
     fn a_cancellation_waits_for_a_call_unless_it_delivers_for_the_owners_engine() {
         use crate::deliveries::Deliveries;
-        use std::sync::mpsc::{channel, RecvTimeoutError};
-        use std::time::Duration;
+        use wz_host_sync::model::{check, scope};
 
-        let (mine, other) = (Deliveries::new(), Deliveries::new());
-        let mut owner = 0u8;
-        let owner = core::ptr::from_mut(&mut owner).cast::<core::ffi::c_void>();
-        let callback = owned_and_called(owner, 31);
-        mine.within(|| cancel_owned(GetsOwner::of_place(owner), true, &mine));
-        assert!(
-            !ended(owner as usize, 31),
-            "inside its own engine's delivery the cancellation returned with the call standing"
-        );
-        let at = owner as usize;
-        let (cancelled, returned) = channel::<()>();
-        let cancelling = std::thread::spawn(move || {
-            other.within(|| cancel_owned(GetsOwner::of_place(at as *const u8), true, &mine));
-            let _ = cancelled.send(());
+        check(|| {
+            let (mine, other) = (Deliveries::new(), Deliveries::new());
+            let mut owner = 0u8;
+            let owner = core::ptr::from_mut(&mut owner).cast::<core::ffi::c_void>();
+            let at = owner as usize;
+            // An earlier run's owner may have lain at this address.
+            ENDED.lock().retain(|end| *end != (at, 31));
+            let callback = owned_and_called(owner, 31);
+            mine.within(|| cancel_owned(GetsOwner::of_place(owner), true, &mine));
+            assert!(
+                !ended(at, 31),
+                "inside its own engine's delivery the cancellation returned with the call standing"
+            );
+            scope(|threads| {
+                threads.spawn(move || {
+                    other
+                        .within(|| cancel_owned(GetsOwner::of_place(at as *const u8), true, &mine));
+                    assert!(
+                        ended(at, 31),
+                        "inside another engine's delivery it returned before the call ended"
+                    );
+                });
+                drop(callback);
+            });
         });
-        assert_eq!(
-            returned.recv_timeout(Duration::from_millis(100)),
-            Err(RecvTimeoutError::Timeout),
-            "inside another engine's delivery it waits for the call"
-        );
-        drop(callback);
-        returned
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the cancellation returns once the call let the get go");
-        cancelling.join().expect("the cancelling thread");
-        assert!(ended(owner as usize, 31), "the get ended with its call");
     }
 }

@@ -139,7 +139,7 @@ fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
     unsafe {
         LinkRooms::init_at(
             NonNull::from(&mut *place).cast::<LinkRooms<Answers>>(),
-            answers.clone(),
+            || answers.clone(),
             places,
         );
         place.assume_init()
@@ -2588,12 +2588,76 @@ mod stalled_link {
             .map(|declared| declared.id)
     }
 
+    /// Where each face has a place of its own a kept put waits for room as it says it rides, and not
+    /// as its entity's levels did when its door read them: another thread may have changed them,
+    /// and kept the put, in between. On a link with no room a put kept to be dropped is, and leaves
+    /// the session open, though its door read levels that wait; CONTROL: one kept to wait does, past
+    /// the deadline that closes the session, though its door read levels that drop. Turned red by a
+    /// kept put judged by what its door read (`Session::put_prepared`).
+    #[cfg(wz_face_places)]
+    #[test]
+    fn a_kept_put_waits_for_room_as_the_put_kept_says() {
+        use std::sync::atomic::Ordering::SeqCst;
+        use wz_session_core::publish_options::QosLevels;
+        each_seed(|seed| {
+            for (kept, read) in [
+                (CongestionControl::Drop, CongestionControl::Block),
+                (CongestionControl::Block, CongestionControl::Drop),
+            ] {
+                let sim = Sim::new(seed);
+                let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+                let publisher = stalling_publisher_scoped(
+                    &sim,
+                    0xba,
+                    zenohs(),
+                    WriteFilterScope::Session,
+                    false,
+                );
+                let (_hold, filter) =
+                    declared_publisher(&sim, &publisher, &peer, "demo/kept", kept);
+                sim.rest(&publisher);
+                let first = declared_put(&publisher, filter, b"first", kept);
+                assert_eq!(first, (FilteredPut::Sent(Ok(0)), false), "sent and kept");
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                fill_until_a_send_waits(&sim, &publisher, seed);
+                let sent = publisher.takes.prepared.load(SeqCst);
+                let params = publish(read).plain_put_params().expect("a plain put");
+                let facts = crate::tests::facts_of(QosLevels::of_plain(&params));
+                let started = sim.clock().now_us();
+                let answer = publisher.publish_kept(filter, b"second", facts);
+                let took_us = sim.clock().now_us() - started;
+                assert!(answer.is_some(), "a kept put stands (seed {seed:#x})");
+                assert_eq!(
+                    publisher.takes.prepared.load(SeqCst) - sent,
+                    1,
+                    "CONTROL: the put is sent as kept (seed {seed:#x})"
+                );
+                let waits = kept == CongestionControl::Block;
+                assert_eq!(
+                    (took_us >= CLOSE_WAIT_US, took_us < NOT_HELD_US),
+                    (waits, !waits),
+                    "kept as {kept:?}, read as {read:?}: {answer:?} in {took_us} us \
+                     (seed {seed:#x})"
+                );
+                if waits {
+                    sim.steps_until_closed(&publisher, "the session to close after the wait");
+                } else {
+                    assert!(
+                        rested_with_room(&sim, &publisher),
+                        "a dropped put leaves the session open (seed {seed:#x})"
+                    );
+                }
+            }
+        });
+    }
+
     /// The takes of the session's lock, outside its waits for room (`room_wait`), that one
     /// blocking put on `demo/stall` made on `sender`, beside what the put answered.
     #[cfg(any(wz_face_places, wz_send_lock))]
     fn put_takes(sender: &EngineHold<IpEngine>) -> (usize, Result<usize, FanoutError>) {
         use std::sync::atomic::Ordering::SeqCst;
-        sender.takes.live_sites.lock().unwrap().clear();
+        sender.takes.live_sites.lock().clear();
         sender.takes.track_sites.store(true, SeqCst);
         let answer = sender.publish_on_wire_all(
             "demo/stall",
@@ -2602,7 +2666,7 @@ mod stalled_link {
             &publish(CongestionControl::Block),
         );
         sender.takes.track_sites.store(false, SeqCst);
-        let sites = std::mem::take(&mut *sender.takes.live_sites.lock().unwrap());
+        let sites = std::mem::take(&mut *sender.takes.live_sites.lock());
         let takes = sites
             .into_iter()
             .filter(|((file, _), _)| !file.ends_with("room_wait.rs"))
@@ -4245,6 +4309,54 @@ mod stalled_link {
             );
             #[cfg(feature = "transport-stats")]
             assert_eq!(closed.unsent_drops, 0, "a put held back is no drop");
+        });
+    }
+
+    /// A droppable bare put dropped behind a holder of the session goes to that holder's other
+    /// faces by the way its filter keeps. Where that way waits for room, the entity's levels
+    /// changed since the put was judged, no dropped put rides it: the put is answered not plain,
+    /// and its door makes it again. CONTROL: a way that is dropped as the put is. Turned red by a
+    /// way handed on whatever it waits for (`Session::dropped_way`).
+    #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+    #[test]
+    fn a_dropped_bare_put_is_not_handed_on_by_a_way_that_waits_for_room() {
+        use crate::tests::DoorPut;
+        use wz_capi_port::FilteredWrite;
+        use wz_session_core::publish_options::QosLevels;
+        fn levels(congestion: CongestionControl) -> QosLevels {
+            let params = publish(congestion)
+                .with_locality(Locality::Remote)
+                .plain_put_params()
+                .expect("a put with no options of its own is plain");
+            QosLevels::of_plain(&params)
+        }
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let publisher =
+                stalling_publisher_scoped(&sim, 0xb9, picos(), WriteFilterScope::Session, false);
+            let (hold, filter) = declared_publisher(
+                &sim,
+                &publisher,
+                &peer,
+                "demo/dropped",
+                CongestionControl::Drop,
+            );
+            sim.rest(&publisher);
+            let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+            let judged = crate::tests::facts_of(levels(CongestionControl::Drop));
+            let dropped = |kept| {
+                publisher.keep_write_filter_plain(filter, Some((levels(kept), wire.declared())));
+                publisher.with_session_sending(0, || {
+                    publisher.put_as_door(filter, b"dropped", FilteredWrite::Bare(judged))
+                })
+            };
+            assert_eq!(
+                dropped(CongestionControl::Drop),
+                FilteredPut::Sent(Err(FanoutError::HeldConduit)),
+                "CONTROL: dropped on the held face and told"
+            );
+            assert_eq!(dropped(CongestionControl::Block), FilteredPut::NotPlain);
         });
     }
 

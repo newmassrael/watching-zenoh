@@ -1050,7 +1050,7 @@ pub unsafe extern "C" fn z_declare_keyexpr(
     #[cfg(feature = "keyexpr-on-links")]
     {
         // SAFETY: the caller's; null options state no set.
-        unsafe { crate::link_sets::zext_declare_keyexpr(zs, declared, keyexpr, core::ptr::null()) }
+        unsafe { crate::link_sets::keyexpr_on(zs, declared, keyexpr, core::ptr::null()) }
     }
     #[cfg(not(feature = "keyexpr-on-links"))]
     {
@@ -1152,8 +1152,8 @@ pub unsafe extern "C" fn z_undeclare_keyexpr(
 /// Let go of the key whose block is `block`, its family's release: the declaration it holds goes
 /// back first, retracting it when this key was its last holder, then its text.
 ///
-/// R2959 — a drop RETRACTS the declaration when the dropped key was its last holder, as zenoh-pico
-/// 1.10.1's does: its key holds the declaration through a refcount whose clear undeclares
+/// R2959 — a drop RETRACTS the declaration when the dropped key was its last holder, as zenoh-pico's
+/// does: its key holds the declaration through a refcount whose clear undeclares
 /// (`vendor/zenoh-pico/src/session/keyexpr.c` @ `void _z_keyexpr_wire_declaration_clear(`), and a
 /// publisher dropped by a real pico program retracts its key's declaration on the wire, measured by
 /// `pico_keyexpr_declaration_twice_and_diff.rs`. The session the retraction needs is the one the

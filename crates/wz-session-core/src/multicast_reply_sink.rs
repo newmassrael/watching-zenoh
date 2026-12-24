@@ -248,7 +248,7 @@ impl<Q: Clone> Clone for MulticastReplySink<Q> {
 impl<Q> MulticastReplySink<Q> {
     /// Wrap an enqueue backing as the reply sink of a group session whose Declares are written in
     /// `form` (its `declare-qos-ext`) and whose Errs are written in `err_form` (its
-    /// `reply-err-key` and `reply-err-qos`), both read off the snapshot the session's creator
+    /// `reply-err-key`, `reply-err-qos` and `unwritable-reply`), both read off the snapshot the session's creator
     /// handed it.
     pub fn new(
         queue: Q,
@@ -286,12 +286,14 @@ impl<Q: MulticastReplyEnqueue> MulticastReplySink<Q> {
 impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastReplySink<Q> {
     // A staged reply goes to the backing as its parts, so that a backing that writes its replies
     // where they wait builds no owned record of it.
-    // A reply whose own bytes the backing cannot write is counted once and its query answered by
-    // the Err in its place, as a link's session answers it
-    // (`SessionLinkActions::send_reply_or_err`); an Err that cannot be written either has nothing
-    // in its place.
+    // A reply whose own bytes the backing cannot write is counted once and answered as the session's
+    // `unwritable-reply` says, as a link's session answers it
+    // (`SessionLinkActions::send_reply_or_err`): by the Err in its place, or by nothing; an Err
+    // that cannot be written either has nothing in its place.
     #[cfg(feature = "codec-response")]
-    fn send_reply_parts(&self, mut parts: crate::reply_stage::ReplyParts<'_>) {
+    fn send_reply_parts(&self, parts: &crate::reply_stage::ReplyParts<'_>) {
+        // The group's place writes from whole parts, so the form of an Err is set on a copy.
+        let mut parts = *parts;
         // One call to the backing for both, so its writer is compiled in here once.
         let mut own = true;
         loop {
@@ -302,7 +304,7 @@ impl<Q: MulticastReplyEnqueue> crate::response_sink::ResponseSink for MulticastR
             if core::mem::take(&mut own) {
                 self.queue.count_unwritable_reply();
             }
-            let Some(err) = parts.err_in_place() else {
+            let Some(err) = parts.err_in_place(self.err_form) else {
                 return;
             };
             parts = err;
@@ -877,16 +879,20 @@ mod tests {
         }
     }
 
-    /// The group's sink counts a reply its backing cannot write once and hands the backing the Err
-    /// in its place, of the same key; an Err the backing cannot write either is followed by
-    /// nothing, and the reply is still counted once. A reply the backing takes is neither counted
-    /// nor followed by an Err.
+    /// The group's sink counts a reply its backing cannot write once and answers it as its session's
+    /// `unwritable-reply` says: under `answer-err` it hands the backing the Err in its place, of the
+    /// same key, and an Err the backing cannot write either is followed by nothing; under `refuse`
+    /// it hands nothing. A reply the backing takes is neither counted nor followed by an Err, and an
+    /// Err has none in its place. Run under each value the build's domain holds.
     ///
-    /// Turned red by a sink that drops such a reply with nothing in its place, that counts the
-    /// reply and its Err twice, or that hands an Err in the place of an Err.
+    /// Turned red by a sink that drops such a reply with nothing in its place under `answer-err`,
+    /// that hands an Err under `refuse`, that counts the reply and its Err twice, or that hands an
+    /// Err in the place of an Err.
     #[cfg(all(feature = "codec-response", feature = "query-reply-err"))]
     #[test]
-    fn a_reply_the_backing_cannot_write_is_counted_once_and_answered_by_its_err() {
+    fn a_reply_the_backing_cannot_write_is_counted_once_and_answered_as_the_policy_says() {
+        use crate::policy::UnwritableReply;
+        use crate::policy_binding::PolicyValue as _;
         use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
         let reply = |key: &'static str| {
             ReplyParts::new(
@@ -911,58 +917,66 @@ mod tests {
                 .filter(|(at, err)| at == key && *err == is_err)
                 .count()
         };
-        let refusing = Refusing::default();
-        let sink = MulticastReplySink::new(
-            &refusing,
-            crate::policy::DeclareQosExt::Stamped,
-            crate::policy::ErrForm {
-                key: crate::policy::ReplyErrKey::QueryKey,
-                qos: crate::policy::ReplyErrQos::Query,
-            },
-        );
-        sink.send_reply_parts(reply("demo/taken"));
-        assert_eq!(
-            refusing.handed.borrow().len(),
-            1,
-            "CONTROL: one reply taken"
-        );
-        assert_eq!(refusing.unwritable.get(), 0, "CONTROL: and not counted");
-        sink.send_reply_parts(reply("demo/refused"));
-        assert_eq!(handed(&refusing, "demo/refused", false), 1, "the reply");
-        assert_eq!(
-            handed(&refusing, "demo/refused", true),
-            1,
-            "the Err in its place"
-        );
-        assert_eq!(refusing.unwritable.get(), 1, "counted once");
-        refusing.refuses_errs.set(true);
-        sink.send_reply_parts(reply("demo/refused"));
-        assert_eq!(
-            refusing.handed.borrow().len(),
-            5,
-            "the reply and its Err, nothing after"
-        );
-        assert_eq!(
-            refusing.unwritable.get(),
-            2,
-            "the reply counted once, its Err not"
-        );
-        sink.send_reply_parts(ReplyParts::new(
-            7,
-            "demo/refused",
-            None,
-            crate::sample::QosLevel::DEFAULT,
-            PartsKind::Err {
-                encoding: None,
-                payload: b"refused",
-            },
-        ));
-        assert_eq!(
-            refusing.handed.borrow().len(),
-            6,
-            "an Err has no Err in its place"
-        );
-        assert_eq!(refusing.unwritable.get(), 3, "and is counted");
+        for unwritable in UnwritableReply::ALL.iter().copied() {
+            if !UnwritableReply::DOMAIN.contains(unwritable) {
+                continue;
+            }
+            // How many Errs the policy hands in a reply's place.
+            let errs = usize::from(unwritable == UnwritableReply::AnswerErr);
+            let refusing = Refusing::default();
+            let sink = MulticastReplySink::new(
+                &refusing,
+                crate::policy::DeclareQosExt::Stamped,
+                crate::policy::ErrForm {
+                    key: crate::policy::ReplyErrKey::QueryKey,
+                    qos: crate::policy::ReplyErrQos::Query,
+                    unwritable,
+                },
+            );
+            sink.send_reply_parts(&reply("demo/taken"));
+            assert_eq!(
+                refusing.handed.borrow().len(),
+                1,
+                "CONTROL: one reply taken"
+            );
+            assert_eq!(refusing.unwritable.get(), 0, "CONTROL: and not counted");
+            sink.send_reply_parts(&reply("demo/refused"));
+            assert_eq!(handed(&refusing, "demo/refused", false), 1, "the reply");
+            assert_eq!(
+                handed(&refusing, "demo/refused", true),
+                errs,
+                "{unwritable:?}: what stands in its place"
+            );
+            assert_eq!(refusing.unwritable.get(), 1, "counted once");
+            refusing.refuses_errs.set(true);
+            sink.send_reply_parts(&reply("demo/refused"));
+            assert_eq!(
+                refusing.handed.borrow().len(),
+                3 + 2 * errs,
+                "the reply and its Err, nothing after"
+            );
+            assert_eq!(
+                refusing.unwritable.get(),
+                2,
+                "the reply counted once, its Err not"
+            );
+            sink.send_reply_parts(&ReplyParts::new(
+                7,
+                "demo/refused",
+                None,
+                crate::sample::QosLevel::DEFAULT,
+                PartsKind::Err {
+                    encoding: None,
+                    payload: b"refused",
+                },
+            ));
+            assert_eq!(
+                refusing.handed.borrow().len(),
+                4 + 2 * errs,
+                "an Err has no Err in its place"
+            );
+            assert_eq!(refusing.unwritable.get(), 3, "and is counted");
+        }
     }
 
     /// The group's sink names on an Err the key the `reply-err-key` it was made with says: none
@@ -979,9 +993,10 @@ mod tests {
             let form = ErrForm {
                 key,
                 qos: ReplyErrQos::Query,
+                ..ErrForm::default()
             };
             let sink = MulticastReplySink::new(&keys, crate::policy::DeclareQosExt::Stamped, form);
-            sink.send_reply_parts(ReplyParts::new(
+            sink.send_reply_parts(&ReplyParts::new(
                 7,
                 "demo/q",
                 None,

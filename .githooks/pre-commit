@@ -47,7 +47,7 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
-# Checks 5 to 16 follow: the identity and the home paths a commit would
+# Checks 5 to 18 follow: the identity and the home paths a commit would
 # publish, the locks a staged manifest moves, that every staged shell script
 # parses, that no caller is left of a python module the commit removes, that
 # a module of scripts/lib puts its own directory on sys.path before it imports
@@ -56,7 +56,9 @@
 # still states the digest of the documents it is generated from, that the
 # pico ABI crate's `pinning-lock` names every feature of the crate, and that the
 # commit puts no finding into the tree that four gates of Layer C0 would refuse,
-# and that a package's header holds what its reference export and a package take.
+# that a package's header holds what its reference export and a package take,
+# that each tool of scripts/lib the commit moves has its memory budgets,
+# and, before every other, that a merge carries its conflict resolution alone.
 # Owner decision 2026-12-05: local verification takes minutes,
 # and every other check is judged by hosted CI on each push to main. The lock
 # freshness check over every lock (hosted Layer L) and the pico C ABI register
@@ -124,6 +126,50 @@ _staged_matching() {
     fi
     printf '%s' "$out"
 }
+
+# ─── Where this commit stands to a merge ──────────────────────────
+#
+# It concludes one (MERGE_HEAD), or its parent is one.
+merge_concludes=0
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    merge_concludes=1
+fi
+merge_follows=0
+if (( ! merge_concludes )) && git rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
+    merge_follows=1
+fi
+
+# 0 when a check that found <1> out of step lets this commit through, having named the
+# debt: the commit concludes a merge, which carries its conflict resolution and nothing
+# else. The commit after it asks the check whatever it stages, and is refused until the
+# repair, a commit of its own, is made. 1 otherwise: the check refuses as it would.
+_merge_owes() {
+    (( merge_concludes )) || return 1
+    echo "  A merge carries its conflict resolution and nothing else, so it goes through" >&2
+    echo "  WITHOUT $1. The next commit owes it, as a commit of its own, and is" >&2
+    echo "  refused here until it holds:" >&2
+    return 0
+}
+
+# ─── Check 17: a merge is its conflict resolution and nothing else (2026-12-24) ─
+# grades: index-content
+#
+# Pre-push gate 0m refused such a merge where it was submitted, after everything
+# that was built on it, and then the merge is made again and all of it with it:
+# on 2026-12-24 four submissions were refused so. The gate's own judgment is asked
+# here, of the tree of the index against git's re-merge of the two parents, about
+# half a second a merge, before a check below says what the merged tree owes; its
+# refusal says how to commit the resolution alone and the rest after it. An
+# amended merge names no MERGE_HEAD, and one git concludes by itself runs no
+# pre-commit, so the commit after a merge asks it of HEAD
+# (`merge_keeps_parents_gate.py --pending`, COMMIT_FORMAT.md 3b).
+if (( merge_concludes || merge_follows )); then
+    if ! merged_tree="$(git write-tree)"; then
+        echo "pre-commit: git could not write the tree of the index." >&2
+        exit 1
+    fi
+    python3 -I -B scripts/lib/merge_keeps_parents_gate.py --pending "$merged_tree" || exit 1
+fi
 
 # ─── Check 1: Cargo.toml ↔ Cargo.lock sync ─────────────────────────
 # grades: index-paths
@@ -403,28 +449,6 @@ _lock_resolves_any() {
         END { judge(); exit (found ? 0 : 1) }' "$1"
 }
 
-# Where this commit stands to a merge: it concludes one (MERGE_HEAD), or its parent is one.
-merge_concludes=0
-if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
-    merge_concludes=1
-fi
-merge_follows=0
-if (( ! merge_concludes )) && git rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
-    merge_follows=1
-fi
-
-# 0 when a check that found <1> out of step lets this commit through, having named the
-# debt: the commit concludes a merge, which carries its conflict resolution and nothing
-# else. The commit after it asks the check whatever it stages, and is refused until the
-# repair, a commit of its own, is made. 1 otherwise: the check refuses as it would.
-_merge_owes() {
-    (( merge_concludes )) || return 1
-    echo "  A merge carries its conflict resolution and nothing else, so it goes through" >&2
-    echo "  WITHOUT $1. The next commit owes it, as a commit of its own, and is" >&2
-    echo "  refused here until it holds:" >&2
-    return 0
-}
-
 staged_lock_subject=$(_staged_matching '(^vendor/sce$|(^|/)Cargo\.(toml|lock)$)') || exit 1
 if [[ -n "$staged_lock_subject" ]] || (( merge_follows )); then
     lock_names=""
@@ -600,6 +624,21 @@ if (( plan_rc )); then
     exit 1
 fi
 
+# The queue's integrator reads bx.toml by its own reader (`bx-fleet decl validate`),
+# and one it refuses stops every landing: a cycle of two actions reached the landing
+# preflight on 2026-12-24, whose two gates had passed it. The STAGED text is asked of
+# that reader here; a machine without it says so, and the preflight, which submits
+# nothing unread, asks again.
+staged_declaration=$(_staged_matching '^bx\.toml$') || exit 1
+if [[ -n "$staged_declaration" ]]; then
+    declaration_rc=0
+    python3 -I scripts/lib/land_preflight.py --declaration ':' || declaration_rc=$?
+    if (( declaration_rc == 1 )); then
+        echo "  Repair bx.toml as its reader says above and stage it again." >&2
+        exit 1
+    fi
+fi
+
 # ─── Check 12: no test leg counts its tests by hand (2026-12-08) ─
 # grades: index-content
 #
@@ -608,11 +647,12 @@ fi
 # `_runci_guarded_test`, is the hand-kept number that judgement replaced, and the
 # record tables have one form. The check reads the index (`--tree ':'`), so it
 # grades what this commit carries, in under a second, and only when this commit
-# stages a script, a workflow, a hook or a record. It also holds the census's
-# count of jobs to its record and legs, so a change of the legs is read too.
+# stages a script, a workflow, a hook or a record. A census count of jobs this
+# commit writes is held to the record and the legs; one the legs have moved past
+# is the landing queue's to write (bx.toml, census-shards) and is not asked here.
 staged_test_sets=$(_staged_matching '^(scripts/[^/]+\.sh|scripts/lib/[^/]+\.(py|sh)|scripts/lib/nondefault_test_legs\.toml|scripts/lib/c1cn_census_weights\.tsv|\.github/workflows/|\.githooks/|deploy/test-sets/)') || exit 1
-# A merge of two sides that each moved the legs or the record derives a census count
-# neither side states, and only a commit of its own may state it (`_merge_owes`).
+# A merge can hold a record row neither side does, and only a commit of its own may
+# repair it (`_merge_owes`).
 if [[ -n "$staged_test_sets" ]] || (( merge_follows )); then
     test_sets_rc=0
     python3 -I scripts/lib/test_sets.py --check --tree ':' || test_sets_rc=$?
@@ -738,6 +778,31 @@ if [[ -n "$staged_shipped" ]]; then
     fi
 fi
 
+# ─── Check 18: each tool this commit moves has its memory budgets (2026-12-24) ─
+# grades: index-content
+#
+# A tool of scripts/lib, or a --selftest one gains, with no row in tool_budgets.toml
+# was refused where its tip was submitted, after its checks had passed. The same
+# judgment is asked here of the index, no selftest run; after a merge it is asked of
+# what the merge took too, whose repair is the next commit's.
+staged_tools=$(_staged_matching '^scripts/lib/([^/]+\.py|tool_budgets\.toml)$') || exit 1
+if [[ -n "$staged_tools" ]] || (( merge_follows )); then
+    tools_from=HEAD
+    if (( merge_follows )); then
+        tools_from='HEAD^1'
+    fi
+    tools_rc=0
+    python3 -I -B scripts/lib/tool_memory_gate.py --staged "$tools_from" || tools_rc=$?
+    if (( tools_rc )); then
+        if _merge_owes 'the memory budgets named above'; then
+            echo "    each row the check names above" >&2
+        else
+            echo "  Add each row named above to scripts/lib/tool_budgets.toml (docs/design/tool-memory-budgets.md) and stage it." >&2
+            exit 1
+        fi
+    fi
+fi
+
 # ─── Check 4: Mnemosyne SSOT gate ──────────────────────────────────
 # grades: worktree
 #
@@ -751,8 +816,9 @@ fi
 # declaration the gate holds rather than a note in a neighbour.
 #
 # Through scripts/lib/validate_once.py, which replays a pass recorded for the
-# same checkout, index, committed store and program, and runs the validator
-# otherwise; its docstring lists what the key holds.
+# same content of what the validator reads, and runs it otherwise; its
+# docstring lists what that is. A commit that moves none of it (a round
+# descriptor, a document, a script) replays the pass of the commit it stands on.
 if ! command -v mnemosyne-cli >/dev/null 2>&1; then
     echo "pre-commit: mnemosyne-cli not on PATH — install with" >&2
     echo "  cargo install --path /path/to/mnemosyne/crates/mnemosyne-cli" >&2

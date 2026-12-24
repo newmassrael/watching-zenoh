@@ -380,8 +380,8 @@ pub type SessionActionsBinding<R = TokioRuntime, T = TokioTime> =
 // wz-session-core::peer_init_caps (pure no_std/no_alloc; the decoder is
 // feature-independent since R311kl). Re-exported so the
 // `crate::session_glue::PeerInitCaps` callsites (the
-// inbound_peer_init_caps slot, the InitSyn dispatch arm, and the
-// session_fsm_accepting_path tests) resolve unchanged. The live
+// inbound_peer_init_caps slot and the InitSyn dispatch arm) resolve
+// unchanged. The live
 // `R::Mutex<Option<PeerInitCaps>>` slot stays below (runtime-bound). DP3 leaf.
 pub use wz_session_core::peer_init_caps::PeerInitCaps;
 
@@ -466,15 +466,6 @@ pub fn new_session_actions_made_in<T: TimeSource>(
     // driver arg nor the declared return type can back-infer `R`.
     let actions =
         SessionLinkActions::<TokioRuntime, T>::new_generic_made_in(driver, params, clock, made_in)?;
-    // Declare this profile's reassembly budget to the TX side, so an
-    // oversize send is refused where the caller can see it instead of being
-    // fragmented into a chain this host's own dispatcher would drop
-    // mid-stage. The value is the SAME constant `TokioReassembly` stages
-    // against — a TX bound that merely agreed with the RX bound would drift
-    // the first time one of them moved. The AP build has no bound of its own
-    // (`crate::reassembly::REASSEMBLY_CHAIN_CAP`), so nothing is refused here.
-    #[cfg(feature = "transport-fragmentation")]
-    actions.set_max_reassembly_bytes(crate::reassembly::REASSEMBLY_CHAIN_CAP);
     if let Some(link) = actions.link.tx.hold() {
         offer_idle_flush(&actions, &*link);
     }
@@ -834,11 +825,6 @@ impl EventSink for FirstOutcome {
         if let IterationEvent::Poll(outcome) = event {
             self.0.get_or_insert_with(|| outcome.clone());
         }
-    }
-
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
     }
 
     fn takes_units(&mut self, _begun: bool) {}
@@ -1495,11 +1481,6 @@ impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
         self.intake.admit(facts)
     }
 
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
-    }
-
     fn takes_units(&mut self, _begun: bool) {}
 }
 
@@ -1517,8 +1498,8 @@ struct PushedRx<'a, Router> {
 }
 
 impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
-        false
+    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, _sink: &mut F) -> usize {
+        0
     }
 
     fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
@@ -1711,10 +1692,6 @@ impl EventSink for DriveSink<'_> {
 
     fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
         self.host.admit(facts)
-    }
-
-    fn runs_on(&mut self) -> bool {
-        self.host.runs_on()
     }
 
     fn takes_units(&mut self, begun: bool) {
@@ -2996,11 +2973,6 @@ mod tests {
                 if matches!(event, IterationEvent::InPlace(_)) {
                     self.0.borrow_mut().carried += 1;
                 }
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -4770,55 +4742,6 @@ mod fragment_tx_tests {
     }
 }
 
-/// R311kf — TX serialization parity: SN mint order == wire order under
-/// concurrent senders. pico holds its TX mutex across mint + write
-/// (common/tx.c:273-305); wz's conduit TX lock (R2920; `tx_mutex` before) covers the immediate
-/// path's mint + emit too, so the recorded wire SN sequence of N
-/// concurrent frame-per-message sends is exactly the mint sequence. Any
-/// regression that re-opens the mint→emit window surfaces here as an
-/// out-of-order SN (a peer's half-window RX gate would drop that frame).
-#[cfg(all(test, feature = "codec-push", feature = "codec-frame"))]
-mod tx_order_tests {
-    use super::{parse_inbound, InboundFrame};
-    use wz_runtime_tokio_test_support::fixture_session_init_params;
-
-    #[test]
-    fn concurrent_sends_keep_mint_order_on_the_wire() {
-        // 4 threads x 25 sends = 100 frames, inside the fixture's 7-bit
-        // ring (seq_num_res=0 -> mask 127), so the expected wire sequence
-        // is exactly 0..100 with no wrap arithmetic.
-        let (actions, driver) =
-            crate::test_fixtures::recording_actions_with_params(fixture_session_init_params());
-        std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| {
-                    for _ in 0..25 {
-                        actions
-                            .send_push_literal("home/t", b"v", /*reliable=*/ true)
-                            .expect("send");
-                    }
-                });
-            }
-        });
-        assert_eq!(driver.frame_count(), 100);
-        let mut sns = Vec::with_capacity(100);
-        for i in 0..100 {
-            let bytes = driver.frame_bytes(i);
-            let InboundFrame::Frame { sn, .. } =
-                parse_inbound(&bytes).expect("parse emitted frame")
-            else {
-                panic!("frame {i} is not a T_MID_FRAME");
-            };
-            sns.push(sn);
-        }
-        let expected: Vec<u64> = (0..100).collect();
-        assert_eq!(
-            sns, expected,
-            "wire SN order must equal mint order (single mint+emit lock hold)"
-        );
-    }
-}
-
 /// R311kd — negotiated-min MTU: the outbound frame budget is
 /// `min(own batch_size, peer-advertised batch_size)` with `0` as the
 /// unset/65535 sentinel on either side (zenoh-pico sizes its TX wbuf to
@@ -5067,7 +4990,7 @@ mod negotiated_mtu_tests {
 /// R311ke — unicast RX SN gate: handshake seeding + the reassembly
 /// chain-clear a channel-gate rejection triggers. The half-window admit
 /// logic itself is unit-tested in `wz_session_core::sn` (RxSn) and the
-/// dispatcher wiring in `tests/session_fsm_driver_loop.rs`; these pin
+/// dispatcher wiring in the core's `session_fsm_driver_loop.rs` tests; these pin
 /// the two stateful seams — OpenAck `initial_sn` seeds the gate through
 /// the production `handle_inbound` path (peer.c:212-214 parity), and a
 /// `RxSnRejected` outcome clears the channel's in-progress chain through
@@ -5744,11 +5667,6 @@ mod rx_sn_gate_tests {
             }
             fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
                 self.told.push((fragment.sn(), fragment.payload().to_vec()));
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -6962,6 +6880,14 @@ mod link_congestion_tests {
     use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
     use wz_session_core::qos::Priority;
 
+    /// How long a message that may not be dropped waits inside its send on these sessions: what
+    /// their lease of 10 s leaves past two of its keep-alive intervals of 3,333 ms, since the
+    /// link's KeepAlive stands behind the wait (`SessionLinkActions::blocking_wait_us`).
+    const BLOCKING_WAIT_US: u64 = 3_334_000;
+    // CONTROL: the lease's bound is the shorter, so a send that waited `wait_before_close` is told.
+    const _: () =
+        assert!(BLOCKING_WAIT_US < wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US);
+
     /// A link whose room is whatever the test says, recording what the session
     /// asked it and the frames it was handed.
     ///
@@ -7332,7 +7258,7 @@ mod link_congestion_tests {
         );
     }
 
-    /// R2926 — a BLOCKING chain shares one `wait_before_close` across its
+    /// R2926 — a BLOCKING chain shares one wait ([`BLOCKING_WAIT_US`]) across its
     /// fragments (upstream's advance adds nothing without a cap), and one that
     /// runs out part-way is abandoned the same way AND closes the session.
     #[cfg(feature = "transport-fragmentation")]
@@ -7363,9 +7289,15 @@ mod link_congestion_tests {
         assert_eq!(
             link.asked(),
             [
-                RoomWait::Block { wait_us: 5_000_000 },
-                RoomWait::Block { wait_us: 4_999_000 },
-                RoomWait::Block { wait_us: 4_997_000 },
+                RoomWait::Block {
+                    wait_us: BLOCKING_WAIT_US
+                },
+                RoomWait::Block {
+                    wait_us: BLOCKING_WAIT_US - 1_000
+                },
+                RoomWait::Block {
+                    wait_us: BLOCKING_WAIT_US - 3_000
+                },
             ]
         );
         assert_eq!(
@@ -7545,7 +7477,7 @@ mod link_congestion_tests {
     }
 
     /// A Declare may not be dropped (its ext_qos says `Block`, upstream's
-    /// `QoSType::DECLARE`). One that finds no room in `wait_before_close`
+    /// `QoSType::DECLARE`). One that finds no room in [`BLOCKING_WAIT_US`]
     /// reaches no link either, and, on a session whose queue closes at the expiry
     /// (upstream's), stages its congestion close for the drive loop to raise — once.
     #[test]
@@ -7559,9 +7491,9 @@ mod link_congestion_tests {
         assert_eq!(
             link.last_asked(),
             Some(RoomWait::Block {
-                wait_us: wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US
+                wait_us: BLOCKING_WAIT_US
             }),
-            "a blocking message waits `wait_before_close`"
+            "a blocking message waits what the lease leaves its KeepAlive"
         );
         assert!(link.frames().is_empty(), "nothing reached the link");
         assert!(
@@ -7569,6 +7501,37 @@ mod link_congestion_tests {
             "the congestion close is staged for the loop"
         );
         assert!(!actions.take_congestion_close(), "and taken once");
+    }
+
+    /// A blocking message's wait inside its call is `wait_before_close` where the lease leaves that
+    /// much, and what the lease leaves the KeepAlive held up behind it where it leaves less. Turned
+    /// red by a wait that reads one of the two alone.
+    #[test]
+    fn a_blocking_message_waits_the_shorter_of_the_close_wait_and_what_the_lease_leaves() {
+        for (lease_ms, wait_us) in [
+            (10_000, BLOCKING_WAIT_US),
+            (
+                60_000,
+                wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US,
+            ),
+        ] {
+            let link = CongestibleLink::new();
+            let mut params = wz_runtime_tokio_test_support::fixture_session_init_params();
+            params.lease_ms = lease_ms;
+            let actions = super::new_session_actions(
+                link.clone(),
+                params,
+                crate::runtime_impl::TokioTime::new(),
+            )
+            .expect("the heap has room");
+            actions.enter_established();
+            actions.send_declare_keyexpr(1, "home/k").expect("declare");
+            assert_eq!(
+                link.last_asked(),
+                Some(RoomWait::Block { wait_us }),
+                "a lease of {lease_ms} ms"
+            );
+        }
     }
 
     /// A deferral the test turns on and off, counting the sends it was told were deferred.
@@ -7647,7 +7610,7 @@ mod link_congestion_tests {
         assert_eq!(
             link.last_asked(),
             Some(RoomWait::Block {
-                wait_us: wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US
+                wait_us: BLOCKING_WAIT_US
             }),
             "and waited for room as a declaration does"
         );

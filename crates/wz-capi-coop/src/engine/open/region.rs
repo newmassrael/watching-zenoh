@@ -23,21 +23,33 @@ fn lend_links(links: &mut impl CoopLinks, records: crate::arena::LinkSource) {
     links.lend_cells(cells);
 }
 
-/// The layout of the block an open takes for its session's image with an arena of `reserved` bytes
-/// after its rows, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function of
-/// the engine's types and the region's bytes, so a build that lays its images out when it is
-/// compiled sizes each block by the very layout the open asks for.
+/// The layout of the block an open under `limits` takes for its session's image whose plan sums to
+/// `reserved` bytes, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function
+/// of the engine's types, the region's bytes and the keys' ([`past_arena`]), so a build that lays
+/// its images out when it is compiled sizes each block by the very layout the open asks for.
 pub(in crate::engine) const fn image_block_layout<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 >(
     reserved: usize,
+    limits: &SessionLimits,
 ) -> Option<core::alloc::Layout> {
+    let Some(past) = past_arena::<Abi>(limits) else {
+        return None;
+    };
     crate::image::block_layout::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
-        app_row_bytes::<Abi>(),
-        reserved,
+        past, reserved,
     )
+}
+
+/// The bytes an open under `limits` takes past its arena: the application's rows and right past them
+/// the blocks of the session's keys, which no plan counts. `None` past the address space.
+const fn past_arena<Abi: EngineCallbacks>(limits: &SessionLimits) -> Option<usize> {
+    match wz_session_core::bounded::Arena::span(limits.key_arena_bytes()) {
+        Some(keys) => AfterArena::<Abi>::BYTES.checked_add(keys),
+        None => None,
+    }
 }
 
 /// Judge, before the open takes anything, that the span its plan laid out for the faces' table
@@ -126,6 +138,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(not(feature = "app-transport"))]
     let reserved = plan.reserved_bytes();
     let reserved = reserved.ok_or(ArenaRefused::TooLarge)?;
+    let past = past_arena::<Abi>(limits).ok_or(ArenaRefused::TooLarge)?;
     // The texts of the endpoints, counted against the rows the plan counts for each role before the
     // open takes anything, and the first text the judgement before the open's frame refused, each
     // answered in the order the open writes them, with nothing to give back.
@@ -147,19 +160,19 @@ pub(in crate::engine) fn lend_session<
     let late = rows_kept < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM;
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
-    // the rows its application's half's description sizes after it and the arena of what the open
-    // sizes at run time after them. The state's owner, the engine's claim and the arena each hold a
-    // count of the block, so a refusal below gives it back once its last holder of them lets go,
-    // whichever order they go in.
+    // the arena of what the open sizes at run time after it and last the rows its application's half's
+    // description sizes and the keys' blocks, as the open writes none of them. The state's owner, the engine's
+    // claim and the arena each hold a count of the block, so a refusal below gives it back once its
+    // last holder of them lets go, whichever order they go in.
     let (
         Taken {
             state,
             engine: claim,
         },
-        app_rows,
+        after_arena,
         tail,
     ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
-        app_row_bytes::<Abi>(),
+        past,
         reserved,
         #[cfg(wz_rows_late)]
         late,
@@ -183,10 +196,6 @@ pub(in crate::engine) fn lend_session<
         )
     };
     let links = made.links();
-    // The session's waits where the program's transport lends the links no wake to take them
-    // over: taken first, so a heap that refuses what they keep takes nothing more of the open.
-    #[cfg(not(feature = "app-transport"))]
-    let waits = session_waits(links, handles)?;
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table below is
     // made at, once, and nothing is lent of it but through these tables.
     let laid = unsafe { arena.laid(plan.head_bytes()) };
@@ -202,49 +211,30 @@ pub(in crate::engine) fn lend_session<
         // count is of.
         unsafe { lend_wake(links, arena.wake_place(at)) }?;
     }
-    // Held whole to the end, as the value handed back holds it.
-    #[cfg(not(feature = "grow-with-peers"))]
-    let transport = plan.transport().laid(
-        &laid,
-        #[cfg(feature = "reassembly-router")]
-        policy.reassembly_router(),
-    );
+    // Each of the transport's tables is made at the write that keeps it, below: the plan laid it
+    // out, so none refuses there, and none stands in this frame under what the open calls between.
+    // The chains that grow take the allocator's count of them, the one of the tables that may refuse.
     #[cfg(feature = "grow-with-peers")]
-    let transport = plan.transport().laid(
-        &laid,
+    let growing = plan.transport().growing_chains(
         #[cfg(feature = "reassembly-router")]
         policy.reassembly_router(),
-        plan.transport().growing_chains(
-            #[cfg(feature = "reassembly-router")]
-            policy.reassembly_router(),
-        )?,
-    );
-    // The ports' rows and slots, apart from the transport's tables: handed back beside the lend
-    // (`PortsLent`).
-    #[cfg(feature = "udp-listen")]
-    let ports = plan.transport().ports_from(&laid);
-    // The place of the Requests the reader keeps, none for a session of datagram links alone.
-    #[cfg(wz_owes_answers)]
-    let kept = crate::arena::HandlePlace::laid(
-        &laid,
-        plan.session().kept_at(),
-        plan.session().kept_bytes(),
-    );
+    )?;
     // The rows of the session's gossip, none for a session that does not gossip.
     #[cfg(wz_gossip_rows)]
     let gossip = plan.session().gossip().gossips().then(|| {
         gossip::held::GossipRows::laid(&laid, plan.session().gossip_at(), plan.session().gossip())
     });
-    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::laid(
-        &laid,
-        Session::<L, C, Abi>::ABI_PLACES_AT,
-        &crate::arena::of_limits!(crate::arena::abi_rows, limits)?,
-    );
-    #[cfg(feature = "lookup-walk")]
-    let lookup = plan.places().lookup_from(&laid);
-    // Where the plan laid out no table of its own for the looks, each takes a transmit slot.
-    #[cfg(all(feature = "lookup-walk", wz_links_lent))]
-    let lookup = lookup.or(Some(transport.links.tables.tx()));
+    // Written where the session keeps them before the open's last refusal: they are spans of the
+    // arena with nothing in them, so a refusal owes them no drop.
+    // SAFETY: the field lies in the engine's place, reached by this write alone until the engine is
+    // handed out.
+    unsafe {
+        addr_of_mut!((*core).holds.places).write(<Abi::Places as wz_capi_port::AbiPlaces>::laid(
+            &laid,
+            Session::<L, C, Abi>::ABI_PLACES_AT,
+            &crate::arena::of_limits!(crate::arena::abi_rows, limits)?,
+        ));
+    }
     // The rows of the groups, the plan's count, none made: the lend makes each where it lies once
     // the chain buffers its Routers are made over are written. They hold no value and drop none,
     // so a refusal before then owes nothing for them.
@@ -253,13 +243,6 @@ pub(in crate::engine) fn lend_session<
         &laid,
         plan.transport().group_rows_at(),
         plan.transport().group_rows(),
-    );
-    // The rows of the ports the config lists, one for each port (`ArenaPlan::lay_port_rows`).
-    #[cfg(feature = "listen")]
-    let port_rows = ListenRows::placed(
-        &laid,
-        plan.transport().port_rows_at(),
-        plan.transport().port_rows(),
     );
     // The span of the session's runtime, made in it with `tables`, which the plan laid out of the
     // runtime's bytes (`RuntimeTables::placed_bytes`, refused where it is none when the plan is
@@ -277,22 +260,23 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: the span is the one the plan laid out of the runtime's bytes, at an arena's
     // alignment.
     let (runtime, local) = unsafe { tables.laid_runtime(clock.clone(), place) };
-    // The places the open fills once nothing after it refuses: the link admission's, made over the
-    // rows laid out beside it (`ArenaPlan::lay_admission`), the entropy source's cell
-    // (`ArenaPlan::lay_entropy`) and the faces' rooms'.
+    // The link admission, written in its place over the rows laid out beside it
+    // (`ArenaPlan::lay_admission`), and the place of the entropy source's cell, which the open fills
+    // (`ArenaPlan::lay_entropy`).
     let places = OpenPlaces {
-        rooms_at: laid.vacant::<LinkRooms<L::Waits>>(crate::arena::ROOMS_AT),
+        // SAFETY: the write leaves the whole admission in the place the plan laid out for it.
         #[cfg(feature = "link-admission")]
-        admission_at: laid.vacant::<Admission<C>>(plan.places().admission_at()),
-        #[cfg(feature = "link-admission")]
-        admission: admit(LinkBookRows::laid(
-            &laid,
-            plan.places().admission_rows_at(),
-            plan.links(),
-        )),
+        admission: unsafe {
+            laid.vacant::<Admission<C>>(plan.places().admission_at())
+                .fill(|at| {
+                    at.write(admit(LinkBookRows::laid(
+                        &laid,
+                        plan.places().admission_rows_at(),
+                        plan.links(),
+                    )))
+                })
+        },
         entropy_at: plan.places().entropy_from(&laid),
-        #[cfg(feature = "listen")]
-        port_rows,
         runtime,
         local,
     };
@@ -306,22 +290,22 @@ pub(in crate::engine) fn lend_session<
     let claim_room = unsafe {
         direct::ClaimRoom::<L, C, Abi>::laid(&laid, plan.places().claims_at(), plan.face_sets())
     };
+    // The application's rows, and the keys' blocks from where they end.
+    // SAFETY: the image was taken with the rows' bytes and the keys' after its arena, on a span's
+    // alignment, so both lie in the block.
+    let (app_rows, key_blocks) = unsafe {
+        let rows = AfterArena::<Abi>::rows_in(after_arena);
+        (rows, rows.add(app_row_bytes::<Abi>()))
+    };
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
-    // the image's, after its head, of the bytes its description lays out, which stand as long; the
-    // keys' blocks are the span the plan laid out for them (`ArenaPlan::lay_keys`), of the
-    // arena the image holds, which stands as long.
-    let keys = unsafe {
-        StateLayout::place(
-            state.as_ptr(),
-            limits,
-            app_rows,
-            laid.span(plan.session().keys_at(), limits.key_arena_bytes()),
-        )
-    };
+    // the image's, after its arena, of the bytes its description lays out, which stand as long; the
+    // keys' blocks are the bytes the limits count for them (`past_arena`), past the rows in the
+    // same block.
+    let keys = unsafe { StateLayout::place(state.as_ptr(), limits, app_rows, key_blocks) };
     // Where the memory commits its pages in parts, the rows are committed here, before any table
-    // adds one: every page before and after them was as the block was taken.
+    // adds one, and what lies past them: every page before them was as the block was taken.
     #[cfg(wz_rows_late)]
     if let Some((block, account)) = state.late() {
         let rows_at = (app_rows.as_ptr() as usize).wrapping_sub(block.as_ptr() as usize);
@@ -331,7 +315,7 @@ pub(in crate::engine) fn lend_session<
             RegistryRegion::commit_rows(
                 StateRegion::registry_at(state.as_ptr()),
                 (block, account),
-                rows_at,
+                (rows_at, state.block_bytes()),
                 rows_kept,
             )
         };
@@ -356,14 +340,6 @@ pub(in crate::engine) fn lend_session<
     // SAFETY: as above, for the rooms' places: the table is held by the rooms, which the session's
     // state drops before the block.
     let room_places = unsafe { StatePlaces::rooms(region_places, plan.face_sets()) };
-    // Each look takes a cell of the table the plan has room for it in, admitted before the take.
-    #[cfg(feature = "lookup-walk")]
-    let lookup = admitted_lookup(config, lookup);
-    #[cfg(all(
-        not(any(feature = "listen", feature = "group")),
-        feature = "reassembly-router"
-    ))]
-    let router = chain_router(policy, &transport.reassembly);
     // SAFETY: as above, for the queryables' and the watches' fields.
     let StateParts::<Abi> {
         #[cfg(feature = "queryable")]
@@ -395,13 +371,13 @@ pub(in crate::engine) fn lend_session<
     // a face first takes the place.
     #[cfg(wz_face_spans)]
     let sets = {
-        let (pools_at, pools_bytes) = plan.session().pools_at();
         wz_session_core::peer_tables::lay_peer_pools(
             &laid,
-            pools_at,
-            pools_bytes,
+            plan.session().directory_at(),
+            plan.session().pools_at(),
             keys,
             plan.peers().pools,
+            crate::arena::ROWS_BESIDE,
         );
         registry::Sets::laid(
             &laid,
@@ -417,14 +393,6 @@ pub(in crate::engine) fn lend_session<
     // takes the place; the arena outlives the table, and the place's part is the face table's.
     #[cfg(wz_face_spans)]
     let face_rows = unsafe { direct::placed_face_rows::<L, C, Abi>(sets.places_at()) };
-    // The rows of the queues of the links over a program's transport, where the plan laid them
-    // out: written by nothing until a link takes a row.
-    #[cfg(feature = "app-transport")]
-    let program_queues = plan
-        .transport()
-        .program_queues_from(&laid, per_link)
-        // SAFETY: the rows' span is the arena's, laid out by its plan.
-        .map(|queues| unsafe { arena.keeps_rows(queues) });
     // A region of the dial role's face alone builds its one set in its row's place, which the
     // engine's place holds.
     #[cfg(not(wz_face_spans))]
@@ -439,43 +407,44 @@ pub(in crate::engine) fn lend_session<
             &crate::arena::of_limits!(crate::arena::table_rows, limits)?,
         )
     };
-    let TransportTables {
-        links: records,
-        #[cfg(feature = "group")]
-            groups: group_buffers,
-        // The faces' rows are lent their Routers, or their links their own buffers, over the
-        // session's chain buffers, which the engine keeps apart from its state (`face_chains`).
-        reassembly,
-        mut endpoints,
-        #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-        handed,
-    } = transport;
-    // The texts of the endpoints, each read and written once into the row the plan laid out for
-    // it: the session names an endpoint by its row from here. Admitted above, so none is refused.
-    let Ok(()) = texts.write_into(&mut endpoints);
     // The gossip's rows, each filled before the table is made over them.
     #[cfg(wz_gossip_rows)]
     let gossip = gossip.map(gossip::held::GossipRows::filled).transpose()?;
-    // The program's transport, the one stack that keeps a table of rows, is lent them first,
+    // The program's transport, the one stack that keeps a table of rows, is lent them first, where
+    // the plan laid them out, written by nothing until a link takes a row,
     // and then told the rows the session takes before its links are lent anything, so it takes
     // its room of the heap once, and none where its rows were lent.
     #[cfg(feature = "app-transport")]
-    if let Some(queues) = program_queues {
-        links.lend_program_queues(queues);
+    if let Some(queues) = plan.transport().program_queues_from(&laid, per_link) {
+        // SAFETY: the rows' span is the arena's, laid out by its plan.
+        links.lend_program_queues(unsafe { arena.keeps_rows(queues) });
     }
-    // Taken of the links once their rows and their wake are lent, so what the waits keep of either
-    // is the session's. A refusal here lets go of the links, whose lease withdraws the rows.
-    #[cfg(feature = "app-transport")]
-    let waits = session_waits(links, handles)?;
+    // The waits are taken of the links once their rows and their wake are lent, so what they keep of
+    // either is the session's. A refusal here lets go of the rooms and then of the links, whose lease
+    // withdraws the rows.
+    let rooms = session_rooms(
+        links,
+        laid.vacant::<LinkRooms<L::Waits>>(crate::arena::ROOMS_AT),
+        room_places,
+        handles,
+    )?;
     #[cfg(feature = "app-transport")]
     links.count_rows(plan.links(), crate::arena::ports_of(config));
-    // The links' receive cells the engine shares, read before the links are lent the records.
-    #[cfg(wz_links_lent)]
+    let records = plan.transport().links_from(&laid);
+    // The links' receive cells, which the engine shares, and their transmit slots, read before the
+    // links are lent the records.
+    #[cfg(all(feature = "push", wz_links_lent))]
     let rx_shares = records.tables.rx();
+    #[cfg(all(feature = "lookup-walk", wz_links_lent))]
+    let slots = records.tables.tx();
     lend_links(links, records);
+    #[cfg(feature = "group")]
+    links.lend_groups(plan.transport().groups_from(&laid));
     // The ports go to the links last: their book is the heap's, the open's last refusal.
     #[cfg(feature = "udp-listen")]
-    links.lend_ports(ports).map_err(heap_refused)?;
+    links
+        .lend_ports(plan.transport().ports_from(&laid))
+        .map_err(heap_refused)?;
     // Nothing refuses from here: the engine holds the links.
     made.held();
     // SAFETY: `engine_at` is the engine's place the claim holds, valid for writes of an engine that
@@ -484,16 +453,29 @@ pub(in crate::engine) fn lend_session<
     // maker, and none is read before the open has written the engine whole.
     unsafe {
         let transport = addr_of_mut!((*core).engine.transport);
-        addr_of_mut!((*core).engine.face_chains).write(reassembly);
-        #[cfg(wz_links_lent)]
-        addr_of_mut!((*core).engine.rx_shares).write(rx_shares);
-        addr_of_mut!((*transport).endpoints).write(endpoints);
-        // A lock that holds the table, made where it stays; dropped whole, with the table, by a
-        // refusal.
+        // The faces' rows are lent their Routers, or their links their own buffers, over the
+        // session's chain buffers, which the engine keeps apart from its state.
+        #[cfg(not(feature = "grow-with-peers"))]
+        addr_of_mut!((*core).engine.face_chains).write(plan.transport().chains_from(
+            &laid,
+            #[cfg(feature = "reassembly-router")]
+            policy.reassembly_router(),
+        ));
+        #[cfg(feature = "grow-with-peers")]
+        addr_of_mut!((*core).engine.face_chains).write(growing);
+        #[cfg(all(feature = "push", wz_links_lent))]
+        addr_of_mut!((*engine_at).rx_shares).write(RxShares(rx_shares));
+        // The texts of the endpoints, each read and written once into the row the plan laid out for
+        // it: the session names an endpoint by its row from here. Admitted above, so none is
+        // refused.
+        let endpoints = addr_of_mut!((*transport).endpoints);
+        endpoints.write(plan.transport().endpoints_from(&laid));
+        let Ok(()) = texts.write_into(&mut *endpoints);
+        // A lock that holds the table, made where it stays.
         #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
         os::mutex_in(
             NonNull::new_unchecked(addr_of_mut!((*engine_at).handed)),
-            |table| table.write(handed),
+            |table| table.write(plan.transport().handed_from(&laid)),
         );
         addr_of_mut!((*core).keys).write(keys);
         // The table is written where the session keeps it, never in this frame, over its faces'
@@ -511,32 +493,43 @@ pub(in crate::engine) fn lend_session<
         #[cfg(feature = "queryable")]
         addr_of_mut!((*core).plane).write(plane);
         #[cfg(feature = "lookup-walk")]
-        addr_of_mut!((*core).engine.lookup).write(lookup);
+        addr_of_mut!((*core).engine.lookup).write({
+            let room = plan.places().lookup_from(&laid);
+            // Where the plan laid out no table of its own for the looks, each takes a transmit
+            // slot.
+            #[cfg(wz_links_lent)]
+            let room = room.or(Some(slots));
+            // Each look takes a cell of the table the plan has room for it in, admitted before the
+            // take.
+            admitted_lookup(config, room)
+        });
+        // The place of the Requests the reader keeps, none for a session of datagram links alone.
         #[cfg(wz_owes_answers)]
         parked::KeptRequests::init_at(
             NonNull::new_unchecked(addr_of_mut!((*engine_at).requests_kept)),
-            kept,
+            crate::arena::HandlePlace::laid(
+                &laid,
+                plan.session().kept_at(),
+                plan.session().kept_bytes(),
+            ),
         );
         #[cfg(feature = "memory-rows")]
         crate::held_memory::HeldMemory::write_at(
             addr_of_mut!((*engine_at).memory),
             state.block_bytes(),
             plan,
+            limits.key_arena_bytes(),
             #[cfg(feature = "app-transport")]
             per_link.is_some(),
             #[cfg(wz_rows_late)]
             state.late().map(|(_, account)| account),
         );
-        addr_of_mut!((*core).holds.places).write(abi_places);
         addr_of_mut!((*core).holds._state).write(state);
         addr_of_mut!((*core).holds.arena).write(arena);
     }
     // SAFETY: the chain buffers were written at the engine's place above, where they stay as long
     // as the faces made over them, which the session's state drops first.
-    #[cfg(any(
-        feature = "group",
-        all(feature = "listen", feature = "reassembly-router")
-    ))]
+    #[cfg(any(feature = "group", feature = "reassembly-router"))]
     let chains = unsafe { &*addr_of_mut!((*core).engine.face_chains) };
     // The read slots and send places of the faces, the dial role's first, each with a Router of
     // its own over the session's chain buffers (`direct::with_dial_row`).
@@ -573,21 +566,24 @@ pub(in crate::engine) fn lend_session<
         faces,
         #[cfg(feature = "group")]
         groups: group_table,
+        #[cfg(feature = "listen")]
+        port_rows: ListenRows::placed(
+            &laid,
+            plan.transport().port_rows_at(),
+            plan.transport().port_rows(),
+        ),
         #[cfg(wz_leaders)]
         claim_room,
         room,
         #[cfg(feature = "connectivity")]
         watchers,
-        waits,
+        rooms,
         beside: LentBeside {
-            #[cfg(feature = "group")]
-            groups: group_buffers,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
             ))]
-            router,
-            room_places,
+            router: chain_router(policy, chains),
             #[cfg(wz_gossip_rows)]
             gossip,
         },
@@ -607,8 +603,8 @@ mod tests {
     #[test]
     fn a_faces_table_past_its_planned_span_is_refused_before_the_take() {
         let mut plan = ArenaPlan::vacant();
-        plan.lay_face_rows(64);
         let sets = plan.peers().sets();
+        plan.lay_face_rows(sets, 64);
         assert!(sets > 0, "CONTROL: the plan counts a set");
         assert_eq!(plan.session().face_rows_at().1, 64 * sets);
         assert_eq!(admit_face_rows(&plan, 64), Ok(()));

@@ -1,0 +1,47 @@
+title = "a kept put with no lock around its copy and no sender named for every put"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "not-started"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "link-pick-1221"
+# The steps 7c-7 and 7c-8 of the design's 12.6, split from LC-7 where 7c-6 lands, since a step lands
+# once. 7c-7: a sender's name made when a chain is cut, not for every put (one locked
+# read-modify-write). 7c-8: the kept puts read under a sequence word (two, and the lock's 8 B).
+# LC-7's finish at 8 B is judged here: puts at least as fast as the compared stack's. Main
+#   6a5fb28f9dd on pc5, 30 runs: rate 0.963 [0.931, 0.984], lost; processor a message 0.920, won.
+# Where the sender stops (docs/size/steps/put-locks.md 8): both sides send a full batch of 145
+#   messages once and sleep once for it, and that sleep is the runner's, the same on both. So
+#   neither the batch, the wait nor the count of wakes differs: a put's 1,496 user instructions
+#   against 1,349 (28cedd45878, pc5) lose the rate. The processor a message adds both ends, and
+#   the receiver, cheaper here, wins it.
+# Done when the sending thread's five losing cells of the eighteen (pc5, 28cedd45878, 7 runs, a
+# message) are at or under the compared stack's, and none of the thirteen won ones is lost (the
+# receiver's nine; a 64 B put's cycles, 864 against 959):
+#   8 B: locked operations 9.06 to 6.20, stores 326.5 to 201.0, cycles 702 to 580.
+#   64 B: locked operations 9.28 to 6.87, stores 331.9 to 234.0.
+#   Then both throughput cells at 30 runs, each whole interval above 1; at 8 B that is expected at
+#      548 cycles or less (estimated), under what the cycles' own cell asks.
+#   Open: pc6 at 1 or more. Nothing here shows that the steps below reach it.
+# Steps in their order, with the cycles (estimated) and the stores (counted by site) a message each
+# takes. A step under half its number is read by line before the next starts, since 7a and 7b gave a
+# fifth of theirs, and one that leaves a site named for it is not done:
+#   7c-6 -40 cycles and 7c-3/4 -19 to -33, -14 stores (LC-7).
+#   7c-8 -40, as one step with M -15, -23 stores: the one copy of a kept put out of its slot is made
+#      as the record the encoder reads (key, head, how it rides, payload) and its address goes down;
+#      a take's put makes the same record, so the body below is one.
+#   7c-7 -20. The five locked operations of 7c-6, 7c-7 and 7c-8 take 9 stores with them.
+#   W -45, -21 to -28 stores: legs_unheld makes the state of a wait where a face answers no room, and
+#      the kept plan holds what its set of faces is, its first place and word; one body, one walk.
+#   D -30, -26 stores: the message's form held by the kept plan as one word, made by the head a take
+#      uses, so push builds no FrameEmit for it; an outcome but a sent put goes to one cold body.
+#   P-1 -35, -8 stores (estimated): the static buffer's door compiled to its own case of the one
+#      constructor body (change Ic4270ab2ac38e12b5305fa628ce5701fd0c01199). take_moved_bytes, 30 Ir,
+#      not touched.
+#   N -12, -20 stores, and R -24, -10 stores (both estimated): a head laid in one slice of the layout,
+#      and write_family's frame for a bare put. Another lane's (head.write, write_family).
+#   The sum leaves 188 to 195 stores of 201 at 8 B; without M, N and R about 245, which loses. The
+#      margin is 6 to 13, so each tip writes here its stores, locked operations and cycles on pc5.
+# LC-7 left the api image 152 B larger (SessionState::look): 7c-8's delta says whether it pays that.
+deletes = ["Session::prepared_lock", "send_kept", "a kept put's PushWire and OutboundMessage made again below its copy"]
+after = ["LC-7"]

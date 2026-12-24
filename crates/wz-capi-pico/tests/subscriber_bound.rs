@@ -4,8 +4,8 @@
 //! An unmodified zenoh-pico program's subscribers, declared through the exported symbols as a C
 //! program declares them, on a session whose config states no limit: a second subscriber is
 //! accepted, and so is every one up to the build's bound of subscriptions, whichever moment the
-//! session's tables take their memory at (the open, or each table's first row where the build is
-//! the zenoh-pico preset's, `tables-on-use`); the one past the bound is refused with zenoh-pico's
+//! session's tables take their memory at (the open, or each table's first row where the build names
+//! `tables-on-use`); the one past the bound is refused with zenoh-pico's
 //! code for an entity it has no room for, `_Z_ERR_SYSTEM_OUT_OF_MEMORY`. A build whose heap leaves
 //! the count unbounded declares as many as zenoh-pico's own client test does on one session
 //! (`vendor/zenoh-pico/tests/z_client_test.c` @ `#define SET 100`) and has no refusal to read.

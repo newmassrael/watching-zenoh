@@ -535,6 +535,31 @@ protocol's description names. The message fails WZ_CAPI_C_TRANSFER_FAILURE_REJEC
 abort's reason does not hold answers Z_EINVAL and leaves the message to be judged.
 '''
 
+[[revision]]
+revision = 37
+major = 1
+records = ["capi-c-transfer-endpoint-learns"]
+summary = '''
+A receiver's node may be left out: a wz_capi_c_transfer_recipient_t whose node is all zero is at the node
+that first answers the offer under its number, whatever it answers, until the message is over, and
+the samples the protocol puts to one node go there. What another node says under the number after is
+not taken and counted: wz_capi_c_transfer_endpoint_get_counts writes how many into a
+wz_capi_c_transfer_endpoint_counts_t. A protocol that puts to a node before an answer to an offer on a key
+could say which refuses such a receiver with Z_EINVAL.
+'''
+
+[[revision]]
+revision = 38
+major = 1
+records = ["capi-c-transfer-binding-stable"]
+summary = '''
+The transfer endpoint is bound to a session in every build of the `transfer-endpoint` feature:
+`wz_capi_c_transfer_binding_options_default`, `wz_capi_c_transfer_endpoint_bind` and
+`wz_capi_c_transfer_endpoint_drive`, which a build without zenoh-c's unstable API left out, are
+declared and exported there too. No signature, layout or value changes.
+A change of meaning, approved by the owner's delegate, 2026-12-24: the doors name no unstable type, so a build that leaves zenoh-c's unstable API out has the binding too
+'''
+
 [[correction]]
 revision = 22
 records = ["capi-c-22-approver-by-role"]
@@ -1912,3 +1937,7 @@ since = 35
 [[symbol]]
 name = "wz_capi_c_transfer_endpoint_reject"
 since = 36
+
+[[symbol]]
+name = "wz_capi_c_transfer_endpoint_get_counts"
+since = 37

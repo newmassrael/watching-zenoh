@@ -34,7 +34,7 @@ use wz_session_core::link::LostCause;
 
 use crate::datagram_loss::DatagramLoss;
 use crate::session_drive::PostedRead;
-use crate::udp_link::{DatagramSocket, Received};
+use crate::udp_link::{DatagramSocket, OnDatagram, Received};
 
 /// One lane of a [`SharedPort`]: the peer whose link reads through it, or none while it is free.
 pub struct PortLane(Cell<Option<SocketAddr>>);
@@ -155,10 +155,10 @@ impl<S: DatagramSocket + 'static, L: ?Sized + AsRef<[PortLane]>> SharedPort<S, L
         };
         let mut look = Some(look);
         let mut seen = None;
-        socket.lend_recv(&mut |datagram, from| {
+        socket.lend_recv(OnDatagram::new(&mut |datagram: &[u8], from: SocketAddr| {
             seen = look.take().map(|look| look(datagram, from));
             false
-        })?;
+        }))?;
         Ok(seen)
     }
 
@@ -166,7 +166,7 @@ impl<S: DatagramSocket + 'static, L: ?Sized + AsRef<[PortLane]>> SharedPort<S, L
     /// queued.
     pub fn drop_head(&self) -> Result<bool, S::Error> {
         match self.socket.get() {
-            Some(socket) => socket.lend_recv(&mut |_, _| true),
+            Some(socket) => socket.lend_recv(OnDatagram::new(&mut |_: &[u8], _: SocketAddr| true)),
             None => Ok(false),
         }
     }
@@ -390,7 +390,7 @@ where
             Self::Own(socket) => socket.try_recv(buf),
             Self::Lane { .. } => {
                 let mut got = None;
-                self.lend_recv(&mut |datagram, from| {
+                self.lend_recv(OnDatagram::new(&mut |datagram: &[u8], from: SocketAddr| {
                     let taken = Received::copied(datagram.len(), buf.len(), from);
                     if let (Some(to), Some(bytes)) =
                         (buf.get_mut(..taken.len), datagram.get(..taken.len))
@@ -399,7 +399,7 @@ where
                     }
                     got = Some(taken);
                     true
-                })?;
+                }))?;
                 Ok(got)
             }
         }
@@ -422,7 +422,7 @@ where
 
     // A lane is lent the head only when its peer sent it; another lane's stays where it is, and
     // the lane finds nothing queued for it. A lane no peer holds is lent nothing.
-    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, S::Error> {
+    fn lend_recv(&self, mut f: OnDatagram<'_>) -> Result<bool, S::Error> {
         match self {
             Self::Own(socket) => socket.lend_recv(f),
             Self::Lane { socket, port, lane } => {
@@ -430,13 +430,13 @@ where
                     return Ok(false);
                 };
                 let mut lent = false;
-                socket.lend_recv(&mut |datagram, from| {
+                socket.lend_recv(OnDatagram::new(&mut |datagram: &[u8], from: SocketAddr| {
                     if from != peer {
                         return false;
                     }
                     lent = true;
-                    f(datagram, from)
-                })?;
+                    f.call(datagram, from)
+                }))?;
                 Ok(lent)
             }
         }

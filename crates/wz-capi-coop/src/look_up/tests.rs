@@ -86,10 +86,22 @@ impl Drop for Held {
     }
 }
 
-static PORT: LookupPort = LookupPort::of::<Held>();
+const PORT: LookupPort = LookupPort::of::<Held>();
 
 /// The bytes of a cell of a table a look of the test's port takes its place from.
-const CELL_BYTES: usize = cell_holding(lookup_place(&LookupPort::of::<Held>()));
+const CELL_BYTES: usize = cell_holding(lookup_place_of::<Held>());
+
+/// The place a port's own calls name is the one its sockets' type lays out at build time, which a
+/// region of a build reserves. Turned red by a call that answers another layout.
+#[test]
+fn a_ports_calls_name_the_place_of_its_sockets() {
+    assert_eq!(lookup_place(PORT), lookup_place_of::<Held>());
+    let held = SOCKETS_AT + core::mem::size_of::<Option<Held>>();
+    assert!(
+        lookup_place(PORT).size() >= held,
+        "the sockets past the look"
+    );
+}
 
 /// The memory of a table of one such cell, aligned as an arena's spans are.
 #[repr(C, align(16))]
@@ -134,7 +146,7 @@ fn answer(zid: u8, locator: &str) {
 /// `asks_again`.
 fn ask(budget_ms: u64, asks_again: bool) -> LookAsk {
     LookAsk {
-        port: &PORT,
+        port: PORT,
         scout: ScoutAsk::under(
             (IpAddr::V4(Ipv4Addr::new(224, 0, 0, 224)), 7446),
             0b011,
@@ -164,7 +176,7 @@ fn cells(place: &mut Place) -> LentByteCells<LinkCellFlag> {
 
 /// A lookup whose looks take the cell of `place`.
 fn lookup(place: &mut Place) -> Lookup {
-    Lookup::new(&PORT, cells(place)).expect("the cell holds a look")
+    Lookup::new(PORT, cells(place)).expect("the cell holds a look")
 }
 
 /// The sixteen-byte zid of the node `zid` (four bytes of it).
@@ -411,7 +423,7 @@ fn a_looks_scouts_name_the_zid_it_was_begun_with() {
 #[test]
 fn a_look_lies_in_a_cell_that_starts_unaligned() {
     reset();
-    let place = lookup_place(&PORT);
+    let place = lookup_place(PORT);
     let bytes = cell_holding(place);
     let head = LentByteCells::head_bytes(2);
     let mut room = std::vec![0u128; (head + 2 * bytes).div_ceil(core::mem::size_of::<u128>())];
@@ -427,7 +439,7 @@ fn a_look_lies_in_a_cell_that_starts_unaligned() {
         "CONTROL: the cell the look is left starts unaligned"
     );
     drop(second);
-    let mut lookup = Lookup::new(&PORT, cells).expect("the cell holds a look");
+    let mut lookup = Lookup::new(PORT, cells).expect("the cell holds a look");
     assert!(lookup.begin(&ask(50, false), None, 0));
     assert!(cells.claim().is_none(), "the look holds the second cell");
     assert!(lookup.give_up());
@@ -440,15 +452,15 @@ fn a_look_lies_in_a_cell_that_starts_unaligned() {
 fn a_lookup_over_cells_too_short_for_a_look_is_not_made() {
     let mut place = Place::FREE;
     let at = NonNull::from(&mut place.0).cast::<u8>();
-    let whole = cell_holding(lookup_place(&PORT));
+    let whole = cell_holding(lookup_place(PORT));
     let made = |bytes: usize| {
         // SAFETY: the place is of the table's head and a cell of `bytes`, and outlives it.
         let cells = unsafe { LentByteCells::over(at, bytes, 1) };
-        Lookup::new(&PORT, cells).is_some()
+        Lookup::new(PORT, cells).is_some()
     };
     assert!(!made(whole - 1));
     assert!(made(whole), "CONTROL");
-    assert!(Lookup::new(&PORT, LentByteCells::none()).is_none());
+    assert!(Lookup::new(PORT, LentByteCells::none()).is_none());
 }
 
 /// A look holds its cell from its beginning until its answer is read or it ends with none: the
@@ -462,7 +474,7 @@ fn a_look_holds_its_cell_until_its_answer_is_read() {
     let ask = ask(50, false);
     let mut place = Place::FREE;
     let cells = cells(&mut place);
-    let mut lookup = Lookup::new(&PORT, cells).expect("the cell holds a look");
+    let mut lookup = Lookup::new(PORT, cells).expect("the cell holds a look");
     assert_eq!(cells.in_use(), 0, "no look has begun");
 
     assert!(lookup.begin(&ask, None, 0));
@@ -500,7 +512,7 @@ fn a_look_with_no_cell_left_ends_with_no_node() {
     let ask = ask(50, false);
     let mut place = Place::FREE;
     let cells = cells(&mut place);
-    let mut lookup = Lookup::new(&PORT, cells).expect("the cell holds a look");
+    let mut lookup = Lookup::new(PORT, cells).expect("the cell holds a look");
     let link = cells.claim().expect("the cell is free");
     assert!(!lookup.begin(&ask, None, 0));
     assert_eq!((live(), sent()), (0, 0));
@@ -546,7 +558,7 @@ fn a_lookups_record_lies_in_its_place_and_is_its_one_buffer() {
         "the lookup holds no buffer of a Hello's bytes"
     );
     let held = core::mem::size_of::<Option<Held>>() + core::mem::size_of::<FirstHello>();
-    let place = lookup_place(&PORT).size();
+    let place = lookup_place(PORT).size();
     assert!(place >= held, "the place holds the sockets and the record");
     assert!(
         place < held + FIRST_HELLO_BYTES,

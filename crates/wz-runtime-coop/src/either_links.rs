@@ -32,8 +32,8 @@ use crate::link_cells::CountKind;
 #[cfg(feature = "link-settings")]
 use crate::session_drive::LOOK_US;
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkBody, LinkListener, LinkWait, LinkWaits, LinksShape, Locator,
-    PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
+    BodyPlace, DialBegun, LinkBody, LinkHolds, LinkListener, LinkWait, LinkWaits, LinksShape,
+    Locator, PendingDial, PortOpen, SessionLinks, SessionWake, StackWake, WaitOn,
 };
 use crate::stream_link::{DialPeer, Taken};
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -510,6 +510,41 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    const TELLS: bool = V::TELLS || W::TELLS;
+
+    // Each link by the stack it is a link of, as its room is waited on.
+    fn holds(&self, on: WaitOn) -> LinkHolds {
+        match (&self.0, on) {
+            (Sides::System(system), _) => system.holds(on),
+            (Sides::Program(program), _) => program.holds(on),
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(_, program), WaitOn::AppLink(_)) => program.waits.holds(on),
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(system, _), _) => system.holds(on),
+        }
+    }
+
+    fn mark_of(&self, on: WaitOn) -> Option<u32> {
+        match (&self.0, on) {
+            (Sides::System(system), _) => system.mark_of(on),
+            (Sides::Program(program), _) => program.mark_of(on),
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(_, program), WaitOn::AppLink(_)) => program.waits.mark_of(on),
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(system, _), _) => system.mark_of(on),
+        }
+    }
+
+    // Over both stacks the two words are read as one: a bit both use is a shared one.
+    fn marks(&self) -> u32 {
+        match &self.0 {
+            Sides::System(system) => system.marks(),
+            Sides::Program(program) => program.marks(),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, program) => system.marks() | program.waits.marks(),
+        }
+    }
+
     type Wake = StackWake;
 
     // One stack's own wake, counted; over both, the one wake the program's links wake as well, so
@@ -583,11 +618,7 @@ where
         on_side!(EitherDial, self, dial => dial.link_cells())
     }
 
-    fn answered_between_steps(&self) -> bool {
-        on_side!(EitherDial, self, dial => dial.answered_between_steps())
-    }
-
-    fn answer_wait(&self) -> Option<WaitOn> {
+    fn answer_wait(&self) -> Option<LinkWait> {
         on_side!(EitherDial, self, dial => dial.answer_wait())
     }
 
@@ -669,7 +700,7 @@ type SideBegun<N, A, B> =
 /// Begin a link at `to`, an address of `peer`, over the stack `on` names, the first of two or the
 /// second, its dial held as the side it is on. Every dial over two stacks begins each address
 /// here, one that begins and one passed on, so the choice of the side is all its callers hold.
-#[cfg_attr(feature = "dial-in-flight", inline(never))]
+#[inline(never)]
 fn begin_on_side<N, A, B>(
     on: Result<&A, &B>,
     to: Locator,
@@ -931,31 +962,6 @@ where
         }
     }
 
-    #[cfg(feature = "dial-in-flight")]
-    fn dial_in_flight(&mut self, in_flight: bool) {
-        match self {
-            Self::Left(links) => links.dial_in_flight(in_flight),
-            Self::Right(links) => links.dial_in_flight(in_flight),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => {
-                both.system.dial_in_flight(in_flight);
-                both.program.dial_in_flight(in_flight);
-            }
-        }
-    }
-
-    fn hold_dials_to(&mut self, wait_ms: u64) {
-        match self {
-            Self::Left(links) => links.hold_dials_to(wait_ms),
-            Self::Right(links) => links.hold_dials_to(wait_ms),
-            #[cfg(feature = "link-settings")]
-            Self::Both(both) => {
-                both.system.hold_dials_to(wait_ms);
-                both.program.hold_dials_to(wait_ms);
-            }
-        }
-    }
-
     #[cfg(feature = "handshake-sieve")]
     fn read_handshakes_through(&mut self, through: bool) {
         match self {
@@ -1169,11 +1175,9 @@ where
         &self,
         peer: DialPeer<'_>,
         carrier: LinkCarrier,
+        begun: &mut crate::dial::Begun<Self::Dial>,
         place: &mut dyn BodyPlace<A::Body>,
-    ) -> Result<
-        crate::dial::Begun<DialBegun<Self::Dial>>,
-        wz_session_core::transport_refusal::Refusal,
-    >
+    ) -> Result<(), wz_session_core::transport_refusal::Refusal>
     where
         Self: Sized,
     {
@@ -1194,7 +1198,8 @@ where
                 Ok(links) => links.resolve(name, room),
                 Err(links) => links.resolve(name, room),
             },
-            |to| begin_on_side::<N, A, B>(on, to, peer, &mut *place),
+            begun,
+            &mut |_, to| begin_on_side::<N, A, B>(on, to, peer, &mut *place),
         )
     }
 
@@ -1534,6 +1539,47 @@ mod tests {
                 "none beside the program's links"
             );
             assert!(joined.ready_set().is_none(), "and none made");
+        }
+    }
+
+    /// Waits that tell every entry holds nothing.
+    struct Tells;
+    impl LinkWaits for Tells {
+        type Wake = crate::session_drive::StackWake;
+
+        fn wait(&self, _on: &[LinkWait], _timeout_us: u64) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+        const TELLS: bool = true;
+        fn holds(&self, _on: WaitOn) -> LinkHolds {
+            LinkHolds::Nothing
+        }
+    }
+
+    /// What an entry holds is its own stack's to tell, and a session over two stacks may ask where
+    /// either of them tells it. The CONTROL is a session over stacks that tell nothing. Turned red by an entry asked of the other stack, which answers for a socket it
+    /// does not hold.
+    #[test]
+    fn what_an_entry_holds_is_told_by_the_stack_of_the_entry() {
+        type Mute = Room<true>;
+        let (link, socket) = (WaitOn::AppLink(5), WaitOn::Socket(5));
+        let mute: JoinedWaits<Mute, Mute> = JoinedWaits::program(Room);
+        assert_eq!(mute.holds(link), LinkHolds::Untold, "CONTROL");
+        const {
+            assert!(!<JoinedWaits<Mute, Mute> as LinkWaits>::TELLS);
+            assert!(<JoinedWaits<Mute, Tells> as LinkWaits>::TELLS);
+            assert!(<JoinedWaits<Tells, Mute> as LinkWaits>::TELLS);
+        }
+        let system: JoinedWaits<Mute, Tells> = JoinedWaits::system(Room);
+        assert_eq!(system.holds(socket), LinkHolds::Untold, "the system's");
+        let program: JoinedWaits<Mute, Tells> = JoinedWaits::program(Tells);
+        assert_eq!(program.holds(link), LinkHolds::Nothing, "the program's");
+        #[cfg(feature = "link-settings")]
+        {
+            let joined: JoinedWaits<Mute, Tells> = JoinedWaits::joined(Room, Tells);
+            assert_eq!(joined.holds(link), LinkHolds::Nothing, "a program's link");
+            assert_eq!(joined.holds(socket), LinkHolds::Untold, "a socket");
         }
     }
 
@@ -1908,19 +1954,16 @@ mod tests {
         assert!(Resolving::Left(Second).resolves());
         let chosen = Resolving::Right(First);
         assert!(!chosen.resolves(), "the chosen stack has no resolver");
-        let begun = crate::dial::begin::<crate::link_cells::OneTask, _>(
+        let mut begun = crate::dial::Begun::default();
+        let answer = crate::dial::begin::<crate::link_cells::OneTask, _>(
             DialPeer::of("udp/10.0.0.7:7447"),
             &chosen,
+            &mut begun,
             &mut core::mem::MaybeUninit::uninit(),
         );
+        assert_eq!(answer, Ok(()));
         assert!(
-            matches!(
-                begun,
-                Ok(crate::dial::Begun {
-                    pending: DialBegun::Pending(EitherDial::Right(_)),
-                    ..
-                })
-            ),
+            matches!(begun.pending, Some(EitherDial::Right(_))),
             "the address is dialled on the chosen stack"
         );
     }
@@ -3026,19 +3069,18 @@ mod tests {
             let links = both();
             let endpoint = "udp/10.0.0.7:7447";
             let mut place = core::mem::MaybeUninit::uninit();
-            let Ok(begun) =
-                links.begin_dial_on(DialPeer::of(endpoint), LinkCarrier::System, &mut place)
-            else {
-                panic!("the system's stack dials udp/");
+            let mut on = |carrier| {
+                let mut begun = crate::dial::Begun::default();
+                links
+                    .begin_dial_on(DialPeer::of(endpoint), carrier, &mut begun, &mut place)
+                    .map(|()| begun.pending)
             };
-            let DialBegun::Pending(earlier) = begun.pending else {
+            let Ok(Some(earlier)) = on(LinkCarrier::System) else {
                 panic!("the system's stack leaves its dial under way");
             };
             assert!(matches!(earlier, EitherDial::Left(_)));
             assert!(
-                links
-                    .begin_dial_on(DialPeer::of(endpoint), LinkCarrier::Program, &mut place)
-                    .is_err(),
+                on(LinkCarrier::Program).is_err(),
                 "the program's transport refuses every dial"
             );
             assert!(matches!(
@@ -3067,8 +3109,9 @@ mod tests {
             let links = both();
             let peer = DialPeer::of("udp/router.example:7447");
             let mut place = core::mem::MaybeUninit::uninit();
+            let mut begun = crate::dial::Begun::default();
             assert!(matches!(
-                links.begin_dial_on(peer, LinkCarrier::System, &mut place),
+                links.begin_dial_on(peer, LinkCarrier::System, &mut begun, &mut place),
                 Err(Refusal::Locator(_))
             ));
             assert_eq!(
@@ -3077,7 +3120,7 @@ mod tests {
                 "no resolver is asked for the system's stack"
             );
             assert!(matches!(
-                links.begin_dial_on(peer, LinkCarrier::Program, &mut place),
+                links.begin_dial_on(peer, LinkCarrier::Program, &mut begun, &mut place),
                 Err(Refusal::Link(LinkOpenError::Refused))
             ));
             assert_eq!(ASKED.get(), 1, "the program's resolver is asked once");

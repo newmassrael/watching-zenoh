@@ -48,6 +48,17 @@
 
 set -euo pipefail
 
+# `--under-lock`: this run is the one the script started of itself inside the store's lock (below).
+UNDER_LOCK=0
+case "$#:${1:-}" in
+    0:) ;;
+    1:--under-lock) UNDER_LOCK=1 ;;
+    *)
+        echo "usage: build-zenohd.sh (what to build is told by the variables above)" >&2
+        exit 2
+        ;;
+esac
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The oracle is a PRODUCT of this checkout, installed where the artifact root
 # puts products (scripts/lib/artifact-root.sh): `$WZ_ARTIFACTS` is the checkout
@@ -178,7 +189,7 @@ elif [[ "${ZENOHD_STATS:-0}" -eq 1 ]]; then
     VARIANT_NAME="stats"
 fi
 
-# R3978 — the store's paths for this oracle (STORE_LOCK, STORE_SRC, STORE_BUILD,
+# R3978 — the store's paths for this oracle (STORE_SRC, STORE_BUILD,
 # STORE_PRODUCT), derived by the module the readers use, so the two cannot name
 # different places.
 ORACLE_DIR="${INSTALL_DIR#"$WZ_ARTIFACTS"/}"
@@ -203,12 +214,11 @@ if take_from_store; then
 fi
 # One build per version at a time on this machine: two checkouts asking for the
 # same oracle at once build it once, and the second copies what the first made.
-mkdir -p "$(dirname "$STORE_LOCK")"
-exec 9>"$STORE_LOCK"
-flock 9
-if take_from_store; then
-    echo "build-zenohd: $ORACLE_DIR copied from the store; another build made it" >&2
-    exit 0
+# The lock is held by a process of the store, which takes it with what the host
+# has (`oracle_store.locked`; only Linux has a `flock` program), around a run of
+# this script that asks the store again above before it builds.
+if [[ "$UNDER_LOCK" -eq 0 ]]; then
+    exec python3 "$ORACLE_STORE" with-lock bash "$ROOT/scripts/build-zenohd.sh" --under-lock
 fi
 
 # R2665 (open-debt item 758) — A SOURCE TREE THAT CANNOT NAME THE PIN CANNOT
@@ -317,6 +327,11 @@ if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" -ne 1 ]]; then
     fi
 fi
 
+
+# The reference router is built as its release says, whichever lane asks for it: a sanitizer lane's
+# flags would reach cargo here, which this toolchain refuses, and a product made with any flags of
+# the caller's would be kept as the reference under a key that does not name them.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET
 
 # R2231 — the toolchain is resolved HERE, once `$ZH` names the tree this build
 # will use, so the compiler and the source come from one place. On the crates.io

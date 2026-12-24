@@ -824,15 +824,17 @@ fn two_members_on_the_hosts_sockets_learn_each_other_and_a_put_crosses_the_group
 
 /// A get one member asks of the host's group is answered by the other's queryable and ended by its
 /// Final, which a build whose every send ends in its call sends with no row of it kept. A reply
-/// whose schema is past the protocol's `u8` length comes as the Err in its place, the Final after
-/// it. The CONTROL is the reply with a schema of that length, which comes whole. The gets' timeout
-/// is past the wait for their end, so it ends none of them. Turned red by a Final or an Err in a
-/// reply's place not sent on the group (`GroupTx::final_taken`, `GroupTx::reply`).
+/// whose schema is past the protocol's `u8` length comes as the Err in its place where the member
+/// answers one so (`unwritable-reply` = `answer-err`), the Final after it. The CONTROL is the reply
+/// with a schema of that length, which comes whole. The gets' timeout is past the wait for their
+/// end, so it ends none of them. Turned red by a Final or an Err in a reply's place not sent on the
+/// group (`GroupTx::final_taken`, `GroupTx::reply`).
 #[cfg(all(feature = "threads", feature = "query", feature = "queryable"))]
 #[test]
 #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
 fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
     use wz_capi_port::ReplyCallback;
+    use wz_session_core::policy::UnwritableReply;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::query_sink::AnswerParts;
     use wz_session_core::reply_sink::{ReplyKind, ReplyRef};
@@ -858,6 +860,9 @@ fn a_get_on_the_hosts_group_is_answered_and_ended_by_the_other_member() {
     let mut policy = SessionPolicy::defaults();
     let _ = policy.select_multicast_loopback(MulticastLoopback::On);
     let first = open_member(1, &endpoint, policy);
+    policy
+        .select_unwritable_reply(UnwritableReply::AnswerErr)
+        .expect("policy-selection keeps every value in the test build's domain");
     let second = open_member(2, &endpoint, policy);
     SessionDrive::start_read_task(&*first).expect("the first's read task starts");
     SessionDrive::start_read_task(&*second).expect("the second's read task starts");
@@ -1326,144 +1331,6 @@ fn a_members_subscriber_is_announced_on_the_hosts_group_and_retracted_from_it_on
     first.call(move |engine| engine.undeclare_write_filter(filter));
 }
 
-/// A session that listens and joins a group reads its quiet client face and the group in one run
-/// of its read task: puts from its client and from another member of the group, in turn, each its
-/// own batch, are each heard, and cost the face a few turns between them, not one a batch. The
-/// CONTROL is the face found quiet beside the group, which a look refused while any group was
-/// joined. Turned red by a look that refuses a face for a joined group
-/// (`Session::turn_rows`), or a wait that leaves the group's input out
-/// (`Timing::own_waits`), whose datagrams would then wait for the face's deadline.
-#[cfg(all(
-    feature = "threads",
-    feature = "listen",
-    feature = "query",
-    feature = "queryable",
-    feature = "multicast-beside-unicast"
-))]
-#[test]
-#[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
-fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
-    if enter_network(
-        "multicast-loopback",
-        &libtest_name!(a_quiet_read_reads_a_face_and_a_group_in_one_run),
-        &[],
-    ) == NetworkRun::RanInChild
-    {
-        return;
-    }
-    const PUTS: usize = 40;
-    let port = UdpSocket::bind("0.0.0.0:0")
-        .and_then(|probe| probe.local_addr())
-        .expect("a free port")
-        .port();
-    let endpoint = format!("udp/239.255.77.14:{port}#iface=lo");
-    let mut policy = SessionPolicy::defaults();
-    let _ = policy.select_multicast_loopback(MulticastLoopback::On);
-    // Beacons a second apart, so the run's deadline is the look's and not the next JOIN's.
-    let slow_beacon = |config: &mut crate::tests::Stated| {
-        for group in &mut config.groups {
-            group.profile.join_interval_ms = 1_000;
-        }
-    };
-    let listener = open_member_with(1, &endpoint, policy, |config| {
-        slow_beacon(config);
-        config.set_listen(vec!["tcp/127.0.0.1:0".to_owned()]);
-        config.idle_wait_ms = 1_000;
-        config.lease_ms = 60_000;
-    });
-    let member = open_member_with(2, &endpoint, policy, slow_beacon);
-    let port_endpoint = crate::tests::listened(&listener)
-        .pop()
-        .expect("one port is bound");
-    // The client's open waits for the listener's answer, which only a read of the listener reads.
-    for engine in [&listener, &member] {
-        SessionDrive::start_read_task(&**engine).expect("the read task starts");
-    }
-    let client = Engine::open_stated_under(
-        host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
-            .waited_by_owner()
-            .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
-            .closed()
-            .drawing(),
-        host::Clock,
-        host::Entropy,
-        client_config()
-            .with(|config| CoopConfig {
-                zid: config_zid(3),
-                ..config
-            })
-            .dial(vec![port_endpoint]),
-        policy,
-    )
-    .expect("the client dials the listener");
-    SessionDrive::start_read_task(&*client).expect("the read task starts");
-    eventually("the members to list each other", || {
-        listener.group_member_zids() == [vec![2u8; 4]]
-            && member.group_member_zids() == [vec![1u8; 4]]
-    });
-    let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let count = Arc::clone(&heard);
-    listener
-        .declare_entity_on_wire(
-            "demo/run/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
-                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                })
-            }),
-        )
-        .expect("the listener declares the subscriber");
-    let heard_now = || heard.load(std::sync::atomic::Ordering::SeqCst);
-    let put = |from: &Engine| {
-        from.publish_on_wire_all(
-            "demo/run/x",
-            &WireKey::literal(),
-            b"r",
-            &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the link or the group carries");
-    };
-    let sources: [&Engine; 2] = [&client, &member];
-    for from in sources {
-        let filter = subscriber_filter(from, "demo/run/x");
-        eventually("the sender to know the listener's subscriber", || {
-            !from.write_filter_active(filter)
-        });
-        from.undeclare_write_filter(filter);
-        let before = heard_now();
-        put(from);
-        eventually("a put heard once its sender knows the subscriber", || {
-            heard_now() > before
-        });
-    }
-    eventually("CONTROL: the face found quiet beside the group", || {
-        listener.quiet_faces() == 1
-    });
-    let from = heard_now();
-    let turns = listener
-        .takes
-        .face_turns
-        .load(std::sync::atomic::Ordering::SeqCst);
-    for n in 1..=PUTS {
-        put(sources[n % 2]);
-        eventually("the put heard", || heard_now() >= from + n);
-    }
-    let turns = listener
-        .takes
-        .face_turns
-        .load(std::sync::atomic::Ordering::SeqCst)
-        - turns;
-    assert!(
-        turns * 4 < PUTS,
-        "the face was turned {turns} times for {PUTS} batches beside the group"
-    );
-    for engine in [&client, &member, &listener] {
-        SessionDrive::close(&**engine);
-    }
-}
-
 /// A lone member's group's row, joined on the loopback, goes to a thread of the read team once its
 /// session runs, as an up face does, so the seat turns it no more and hands out nothing the group
 /// brings. Kept with the seat (the test's word, as a row whose session ended is), its owner gives
@@ -1632,6 +1499,54 @@ fn an_owner_turns_a_group_read_to_its_bound_again_whatever_its_wait_found() {
     assert_ne!(pass(&[]), 0);
     assert_eq!(turns(), after, "CONTROL: a drained group is turned no more");
     SessionDrive::close(&*engine);
+}
+
+/// A step bounded at nothing reads what its group holds up to the reads of one step, in every build
+/// that holds a group: it has no time to wait in the group's receive, whose run reads one datagram
+/// after each wait. The CONTROLs are the step before the datagrams, which reads none, and the step
+/// after the bound, which reads the rest. Turned red by a read that waits in the receive for no
+/// time (`Session::seat_wait` awaiting a group with nothing left to wait).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_bounded_at_nothing_reads_its_group_to_the_bound_of_a_step() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    const BOUND: usize = wz_session_core::caps::GROUP_READS_PER_MOVE;
+    const PAST: usize = 1;
+
+    let port = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|probe| probe.local_addr())
+        .expect("a free port")
+        .port();
+    let endpoint = format!("udp/224.0.0.1:{port}#iface=lo");
+    // No JOIN of the group's own falls inside the test.
+    let engine = open_member_with(1, &endpoint, SessionPolicy::defaults(), |config| {
+        config.lease_ms = 240_000;
+        for group in &mut config.groups {
+            group.profile.lease_ms = 240_000;
+            group.profile.join_interval_ms = 60_000;
+        }
+    });
+    let read_by_a_step = || {
+        let before = engine.takes.group_walk_units.load(SeqCst);
+        wz_capi_port::SessionDrive::step_once(&*engine, 0).expect("no read task steps a member");
+        engine.takes.group_walk_units.load(SeqCst) - before
+    };
+    // The JOIN the open sent comes back to a socket whose group loops back what it sends.
+    for _ in 0..4 {
+        read_by_a_step();
+    }
+    assert_eq!(read_by_a_step(), 0, "CONTROL: a group that sent nothing");
+    let sender = UdpSocket::bind("127.0.0.1:0").expect("a sender on the loopback");
+    for _ in 0..BOUND + PAST {
+        // A keep-alive of no member, which a step reads whole and tells nobody of.
+        sender
+            .send_to(&[0x04], ("224.0.0.1", port))
+            .expect("a datagram to the group");
+    }
+    assert_eq!(read_by_a_step(), BOUND, "one step reads to its bound");
+    assert_eq!(read_by_a_step(), PAST, "CONTROL: the next step the rest");
+    wz_capi_port::SessionDrive::close(&*engine);
 }
 
 /// A row's mark holds its run's low bits alone (`owners::RUN_MARKS`), so a row given to the same

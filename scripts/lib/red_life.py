@@ -84,11 +84,13 @@ same reading that writes the row; `--own` names another for one row.
 ## Forms red after their landing (`--forms`)
 
 The landing queue compiles the first `leg_forms.LAND_FIRST` forms of a candidate before it lands
-(pre-push gate 1l). `--forms` compiles the rest: for each landing on main's first parents since the
-last reading (a mark in the clone's git directory, machine-local), the forms past the cut of that
-landing's change, together, at main's tip, in one `bx --checks land-forms` call, and again the form
-of each open row it wrote. A form that does not compile opens a row (`source: land`) owned by the
-first landing that asked for it, with that item's Change-Id as the culprit and the form's command
+(pre-push gate 1l), and a candidate is a batch: `--forms` reads each landing of it alone, so it
+asks for every form of each and leaves none to a cut of its own, for a form past the batch's cut may
+stand first in its landing's. For each landing on main's first parents since the last reading (a mark
+in the clone's git directory, machine-local), the forms of that landing's change, together, at main's
+tip, in one `bx --checks land-forms` call, which answers one compiled over the same files from the
+verdict it kept, and again the form of each open row it wrote. A form that does not compile opens a row
+(`source: land`) owned by the first landing that asked for it, with that item's Change-Id as the culprit and the form's command
 and first error as its note; a row whose form compiles at the tip goes. With `--land` the file
 lands as the sheriff's rows do. deploy/red-sheriff/run.sh runs it before each reading.
 
@@ -609,8 +611,9 @@ def read_runs(root: Path, repo: str, since: dt.date, order: list[str]) -> tuple[
 
     def log_of(job_id: int) -> str | None:
         try:
-            return commit_verdict.gh_fetch(f"repos/{repo}/actions/jobs/{job_id}/logs").decode("utf-8", "replace")
-        except commit_verdict.Unreadable:
+            return commit_verdict.job_log(repo, job_id)
+        except commit_verdict.Unreadable as why:
+            print(f"red-life: the log of job {job_id} is not read: {why}", file=sys.stderr)
             return None
 
     split = part_reader(log_of, show)
@@ -693,10 +696,11 @@ def job_evidence(repo: str) -> Callable[[Seen], dict]:
             pass
         if not s.unit.startswith(f"{red_lanes.JOB}:"):
             try:
-                log = commit_verdict.gh_fetch(f"repos/{repo}/actions/jobs/{s.job_id}/logs")
-                out["tests"] = failed_tests(log.decode("utf-8", "replace"), red_lanes.lane_of(s.unit))
-            except commit_verdict.Unreadable:
-                pass
+                log = commit_verdict.job_log(repo, s.job_id)
+                if log is not None:
+                    out["tests"] = failed_tests(log, red_lanes.lane_of(s.unit))
+            except commit_verdict.Unreadable as why:
+                print(f"red-life: the log of job {s.job_id} is not read: {why}", file=sys.stderr)
         return out
 
     return evidence
@@ -1003,7 +1007,7 @@ class Formed(NamedTuple):
 
 def forms_rows(text: str | None, tip: str, tree: str, asked: dict[str, tuple[object, str, str, str]],
                ran, today: dt.date) -> Formed:
-    """The file after a reading of the forms past the cut (`--forms`): `asked` each form's unit id with
+    """The file after a reading of the landings' forms (`--forms`): `asked` each form's unit id with
     (the form, the landing that first asked for it, its item's Change-Id, its owner), `ran` what the set
     said of those forms and of the open form rows' (`leg_forms.Ran`), compiled at `tip` (whose tree is
     `tree`). A form that fails opens a row, one an open row holds that passes closes it, and a form the
@@ -1052,6 +1056,19 @@ def forms_message(got: Formed) -> str:
     return FORMS_SUBJECT + "\n\n" + "\n".join(bullets or ["- no row changes, only the file's form"]) + "\n"
 
 
+def forms_asked(landings: list[str], report_of, item_of) -> dict[str, tuple[object, str, str, str]]:
+    """{a form's unit id: (the form, the first landing that asks for it, its item's Change-Id, its owner)}
+    of every form the change of each landing asks for (`report_of`, a `leg_forms.Report`)."""
+    asked: dict[str, tuple[object, str, str, str]] = {}
+    for landing in landings:
+        every = report_of(landing).part()
+        if every:
+            change, owner = item_of(landing)
+            for _, form, _ in every:
+                asked.setdefault(form.unit_id(), (form, landing, change, owner))
+    return asked
+
+
 def cmd_forms(root: Path, apply: bool, land: bool, today: dt.date, run=None) -> int:
     import leg_forms  # noqa: PLC0415 -- the forms are read only in this mode
 
@@ -1068,27 +1085,24 @@ def cmd_forms(root: Path, apply: bool, land: bool, today: dt.date, run=None) -> 
     known = bool(last) and subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", last, tip],
                                           check=False).returncode == 0
     landings = git(root, "rev-list", "--first-parent", "--reverse", f"{last}..{tip}").split() if known else [tip]
-    asked: dict[str, tuple[object, str, str, str]] = {}
-    for landing in landings:
-        try:
-            tip_tree, base_tree, changed = leg_forms.of_range(root, f"{landing}^1..{landing}")
-            report = leg_forms.forms(tip_tree, base_tree, changed,
-                                     tip_tree.text(leg_forms.row_table.LEGS_TABLE) or "")
-        except (leg_forms.GitError, leg_forms.Unread, ValueError) as err:
-            print(f"red-sheriff: the forms of {landing[:12]} could not be read: {err}", file=sys.stderr)
-            return EXIT_UNREAD
-        past = report.part(after=leg_forms.LAND_FIRST)
-        if past:
-            change, owner = landed_item(root, landing)
-            for _, form, _ in past:
-                asked.setdefault(form.unit_id(), (form, landing, change, owner))
+
+    def report_of(landing: str) -> leg_forms.Report:
+        tip_tree, base_tree, changed = leg_forms.of_range(root, f"{landing}^1..{landing}")
+        return leg_forms.forms(tip_tree, base_tree, changed, tip_tree.text(leg_forms.row_table.LEGS_TABLE) or "")
+
+    try:
+        asked = forms_asked(landings, report_of, lambda landing: landed_item(root, landing))
+    except (leg_forms.GitError, leg_forms.Unread, ValueError) as err:
+        print(f"red-sheriff: the forms of the {len(landings)} landing(s) to {tip[:12]} could not be read: {err}",
+              file=sys.stderr)
+        return EXIT_UNREAD
     again = {str(r["lane"]): leg_forms.Form.of_command(str(r.get("note", "")).split(FORMS_NOTE, 1)[0])
              for r in rows if r.get("source") == "land"}
     tree_of_tip = leg_forms.GitTree(root, tip)
     units = {unit: leg_forms.unit(form, tree_of_tip) for unit, form in again.items() if form is not None}
     units.update({unit: leg_forms.unit(form, tree_of_tip) for unit, (form, _, _, _) in asked.items()})
-    print(f"red-sheriff: {len(landings)} landing(s) read, {len(asked)} form(s) past the first "
-          f"{leg_forms.LAND_FIRST} asked, {len(again)} open form row(s), compiled at {tip[:12]}")
+    print(f"red-sheriff: {len(landings)} landing(s) read, {len(asked)} form(s) asked, "
+          f"{len(again)} open form row(s), compiled at {tip[:12]}")
     if units:
         ran = run(root, tip, list(units.values()))
         if ran.status not in (0, 1):
@@ -1250,7 +1264,7 @@ def selftest() -> int:
     expect("a cut step's row says it has no verdict",
            z8_cut.get("evidence", {}).get("line") == "no verdict: the step was cancelled while it ran", z8_cut)
 
-    # The forms past the cut: a form that fails opens a row owned by the landing that asked for it,
+    # The landings' forms: a form that fails opens a row owned by the landing that asked for it,
     # an open row whose form compiles closes, and a form the set did not measure changes nothing.
     # Red if a red form waits for someone to name it, or a row closes on no measurement.
     import leg_forms
@@ -1264,6 +1278,16 @@ def selftest() -> int:
                 "source": "land"}
     asked = {f.unit_id(): (f, c[3], "I" + "c" * 40, "the item 8ebb4494afa0 (refactor(capi-coop): x)")
              for f in (broken, fine, unread)}
+    # A batch is cut as a whole and each landing of it is read alone: red if a landing's own first forms
+    # are taken for compiled, for its first may be the batch's last.
+    reports = {c[2]: leg_forms.Report([(fine, 2)], {}, set(), [], {}, [], 9),
+               c[3]: leg_forms.Report([(broken, 3), (fine, 1)], {}, set(), [], {}, [], 9),
+               c[4]: leg_forms.Report([], {}, set(), [], {}, [], 0)}
+    of_batch = forms_asked([c[2], c[3], c[4]], reports.__getitem__, lambda landing: (f"I{landing}", f"the item {landing}"))
+    expect("every form of each landing is asked, the first landing that asks for one its own",
+           {unit: row[1:] for unit, row in of_batch.items()}
+           == {fine.unit_id(): (c[2], f"I{c[2]}", f"the item {c[2]}"),
+               broken.unit_id(): (c[3], f"I{c[3]}", f"the item {c[3]}")}, of_batch)
     ran = leg_forms.Ran(1, {broken.unit_id(): {"exit": 1}, fine.unit_id(): {"exit": 0}, unread.unit_id(): {"exit": 3},
                             open_form.unit_id(): {"exit": 0}},
                         {f"h-{broken.unit_id()}.log": "FAIL\nerror[E0425]: cannot find value `row` in this scope\n"

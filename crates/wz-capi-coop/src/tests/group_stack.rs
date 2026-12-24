@@ -467,7 +467,7 @@ impl Turns {
     #[cfg(any(
         feature = "access-acl-multicast",
         feature = "listen",
-        all(feature = "threads", feature = "local-queryable", feature = "std")
+        feature = "threads"
     ))]
     pub(super) fn open_under(
         &self,
@@ -517,7 +517,7 @@ impl Turns {
         feature = "interceptors",
         feature = "multicast-beside-unicast",
         all(feature = "push", feature = "listen"),
-        all(feature = "threads", feature = "local-queryable", feature = "std")
+        feature = "threads"
     ))]
     pub(super) fn for_ms(&self, ms: u64) {
         for _ in 0..ms.div_ceil(TURN_MS) {

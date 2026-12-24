@@ -46,7 +46,9 @@ pub struct SessionTimeouts {
     /// `tokio::time::timeout(self.config.unicast.open_timeout, async {`), and zenoh-pico both of
     /// its receives to one deadline (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
     /// `z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_CONNECT_TIMEOUT);`). [`OPEN_TIMEOUT_MS`]
-    /// unless the host states the bound its node is configured with.
+    /// unless the host states the bound its node is configured with, and `u64::MAX`, no bound of
+    /// the machine's, where the life of the link's face holds it
+    /// ([`crate::link_life::LinkPhase::Handshaking`]).
     pub opening_ms: u64,
     /// `Accepting` whole-handshake -> `accepting.inactivity_timeout`
     /// window (§2.5: 1s, zenoh-pico's `Z_TRANSPORT_ACCEPT_TIMEOUT`). A single bound armed once on

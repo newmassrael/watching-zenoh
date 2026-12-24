@@ -24,41 +24,40 @@ section 5, says what came of one that did), and a landing is the only thing that
 
 ## What --pend takes
 
-The runs are read only when REV holds a row, from the newest LISTED artifacts of that name that a run of this
-repository's main left. One is fetched once a clone (the directory STORE of its common git directory). A receipt counts
+The runs are read only when REV holds the table: every artifact of that name a run of this repository's main left since
+the time main's record says they were read up to (hosted_artifacts.py), each fetched once a clone. A receipt counts
 when it reads whole and the commit it was read at is an ancestor of REV: a lane run on a branch says nothing of main.
 Of those only the ones that lower a cell are written, named by their commit and content, so a landing whose rows are
 already lowered carries nothing. Two open items may carry one receipt: the second to land finds the row lowered, and its
 filing deletes the receipt.
 
-It holds no landing back. What cannot be read in HOSTED_SECS is said and the next landing reads it again. It prints the
-files it wrote, one a line, and says the rest on stderr.
+It holds no landing back but one that finds a loss: receipts that can be read no more are refused by name
+(hosted_artifacts.py, "LOST"). What cannot be read in its seconds is said and the next landing reads it again. It prints
+the files it wrote, the mark of what was read among them, one a line, and says the rest on stderr.
 
 Nor does the filing: a pending receipt that does not read, one written before the form of a receipt changed for
 instance, is named and deleted, since the run's artifact stands and a lane judges the cell again. Only a table that does
 not read stops it, and then nothing is written.
 
-Exit status: 0; 1 --file-pending where a table does not read; 2 a call that does not read, or of --pend a table.
+Exit status: 0; 1 --file-pending where a table does not read; 2 a call that does not read, of --pend a table, or runs not
+all read; 3 of --pend, receipts that are lost.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-import io
-import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
-import time
-import zipfile
 from pathlib import Path
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import hosted_artifacts  # noqa: E402
 import opcount_ratchet as ratchet  # noqa: E402
 from opcount_ratchet import EMPTY, LOWERED, Refused  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
@@ -69,90 +68,9 @@ FILE_ACTION = "opcount-file"
 FILE_RUN = "python3 -I scripts/lib/opcount_lowered.py --file-pending"
 #: The artifact the hosted job keeps its receipts as (.github/workflows/nightly.yml, pico-opcount).
 ARTIFACT = "opcount-lowered"
-#: The kept artifacts of a clone, in its common git directory.
-STORE = "wz-opcount-lowered"
-LISTED = 20
-HOSTED_SECS = 20.0
 #: What one artifact may hold: the receipts of a run are three files of a few kilobytes.
-MOST_FILES, MOST_BYTES = 8, 1 << 20
-
-Ask = Callable[[str, float], bytes]
-
-
-# -- the hosted runs -----------------------------------------------------------------------------------------
-
-
-def gh(path: str, secs: float) -> bytes:
-    """What GitHub answers, or Refused with why not."""
-    try:
-        done = subprocess.run(["gh", "api", path], cwd=ratchet.ROOT, capture_output=True, check=False, timeout=secs)
-    except (OSError, subprocess.TimeoutExpired) as why:
-        raise Refused(f"gh api {path}: {why}") from why
-    if done.returncode != 0:
-        said = done.stderr.decode(errors="replace").strip().splitlines()
-        raise Refused(f"gh api {path} ended {done.returncode}: {said[-1] if said else 'no words'}")
-    return done.stdout
-
-
-def of_main(listed: object) -> list[int]:
-    """The artifacts of a listing that a run of this repository's main left and that are still kept, newest first. A
-    fork's branch may be called main too, so the run's two repositories are held equal."""
-    if not isinstance(listed, dict) or not isinstance(listed.get("artifacts"), list):
-        raise Refused("the listing of the artifacts has none")
-    out = []
-    for one in listed["artifacts"]:
-        run = one.get("workflow_run") if isinstance(one, dict) else None
-        if not isinstance(run, dict) or not isinstance(one.get("id"), int) or one.get("expired") is not False \
-                or one.get("name") != ARTIFACT or one.get("size_in_bytes", MOST_BYTES + 1) > MOST_BYTES:
-            continue
-        if run.get("head_branch") == "main" and run.get("repository_id") is not None \
-                and run["repository_id"] == run.get("head_repository_id"):
-            out.append(one["id"])
-    return sorted(out, reverse=True)
-
-
-def unpack(blob: bytes) -> dict[str, str]:
-    """The receipts an artifact's archive holds, by name; nothing is written to disk."""
-    try:
-        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            inside = [one for one in archive.infolist() if one.filename.endswith(".json")]
-            if len(inside) > MOST_FILES or sum(one.file_size for one in inside) > MOST_BYTES:
-                raise Refused("it holds more than a run's receipts")
-            return {one.filename: archive.read(one).decode("utf-8") for one in inside}
-    except (zipfile.BadZipFile, UnicodeDecodeError, RuntimeError, NotImplementedError) as why:
-        raise Refused(f"its archive does not read: {why}") from why
-
-
-def hosted(ask: Ask, store: Path, secs: float, now: Callable[[], float]) -> tuple[dict[str, str], list[str]]:
-    """The receipts main's runs kept, and what could not be read of them, the time left read off `now`."""
-    end = now() + secs
-    said: list[str] = []
-    out: dict[str, str] = {}
-    try:
-        listed = json.loads(ask(f"repos/{{owner}}/{{repo}}/actions/artifacts?name={ARTIFACT}&per_page={LISTED}", secs))
-        found = of_main(listed)
-    except (Refused, ValueError) as why:
-        return {}, [f"main's runs could not be read: {why}"]
-    store.mkdir(parents=True, exist_ok=True)
-    for held in store.iterdir():
-        if held.name not in {f"{one}.zip" for one in found}:
-            held.unlink(missing_ok=True)
-    for one in found:
-        kept = store / f"{one}.zip"
-        try:
-            if not kept.is_file():
-                left = end - now()
-                if left <= 0:
-                    raise Refused(f"no time left of {secs:g} s")
-                blob = ask(f"repos/{{owner}}/{{repo}}/actions/artifacts/{one}/zip", left)
-                # Two landings of one clone may fetch it at once, and neither reads the other's half.
-                with tempfile.NamedTemporaryFile(dir=store, delete=False) as half:
-                    half.write(blob)
-                os.replace(half.name, kept)
-            out.update({f"run artifact {one}, {name}": text for name, text in unpack(kept.read_bytes()).items()})
-        except (Refused, OSError) as why:
-            said.append(f"artifact {one} is not read: {why}")
-    return out, said
+HOSTED = hosted_artifacts.Kind(ARTIFACT, ".json", 8, 1 << 20, 30, ("nightly.yml",),
+                               "The next night of the instruction lanes reads each cell again")
 
 
 # -- pending and filing --------------------------------------------------------------------------------------
@@ -212,36 +130,64 @@ def say(line: str) -> None:
     print(f"opcount-lowered: {line}", file=sys.stderr)
 
 
-def cmd_pend(base: str, files: list[Path]) -> int:
+def pended_by(commits: list[str]) -> set[str]:
+    """The names of the pending receipts the trees of `commits` hold: a name is made of what it holds."""
+    out: set[str] = set()
+    for commit in commits:
+        listed = ratchet.git("ls-tree", "-r", "--name-only", commit, "--", PENDING)
+        if listed is None:
+            raise Refused(f"{commit} names no commit of this clone")
+        out |= {Path(line).name for line in listed.splitlines()}
+    return out
+
+
+def cmd_pend(base: str, files: list[Path], ahead: list[str]) -> int:
     commit = ratchet.git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
     if commit is None:
         raise Refused(f"{base} names no commit of this clone")
     own, lowered, found = ratchet.tables_at(commit.strip())
     if found:
         raise Refused(f"at {commit[:10]} {found[0]}")
-    if own is None or not own["cells"]:
+    # A table of no row takes no receipt, and what was read of the runs is marked all the same.
+    if own is None:
         return 0
     said: list[str] = []
+    since = kept = None
     if files:
         texts = {str(path): path.read_text(encoding="utf-8") for path in files}
     else:
-        common = ratchet.git("rev-parse", "--path-format=absolute", "--git-common-dir")
-        if common is None:
-            raise Refused("this clone's git directory is not known")
-        texts, said = hosted(gh, Path(common.strip()) / STORE, HOSTED_SECS, time.monotonic)
+        try:
+            since = hosted_artifacts.read_since(HOSTED, commit.strip(), ahead)
+            kept = hosted_artifacts.kept_by_main(HOSTED, since.at)
+        except hosted_artifacts.Lost as why:
+            say(str(why))
+            return hosted_artifacts.EXIT_LOST
+        except hosted_artifacts.Refused as why:
+            raise Refused(str(why)) from why
+        said = kept.left
+        texts = {f"run artifact {one}, {name}": text for (one, name), text in kept.files.items()}
     wrote, more = pend(texts, ratchet.standing(own, lowered),
                        lambda one: ratchet.git("merge-base", "--is-ancestor", one, commit.strip()) is not None)
     # Of the hosted runs most receipts were filed by an earlier landing, which is no news.
     for line in said + (more if files else []):
         say(line)
+    carried = pended_by(ahead)
+    went = False
     for name, text in wrote.items():
         path = ratchet.ROOT / PENDING / name
-        if path.exists():
+        if path.exists() or name in carried:
             continue
+        went = True
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         print(f"{PENDING}/{name}", flush=True)
-    return 0
+    if since is None or kept is None:
+        return 0
+    # What an item the mark does not count on carries is lost with it, so no mark says it was read.
+    if not (set(wrote) & carried) - pended_by(list(since.counted)):
+        for path in hosted_artifacts.write_mark(ratchet.ROOT, HOSTED, since.at, kept.through, went):
+            print(path, flush=True)
+    return 2 if kept.left else 0
 
 
 def cmd_file() -> int:
@@ -369,66 +315,11 @@ def selftest() -> int:
         expect("the derive files the receipt on its declared inputs alone", filing(BX_ACTION=FILE_ACTION),
                (0, False, True))
 
-    # The hosted runs.
-    def artifact(number: int, **change: object) -> dict:
-        run = {"head_branch": "main", "repository_id": 1, "head_repository_id": 1}
-        run.update({key: change.pop(key) for key in list(change) if key in run})
-        return {"id": number, "name": ARTIFACT, "expired": False, "size_in_bytes": 900, "workflow_run": run, **change}
-
-    expect("main's kept artifacts are read, the newest first",
-           of_main({"artifacts": [artifact(1), artifact(3), artifact(2, expired=True), artifact(4, head_branch="work"),
-                                  artifact(5, head_repository_id=2), artifact(6, size_in_bytes=MOST_BYTES + 1),
-                                  artifact(7, name="other")]}), [3, 1])
-
-    def archive(files: dict[str, str]) -> bytes:
-        out = io.BytesIO()
-        with zipfile.ZipFile(out, "w") as into:
-            for name, text in files.items():
-                into.writestr(name, text)
-        return out.getvalue()
-
-    expect("an archive's receipts", unpack(archive({"get.json": "{}", "notes.txt": "x"})), {"get.json": "{}"})
-    for name, blob in (("no archive", b"no"), ("too many files", archive({f"{n}.json": "" for n in range(9)})),
-                       ("too large a file", archive({"a.json": " " * (MOST_BYTES + 1)}))):
-        try:
-            unpack(blob)
-            expect(f"{name} is refused", "read", "refused")
-        except Refused:
-            expect(f"{name} is refused", "refused", "refused")
-    def still() -> float:
-        return 0.0
-
-    with tempfile.TemporaryDirectory(prefix="opcount-lowered-") as scratch:
-        store = Path(scratch) / "store"
-        asked: list[str] = []
-
-        def answer(path: str, secs: float) -> bytes:
-            asked.append(path.rpartition("artifacts")[2])
-            if "name=" in path:
-                return json.dumps({"artifacts": [artifact(1), artifact(2)]}).encode()
-            if "/2/" in path:
-                raise Refused("gone")
-            return archive({"get.json": texts["one"]})
-
-        got, said = hosted(answer, store, 5.0, still)
-        expect("what can be read is, and the rest is said", (list(got.values()), len(said)), ([texts["one"]], 1))
-        (store / "9.zip").write_bytes(b"")
-        asked.clear()
-        hosted(answer, store, 5.0, still)
-        expect("an artifact is fetched once, and one no longer listed is dropped",
-               (asked[1:], sorted(path.name for path in store.iterdir())), (["/2/zip"], ["1.zip"]))
-        asked.clear()
-        got, said = hosted(answer, Path(scratch) / "late", 0.0, still)
-        expect("with no time left nothing is fetched", (got, len(said), len(asked)), ({}, 2, 1))
-
-    def offline(path: str, secs: float) -> bytes:
-        raise Refused("no network")
-
-    expect("with no answer at all it says so and holds nothing", hosted(offline, Path("/nonexistent"), 5.0, still),
-           ({}, ["main's runs could not be read: no network"]))
+    # The artifact (hosted_artifacts.py reads it).
     workflow = (ratchet.ROOT / ".github/workflows/nightly.yml").read_text(encoding="utf-8")
     expect("the hosted job keeps the receipts under the name asked for",
-           len(re.findall(rf"^ +name: {ARTIFACT}\n +path: target/opcount-ratchet/lowered/\n", workflow, re.M)), 1)
+           len(re.findall(rf"^ +name: {ARTIFACT}\n +path: target/opcount-ratchet/lowered/\n"
+                          rf" +retention-days: {HOSTED.days}\n", workflow, re.M)), 1)
     print(f"opcount-lowered selftest: {ok} passed, {bad} failed")
     return 1 if bad else 0
 
@@ -440,14 +331,15 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--file-pending", action="store_true")
     mode.add_argument("--selftest", action="store_true")
     parser.add_argument("--base", default="", metavar="REV")
+    parser.add_argument("--ahead", action="append", default=[], metavar="REV")
     parser.add_argument("files", nargs="*", type=Path, metavar="FILE")
     args = parser.parse_args(argv)
-    if bool(args.base) != args.pend or (args.files and not args.pend):
-        parser.error("--pend takes --base REV and the receipts, and no other mode takes them")
+    if bool(args.base) != args.pend or ((args.files or args.ahead) and not args.pend):
+        parser.error("--pend takes --base REV, --ahead REV and the receipts, and no other mode takes them")
     if args.selftest:
         return selftest()
     try:
-        return cmd_pend(args.base, args.files) if args.pend else cmd_file()
+        return cmd_pend(args.base, args.files, args.ahead) if args.pend else cmd_file()
     except (Refused, OSError, UnicodeDecodeError) as why:
         say(f"refused: {why}")
         return 2

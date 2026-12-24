@@ -1775,16 +1775,99 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
     });
 }
 
-/// A unit of the link that called nothing of the program is read on from (the peer's declarations,
-/// its keep-alives), so the next one its link holds whole comes in the same take, and one that
-/// handed something out is not: a sample, or the token a liveliness subscriber is told of. The
-/// CONTROL is that every declaration was read. Turned red by a sink that never reads on
-/// (`DirectSink::runs_on`), one that reads on from a unit it called the program for, its next
-/// handed at a clock read before the call, or a receive that does not ask its link to
-/// (`LinkSession::take_input`).
+/// A program slow in each callback of a stream keeps its peer hearing the session. A keep-alive
+/// that falls due in a callback waits for the end of the run of units it fell in, within which the
+/// read reads no clock, and leaves once the next run has handed its first unit, however many the
+/// link holds behind it. The CONTROL is that several fell due within the stream. Turned red by a
+/// run with no bound, or one whose bookkeeping waits for every unit its first take brings.
 #[test]
 #[cfg(feature = "push")]
-fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
+fn a_keep_alive_due_in_a_callback_leaves_after_the_run_and_one_unit() {
+    const LEASE_MS: u64 = 4_000;
+    // What each callback takes: a run of them lasts longer than the keep-alive's pace, and ends
+    // within the lease.
+    const CALLBACK_MS: u64 = 50;
+    // The units of a run (`RUN_UNITS` of `wz_session_core::face_read::walk`), and the first of the
+    // next.
+    const HELD_OFF: usize = 32 + 1;
+    const PUTS: usize = 4 * HELD_OFF;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+        let engine = sim.open_ip(
+            sim.config()
+                .with(|config| CoopConfig {
+                    zid: super::config_zid(0xd5),
+                    lease_ms: LEASE_MS,
+                    ..config
+                })
+                .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+        );
+        // The keep-alives sent when each callback began.
+        let sent: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                    let (session, sent, clock) =
+                        (EngineHold::downgrade(&engine), sent.clone(), sim.clock());
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        if let Some(engine) = session.upgrade() {
+                            let sent_by_now = engine.takes.keep_alives.load(Ordering::SeqCst);
+                            sent.lock().unwrap().push(sent_by_now);
+                            clock.0.fetch_add(CALLBACK_MS * 1_000, Ordering::SeqCst);
+                        }
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        // The pace is asked whether the session sent anything since its last: a KeepAlive just
+        // sent begins one in which it sends nothing else.
+        let keep_alives = || engine.takes.keep_alives.load(Ordering::SeqCst);
+        let before = keep_alives();
+        while keep_alives() == before {
+            let _ = SessionDrive::read(&*engine, false);
+            sim.advance_ms(10);
+            sim.turn();
+        }
+        for _ in 0..PUTS {
+            router.send(Command::Push("demo/in", b"v"));
+            sim.turn();
+        }
+        sim.reads_until(&engine, "every sample", || {
+            sent.lock().unwrap().len() == PUTS
+        });
+        let sent = sent.lock().unwrap();
+        let between: Vec<usize> = sent.chunk_by(|a, b| a == b).map(<[usize]>::len).collect();
+        assert!(
+            between.len() > 3,
+            "CONTROL: a stream of several keep-alives: {between:?}"
+        );
+        assert!(
+            between.iter().all(|callbacks| *callbacks <= HELD_OFF),
+            "a keep-alive waited past the run it fell due in: {between:?}"
+        );
+        assert!(
+            !SessionDrive::is_closed(&*engine),
+            "the session outlived the stream"
+        );
+    });
+}
+
+/// Every unit of the link is read on from, so the next one its link holds whole comes in the same
+/// take: one that called nothing of the program (the peer's declarations, its keep-alives) and one
+/// that handed something out (a sample, or the token a liveliness subscriber is told of) alike, with
+/// no clock read between. The CONTROL is that every declaration was read. Turned red by a receive that
+/// does not ask its link to read on from a unit (`LinkSession::take_input`).
+#[test]
+#[cfg(feature = "push")]
+fn every_unit_is_read_on_from_whatever_it_called() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -1854,9 +1937,9 @@ fn a_unit_that_calls_nothing_of_the_program_is_read_on_from() {
         sim.rest(&engine);
         let loud = read();
         assert_eq!(
-            (loud.0 - quiet.0) - (loud.1 - quiet.1),
-            told,
-            "a unit that called the program was read on from"
+            loud.1 - quiet.1,
+            loud.0 - quiet.0,
+            "each unit that called the program was read on from"
         );
     });
 }
@@ -1874,8 +1957,9 @@ pub(super) fn declares_backed_up(sim: &Sim, router: &super::sim::StandIn, first:
 
 /// A run of a peer's declarations is read under one take of the session's lock: each leaves its
 /// hold to the one after it in the same take of the link's input (`DirectSink::end_declare`). The
-/// CONTROL is that every declaration was read, in fewer takes of the link than there are units.
-/// With the run over nothing is held: the test's own calls take the lock. Turned red by a Declare
+/// CONTROL is that every declaration was read, each a unit of its own, in fewer turns of the face
+/// than there are units. With the run over nothing is held: the test's own calls take the lock.
+/// Turned red by a Declare
 /// that lets go of its hold with no thread waiting, or a receive that does not tell its sink where
 /// a take begins (`LinkSession::take_input`).
 #[test]
@@ -1906,6 +1990,7 @@ fn a_run_of_declarations_is_read_under_one_hold() {
             (
                 takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst),
                 takes.pump_reads.load(Ordering::SeqCst),
+                takes.quiet_steps.load(Ordering::SeqCst),
                 takes.core.load(Ordering::SeqCst),
             )
         };
@@ -1915,14 +2000,18 @@ fn a_run_of_declarations_is_read_under_one_hold() {
             read().0 - before.0 == UNITS as usize
         });
         let after = read();
-        let (takes, holds) = (after.1 - before.1, after.2 - before.2);
+        let (units, turns, holds) = (after.1 - before.1, after.2 - before.2, after.3 - before.3);
+        assert_eq!(
+            units, UNITS as usize,
+            "CONTROL: each declaration is a unit of its own"
+        );
         assert!(
-            takes < UNITS as usize / 2,
-            "CONTROL: {takes} takes of the link read the {UNITS} units"
+            turns < UNITS as usize / 2,
+            "CONTROL: {turns} turns of the face read the {UNITS} units"
         );
         assert!(
             holds < UNITS as usize / 2,
-            "the run's {UNITS} declarations took the session {holds} times in {takes} takes"
+            "the run's {UNITS} declarations took the session {holds} times in {turns} turns"
         );
         assert_eq!(engine.faces_up(), 1, "the session is free after the run");
     });
@@ -2558,12 +2647,14 @@ fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
     });
 }
 
-/// A link that waits for another link's receive buffer, one that gives the wait no entry, and one
-/// asked to end have their rows turned by the next step though its wait finds nothing: no input of
-/// the link's own ends that wait, so a step that ended there would leave the message, or the close,
-/// until other input came. CONTROL: before any is owed a step reaches no row. Turned red by a pass
-/// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row with
-/// no link up or whose link waits for a buffer, or `Session::look_unwaited` without `EndFlags::over`).
+/// A link that waits for another link's receive buffer, one that waits in a loop of its own, whose
+/// input ends no wait of the read's ("no entry"), and one asked to end have their rows turned by
+/// the next step though its wait finds nothing: no input of the link's own ends that wait, so a
+/// step that ended there would leave the message, or the close, until other input came. CONTROL:
+/// before any is owed a step reaches no row. Turned red by a pass
+/// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row whose
+/// link waits for a buffer, `Session::seat_wait` quiet where a face's half of the wait is a look, or
+/// `Session::look_unwaited` without `EndFlags::over`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
@@ -2590,6 +2681,52 @@ fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {
                 "the step turns the row owed {owed} (seed {seed:#x})"
             );
         }
+    });
+}
+
+/// A link that stands and waits in a loop of its own has its row turned by each step, and what its
+/// peer sends is handed out: such a link names no handle a wait could find ready, so a step that
+/// ended at its wait would leave the message until other input came. CONTROL: before its link waits
+/// so a step reaches no row. Turned red by a pass that ends at its wait with such a link standing
+/// (`Session::seat_wait` quiet where a face's half of the wait is a look).
+#[cfg(all(feature = "push", any(feature = "listen", feature = "group")))]
+#[test]
+fn a_step_reads_a_link_that_waits_in_a_loop_of_its_own() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let heard = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                    let heard = heard.clone();
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        sim.reads_until(&engine, "the router to see the subscriber", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        sim.rest(&engine);
+        let walked = || {
+            let before = engine.takes.face_passes.load(Ordering::SeqCst);
+            SessionDrive::step_once(&*engine, 0).expect("a session without its read task steps");
+            engine.takes.face_passes.load(Ordering::SeqCst) - before
+        };
+        assert_eq!(walked(), 0, "CONTROL: a step of nothing (seed {seed:#x})");
+        engine.dial_gives_no_entry();
+        for step in 0..3 {
+            assert!(walked() > 0, "step {step} turns its row (seed {seed:#x})");
+        }
+        router.send(Command::Push("demo/in", b"p"));
+        sim.reads_until(&engine, "the sample", || heard.load(Ordering::SeqCst) > 0);
     });
 }
 
@@ -3072,7 +3209,7 @@ fn a_message_reads_no_clock() {
 /// turns, the session is taken once, for that look, where a read that waits takes it for the wait
 /// too. Where it steps a face with no look (`STEPS_WITH_NO_LOOK`), the read on held input takes
 /// nothing of the session at all, where a read that waits takes it once, to put the session's
-/// entries among its wait's. A wait keeps them for the next (`ReaderOwn::kept_ms`), which then takes
+/// entries among its wait's. A wait keeps them for the next (`SessionWaits::KEPT`), which then takes
 /// nothing: so each counted read follows a pass that served the session's links as moved
 /// (`Session::reach_links`), after which a wait puts them anew. The CONTROLs are the count of the
 /// reads that found input held and the takes of the read that waits. The one-lock form
@@ -3183,6 +3320,63 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
             ),
             (hands(RecordKind::Declare) - declares, 0),
             "each declaration reached its kind's one entry once, and no other kind's"
+        );
+    });
+}
+
+/// A peer's token alone is handed to its entry with room to be lent in, declared or undeclared, and
+/// reaches the liveliness subscriber; a subscriber's declaration and a key's are handed with none.
+/// The CONTROL is the count of the Declares handed. Turned red by a Declare of another kind given
+/// the room, or a token's record given none (`DirectSink::on_record`), which tells no subscriber.
+#[cfg(all(feature = "liveliness", feature = "push"))]
+#[test]
+fn a_token_alone_is_handed_with_room_to_be_lent_in() {
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::driver_loop::RecordKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let told = Arc::new(AtomicUsize::new(0));
+        let heard = told.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/t/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+                        heard.fetch_add(1, Ordering::Relaxed);
+                    }),
+                ),
+            )
+            .expect("the engine has liveliness in this build");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests >= 1)
+        });
+        sim.rest(&engine);
+        let declares =
+            || engine.takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst);
+        let rooms = || engine.takes.token_rooms.load(Ordering::SeqCst);
+        let (declares_before, rooms_before) = (declares(), rooms());
+        router.send(Command::DeclareSubscriber(1, "demo/s"));
+        router.send(Command::DeclareKeyexpr(8, "demo/k"));
+        sim.reads_until(&engine, "the subscriber and the key to be handed", || {
+            declares() - declares_before == 2
+        });
+        assert_eq!(rooms(), rooms_before, "neither names a token");
+        router.send(Command::DeclareToken(4, "demo/t/a"));
+        router.send(Command::UndeclareToken(4));
+        sim.reads_until(&engine, "the token's coming and going to be told", || {
+            told.load(Ordering::Relaxed) == 2
+        });
+        assert_eq!(
+            (declares() - declares_before, rooms() - rooms_before),
+            (4, 2),
+            "each of the token's two records has the room"
         );
     });
 }
@@ -3311,6 +3505,101 @@ fn a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables() {
         assert!(
             router.seen(|s| s.answers.is_empty()),
             "no Final: a build that answers no query leaves the request id unanswered"
+        );
+    });
+}
+
+/// A put or a delete its link's codec cannot encode, stamped by an id that names no clock, is handed to none of
+/// the session's own subscribers and answered as an encoding that failed: zenoh-pico's write fails
+/// it in the encoding and delivers locally only after a send that succeeded
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`). The CONTROLs are a
+/// put under a named clock, which the router receives, and the unnamed put for the session alone,
+/// which no link encodes and its subscriber is handed. Turned red by a put handed to the session's
+/// own subscribers before its links took it (`Session::put_on_links`).
+#[cfg(all(feature = "push", feature = "local-subscriber"))]
+#[test]
+fn a_put_its_link_cannot_encode_reaches_no_subscriber_of_the_session() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::sample::TimestampHint;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let config = sim.config();
+        let policy = super::delivering_locally(&config);
+        let engine = sim.open_under(config, policy);
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        engine
+            .declare_entity_on_wire(
+                "demo/own",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                    let heard = heard.clone();
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        let mut zid = [0_u8; 16];
+        zid[0] = 1;
+        let named = TimestampHint::new(7, &zid).expect("a sixteen-byte id");
+        let unnamed = TimestampHint::new(7, &[0_u8; 16]).expect("a sixteen-byte id");
+        let put = |stamp: &TimestampHint, to: Locality| {
+            engine.publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_timestamp(stamp.clone())
+                    .with_locality(to),
+            )
+        };
+        assert!(
+            put(&named, Locality::Remote).is_ok(),
+            "CONTROL: seed {seed:#x}: a put under a named clock"
+        );
+        sim.steps_until(&engine, 0, "the router to receive the named put", || {
+            router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/own"))
+        });
+        assert_eq!(
+            put(&unnamed, Locality::SessionLocal),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the unnamed put for the session alone"
+        );
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL: handed to it");
+        assert_eq!(
+            put(&unnamed, Locality::Any),
+            Err(FanoutError::ExceedsCapacity),
+            "seed {seed:#x}: refused as an encoding that failed"
+        );
+        assert_eq!(
+            engine.publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                b"",
+                &PublishOptions::del()
+                    .with_timestamp(unnamed.clone())
+                    .with_locality(Locality::Any),
+            ),
+            Err(FanoutError::ExceedsCapacity),
+            "seed {seed:#x}: a delete as a put"
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            1,
+            "seed {seed:#x}: handed to no subscriber of the session"
+        );
+        assert_eq!(
+            router.seen(|s| s
+                .samples
+                .iter()
+                .filter(|(key, _)| key == "demo/own")
+                .count()),
+            1,
+            "seed {seed:#x}: only the named put reached the router"
         );
     });
 }

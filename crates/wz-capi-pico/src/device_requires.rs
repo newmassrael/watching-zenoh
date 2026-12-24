@@ -22,7 +22,7 @@ use crate::abi::{z_loaned_config_t, z_owned_string_t};
 use crate::config::ConfigState;
 use crate::prelude::*;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
-use crate::session::{read_open, OpenConfig, OpenRefused};
+use crate::session::{read_open, OpenRefused, ReadEndpoints};
 use crate::tls_config::tls_files_named;
 
 /// What an open of `config` would ask of the operating system, as one JSON object:
@@ -180,15 +180,13 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     // refuses it, is refused here with its code, and what it admitted is described.
     let mut stated = crate::config_limits::Stated::OPENING;
     let reading = read_open(cfg, &mut stated).map_err(refused)?;
-    let port_zero = reading.policy.listen_port_zero();
-    let reads_files = !tls_files_named(cfg, &reading.open, port_zero).is_empty();
+    // The material is of every endpoint the open reads, those a group leaves unopened among them.
+    let read_first = ReadEndpoints::of(&reading.open, reading.policy.listen_port_zero());
+    let reads_files = !tls_files_named(cfg, &reading.open, &read_first).is_empty();
     // A dial is read with wz's reader of addresses as the session's policy says.
     let dial = Role::Dial {
         reads_addresses: reading.policy.dial_address_reader(),
     };
-    let OpenConfig {
-        connect, listen, ..
-    } = reading.open;
     // The locator pico opens its one transport on is that transport when it names a group: the
     // listen locator, or the connect one where the session's policy joins a group it connects to;
     // a connect locator beside a listened group opens nothing (pico adds a peer to a unicast
@@ -196,32 +194,18 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     let group = reading.group;
     // A config naming no locator is one the reading admits only in a build that scouts, and the
     // scout is then the only way to a node.
-    let scouting = if connect.is_empty() && listen.is_none() {
+    let scouting = if reading.open.connect.is_empty() && reading.open.listen.is_none() {
         Scouting::OnlyWay
     } else {
         Scouting::Off
     };
-    // Beside a group the open binds nothing else and dials nothing.
-    let (listened, dials) = match group {
-        Some(_) => (None, None),
-        None => {
-            let listened = listen.filter(|_| reading.listening);
-            (
-                listened,
-                Some(crate::session::dialled_endpoints(
-                    connect,
-                    listened.is_some(),
-                )),
-            )
-        }
-    };
-    let dials = dials.into_iter().flatten();
+    // Beside a group the open binds nothing else and dials nothing: the reading left neither.
+    let (listens, dials) = (reading.listens, reading.dials.0);
     // Whether the open fails on a dial that reaches nothing, or a listener or a group it cannot
     // open, as the config tells pico's open; the tokio engine's runtime fails on either.
-    let (dial_must_succeed, bind_must_succeed) = reading.persistence.must_succeed(
-        group.is_some() || listened.is_some(),
-        dials.clone().next().is_some(),
-    );
+    let (dial_must_succeed, bind_must_succeed) = reading
+        .persistence
+        .must_succeed(group.is_some() || !listens.is_empty(), !dials.is_empty());
     let mut requirement = RequirementReader::new(OpenTerms {
         dial_must_succeed,
         bind_must_succeed,
@@ -234,26 +218,19 @@ fn requirement_of(cfg: &ConfigState) -> Result<String, Refused> {
     if let Some(group) = group {
         requirement.joined(read(group, Role::Group)?);
     }
-    #[cfg(not(feature = "listen-set"))]
-    if let Some(listen) = listened {
-        requirement.bound(read(listen, Role::Listen)?);
-    }
     // Each address of a listen list the open binds, in its order.
-    #[cfg(feature = "listen-set")]
-    if listened.is_some() {
-        for (_, listen) in crate::session::listened_endpoints(&reading.open, port_zero) {
-            requirement.bound(read(listen, Role::Listen)?);
-        }
+    for listen in listens.iter() {
+        requirement.bound(read(listen.written(), Role::Listen)?);
     }
-    for endpoint in dials {
-        requirement.dialled(read(endpoint, dial)?);
+    for endpoint in dials.iter() {
+        requirement.dialled(read(endpoint.written(), dial)?);
     }
     Ok(requirement.requirement().to_json())
 }
 
 /// The cooperative engine's reading of one endpoint, which pico's reading already admitted
-/// (`read_open`): a unicast endpoint as written, read by the engine's own grammar
-/// (`locator_text`), which reads it as it reads the text the engine keeps of it, and which
+/// (`read_open`): a unicast endpoint as that reading left it, read by the engine's own grammar
+/// (`locator_text`), which
 /// dials an address or a host name (by the reader `dial_reader` picks for the open's dial, over
 /// the same network and under the same `dial-address-reader` policy), listens on an address,
 /// and refuses a config or metadata part and a port it cannot use (a scheme the build has no link
@@ -508,8 +485,9 @@ mod tests {
                       connect: &'static str,
                       policy: &wz_session_core::policy::SessionPolicy| {
             let cfg = config(&[(Z_CONFIG_CONNECT_KEY, connect)]);
-            crate::session::opened_group(listen, cfg.values(Z_CONFIG_CONNECT_KEY), policy)
-                .map(String::from)
+            let listened = listen.is_some_and(crate::session::is_group_endpoint);
+            let connect = cfg.values(Z_CONFIG_CONNECT_KEY);
+            crate::session::group_opened(listen, listened, connect, policy).map(String::from)
         };
         let udp = "udp/224.0.0.224:7447#iface=lo";
         let tcp = "tcp/127.0.0.1:7447";

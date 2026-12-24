@@ -82,16 +82,19 @@
 //! low surrogate not preceded by a high one are each refused at the byte of
 //! the code unit, and a bounded `wstring<=N` holds at most N code units.
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::payload::formats::{
-    BodySchema, PayloadField, PayloadFormat, PayloadFormatError, TypedValue,
+    BodySchema, MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, TypedValue,
 };
+use crate::payload_run::{PayloadReader, PayloadRun};
 use crate::proto_decode_json::{bytes_json, float32_json, float_json, integer_json, text_json};
 use crate::ros_msg::{Arity, Base, FieldDef, MessageDef, Primitive, TypeSet, EMPTY_MEMBER};
+use crate::value_limit::{ValueLimit, ValueSize};
 
 /// The format token of a CDR rule, which names its type after the schema
 /// mark: `cdr@<package>/msg/<Type>`.
@@ -149,7 +152,25 @@ impl PayloadFormat for CdrFormat {
     }
 
     fn decode(&self, payload: &[u8]) -> Result<Vec<PayloadField>, PayloadFormatError> {
-        read(&self.set, &self.type_name, payload)
+        self.decode_within(payload, &MessagePaths::none(), ValueLimit::NONE)
+    }
+
+    fn decode_within(
+        &self,
+        payload: &[u8],
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_run(&PayloadRun::together(payload), messages, limit)
+    }
+
+    fn decode_run(
+        &self,
+        payload: &PayloadRun<'_>,
+        _messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        read(&self.set, &self.type_name, payload, limit)
     }
 
     /// The type is the body schema, and it was read: a CDR rule installs only
@@ -167,11 +188,13 @@ impl PayloadFormat for CdrFormat {
 }
 
 /// Read `payload` as an instance of `root`, with spans counted from the start
-/// of `payload` (the encapsulation header included).
+/// of `payload` (the encapsulation header included) and each string and byte
+/// sequence kept as far as `limit` goes ([`crate::value_limit`]).
 pub(crate) fn read(
     set: &TypeSet,
     root: &str,
-    payload: &[u8],
+    payload: &PayloadRun<'_>,
+    limit: ValueLimit,
 ) -> Result<Vec<PayloadField>, PayloadFormatError> {
     let Some(def) = set.message(root) else {
         return Err(PayloadFormatError::Malformed {
@@ -182,21 +205,27 @@ pub(crate) fn read(
     if payload.len() < HEADER_LEN {
         return Err(PayloadFormatError::Truncated(payload.len()));
     }
-    let representation = Representation::of(u16::from_be_bytes([payload[0], payload[1]]))
+    let mut payload = PayloadReader::new(*payload);
+    let mut id = [0u8; 2];
+    payload
+        .fill(0, &mut id)
+        .ok_or(PayloadFormatError::NotHeld)?;
+    let representation = Representation::of(u16::from_be_bytes(id))
         .map_err(|why| PayloadFormatError::Malformed { at: 0, why })?;
     let mut reader = Reader {
-        bytes: payload,
+        payload,
         at: HEADER_LEN,
         little: representation.little,
         max_align: representation.max_align,
         structure: representation.structure,
         delimited_collections: representation.delimited_collections,
+        limit,
         rows: Vec::new(),
     };
     let slot = reader.reserve("$", None, String::from(root));
     reader.message(set, def, "$")?;
     reader.close(slot, format!("{} field(s)", def.fields.len()));
-    let rest = payload.len().saturating_sub(reader.at);
+    let rest = reader.payload.len().saturating_sub(reader.at);
     if rest >= 4 {
         return Err(PayloadFormatError::Malformed {
             at: reader.at,
@@ -264,12 +293,14 @@ impl Representation {
 /// A walk over one payload: where it is, its representation, and the rows so
 /// far.
 struct Reader<'p> {
-    bytes: &'p [u8],
+    payload: PayloadReader<'p>,
     at: usize,
     little: bool,
     max_align: usize,
     structure: Structure,
     delimited_collections: bool,
+    /// How much of a string or a byte sequence is kept.
+    limit: ValueLimit,
     rows: Vec<PayloadField>,
 }
 
@@ -289,53 +320,57 @@ impl<'p> Reader<'p> {
         let size = self.count(path, "DHEADER")?;
         let at = self.at - 4;
         match self.at.checked_add(size as usize) {
-            Some(end) if end <= self.bytes.len() => Ok((at, end)),
+            Some(end) if end <= self.payload.len() => Ok((at, end)),
             _ => Err(PayloadFormatError::Malformed {
                 at,
                 why: format!(
                     "{path}: the DHEADER counts {size} byte(s), past the payload's end at byte \
                      {}",
-                    self.bytes.len()
+                    self.payload.len()
                 ),
             }),
         }
     }
 
-    /// The next `n` bytes, or a refusal naming `path` when the payload ends
-    /// before them.
-    fn take(&mut self, n: usize, path: &str, what: &str) -> Result<&'p [u8], PayloadFormatError> {
-        let bytes = self.bytes;
+    /// Step over the next `n` bytes and say where they begin, or refuse, naming
+    /// `path`, when the payload ends before them.
+    fn step(&mut self, n: usize, path: &str, what: &str) -> Result<usize, PayloadFormatError> {
         let start = self.at;
+        let whole = self.payload.len();
         match start.checked_add(n) {
-            Some(end) if end <= bytes.len() => {
+            Some(end) if end <= whole => {
                 self.at = end;
-                Ok(&bytes[start..end])
+                Ok(start)
             }
             _ => Err(PayloadFormatError::Malformed {
-                at: start.min(bytes.len()),
-                why: format!(
-                    "{path}: the payload ends at byte {}, inside this {what}",
-                    bytes.len()
-                ),
+                at: start.min(whole),
+                why: format!("{path}: the payload ends at byte {whole}, inside this {what}"),
             }),
         }
     }
 
-    /// `raw` as a little-endian array, whichever order the payload is in.
-    fn le<const N: usize>(&self, raw: &[u8]) -> [u8; N] {
+    /// The next `N` bytes, a number's, as a little-endian array, whichever order
+    /// the payload is in.
+    fn le<const N: usize>(
+        &mut self,
+        path: &str,
+        what: &str,
+    ) -> Result<[u8; N], PayloadFormatError> {
+        let start = self.step(N, path, what)?;
         let mut out = [0u8; N];
-        out.copy_from_slice(raw);
+        self.payload
+            .fill(start, &mut out)
+            .ok_or(PayloadFormatError::NotHeld)?;
         if !self.little {
             out.reverse();
         }
-        out
+        Ok(out)
     }
 
     /// A 4-byte count or length.
     fn count(&mut self, path: &str, what: &str) -> Result<u32, PayloadFormatError> {
         self.align(4);
-        let raw = self.take(4, path, what)?;
-        Ok(u32::from_le_bytes(self.le(raw)))
+        Ok(u32::from_le_bytes(self.le(path, what)?))
     }
 
     /// A row whose span and value are known only once what it holds is read:
@@ -348,6 +383,7 @@ impl<'p> Reader<'p> {
             start: self.at,
             end: self.at,
             typed: typed(ty, None),
+            size: None,
         });
         self.rows.len() - 1
     }
@@ -433,23 +469,19 @@ impl<'p> Reader<'p> {
             }
             self.at = next;
             let header_at = self.at;
-            let raw = self.take(4, path, "EMHEADER")?;
-            let header = u32::from_le_bytes(self.le(raw));
+            let header = u32::from_le_bytes(self.le(path, "EMHEADER")?);
             let must_understand = header & 0x8000_0000 != 0;
             let code = (header >> 28) & 0x7;
             let id = header & 0x0fff_ffff;
             let length = match code {
                 0..=3 => Some(1usize << code),
-                4 => {
-                    let raw = self.take(4, path, "EMHEADER's NEXTINT")?;
-                    Some(u32::from_le_bytes(self.le(raw)) as usize)
-                }
+                4 => Some(u32::from_le_bytes(self.le(path, "EMHEADER's NEXTINT")?) as usize),
                 // The NEXTINT is the member's own first four bytes (its length
                 // or its DHEADER), so it is read where it stands and not taken.
                 _ => {
                     let start = self.at;
-                    let raw = self.take(4, path, "EMHEADER's NEXTINT")?;
-                    let next_int = u32::from_le_bytes(self.le(raw)) as usize;
+                    let next_int =
+                        u32::from_le_bytes(self.le(path, "EMHEADER's NEXTINT")?) as usize;
                     self.at = start;
                     let unit = match code {
                         5 => 1,
@@ -567,21 +599,23 @@ impl<'p> Reader<'p> {
     ) -> Result<(), PayloadFormatError> {
         let count = count as usize;
         if let Base::Primitive(Primitive::Uint8 | Primitive::Byte | Primitive::Char) = field.base {
-            let start = self.at;
-            let raw = self.take(count, path, &spelling)?;
+            let start = self.step(count, path, &spelling)?;
+            let first = self.first(start, count)?;
+            let (kept, size) = self.limit.of_bytes_front(&first, count);
             self.rows.push(PayloadField {
                 path: String::from(path),
                 name: Some(field.name.clone()),
                 value: format!("{count} byte(s)"),
                 start,
                 end: self.at,
-                typed: typed(spelling, Some(bytes_json(raw))),
+                typed: typed(spelling, Some(bytes_json(kept))),
+                size,
             });
             return Ok(());
         }
         // Every element takes at least one byte, so a count the bytes left
         // cannot hold is refused before a row is made for it.
-        let left = self.bytes.len().saturating_sub(self.at);
+        let left = self.payload.len().saturating_sub(self.at);
         if count > left {
             return Err(PayloadFormatError::Malformed {
                 at: self.at,
@@ -635,10 +669,10 @@ impl<'p> Reader<'p> {
     ) -> Result<(), PayloadFormatError> {
         self.align(p.size());
         let start = self.at;
-        let raw = self.take(p.size(), path, p.word())?;
+        let what = p.word();
         let integer = |v: i128| (format!("{v}"), integer_json(v));
         let (value, json) = match p {
-            Primitive::Bool => match raw[0] {
+            Primitive::Bool => match u8::from_le_bytes(self.le(path, what)?) {
                 0 => (String::from("false"), String::from("false")),
                 1 => (String::from("true"), String::from("true")),
                 other => {
@@ -648,20 +682,22 @@ impl<'p> Reader<'p> {
                     })
                 }
             },
-            Primitive::Byte | Primitive::Char | Primitive::Uint8 => integer(i128::from(raw[0])),
-            Primitive::Int8 => integer(i128::from(i8::from_le_bytes(self.le(raw)))),
-            Primitive::Int16 => integer(i128::from(i16::from_le_bytes(self.le(raw)))),
-            Primitive::Uint16 => integer(i128::from(u16::from_le_bytes(self.le(raw)))),
-            Primitive::Int32 => integer(i128::from(i32::from_le_bytes(self.le(raw)))),
-            Primitive::Uint32 => integer(i128::from(u32::from_le_bytes(self.le(raw)))),
-            Primitive::Int64 => integer(i128::from(i64::from_le_bytes(self.le(raw)))),
-            Primitive::Uint64 => integer(i128::from(u64::from_le_bytes(self.le(raw)))),
+            Primitive::Byte | Primitive::Char | Primitive::Uint8 => {
+                integer(i128::from(u8::from_le_bytes(self.le(path, what)?)))
+            }
+            Primitive::Int8 => integer(i128::from(i8::from_le_bytes(self.le(path, what)?))),
+            Primitive::Int16 => integer(i128::from(i16::from_le_bytes(self.le(path, what)?))),
+            Primitive::Uint16 => integer(i128::from(u16::from_le_bytes(self.le(path, what)?))),
+            Primitive::Int32 => integer(i128::from(i32::from_le_bytes(self.le(path, what)?))),
+            Primitive::Uint32 => integer(i128::from(u32::from_le_bytes(self.le(path, what)?))),
+            Primitive::Int64 => integer(i128::from(i64::from_le_bytes(self.le(path, what)?))),
+            Primitive::Uint64 => integer(i128::from(u64::from_le_bytes(self.le(path, what)?))),
             Primitive::Float32 => {
-                let v = f32::from_le_bytes(self.le(raw));
+                let v = f32::from_le_bytes(self.le(path, what)?);
                 (format!("{v}"), float32_json(v))
             }
             Primitive::Float64 => {
-                let v = f64::from_le_bytes(self.le(raw));
+                let v = f64::from_le_bytes(self.le(path, what)?);
                 (format!("{v}"), float_json(v))
             }
         };
@@ -672,8 +708,17 @@ impl<'p> Reader<'p> {
             start,
             end: self.at,
             typed: typed(ty, Some(json)),
+            size: None,
         });
         Ok(())
+    }
+
+    /// The first bytes of a value of `whole` bytes at `at`, as many as say what the
+    /// limit keeps of it.
+    fn first(&mut self, at: usize, whole: usize) -> Result<Cow<'p, [u8]>, PayloadFormatError> {
+        self.payload
+            .span(at, whole.min(self.limit.reads()))
+            .ok_or(PayloadFormatError::NotHeld)
     }
 
     fn string(
@@ -685,29 +730,34 @@ impl<'p> Reader<'p> {
     ) -> Result<(), PayloadFormatError> {
         let length = self.count(path, "string length")? as usize;
         let start = self.at - 4;
-        let raw = self.take(length, path, "string")?;
+        let from = self.step(length, path, "string")?;
         // A length of 0, which some serializers write for the empty string, has
         // no terminator to drop.
-        let text = match raw.split_last() {
-            None => raw,
-            Some((&0, text)) => text,
-            Some(_) => {
+        let whole = length.saturating_sub(1);
+        let first = self.first(from, whole)?;
+        if length > 0 {
+            let mut last = [0u8];
+            self.payload
+                .fill(from + whole, &mut last)
+                .ok_or(PayloadFormatError::NotHeld)?;
+            if last != [0] {
                 return Err(PayloadFormatError::Malformed {
-                    at: self.at - 1,
+                    at: from + whole,
                     why: format!("{path}: the string is not terminated by a NUL"),
-                })
+                });
             }
-        };
-        let text = core::str::from_utf8(text).map_err(|e| PayloadFormatError::Malformed {
-            at: start + 4 + e.valid_up_to(),
-            why: format!("{path}: the string is not UTF-8"),
+        }
+        let (text, size) = self.limit.of_utf8_front(&first, whole).map_err(|at| {
+            PayloadFormatError::Malformed {
+                at: from + at,
+                why: format!("{path}: the string is not UTF-8"),
+            }
         })?;
-        if let Some(bound) = bound.filter(|bound| text.len() > *bound as usize) {
+        if let Some(bound) = bound.filter(|bound| whole > *bound as usize) {
             return Err(PayloadFormatError::Malformed {
                 at: start,
                 why: format!(
-                    "{path}: a string of {} byte(s) is longer than its bound {bound}",
-                    text.len()
+                    "{path}: a string of {whole} byte(s) is longer than its bound {bound}"
                 ),
             });
         }
@@ -718,6 +768,7 @@ impl<'p> Reader<'p> {
             start,
             end: self.at,
             typed: typed(ty, Some(text_json(text))),
+            size,
         });
         Ok(())
     }
@@ -745,7 +796,7 @@ impl Reader<'_> {
         }
         // Each code unit takes four bytes, so a count the bytes left cannot hold
         // is refused before anything is kept for it.
-        let left = self.bytes.len().saturating_sub(self.at);
+        let left = self.payload.len().saturating_sub(self.at);
         if count as usize > left / 4 {
             return Err(PayloadFormatError::Malformed {
                 at: self.at,
@@ -755,22 +806,7 @@ impl Reader<'_> {
                 ),
             });
         }
-        let mut units: Vec<(usize, u16)> = Vec::with_capacity(count as usize);
-        for _ in 0..count {
-            let at = self.at;
-            let raw = self.take(4, path, "wstring code unit")?;
-            let unit = u32::from_le_bytes(self.le(raw));
-            let Ok(unit) = u16::try_from(unit) else {
-                return Err(PayloadFormatError::Malformed {
-                    at,
-                    why: format!(
-                        "{path}: a wstring holds UTF-16 code units, and 0x{unit:x} is above 0xffff"
-                    ),
-                });
-            };
-            units.push((at, unit));
-        }
-        let text = utf16(&units, path)?;
+        let (text, size) = self.utf16(count, path)?;
         self.rows.push(PayloadField {
             path: String::from(path),
             name: name.map(String::from),
@@ -778,40 +814,76 @@ impl Reader<'_> {
             start,
             end: self.at,
             typed: typed(ty, Some(text_json(&text))),
+            size,
         });
         Ok(())
     }
-}
 
-/// The text a run of UTF-16 code units spells, each with the byte it was read
-/// at, or a refusal at the byte of the first surrogate that is not half of a
-/// pair.
-fn utf16(units: &[(usize, u16)], path: &str) -> Result<String, PayloadFormatError> {
-    let unpaired = |at: usize, unit: u16| PayloadFormatError::Malformed {
-        at,
-        why: format!("{path}: the wstring's code unit 0x{unit:04x} is an unpaired surrogate"),
-    };
-    let mut text = String::with_capacity(units.len());
-    let mut rest = units.iter();
-    while let Some(&(at, unit)) = rest.next() {
-        let code = match unit {
-            0xd800..=0xdbff => match rest.clone().next() {
-                Some(&(_, low @ 0xdc00..=0xdfff)) => {
-                    rest.next();
-                    0x1_0000 + ((u32::from(unit) - 0xd800) << 10) + (u32::from(low) - 0xdc00)
+    /// The text the next `count` UTF-16 code units spell, kept as far as the
+    /// limit goes, and its size; or a refusal at the first unit that is wider than
+    /// one, and then at the first surrogate that is not half of a pair. Every unit
+    /// is read: the count before them says how many there are and not how long the
+    /// text is in UTF-8.
+    fn utf16(
+        &mut self,
+        count: u32,
+        path: &str,
+    ) -> Result<(String, Option<ValueSize>), PayloadFormatError> {
+        let mut text = String::new();
+        let mut whole = 0usize;
+        let mut cut = false;
+        let mut high: Option<(usize, u32)> = None;
+        let mut unpaired: Option<(usize, u32)> = None;
+        for _ in 0..count {
+            let at = self.at;
+            let unit = u32::from_le_bytes(self.le(path, "wstring")?);
+            if unit > 0xffff {
+                return Err(PayloadFormatError::Malformed {
+                    at,
+                    why: format!(
+                        "{path}: a wstring holds UTF-16 code units, and 0x{unit:x} is above 0xffff"
+                    ),
+                });
+            }
+            if unpaired.is_some() {
+                continue;
+            }
+            let code = match (high.take(), unit) {
+                (Some((_, high)), 0xdc00..=0xdfff) => {
+                    0x1_0000 + ((high - 0xd800) << 10) + (unit - 0xdc00)
                 }
-                _ => return Err(unpaired(at, unit)),
-            },
-            0xdc00..=0xdfff => return Err(unpaired(at, unit)),
-            _ => u32::from(unit),
-        };
-        // Every value above is a scalar value: a surrogate is never left in it.
-        let Some(c) = char::from_u32(code) else {
-            return Err(unpaired(at, unit));
-        };
-        text.push(c);
+                (None, 0xd800..=0xdbff) => {
+                    high = Some((at, unit));
+                    continue;
+                }
+                (None, 0..=0xd7ff | 0xe000..) => unit,
+                (high, _) => {
+                    unpaired = high.or(Some((at, unit)));
+                    continue;
+                }
+            };
+            // Every value above is a scalar value: a surrogate is never left in it.
+            let Some(c) = char::from_u32(code) else {
+                unpaired = Some((at, unit));
+                continue;
+            };
+            whole += c.len_utf8();
+            cut |= self.limit.max().is_some_and(|max| whole > max);
+            if !cut {
+                text.push(c);
+            }
+        }
+        if let Some((at, unit)) = unpaired.or(high) {
+            return Err(PayloadFormatError::Malformed {
+                at,
+                why: format!(
+                    "{path}: the wstring's code unit 0x{unit:04x} is an unpaired surrogate"
+                ),
+            });
+        }
+        let size = self.limit.size(whole, text.len());
+        Ok((text, size))
     }
-    Ok(text)
 }
 
 /// The typed reading of a row: its type, and its value as JSON text where it
@@ -831,6 +903,18 @@ mod tests {
     use crate::ros_msg::DefinitionFile;
     use alloc::string::ToString;
     use alloc::vec;
+
+    /// [`super::read`] with every value whole.
+    fn read(
+        set: &TypeSet,
+        root: &str,
+        payload: &[u8],
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        crate::payload_run::in_pieces::assert_reads_alike(payload, |run, limit| {
+            super::read(set, root, run, limit)
+        });
+        super::read(set, root, &PayloadRun::together(payload), ValueLimit::NONE)
+    }
 
     fn set_of(files: &[(&str, &str)]) -> TypeSet {
         let files: Vec<DefinitionFile<'_>> = files

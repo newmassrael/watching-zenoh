@@ -50,11 +50,12 @@ the crate refuses to be built in; the build is a test build on a 64-bit Linux ho
 interpreter, so `test`, `miri`, `unix`, `target_os = "linux"` and their like hold and `windows`
 does not. A
 `cfg` no added feature makes hold (a default feature it needs off, a feature the crate does not
-declare, a `cfg` only a build script sets, which this reads as unset) gives the test no form:
+declare, a `cfg` only a build script sets, read as unset but for `SET_BY_FEATURE`) gives the test no form:
 it is not run, and counted. A test its attributes ignore in the unit's build (`#[ignore]`, or a
 `cfg_attr` that says `ignore`, as one of a host call the interpreter has not says it under `miri`)
-is not run either, and a test-only module's filter is not where every test of it is ignored: a
-filter that ran no test fails its unit (`verify_plan.py`).
+is not run either, and a test-only module's filter is not where every test of it is ignored. That
+filter is built where one of the module's tests is, by the tests' own `cfg`s, and a module that
+holds no test has none: a filter that ran no test fails its unit (`verify_plan.py`).
 
 The tests of one crate are as few units as hold them: a set of tests joins a unit when the union
 of the two's features keeps every `cfg` of both holding, so a crate is built once where its features
@@ -95,7 +96,7 @@ from lane_graph import TomlError, read_toml  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 
 #: The unread modules of unsafe code this tree holds; see "The count".
-UNREAD_CEILING = 120
+UNREAD_CEILING = 113
 
 #: The unit of a crate's tests that need no feature past its default ones, and the prefix of one
 #: that needs more.
@@ -246,11 +247,15 @@ MODEL_CFGS = frozenset({"loom"})
 # ("unset", what) for a name this reads as unset.
 Pred = tuple
 
-#: The `cfg`s a member's build script sets from one feature alone, read as that feature: (member,
-#: name) to the feature. A name a build script sets from anything else stays unset.
-SET_BY_FEATURE: dict[tuple[str, str], str] = {
+#: The `cfg`s a member's build script sets from its features, read as the predicate of them it holds
+#: under in the lane, which sets none of the script's own variables: (member, name) to the predicate. A
+#: name a build script sets from anything else stays unset.
+SET_BY_FEATURE: dict[tuple[str, str], Pred] = {
     # `table_policy` in crates/wz-capi-coop/build.rs: the tables take their memory on use.
-    ("wz-capi-coop", "wz_on_use"): "tables-on-use",
+    ("wz-capi-coop", "wz_on_use"): ("feature", "tables-on-use"),
+    # `owes_answers` there: not where each send waits in place, which `reader-never-waits` alone turns
+    # off while the faces have locks of their own.
+    ("wz-capi-coop", "wz_owes_answers"): ("all", [("feature", "queryable"), ("feature", "reader-never-waits")]),
 }
 
 #: The members whose units run under permissive provenance, each with the library it links that
@@ -281,14 +286,14 @@ NO_WEAK_MEMORY: dict[tuple[str, str], str] = {
 NO_WEAK_MEMORY_ENV = "WZ_MIRI_WEAK_MEMORY=off"
 
 
-def by_feature(crate: str, pred: Pred, table: dict[tuple[str, str], str] = SET_BY_FEATURE) -> Pred:
-    """`pred` with each name `crate`'s build script sets from one feature read as that feature."""
+def by_feature(crate: str, pred: Pred, table: dict[tuple[str, str], Pred] = SET_BY_FEATURE) -> Pred:
+    """`pred` with each name `crate`'s build script sets from features read as what it sets it from."""
     if pred[0] in ("all", "any"):
         return (pred[0], [by_feature(crate, p, table) for p in pred[1]])
     if pred[0] == "not":
         return ("not", by_feature(crate, pred[1], table))
     if pred[0] == "unset" and (crate, pred[1]) in table:
-        return ("feature", table[(crate, pred[1])])
+        return table[(crate, pred[1])]
     return pred
 
 
@@ -531,8 +536,8 @@ def _attr_ignore(inner: list[str]) -> Pred | None:
 
 
 def _test_fns(body: list[str]) -> list[tuple[str, tuple[Pred, ...], Pred | None]]:
-    """Each `#[test]` function of a test module's tokens: its name, the `cfg`s of its own attributes,
-    and where its attributes ignore it (None for nowhere)."""
+    """Each `#[test]` function of a test module's tokens: its name (empty where a macro gives it), the
+    `cfg`s of its own attributes, and where its attributes ignore it (None for nowhere)."""
     out: list[tuple[str, tuple[Pred, ...], Pred | None]] = []
     j = 0
     while j < len(body):
@@ -546,11 +551,25 @@ def _test_fns(body: list[str]) -> list[tuple[str, tuple[Pred, ...], Pred | None]
             j = nxt
         if any(map(_is_test, inners)):
             fn = _Walk._fn_after(body, j, len(body))
-            if fn is not None:
-                cfgs = tuple(p for p in map(_attr_cfg, inners) if p is not None)
-                ignores = [p for p in map(_attr_ignore, inners) if p is not None]
-                out.append((fn, cfgs, ("any", ignores) if ignores else None))
+            cfgs = tuple(p for p in map(_attr_cfg, inners) if p is not None)
+            ignores = [p for p in map(_attr_ignore, inners) if p is not None]
+            out.append((fn or "", cfgs, ("any", ignores) if ignores else None))
     return out
+
+
+def _some_run(fns: list[tuple[str, tuple[Pred, ...], Pred | None]]) -> Pred | None:
+    """Where one of the tests is built and not ignored, None where that is every build; of tests every
+    one of which is always ignored, where one is built, since that they are ignored is said apart."""
+    kept = [f for f in fns if f[2] is None or ("is", True) not in f[2][1]]
+    ways: list[Pred] = []
+    for _, own, ignored in kept or fns:
+        needs = list(own) + ([("not", ignored)] if kept and ignored is not None else [])
+        if not needs:
+            return None
+        way = ("all", needs)
+        if way not in ways:
+            ways.append(way)
+    return ("any", ways)
 
 
 def _attr_path(inner: list[str]) -> str | None:
@@ -755,17 +774,24 @@ class _Walk:
     def test_mod(self, module: Module, path: tuple[str, ...], cfgs: tuple[Pred, ...], file: str | None,
                  body: list[str] | None = None) -> None:
         """A test-only module of `module`: one filter, or one per function at the library's root. A
-        filter of the module's own is ignored where every test of it is."""
+        filter of the module's own holds where a test of it is built, and is ignored where every one is.
+        One that has no test, nor a file below it that may, gets none: other tests are written with it."""
         if body is None:
             text = self.read(file) if file is not None else None
             body = tokens(text) if text is not None else []
         fns = _test_fns(body)
         if len(path) > 1:
+            below = any(a == "mod" and c == ";" for a, c in zip(body, body[2:]))
+            if not fns and not below:
+                return
             ignores = [ignored for _, _, ignored in fns]
             every = ("all", ignores) if ignores and None not in ignores else None
-            module.tests.append(Test("::".join(path) + "::", cfgs, ignored=every))
+            some = None if below else _some_run(fns)
+            module.tests.append(Test("::".join(path) + "::", cfgs + ((some,) if some else ()), ignored=every))
             return
         for fn, own, ignored in fns:
+            if not fn:
+                continue
             module.tests.append(Test(f"{path[0]}::{fn}", cfgs + own, ignored=ignored))
 
     @staticmethod
@@ -1212,11 +1238,38 @@ def selftest() -> int:
         ("ignored", "every test ignored by the interpreter")], unread
     cases += 1
 
-    # A name a build script sets from one feature is read as that feature, for its member alone.
+    # Red if a module that holds no test is a filter, which then runs none and fails its unit; if one whose
+    # tests each need a feature, or none that needs none runs, is built without it; or if a module with a file
+    # below it, or whose tests a macro makes, is read as holding no test.
+    helped = dict(_FIXTURE)
+    helped["Cargo.toml"] = '[workspace]\nmembers = ["crates/h"]\n'
+    helped.update({
+        "crates/h/Cargo.toml": '[package]\nname = "wz-h"\n[features]\na = []\nb = []\n',
+        "crates/h/src/lib.rs": "mod helped;\nmod gated;\nmod deep;\nmod made;\n",
+        "crates/h/src/helped.rs": ("pub fn h() { unsafe {} }\n#[cfg(test)]\npub mod rows {\n    pub fn row() {}\n}\n"
+                                   "#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n"),
+        "crates/h/src/gated.rs": ("pub fn g() { unsafe {} }\n#[cfg(test)]\nmod tests {\n"
+                                  "    #[test]\n    #[cfg(feature = \"b\")]\n    fn u() {}\n"
+                                  "    #[test]\n    #[cfg_attr(miri, ignore)]\n    fn v() {}\n}\n"),
+        "crates/h/src/deep.rs": "pub fn d() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    mod below;\n}\n",
+        "crates/h/src/deep/tests/below.rs": "#[test]\nfn t() {}\n",
+        "crates/h/src/made.rs": ("pub fn m() { unsafe {} }\n#[cfg(test)]\nmod tests {\n    macro_rules! each {\n"
+                                 "        ($($case:ident),*) => { $(#[test] fn $case() {})* };\n    }\n"
+                                 "    each!(a, b);\n}\n"),
+    })
+    built = inventory(read(helped))
+    mods = {"::".join(m.path): [(t.filter, t.form) for t in m.tests] for m in built.modules}
+    assert mods["helped"] == [("helped::tests::", frozenset())], mods
+    assert mods["gated"] == [("gated::tests::", frozenset({"b"}))], mods
+    assert mods["deep"] == [("deep::tests::", frozenset())], mods
+    assert mods["made"] == [("made::tests::", frozenset())], mods
+    cases += 1
+
+    # A name a build script sets from features is read as they are, for its member alone.
     gated = ("all", [("test",), ("unset", "wz_x"), ("not", ("unset", "wz_y"))])
-    assert by_feature("wz-a", gated, {("wz-a", "wz_x"): "x"}) == (
-        "all", [("test",), ("feature", "x"), ("not", ("unset", "wz_y"))])
-    assert by_feature("wz-b", gated, {("wz-a", "wz_x"): "x"}) == gated
+    both = ("all", [("feature", "x"), ("feature", "z")])
+    assert by_feature("wz-a", gated, {("wz-a", "wz_x"): both}) == ("all", [("test",), both, ("not", ("unset", "wz_y"))])
+    assert by_feature("wz-b", gated, {("wz-a", "wz_x"): both}) == gated
     cases += 1
 
     # Red if a member named permissive makes a unit without the flag's variable, or one not named

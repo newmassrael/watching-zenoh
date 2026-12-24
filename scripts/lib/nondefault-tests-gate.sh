@@ -286,6 +286,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|pubsub::one_session_time_tests::a_history_clock_set_beside_a_stamping_program_keeps_one_order|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|a_snapshot_is_taken_on_its_period_and_read_as_bytes|\
@@ -323,6 +325,10 @@ Layer C1mq's, presubmit and bounded; a search of the model checker this table wo
     "wz-capi-pico|files::app_transport_doors::link_cause::each_end_of_a_failed_stream_is_told_why_it_went|\
 Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::link_cause::each_end_of_a_failed_datagram_link_is_told_why_it_went|\
+Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::lent::a_sequence_and_a_get_are_received_into_the_places_the_sessions_lend|\
+Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
+    "wz-capi-pico|files::app_transport_doors::lent::receives_that_end_after_the_sessions_and_the_references_give_each_transport_back|\
 Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
     "wz-capi-pico|files::app_transport_doors::time_base::a_dial_the_program_reports_up_later_opens_while_its_time_stands_still|\
 Layer C1mq's, presubmit and bounded; a search of the model checker this table would run again"
@@ -373,13 +379,6 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
     # --ignored; the leg of the target runs the test beside it.
     "wz-capi-pico|allocations_after_open_are_counted_per_operation_family|\
 Layer C1nh's measurement of a process's allocations, run by it with --ignored; this table never passes --ignored"
-    # A session that listens and joins a group on the host's sockets, read in one run of its read
-    # task (`tests::host_group::`, behind `group-host`, `listen`, `query` and `queryable`):
-    # `#[ignore]` because it needs a multicast route on its host. Layer M runs the ignored tests
-    # of `host_group::` with `group-host` alone, a build without the three, so no lane runs this
-    # one yet.
-    "wz-capi-coop|tests::host_group::a_quiet_read_reads_a_face_and_a_group_in_one_run|\
-an ignored test that needs a multicast route on its host; Layer M builds host_group without listen, query and queryable; this table never passes --ignored"
 )
 
 if [[ ${#LEGS[@]} -eq 0 ]]; then

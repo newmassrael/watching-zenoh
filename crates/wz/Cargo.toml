@@ -152,7 +152,7 @@ wz-runtime-core = { path = "../wz-runtime-core", optional = true, default-featur
 wz-runtime-coop = { path = "../wz-runtime-coop", optional = true, default-features = false, features = ["keeps-rest"] }
 # R311y28 — wz-runtime-freertos enters the facade as an optional dep,
 # pulled in by the `platform-freertos` feature (the FreeRTOS cooperative
-# single-task profile seams: FreertosClock over xTaskGetTickCount +
+# single-task profile seams: FreertosClock over the kernel's ticks +
 # FreertosAllocator over heap_4 + FreertosRuntime = CoopRuntime<FreertosClock>).
 # Unlike wz-runtime-coop the runtime axis is orthogonal: this crate brings
 # only the FreeRTOS-specific seams, the deploy composes it with `runtime-coop`.
@@ -275,8 +275,9 @@ codec-hello = ["wz-runtime-tokio?/codec-hello", "wz-capi-coop?/scout-datagram"]
 codec-init-body = ["wz-runtime-tokio?/codec-init-body", "wz-runtime-coop?/codec-init-body"]
 codec-join = ["session-multicast", "wz-runtime-tokio?/codec-join"]
 # R311b — codec-keep-alive forwards to wz-runtime-tokio (and through
-# it to wz-codecs); elision drops the peer-driven lease refresh path
-# along with the wire-mid 0x04 decoder. See §5.12 codec atomic caveat.
+# it to wz-codecs). A build with a unicast session reads a KeepAlive
+# whether it names this or not (the session core's `session-unicast`).
+# See §5.12 codec atomic caveat.
 codec-keep-alive = ["wz-runtime-tokio?/codec-keep-alive", "wz-runtime-coop?/codec-keep-alive"]
 codec-open-body = ["wz-runtime-tokio?/codec-open-body", "wz-runtime-coop?/codec-open-body"]
 # R311h — codec-push forwards wz-runtime-tokio (which pulls

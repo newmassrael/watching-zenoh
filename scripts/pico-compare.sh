@@ -268,8 +268,18 @@ cd "$root" || exit 2
 # cargo's link use it, and a reading states the same compiler on every machine. A machine without it
 # is NOT-MEASURED, never measured with its own cc. Readings and baselines made before the pin were
 # made with the machine's cc and are read again under it. The modes that build nothing do not ask.
+# A pair of counts is read by whatever instrument the machine has (THE PAIR OF COUNTS below): both its arms are built
+# and counted here with one compiler, no figure of it stands beside another machine's, and record.txt names the
+# compiler (cc=). So it takes the pinned one where there is one and this machine's where there is none.
 case "${1:-}" in
     ''|selftest|subprofile-calls|run-text) ;;
+    opcount-pair)
+        if pinned_cc="$(python3 -I "$root/scripts/lib/pinned_cc.py" --exports)"; then
+            eval "$pinned_cc"
+        else
+            echo "pico-compare: both arms of the pair are built with this machine's C compiler, $(cc --version | sed -n 1p)"
+        fi
+        ;;
     *)
         pinned_cc="$(python3 -I "$root/scripts/lib/pinned_cc.py" --exports)" \
             || { echo "pico-compare: NOT-MEASURED, not the pinned C compiler (pinned_cc.py said why above)"; exit 2; }
@@ -2588,8 +2598,10 @@ subprofile_c() {
 # PICO_CMP_OPPROF_BASE and PICO_CMP_OPPROF_COUNT (2000 and 12000), PICO_CMP_OPPROF_GET_BASE and _GET_COUNT (400 and
 # 1200; THE WAITS below), PICO_CMP_OPPROF_OPEN_BASE and _OPEN_COUNT (20 and 120), PICO_CMP_OPPROF_DECL_BASE and
 # _DECL_COUNT (16 and 80). put-batched (op_probe.c), the put in the session's batch window of PICO_CMP_OPPROF_WINDOW
-# (16) puts, is measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. Each run's span
-# begins at one instant every counted
+# (16) puts, is measured only where [ops] names it (OPPROF_NAMED_OPS), its counts whole windows. A span is the same
+# for every operation but open, spread over PICO_CMP_OPPROF_OPEN_SECONDS (180, or PICO_CMP_OPPROF_SECONDS where that
+# is given): zenoh-pico opens and closes a session in one second, so [count] of them end in no shorter span. Each
+# run's span begins at one instant every counted
 # process is given (-a -, scripts/host-bench/bench_window.h) once each has said it is ready, an event and not a
 
 # time: the instant is written to their standard input then, so a slow start of a process under valgrind delays
@@ -2903,6 +2915,14 @@ opprofile_counts() {
         open) echo "${PICO_CMP_OPPROF_OPEN_BASE:-20} ${PICO_CMP_OPPROF_OPEN_COUNT:-120}" ;;
         declare-recv) echo "${PICO_CMP_OPPROF_DECL_BASE:-16} ${PICO_CMP_OPPROF_DECL_COUNT:-80}" ;;
         *) echo "${PICO_CMP_OPPROF_BASE:-2000} ${PICO_CMP_OPPROF_COUNT:-12000}" ;;
+    esac
+}
+
+# opprofile_seconds <op>: the seconds a run of <op> spreads its operations over.
+opprofile_seconds() {
+    case "$1" in
+        open) echo "${PICO_CMP_OPPROF_OPEN_SECONDS:-${PICO_CMP_OPPROF_SECONDS:-180}}" ;;
+        *) echo "${PICO_CMP_OPPROF_SECONDS:-20}" ;;
     esac
 }
 
@@ -3383,10 +3403,12 @@ PY
 }
 
 opprofile() {
-    local ops size="${2:-8}" seconds="${PICO_CMP_OPPROF_SECONDS:-20}"
+    local ops size="${2:-8}" seconds open_seconds
     local guard="${PICO_CMP_OPPROF_GUARD_MS:-1000}" window="${PICO_CMP_OPPROF_WINDOW:-16}"
     local run op variant n base count status=0 list=() counts=() bin last
-    for n in "$size" "$seconds" "$guard" "$window" "${PICO_CMP_OPPROF_TRIES:-3}" \
+    seconds="$(opprofile_seconds put)"
+    open_seconds="$(opprofile_seconds open)"
+    for n in "$size" "$seconds" "$open_seconds" "$guard" "$window" "${PICO_CMP_OPPROF_TRIES:-3}" \
         "${PICO_CMP_OPPROF_READY_S:-60}" "${PICO_CMP_OPPROF_START_MS:-2000}"; do
         [[ "$n" =~ ^[0-9]+$ ]] || { echo "pico-compare: NOT-MEASURED, $n is not a whole number"; exit 2; }
     done
@@ -3461,6 +3483,7 @@ opprofile() {
         echo "get_link=$(opprofile_get_link)"
         for op in "${list[@]}"; do
             echo "counts $op=$(opprofile_counts "$op")"
+            [ "$op" != open ] || echo "seconds open=$open_seconds"
         done
         echo "declares_P=$(opprofile_declare_fns P | paste -sd ' ') declares_W=$(opprofile_declare_fns W | paste -sd ' ')"
         echo "op_cpus=$pub_cpus peer_cpus=$sub_cpus wz_env=${wz_env:-none}"
@@ -3468,7 +3491,7 @@ opprofile() {
         echo "pico_lib=$pico_lib"
         echo "wz=$wz_engine"
     } >"$run/record.txt"
-    echo "instructions per operation over $bench_transport, $size B, ops $ops over $seconds s a run; operation on $pub_cpus, peer on $sub_cpus; wz env: ${wz_env:-none}; wz arm: $wz_engine" \
+    echo "instructions per operation over $bench_transport, $size B, ops $ops over $seconds s a run, an open's over $open_seconds; operation on $pub_cpus, peer on $sub_cpus; wz env: ${wz_env:-none}; wz arm: $wz_engine" \
         | tee -a "$run/report.txt"
     for op in "${list[@]}"; do
         read -r base count <<<"$(opprofile_counts "$op")"
@@ -3477,7 +3500,7 @@ opprofile() {
         [ "$op" = get ] && counts=(0 "$base" "$count")
         for variant in "${OPPROF_ARMS[@]}"; do
             for n in "${counts[@]}"; do
-                opprofile_trial "$op" "$variant" "$n" "$size" "$seconds" "$guard" "$run/$op-$variant-$n"
+                opprofile_trial "$op" "$variant" "$n" "$size" "$(opprofile_seconds "$op")" "$guard" "$run/$op-$variant-$n"
             done
             opprofile_arm "$op" "$variant" "$base" "$count" "$guard" "$run" >"$run/arm.txt" || status=2
             tee -a "$run/report.txt" <"$run/arm.txt"
@@ -4981,6 +5004,17 @@ selftest_group_ops() {
         if opprofile_takes "$op"; then held=taken; else held=refused; fi
         selftest_check "opprofile_takes: over tcp $op is measured" "$held" taken
     done
+    selftest_check "opprofile_seconds: an open has a span of its own, any other operation the run's" \
+        "$(unset PICO_CMP_OPPROF_SECONDS PICO_CMP_OPPROF_OPEN_SECONDS
+            echo "$(opprofile_seconds open)/$(opprofile_seconds put)")" 180/20
+    selftest_check "opprofile_seconds: a span given for every operation is the open's too" \
+        "$(unset PICO_CMP_OPPROF_OPEN_SECONDS
+            PICO_CMP_OPPROF_SECONDS=40
+            echo "$(opprofile_seconds open)/$(opprofile_seconds put)")" 40/40
+    selftest_check "opprofile_seconds: an open's own span is the open's alone" \
+        "$(PICO_CMP_OPPROF_SECONDS=40
+            PICO_CMP_OPPROF_OPEN_SECONDS=240
+            echo "$(opprofile_seconds open)/$(opprofile_seconds put)")" 240/40
     if opprofile_takes ping; then held=taken; else held=refused; fi
     selftest_check "opprofile_takes: an operation op_probe has not is refused" "$held" refused
     if opprofile_queryable_alone get; then held=alone; else held=both; fi

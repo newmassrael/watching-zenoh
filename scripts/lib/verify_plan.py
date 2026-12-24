@@ -199,7 +199,8 @@ UNITS: tuple[Unit, ...] = (
     # a module whose other tests open sockets, which it does not have; a build script's
     # environment; a module of the host's calls the interpreter has). It makes the rest.
     Unit("arena-cells", "wz-session-core", "args",
-         ("--features", "codec-push,codec-request,codec-response,codec-response-final"), lanes=MIRI,
+         ("--features", "codec-push,codec-declare,declare-final,request-query,codec-response,codec-response-final"),
+         lanes=MIRI,
          filters=("key_arena::", "bounded::", "lent_control::", "lent_push::", "lent_request::",
                   "lent_response::", "test_axes::")),
     Unit("arena-cells-fixed", "wz-session-core", "args",
@@ -245,12 +246,10 @@ UNITS: tuple[Unit, ...] = (
     # freeing it, and only a thread back from its sleep takes a handed word. Read by the
     # interpreter on the tests that sleep, wake and hand over across threads.
     Unit("raw-lock", "wz-host-sync", "args", (), lanes=MIRI,
-         filters=("tests::a_contended_release_hands_the_lock_to_its_sleeper",
-                  "tests::a_holder_that_takes_again_at_once_waits_behind_its_sleeper",
+         filters=("interpreted::a_lock_handed_to_its_sleeper_and_taken_again_orders_every_write",
                   "tests::a_sleeper_counts_itself_on_the_lock_and_its_release_wakes_it",
                   "tests::an_uncontended_release_frees_the_word",
-                  "tests::a_waiter_wakes_on_the_notification_and_sees_the_write",
-                  "in_place::tests::a_waiter_on_a_typed_lock_is_counted_and_the_guard_wakes_it")),
+                  "tests::a_waiter_wakes_on_the_notification_and_sees_the_write")),
     # The turn: a record posted while another thread holds it is run by that holder as it lets
     # go, a record pushed as the holder lets go is run by the let-go's second look or the
     # poster's try, and a record's drop waits for its run; the interpreter reads each hand-over

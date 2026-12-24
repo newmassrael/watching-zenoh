@@ -619,7 +619,7 @@ static int check_selection_since_door(void) {
     /* From zero: every row, numbered, with the window to ask next. */
     rc = wz_dissect_live_selection_since(h, "bytes >= 0", 0, &doc);
     CHECK(rc == WZ_DISSECT_OK && doc != NULL, "since from 0 rc=%d", rc);
-    CHECK(strstr(doc, "\"document\":{\"name\":\"selection_since\",\"revision\":7") !=
+    CHECK(strstr(doc, "\"document\":{\"name\":\"selection_since\",\"revision\":8") !=
               NULL,
           "the since document must open with its name and revision: %s", doc);
     CHECK(strstr(doc, "\"continued\":false") != NULL,
@@ -711,7 +711,7 @@ static int check_selection_since_door(void) {
         CHECK(rc == WZ_DISSECT_OK && declaring != NULL,
               "selection_since_declaring rc=%d", rc);
         CHECK(strstr(declaring,
-                     "\"document\":{\"name\":\"selection_since\",\"revision\":7") !=
+                     "\"document\":{\"name\":\"selection_since\",\"revision\":8") !=
                   NULL,
               "the since document under declarations: %s", declaring);
         CHECK(strstr(declaring, "\"continued\":false") != NULL,
@@ -1989,8 +1989,8 @@ static int check_follow_door(void) {
         rc = wz_dissect_live_field_values_since(h, "demo/**=protobuf", "", "1", 0, &doc);
         CHECK(rc == WZ_DISSECT_OK && doc != NULL, "field_values_since rc=%d", rc);
         CHECK(strncmp(doc,
-                      "{\"document\":{\"name\":\"field_values\",\"revision\":6},",
-                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":6},")) ==
+                      "{\"document\":{\"name\":\"field_values\",\"revision\":8},",
+                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":8},")) ==
                   0,
               "the values document opens with its revision: %s", doc);
         wz_dissect_string_free(doc);
@@ -2019,11 +2019,47 @@ static int check_follow_door(void) {
         CHECK(rc == WZ_DISSECT_OK && doc != NULL,
               "field_values_since_window rc=%d", rc);
         CHECK(strncmp(doc,
-                      "{\"document\":{\"name\":\"field_values\",\"revision\":6},",
-                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":6},")) ==
+                      "{\"document\":{\"name\":\"field_values\",\"revision\":8},",
+                      strlen("{\"document\":{\"name\":\"field_values\",\"revision\":8},")) ==
                   0,
               "the windowed door writes the same document: %s", doc);
         wz_dissect_string_free(doc);
+        doc = NULL;
+
+        /* (ABI 74) -- the values asked for by questions that name their keys:
+         * the struct at the offsets the library reads it by, a question without
+         * a path and a key expression that is none refused, a question without
+         * a key taken, and the document at its revision. */
+        {
+            static const wz_dissect_value_question ask[2] = {{"1", NULL},
+                                                             {"2", "demo/**"}};
+            static const wz_dissect_value_question no_path[1] = {{NULL, "demo/a"}};
+            static const wz_dissect_value_question bad_key[1] = {{"1", "demo//a"}};
+            CHECK(sizeof(wz_dissect_value_question) == 2 * sizeof(void *),
+                  "value_question is %zu bytes", sizeof(wz_dissect_value_question));
+            CHECK(offsetof(wz_dissect_value_question, path) == 0,
+                  "value_question path offset");
+            CHECK(offsetof(wz_dissect_value_question, keyexpr) == sizeof(void *),
+                  "value_question keyexpr offset");
+            rc = wz_dissect_live_field_values_asked(NULL, "", "", ask, 2, 16, 0, 3, &doc);
+            CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
+                  "null handle field_values_asked rc=%d", rc);
+            rc = wz_dissect_live_field_values_asked(h, "", "", NULL, 0, 16, 0, 3, &doc);
+            CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
+                  "no question field_values_asked rc=%d", rc);
+            rc = wz_dissect_live_field_values_asked(h, "", "", no_path, 1, 16, 0, 3, &doc);
+            CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
+                  "a question without a path rc=%d", rc);
+            rc = wz_dissect_live_field_values_asked(h, "", "", bad_key, 1, 16, 0, 3, &doc);
+            CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && doc == NULL,
+                  "a question whose key is none rc=%d", rc);
+            rc = wz_dissect_live_field_values_asked(h, "demo/**=protobuf", "", ask, 2, 16,
+                                                    0, 3, &doc);
+            CHECK(rc == WZ_DISSECT_OK && doc != NULL &&
+                      strstr(doc, "\"name\":\"field_values\",\"revision\":8}") != NULL,
+                  "field_values_asked rc=%d", rc);
+            wz_dissect_string_free(doc);
+        }
     }
     /* (ABI 55) -- the row-facts door: each pointer refused when null, a refused
      * declaration text leaves `needed` at 0, a short buffer is written nothing
@@ -2117,11 +2153,30 @@ static int check_follow_door(void) {
             rc = wz_dissect_live_row_facts_since_flagged(NULL, NULL, 0, "", 0, 0, 0, NULL, 0,
                                                          &flagged_needed);
             CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG, "null handle flagged rc=%d", rc);
+            /* (ABI 74) -- the limited door: with no limit it is the flagged
+             * door, byte for byte, and it refuses what that door refuses. */
+            rc = wz_dissect_live_row_facts_since_flagged(h, NULL, 0, "", 0, 0, 0, big,
+                                                         sizeof big, &needed);
+            CHECK(rc == WZ_DISSECT_OK, "row_facts_since_flagged again rc=%d", rc);
+            rc = wz_dissect_live_row_facts_limited(h, NULL, 0, "", 0, 0, 0, 0, flagged,
+                                                   sizeof flagged, &flagged_needed);
+            CHECK(rc == WZ_DISSECT_OK && flagged_needed == needed &&
+                      memcmp(flagged, big, needed) == 0,
+                  "row_facts_limited with no limit rc=%d needed=%zu, %zu before", rc,
+                  flagged_needed, needed);
+            rc = wz_dissect_live_row_facts_limited(h, NULL, 0, "", 0, 0, 0x80000000u, 16,
+                                                   flagged, sizeof flagged, &flagged_needed);
+            CHECK(rc == WZ_DISSECT_ERR_INVALID_ARG && flagged_needed == 0,
+                  "an unknown flag under a limit rc=%d needed=%zu", rc, flagged_needed);
+            rc = wz_dissect_live_row_facts_limited(h, NULL, 0, "", 0, 0, 0, 16, flagged,
+                                                   sizeof flagged, &flagged_needed);
+            CHECK(rc == WZ_DISSECT_OK && flagged_needed > 0 && (flagged[0] >> 5) == 5,
+                  "row_facts_limited rc=%d needed=%zu", rc, flagged_needed);
             /* (ABI 70) Numbered keys: the document named in text, whose last
              * member is the key table, at the revision of the text-key document
              * in `big`, as the header promises. The revision is this consumer's
-             * own literal, as the documents' further down are: 44, where a
-             * message of a transfer gained where that began. */
+             * own literal, as the documents' further down are: 46, where a
+             * value read under a limit gained whether it was cut. */
             rc = wz_dissect_live_row_facts_since_flagged(
                 h, NULL, 0, "", 0, 0,
                 WZ_DISSECT_ROW_FACTS_CHANGED_HEADS | WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS,
@@ -2131,7 +2186,7 @@ static int check_follow_door(void) {
                   flagged_needed);
             {
                 static const unsigned char revision[] = {0x68, 'r', 'e', 'v', 'i', 's',
-                                                         'i',  'o', 'n', 0x18, 44};
+                                                         'i',  'o', 'n', 0x18, 46};
                 static const unsigned char table[] = {0x64, 'k', 'e', 'y', 's'};
                 int text_at = 0, numbered_at = 0, keyed = 0;
                 for (size_t i = 0; i + sizeof revision <= needed; i++) {
@@ -2153,7 +2208,7 @@ static int check_follow_door(void) {
                     }
                 }
                 CHECK(text_at && numbered_at && keyed,
-                      "row facts at revision 44: text keys %d, numbered keys %d, a key "
+                      "row facts at revision 46: text keys %d, numbered keys %d, a key "
                       "table %d",
                       text_at, numbered_at, keyed);
             }
@@ -3364,7 +3419,7 @@ static int check_transport_layout_door(void) {
  * parameter of the fixture. */
 static int check_session_table_doors(void) {
     static const char opening[] =
-        "{\"document\":{\"name\":\"session_table\",\"revision\":18},\"ok\":true,"
+        "{\"document\":{\"name\":\"session_table\",\"revision\":19},\"ok\":true,"
         "\"sessions\":[{\"initiator\":null,\"acceptor\":null,\"link\":\"udp\","
         "\"phase\":\"unseen\",\"encrypted\":\"clear\","
         "\"first_seen_ts_ns\":1000000,\"last_seen_ts_ns\":3000000,"
@@ -3461,9 +3516,9 @@ static int check_session_table_doors(void) {
         rc = wz_dissect_live_session_table_since(h, 0, &since);
         CHECK(rc == WZ_DISSECT_OK && since != NULL, "session_table_since rc=%d", rc);
         CHECK(strncmp(since,
-                      "{\"document\":{\"name\":\"session_table\",\"revision\":18},"
+                      "{\"document\":{\"name\":\"session_table\",\"revision\":19},"
                       "\"ok\":true,\"window\":{\"after_seq\":0,\"through_seq\":",
-                      strlen("{\"document\":{\"name\":\"session_table\",\"revision\":18},"
+                      strlen("{\"document\":{\"name\":\"session_table\",\"revision\":19},"
                              "\"ok\":true,\"window\":{\"after_seq\":0,\"through_seq\":")) == 0,
               "the since document opens with its window: %s", since);
         CHECK(strstr(since, "\"whole\":true},\"sessions\":[{\"row_id\":1,\"change_seq\":1,"
@@ -4728,8 +4783,11 @@ int main(void) {
      * rows, so the narrowed planes count such a record matched or rejected
      * where they counted it undecided. Values move under stationary keys.
      * 30: `dropped_by_limits.caps` gains `stream_bytes_total`, the bytes every
-     * TCP flow keeps together. A key arrives; nothing retires. */
-    revisioned[0].revision = 30;
+     * TCP flow keeps together. A key arrives; nothing retires.
+     * 31: `dropped_by_limits` gains `bodies` and `body_bytes`, what the byte
+     * ceiling took from rows that stay, and the payload plane `retired`. Keys
+     * arrive; nothing retires. */
+    revisioned[0].revision = 31;
     revisioned[0].doc = NULL;
     rc = wz_dissect_pcap_census(pcap, sizeof pcap, &revisioned[0].doc);
     CHECK(rc == WZ_DISSECT_OK, "census rc=%d", rc);
@@ -4764,8 +4822,10 @@ int main(void) {
      * nothing retires.
      * 12: both `sequence` groups gain `reordered`, `unfilled`, `pending` and
      * `untracked`, what became of the SNs the gaps skipped. Keys arrive;
+     * nothing retires.
+     * 13: `dropped_by_limits` gains `bodies` and `body_bytes`. Keys arrive;
      * nothing retires. */
-    revisioned[1].revision = 12;
+    revisioned[1].revision = 13;
     revisioned[1].doc = NULL;
     rc = wz_dissect_pcap_summary(pcap, sizeof pcap, &revisioned[1].doc);
     CHECK(rc == WZ_DISSECT_OK, "summary rc=%d", rc);
@@ -5118,8 +5178,12 @@ int main(void) {
      * `answered_as`, `offer_seen` and its transfer's target key. Keys and
      * words arrive; nothing retires.
      * 103: a `segment` and a `transfer_message` gain `begun`, and the
-     * second `transfer_row`. Keys arrive; nothing retires. */
-    revisioned[2].revision = 103;
+     * second `transfer_row`. Keys arrive; nothing retires.
+     * 104: `dropped_by_limits` gains `bodies` and `body_bytes`, and a row
+     * with no walk `declined_by`. Keys arrive; nothing retires.
+     * 105: a value of a payload read under a limit gains `cut`, beside its
+     * `whole_bytes`. A key arrives; nothing retires. */
+    revisioned[2].revision = 105;
     revisioned[2].doc = NULL;
     rc = wz_dissect_pcap_fields(pcap, sizeof pcap, 0, &revisioned[2].doc);
     CHECK(rc == WZ_DISSECT_OK, "fields rc=%d", rc);
@@ -5156,8 +5220,10 @@ int main(void) {
      * was told are gone. A group arrives; nothing retires.
      * 8: that group gains `segments`, `segment_bytes`, `records`,
      * `stream_bytes` and `plaintext_bytes`, what went with them that is not a
-     * message. Keys arrive; nothing retires. */
-    revisioned[4].revision = 8;
+     * message. Keys arrive; nothing retires.
+     * 9: `dropped_by_limits` gains `bodies` and `body_bytes`. Keys arrive;
+     * nothing retires. */
+    revisioned[4].revision = 9;
     revisioned[4].doc = NULL;
     {
         wz_dissect_live *retained = NULL;
@@ -5176,8 +5242,10 @@ int main(void) {
      * `link_type_interfaces`; 6 on the summary's move to 10, `caps` gaining
      * `chain_bytes`; 7 on the summary's move to 11, `caps` gaining
      * `stream_bytes_total`; 8 on the summary's move to 12, the sequence
-     * groups gaining `reordered`, `unfilled`, `pending` and `untracked`. */
-    revisioned[5].revision = 8;
+     * groups gaining `reordered`, `unfilled`, `pending` and `untracked`; 9 on
+     * the summary's move to 13, `dropped_by_limits` gaining `bodies` and
+     * `body_bytes`. */
+    revisioned[5].revision = 9;
     revisioned[5].doc = NULL;
     {
         wz_dissect_live *healthy = NULL;
@@ -5310,9 +5378,11 @@ int main(void) {
      * 17: `dropped_by_limits.caps` gains `stream_bytes_total`. A key arrives;
      * nothing retires.
      * 18: the since door's document: `window`, each row's `row_id` and
-     * `change_seq`, and `gone`. Keys arrive; nothing retires. */
+     * `change_seq`, and `gone`. Keys arrive; nothing retires.
+     * 19: `dropped_by_limits` gains `bodies` and `body_bytes`. Keys arrive;
+     * nothing retires. */
     revisioned[12].name = "session_table";
-    revisioned[12].revision = 18;
+    revisioned[12].revision = 19;
     revisioned[12].doc = NULL;
     rc = wz_dissect_pcap_session_table((const unsigned char *)"not a capture", 13,
                                        WZ_DISSECT_LIMITS_NONE,
@@ -5442,9 +5512,12 @@ int main(void) {
      * 6: `dropped_by_limits.caps` gains `chain_bytes`. A key arrives; nothing
      * retires.
      * 7: `dropped_by_limits.caps` gains `stream_bytes_total`. A key arrives;
-     * nothing retires. */
+     * nothing retires.
+     * 8: `dropped_by_limits` gains `bodies` and `body_bytes`, and an
+     * `undecided` row `undecided_by` where its body was let go of. Keys
+     * arrive; nothing retires. */
     revisioned[18].name = "selection_since";
-    revisioned[18].revision = 7;
+    revisioned[18].revision = 8;
     revisioned[18].doc = NULL;
     {
         wz_dissect_live *quiet = NULL;
@@ -5554,9 +5627,11 @@ int main(void) {
      * 3: a receiver gains `ended_as`, `reopened` and `offer_seen`, which the
      * row gains too. Keys and words arrive; nothing retires.
      * 4: `ended_as` widens by `not_received`. No key arrives; nothing retires.
-     * 5: a row gains `transfer_row`. A key arrives; nothing retires. */
+     * 5: a row gains `transfer_row`. A key arrives; nothing retires.
+     * 6: `dropped_by_limits` gains `bodies` and `body_bytes`. Keys arrive;
+     * nothing retires. */
     revisioned[22].name = "transfers";
-    revisioned[22].revision = 5;
+    revisioned[22].revision = 6;
     revisioned[22].doc = NULL;
     rc = wz_dissect_pcap_transfers(pcap, sizeof pcap, "", WZ_DISSECT_LIMITS_NONE,
                                    NULL, 0, &revisioned[22].doc);

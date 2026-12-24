@@ -371,7 +371,7 @@ pub fn parse_listen_locator(endpoint: &str) -> Result<Locator, DialRefused> {
     parse_endpoint::<true>(endpoint, true, true)
 }
 
-/// The text of `endpoint` its one reading reads (`reading`), by the build's rule: the whole text
+/// The text of `endpoint`, of which `view` is the reading, its link reads (`reading`), by the build's rule: the whole text
 /// under zenoh's, which reads every pair, and under zenoh-pico's the text up to the end of the last
 /// `#config` pair its link reads, its metadata with it
 /// (`wz_session_core::locator_grammar::read_extent`), so a reader of the same rule reads the same
@@ -379,23 +379,19 @@ pub fn parse_listen_locator(endpoint: &str) -> Result<Locator, DialRefused> {
 /// bound of a locator's text is held to. `None` for a text whose form the rule refuses, its
 /// metadata or its config, which names no link ([`DialRefused::BadAddress`]); a text of a scheme
 /// whose link reads no key here is its own.
-pub fn endpoint_extent(endpoint: &str) -> Option<&str> {
+pub fn endpoint_extent<'a>(endpoint: &'a str, view: &EndpointView<'a>) -> Option<&'a str> {
     // A `dtls/` link's config is its pre-shared key, which the host takes off and reads apart:
     // the engine is handed the locator alone under either rule, and a config of a form the rule
     // refuses names no link.
     #[cfg(feature = "dtls")]
-    {
-        let view = read_endpoint(endpoint);
-        if view.scheme == Scheme::Dtls {
-            let read = config_extent(view.config, TLS_PSK_KEYS, PairRule::OF_THE_BUILD);
-            let refused = read.malformed && PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop;
-            return (!refused).then_some(view.locator);
-        }
+    if view.scheme == Scheme::Dtls {
+        let read = config_extent(view.config, TLS_PSK_KEYS, PairRule::OF_THE_BUILD);
+        let refused = read.malformed && PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop;
+        return (!refused).then_some(view.locator);
     }
     if PairRule::OF_THE_BUILD.unknown == UnknownKey::PassOver {
         return Some(endpoint);
     }
-    let view = read_endpoint(endpoint);
     let Some(keys) = config_keys_of(view.scheme) else {
         return Some(endpoint);
     };
@@ -406,14 +402,13 @@ pub fn endpoint_extent(endpoint: &str) -> Option<&str> {
     Some(read_extent(endpoint, view.config, read.taken))
 }
 
-/// The address of a `tls/` endpoint whose transport is `dtls`
+/// The address of the `tls/` endpoint `view` is the reading of, whose transport is `dtls`
 /// (`wz_session_core::locator_grammar::TRANSPORT_KEY`): the link it names is the `dtls/` one of
 /// that address, whose text the engine keeps in place of the `tls/` one, so the endpoint's key is
 /// found by it. Its config is read as a `tls/` link's material is, by the build's rule. `None` for
 /// any other text, one whose transport is `tls` or none among them.
 #[cfg(feature = "dtls")]
-pub fn dtls_address_of_tls(endpoint: &str) -> Option<&str> {
-    let view = read_endpoint(endpoint);
+pub fn dtls_address_of_tls<'a>(view: &EndpointView<'a>) -> Option<&'a str> {
     if view.scheme != Scheme::Tls {
         return None;
     }
@@ -646,7 +641,7 @@ fn read_by_stop<'a>(
 /// with `link-settings` the batch of the endpoint's links and whether they batch at all on
 /// every link here but a QUIC one, whose reader takes its own (`quic_reads_config`). The batch
 /// is judged by the open before a link reads its text, and read by the link's statement
-/// (`LinkSettings::with_endpoint_config`). Under zenoh-pico's
+/// (`LinkSettings::read_endpoint_config`). Under zenoh-pico's
 /// rule the keys of pico's own links too, which its reading reads past to the keys after them: a
 /// `udp/` link's interface and groups, and a `tls/` link's material and pre-shared key, read with
 /// the session's apart from the text (`wz_session_core::endpoint::Scheme::pico_config_keys`).
@@ -692,7 +687,7 @@ fn link_keys(link: NamedLink, opens: bool) -> LinkKeys {
 
 /// The keys of a `#config` span every link's statement reads of its endpoint, whatever its scheme:
 /// with `link-settings` the batch of the endpoint's links and whether they batch at all, and with
-/// `link-times` the waits and times of its links (`LinkSettings::with_endpoint_config`).
+/// `link-times` the waits and times of its links (`LinkSettings::read_endpoint_config`).
 fn statement_keys() -> LinkKeys {
     let batches = if cfg!(feature = "link-settings") {
         BATCH_KEYS
@@ -983,7 +978,7 @@ fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriag
 
 /// Whether this build reads a `quic/` text's `#config` span of these keys: with `link-settings`
 /// the batch of the endpoint's links and whether they batch at all, which the open judged and the
-/// link's statement reads (`LinkSettings::with_endpoint_config`), as on every other link here.
+/// link's statement reads (`LinkSettings::read_endpoint_config`), as on every other link here.
 /// No other key: the link's TLS material reaches the dial apart from the text.
 #[cfg(feature = "quic")]
 fn quic_reads_config(config: &str) -> bool {
@@ -1179,7 +1174,7 @@ mod tests {
             ("dtls/127.0.0.1:7448#transport=dtls", None),
             ("udp/127.0.0.1:7448#transport=dtls", None),
         ] {
-            std::assert_eq!(dtls_address_of_tls(endpoint), address, "{endpoint}");
+            std::assert_eq!(dtls_address_of_tls(&read_endpoint(endpoint)), address, "{endpoint}");
         }
     }
 
@@ -2299,7 +2294,11 @@ mod tests {
                 "tcp/127.0.0.1:7447#tout",
                 "tcp/127.0.0.1:7447#",
             ] {
-                std::assert_eq!(endpoint_extent(text), Some(text), "{text}");
+                std::assert_eq!(
+                    endpoint_extent(text, &read_endpoint(text)),
+                    Some(text),
+                    "{text}"
+                );
             }
             return;
         }
@@ -2327,7 +2326,11 @@ mod tests {
             ),
             ("vsock/3:7447#x=1", "vsock/3:7447#x=1"),
         ] {
-            std::assert_eq!(endpoint_extent(text), Some(kept), "{text}");
+            std::assert_eq!(
+                endpoint_extent(text, &read_endpoint(text)),
+                Some(kept),
+                "{text}"
+            );
             // What is kept reads as the text it was kept of.
             std::assert_eq!(parse_locator(kept), parse_locator(text), "{text}");
         }
@@ -2337,7 +2340,7 @@ mod tests {
             #[cfg(not(feature = "endpoint-metadata"))]
             "tcp/127.0.0.1:7447?junk",
         ] {
-            std::assert_eq!(endpoint_extent(text), None, "{text}");
+            std::assert_eq!(endpoint_extent(text, &read_endpoint(text)), None, "{text}");
         }
     }
 

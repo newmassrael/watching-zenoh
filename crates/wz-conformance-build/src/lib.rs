@@ -729,7 +729,13 @@ mod tests {
     #[test]
     fn a_stated_limit_and_policy_are_read_and_change_the_digest() {
         let (limit_id, limit_env, default) = items::LIMITS[0];
-        let (policy_id, policy_env, values, upstream) = items::POLICIES[0];
+        // One no capability carries: the build stated here has none, and is refused another value of
+        // a policy that turns one on
+        // (`a_carried_policy_turned_on_without_its_capability_is_refused`).
+        let &(policy_id, policy_env, values, upstream) = items::POLICIES
+            .iter()
+            .find(|(_, env, _, _)| items::CARRIED.iter().all(|(carried, _)| carried != env))
+            .expect("a policy no capability carries");
         let other = *values
             .iter()
             .find(|v| **v != upstream)

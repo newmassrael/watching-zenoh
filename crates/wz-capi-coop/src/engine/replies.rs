@@ -16,7 +16,7 @@
 //! which waits for this delivery; a read from a callback reads nothing; and the frame is the
 //! pump's, which the read holds through the delivery (`pinned`).
 
-use super::pinned::Walk;
+use super::pinned::GetHand;
 use super::*;
 use wz_capi_port::EngineCallbacks;
 
@@ -29,8 +29,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Hand the reply of the Response `record` of face `face` lends, under `held`, to the get it
     /// answers: read where its frame lies (or into its owned projection, for one the lent form
     /// does not represent), admitted to the get's row under the lock, and handed to its callback
-    /// by the call that admission began once the lock is let go of, by the one hand-out
-    /// (`Session::call_pinned`), a reply reaching one get's row at most. The face is looked up once for
+    /// by the call that admission began once the lock is let go of, by the one body of a get's call
+    /// (`Session::call_get`), a reply reaching one get's row at most. The face is looked up once for
     /// the read and the admission (`Dispatch::reply_face`). A face the face table no longer holds,
     /// and a record that is no Response, hand nothing.
     // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
@@ -88,34 +88,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(held);
         // A read a callback makes reads nothing, so no record is handed out inside the call.
         if let Some(call) = call {
-            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
+            self.call_get(GetHand::Reply(&reply, call));
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }
     }
 
     /// Hand the alive token at `keyexpr`, claimed under `held` for the pending liveliness get
-    /// `interest_id` of face `face`, to that get, as a peer's reply is handed
+    /// `get`, asked of face `face` under `interest_id`, to that get, as a peer's reply is handed
     /// (`Self::hand_reply`): admitted to the snapshot's row under the lock, and handed to its
     /// callback by the call that admission began once the lock is let go of.
+    // Out of line, as `Self::hand_peer_token` is.
     #[cfg(feature = "liveliness-get")]
+    #[inline(never)]
     pub(super) fn hand_token(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
         face: HeldFace,
-        interest_id: u64,
+        (interest_id, get): (
+            wz_session_core::wire_id::InterestId,
+            wz_session_core::session_tables::PendingGetHandle,
+        ),
         keyexpr: &str,
     ) {
-        let reply = token_reply(interest_id, keyexpr);
+        let reply = token_reply(u64::from(interest_id), keyexpr);
         #[cfg(feature = "link-peer")]
         let reply = ReplyRef {
             link_peer: link_peer_of(&held.0.faces, face),
             ..reply
         };
-        let call = held.0.hand().admit_token(face, interest_id, &reply);
+        let call = held.0.hand().admit_token(get, face.at(), &reply);
         drop(held);
         if let Some(call) = call {
-            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
+            self.call_get(GetHand::Reply(&reply, call));
             #[cfg(test)]
             self.takes.pinned_replies.fetch_add(1, Ordering::Relaxed);
         }

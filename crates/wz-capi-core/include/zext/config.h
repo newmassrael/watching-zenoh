@@ -236,7 +236,10 @@ zext_config_apply_file(z_loaned_config_t *config, const char *path);
  * instances (INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE), the slots of its
  * event log (EVENT_RING_SLOTS, with the event-ring capability) and the places
  * of its clock registry (CLOCK_SOURCES, with the clock-source capability).
- * Each is at most the build's value, which sizes what the build reserves; a
+ * Each is at most the build's value, which sizes what the build reserves. It
+ * also states the bound of the node clock the process's sessions stamp with
+ * (CLOCK_MAX_FORWARD_STEP_MS, in milliseconds, any value of the build's
+ * domain): the environment variable UHLC_MAX_DELTA_MS does not move it. A
  * limit the document does not state keeps the build's value, and a second
  * call replaces the first. Requires: the config-document capability. Since
  * revision @abi-revision(zext-final-form).

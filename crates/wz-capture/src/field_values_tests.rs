@@ -76,7 +76,8 @@ fn ask<'a>(
         declarations,
         selector,
         filter,
-        paths,
+        asked: paths.into(),
+        limit: crate::value_limit::ValueLimit::NONE,
         after_seq,
         through_seq,
     }
@@ -527,6 +528,10 @@ pub(crate) fn documents_for_the_gates() -> Vec<String> {
     docs.push(encoding_chosen_document());
     // Revision 6 — the pieces of described transfers.
     docs.push(crate::transfer_row_tests::values_document_for_the_gates());
+    // Revision 7 — a payload let go of before the walk.
+    docs.push(crate::let_go_tests::values_document_for_the_gates());
+    // Revision 8 — a value cut at a limit.
+    docs.push(crate::value_limit_tests::values_document_for_the_gates());
     docs
 }
 

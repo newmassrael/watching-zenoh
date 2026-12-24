@@ -27,7 +27,8 @@ use crate::keyexpr_match::KeyFacts;
 use crate::query_mode::QueryTarget;
 use crate::query_sink::QueryRef;
 use crate::sample::{QosLevel, SourceInfo};
-use crate::wire_id::{EntityId, RequestId};
+use crate::session_tables::PinPlace;
+use crate::wire_id::RequestId;
 
 use super::QueryableRef;
 #[cfg(all(feature = "query-get", feature = "carries-local-queryable"))]
@@ -85,11 +86,8 @@ pub struct PinnedQuery<'q> {
     /// through no face.
     #[cfg(feature = "carries-local-queryable")]
     pub(super) own: bool,
-    /// The place in the queryables' table the walk goes on from.
-    pub(super) next: usize,
-    /// The last entity id a queryable the walk reaches holds, set where a pin first stopped at a
-    /// full room (`SessionTables::pin`): `EntityId::MAX`, which passes no row, until then.
-    pub(super) fence: EntityId,
+    /// Where the walk of the queryables stands between its pins (`SessionTables::pin`).
+    pub(super) place: PinPlace,
 }
 
 impl PinnedQuery<'_> {
@@ -101,11 +99,6 @@ impl PinnedQuery<'_> {
     /// The query's QoS, which its replies and its Final carry.
     pub fn qos(&self) -> QosLevel {
         self.qos
-    }
-
-    /// The place in the queryables' table the walk goes on from.
-    pub(crate) fn reached_from(&self) -> usize {
-        self.next
     }
 
     /// Whether the session itself asks the query: never in a build whose own gets ask none of its
@@ -129,22 +122,9 @@ impl PinnedQuery<'_> {
         row.reaches(self.keyexpr, self.facts, heard, self.target)
     }
 
-    /// The walk goes on from `place` of the queryables' table.
-    pub(crate) fn resume_at(&mut self, place: usize) {
-        self.next = place;
-    }
-
-    /// The last entity id a queryable the walk reaches holds.
-    pub(crate) fn fence(&self) -> EntityId {
-        self.fence
-    }
-
-    /// Fence the walk at `given`, the last entity id the tables handed out, where it is not
-    /// fenced yet.
-    pub(crate) fn fence_at(&mut self, given: EntityId) {
-        if self.fence == EntityId::MAX {
-            self.fence = given;
-        }
+    /// Where the walk of the queryables stands.
+    pub(crate) fn place(&mut self) -> &mut PinPlace {
+        &mut self.place
     }
 
     /// The query as each queryable it reaches is shown it: the record the fan-out of a dispatch
@@ -193,6 +173,10 @@ pub struct QueryRoom {
 pub fn project_request(record: &crate::driver_loop::InPlaceRecord<'_, '_>) -> Option<RequestOwned> {
     #[cfg(not(feature = "rx-lent-only"))]
     {
+        #[cfg(wz_asked_requests)]
+        if let Some(ask) = record.asked() {
+            return super::in_place::project_request(&ask.read_again()?.view);
+        }
         super::in_place::project_request(record.request()?)
     }
     #[cfg(feature = "rx-lent-only")]
@@ -268,7 +252,7 @@ impl QueryPeer {
             value,
             attachment,
         } = room;
-        let keyexpr = match resolve_wireexpr_into(&request.keyexpr.body, spaces, composed) {
+        let keyexpr = match resolve_wireexpr_into(&request.keyexpr.body, spaces, composed.into()) {
             Ok(keyexpr) => keyexpr,
             // Past the bounded buffer the key is still routed, composed as a string of its own.
             Err(KeyexprPastBound) => {
@@ -348,8 +332,7 @@ impl QueryPeer {
             face: self.face,
             #[cfg(feature = "carries-local-queryable")]
             own: false,
-            next: 0,
-            fence: EntityId::MAX,
+            place: PinPlace::START,
         })
     }
 }
@@ -406,8 +389,7 @@ impl QueryAsk<'_> {
             ts_stack: self.own_ts_stack.cloned(),
             face: crate::link_restriction::FaceLink::UNNAMED,
             own: true,
-            next: 0,
-            fence: EntityId::MAX,
+            place: PinPlace::START,
         })
     }
 }
@@ -569,16 +551,17 @@ mod tests {
         );
     }
 
-    /// A query's pin takes, in one hold and in the table's order, every queryable it reaches:
-    /// with room for two calls of the three rows on its key it pins the first two and leaves the
-    /// walk at the third, which the next pin begins with, a row declared since at a later place
-    /// with it; a pin from the table's end takes nothing. The CONTROL is the row on another key,
-    /// which no pin takes. Turned red by a pin that stops at the first row reached (the walk of
-    /// one call at a time), by one that leaves the walk past the row it had no room for, or by one
-    /// that takes a row the query does not reach. The last pin is made into rows written only as
+    /// The pins of one query's walk take, in the table's order, every queryable the query reached
+    /// where the first pin stopped: with room for two calls of the three rows on its key that pin
+    /// takes the first two and leaves the walk at the third, which the next pin takes, passing a
+    /// row declared since; a pin from the table's end takes nothing. The CONTROL is the row on
+    /// another key, which no pin takes. Turned red by a pin that stops at the first row reached
+    /// (the walk of one call at a time), by one that leaves the walk past the row it had no room
+    /// for, by one that takes a row the query does not reach, or by a walk not fenced where its
+    /// first pin stopped (`SessionTables::pin`). The last pin is made into rows written only as
     /// calls are put (`bounded::PinnedCalls`), the engine's room: it takes the same rows.
     #[test]
-    fn a_querys_pin_takes_every_queryable_it_reaches_in_one_hold() {
+    fn a_walk_of_pins_takes_every_queryable_the_first_saw_and_none_declared_since() {
         use crate::bounded::{BoundedVec, Static};
         use crate::locality::Locality;
         use crate::session_tables::{KeyForm, PinReach};
@@ -624,8 +607,8 @@ mod tests {
         );
         assert_eq!(
             rest.iter().copied().collect::<alloc::vec::Vec<_>>(),
-            [4, 5],
-            "the next pin begins with the row the first had no room for"
+            [4],
+            "the next pin takes the row the first had no room for and passes the one declared since"
         );
         let mut none = BoundedVec::<u32, 4, Static>::new_static();
         assert!(

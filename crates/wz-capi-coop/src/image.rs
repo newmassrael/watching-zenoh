@@ -4,10 +4,11 @@
 //! The session's image: the one block an open takes ([`take`], [`take_with_arena`]), holding at
 //! its start the count its holders keep it by, then the session's state, zero in every byte as
 //! taken (`ZeroEmpty`), then the place its engine is written in; where the build fixes the
-//! session's shape, the rows of what the build sizes beside the state follow on a span's alignment
-//! (the application's half's, whose bytes are a constant of its callback set), and after them the
-//! arena of what the open sizes at run time. A size the build knows lies in the image's own
-//! layout; the arena's plan holds only what the open's config sizes.
+//! session's shape, the arena of what the open sizes at run time follows on a span's alignment,
+//! and after it the rows of what the build sizes beside the state (the application's half's, whose
+//! bytes are a constant of its callback set) and the blocks of the session's keys. An open writes
+//! none of those, so what it writes lies together at the block's start. A size the build knows lies in the image's own layout; the
+//! arena's plan holds only what the open's config sizes.
 //!
 //! One body reserves every image (`take_block`) and one gives it back (`give`), over a size
 //! and an alignment, so each shape of image adds a typed shell and no copy of either: the pattern
@@ -77,9 +78,9 @@ unsafe fn give(kept: NonNull<Kept>) {
 /// space or the memory has none to give, naming the bytes it asked for. Out of line and generic
 /// over nothing: every image is reserved by this one body.
 ///
-/// With `rows_late`, the bytes into the block where the rows its owner commits itself start, a
-/// memory that commits its pages in parts is asked for what lies before them and after the head
-/// alone: the rows wait for their owner's walk (`ImageState::late`).
+/// With `rows_late`, the bytes into the tail where the rows its owner commits itself start, to the
+/// block's end, a memory that commits its pages in parts is asked for what lies before them alone:
+/// the rows wait for their owner's walk (`ImageState::late`).
 #[inline(never)]
 fn take_block(
     head: Layout,
@@ -116,11 +117,10 @@ fn take_block(
             "a memory that commits its pages in parts gives them zero"
         );
         // SAFETY: the door is the memory's that gave the block, which is on a page and holds the
-        // layout; a refusal gives it back once, nothing having been written in it.
+        // layout, the rows at its end; a refusal gives it back once, nothing having been written in
+        // it.
         unsafe {
-            let whole =
-                commit_span(door, base, 0, rows_at) && commit_span(door, base, at, layout.size());
-            if !whole {
+            if !commit_span(door, base, 0, at.saturating_add(rows_at)) {
                 memory.release(base, layout);
                 return Err(ArenaRefused::NoMemory { bytes: asked });
             }
@@ -151,7 +151,7 @@ pub(crate) struct Taken<S: ZeroEmpty, E> {
 }
 
 /// What `take_with_arena` answers: the image as it was taken, where its rows start, and the arena
-/// after them.
+/// before them.
 #[cfg(not(wz_on_use))]
 type TakenWithArena<S, E> = (Taken<S, E>, NonNull<u8>, ImageTail);
 
@@ -192,13 +192,13 @@ pub(crate) fn parts_of<S: ZeroEmpty, E: RetiresFirst>() -> (usize, usize, usize)
     )
 }
 
-/// The image of the state `S` and the engine `E`, `rows` bytes of rows after its head and an
-/// arena of `bytes` after them, taken from `memory` as one block: the one block of a session whose
-/// shape the build fixes, and where its rows start ([`with_rows`]). The rows are the bytes the
-/// build sizes beside the state, a constant of the caller's, so the block's layout folds to one
-/// and the open lends them nothing. Where the memory does not give zero, the rows are zeroed with
-/// the head: a cost at run time alone, as their owner writes each row before it reads it. Refused
-/// as [`take`] is, the bytes named being the whole block's.
+/// The image of the state `S` and the engine `E`, an arena of `bytes` after its head and `rows`
+/// bytes of rows after that, taken from `memory` as one block: the one block of a session whose
+/// shape the build fixes, and where its rows start. The rows are the bytes the build sizes beside
+/// the state and the keys' blocks, as the memory gave them, zero or not: their owner writes
+/// each row before it reads it. The open writes none, so they lie past everything it does write.
+/// `bytes`, a plan's sum, are whole spans. Refused as [`take`] is, the bytes named being the whole
+/// block's.
 ///
 /// With `late`, a memory that commits its pages in parts leaves the rows' to the owner, who walks
 /// them before it writes one (`ImageState::late`).
@@ -210,57 +210,60 @@ pub(crate) fn take_with_arena<S: ZeroEmpty, E: RetiresFirst>(
     #[cfg(wz_rows_late)] late: bool,
     memory: &'static dyn ArenaMemory,
 ) -> Result<TakenWithArena<S, E>, ArenaRefused> {
-    let (head, rows_at) =
-        with_rows(Layout::new::<ImageHead<S, E>>(), rows).ok_or(ArenaRefused::TooLarge)?;
+    debug_assert!(
+        rows == 0 || bytes.is_multiple_of(ARENA_ALIGN),
+        "the rows start on a span"
+    );
     let (base, tail) = take_tail(
-        head,
+        Layout::new::<ImageHead<S, E>>(),
         bytes,
+        rows,
         #[cfg(wz_rows_late)]
-        late.then_some(rows_at),
+        late.then_some(bytes),
         memory,
     )?;
-    // SAFETY: the rows start `rows_at` bytes into the block, inside the head's layout it was
-    // reserved with (`with_rows`).
-    let rows = unsafe { NonNull::new_unchecked(base.as_ptr().add(rows_at)) };
+    // SAFETY: the rows start past the arena's `bytes`, inside the block that holds both.
+    let rows = unsafe { NonNull::new_unchecked(tail.at.as_ptr().add(bytes)) };
     // SAFETY: as `take`'s.
     Ok((unsafe { taken(base.cast()) }, rows, tail))
 }
 
+/// How far into the block of an image of `S` and `E` its arena starts ([`take_with_arena`]).
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "listen",
+    wz_links_lent,
+    any(target_os = "linux", target_os = "android")
+))]
+pub(crate) const fn arena_at<S, E>() -> usize {
+    match Arena::span(core::mem::size_of::<ImageHead<S, E>>()) {
+        Some(at) => at,
+        // No layout is as long as the address space, whose block no memory gives.
+        None => 0,
+    }
+}
+
 /// The layout of the block [`take_with_arena`] takes for an image of `S` and `E` with `rows` bytes
-/// of rows and an arena of `bytes` after them, laid as `take_block` lays it: what a memory that lays
-/// its blocks out when the build is compiled (`crate::arena::StaticBlocks`) sizes a block by. `None`
+/// of rows after an arena of `bytes`, laid as `take_block` lays it: what a memory that lays its
+/// blocks out when the build is compiled (`crate::arena::StaticBlocks`) sizes a block by. `None`
 /// past the address space.
 #[cfg(not(wz_on_use))]
 pub(crate) const fn block_layout<S, E>(rows: usize, bytes: usize) -> Option<Layout> {
-    let Some((head, _)) = with_rows(Layout::new::<ImageHead<S, E>>(), rows) else {
+    let head = Layout::new::<ImageHead<S, E>>();
+    let Some(at) = Arena::span(head.size()) else {
         return None;
     };
-    // At least one span, as `take_block` asks, after the head on a span's alignment.
+    let Some(bytes) = rows.checked_add(bytes) else {
+        return None;
+    };
+    // At least one span, as `take_block` asks.
     let tail = if bytes > ARENA_ALIGN {
         bytes
     } else {
         ARENA_ALIGN
     };
-    let Some(at) = head.size().checked_next_multiple_of(ARENA_ALIGN) else {
-        return None;
-    };
     let Some(size) = at.checked_add(tail) else {
-        return None;
-    };
-    match Layout::from_size_align(size, head.align()) {
-        Ok(layout) => Some(layout),
-        Err(_) => None,
-    }
-}
-
-/// The layout of `head` with `rows` bytes after it on a span's alignment, and the offset the rows
-/// start at: on [`ARENA_ALIGN`], as every span of an arena does. `None` past the address space.
-#[cfg(not(wz_on_use))]
-const fn with_rows(head: Layout, rows: usize) -> Option<(Layout, usize)> {
-    let Some(at) = Arena::span(head.size()) else {
-        return None;
-    };
-    let Some(size) = at.checked_add(rows) else {
         return None;
     };
     let align = if head.align() > ARENA_ALIGN {
@@ -269,24 +272,26 @@ const fn with_rows(head: Layout, rows: usize) -> Option<(Layout, usize)> {
         ARENA_ALIGN
     };
     match Layout::from_size_align(size, align) {
-        Ok(layout) => Some((layout, at)),
+        Ok(layout) => Some(layout),
         Err(_) => None,
     }
 }
 
-/// A block of `head`'s layout and an arena of `bytes` after it ([`take_block`]), and the
-/// arena with a count of the block of its own. Out of line, as `take_block` is.
+/// A block of `head`'s layout, an arena of `bytes` after it and `rows` bytes past that
+/// ([`take_block`]), and the arena with a count of the block of its own. Out of line, as
+/// `take_block` is.
 #[cfg(not(wz_on_use))]
 #[inline(never)]
 fn take_tail(
     head: Layout,
     bytes: usize,
+    rows: usize,
     #[cfg(wz_rows_late)] rows_late: Option<usize>,
     memory: &'static dyn ArenaMemory,
 ) -> Result<(NonNull<u8>, ImageTail), ArenaRefused> {
     let (base, at) = take_block(
         head,
-        Some(bytes),
+        Some(bytes.checked_add(rows).ok_or(ArenaRefused::TooLarge)?),
         #[cfg(wz_rows_late)]
         rows_late,
         memory,
@@ -685,10 +690,10 @@ mod tests {
     }
 
     /// An image a memory has no room for is refused with the bytes it asked for, the whole
-    /// block's (the image's, its rows and the arena after them, each on a span's alignment, where
-    /// there are some), and one past the address space as too large, having taken nothing. Turned
-    /// red by a refusal that names the arena's bytes alone, the head's alone, or leaves the rows
-    /// out.
+    /// block's (the image's, the arena after it and its rows after that, each on a span's
+    /// alignment, where there are some), and one past the address space as too large, having taken
+    /// nothing. Turned red by a refusal that names the arena's bytes alone, the head's alone, or
+    /// leaves the rows out.
     #[test]
     fn an_image_the_memory_refuses_names_the_whole_blocks_bytes() {
         let head = core::mem::size_of::<ImageHead<State, Engine>>();
@@ -704,9 +709,9 @@ mod tests {
                 Some(ArenaRefused::NoMemory { bytes: span + 100 })
             );
             assert_eq!(
-                rowed::<State, Engine>(40, 100, &NoMemory).err(),
+                rowed::<State, Engine>(40, 96, &NoMemory).err(),
                 Some(ArenaRefused::NoMemory {
-                    bytes: span + 48 + 100
+                    bytes: span + 96 + 40
                 })
             );
             assert_eq!(
@@ -714,7 +719,7 @@ mod tests {
                 Some(ArenaRefused::TooLarge)
             );
             assert_eq!(
-                rowed::<State, Engine>(usize::MAX, 100, &NoMemory).err(),
+                rowed::<State, Engine>(usize::MAX, 96, &NoMemory).err(),
                 Some(ArenaRefused::TooLarge)
             );
         }
@@ -729,13 +734,13 @@ mod tests {
         unsafe { core::slice::from_raw_parts(at.as_ptr(), bytes) }
     }
 
-    /// The rows and then the arena of a session whose shape the build fixes follow its image's
-    /// head in the one block, each on a span's alignment, the rows zeroed with the head where the
-    /// memory gives no zero and the arena written by none of the take, and the arena keeps the
-    /// block while it is held: the block goes back, whole, after the state's owner, the engine's
-    /// claim and the arena have all let go. Turned red by rows or an arena reserved apart, by rows
-    /// or a tail that start off a span or inside the head, by rows the arena overlaps, by a take
-    /// that writes the arena, or by an arena that holds no count.
+    /// The arena of a session whose shape the build fixes and then the rows the build sizes follow
+    /// its image's head in the one block, each on a span's alignment, written by none of the take,
+    /// and the arena keeps the block while it is held: the block goes back, whole, after the
+    /// state's owner, the engine's claim and the arena have all let go. Turned red by rows or an
+    /// arena reserved apart, by a tail that starts off a span or inside the head, by rows inside
+    /// the arena, by a take that writes the arena or the rows, by an arena over the rows' bytes, or
+    /// by one that holds no count.
     #[cfg(not(wz_on_use))]
     #[test]
     fn an_arena_follows_its_image_in_one_block_and_keeps_it() {
@@ -747,33 +752,35 @@ mod tests {
         let span = Arena::span(head).expect("a head within the address space");
         assert_eq!(
             PLAIN.last.load(Ordering::SeqCst),
-            span + 48 + 256,
-            "image, its rows, then arena"
+            span + 256 + 40,
+            "image, arena, then its rows"
         );
         let block = state.as_ptr().as_ptr() as usize
             - core::mem::offset_of!(ImageHead<State, Engine>, state);
         assert_eq!(
-            rows.as_ptr() as usize,
+            tail.at().as_ptr() as usize,
             block + span,
-            "the rows after the head"
+            "the arena after the head"
         );
         assert_eq!(
-            tail.at().as_ptr() as usize,
-            block + span + 48,
-            "the arena after the rows"
+            rows.as_ptr() as usize,
+            block + span + 256,
+            "the rows after the arena"
         );
         assert_eq!(tail.at().as_ptr() as usize % ARENA_ALIGN, 0, "on a span");
         assert!(
-            tail_bytes(rows, 40).iter().all(|byte| *byte == 0),
-            "the rows are zeroed with the head"
-        );
-        assert!(
-            tail_bytes(tail.at(), 256).iter().all(|byte| *byte == MARK),
+            tail_bytes(tail.at(), 256 + 40)
+                .iter()
+                .all(|byte| *byte == MARK),
             "the take wrote the arena"
         );
         assert_eq!(state_bytes(&state), [0; 41], "the state is zero");
         let (arena, hold) = tail.into_arena();
         assert_eq!(arena.bytes(), 256);
+        assert!(
+            tail_bytes(rows, 40).iter().all(|byte| *byte == MARK),
+            "the arena is zeroed alone"
+        );
         drop((state, engine, arena));
         assert_eq!(PLAIN.counts(), (1, 0), "the arena keeps the block");
         drop(hold);
@@ -782,13 +789,13 @@ mod tests {
 
     /// The block a build sizes for an image (`block_layout`) is the block its take asks the memory
     /// for, whatever its rows and arena, an arena of fewer bytes than a span among them. Turned red
-    /// by a size that leaves out the rows' or the head's padding, or the span an arena takes at
+    /// by a size that leaves out the rows or the head's padding, or the span an arena takes at
     /// least.
     #[cfg(not(wz_on_use))]
     #[test]
     fn the_block_a_build_sizes_for_an_image_is_the_block_its_take_asks() {
         static PLAIN: Marking = Marking::new(false);
-        for (rows, bytes) in [(0, 0), (0, 1), (40, 256), (3, 4096), (48, 17)] {
+        for (rows, bytes) in [(0, 0), (0, 1), (40, 256), (3, 4096), (48, 32)] {
             let taken = rowed::<State, Engine>(rows, bytes, &PLAIN).expect("the memory answers");
             let asked = PLAIN.last.load(Ordering::SeqCst);
             drop(taken);

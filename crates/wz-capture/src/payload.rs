@@ -59,6 +59,8 @@ use alloc::vec::Vec;
 
 use wz_codecs::encoding_ids::ENCODING_ID_TO_STR;
 
+use crate::value_limit::{ValueLimit, ValueSize};
+
 /// R311y914 — the CBOR walk's two public types, named from HERE.
 ///
 /// `crate::payload_cbor` is private for the same reason `crate::payload_builtin`
@@ -282,6 +284,15 @@ pub enum Verdict<'a> {
         /// Bytes of DESCRIPTOR in the payload slot -- not bytes of data.
         descriptor_bytes: usize,
     },
+    /// The payload was let go of before this plane read it, to stay inside the
+    /// capture's byte ceiling. Like [`Self::NotOnTheWire`] a named absence:
+    /// nothing agreed with the declaration and nothing contradicted it.
+    Retired {
+        /// The name the sender declared.
+        declared: &'static str,
+        /// How many bytes it was.
+        bytes: usize,
+    },
     /// The payload does not match its own declaration.
     ///
     /// The FINDING this plane exists to produce.
@@ -299,7 +310,8 @@ impl Verdict<'_> {
     /// An [`Verdict::Opaque`] payload counts as consistent: nothing was claimed
     /// beyond "bytes", so nothing can contradict it.
     ///
-    /// R311y622 — [`Verdict::NotOnTheWire`] does NOT. A descriptor agreed with
+    /// R311y622 — [`Verdict::NotOnTheWire`] does NOT, nor does
+    /// [`Verdict::Retired`]. A descriptor agreed with
     /// nothing, and answering `true` here would let a caller checking "did
     /// everything verify" get a yes for traffic it never saw.
     pub fn is_consistent(&self) -> bool {
@@ -416,6 +428,73 @@ struct Emit {
     /// Read by [`Scanner::fill`] the moment that container's row is written,
     /// which is the only point at which it is about that container.
     members: usize,
+    /// How much of a string's row is written.
+    limit: ValueLimit,
+}
+
+/// How many bytes the character `content` holds at `at` is spelled in, and how
+/// many it has in UTF-8. `content` is what a JSON string holds between its
+/// quotes, which the scanner has already found well-formed; an escaped
+/// surrogate pair is one character, and an escaped half with no other half
+/// counts as the three bytes of its code point.
+fn json_character(content: &str, at: usize) -> (usize, usize) {
+    let bytes = content.as_bytes();
+    let unit = |at: usize| {
+        content
+            .get(at..at + 6)
+            .and_then(|escape| escape.strip_prefix("\\u"))
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+    };
+    match (bytes[at], unit(at)) {
+        (b'\\', Some(0xd800..=0xdbff)) => match unit(at + 6) {
+            Some(0xdc00..=0xdfff) => (12, 4),
+            _ => (6, 3),
+        },
+        (b'\\', Some(code)) => (6, char::from_u32(code).map_or(3, char::len_utf8)),
+        (b'\\', None) => (2, 1),
+        (lead, _) => {
+            let width = match lead {
+                0x00..=0x7f => 1,
+                0xc0..=0xdf => 2,
+                0xe0..=0xef => 3,
+                _ => 4,
+            };
+            (width, width)
+        }
+    }
+}
+
+/// The source text of the JSON string `raw`, quotes included, cut to the
+/// characters `limit` keeps, and the string's size: its length is the UTF-8
+/// length of the text it spells, not of its spelling. Cut between two
+/// characters as the source spells them, so an escape is never cut in two.
+fn json_string_within(
+    raw: &str,
+    limit: ValueLimit,
+) -> (alloc::borrow::Cow<'_, str>, Option<ValueSize>) {
+    let (Some(max), Some(content)) = (
+        limit.max(),
+        raw.strip_prefix('"').and_then(|raw| raw.strip_suffix('"')),
+    ) else {
+        return (raw.into(), None);
+    };
+    let (mut at, mut whole) = (0usize, 0usize);
+    let mut kept: Option<(usize, usize)> = None;
+    while at < content.len() {
+        let (spelled, bytes) = json_character(content, at);
+        if kept.is_none() && whole + bytes > max {
+            kept = Some((at, whole));
+        }
+        at += spelled;
+        whole += bytes;
+    }
+    match kept {
+        None => (raw.into(), limit.size(whole, whole)),
+        Some((end, bytes)) => (
+            alloc::format!("\"{}\"", &content[..end]).into(),
+            limit.size(whole, bytes),
+        ),
+    }
 }
 
 /// R311y909 — the root of a JSON field path.
@@ -610,11 +689,21 @@ fn scan_json(bytes: &[u8]) -> Result<JsonSummary, ScanErr> {
 /// collision. R311y909 shipped this as a caveat and registered it; the reason it
 /// had to close rather than stay a caveat is that the rows were distinguishable
 /// only by their SPANS, and a declaration cannot read a span.
-pub(crate) fn walk_json(bytes: &[u8]) -> Result<alloc::vec::Vec<formats::PayloadField>, ScanErr> {
+///
+/// # Under a limit
+///
+/// A string longer than `limit` keeps its first characters
+/// ([`crate::value_limit`]). The document is read to its end all the same: JSON
+/// states no length, and a string ends where its closing quote is found.
+pub(crate) fn walk_json(
+    bytes: &[u8],
+    limit: ValueLimit,
+) -> Result<alloc::vec::Vec<formats::PayloadField>, ScanErr> {
     let emit = Emit {
         fields: alloc::vec::Vec::new(),
         path: alloc::string::String::from(JSON_ROOT_PATH),
         members: 0,
+        limit,
     };
     let (_, emit) = scan(bytes, Some(emit))?;
     Ok(emit.expect("the walk was handed an emitter").fields)
@@ -665,6 +754,7 @@ impl<'a> Scanner<'a> {
             start: 0,
             end: 0,
             typed: None,
+            size: None,
         });
         Some(at)
     }
@@ -683,6 +773,10 @@ impl<'a> Scanner<'a> {
         // character -- the guarantee `Self::t` documents.
         let raw: &'a str = &self.t[start..end];
         let Some(e) = self.emit.as_mut() else { return };
+        let (raw, size) = match kind {
+            JsonKind::String => json_string_within(raw, e.limit),
+            _ => (raw.into(), None),
+        };
         let value = match kind {
             JsonKind::Object => alloc::format!("object {} member(s)", e.members),
             JsonKind::Array => alloc::format!("array {} element(s)", e.members),
@@ -699,7 +793,8 @@ impl<'a> Scanner<'a> {
             value,
             start,
             end,
-            typed: Some(json_typed(kind, raw)),
+            typed: Some(json_typed(kind, &raw)),
+            size,
         };
     }
 
@@ -977,6 +1072,9 @@ pub struct EncodingRow {
     /// of the data. Its own column because it is neither: nothing agreed and
     /// nothing contradicted, because there was nothing here to read.
     pub descriptors: usize,
+    /// Of those, how many had been let go of before they were read, to stay
+    /// inside the capture's byte ceiling ([`Verdict::Retired`]).
+    pub retired: usize,
     /// Payload bytes under this declaration.
     pub bytes: u64,
 }
@@ -1048,6 +1146,14 @@ impl RowKey {
             list,
             direction,
             produced,
+        }
+    }
+
+    /// The key of the same row, its list where `moves` says it stands now.
+    pub(crate) fn relisted(self, moves: &crate::list_moves::ListMoves) -> Self {
+        Self {
+            list: moves.list(self.list),
+            ..self
         }
     }
 
@@ -1210,6 +1316,7 @@ pub struct PayloadCensus {
     payloads: usize,
     unknown_ids: usize,
     descriptors: usize,
+    retired: usize,
     gaps: crate::agg::ThroughputGaps,
     selection: crate::filter::Selection,
     /// R311y638 (§1.1r) — where the capture began, for the `elapsed` term. Set
@@ -1279,6 +1386,14 @@ impl PayloadCensus {
     /// clean or broken, both of which are false.
     pub fn descriptors(&self) -> usize {
         self.descriptors
+    }
+
+    /// Payloads the capture had let go of before this plane read them. A census
+    /// a live handle keeps counts each payload as it arrives, so none is counted
+    /// here unless more arrived between two calls than the ceiling holds, or the
+    /// census is asked for the first time.
+    pub fn retired(&self) -> usize {
+        self.retired
     }
 
     /// Traffic this plane could not read at all — the same shape
@@ -1416,7 +1531,7 @@ impl PayloadCensus {
         // this plane can say WHERE a record was and not only that it was.
         let envelope = crate::field_path::envelope_for(filter, frame, ctx);
         for (record, (message, span)) in batch.records().enumerate() {
-            let at = crate::field_path::RecordAt::new(span, envelope.as_ref());
+            let at = crate::field_path::RecordAt::new(frame, record, span, envelope.as_ref());
             let seen = Seen {
                 at,
                 record,
@@ -1482,7 +1597,7 @@ impl PayloadCensus {
         // that arrived inside a `Response` answers `kind == reply` here exactly
         // as it does there; deriving it locally is the second spelling that
         // would let the two planes disagree about one record.
-        let Some((keyexpr_body, counts, kind)) = crate::agg::classify(message) else {
+        let Some((keyexpr_body, counts, kind)) = crate::agg::classify(message, at.unread) else {
             return;
         };
         let payload = carried_payload(message);
@@ -1532,7 +1647,7 @@ impl PayloadCensus {
                         .is_none()
                         .then(|| (u64::from(id), suffix.filter(|s| !s.is_empty()))),
                     payload: bytes,
-                    elsewhere: shm,
+                    slot: Slot::of(frame, bytes.len() + at.unread, shm),
                     sender: ctx.zid(direction),
                     observed_at_ns: frame.observed_at_ns,
                     round_trip_ns: ctx.round_trip_ns(direction),
@@ -1558,7 +1673,7 @@ impl PayloadCensus {
             payload_bytes,
             // The bytes the `bytes` term counted, from the same classifier
             // module, so the two terms cannot disagree about a record.
-            value: crate::agg::payload_content(message),
+            value: crate::agg::payload_content(frame, message, at.unread),
             // R2757 (open debt 790) — the node plane's answer, asked with the
             // same `direction` this record already carries.
             zid: ctx.zid(direction),
@@ -1630,7 +1745,8 @@ impl PayloadCensus {
                 from_low: crate::agg::dir_index(direction) == 0,
                 declared: encoding,
                 bytes,
-                elsewhere: shm,
+                unread: at.unread,
+                slot: Slot::of(frame, bytes.len() + at.unread, shm),
                 observed_at_ns: frame.observed_at_ns,
                 carrier,
             }));
@@ -1640,15 +1756,22 @@ impl PayloadCensus {
         // the bytes are not the data. `inspect` would judge a descriptor
         // against the declaration and manufacture a finding against a publisher
         // that did nothing wrong.
-        let verdict = if shm {
-            Verdict::NotOnTheWire {
-                declared: encoding.name().unwrap_or("zenoh/bytes"),
-                descriptor_bytes: bytes.len(),
-            }
-        } else {
-            inspect(encoding, bytes)
+        let declared = encoding.name().unwrap_or("zenoh/bytes");
+        let whole = bytes.len() + at.unread;
+        let verdict = match Slot::of(frame, whole, shm) {
+            Slot::Elsewhere => Verdict::NotOnTheWire {
+                declared,
+                descriptor_bytes: whole,
+            },
+            Slot::Retired => Verdict::Retired {
+                declared,
+                bytes: whole,
+            },
+            // The whole payload: this census asks for its rows whole
+            // ([`PayloadFold`]'s `reading`).
+            Slot::Here => inspect(encoding, bytes),
         };
-        self.record(encoding, keyexpr, bytes.len() as u64, verdict);
+        self.record(encoding, keyexpr, whole as u64, verdict);
     }
 
     fn record(
@@ -1695,6 +1818,10 @@ impl PayloadCensus {
                 row.descriptors += 1;
                 self.descriptors += 1;
             }
+            Verdict::Retired { .. } => {
+                row.retired += 1;
+                self.retired += 1;
+            }
             _ => row.consistent += 1,
         }
     }
@@ -1707,6 +1834,40 @@ impl PayloadCensus {
 /// descriptor slot's length as a byte total. One function, one answer.
 #[cfg(feature = "network-codecs")]
 use crate::agg::carries_shm_marker;
+
+/// Whether a record's payload stands in its slot, for a reader of its bytes.
+#[cfg(feature = "network-codecs")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slot {
+    /// The bytes are the payload.
+    Here,
+    /// The payload rides shared memory: the bytes are a descriptor of it.
+    Elsewhere,
+    /// The row let go of its body: the bytes are a stand-in of its length.
+    Retired,
+}
+
+#[cfg(feature = "network-codecs")]
+impl Slot {
+    /// Of the `len` bytes in the payload slot of a record of `frame`, which carry
+    /// a descriptor when `shm`.
+    fn of(frame: &wz_session_core::passive::PassiveFrame, len: usize, shm: bool) -> Self {
+        // A descriptor first: whether its own bytes stand changes nothing of
+        // where the payload is.
+        if shm {
+            Self::Elsewhere
+        } else if frame.payload_let_go(len) {
+            Self::Retired
+        } else {
+            Self::Here
+        }
+    }
+
+    /// Whether the bytes are the payload.
+    pub(crate) fn is_here(self) -> bool {
+        self == Self::Here
+    }
+}
 
 /// One payload a selector said `yes` to, as the payload plane found it: what
 /// [`PayloadCensus::observe_frame_selecting`] hands its sink.
@@ -1731,10 +1892,13 @@ pub(crate) struct SelectedPayload<'a> {
     pub(crate) from_low: bool,
     /// The encoding the sample declared.
     pub(crate) declared: Encoding<'a>,
-    /// The payload's bytes; a descriptor's when `elsewhere`.
+    /// The bytes of the payload's slot, which are the payload where `slot` says
+    /// they are: its first bytes, where the row was read by its front.
     pub(crate) bytes: &'a [u8],
-    /// The payload slot holds a shared-memory descriptor, not the data.
-    pub(crate) elsewhere: bool,
+    /// How many bytes of the slot follow them.
+    pub(crate) unread: usize,
+    /// Whether the payload is in its slot.
+    pub(crate) slot: Slot,
     /// The capture's instant for the row, where it has one.
     pub(crate) observed_at_ns: Option<u64>,
     /// What carried it when a piece of a split message may ride in it (a
@@ -2126,6 +2290,14 @@ impl PayloadFold {
         self.census.clone()
     }
 
+    /// The most bytes this fold's selector reads of a payload
+    /// ([`crate::filter::Filter::payload_bytes_read`]): what a plane that takes
+    /// the payloads itself ([`Self::feed_selecting`]) has to be fed at least.
+    #[cfg(feature = "dissect")]
+    pub(crate) fn judged_payload_bytes(&self) -> usize {
+        self.filter.payload_bytes_read()
+    }
+
     /// The census as it stands, read in place by a caller that asks it for rows
     /// and needs no copy to keep.
     #[cfg(feature = "dissect")]
@@ -2158,6 +2330,36 @@ impl PayloadFold {
 
 #[cfg(feature = "network-codecs")]
 impl crate::ordered_fold::OrderedFold for PayloadFold {
+    fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
+        let Self {
+            census,
+            spaces,
+            filter: _,
+            e2e,
+            // The judge's own, handed in for the call that relists and naming
+            // the lists as they stand in it already.
+            judged: _,
+            judge_only: _,
+        } = self;
+        let PayloadCensus {
+            row_verdicts,
+            rows: _,
+            contradictions: _,
+            payloads: _,
+            unknown_ids: _,
+            descriptors: _,
+            retired: _,
+            gaps: _,
+            selection: _,
+            capture_origin_ms: _,
+        } = census;
+        row_verdicts.relist(moves);
+        spaces.relist(moves);
+        if let Some(judging) = e2e {
+            judging.relist(moves);
+        }
+    }
+
     fn moving_facts(&self) -> crate::filter::MovingFacts {
         self.filter.moving_facts()
     }
@@ -2168,6 +2370,13 @@ impl crate::ordered_fold::OrderedFold for PayloadFold {
 
     fn reads_tree(&self) -> bool {
         self.filter.reads_tree()
+    }
+
+    /// A payload is read against the encoding it declares, from end to end. A
+    /// plane that feeds this one through [`Self::feed_selecting`] says for itself
+    /// how much of one it takes.
+    fn payload_bytes_read(&self) -> usize {
+        usize::MAX
     }
 
     fn feed(
@@ -2644,7 +2853,9 @@ pub mod formats {
     use alloc::string::String;
     use alloc::vec::Vec;
 
+    use crate::payload_run::PayloadRun;
     use crate::rule_list::RuleList;
+    use crate::value_limit::{ValueLimit, ValueSize};
 
     /// One field a format decoder recovered, with the bytes it came from.
     ///
@@ -2687,6 +2898,11 @@ pub mod formats {
         /// grammar, wrong exactly where the wire hides the type (a `sint32`, a
         /// `double`, a packed run).
         pub typed: Option<TypedValue>,
+        /// How long a string or byte string is whole, and whether `value` and
+        /// `typed` hold less of it than that: from a decoder given a limit
+        /// ([`PayloadFormat::decode_within`]). `None` without a limit, and for
+        /// a value that is neither.
+        pub size: Option<ValueSize>,
     }
 
     /// What a decoder that knows a field's type made of it.
@@ -2733,6 +2949,9 @@ pub mod formats {
         /// These bytes are not this format at all. Distinct from a malformed
         /// field: it means the MAPPING is wrong, not the traffic.
         NotThisFormat,
+        /// The payload could not be read again from where it stood: a fact about
+        /// what the capture holds, and none about these bytes.
+        NotHeld,
     }
 
     impl core::fmt::Display for PayloadFormatError {
@@ -2743,6 +2962,7 @@ pub mod formats {
                 Self::NotThisFormat => {
                     write!(f, "these bytes are not this format -- check the mapping")
                 }
+                Self::NotHeld => write!(f, "the capture no longer holds all of the payload"),
             }
         }
     }
@@ -2807,6 +3027,40 @@ pub mod formats {
         ) -> Result<Vec<PayloadField>, PayloadFormatError> {
             let _ = messages;
             self.decode(payload)
+        }
+
+        /// [`Self::decode_declared`], keeping at most `limit` of each string and
+        /// byte string and saying each one's size ([`PayloadField::size`]).
+        ///
+        /// Every format this crate ships reads under the limit
+        /// ([`crate::value_limit`]). The default reads each value whole and
+        /// says no size, which is a truthful answer from a format written
+        /// before there was a limit: its rows carry nothing that calls a value
+        /// cut. A default for the reason [`Self::encodings`] gives.
+        fn decode_within(
+            &self,
+            payload: &[u8],
+            messages: &MessagePaths<'_>,
+            limit: ValueLimit,
+        ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+            let _ = limit;
+            self.decode_declared(payload, messages)
+        }
+
+        /// [`Self::decode_within`] of a payload read where it stands
+        /// ([`PayloadRun`]), which a format that steps over a value reads no
+        /// further than it goes.
+        ///
+        /// By default the payload is put together and read whole, which is what a
+        /// format has to do whose reading goes over every byte.
+        fn decode_run(
+            &self,
+            payload: &PayloadRun<'_>,
+            messages: &MessagePaths<'_>,
+            limit: ValueLimit,
+        ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+            let whole = payload.whole().ok_or(PayloadFormatError::NotHeld)?;
+            self.decode_within(&whole, messages, limit)
         }
 
         /// R311y873 — the ENCODINGS this format is for, by their table name in
@@ -3371,6 +3625,10 @@ pub mod formats {
         /// message of a channel says where pieces of another message stand, and
         /// the key's own rule may still read it.
         transfer_rules: RuleList<TransferBinding>,
+        /// How much of one string or byte string is read, which is no
+        /// declaration: the caller says it of the documents it asks for, and
+        /// no text of the map's carries it.
+        value_limit: ValueLimit,
     }
 
     /// R311y726 — a handle to ONE declaration installed in a [`FormatMap`].
@@ -3620,7 +3878,7 @@ pub mod formats {
         Ok(())
     }
 
-    fn require_keyexpr(pattern: &str) -> Result<(), FormatMapError> {
+    pub(crate) fn require_keyexpr(pattern: &str) -> Result<(), FormatMapError> {
         wz_session_core::keyexpr_canon::validate_keyexpr(pattern)
             .map_err(|why| FormatMapError::NotAKeyexpr(pattern.to_owned(), why))?;
         if pattern.contains('*') && !cfg!(feature = "filter-wildcards") {
@@ -3649,7 +3907,19 @@ pub mod formats {
                 transfer_protocols: Vec::new(),
                 key_tables: Vec::new(),
                 transfer_rules: RuleList::default(),
+                value_limit: ValueLimit::NONE,
             }
+        }
+
+        /// Read at most `limit` of each string and byte string of the payloads
+        /// this map's rules decode.
+        pub fn limit_values(&mut self, limit: ValueLimit) {
+            self.value_limit = limit;
+        }
+
+        /// The limit the payloads are read under.
+        pub fn value_limit(&self) -> ValueLimit {
+            self.value_limit
         }
 
         /// R311y726 — every declaration installed, rules first, each with the
@@ -5818,6 +6088,7 @@ mod format_map_tests {
             Ok(alloc::vec![PayloadField {
                 path: alloc::string::String::from(self.0),
                 name: None,
+                size: None,
                 value: alloc::format!("{} byte(s)", payload.len()),
                 start: 0,
                 end: payload.len(),

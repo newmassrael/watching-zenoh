@@ -54,7 +54,7 @@ use crate::abi::{
 use crate::bytes::take_payload;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
-use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::result::{publish_refusal, ZResult, Z_EGENERIC, Z_EINVAL, Z_ENULL, Z_OK};
 use crate::session::session_handle;
 use crate::statement::stated_on;
@@ -148,11 +148,11 @@ pub unsafe extern "C" fn z_publisher_delete_options_default(
     this_: *mut z_publisher_delete_options_t,
 ) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &PUBLISHER_DELETE_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), PUBLISHER_DELETE_DEFAULTS) };
 }
 
 /// The defaults [`z_publisher_delete_options_default`] writes: a null timestamp.
-static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
+const PUBLISHER_DELETE_DEFAULTS: Defaults = defaults!(z_publisher_delete_options_t);
 
 // The four constant getters. Each returns a value this file already names as a
 // constant, so the getter is a one-line read rather than a second transcription
@@ -793,7 +793,7 @@ pub(crate) unsafe fn publisher_handle<'a>(
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_options_default(this_: *mut z_publisher_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &PUBLISHER_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), PUBLISHER_DEFAULTS) };
 }
 
 /// The levels [`z_publisher_options_default`] writes, a null encoding and no express beside
@@ -811,7 +811,7 @@ pub(crate) const PUBLISHER_SET: &[Preset] = &[
 ];
 
 /// The defaults [`z_publisher_options_default`] writes ([`PUBLISHER_SET`]).
-static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(image!(PUBLISHER_SET));
+const PUBLISHER_DEFAULTS: Defaults = defaults!(z_publisher_options_t, PUBLISHER_SET);
 
 /// Fill in the default publisher-put options (zenoh-c
 /// `z_publisher_put_options_default`).
@@ -821,11 +821,11 @@ static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(imag
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_put_options_default(this_: *mut z_publisher_put_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &PUBLISHER_PUT_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), PUBLISHER_PUT_DEFAULTS) };
 }
 
 /// The defaults [`z_publisher_put_options_default`] writes: every field null.
-static PUBLISHER_PUT_DEFAULTS: Defaults = Defaults::of::<z_publisher_put_options_t>(&[]);
+const PUBLISHER_PUT_DEFAULTS: Defaults = defaults!(z_publisher_put_options_t);
 
 /// Declare a publisher (zenoh-c `z_declare_publisher`).
 ///
@@ -1120,7 +1120,7 @@ pub unsafe extern "C" fn z_publisher_put(
             return match crate::put::publish_promoted(
                 state.engine.as_ref(),
                 key,
-                loan.own,
+                &crate::bytes::wire_key(loan.own),
                 handle,
                 &publish,
             ) {
@@ -1161,7 +1161,7 @@ pub unsafe extern "C" fn z_publisher_put(
                 Some(key) => crate::bytes::publish_outbound(
                     state.engine.as_ref(),
                     key,
-                    loan.own,
+                    &crate::bytes::wire_key(loan.own),
                     chunk,
                     &publish,
                 ),
@@ -2171,130 +2171,136 @@ mod engine_tests {
         }
     }
 
-    /// A publisher's matching listener counts the subscribers where the publisher sends, as its
-    /// status does: the session's own subscriber turns the listener of a publisher to both or to
-    /// the session alone true while it stands and false once it goes, and the listener of a
-    /// publisher to the peers alone never hears a match.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_publishers_listener_hears_its_own_session_only_where_it_sends() {
-        listener_hears_only_where_it_sends("peer");
-    }
+    /// Where a publisher's matching listener hears its own session, in the simulated world
+    /// (`crate::sim_world`), which is at rest before each absence is read.
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod own_session_matching {
+        use super::*;
 
-    /// The same of a router's publisher.
-    #[cfg(feature = "router-node")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_router_publishers_listener_hears_its_own_session_only_where_it_sends() {
-        listener_hears_only_where_it_sends("router");
-    }
+        use crate::sim_world::World;
 
-    fn listener_hears_only_where_it_sends(mode: &str) {
-        use std::sync::Mutex;
-
-        use crate::matching::{
-            z_closure_matching_status, z_matching_status_t, z_moved_closure_matching_status_t,
-            z_owned_closure_matching_status_t, z_publisher_declare_background_matching_listener,
-        };
-        use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
-        use wz_session_core::link_restriction::LinkRestriction;
-        use wz_session_core::sink::SampleRef;
-
-        unsafe extern "C" fn record(status: *const z_matching_status_t, context: *mut c_void) {
-            // SAFETY: the context is the test's log, which outlives the listener.
-            let log = unsafe { &*(context as *const Mutex<Vec<bool>>) };
-            // SAFETY: the status is valid for the call.
-            log.lock()
-                .expect("test mutex")
-                .push(unsafe { (*status).matching });
+        /// A publisher's matching listener counts the subscribers where the publisher sends, as its
+        /// status does: the session's own subscriber turns the listener of a publisher to both or to
+        /// the session alone true while it stands and false once it goes, and the listener of a
+        /// publisher to the peers alone never hears a match.
+        #[test]
+        fn a_publishers_listener_hears_its_own_session_only_where_it_sends() {
+            listener_hears_only_where_it_sends("peer");
         }
 
-        // SAFETY: a session, publishers, their listeners and a subscription this test declares,
-        // loaned for each call; each listener goes with its publisher, before its log does.
-        unsafe {
-            let session = open_as(mode);
-            let engine = engine_of(&session);
-            for (destination, heard) in [
-                (ZC_LOCALITY_ANY, true),
-                (ZC_LOCALITY_SESSION_LOCAL, true),
-                (ZC_LOCALITY_REMOTE, false),
-            ] {
-                let log = Mutex::new(Vec::<bool>::new());
-                let mut publisher: z_owned_publisher_t = std::mem::zeroed();
-                assert_eq!(declare(&session, &mut publisher, destination), Z_OK);
-                let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
-                z_closure_matching_status(
-                    &mut closure,
-                    Some(record),
-                    None,
-                    (&log as *const Mutex<Vec<bool>>)
-                        .cast_mut()
-                        .cast::<c_void>(),
-                );
-                assert_eq!(
-                    z_publisher_declare_background_matching_listener(
-                        z_publisher_loan(&publisher),
-                        (&mut closure as *mut z_owned_closure_matching_status_t)
-                            .cast::<z_moved_closure_matching_status_t>(),
-                    ),
-                    Z_OK
-                );
-                let row = engine
-                    .declare_entity_on_link_set(
-                        KEY,
-                        WireKey::literal(),
-                        LinkRestriction::Any,
+        /// The same of a router's publisher.
+        #[cfg(feature = "router-node")]
+        #[test]
+        fn a_router_publishers_listener_hears_its_own_session_only_where_it_sends() {
+            listener_hears_only_where_it_sends("router");
+        }
+
+        fn listener_hears_only_where_it_sends(mode: &str) {
+            use std::sync::Mutex;
+
+            use crate::matching::{
+                z_closure_matching_status, z_matching_status_t, z_moved_closure_matching_status_t,
+                z_owned_closure_matching_status_t,
+                z_publisher_declare_background_matching_listener,
+            };
+            use wz_capi_port::{ListenerAsk, SubscriberSink, WireKey};
+            use wz_session_core::link_restriction::LinkRestriction;
+            use wz_session_core::sink::SampleRef;
+
+            unsafe extern "C" fn record(status: *const z_matching_status_t, context: *mut c_void) {
+                // SAFETY: the context is the test's log, which outlives the listener.
+                let log = unsafe { &*(context as *const Mutex<Vec<bool>>) };
+                // SAFETY: the status is valid for the call.
+                log.lock()
+                    .expect("test mutex")
+                    .push(unsafe { (*status).matching });
+            }
+
+            let world = World::new();
+            let session = world.opened(
+                &[
+                    ("mode", format!("\"{mode}\"")),
+                    ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
+                ],
+                mode,
+            );
+            // SAFETY: a session, publishers, their listeners and a subscription this test declares,
+            // loaned for each call; each listener goes with its publisher, before its log does.
+            unsafe {
+                let engine = engine_of(&session);
+                for (destination, heard) in [
+                    (ZC_LOCALITY_ANY, true),
+                    (ZC_LOCALITY_SESSION_LOCAL, true),
+                    (ZC_LOCALITY_REMOTE, false),
+                ] {
+                    let log = Mutex::new(Vec::<bool>::new());
+                    let mut publisher: z_owned_publisher_t = std::mem::zeroed();
+                    assert_eq!(declare(&session, &mut publisher, destination), Z_OK);
+                    let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
+                    z_closure_matching_status(
+                        &mut closure,
+                        Some(record),
                         None,
-                        ListenerAsk::subscriber(
-                            Locality::Any,
-                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        (&log as *const Mutex<Vec<bool>>)
+                            .cast_mut()
+                            .cast::<c_void>(),
+                    );
+                    assert_eq!(
+                        z_publisher_declare_background_matching_listener(
+                            z_publisher_loan(&publisher),
+                            (&mut closure as *mut z_owned_closure_matching_status_t)
+                                .cast::<z_moved_closure_matching_status_t>(),
                         ),
-                    )
-                    .expect("an open session with ids left declares")
-                    .id;
-                let told = |matching: bool| {
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                    while std::time::Instant::now() < deadline {
-                        if log.lock().expect("test mutex").last() == Some(&matching) {
-                            return true;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        Z_OK
+                    );
+                    let row = engine
+                        .declare_entity_on_link_set(
+                            KEY,
+                            WireKey::literal(),
+                            LinkRestriction::Any,
+                            None,
+                            ListenerAsk::subscriber(
+                                Locality::Any,
+                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                            ),
+                        )
+                        .expect("an open session with ids left declares")
+                        .id;
+                    let told = |matching: bool| {
+                        world.turns_to_rest();
+                        log.lock().expect("test mutex").last() == Some(&matching)
+                    };
+                    assert_eq!(
+                        told(true),
+                        heard,
+                        "destination {destination}: the subscriber came"
+                    );
+                    engine.undeclare_entity(row);
+                    if heard {
+                        assert!(
+                            told(false),
+                            "destination {destination}: the subscriber went"
+                        );
                     }
-                    false
-                };
-                assert_eq!(
-                    told(true),
-                    heard,
-                    "destination {destination}: the subscriber came"
-                );
-                engine.undeclare_entity(row);
-                if heard {
-                    assert!(
-                        told(false),
-                        "destination {destination}: the subscriber went"
+                    assert_eq!(
+                        log.lock().expect("test mutex").contains(&true),
+                        heard,
+                        "destination {destination}"
+                    );
+                    assert_eq!(
+                        z_undeclare_publisher(
+                            (&mut publisher as *mut z_owned_publisher_t)
+                                .cast::<z_moved_publisher_t>()
+                        ),
+                        Z_OK
                     );
                 }
-                assert_eq!(
-                    log.lock().expect("test mutex").contains(&true),
-                    heard,
-                    "destination {destination}"
-                );
-                assert_eq!(
-                    z_undeclare_publisher(
-                        (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
-                    ),
-                    Z_OK
-                );
             }
-            close(session);
+            world.end([session]);
         }
     }
 }

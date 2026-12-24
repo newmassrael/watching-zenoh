@@ -47,6 +47,12 @@
 //! directory that names no file this checkout tracks can only be a claim about another tree, and
 //! those are held by the basename ratchet.
 //!
+//! zenoh-c is cited by its repository's name: an anchor whose path starts `zenoh-c/` claims the
+//! file of that path in zenoh-c's checkout at the version `scripts/zenoh-c-oracle.pin` states,
+//! which `scripts/install-zenoh-c.sh` provisions. Its axis has the anchored form alone, and it
+//! resolves wherever that checkout is found; `--resolve` without it, with an anchor to resolve, is
+//! a refusal, and a tree that pins zenoh-c and anchors none of it is one too.
+//!
 //! # Where the script spends its time, and how the port does not
 //!
 //! Read from the script, not measured: every pass over the tree reads every tracked file again
@@ -67,8 +73,8 @@
 //! # Why the output is the same
 //!
 //! 1. A file is scanned only when its text (decoded, and for TOML unescaped) holds `.rs`, the pico
-//!    root followed by `/`, `.c:` or `.h:`: every form needs one of them literally, so a text with
-//!    none yields no match of any form.
+//!    root followed by `/`, `.c:`, `.h:` or the zenoh-c root followed by `/`: every form needs one
+//!    of them literally, so a text with none yields no match of any form.
 //! 2. A form that cannot match across whitespace (the line, bare, root-less and residue forms, the
 //!    missing-root form, the pico line and bare forms and the basename form) is searched in each
 //!    whitespace-delimited token that holds its literal. Its look-behind refuses only `\w`, `/`,
@@ -129,6 +135,7 @@ pub const READS: Reads = Reads {
         "HOME",
         "WZ_ARTIFACT_ROOT",
         "WZ_ORACLE_STORE",
+        "WZ_ZENOH_C_REF",
         "XDG_CACHE_HOME",
         "ZENOHD_SRC",
     ],
@@ -136,6 +143,7 @@ pub const READS: Reads = Reads {
         "the checkout of vendor/zenoh-pico",
         "the location of the tree",
         "the pinned upstream checkout",
+        "the pinned zenoh-c checkout",
         "the prose files --prose names",
         "the selftest's own checkouts",
     ],
@@ -156,10 +164,13 @@ pub const SELFTEST_READS: Reads = Reads {
 
 /// Tracked subtrees and the one file that are not this tree's prose (the script's docstring of
 /// `SKIP_PREFIXES` says why each).
-pub const SKIP_PREFIXES: [&str; 7] = [
+pub const SKIP_PREFIXES: [&str; 8] = [
     "vendor/",
     "out/",
     "docs/.atomic/",
+    // A round not filed yet: the filing asks its citations by `--prose`, moves the text into the
+    // ledger above and deletes the file, so no budget of the tree ever holds it.
+    "docs/rounds/pending/",
     // The registers of the C ABI revisions are frozen rows a landing files; the pending record a
     // row is filed from, `docs/abi/pending/`, is prose of the tree and is read.
     "docs/abi/capi-c/",
@@ -186,6 +197,13 @@ pub const ROOTLESS_SEGMENTS: [&str; 3] = ["hat", "api", "shm"];
 /// The in-tree root of the zenoh-pico submodule.
 pub const PICO_ROOT: &str = "vendor/zenoh-pico";
 
+/// The first segment of a zenoh-c citation's path. zenoh-c is no part of this tree, so its sources
+/// are cited by the repository's own name, and the path after it is the path in its checkout.
+pub const ZENOH_C_ROOT: &str = "zenoh-c";
+
+/// The file that states the version of zenoh-c the tree is held to, `ZENOH_C_VERSION=<version>`.
+pub const ZENOH_C_PIN: &str = "scripts/zenoh-c-oracle.pin";
+
 /// The comment leader an anchor may cross on either side of its `@`.
 const LEADER: &str = r"(?:\s*(?://[/!]?|#!?|\*)?\s*)";
 
@@ -193,12 +211,14 @@ const LEADER: &str = r"(?:\s*(?://[/!]?|#!?|\*)?\s*)";
 const RS: &[&str] = &[".rs"];
 /// The literal every pico form needs: the root and its separator.
 const PICO: &[&str] = &["vendor/zenoh-pico/"];
+/// The literal every zenoh-c form needs: the root and its separator.
+const ZENOH_C: &[&str] = &["zenoh-c/"];
 /// The literals the basename form needs.
 const BASENAME: &[&str] = &[".rs:", ".c:", ".h:"];
 
 /// Whether a text holds a literal some form needs (see the module doc, point 1).
 static RELEVANT: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    regex::bytes::Regex::new(r"\.rs|vendor/zenoh-pico/|\.[ch]:").expect("a fixed pattern")
+    regex::bytes::Regex::new(r"\.rs|vendor/zenoh-pico/|\.[ch]:|zenoh-c/").expect("a fixed pattern")
 });
 
 /// `_PATH`: an upstream zenoh source path, root-anchored.
@@ -215,6 +235,14 @@ fn rootless_pattern() -> String {
 /// too: a default of a pico build is stated in one, not in a source.
 fn pico_path_pattern() -> String {
     format!(r"{}/[\w/.-]+\.(?:c|h|h\.in|cmake)", pyre::escape(PICO_ROOT))
+}
+
+/// A zenoh-c source path: Rust, C, a header, a manifest or a build file of its checkout.
+fn zenoh_c_path_pattern() -> String {
+    format!(
+        r"{}/[\w/.-]+\.(?:rs|h|c|in|toml|txt|cmake)",
+        pyre::escape(ZENOH_C_ROOT)
+    )
 }
 
 /// One match: where it is in the text it was found in (bytes) and its groups.
@@ -481,6 +509,20 @@ pub static PICO_BARE_CITE: LazyLock<Form> = LazyLock::new(|| {
         1,
         true,
         PICO,
+    )
+});
+
+/// `ZENOH_C_ANCHOR_CITE`: a zenoh-c path and a needle. The only form of the zenoh-c axis: a line
+/// or a bare path of zenoh-c is in no bucket and claims nothing this gate resolves.
+pub static ZENOH_C_ANCHOR_CITE: LazyLock<Form> = LazyLock::new(|| {
+    Form::new(
+        &format!(
+            r"`({})`{LEADER}@{LEADER}`([^`\n]{{1,200}})`",
+            zenoh_c_path_pattern()
+        ),
+        2,
+        false,
+        ZENOH_C,
     )
 });
 
@@ -1030,6 +1072,8 @@ impl PicoCounts {
 pub struct Finding {
     pub where_: String,
     pub detail: String,
+    /// The line the citation begins on, where the scan that found it reads lines.
+    pub line: Option<usize>,
 }
 
 impl Finding {
@@ -1037,6 +1081,14 @@ impl Finding {
         Finding {
             where_: where_.to_string(),
             detail,
+            line: None,
+        }
+    }
+
+    fn at(where_: &str, line: usize, detail: String) -> Finding {
+        Finding {
+            line: Some(line),
+            ..Finding::new(where_, detail)
         }
     }
 
@@ -1074,11 +1126,26 @@ pub fn scan(
     });
     let mut counts = Counts::default();
     let mut findings = Vec::new();
-    for (c, f) in per_file {
-        counts.add(&c);
-        findings.extend(f);
+    for scanned in per_file {
+        counts.add(&scanned.counts);
+        findings.extend(scanned.findings);
     }
     (counts, findings)
+}
+
+/// What `scan_file` reads of one file.
+struct Scanned {
+    counts: Counts,
+    findings: Vec<Finding>,
+    /// Each citation with no anchor, as it is written, and the line it begins on.
+    unanchored: Vec<(usize, String)>,
+}
+
+/// The line of `text` that the byte `at` of `blanked` is on: `blanked` is `text` with spans
+/// blanked (`blank_spans`), which keeps the number of its characters and not of its bytes or lines.
+fn line_at(text: &str, blanked: &str, at: usize) -> usize {
+    let before = blanked[..at].chars().count();
+    1 + text.chars().take(before).filter(|c| *c == '\n').count()
 }
 
 fn scan_file(
@@ -1086,21 +1153,25 @@ fn scan_file(
     text: &str,
     pin: Option<&Pin>,
     rootless_loc: Option<&RootlessLoc>,
-) -> (Counts, Vec<Finding>) {
+) -> Scanned {
+    let whole = text;
     let mut counts = Counts::default();
     let mut findings = Vec::new();
+    let mut unanchored = Vec::new();
     let resolving = pin.zip(rootless_loc);
 
     let gone = GONE_CITE.finditer(text);
     for m in &gone {
+        let line = || line_at(whole, text, m.start);
         counts.gone += 1;
         let path = m.g(1);
         let Some((pin, _)) = resolving else {
             continue;
         };
         if let Some(hit) = pin.glob(path).first() {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!(
                     "`{path}` is marked @ REMOVED, but the pin HAS it at `{hit}`. The sentence \
                      asserts an absence that is no longer true -- upstream brought the path back, \
@@ -1113,14 +1184,16 @@ fn scan_file(
 
     let absent = ABSENT_CITE.finditer(&text);
     for m in &absent {
+        let line = || line_at(whole, &text, m.start);
         counts.absent += 1;
         let (path, needle) = (m.g(1), m.g(2));
         let Some((pin, _)) = resolving else {
             continue;
         };
         if !pin.is_file(path) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!(
                     "`{path}` is marked @ ABSENT, but the pin has no such file at all. That claim \
                      is about a path which is GONE, and the marker for it is @ REMOVED -- this one \
@@ -1128,8 +1201,9 @@ fn scan_file(
                 ),
             ));
         } else if pin.text(path).contains(needle) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!(
                     "`{needle}` is BACK in `{path}` at the pin, so the sentence asserting its \
                      absence has stopped being true. A residual withdrawn because upstream dropped \
@@ -1142,19 +1216,22 @@ fn scan_file(
 
     let anchored = ANCHOR_CITE.finditer(&text);
     for m in &anchored {
+        let line = || line_at(whole, &text, m.start);
         counts.anchored += 1;
         let (path, needle) = (m.g(1), m.g(2));
         let Some(pin) = pin else {
             continue;
         };
         if !pin.is_file(path) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!("anchor cites `{path}`, which does not exist at the pin"),
             ));
         } else if !pin.text(path).contains(needle) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!("anchor `{needle}` does not occur in `{path}` at the pin"),
             ));
         }
@@ -1162,19 +1239,23 @@ fn scan_file(
     let rest = blank_spans(&text, &anchored);
 
     for m in LINE_CITE.finditer(&rest) {
+        let line = line_at(whole, &rest, m.start);
         counts.line += 1;
         let (path, n) = (m.g(1), PyInt::parse(m.g(2)));
+        unanchored.push((line, format!("{path}:{n}")));
         let Some(pin) = pin else {
             continue;
         };
         if !pin.is_file(path) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line,
                 format!("`{path}:{n}` names a file that is gone at the pin"),
             ));
         } else if n.exceeds(pin.nlines(path)) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line,
                 format!(
                     "`{path}:{n}` is past the end of that file ({} lines) at the pin",
                     pin.nlines(path)
@@ -1183,35 +1264,47 @@ fn scan_file(
         }
     }
     for m in ROOTLESS_LINE_CITE.finditer(&rest) {
+        let line = line_at(whole, &rest, m.start);
         counts.rootless_line += 1;
         let n = PyInt::parse(m.g(2));
-        let (got, stale) = rootless_finding(rel, m.g(1), Some(&n), resolving);
+        unanchored.push((line, format!("{}:{n}", m.g(1))));
+        let (got, stale) = rootless_finding(rel, line, m.g(1), Some(&n), resolving);
         findings.extend(got);
         counts.rootless_stale_line += stale;
     }
     let without_lines = ROOTLESS_LINE_CITE.blank(&LINE_CITE.blank(&rest));
     for m in BARE_CITE.finditer(&without_lines) {
+        let line = line_at(whole, &without_lines, m.start);
         counts.bare += 1;
         let path = m.g(1);
+        unanchored.push((line, path.to_string()));
         if pin.is_some_and(|pin| !pin.is_file(path)) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line,
                 format!("`{path}` names a file that is gone at the pin"),
             ));
         }
     }
     for m in ROOTLESS_BARE_CITE.finditer(&without_lines) {
+        let line = line_at(whole, &without_lines, m.start);
         counts.rootless_bare += 1;
-        let (got, _) = rootless_finding(rel, m.g(1), None, resolving);
+        unanchored.push((line, m.g(1).to_string()));
+        let (got, _) = rootless_finding(rel, line, m.g(1), None, resolving);
         findings.extend(got);
     }
-    (counts, findings)
+    Scanned {
+        counts,
+        findings,
+        unanchored,
+    }
 }
 
 /// `_rootless_finding`: resolve one root-less citation; its findings and whether its line is
 /// stale (1) or not (0).
 fn rootless_finding(
     rel: &str,
+    line: usize,
     path: &str,
     n: Option<&PyInt>,
     resolving: Option<(&Pin, &RootlessLoc)>,
@@ -1232,8 +1325,9 @@ fn rootless_finding(
     if hits.len() > 1 {
         let where_: Vec<String> = hits.iter().map(|h| format!("`{}`", posix(h))).collect();
         return (
-            vec![Finding::new(
+            vec![Finding::at(
                 rel,
+                line,
                 format!(
                     "{shown} is root-less and the pin carries that file under {} of `{seg}/`'s \
                      directories ({}), so this citation does not say which one it means. Write it \
@@ -1248,8 +1342,9 @@ fn rootless_finding(
     let Some(hit) = hits.first() else {
         if bases.is_empty() {
             return (
-                vec![Finding::new(
+                vec![Finding::at(
                     rel,
+                    line,
                     format!(
                         "{shown} is root-less under declared segment `{seg}/`, which is not a \
                          directory at the pin at all -- the declaration has no subject there and \
@@ -1261,8 +1356,9 @@ fn rootless_finding(
         }
         let tried: Vec<String> = bases.iter().map(|b| format!("`{}`", posix(b))).collect();
         return (
-            vec![Finding::new(
+            vec![Finding::at(
                 rel,
+                line,
                 format!(
                     "{shown} is root-less and exists under none of `{seg}/`'s {} director{} at \
                      the pin ({})",
@@ -1344,20 +1440,22 @@ pub fn pico_checkout(cx: &Context) -> Result<PicoCheckout, String> {
     })
 }
 
-/// The submodule's sources as the pico axis reads them, each once.
-struct PicoSource<'a> {
-    dir: Option<PicoDir<'a>>,
+/// A checkout's sources as an axis reads them, each once: a cited path is `root`, `/` and the
+/// path in the checkout.
+struct CheckoutSource<'a> {
+    dir: Option<CheckoutDir<'a>>,
+    root: &'static str,
     cache: Mutex<HashMap<String, Option<Arc<str>>>>,
 }
 
-impl PicoSource<'_> {
+impl CheckoutSource<'_> {
     fn get(&self, path: &str) -> Option<Arc<str>> {
         let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(found) = cache.get(path) {
             return found.clone();
         }
-        let found = self.dir.and_then(|PicoDir { dir, reader }| {
-            let tail: String = path.chars().skip(PICO_ROOT.chars().count() + 1).collect();
+        let found = self.dir.and_then(|CheckoutDir { dir, reader }| {
+            let tail: String = path.chars().skip(self.root.chars().count() + 1).collect();
             let file = dir.join(tail);
             if is_file(reader, &file) {
                 read_text(reader, &file).map(Arc::from)
@@ -1370,18 +1468,20 @@ impl PicoSource<'_> {
     }
 }
 
-/// The submodule's checkout and the reader its reads are recorded by.
+/// A checkout an axis resolves against (the pico submodule, the zenoh-c checkout) and the reader
+/// its reads are recorded by.
 #[derive(Clone, Copy)]
-pub struct PicoDir<'a> {
+pub struct CheckoutDir<'a> {
     pub dir: &'a Path,
     pub reader: Outside<'a>,
 }
 
 /// `scan_pico`: the pico axis, every occurrence in one of three buckets and, when `pico_dir` is
 /// the submodule's checkout, a finding for each citation it does not support.
-pub fn scan_pico(files: &[Cited], pico_dir: Option<PicoDir<'_>>) -> (PicoCounts, Vec<Finding>) {
-    let source = PicoSource {
+pub fn scan_pico(files: &[Cited], pico_dir: Option<CheckoutDir<'_>>) -> (PicoCounts, Vec<Finding>) {
+    let source = CheckoutSource {
         dir: pico_dir,
+        root: PICO_ROOT,
         cache: Mutex::new(HashMap::new()),
     };
     let resolving = pico_dir.is_some();
@@ -1465,6 +1565,190 @@ pub fn scan_pico(files: &[Cited], pico_dir: Option<PicoDir<'_>>) -> (PicoCounts,
         findings.extend(f);
     }
     (counts, findings)
+}
+
+/// The zenoh-c checkout the tree's `ZENOH_C_PIN` names, and the places it is looked for.
+pub const ZENOH_C_CHECKOUT: &str = "the pinned zenoh-c checkout";
+
+/// What the zenoh-c axis can resolve against in one tree.
+#[derive(Clone, Debug)]
+pub struct ZenohCCheckout {
+    /// The checkout, when its manifest declares the pinned version.
+    pub dir: Option<PathBuf>,
+    /// What records each read of the checkout ([`ZENOH_C_CHECKOUT`]).
+    pub tracer: Tracer,
+    /// Whether the tree pins a version of zenoh-c at all.
+    pub pinned: bool,
+    /// Why there is no checkout to resolve against.
+    pub why: String,
+}
+
+impl ZenohCCheckout {
+    /// A tree that pins no zenoh-c.
+    pub fn unpinned() -> ZenohCCheckout {
+        ZenohCCheckout {
+            dir: None,
+            tracer: Tracer::default(),
+            pinned: false,
+            why: format!("this tree has no {ZENOH_C_PIN}"),
+        }
+    }
+}
+
+/// The version `ZENOH_C_PIN` states: the value of its `ZENOH_C_VERSION=` line.
+pub fn zenoh_c_pinned_version(pin: &str) -> Option<String> {
+    pin.lines()
+        .find_map(|line| line.strip_prefix("ZENOH_C_VERSION="))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(String::from)
+}
+
+/// The version a manifest's first `version = "<v>"` line states: zenoh-c's package version, which
+/// its manifest states before any dependency's.
+fn manifest_version(manifest: &str) -> Option<&str> {
+    manifest.lines().find_map(|line| {
+        let value = line
+            .strip_prefix("version")?
+            .trim_start()
+            .strip_prefix('=')?;
+        value.trim().strip_prefix('"')?.split('"').next()
+    })
+}
+
+/// Where the zenoh-c checkout is looked for, as `zenoh_c_archive_arm.oracle_source` and
+/// `scripts/install-zenoh-c.sh` place it: `WZ_ZENOH_C_REF`, else `target/zenoh-c-ref` under the
+/// artifact root. An error is the `ValueError` of a relative `WZ_ARTIFACT_ROOT`.
+fn zenoh_c_location(tracer: &Tracer, checkout: &Path) -> Result<PathBuf, String> {
+    if let Some(named) = env(tracer, "WZ_ZENOH_C_REF").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(named));
+    }
+    let root = match env(tracer, "WZ_ARTIFACT_ROOT").filter(|v| !v.is_empty()) {
+        None => checkout.to_path_buf(),
+        Some(value) if value.starts_with('/') => PathBuf::from(py::normpath(&value)),
+        Some(value) => {
+            return Err(format!(
+                "ValueError: WZ_ARTIFACT_ROOT must be an absolute path, got {}",
+                py::py_repr_str(&value)
+            ))
+        }
+    };
+    Ok(root.join("target").join("zenoh-c-ref"))
+}
+
+/// `zenoh_c_checkout`: the zenoh-c checkout the zenoh-c axis resolves against, used only when its
+/// manifest declares the version the tree pins.
+pub fn zenoh_c_checkout(cx: &Context) -> Result<ZenohCCheckout, String> {
+    let corpus = cx.corpus().map_err(|e| e.to_string())?;
+    let Some(pin) = corpus.text(ZENOH_C_PIN).map_err(|e| e.to_string())? else {
+        return Ok(ZenohCCheckout::unpinned());
+    };
+    let tracer = cx.tracer();
+    let none = |why: String| ZenohCCheckout {
+        dir: None,
+        tracer: tracer.clone(),
+        pinned: true,
+        why,
+    };
+    let Some(version) = zenoh_c_pinned_version(pin) else {
+        return Ok(none(format!("{ZENOH_C_PIN} states no ZENOH_C_VERSION")));
+    };
+    let dir = zenoh_c_location(tracer, cx.root())?;
+    let up = tracer.outside(ZENOH_C_CHECKOUT);
+    let Some(manifest) = read_text(up, &dir.join("Cargo.toml")) else {
+        return Ok(none(format!(
+            "no zenoh-c checkout at {} (`bash scripts/install-zenoh-c.sh` provisions it)",
+            dir.display()
+        )));
+    };
+    match manifest_version(&manifest) {
+        Some(found) if found == version => Ok(ZenohCCheckout {
+            dir: Some(dir),
+            tracer: tracer.clone(),
+            pinned: true,
+            why: String::new(),
+        }),
+        found => Ok(none(format!(
+            "the zenoh-c checkout at {} is at {} and {ZENOH_C_PIN} pins {version}",
+            dir.display(),
+            found.unwrap_or("no version")
+        ))),
+    }
+}
+
+/// `scan_zenoh_c`: the anchored citations of zenoh-c, counted and, when `dir` is the checkout at
+/// the pin, a finding for each whose file the checkout lacks or whose needle that file lacks.
+pub fn scan_zenoh_c(files: &[Cited], dir: Option<CheckoutDir<'_>>) -> (usize, Vec<Finding>) {
+    let source = CheckoutSource {
+        dir,
+        root: ZENOH_C_ROOT,
+        cache: Mutex::new(HashMap::new()),
+    };
+    let per_file = par_map(files, |file| {
+        let anchors = ZENOH_C_ANCHOR_CITE.finditer(&file.text);
+        let mut findings = Vec::new();
+        if dir.is_some() {
+            for m in &anchors {
+                match source.get(m.g(1)) {
+                    None => findings.push(Finding::new(
+                        &file.rel,
+                        format!(
+                            "anchor cites `{}`, which the zenoh-c checkout does not have",
+                            m.g(1)
+                        ),
+                    )),
+                    Some(body) if !body.contains(m.g(2)) => findings.push(Finding::new(
+                        &file.rel,
+                        format!(
+                            "anchor `{}` does not occur in `{}` at the pinned zenoh-c",
+                            m.g(2),
+                            m.g(1)
+                        ),
+                    )),
+                    Some(_) => {}
+                }
+            }
+        }
+        (anchors.len(), findings)
+    });
+    let mut anchored = 0;
+    let mut findings = Vec::new();
+    for (n, f) in per_file {
+        anchored += n;
+        findings.extend(f);
+    }
+    (anchored, findings)
+}
+
+/// `zenoh_c_verdict`: the refusals of the zenoh-c axis. A tree that pins zenoh-c and cites none of
+/// it anchored has a pattern that stopped matching; `resolve` with an anchor and no checkout at
+/// the pin is a resolution that did not happen, which must not pass as one that did.
+pub fn zenoh_c_verdict(
+    anchored: usize,
+    findings: &[Finding],
+    checkout: &ZenohCCheckout,
+    resolve: bool,
+) -> Vec<String> {
+    let mut refusals = Vec::new();
+    if checkout.pinned && anchored == 0 {
+        refusals.push(format!(
+            "this tree pins zenoh-c ({ZENOH_C_PIN}) and the zenoh-c axis found ZERO anchored \
+             citations of it -- the pattern stopped matching, which a green run would hide"
+        ));
+    }
+    if resolve && anchored > 0 && checkout.dir.is_none() {
+        refusals.push(format!(
+            "--resolve asks each of the {anchored} zenoh-c anchor(s) to resolve, and there is no \
+             checkout to resolve them against: {}",
+            checkout.why
+        ));
+    }
+    refusals.extend(
+        findings
+            .iter()
+            .map(|f| format!("{}: {}", f.where_, f.detail)),
+    );
+    refusals
 }
 
 /// `scan_basenames`: the basename line citations whose file name is not in `names`.
@@ -1807,7 +2091,7 @@ const RESIDUE_ROWS: [(&str, usize); 27] = [
     ("dispatcher", 44),
     ("establishment", 31),
     ("ext", 13),
-    ("lowlatency", 3),
+    ("lowlatency", 2),
     ("memory_backend", 11),
     ("protocol", 7),
     ("routing", 1),
@@ -1836,8 +2120,8 @@ impl Budgets {
     /// that moves is a commit that moves its budget here.
     pub fn tree() -> Budgets {
         Budgets {
-            line: 247,
-            bare: 44,
+            line: 246,
+            bare: 43,
             rootless_line: 74,
             rootless_bare: 17,
             rootless_stale_line: 0,
@@ -1845,7 +2129,7 @@ impl Budgets {
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 432,
+            rootless_total: 431,
             pico_line: 274,
             pico_bare: 116,
             basename_line: 963,
@@ -1901,6 +2185,7 @@ pub struct Tree {
     /// `tracked_names`: the file name of every tracked path, the skipped subtrees included.
     pub names: HashSet<String>,
     pub pico: PicoCheckout,
+    pub zenoh_c: ZenohCCheckout,
     /// `scripts/run-ci.sh`, when the tree has it.
     pub runci: Option<String>,
 }
@@ -1936,11 +2221,16 @@ impl Tree {
     /// The work tree of `cx`, each file read once through its corpus.
     pub fn of_work_tree(cx: &Context) -> Result<Tree, String> {
         let corpus = cx.corpus().map_err(|e| e.to_string())?;
-        Ok(Tree::of_corpus(corpus, pico_checkout(cx)?))
+        Ok(Tree::of_corpus(
+            corpus,
+            pico_checkout(cx)?,
+            zenoh_c_checkout(cx)?,
+        ))
     }
 
-    /// The tree `corpus` holds, its pico axis resolved against `pico`.
-    fn of_corpus(corpus: &Corpus, pico: PicoCheckout) -> Tree {
+    /// The tree `corpus` holds, its pico axis resolved against `pico` and its zenoh-c axis
+    /// against `zenoh_c`.
+    fn of_corpus(corpus: &Corpus, pico: PicoCheckout, zenoh_c: ZenohCCheckout) -> Tree {
         let listed = listing(corpus);
         let names = listed
             .iter()
@@ -1967,12 +2257,13 @@ impl Tree {
             cited,
             names,
             pico,
+            zenoh_c,
             runci,
         }
     }
 
-    /// A tree of the files handed in, tracked in path order, with `runci` beside them untracked
-    /// and no submodule.
+    /// A tree of the files handed in, tracked in path order, with `runci` beside them untracked,
+    /// no submodule and no zenoh-c pin.
     pub fn in_memory(files: &[(&str, &str)], runci: Option<&str>) -> Tree {
         let mut files: Vec<(&str, &str)> = files.to_vec();
         files.sort_by_key(|(rel, _)| *rel);
@@ -1987,6 +2278,7 @@ impl Tree {
                 .map(|(rel, _)| rel.rsplit('/').next().unwrap_or(rel).to_string())
                 .collect(),
             pico: PicoCheckout::unrecorded(),
+            zenoh_c: ZenohCCheckout::unpinned(),
             runci: runci.map(str::to_string),
         }
     }
@@ -2482,7 +2774,7 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
         failed = true;
     }
 
-    let pico_dir = tree.pico.dir.as_deref().map(|dir| PicoDir {
+    let pico_dir = tree.pico.dir.as_deref().map(|dir| CheckoutDir {
         dir,
         reader: tree.pico.tracer.outside(PICO_CHECKOUT),
     });
@@ -2515,6 +2807,23 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
         report.err(format!("  upstream-citation-anchor: FAIL -- {line}"));
     }
     failed |= pico_rc != 0;
+    let zenoh_c_dir = tree.zenoh_c.dir.as_deref().map(|dir| CheckoutDir {
+        dir,
+        reader: tree.zenoh_c.tracer.outside(ZENOH_C_CHECKOUT),
+    });
+    let (zenoh_c_anchored, zenoh_c_findings) = scan_zenoh_c(&tree.cited, zenoh_c_dir);
+    let zenoh_c_resolved = match &tree.zenoh_c.dir {
+        Some(_) => "resolved against the zenoh-c checkout at the pinned version".to_string(),
+        None => format!("FORM only: {}", tree.zenoh_c.why),
+    };
+    report.out(format!(
+        "  upstream-citation-anchor: zenoh-c axis -- {zenoh_c_anchored} anchored citation(s) of \
+         {ZENOH_C_ROOT}; {zenoh_c_resolved}."
+    ));
+    for line in zenoh_c_verdict(zenoh_c_anchored, &zenoh_c_findings, &tree.zenoh_c, resolve) {
+        report.err(format!("  upstream-citation-anchor: FAIL -- {line}"));
+        failed = true;
+    }
     if !resolve && !resolution_arm_is_wired(tree.runci.as_deref()) {
         report.err(
             "  upstream-citation-anchor: FAIL -- this run DEFERRED resolution to Layer Z, and no \
@@ -2533,7 +2842,8 @@ pub fn run(tree: &Tree, pin: Option<&Pin>, resolve: bool, budgets: &Budgets) -> 
              checkout, every root-less path resolves under EXACTLY ONE of the directories the pin \
              gives its segment, every path marked @ REMOVED is still ABSENT there, and all four \
              legacy forms plus the three root-less ratchets sit exactly on their budget; the pico \
-             and basename ratchets too.",
+             and basename ratchets too, and every zenoh-c anchor resolves against its pinned \
+             checkout.",
         );
     } else {
         report.out(
@@ -2575,6 +2885,7 @@ fn occurrences(text: &str) -> String {
             &*PICO_ANCHOR_CITE,
             &*PICO_LINE_CITE,
             &*PICO_BARE_CITE,
+            &*ZENOH_C_ANCHOR_CITE,
             &*BASENAME_LINE_CITE,
         ])
         .flat_map(|form| form.finditer(text))
@@ -2722,7 +3033,11 @@ fn off_budget(
     moved: &BTreeSet<String>,
     built: &Budgets,
 ) -> Result<Vec<Found>, String> {
-    let tree = Tree::of_corpus(corpus, PicoCheckout::unrecorded());
+    let tree = Tree::of_corpus(
+        corpus,
+        PicoCheckout::unrecorded(),
+        ZenohCCheckout::unpinned(),
+    );
     let taught = rootless_candidates(&tree.cited, &own_directory_names(&tree.files));
     let candidates: BTreeSet<String> = taught
         .iter()
@@ -2824,17 +3139,12 @@ pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
         report.code = 1;
         return report;
     }
-    let mut rels = Vec::new();
+    let mut files = Vec::new();
     let mut missing = Vec::new();
     let prose = cx.tracer().outside(PROSE);
     for given in paths {
         match prose.canonicalize(given) {
-            Ok(resolved) if prose.is_file(&resolved) => rels.push(
-                resolved
-                    .to_string_lossy()
-                    .trim_start_matches('/')
-                    .to_string(),
-            ),
+            Ok(resolved) if prose.is_file(&resolved) => files.push((given, resolved)),
             _ => missing.push(given),
         }
     }
@@ -2856,20 +3166,42 @@ pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
         }
         Err(message) => return Report::refused(message),
     };
-    let cited: Vec<Cited> = rels
+    let cited: Vec<Cited> = files
         .iter()
-        .filter_map(|rel| {
-            let bytes = prose.read(Path::new("/").join(rel)).ok()?;
-            Cited::of_bytes(rel, &bytes)
-        })
+        .filter_map(|(given, path)| Cited::of_bytes(given, &prose.read(path).ok()?))
         .collect();
-    let loc = rootless_locations(&pin);
-    let (counts, findings) = scan(&cited, Some(&pin), Some(&loc));
-    let unanchored = counts.bare + counts.line + counts.rootless_bare + counts.rootless_line;
+    graded_prose(files.len(), &cited, &pin)
+}
+
+/// The report of the prose files `cited`, `named` of them given: each citation it refuses is one
+/// line, `<file as it was given>:<line>: <why>`.
+fn graded_prose(named: usize, cited: &[Cited], pin: &Pin) -> Report {
+    let mut report = Report::default();
+    let loc = rootless_locations(pin);
+    let mut counts = Counts::default();
+    let mut refused = Vec::new();
+    for file in cited {
+        let scanned = scan_file(&file.rel, &file.text, Some(pin), Some(&loc));
+        counts.add(&scanned.counts);
+        let unanchored = scanned
+            .unanchored
+            .into_iter()
+            .map(|(line, cite)| (line, format!("`{cite}` is not anchored")));
+        let resolved = scanned
+            .findings
+            .into_iter()
+            .map(|f| (f.line.unwrap_or(1), f.detail));
+        let mut of_file: Vec<(usize, String)> = unanchored.chain(resolved).collect();
+        of_file.sort();
+        refused.extend(
+            of_file
+                .into_iter()
+                .map(|(line, why)| format!("{}:{line}: {why}", file.rel)),
+        );
+    }
     report.out(format!(
-        "ledger-citation: {} prose file(s), {} anchored, {} bare, {} line-form, {}/{} root-less \
+        "ledger-citation: {named} prose file(s), {} anchored, {} bare, {} line-form, {}/{} root-less \
          bare/line, {} @ REMOVED, {} @ ABSENT",
-        rels.len(),
         counts.anchored,
         counts.bare,
         counts.line,
@@ -2878,22 +3210,22 @@ pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
         counts.gone,
         counts.absent
     ));
-    if unanchored > 0 {
-        report.err(format!(
-            "ledger-citation: FAIL -- {unanchored} upstream citation(s) in this round's prose are \
-             not anchored, and a changelog entry FREEZES on append."
-        ));
-        report.err(
-            "  Write it as `path` @ `needle`, BOTH halves backticked and on ONE line. The \
-             anchor's leader set is // /// //! # #! * and a markdown '- ' bullet is not in it, so \
-             a citation wrapped across two bullets is silently demoted to bare.",
-        );
-        report.code = 1;
+    if refused.is_empty() {
+        return report;
     }
-    for finding in &findings {
-        report.err(format!("ledger-citation: FAIL -- {}", finding.repr()));
-        report.code = 1;
+    report.err(
+        "ledger-citation: FAIL -- upstream citation(s) of this prose do not hold, and a changelog \
+         entry FREEZES on append:",
+    );
+    for line in &refused {
+        report.err(format!("  - {line}"));
     }
+    report.err(
+        "  Write each as `path` @ `needle`, BOTH halves backticked and on ONE line. The \
+         anchor's leader set is // /// //! # #! * and a markdown '- ' bullet is not in it, so \
+         a citation wrapped across two bullets is silently demoted to bare.",
+    );
+    report.code = 1;
     report
 }
 
@@ -2972,11 +3304,12 @@ pub fn anchor_lines(cx: &Context, paths: &[String]) -> Report {
         Ok(pico) => pico,
         Err(message) => return Report::refused(message),
     };
-    let source = PicoSource {
-        dir: pico.dir.as_deref().map(|dir| PicoDir {
+    let source = CheckoutSource {
+        dir: pico.dir.as_deref().map(|dir| CheckoutDir {
             dir,
             reader: pico.tracer.outside(PICO_CHECKOUT),
         }),
+        root: PICO_ROOT,
         cache: Mutex::new(HashMap::new()),
     };
     for rel in paths {
@@ -3065,6 +3398,13 @@ impl Gate for UpstreamCitationAnchor {
         Some(SELFTEST_READS)
     }
 
+    /// The zenoh-c checkout the resolution arm resolves the zenoh-c axis against, which the oracle
+    /// lane's job provisions before it runs.
+    #[cfg(test)]
+    fn fixtures(&self) -> &'static [&'static str] {
+        &["zenoh-c"]
+    }
+
     /// The resolution arm the oracle lane runs, and a round's prose, which this gate reads from
     /// the working directory: in a test, the crate's own.
     #[cfg(test)]
@@ -3102,7 +3442,17 @@ impl Gate for UpstreamCitationAnchor {
 /// `selftest`: every case over its fixtures, this file's own text judged against the candidate
 /// segments of the tree at `cx`.
 pub fn selftest(cx: &Context) -> Report {
-    let own_candidates = Tree::of_work_tree(cx)
+    // Only the tree's cited segments are read here, so the zenoh-c checkout is no input of it.
+    let own_candidates = cx
+        .corpus()
+        .map_err(|e| e.to_string())
+        .and_then(|corpus| {
+            Ok(Tree::of_corpus(
+                corpus,
+                pico_checkout(cx)?,
+                ZenohCCheckout::unpinned(),
+            ))
+        })
         .map(|tree| rootless_candidates(&tree.cited, &own_directory_names(&tree.files)));
     match own_candidates {
         Ok(own_candidates) => selftest_with(cx.tracer(), &own_candidates),
@@ -3189,7 +3539,12 @@ const PASSED: &str =
     anchor, a line and a template path counted once each; a DEAD needle and a line past the \
     end turning the verdict to 1 (the control); no checkout counting the same and resolving \
     nothing; a recorded submodule with no citation refused; the basename ratchet both ways; \
-    and run() refusing a pico line over budget and passing it on budget";
+    and run() refusing a pico line over budget and passing it on budget. The zenoh-c axis: a \
+    wrapped anchor and one in a TOML string counted once and resolved, a line and a bare path \
+    in no bucket of either axis, a DEAD needle and a missing file each a finding, no checkout \
+    counting the same and resolving nothing, the pinned version and the manifest's read, and \
+    run() refusing a dead anchor and a --resolve with no checkout while passing one that \
+    resolves";
 
 /// `"/".join(parts)`: the fixtures' upstream paths are assembled, so this file, which both arms
 /// scan, cites nothing.
@@ -3240,6 +3595,7 @@ struct Fx {
     pin3: Pin,
     pin4: Pin,
     pico: PathBuf,
+    zenoh_c: PathBuf,
     tracer: Tracer,
     n: Names,
 }
@@ -3250,9 +3606,17 @@ const NEEDLE_SRC: &str = "pub const VERSION: u8 = 0x09;";
 
 impl Fx {
     /// The pico checkout the cases resolve against.
-    fn pico_dir(&self) -> PicoDir<'_> {
-        PicoDir {
+    fn pico_dir(&self) -> CheckoutDir<'_> {
+        CheckoutDir {
             dir: &self.pico,
+            reader: self.tracer.outside(FIXTURES),
+        }
+    }
+
+    /// The zenoh-c checkout the cases resolve against.
+    fn zenoh_c_dir(&self) -> CheckoutDir<'_> {
+        CheckoutDir {
+            dir: &self.zenoh_c,
             reader: self.tracer.outside(FIXTURES),
         }
     }
@@ -3301,6 +3665,10 @@ impl Fx {
             "const char *uri = \"a/b\";\n",
         )?;
         put(
+            &p(&["zenoh-c", "src", "get.rs"]),
+            "fn a() {}\nfn zc_keeper() {}\n",
+        )?;
+        put(
             &p(&["pico", "cmake", "feature_config.cmake"]),
             "# defaults\nset(FRAG_MAX_SIZE 4096 CACHE STRING \"x\")\n",
         )?;
@@ -3311,6 +3679,7 @@ impl Fx {
             pin3: pin("ref3"),
             pin4: pin("ref4"),
             pico: base.join("pico"),
+            zenoh_c: base.join("zenoh-c"),
             tracer: tracer.clone(),
             n,
             _dir: dir,
@@ -3475,6 +3844,8 @@ const CASES: &[(&str, Case)] = &[
     ("pico_axis", case_pico_axis),
     ("pico_cmake", case_pico_cmake),
     ("pico_run", case_pico_run),
+    ("zenoh_c_axis", case_zenoh_c_axis),
+    ("zenoh_c_run", case_zenoh_c_run),
     ("resolve_mode", case_resolve_mode),
     ("resolved_spans", case_resolved_spans),
     ("anchor_lines", case_anchor_lines),
@@ -4424,7 +4795,7 @@ fn case_pico_axis(s: &mut Sel) {
     let fx = s.fx;
     let (src, cfg, names) = pico_paths();
     let pico_text =
-        |body: &str, dir: Option<PicoDir<'_>>| scan_pico(&[Cited::new("f.rs", body)], dir);
+        |body: &str, dir: Option<CheckoutDir<'_>>| scan_pico(&[Cited::new("f.rs", body)], dir);
     let good = format!("// `{src}` @\n// `int pico_keeper(void)`\n// {src}:2 and {cfg}\n");
     let (c, f) = pico_text(&good, Some(fx.pico_dir()));
     let one_each = PicoCounts {
@@ -4608,6 +4979,180 @@ fn case_pico_run(s: &mut Sel) {
     }
 }
 
+/// The zenoh-c paths the zenoh-c cases cite: one the fixture checkout has, one it lacks.
+fn zenoh_c_paths() -> (String, String) {
+    (
+        p(&[ZENOH_C_ROOT, "src", "get.rs"]),
+        p(&[ZENOH_C_ROOT, "src", "gone.rs"]),
+    )
+}
+
+/// A zenoh-c checkout the tree pins: the fixture's, or none.
+fn zenoh_c_pinned(dir: Option<&Path>) -> ZenohCCheckout {
+    ZenohCCheckout {
+        dir: dir.map(Path::to_path_buf),
+        tracer: Tracer::default(),
+        pinned: true,
+        why: "no checkout in this fixture".to_string(),
+    }
+}
+
+fn case_zenoh_c_axis(s: &mut Sel) {
+    let fx = s.fx;
+    let (src, gone) = zenoh_c_paths();
+    let one =
+        |body: &str, dir: Option<CheckoutDir<'_>>| scan_zenoh_c(&[Cited::new("f.rs", body)], dir);
+    let good = format!("// `{src}` @\n// `fn zc_keeper()`\n// {src}:2 and {src}\n");
+    let (n, f) = one(&good, Some(fx.zenoh_c_dir()));
+    if n != 1 || !f.is_empty() {
+        s.fail(format!(
+            "zenoh-c axis: a wrapped anchor must count once with no finding, and a line and a \
+             bare path of zenoh-c not at all, got {n} {}",
+            findings_repr(&f)
+        ));
+    }
+    let toml = format!("basis = \"upstream: `{src}` @ `fn zc_keeper()`\"\n");
+    let (tn, tf) = scan_zenoh_c(&[Cited::new("q.toml", &toml)], Some(fx.zenoh_c_dir()));
+    if tn != 1 || !tf.is_empty() {
+        s.fail(format!(
+            "zenoh-c axis: an anchor in a TOML string must count once and resolve, got {tn} {}",
+            findings_repr(&tf)
+        ));
+    }
+    let dead = good.replace("zc_keeper", "zc_gone");
+    let (dn, df) = one(&dead, Some(fx.zenoh_c_dir()));
+    if dn != 1 || df.len() != 1 {
+        s.fail(format!(
+            "zenoh-c axis: a DEAD needle must be one finding, got {dn} {}",
+            findings_repr(&df)
+        ));
+    }
+    let (mn, mf) = one(&format!("// `{gone}` @ `fn a()`\n"), Some(fx.zenoh_c_dir()));
+    if mn != 1 || mf.len() != 1 {
+        s.fail(format!(
+            "zenoh-c axis: a file the checkout lacks must be one finding, got {mn} {}",
+            findings_repr(&mf)
+        ));
+    }
+    let (nn, nf) = one(&dead, None);
+    if nn != 1 || !nf.is_empty() {
+        s.fail(format!(
+            "zenoh-c axis: with no checkout it must count the same and resolve nothing, got \
+             {nn} {}",
+            findings_repr(&nf)
+        ));
+    }
+    let (zc, _) = scan(&[Cited::new("f.rs", &good)], None, None);
+    if zc.anchored + zc.line + zc.bare + zc.rootless_line + zc.rootless_bare != 0 {
+        s.fail("zenoh-c axis: a zenoh-c path must be in no bucket of the zenoh axis");
+    }
+    let here = zenoh_c_pinned(Some(&fx.zenoh_c));
+    let absent = zenoh_c_pinned(None);
+    for (label, refused, want) in [
+        (
+            "--resolve with an anchor and no checkout",
+            zenoh_c_verdict(1, &[], &absent, true),
+            true,
+        ),
+        (
+            "the form arm with no checkout",
+            zenoh_c_verdict(1, &[], &absent, false),
+            false,
+        ),
+        (
+            "--resolve with the checkout",
+            zenoh_c_verdict(1, &[], &here, true),
+            false,
+        ),
+        (
+            "a pinned tree that anchors none",
+            zenoh_c_verdict(0, &[], &here, false),
+            true,
+        ),
+        (
+            "a tree that pins no zenoh-c",
+            zenoh_c_verdict(0, &[], &ZenohCCheckout::unpinned(), true),
+            false,
+        ),
+        ("a dead needle", zenoh_c_verdict(1, &df, &here, true), true),
+    ] {
+        if refused.is_empty() == want {
+            s.fail(format!(
+                "zenoh-c verdict on {label}: expected {}, got {}",
+                if want { "a refusal" } else { "none" },
+                crate::text::py_str_list(&refused)
+            ));
+        }
+    }
+    let pin = "# the pin\nZENOH_C_VERSION=1.2.3\nZENOH_C_ARCHIVE=x\n";
+    if zenoh_c_pinned_version(pin).as_deref() != Some("1.2.3")
+        || zenoh_c_pinned_version("ZENOH_C_VERSION=\n").is_some()
+    {
+        s.fail("zenoh-c axis: the pinned version is the value of the ZENOH_C_VERSION line");
+    }
+    let manifest = "[package]\nname = \"zenohc\"\nversion = \"9.8.7\"\n[dependencies]\n\
+                    zenoh = { version = \"1\" }\n";
+    if manifest_version(manifest) != Some("9.8.7")
+        || manifest_version("version.workspace = true\nversion = \"2\"\n") != Some("2")
+    {
+        s.fail("zenoh-c axis: a manifest's version is its first `version = \"...\"` line");
+    }
+    if ZENOH_C_ANCHOR_CITE.search(OWN) {
+        s.fail(
+            "this file writes a zenoh-c anchor; assemble its path from segments so the gate \
+             does not cite zenoh-c",
+        );
+    }
+}
+
+fn case_zenoh_c_run(s: &mut Sel) {
+    let fx = s.fx;
+    let n = &fx.n;
+    let (src, _) = zenoh_c_paths();
+    let tree_of = |needle: &str, dir: Option<&Path>| {
+        let mut tree = repo(
+            &format!(
+                "// `{}` @ `fn keeper()`\n{}// `{src}` @ `{needle}`\n",
+                n.unicast, n.mark
+            ),
+            &[],
+        );
+        // An untraced reader: run() names each read the pinned zenoh-c checkout's, and these
+        // are the selftest's own fixtures.
+        tree.zenoh_c = zenoh_c_pinned(dir);
+        tree
+    };
+    let pin = Some(&fx.pin);
+    let rows = vec![
+        (
+            "a zenoh-c anchor that resolves",
+            s.verdict(
+                &tree_of("fn zc_keeper()", Some(&fx.zenoh_c)),
+                pin,
+                true,
+                zero(0, 0),
+            ),
+            0,
+        ),
+        (
+            "a zenoh-c anchor whose needle is gone",
+            s.verdict(
+                &tree_of("fn zc_gone()", Some(&fx.zenoh_c)),
+                pin,
+                true,
+                zero(0, 0),
+            ),
+            1,
+        ),
+        (
+            "a zenoh-c anchor with no checkout to resolve it",
+            s.verdict(&tree_of("fn zc_keeper()", None), pin, true, zero(0, 0)),
+            1,
+        ),
+    ];
+    s.rows(rows);
+}
+
 /// The repr of `resolve_mode`'s answer.
 fn mode_repr(mode: (bool, Option<&str>)) -> String {
     let notice = mode.1.map_or_else(|| "None".to_string(), py::py_repr_str);
@@ -4668,8 +5213,9 @@ fn case_anchor_lines(s: &mut Sel) {
     let fx = s.fx;
     let protocol = p(&["commons", "zenoh-protocol", "src", "lib.rs"]);
     let (src, _, _) = pico_paths();
-    let source = PicoSource {
+    let source = CheckoutSource {
         dir: Some(fx.pico_dir()),
+        root: PICO_ROOT,
         cache: Mutex::new(HashMap::new()),
     };
     let text = format!(
@@ -4801,6 +5347,16 @@ mod tests {
     #[test]
     fn own_source_cites_nothing() {
         holds("own_source");
+    }
+
+    #[test]
+    fn zenoh_c_axis_counts_each_anchor_once_and_resolves_it() {
+        holds("zenoh_c_axis");
+    }
+
+    #[test]
+    fn zenoh_c_run_refuses_a_dead_anchor_and_a_resolution_with_no_checkout() {
+        holds("zenoh_c_run");
     }
 
     #[test]
@@ -5095,7 +5651,57 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stderr);
         assert!(report.stdout.ends_with(&format!("{PASSED}\n")));
         assert!(!report.stderr.contains("SELFTEST FAIL"));
-        assert_eq!(CASES.len(), 20);
+        assert_eq!(CASES.len(), 22);
+    }
+
+    #[test]
+    fn a_rounds_prose_is_refused_by_the_file_and_line_of_each_citation() {
+        let fx = Fx::new(&Tracer::default()).expect("the fixtures");
+        let n = &fx.n;
+        // The anchor holds more bytes than characters before it and runs over a line end, so a line
+        // read off the blanked text, or off its bytes, is another line.
+        let held = format!(
+            "\u{d55c}\u{ae00} `{}` @\n/// `fn keeper()` holds.\n",
+            n.unicast
+        );
+        let wrong = Cited::new(
+            "round/decision.txt",
+            &format!(
+                "{held}Then {} alone.\n\nAnd {}:99, and `{}` @ `fn vanished()`.\n{}\n",
+                n.unicast, n.unicast, n.unicast, n.rl
+            ),
+        );
+        let clean = Cited::new("round/carry.txt", &held);
+        let report = graded_prose(4, &[clean.clone(), wrong], &fx.pin);
+        assert_eq!(report.code, 1);
+        let refused: Vec<&str> = report
+            .stderr
+            .lines()
+            .filter_map(|l| l.strip_prefix("  - "))
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                format!("round/decision.txt:3: `{}` is not anchored", n.unicast),
+                format!("round/decision.txt:5: `{}:99` is not anchored", n.unicast),
+                format!(
+                    "round/decision.txt:5: `{}:99` is past the end of that file (2 lines) at the \
+                     pin",
+                    n.unicast
+                ),
+                format!(
+                    "round/decision.txt:5: anchor `fn vanished()` does not occur in `{}` at the \
+                     pin",
+                    n.unicast
+                ),
+                format!("round/decision.txt:6: `{}` is not anchored", n.rl),
+            ]
+        );
+        assert!(report.stdout.starts_with(
+            "ledger-citation: 4 prose file(s), 3 anchored, 1 bare, 1 line-form, 1/0 "
+        ));
+        let report = graded_prose(1, &[clean], &fx.pin);
+        assert_eq!((report.code, report.stderr.as_str()), (0, ""));
     }
 
     /// The forms a token search is used for find what the whole-text search finds.

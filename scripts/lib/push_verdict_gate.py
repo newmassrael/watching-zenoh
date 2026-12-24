@@ -118,9 +118,11 @@ PASSED_VAR = "BX_LAND_PRE_PUSH_VERDICT"
 #: The hook's gates whose answer a push cannot take back.
 PUBLIC = frozenset({"wz_nda_scan", "wz_home_path_scan", "wz_home_path_range", "wz_ident_gate_range"})
 QUEUE_IDENT = "wz_queue_log_identity_gate"
-#: What the hook runs as it stands, and the long check whose passes are kept; every other script it
-#: names is one that says it ran.
-REAL = ("push-verdict.sh", "bash-floor.sh", "push-refs.sh", "validate_once.py", "tool_memory.py")
+#: The gate that takes minutes: the compile of the landing's forms.
+FORMS = "nondefault_legs.py"
+#: What the hook runs as it stands, the long check whose passes are kept and the module it reads git
+#: through; every other script it names is one that says it ran.
+REAL = ("push-verdict.sh", "bash-floor.sh", "push-refs.sh", "validate_once.py", "git_tree.py", "tool_memory.py")
 LONG = "mnemosyne-cli"
 NAMED = re.compile(r"scripts/lib/([\w-]+\.(?:sh|py))")
 JUDGED = re.compile(r"_prepush_judged (?:python3 -I(?: -B)? scripts/lib/(\w+\.py)|bash scripts/wz-verify\.sh (\w+)"
@@ -161,7 +163,7 @@ class HookRepo:
         self.put(".gitignore", "__pycache__/\n")
         self.put("mnemosyne.toml", "[workspace]\n")
         self.put("docs/.atomic/workspace.atomic.json", "{}\n")
-        (self.bin / LONG).write_text(f"#!/usr/bin/env bash\n{SAYS_SH.format(LONG)}\necho 'T1 orphan total=0'\n",
+        (self.bin / LONG).write_text(f"#!/usr/bin/env bash\n{SAYS_SH.format(LONG)} && echo 'T1 orphan total=0'\n",
                                      encoding="utf-8")
         (self.bin / LONG).chmod(0o755)
         self.git("init", "-q", "-b", "main")
@@ -213,9 +215,27 @@ def hook_cases(expect) -> None:
             # The long check's pass is kept from the first run on, so it says nothing of which gates ran.
             expect(name, got[0] == 0 and got[1] - {LONG} == want - {LONG}, (got[0], sorted(got[1] ^ want), got[2]))
 
+        # Red when a candidate a gate of seconds refuses waits for the compile, or a gate that records its
+        # refusal keeps another from saying its own.
+        def refused_early(got: tuple[int, set[str], str]) -> set[str] | None:
+            code, started, said = got
+            return started - {LONG} if code == 1 and "1 gate(s) above refused this push, so its forms were" in said else None
+
+        # First, while no pass of the long check, the last gate before the compile, is kept.
+        got = repo.push(line, refuses=LONG)
+        expect("the long check refuses it with no form compiled", refused_early(got) == every - {FORMS, LONG}, got)
+
         first = repo.push(line)
         expect("a push to main runs every gate", first[0] == 0 and first[1] == every,
                (first[0], sorted(first[1] ^ every), first[2]))
+        order = repo.log.read_text(encoding="utf-8").split()
+        expect("the forms are compiled after every other gate", order[-1:] == [FORMS] and order.count(FORMS) == 1, order)
+
+        got = repo.push(line, refuses="neutral_basis_gate.py")
+        expect("a gate of seconds refuses it with no form compiled", refused_early(got) == every - {FORMS, LONG}, got)
+        code, started, said = repo.push(line, refuses=FORMS)
+        expect("a form that does not compile refuses the push", code == 1 and "[gate 1l] a form" in said, (code, said))
+
         # Red when a tree's own long check is run again for the same tree.
         again = repo.push(line)
         ran("the same push runs every gate again", every, again)

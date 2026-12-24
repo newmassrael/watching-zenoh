@@ -1,0 +1,30 @@
+title = "a link's record written in its row from where it is made"
+design = "docs/size/steps/open-in-place.md"
+section = "4.2"
+status = "branch"
+branch = "st-8e2"
+change = "I69cbcac996d8d8c188e46299e6b164df2c1d61b6"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# place_link_session made the parts of a link's record (PumpFields, 96 B in nostd) and the stage of
+# its receive (136 B) as two values of its frame for place_record_with_router, out of line, which
+# copied them into the row. The record is written from where its parts are made, the deadlines read
+# off the config then and not kept across the making, and one function makes the link's session. A
+# link's statement (LinkSettings, 176 B in the compared form) takes its endpoint's config in place:
+# there were two of it. The session is made of its own parts, not of a pump's config, which was kept
+# whole on the frame for the one word of it the making reads. The other images were measured with
+# ST-8e3 under it, against main 23e56125455: pdef -560, api -512, ship -572; nostd -434 of which
+# ST-8e3 is 144. place_link_session's frame is 480 to 176 B in nostd, 720 to 592 in pdef, 720 to 576
+# in api, the two steps together.
+# An endpoint that carries no config returns before its words are read: without that line each call costs
+# about 500 instructions, three times in the open of the one-thread form's second session. No test holds the
+# line, as the statement read is the same without it; the measured instructions of that open do.
+estimate = [-140, 0]
+measured = ["nostd=-290"]
+deletes = [
+    "place_record_with_router",
+    "WireBuilt and build_wire's hand-over of it",
+    "LinkSettings::with_endpoint_config's second value of the statement",
+]
+after = ["ST-8e3"]

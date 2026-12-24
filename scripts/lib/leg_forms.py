@@ -24,20 +24,39 @@ Conditions: the cfg predicates one place in a crate stands under, those of the a
 and of the `mod` items its file is reached by. A change asks for the condition of:
 
 * every line of code it adds or changes, and the code on either side of one it removes;
+* every place that stands under other predicates than before, in the forms that tell the two apart. A
+  predicate put on a line takes the line out of the forms that do not hold it, and the form that no
+  longer compiles is one of those: such a place asks for what it stood under and not what it stands
+  under now, and one a predicate was taken off for the reverse. A removed line stands under nothing
+  that holds, so it asks for all it stood under. The lines are paired by their text without
+  attributes, so an indented line, or one with its attribute on it, is the same place;
+* every use, in its package, of an item or an import taken out of some forms so, in those forms;
 * every use of an item whose interface it changes or removes: the signature of a function, a
   constant, a static, a type alias or a module, and the whole of a struct, an enum, a union, a trait
   or a macro, the attributes on it among them. A use is read by name, where the item can be named:
   its module and those below, its package (`pub(..)`), or every package that depends on it (`pub`);
   a function's, where the name is called or is the end of a path. So a public name many items
-  share asks for more than the change needs. An item a change adds has no use but the lines the
-  change wrote.
+  share asks for more than the change needs.
+
+A line that compiles wherever it stands may break where it does not, so a change also asks for the
+forms that hold one side of a thing and leave the other off, where the change could have made it so:
+
+* a name made or read on a line it touches (an item, a field or an import of the package), in the
+  forms that make it and read it nowhere, which the compiler warns of, and in those that read it and
+  do not make it (`one_sided`). What stood so before the change asks for nothing;
+* a call of a function where it touches either, in the forms that hold an argument and leave its
+  parameter off, and the reverse (`uneven`);
+* a function it touches, in the forms that hold each cfg attribute inside it and in those that leave
+  it off: a match with one arm left, a binding nothing reads (`Words.inside`).
 
 The legs whose filter names the changed module are not the answer: they say where its tests run,
 and the use that breaks stands in another module, under a cfg the module itself does not name.
 
 ## What answers it
 
-The plain build of each package that holds a condition, and each leg of that package. A form's
+The plain build of each package that holds a condition, and each leg of that package; and, for a
+condition none of those answers, the same of every package that depends on it, which builds it with
+features no leg of its own names together. A form's
 features are `lane_graph.feature_sets`'s, in each package it builds, which may hold more than cargo
 turns on and never less. A cfg that is no feature is the target's (`rustc --print cfg`) or the build
 script's, and the script itself says it: `rustc` compiles it and it is run with the features, the
@@ -45,7 +64,8 @@ environment words and the dependencies' statements (`DEP_*`) of the form, as car
 answers a condition of another package than its own only outside that package's tests and the targets
 beside its library, which no dependent compiles.
 
-The plain build of each changed package is always taken; then the form that answers the most
+The plain build of each changed package is always taken; then the forms of the places taken out of
+some forms or put into others and of the sides left off, then those of the rest: each time the form that answers the most
 conditions still open, the fewest tokens among equals, until none answers one.
 
 ## What is said and not decided
@@ -58,24 +78,30 @@ conditions still open, the fewest tokens among equals, until none answers one.
   `deploy/crate_layers.toml` is not the host's. Its build takes the target and the values its board
   hands it, so no clippy of the host compiles it, whatever the change; its own lane builds it.
 
-An item left without a use in some form, which the compiler warns of, is seen only in the forms
-taken. Whether a form compiles is the compiler's to say.
+A combination no build can have is asked of none: predicates that exclude each other, or that a
+feature of the package implies away.
+
+A name is read by its spelling: two items of one name are one, a use in a macro's expansion is none,
+and a `pub` item left without a use is not asked for, since another package may use it. Whether a form
+compiles is the compiler's to say.
 
 ## Ranked, and cut where a landing is judged
 
-The forms are printed in one order across every workspace the change reaches (`ranked`): the plain
-build of each changed package first, then the others by how many conditions each was the first to
-answer, most first. A cut after the first n forms therefore keeps the most conditions any n of
-them can, as far as the cover's order can tell. `--first N` prints the forms up to the cut and
-`--after N` those past it; `--units` prints them as the units of bx.toml's `[checks.land-forms]`,
-one JSON line a form, each run by `shape_runner.py` (the runner of `[checks.preflight]`).
+The forms are printed in one order across every workspace the change reaches (`ranked`): the forms
+of the places whose predicates the change moved and of the sides left off, by how many conditions each
+was the first to answer, most first; the plain build of each changed package; then the others, by the
+same count. The moved places and the sides come first because their author built the form he wrote them
+for, and because the plain builds of a landing of many packages reach a cut alone. `--first N` prints
+the forms up to the cut, with the name of each form past it, and `--after N` those past it; `--units`
+prints them as the units of bx.toml's `[checks.land-forms]`, one JSON line a form, each run by
+`shape_runner.py` (the runner of `[checks.preflight]`).
 
 The landing queue's integrator compiles the first `LAND_FIRST` forms of each candidate before it
 lands (pre-push gate 1l, `land_judge`): a form that does not compile returns the item with the
-form, its command and the compiler's first error. The forms past the cut are compiled right after
-the landing, by the red sheriff (`red_life.py --forms`), and a form that does not compile there is
-a row of deploy/red-lanes.json owned by the landing's item. Both are compile checks of the change's
-forms, not a run of a lane.
+form, its command and the compiler's first error. The forms past the cut are named where it is judged
+and compiled right after the landing, by the red sheriff (`red_life.py --forms`, which asks for every
+form of each landing), and a form that does not compile there is a row of deploy/red-lanes.json owned
+by the landing's item. Both are compile checks of the change's forms, not a run of a lane.
 
 Each unit says what it reads (`inputs`), so a form compiled at one commit is not compiled again at
 another whose files for it are the same: a candidate judged again after the queue split its prefix
@@ -87,8 +113,12 @@ and runs the unit once more over the whole tree, keyed by nothing (bx RFC 0020, 
 from __future__ import annotations
 
 import bisect
+import collections
 import contextlib
+import difflib
+import functools
 import io
+import itertools
 import json
 import os
 import posixpath
@@ -99,7 +129,7 @@ import tempfile
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Iterable, Iterator, NamedTuple
+from typing import Iterable, Iterator, Mapping, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_graph  # noqa: E402 -- after the path insert
@@ -116,6 +146,14 @@ WHOLE = frozenset({"struct", "enum", "union", "trait", "macro_rules!"})
 BLOCK = re.compile(r"\b((?:impl\b|trait\s)[^{};]*)\{")
 IMPL_FOR = re.compile(r"\bfor\s+(?!<)")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+#: What the caller says a slot of its forms holds in memory, in GiB, where the slots are no disk's
+#: (`shape_runner.PLACE_ENV` names a tmpfs): bytes written there are the run's own, so each form asks
+#: for its slot's beside the compiler's. For a measurement alone: a unit that names its memory is one bx
+#: reads none of its measurements of, so no other caller sets it.
+SLOT_GB_ENV = "WZ_FORM_SLOT_GB"
+#: The compiler's part of that request: nine in ten of the forms of six hours' landings held less
+#: (486 units, 2026-12-24: the median 1,148 MB, nine in ten below 1,562).
+FORM_MEM_GB = 1.6
 #: How many forms of a candidate the landing queue compiles before it lands it; the rest compile
 #: right after the landing. Measured 2026-12-19: changes asked for 1, 5, 92 and 233 forms.
 LAND_FIRST = 30
@@ -128,8 +166,10 @@ FORM_UNIT = "form"
 #: A word of a source, and what follows the name of a function where it is called or named with its types.
 #: The characters a path pattern of bx reads as its own, or refuses.
 NOT_SPELLED = frozenset("[]{}\\*?\n")
-#: bx's pattern for the names of the tree's root directory (bx RFC 0020, 4.2).
+#: bx's pattern for the names of the tree's root directory, and what stands before a pattern of names whose
+#: files a unit may also ask the status of and not open (bx RFC 0020, 4.2).
 ROOT_LISTING = "./"
+LOOK = "look:"
 
 WORD = re.compile(r"\w+")
 CALLED = re.compile(r"\s*(?:\(|::\s*<)")
@@ -254,15 +294,18 @@ class Defined(NamedTuple):
     reach: str
     first: int
     last: int
+    #: where its name stands in the source
+    at: int = -1
 
 
-def definitions(src: surface.SourceFile) -> list[Defined]:
+def definitions(src: surface.SourceFile, tests_too: bool = False) -> list[Defined]:
     """The items of a source a place elsewhere can name. Left out: an item of a test module, which
-    its own file alone names, and a method of an impl of a trait, whose name is the trait's."""
+    its own file alone names (`tests_too` keeps it), and a method of an impl of a trait, whose name is
+    the trait's."""
     masked = src.masked
     bodies = [(m.start(), m.end() - 1, surface._close_bracket(masked, m.end() - 1), m.group(1))
               for m in BLOCK.finditer(masked)]
-    tests = [s.span for s in src.sites if s.tree == ("id", "test")]
+    tests = [] if tests_too else [s.span for s in src.sites if s.tree == ("id", "test")]
     out: list[Defined] = []
     for m in DEFINES.finditer(masked):
         kind, name = m.groups()
@@ -298,7 +341,7 @@ def definitions(src: surface.SourceFile) -> list[Defined]:
                     end = i
                     break
         first = masked.count("\n", 0, start) + 1
-        out.append(Defined(name, kind == "fn", reach, first, first + masked.count("\n", start, end)))
+        out.append(Defined(name, kind == "fn", reach, first, first + masked.count("\n", start, end), m.start(2)))
     return out
 
 
@@ -312,10 +355,11 @@ class Use(NamedTuple):
     dependents: bool
 
 
-def uses_of(src: surface.SourceFile, path: str, package: str, lines: frozenset[int]) -> set[Use]:
-    """What has to be looked for of the items of a source whose interface holds one of the lines."""
+def uses_of(src: surface.SourceFile, path: str, package: str, lines: frozenset[int], more=lambda _src: []) -> set[Use]:
+    """What has to be looked for of the items of a source whose interface holds one of the lines, those
+    `more` finds in it among them."""
     out: set[Use] = set()
-    for item in definitions(src):
+    for item in [*definitions(src), *more(src)]:
         if not any(item.first <= n <= item.last for n in lines):
             continue
         if item.reach:
@@ -358,27 +402,193 @@ class Names:
                 yield m.start()
 
 
+#: An attribute, up to the bracket that opens it.
+ATTRIBUTE = re.compile(r"#!?\s*\[")
+#: An import, its visibility and what it names; and the names a list of them binds.
+IMPORT = re.compile(r"^[ \t]*(pub(?:\s*\([^)]*\))?\s+)?use\s+([^;]+);", re.M)
+BOUND = re.compile(r"(\w+)\s*(?=[,}]|$)")
+#: How many different atoms of a condition are tried in every combination; one of more is asked as it is.
+ATOMS = 12
+
+
+def imports(src: surface.SourceFile) -> list[Defined]:
+    """The names the imports of a source bind, as items of it. A glob binds names it does not say."""
+    out = []
+    for m in IMPORT.finditer(src.masked):
+        said = m.group(1) or ""
+        reach = "" if not said else "crate" if "(" in said else "pub"
+        first = src.masked.count("\n", 0, m.start(2)) + 1
+        last = first + src.masked.count("\n", m.start(2), m.end())
+        out += [Defined(name, False, reach, first, last) for name in BOUND.findall(m.group(2))
+                if name not in ("_", "self", "super", "crate")]
+    return out
+
+
+def standing(src: surface.SourceFile) -> list[tuple[str, frozenset[tuple]]]:
+    """Of each line of a source, its code without its attributes ("" where no word is left) and the
+    predicates of the attributes around that code."""
+    text = src.masked
+    for m in ATTRIBUTE.finditer(src.masked):
+        end = surface._close_bracket(src.masked, m.end() - 1)
+        text = text[:m.start()] + re.sub(r"[^\n]", " ", text[m.start():end]) + text[end:]
+    codes: list[str] = []
+    places: list[int] = []
+    pos = 0
+    for line in text.split("\n"):
+        codes.append(line.strip() if WORD.search(line) else "")
+        places.append(pos + len(line) - len(line.lstrip()))
+        pos += len(line) + 1
+    under: list[set[tuple]] = [set() for _ in codes]
+    for site in src.sites:
+        for i in range(bisect.bisect_left(places, site.span[0]), bisect.bisect_left(places, site.span[1])):
+            under[i].add(site.tree)
+    return [(code, frozenset(trees)) for code, trees in zip(codes, under)]
+
+
+def none_of(trees: frozenset[tuple]) -> tuple:
+    """The predicate that holds where not all of the trees do."""
+    if len(trees) > 1:
+        return ("not", (("all", tuple(sorted(trees, key=repr))),))
+    (tree,) = trees
+    return tree[1][0] if tree[0] == "not" else ("not", (tree,))
+
+
+@dataclass
+class Moved:
+    """The places of one source whose predicates a change moved."""
+    #: the predicates that tell a form of before from one of after, with a line of the tip
+    asks: dict[frozenset[tuple], int] = field(default_factory=dict)
+    #: those a line that is gone stood under, with the line of the tip it would stand before
+    gone: dict[frozenset[tuple], int] = field(default_factory=dict)
+    #: for what a place was taken out of the forms of, the lines of the base so taken
+    lost: dict[tuple, set[int]] = field(default_factory=dict)
+
+
+def moved_places(before: surface.SourceFile, after: surface.SourceFile, change: Change) -> Moved:
+    """The places of a source that stand under other predicates than before the change. What it did not
+    touch pairs in order; what it did pairs, between two such lines, by its code."""
+    old, new = standing(before), standing(after)
+    out = Moved()
+
+    def pair(i: int, j: int) -> None:
+        was, now = old[i - 1][1], new[j - 1][1]
+        if was == now or not new[j - 1][0]:
+            return
+        if now - was:
+            out.asks.setdefault(was | {none_of(now - was)}, j)
+            out.lost.setdefault(none_of(now - was), set()).add(i)
+        if was - now:
+            out.asks.setdefault(now | {none_of(was - now)}, j)
+
+    i = j = 1
+    while True:
+        was, now = [], []
+        while i <= len(old) and i in change.old:
+            was.append(i)
+            i += 1
+        while j <= len(new) and j in change.new:
+            now.append(j)
+            j += 1
+        was, now = [n for n in was if old[n - 1][0]], [n for n in now if new[n - 1][0]]
+        kept: set[int] = set()
+        if was and now:
+            same = difflib.SequenceMatcher(None, [old[n - 1][0] for n in was], [new[n - 1][0] for n in now], False)
+            for block in same.get_matching_blocks():
+                for k in range(block.size):
+                    kept.add(was[block.a + k])
+                    pair(was[block.a + k], now[block.b + k])
+        for n in was:
+            if n not in kept:
+                out.gone.setdefault(old[n - 1][1], min(j, len(new)))
+        if i > len(old) or j > len(new):
+            return out
+        pair(i, j)
+        i, j = i + 1, j + 1
+
+
+def atoms(tree: tuple) -> Iterator[tuple]:
+    if tree[0] in ("all", "any", "not"):
+        for inner in tree[1]:
+            yield from atoms(inner)
+    else:
+        yield tree
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def possible(trees: frozenset[tuple], implied: frozenset[tuple[str, str]]) -> bool:
+    """Whether some build has all of the predicates hold, where a feature on turns on those implied
+    (each pair, the feature and one it implies)."""
+    names = sorted({a for t in trees for a in atoms(t)}, key=repr)
+    if len(names) > ATOMS:
+        return True
+    at = {a: i for i, a in enumerate(names)}
+    rules = [(at["kv", "feature", a], at["kv", "feature", b]) for a, b in implied
+             if ("kv", "feature", a) in at and ("kv", "feature", b) in at]
+    for values in itertools.product((False, True), repeat=len(names)):
+        if any(values[a] and not values[b] for a, b in rules):
+            continue
+        if all(truth(t, lambda n, v: values[at[("id", n) if v is None else ("kv", n, v)]]) for t in trees):
+            return True
+    return False
+
+
+def implications(tree, d: str) -> frozenset[tuple[str, str]]:
+    """Each feature of the package in d with every other one of the package it turns on."""
+    try:
+        features = lane_graph.read_toml(tree.text(f"{d}/Cargo.toml" if d else "Cargo.toml") or "").get("features") or {}
+    except ValueError:
+        return frozenset()
+    out: set[tuple[str, str]] = set()
+    for name in features:
+        work, seen = [name], {name}
+        while work:
+            for item in features.get(work.pop()) or ():
+                if item in features and item not in seen:
+                    seen.add(item)
+                    work.append(item)
+        out |= {(name, other) for other in seen - {name}}
+    return frozenset(out)
+
+
 class Sources:
     """The Rust sources of one tree, each read and masked once for as long as its package is asked
     of (`forget`), and the modules of its packages."""
 
-    def __init__(self, tree) -> None:
+    def __init__(self, tree, like: "Sources | None" = None) -> None:
         self.tree = tree
         self._read: dict[str, surface.SourceFile] = {}
+        self._words: dict[str, Words] = {}
+        #: the sources of a tree that shares files with this one, read there once for both
+        self.like = like
 
     def has(self, path: str) -> bool:
         return posixpath.normpath(path) in self.tree.entries
 
     def source(self, path: str) -> surface.SourceFile:
         path = posixpath.normpath(path)
+        if path not in self._read and self.shares(path):
+            return self.like.source(path)
         if path not in self._read:
             self._read[path] = surface.source(self.tree.text(path) or "", PurePosixPath(path))  # type: ignore[arg-type]
         return self._read[path]
+
+    def shares(self, path: str) -> bool:
+        mine = self.tree.entries.get(path)
+        return self.like is not None and mine is not None and self.like.tree.entries.get(path) == mine
+
+    def words(self, path: str) -> Words:
+        path = posixpath.normpath(path)
+        if self.shares(path):
+            return self.like.words(path)
+        if path not in self._words:
+            self._words[path] = Words(self.source(path))
+        return self._words[path]
 
     def forget(self, d: str) -> None:
         """Let go of the sources of the package in d: a range that reaches every package of the tree
         otherwise ends holding the text of all of them."""
         self._read = {p: s for p, s in self._read.items() if d and not p.startswith(f"{d}/")}
+        self._words = {p: s for p, s in self._words.items() if d and not p.startswith(f"{d}/")}
 
     def placed(self, d: str) -> list[tuple[str, bool, tuple[tuple, ...]]]:
         """(source, whether a target beside the library loads it, the predicates its modules are
@@ -397,11 +607,32 @@ class Sources:
         return out
 
 
-def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touched: dict[str, frozenset[int]]
-               ) -> tuple[dict[Condition, str], set[str]]:
+def spoken(src: surface.SourceFile, lines: frozenset[int]) -> set[str]:
+    """The words of some lines of a source, and of what an attribute on one of them gates."""
+    rows = src.masked.split("\n")
+    out = {w for n in lines if 1 <= n <= len(rows) for w in WORD.findall(rows[n - 1])}
+    at = 0
+    for n, row in enumerate(rows, 1):
+        if n in lines:
+            out |= around(src.masked, at + len(row))
+        at += len(row) + 1
+    for s in src.sites:
+        if s.line in lines and not s.inner:
+            out.update(WORD.findall(src.masked, *s.span))
+    return out
+
+
+def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touched: dict[str, frozenset[int]],
+               shifts: dict[str, Moved], lost: dict[str, dict[tuple, set[Use]]],
+               before: Sources | None = None, changed: Mapping[str, Change] | None = None
+               ) -> tuple[dict[Condition, str], set[str], set[Condition]]:
     """{condition: the first place that asks for it} of the touched lines and of the uses looked for
-    in the packages of dirs, and the touched sources a target of theirs loads."""
+    in the packages of dirs, the touched sources a target of theirs loads, and the conditions the places
+    whose predicates moved alone ask for: shifts by source, and by package the uses of what was taken
+    out of the forms of a predicate (`Moved.lost`), or that a side of them left off asks for (`one_sided`,
+    `Words.inside`) of what the sources of `before` became by `changed`."""
     out: dict[Condition, str] = {}
+    late: dict[Condition, str] = {}
     reached: set[str] = set()
 
     def names(path: str) -> Names:
@@ -412,12 +643,57 @@ def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touc
                                    and any(True for _ in names(path).places(tree.text(path) or "")))
 
     for d in sorted(dirs):
-        wanted = {p for p in tree.under(d) if holds(p)}
+        gone = {lack: found for lack, found in lost.get(d, {}).items() if found}
+
+        def lacking(path: str) -> Iterator[tuple[tuple, Names]]:
+            for lack, found in gone.items():
+                here = [u for u in found if path.startswith(u.prefix)]
+                if here:
+                    yield lack, Names(here)
+
+        def reads(path: str) -> bool:
+            return bool(gone) and path.endswith(".rs") \
+                and any(True for _, n in lacking(path) for _ in n.places(tree.text(path) or ""))
+
+        wanted = {p for p in tree.under(d) if holds(p) or reads(p)}
         if not wanted:
             continue
-        for path, beside, ctx in sources.placed(d):
+        implied = implications(tree, d)
+        placed = sources.placed(d)
+
+        def off(beside: bool, trees: frozenset[tuple], place: str) -> None:
+            if possible(trees, implied):
+                late.setdefault(Condition(d, beside, trees), place)
+
+        if before is not None:
+            names_of: set[str] = set()
+            for path, change in (changed or {}).items():
+                if path.startswith(f"{d}/" if d else ""):
+                    names_of |= spoken(sources.source(path), change.new) if path in tree.entries else set()
+                    names_of |= spoken(before.source(path), change.old) if before.has(path) else set()
+            if names_of:
+                before_placed = before.placed(d) if before.has(f"{d}/Cargo.toml" if d else "Cargo.toml") else []
+                stood = named(before_placed, before.words, frozenset(names_of))
+                for beside, trees, place in one_sided(named(placed, sources.words, frozenset(names_of)), stood):
+                    off(beside, trees, place)
+                was_uneven = uneven(before_placed, before.words, frozenset(names_of))
+                for (beside, trees), place in uneven(placed, sources.words, frozenset(names_of)).items():
+                    if (beside, trees) not in was_uneven:
+                        off(beside, trees, place)
+            before.forget(d)
+        for path, beside, ctx in placed:
             if path not in wanted:
                 continue
+            if before is not None and path in touched:
+                said = sources.words(path)
+                for n in touched[path]:
+                    line = said.src.masked[said.starts[n - 1]:said.starts[n] if n < len(said.starts) else None] \
+                        if 1 <= n <= len(said.starts) else ""
+                    # Either end of a line's code: a function's first line holds its start, its last its end.
+                    ends = {len(line) - len(line.lstrip()), len(line.rstrip()) - 1} if line.strip() else set()
+                    for around, own in {held for at in ends for held in said.inside(said.starts[n - 1] + at)}:
+                        for side in (own, none_of(frozenset({own}))):
+                            off(beside, around | {side} | frozenset(ctx), f"{path}:{n}")
             src = sources.source(path)
             starts = [0] + [m.end() for m in re.finditer("\n", src.masked)]
             spots = set(names(path).places(src.masked))
@@ -436,8 +712,305 @@ def conditions(tree, sources: Sources, dirs: Iterable[str], uses: set[Use], touc
             for pos in sorted(spots):
                 trees = frozenset((*ctx, *surface.context_at(src.sites, pos)))
                 out.setdefault(Condition(d, beside, trees), f"{path}:{bisect.bisect_right(starts, pos)}")
+            shift = shifts.get(path, Moved())
+            for held, into in ((shift.gone, out), (shift.asks, late)):
+                for asks, line in held.items():
+                    if possible(trees := frozenset((*ctx, *asks)), implied):
+                        into.setdefault(Condition(d, beside, trees), f"{path}:{line}")
+            for lack, found in lacking(path):
+                for pos in found.places(src.masked):
+                    trees = frozenset((*ctx, *surface.context_at(src.sites, pos), lack))
+                    if possible(trees, implied):
+                        late.setdefault(Condition(d, beside, trees), f"{path}:{bisect.bisect_right(starts, pos)}")
         sources.forget(d)
-    return out, reached
+    apart = set(late) - set(out)
+    return {**late, **out}, reached, apart
+
+
+# -- where a name is on and its other side is off ---------------------------------------------------------
+
+
+#: A field of a struct: its visibility and its name, before one colon.
+FIELD = re.compile(r"(?<![\w:.])(pub(?:\s*\([^)]*\))?\s+)?(?:r#)?([A-Za-z_]\w*)\s*:(?!:)")
+#: One place a name stands: whether only a build of the package's tests, or a target beside its library,
+#: compiles it, and the predicates it stands under.
+Spot = tuple[bool, frozenset[tuple]]
+
+
+@dataclass
+class Named:
+    """Where one name is made and where it is read, in one package."""
+    made: dict[Spot, str] = field(default_factory=dict)
+    read: dict[Spot, str] = field(default_factory=dict)
+    #: whether a place outside the package may read it, which no source of the package says
+    outside: bool = False
+
+
+class Words:
+    """What a source says of its names and its places, read once however many ask."""
+
+    def __init__(self, src: surface.SourceFile) -> None:
+        self.src = src
+        self.words = frozenset(WORD.findall(src.masked))
+        self.starts = [0] + [m.end() for m in re.finditer("\n", src.masked)]
+        self._made: tuple[dict[int, Defined], dict[int, bool], list[tuple[int, int, bool]]] | None = None
+        self._functions: dict[int, int] | None = None
+        self._sites = sorted(src.sites, key=lambda s: s.span)
+        self._spans: dict[int, tuple[int, int]] = {}
+        # The predicates of each stretch between two ends of an attribute's reach: a name many places
+        # hold is asked of at each of them.
+        ends = sorted({0, *(p for s in src.sites for p in s.span)})
+        self._ends = ends
+        self._under: list[frozenset[tuple]] = []
+        opens: dict[int, list[tuple]] = {}
+        closes: dict[int, list[tuple]] = {}
+        for s in src.sites:
+            opens.setdefault(s.span[0], []).append(s.tree)
+            closes.setdefault(s.span[1], []).append(s.tree)
+        on: collections.Counter = collections.Counter()
+        for p in ends:
+            on.update(opens.get(p, ()))
+            on.subtract(closes.get(p, ()))
+            self._under.append(frozenset(tree for tree, n in on.items() if n > 0))
+
+    def under(self, pos: int) -> frozenset[tuple]:
+        """`surface.context_at` of a place, as a set."""
+        return self._under[bisect.bisect_right(self._ends, pos) - 1]
+
+    def line(self, pos: int) -> int:
+        return bisect.bisect_right(self.starts, pos)
+
+    def functions(self) -> dict[int, int]:
+        """Of each function, where its name stands and where its `fn` does, in their order."""
+        if self._functions is None:
+            self._functions = {m.start(2): m.start() for m in DEFINES.finditer(self.src.masked) if m.group(1) == "fn"}
+        return self._functions
+
+    def sites_from(self, pos: int) -> Iterator[surface.Site]:
+        """The attributes whose reach starts after a place, in their order."""
+        return iter(self._sites[bisect.bisect_right(self._sites, pos, key=lambda s: s.span[0]):])
+
+    def inside(self, pos: int) -> list[tuple[frozenset[tuple], tuple]]:
+        """(the predicates around it, its own) of every cfg attribute in the function a place stands in:
+        what is left of a function where an arm or a statement of it is off is code no line of it shows."""
+        masked = self.src.masked
+        heads = list(self.functions().values())
+        for at in reversed(heads[:bisect.bisect_right(heads, pos)]):
+            if at not in self._spans:
+                self._spans[at] = surface.item_span(masked, at)
+            start, end = self._spans[at]
+            if start <= pos < end:
+                return [(self.under(s.span[0]) - {s.tree}, s.tree)
+                        for s in itertools.takewhile(lambda s: s.span[0] < end, self.sites_from(start)) if not s.inner]
+            # A function whose line starts at the margin is in nothing, so no function before it holds the place.
+            if not masked[self.starts[self.line(at) - 1]].isspace():
+                break
+        return []
+
+    def made(self) -> tuple[dict[int, Defined], dict[int, bool], list[tuple[int, int, bool]]]:
+        """The items by where their names stand, the fields by theirs with whether they are `pub`, and
+        the import statements as (start, end, whether another source can name what they bind)."""
+        if self._made is None:
+            masked = self.src.masked
+            fields: dict[int, bool] = {}
+            for m in DEFINES.finditer(masked):
+                if m.group(1) != "struct":
+                    continue
+                start, end = surface.item_span(masked, m.start())
+                body = masked.find("{", start, end)
+                for f in FIELD.finditer(masked, body + 1, end) if body >= 0 else ():
+                    depth = masked.count("{", body + 1, f.start()) - masked.count("}", body + 1, f.start())
+                    if depth == 0:
+                        fields[f.start(2)] = (f.group(1) or "").strip() == "pub"
+            self._made = ({d.at: d for d in definitions(self.src, tests_too=True)}, fields,
+                          [(m.start(2), m.end(2), bool(m.group(1))) for m in IMPORT.finditer(masked)])
+        return self._made
+
+
+def below(path: str) -> str:
+    """The directory the modules a source declares lie in."""
+    stem = posixpath.dirname(path) if posixpath.basename(path) in ("lib.rs", "main.rs", "mod.rs") else path[:-len(".rs")]
+    return f"{stem}/"
+
+
+def named(placed: Iterable[tuple[str, bool, tuple[tuple, ...]]], words_of, names: frozenset[str]
+          ) -> dict[tuple[str, str], Named]:
+    """{(what the name is of, the name): where it is made and read} of the names asked for, in the placed
+    sources of a package: an item or a field of the package ("item", "field"), or an import, which is of
+    its own source and of the ones below that take all of it (the source's path). Read by name, so two
+    items of one name are one, and a name something always reads is never without a use."""
+    out: dict[tuple[str, str], Named] = {}
+    plain: dict[str, dict[str, dict[Spot, str]]] = {}
+    kinds: dict[str, set[bool]] = {}
+    called: dict[str, dict[Spot, str]] = {}
+    loose: dict[str, dict[Spot, str]] = {}
+    globs: dict[str, bool] = {}
+
+    def of(kind: str, name: str) -> Named:
+        return out.setdefault((kind, name), Named())
+
+    for path, beside, ctx in placed:
+        said = words_of(path)
+        masked = said.src.masked
+        globs[path] = "super::*" in masked
+        if names.isdisjoint(said.words):
+            continue
+        items, fields, imported = said.made()
+        for m in WORD.finditer(masked):
+            name, pos = m.group(), m.start()
+            if name not in names:
+                continue
+            spot = (beside, said.under(pos) | frozenset(ctx))
+            place = f"{path}:{said.line(pos)}"
+            if pos in items:
+                item = of("item", name)
+                item.made.setdefault(spot, place)
+                item.outside |= items[pos].reach == "pub"
+                kinds.setdefault(name, set()).add(items[pos].function)
+                continue
+            if pos in fields:
+                of("field", name).made.setdefault(spot, place)
+                of("field", name).outside |= fields[pos]
+                continue
+            taken = next(((a, b, pub) for a, b, pub in imported if a <= pos < b), None)
+            if taken:
+                if BOUND.match(masked, pos, taken[1]):
+                    of(path, name).made.setdefault(spot, place)
+                    of(path, name).outside |= taken[2]
+                called.setdefault(name, {}).setdefault(spot, place)
+                loose.setdefault(name, {}).setdefault(spot, place)
+                continue
+            before = masked[max(0, pos - 64):pos].rstrip()[-2:]
+            dotted = before.endswith(".") and before != ".."
+            is_called = bool(CALLED.match(masked, m.end()))
+            if dotted and not is_called:
+                of("field", name).read.setdefault(spot, place)
+                continue
+            if is_called or before == "::":
+                called.setdefault(name, {}).setdefault(spot, place)
+            loose.setdefault(name, {}).setdefault(spot, place)
+            if not dotted and before != "::":
+                plain.setdefault(path, {}).setdefault(name, {}).setdefault(spot, place)
+    for (kind, name), got in out.items():
+        if kind == "item":
+            got.read.update((called if kinds[name] == {True} else loose).get(name, {}))
+        elif kind != "field":
+            for path, reads in plain.items():
+                if path == kind or (globs[path] and path.startswith(below(kind))):
+                    got.read.update(reads.get(name, {}))
+    return {key: got for key, got in out.items() if got.made}
+
+
+def one_sided(now: Mapping[tuple[str, str], Named], was: Mapping[tuple[str, str], Named]
+              ) -> Iterator[tuple[bool, frozenset[tuple], str]]:
+    """The conditions, with a place, in which a name is on one side alone where the change could have
+    made it so: made and read nowhere, which the compiler warns of, and read and not made. A side that
+    is on wherever the other is asks for nothing, and neither does what stood so before."""
+    for key, name in sorted(now.items()):
+        old = was.get(key, Named())
+        for here, there, had_here, had_there, warned in ((name.made, name.read, old.made, old.read, True),
+                                                         (name.read, name.made, old.read, old.made, False)):
+            if warned and name.outside:
+                continue
+            for (beside, trees), place in here.items():
+                if not there:
+                    # Every form that holds it says so, and a line of the change, its last use gone or
+                    # the item itself, asks one.
+                    continue
+                others = {other for apart_too, other in there if beside or not apart_too}
+                if any(other <= trees for other in others):
+                    continue
+                if (beside, trees) in had_here and had_there and set(had_there) <= set(there):
+                    continue
+                yield beside, trees | {none_of(other) for other in others}, place
+
+
+#: What opens and what closes a list, in the masked text of a source.
+OPENS, CLOSES = frozenset("([{"), frozenset(")]}")
+
+
+def around(masked: str, pos: int) -> set[str]:
+    """The names of the calls, and of the function whose parameters, whose lists a place stands in."""
+    out: set[str] = set()
+    depth = 0
+    for i in range(pos - 1, -1, -1):
+        c = masked[i]
+        if c in CLOSES:
+            depth += 1
+        elif c in OPENS:
+            if depth:
+                depth -= 1
+            elif c == "{":
+                break
+            elif c == "(" and (m := re.search(r"(\w+)\s*(?:(?:::\s*)?<[^()]*>\s*)?$", masked[max(0, i - 256):i])):
+                out.add(m.group(1))
+        elif c == ";" and not depth:
+            break
+    return out
+
+
+def parts(said: Words, pos: int) -> collections.Counter | None:
+    """The predicates of the attributes on the parameters, or the arguments, of the list that follows a
+    name, one for each part that has any; None where no list follows it."""
+    masked = said.src.masked
+    m = re.compile(r"\w+\s*").match(masked, pos)
+    at = m.end() if m else pos
+    generic = re.compile(r"(?:::\s*)?<").match(masked, at)
+    if generic:
+        depth, at = 1, generic.end()
+        while at < len(masked) and depth:
+            depth += (masked[at] == "<") - (masked[at] == ">" and masked[at - 1] not in "-=")
+            at += 1
+        while at < len(masked) and masked[at].isspace():
+            at += 1
+    if at >= len(masked) or masked[at] != "(":
+        return None
+    end = surface._close_bracket(masked, at)
+    out: collections.Counter = collections.Counter()
+    for s in said.sites_from(at):
+        if s.span[0] >= end:
+            break
+        text = masked[at + 1:s.span[0]]
+        if not s.inner and sum(c in OPENS for c in text) == sum(c in CLOSES for c in text):
+            out[s.tree] += 1
+    return out
+
+
+def uneven(placed: Iterable[tuple[str, bool, tuple[tuple, ...]]], words_of, names: frozenset[str]) -> dict[Spot, str]:
+    """The conditions, with a place, in which a call of a function named hands it more or fewer arguments
+    than it takes: one of the two has a part under a predicate the other has no part under. A call that
+    agrees with one function of the name is that one's."""
+    made: dict[str, list[tuple[frozenset[tuple], collections.Counter]]] = {}
+    calls: dict[str, list[tuple[bool, frozenset[tuple], collections.Counter, str]]] = {}
+    for path, beside, ctx in placed:
+        said = words_of(path)
+        if names.isdisjoint(said.words):
+            continue
+        functions = said.functions()
+        for m in WORD.finditer(said.src.masked):
+            name, pos = m.group(), m.start()
+            if name not in names or not (pos in functions or CALLED.match(said.src.masked, m.end())):
+                continue
+            held = parts(said, pos)
+            if held is None:
+                continue
+            under = said.under(pos) | frozenset(ctx)
+            if pos in functions:
+                made.setdefault(name, []).append((under, held))
+            else:
+                calls.setdefault(name, []).append((beside, under, held, f"{path}:{said.line(pos)}"))
+    out: dict[Spot, str] = {}
+    for name, given in calls.items():
+        for beside, under, handed, place in given:
+            if any(handed == takes for _, takes in made.get(name, ())):
+                continue
+            for where, takes in made.get(name, ()):
+                more, fewer = takes - handed, handed - takes
+                for one, other in ((more, fewer), (fewer, more)):
+                    for tree in one:
+                        trees = under | where | {tree} | {none_of(frozenset({lack})) for lack in other}
+                        out.setdefault((beside, trees), place)
+    return out
 
 
 # -- what a form compiles ------------------------------------------------------------------------------
@@ -663,31 +1236,40 @@ class Reader:
         return yes, unknown
 
 
-def cover(asked: set[Condition], answers: dict[Form, set[Condition]], first: Iterable[Form]) -> list[tuple[Form, int]]:
+def cover(asked: set[Condition], answers: dict[Form, set[Condition]], first: Iterable[Form],
+          apart: set[Condition] = frozenset()) -> list[tuple[Form, int]]:  # type: ignore[assignment]
     """The forms taken, each with the conditions it was the first to answer: first whatever they
-    answer, then the one that answers the most still open, the fewest tokens among equals."""
+    answer, then the one that answers the most of apart still open until none answers one, then the one
+    that answers the most still open; the most of all still open, then the fewest tokens, among equals."""
     left = set(asked)
     taken: list[tuple[Form, int]] = []
     for form in first:
         got = answers.get(form, set()) & left
         left -= got
         taken.append((form, len(got)))
-    while left:
-        best = min(answers, key=lambda f: (-len(answers[f] & left), len(f.tokens), f.package, f.tokens), default=None)
-        if best is None or not answers[best] & left:
-            break
-        taken.append((best, len(answers[best] & left)))
-        left -= answers[best]
+    for part in (apart, asked):
+        while left & part:
+            best = min(answers, key=lambda f: (-len(answers[f] & left & part), -len(answers[f] & left), len(f.tokens),
+                                               f.package, f.tokens), default=None)
+            if best is None or not answers[best] & left & part:
+                break
+            taken.append((best, len(answers[best] & left)))
+            left -= answers[best]
     return taken
 
 
-def ranked(taken: list[tuple[Form, int]], first: set[Form]) -> list[tuple[Form, int]]:
-    """The forms of every workspace in one order: those of `first` (the plain builds of the changed
-    packages) as they stand, then the rest by how many conditions each was the first to answer, most
-    first. Within one workspace the cover's counts never rise, so the order keeps each workspace's
-    own; among equal counts the order they were taken in."""
-    return [t for t in taken if t[0] in first] + sorted((t for t in taken if t[0] not in first),
-                                                        key=lambda t: -t[1])
+def ranked(taken: list[tuple[Form, int]], first: set[Form], early: set[Form] = frozenset()  # type: ignore[assignment]
+           ) -> list[tuple[Form, int]]:
+    """The forms of every workspace in one order: those of `early` (taken for the places whose
+    predicates moved), then those of `first` (the plain builds of the changed packages) as they stand,
+    then the rest, by how many conditions each was the first to answer, most first; among equal
+    counts the order they were taken in."""
+    def most(part: list[tuple[Form, int]]) -> list[tuple[Form, int]]:
+        return sorted(part, key=lambda t: -t[1])
+
+    late = [t for t in taken if t[0] not in early]
+    return (most([t for t in taken if t[0] in early]) + [t for t in late if t[0] in first]
+            + most([t for t in late if t[0] not in first]))
 
 
 @dataclass
@@ -702,6 +1284,8 @@ class Report:
     tried: int
     #: a changed package no form of the host compiles, by its directory, and the target of its image
     boards: dict[str, str] = field(default_factory=dict)
+    #: how many of the forms, the first by rank, were taken for a place whose predicates moved
+    apart: int = 0
 
     def part(self, first: int | None = None, after: int | None = None) -> list[tuple[int, Form, int]]:
         """The forms up to the cut `first`, or past the cut `after` (neither: every form), each with
@@ -717,10 +1301,15 @@ class Report:
         shown = self.part(first, after)
         out = [f"# {len(self.asked)} condition(s) of the change, {len(self.names)} name(s) it redefines; "
                f"{len(self.forms)} of {self.tried} form(s)"
+               + (f", the first {self.apart} for the places that moved and the sides left off" if self.apart else "")
                + (f", ranks {shown[0][0]} to {shown[-1][0]} shown" if shown and len(shown) < len(self.forms)
                   else ", none past the cut" if not shown and self.forms else "")]
         for rank, form, count in shown:
             out += [f"# {rank}. {held_by(form)}: {count} condition(s)", form.command()]
+        if first is not None:
+            out += [f"# CUT {rank}. {form.unit_id()}"
+                    + (", for a place that moved or a side left off" if rank <= self.apart else "")
+                    + f": {form.command()}" for rank, form, _ in self.part(after=first)]
         for asked, place, unknown in self.open:
             said = " and ".join(sorted(map(surface.render, asked.trees))) or "no predicate"
             out.append(f"# {'UNKNOWN' if unknown else 'NO FORM'} {place}: {said}")
@@ -738,11 +1327,14 @@ def held_by(form: Form) -> str:
     return f"leg {form.legs[0]}" + (f" and {len(form.legs) - 1} more" if len(form.legs) > 1 else "")
 
 
-def patterns(entries: Iterable[str], taken: set[str], links: set[str], listed: set[str]) -> list[str]:
-    """`taken` files, `links` submodules and the names in the directories `listed`, of a tree whose
+def patterns(entries: Iterable[str], taken: set[str], links: set[str], listed: set[str],
+             looked: set[str] = frozenset()) -> list[str]:
+    """`taken` files, `links` submodules, the names in the directories `listed` and those in the
+    directories `looked`, whose files are asked their status too, of a tree whose
     paths are `entries`, as bx's input patterns (bx RFC 0020, 4.2): `<dir>/**` for the highest
     directory all of whose paths are given, which lists it too, a path for a file beside one that is
-    not, and `<dir>/` for the names alone. Every pattern is made of paths of the tree. Unread for a
+    not, `<dir>/` for the names alone, and `look:<dir>/`, or `look:<dir>/**/` for the highest
+    directory of which every one below is looked at. Every pattern is made of paths of the tree. Unread for a
     path no pattern spells."""
     given = taken | links
     partial = {""}
@@ -759,21 +1351,35 @@ def patterns(entries: Iterable[str], taken: set[str], links: set[str], listed: s
             out.add(path)
         else:
             whole.add(top)
-    for d in listed:
+
+    def within(d: str, tops: set[str]) -> bool:
         parts = d.split("/")
-        if not any("/".join(parts[:i]) in whole for i in range(1, len(parts) + 1)):
-            out.add(f"{d}/" if d else ROOT_LISTING)
-    odd = next((p for p in sorted(out | whole) if not NOT_SPELLED.isdisjoint(p)), None)
+        return any("/".join(parts[:i]) in tops for i in range(1, len(parts) + 1))
+
+    named = {d for d in listed - looked if not within(d, whole)}
+    asked = {d for d in looked if not within(d, whole)}
+    dirs = {"/".join(parts[:i]) for parts in (p.split("/") for p in entries) for i in range(1, len(parts))}
+    unasked = {"/".join(parts[:i]) for parts in (d.split("/") for d in dirs - asked if not within(d, whole))
+               for i in range(1, len(parts) + 1)}
+    deep = {d for d in asked & {posixpath.dirname(x) for x in dirs} if d and d not in unasked}
+    deep = {d for d in deep if not within(posixpath.dirname(d), deep)}
+    out |= {_listing(d) for d in named} | {LOOK + _listing(d) for d in asked if not within(d, deep)}
+    odd = next((p for p in sorted(out | whole | deep) if not NOT_SPELLED.isdisjoint(p)), None)
     if odd is not None:
         raise Unread(f"the name of {odd!r} has a character no pattern of bx spells")
-    return sorted(out | {f"{d}/**" for d in whole})
+    return sorted(out | {f"{d}/**" for d in whole} | {f"{LOOK}{d}/**/" for d in deep})
+
+
+def _listing(d: str) -> str:
+    return f"{d}/" if d else ROOT_LISTING
 
 
 def inputs(form: Form, tree: GitTree) -> list[str]:
     """What the form's unit reads of `tree`, as bx's input patterns: the listing `lane_digest` keys
-    the same build by (`build_record`), what cargo touches of the packages it loads and does not
-    build (`lane_graph.loaded`), and the runner's own files. Unread where that listing is the whole
-    tree or cannot be made."""
+    the same build by (`build_record`), what cargo touches of the packages it loads
+    (`lane_graph.loaded`), and the runner's own files. A file cargo only looks at is given by its
+    name: a copy shows it empty and of one time, so what it holds cannot reach the verdict, and an open
+    of it leaves the run unmeasured. Unread where that listing is the whole tree or cannot be made."""
     import lane_digest  # noqa: PLC0415 -- the reader of a build's inputs, for units alone
     import preflight_shapes  # noqa: PLC0415
     import shape_runner  # noqa: PLC0415
@@ -793,28 +1399,50 @@ def inputs(form: Form, tree: GitTree) -> list[str]:
     # The record's lock entries of this workspace name the packages the form builds.
     mine = f"{form.root}: "
     built = [e[len(mine):] for e in record["inputs"]["lock"] if e.startswith(mine)]
-    files, listed = lane_graph.loaded(tree, space, built)
+    files, looked, listed = lane_graph.loaded(tree, space, built)
     files |= {row[0] for row in record["inputs"]["files"]}
     # Python lists the runner's directory to find what it imports.
     place = posixpath.dirname(preflight_shapes.RUNNER)
     files |= {p for p in (preflight_shapes.RUNNER, shape_runner.BUILD_EVIDENCE, f"{place}/tool_memory.py",
                           f"{place}/{tool_memory.TABLE}") if p in tree.entries}
-    return patterns(tree.entries, files, {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place})
+    return patterns(tree.entries, files, {row[0] for row in record["inputs"]["gitlinks"]}, listed | {place}, looked)
+
+
+def form_mem_gb(env: Mapping[str, str]) -> float | None:
+    """The memory a form's unit asks for by name: the compiler's and its slot's where `SLOT_GB_ENV` says
+    one, else None. bx learns each form's own from its runs, and they differ sevenfold (1.1 GB the
+    median, 8 GB the most, one crate's), so a number written here is too small for one or too large for
+    the rest."""
+    said = env.get(SLOT_GB_ENV)
+    if not said:
+        return None
+    try:
+        slot = float(said)
+    except ValueError:
+        slot = -1.0
+    if not 0 <= slot < float("inf"):
+        raise ValueError(f"{SLOT_GB_ENV} takes a number of GiB, and was given {said!r}")
+    return FORM_MEM_GB + slot
 
 
 def unit(form: Form, tree: GitTree) -> dict:
     """The form as a unit of `LAND_SET` at `tree`: run by the runner of `[checks.preflight]`, which
-    prints the compiler's first error of a failed build, holding its workspace's target directory as
-    a unit of that set does (`preflight_shapes.unit`), and keyed by its `inputs`. One whose inputs
-    cannot be said is keyed by the whole tree, as bx keys a unit that declares none."""
+    prints the compiler's first error of a failed build, and keyed by its `inputs`. It builds into a slot
+    named by its package (`shape_runner.slot`), so it excludes no other form, and how many run at once is
+    the machine's memory and cores to say. One whose inputs cannot be said is keyed by the whole tree, as
+    bx keys a unit that declares none."""
     import preflight_shapes  # noqa: PLC0415 -- the planner is read only where units are printed
+    import shape_runner  # noqa: PLC0415
 
-    argv = ["python3", preflight_shapes.RUNNER, "--cwd", "."]
+    argv = [*preflight_shapes.RUN, "--slot", form.package, "--cwd", "."]
     for word in form.env:
         argv += ["--env", word]
     out = {"name": form.unit_id(), "argv": argv + ["--", "cargo", *form.cargo()],
-           "exclusive": [preflight_shapes.target_key(form.root or ".")],
+           "env": [shape_runner.PLACE_ENV, shape_runner.SLOTS_ENV],
            "unmeasured_status": list(preflight_shapes.UNMEASURED_STATUSES)}
+    asked = form_mem_gb(os.environ)
+    if asked is not None:
+        out["mem_gb"] = asked
     try:
         out["inputs"] = inputs(form, tree)
     except Unread as err:
@@ -853,11 +1481,17 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     files whose every line is asked for and no use of their items."""
     spaces = lane_graph.workspaces(tip)
     sources = Sources(tip)
-    before = Sources(base) if base is not None else None
+    before = Sources(base, sources) if base is not None else None
     touched: dict[str, frozenset[int]] = {}
     uses: set[Use] = set()
+    shifts: dict[str, Moved] = {}
+    lost: dict[str, dict[tuple, set[Use]]] = {}
     at: dict[str, set[str]] = {}
     for path, change in sorted(changed.items()):
+        shift = Moved()
+        if before is not None and before.has(path) and path in tip.entries:
+            shift = moved_places(before.source(path), sources.source(path), change)
+            shifts[path] = shift
         for root, key in lane_graph.owners(spaces, path):
             if not spaces[root].packages[key].member:
                 continue
@@ -866,6 +1500,11 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             home = spaces[root].packages[key].dirs[0]
             if before is not None and before.has(path):
                 uses |= uses_of(before.source(path), path, home, change.old)
+                for lack, lines in shift.lost.items():
+                    found = uses_of(before.source(path), path, home, frozenset(lines), imports)
+                    lost.setdefault(home, {}).setdefault(lack, set()).update(found)
+                    # A dependent cannot name the feature that took the item away: it is asked as it stands.
+                    uses |= {u for u in found if u.dependents}
                 before.forget(home)
         if path in tip.entries:
             touched[path] = change.new | change.beside
@@ -873,6 +1512,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     report = Report([], asked_all, {u.name for u in uses}, [], {}, [], 0)
     reached: set[str] = set()
     firsts: set[Form] = set()
+    early: set[Form] = set()
     if not at:
         report.unplaced = sorted(touched)
         return report
@@ -888,39 +1528,56 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             keys = keys - set(boards)
             local = {k: ws.packages[k].dirs[0] for k in lane_graph.reverse_closure(ws, keys)
                      if ws.packages[k].member and len(ws.packages[k].dirs) == 1 and ws.packages[k].dirs[0] not in images}
-            asked, got = conditions(tip, sources, local.values(), uses, touched)
+            asked, got, apart = conditions(tip, sources, local.values(), uses, touched, shifts, lost, before, changed)
             reached |= got
             asked_all.update(asked)
             by_dir: dict[str, set[Condition]] = {}
             for c in asked:
                 by_dir.setdefault(c.package, set()).add(c)
             held = {k: by_dir[d] for k, d in local.items() if d in by_dir}
-            plain = {k: Form(root, k, ws.packages[k].name, ()) for k in set(held) | keys}
+            plain = {k: Form(root, k, ws.packages[k].name, ()) for k in set(held) | set(local) | keys}
             legs_of: dict[tuple[str, tuple[str, ...]], list[str]] = {}
             for leg in listed:
                 for r, k in lane_graph.resolve(spaces, leg.package):
-                    if r == root and k in held:
+                    if r == root and (k in held or k in local):
                         legs_of.setdefault((k, leg.tokens), []).append(leg.name)
-            tried = list(plain.values()) + [Form(root, k, ws.packages[k].name, tokens, tuple(legs))
+            every = list(plain.values()) + [Form(root, k, ws.packages[k].name, tokens, tuple(legs))
                                             for (k, tokens), legs in legs_of.items() if tokens]
             reader = Reader(tip, ws, scripts)
             answers: dict[Form, set[Condition]] = {}
             unknown: set[Condition] = set()
-            for form in tried:
-                answers[form] = set()
-                for k, conds in held.items():
-                    yes, unsure = reader.answers(form, k, conds)
-                    answers[form] |= yes
-                    unknown |= unsure
+
+            def ask(some: list[Form], still: set[Condition]) -> None:
+                for form in some:
+                    answers[form] = set()
+                    for k, conds in held.items():
+                        yes, unsure = reader.answers(form, k, conds & still)
+                        answers[form] |= yes
+                        unknown.update(unsure)
+
+            tried = [form for form in every if form.key in held or form.key in keys]
+            ask(tried, set(asked))
+            # A package that only depends on a changed one builds it with features no form of its own
+            # names together: what none of those answers is asked of the forms of every such package.
+            if still := set(asked) - set().union(*answers.values()):
+                beyond = [form for form in every if form not in answers]
+                ask(beyond, still)
+                tried += beyond
             firsts |= {plain[k] for k in keys}
-            report.forms += cover(set(asked), answers, [plain[k] for k in sorted(keys)])
+            taken = cover(set(asked), answers, [plain[k] for k in sorted(keys)], apart)
+            for form, _ in taken:
+                if answers.get(form, set()) & apart:
+                    early.add(form)
+                    apart = apart - answers[form]
+            report.forms += taken
             answered = set().union(*answers.values()) if answers else set()
             report.open += [(c, asked[c], c in unknown) for c in sorted(set(asked) - answered, key=lambda c: asked[c])]
             report.unread.update(reader.unread)
             report.tried += len(tried)
     report.unplaced = sorted(p for p in touched if p not in reached
                              and not any(p.startswith(f"{d}/") for d in report.boards))
-    report.forms = ranked(report.forms, firsts)
+    report.forms = ranked(report.forms, firsts, early)
+    report.apart = len(early)
     return report
 
 
@@ -1065,17 +1722,31 @@ def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, For
     return out
 
 
+class Judged(NamedTuple):
+    """What the compile of a span's first forms said: the status of `land_judge`, the forms asked, those
+    that failed (`failed`), and those the run said nothing of."""
+    status: int
+    chosen: list[tuple[int, Form, int]] = []
+    broke: list[tuple[int, Form, str]] = []
+    unmeasured: list[Form] = []
+
+
 def land_judge(root: Path, span: str, first: int, run=bx_run) -> int:
     """Pre-push gate 1l: the first `first` forms of the landing `span` (`<main's tip>..<the commit
     for main>`) compiled at the commit for main. 0 every one compiled (or none is asked), 1 one did
     not, each said with its rank, its command and the compiler's first error, 2 no verdict (the
     forms could not be read, or the set measured nothing it was asked)."""
+    return judged_span(root, span, first, run).status
+
+
+def judged_span(root: Path, span: str, first: int, run=bx_run) -> Judged:
+    """`land_judge`, with the forms it judged: queue_forms.py asks whose a red one is."""
     try:
         tip, base, changed = of_range(root, span)
         report = forms(tip, base, changed, tip.text(row_table.LEGS_TABLE) or "")
     except (GitError, Unread, ValueError) as err:
         print(f"land-forms: the forms of {span} could not be read: {err}", file=sys.stderr)
-        return 2
+        return Judged(2)
     chosen = report.part(first=first)
     later = len(report.part(after=first))
     for line in report.lines(first=first):
@@ -1085,23 +1756,25 @@ def land_judge(root: Path, span: str, first: int, run=bx_run) -> int:
               f"(red_life.py --forms); a red there is a row of deploy/red-lanes.json owned by this item")
     if not chosen:
         print(f"land-forms: {span} asks for no form: it changes no Rust source a package builds")
-        return 0
+        return Judged(0)
     ran = run(root, tip.commit, [unit(form, tip) for _, form, _ in chosen])
     broke = failed(chosen, ran)
+    red = {form.unit_id() for _, form, _ in broke}
+    unmeasured = [form for _, form, _ in chosen
+                  if form.unit_id() not in red and ran.results.get(form.unit_id(), {}).get("exit") != 0]
+    got = Judged(1 if broke else 2 if ran.status != 0 else 0, chosen, broke, unmeasured)
     for rank, form, error in broke:
         print(f"land-forms: FAIL form {rank} of {len(report.forms)}, {form.unit_id()} ({held_by(form)})",
               file=sys.stderr)
         print(f"  command: {form.command()}", file=sys.stderr)
         print(f"  first error: {error or 'none printed; the unit whole output is in the run above'}",
               file=sys.stderr)
-    if broke:
-        return 1
-    if ran.status != 0:
+    if got.status == 2:
         print(f"land-forms: the set ended {ran.status} with no form failed: not every form was measured, "
               f"so the landing is not judged", file=sys.stderr)
-        return 2
-    print(f"land-forms: the {len(chosen)} form(s) up to rank {chosen[-1][0]} compile at {tip.commit[:12]}")
-    return 0
+    if got.status == 0:
+        print(f"land-forms: the {len(chosen)} form(s) up to rank {chosen[-1][0]} compile at {tip.commit[:12]}")
+    return got
 
 
 # -- the selftest ----------------------------------------------------------------------------------------
@@ -1177,7 +1850,7 @@ def selftest() -> None:
     at = line_of(before, group, "    pub(super) fn read_to_bound(&self) -> bool {")
     removed = {group: Change(frozenset({at, at + 1, at + 2}), frozenset(), frozenset({at - 1, at}))}
     report = asked({group: gone}, removed)
-    assert taken(report)[0] == ("engine", ()) and ("engine", ("group", "team")) in taken(report), report.lines()
+    assert taken(report) == [("engine", ("group", "team")), ("engine", ())], report.lines()
     assert report.names == {"read_to_bound"} and not report.open and not report.unread, report.lines()
     # Its words, since a command written out is read as one of this workspace's (prose_feature_gate).
     assert ["bx", "--", "cargo", "clippy", "--manifest-path", "w/Cargo.toml", "-p", "engine", "--features", "group,team",
@@ -1256,6 +1929,171 @@ def selftest() -> None:
     assert said == {("team",): frozenset(), ("own", "team"): frozenset({"owners"})}, said
     # The pair no leg builds is said of the whole file.
     assert any("NO FORM" in x and "lone" in x and "spare" in x for x in whole.lines()), whole.lines()
+
+    # The landing that broke, in small. An import was put under a feature while a reader under none
+    # stood beside it: each line the change wrote compiles in every form that holds the feature, and the
+    # build without it is the one that breaks. Red if a line taken out of a form does not ask for it.
+    lib, step = "w/engine/src/lib.rs", "w/engine/src/step.rs"
+    std, free = ("kv", "feature", "std"), ("not", (("kv", "feature", "std"),))
+    bare = ("engine", ("-default", "lone"))
+    use, reads = "use core::Clock;\n", "\nfn reads(_: Clock) {}\n"
+
+    def step_of(was: str, now: str, change: Change, more: dict[str, str] | None = None, rows: str = legs) -> Report:
+        files = {**FIXTURE, lib: FIXTURE[lib] + "mod step;\n", **(more or {})}
+        return forms(MemoryTree({**files, step: now}), MemoryTree({**files, step: was}), {step: change}, rows)
+
+    def trees_of(report: Report) -> set[frozenset[tuple]]:
+        return {c.trees for c in report.asked}
+
+    under = '#[cfg(feature = "std")]\n'
+    report = step_of(use + reads, under + use + reads, Change(frozenset(), frozenset({1})))
+    assert taken(report) == [bare, ("engine", ())] and not report.open, report.lines()
+    # The line of the attribute itself stands under nothing.
+    assert trees_of(report) == {frozenset(), frozenset({std}), frozenset({free})}, report.lines()
+    assert report.apart == 1 and ", the first 1 for the places that moved and the sides left off" in report.lines()[0], report.lines()
+    # A form taken for another line stands behind the plain build, though it leaves the feature out too.
+    # Red if every form that answers a moved place ranks with the one taken for it.
+    two = row_table.legs_text(["engine|hook|-default,spare||", "engine|hook|-default,lone||"])
+    more = "".join(f'\n#[cfg(feature = "{name}")]\nfn {name}() {{}}\n' for name in ("lone", "spare"))
+    report = step_of(use + reads, under + use + reads + more, Change(frozenset(), frozenset({1, *range(5, 11)})), None, two)
+    assert report.apart == 1 and len(report.forms) == 3 and taken(report)[1] == ("engine", ()), report.lines()
+    # A predicate taken off puts the line into the forms that did not hold it.
+    report = step_of(under + use + reads, use + reads, Change(frozenset({1}), frozenset(), frozenset({0, 1})))
+    assert taken(report) == [bare, ("engine", ())] and frozenset({free}) in trees_of(report), report.lines()
+    # One changed for another asks for both sides, and the side no leg builds is said.
+    spare = ("kv", "feature", "spare")
+    report = step_of(under + use, under.replace("std", "spare") + use, Change(frozenset({1}), frozenset({1})))
+    assert {frozenset({std, ("not", (spare,))}), frozenset({spare, free})} <= trees_of(report), report.lines()
+    assert [c.trees for c, _, _ in report.open] == [frozenset({spare, free})], report.lines()
+    # A line that is gone asks for the forms it stood in, whatever is left beside it.
+    on_group = '#[cfg(feature = "group")]\n'
+    report = step_of(on_group + use + reads, reads[1:], Change(frozenset({1, 2, 3}), frozenset(), frozenset({0, 1})))
+    assert taken(report) == [("engine", ()), ("engine", ("group",))] and not report.apart, report.lines()
+
+    # The use that breaks may stand elsewhere, under predicates of its own: it is asked for in the
+    # forms the item was taken out of. A use under the same predicate as the item is in none of them.
+    # Red if the uses are asked for as they stand, which a form that holds both features answers.
+    use_it = "\n#[cfg(feature = \"spare\")]\nfn far() {\n    super::step::near();\n}\n"
+    near = "pub(super) fn near() {}\n"
+    alone = row_table.legs_text(["engine|hook|spare||", "engine|hook|-default,spare||", "engine|hook|-default,lone||"])
+    report = step_of(near, under + near, Change(frozenset(), frozenset({1})), {reader: FIXTURE[reader] + use_it}, alone)
+    assert frozenset({spare, free}) in trees_of(report) and ("engine", ("-default", "spare")) in taken(report), report.lines()
+    held_too = use_it.replace('feature = "spare"', 'all(feature = "spare", feature = "std")')
+    report = step_of(near, under + near, Change(frozenset(), frozenset({1})), {reader: FIXTURE[reader] + held_too}, alone)
+    # The one use under `spare` leaves the item without one in the builds of `std` that leave `spare` off.
+    alone_in_std = frozenset({std, ("not", (("all", (spare, std)),))})
+    assert trees_of(report) == {frozenset(), frozenset({std}), frozenset({free}), alone_in_std} and not report.open, report.lines()
+
+    # A side left off. Each case is a landing whose every changed line compiled in the forms taken, and
+    # which broke in a form that holds one side of a name, or of a function, and leaves the other off:
+    # red if the line alone is asked for, since the plain build answers each.
+    def turned(was: str, now: str, more: dict[str, str] | None = None) -> Report:
+        rows = difflib.SequenceMatcher(None, was.split("\n"), now.split("\n"), False).get_opcodes()
+        old = frozenset(n + 1 for tag, a, b, _, _ in rows if tag != "equal" for n in range(a, b))
+        new = frozenset(n + 1 for tag, _, _, a, b in rows if tag != "equal" for n in range(a, b))
+        return step_of(was, now, Change(old, new), more)
+
+    walk = '\n#[cfg(feature = "std")]\nfn walk() {\n    super::step::next_token();\n}\n'
+    field_of = "pub(super) struct Facts {{\n    hat: bool,\n    row: u8,\n}}\n\npub(super) fn row(f: &Facts) -> u8 {{\n    {}\n}}\n"
+    hat = '\n#[cfg(feature = "std")]\nfn hat(f: &super::step::Facts) -> bool {\n    f.hat\n}\n'
+    counted = "\nfn counts() {\n    waits();\n}\n"
+    for what, was, now, more in (
+            # Two functions of a lexer, used by the rows' reader alone, which a build may leave out.
+            ("an item whose uses are all off", "", "pub(super) fn next_token() {}\n", {reader: FIXTURE[reader] + walk}),
+            # An import kept while the last use of it that every build held went.
+            ("an import whose uses are all off", use + under + "fn some(_: Clock) {}\n" + reads,
+             use + under + "fn some(_: Clock) {}\n", None),
+            ("an import added for a use some builds hold", "", use + under + "fn some(_: Clock) {}\n", None),
+            # A field left when the one read of it that every build held went.
+            ("a field whose reads are all off", field_of.format("f.row + u8::from(f.hat)"), field_of.format("f.row"),
+             {reader: FIXTURE[reader] + hat}),
+            # A use every build holds of an item some leave out.
+            ("a use whose item is off", under + "fn waits() {}\n", under + "fn waits() {}\n" + counted, None),
+            ("a use whose import is off", under + use, under + use + reads, None)):
+        report = turned(was, now, more)
+        assert bare in taken(report) and not report.open, (what, report.lines())
+        assert any(none_of(frozenset({std})) in trees for trees in trees_of(report)), (what, report.lines())
+    # A parameter put under more than the argument one caller hands it: the lines the change wrote compile
+    # wherever they stand, and the call stands in another source. Red if a call is not read against
+    # what it calls, or if a part of another list within either is taken for one of its own.
+    takes = "pub(super) fn sink(\n    {}\n    row: u8,\n    many: (u8, u8),\n) {{\n}}\n"
+    of_spare, of_either = '#[cfg(feature = "spare")]', '#[cfg(any(feature = "spare", feature = "lone"))]'
+    hands = ('\n#[cfg(feature = "lone")]\nfn waiting() {{\n    super::step::sink::<>(\n        {}\n        0,\n'
+             "        pair(\n            {}\n            1,\n            2,\n        ),\n    );\n}}\n")
+    lone, either = ("kv", "feature", "lone"), ("any", (spare, ("kv", "feature", "lone")))
+    report = turned(takes.format(of_spare), takes.format(of_either), {reader: FIXTURE[reader] + hands.format(of_spare, "")})
+    assert frozenset({lone, either, ("not", (spare,))}) in trees_of(report) and bare in taken(report), report.lines()
+    # The same of the call, whose name is on no line the change wrote.
+    call = "pub(super) fn sink(\n    {}\n    row: u8,\n    many: (u8, u8),\n) {{\n}}\n".format(of_either)
+    report = turned(call + hands.format(of_either, "").replace("super::step::", ""),
+                    call + hands.format(of_spare, "").replace("super::step::", ""))
+    assert frozenset({lone, either, ("not", (spare,))}) in trees_of(report), report.lines()
+    # An argument put under more than its parameter; and a call as uneven before the change as after it.
+    report = turned(takes.format(of_either), takes.format(of_spare), {reader: FIXTURE[reader] + hands.format(of_either, "")})
+    assert frozenset({lone, either, ("not", (spare,))}) in trees_of(report), report.lines()
+    report = turned(takes.format(of_either), takes.format(of_either).replace("row: u8", "row: u16"),
+                    {reader: FIXTURE[reader] + hands.format(of_spare, "")})
+    assert not any({lone, either} <= trees for trees in trees_of(report)), report.lines()
+    # A call that agrees asks for nothing, nor does one whose inner call has a part of its own.
+    # A second function of the name takes other parts: the call is the first one's.
+    for inner, beside in (("", ""), ('#[cfg(feature = "std")]', ""), ("", "\nmod other {\n    fn sink(row: u8) {}\n}\n")):
+        report = turned(takes.format(of_spare), takes.format(of_either) + beside,
+                        {reader: FIXTURE[reader] + hands.format(of_either, inner)})
+        assert not any({lone, either} <= trees or {lone, std} <= trees for trees in trees_of(report)), report.lines()
+
+    # What a build always holds the other side of asks for nothing, and neither does what another
+    # package may read, or what stood so before the change.
+    for what, was, now, more in (
+            ("an item every build reads", "", "fn near() {}\n\nfn far() {\n    near();\n}\n", None),
+            ("a public item", "", "pub fn next_token() {}\n", {reader: FIXTURE[reader] + walk}),
+            ("what stood so before", "pub(super) fn next_token() {}\n",
+             "pub(super) fn next_token() {}\n\n" + under + "fn again() {\n    next_token();\n}\n", {reader: FIXTURE[reader] + walk})):
+        report = turned(was, now, more)
+        assert not any(free in trees for trees in trees_of(report)) and taken(report) == [("engine", ())], (what, report.lines())
+
+    # An arm of a match one build leaves out: the function reads otherwise there, and no form of the
+    # changed package leaves it out, only one of a package that depends on it. Red if the arm is asked
+    # for on alone, or if the forms of the dependents are not asked.
+    core = "w/core/src/lib.rs"
+    arm = ("\nfn body(on: bool) -> u8 {\n    match on {\n        true => 1,\n"
+           '        #[cfg(not(feature = "waits"))]\n        false => 0,\n    }\n}\n')
+    changed_core = {core: Change(frozenset(), frozenset(range(7, 16)))}
+    report = asked({core: FIXTURE[core] + arm}, changed_core)
+    waits = ("kv", "feature", "waits")
+    assert frozenset({waits}) in trees_of(report) and not report.open, report.lines()
+    assert taken(report)[0] == ("engine", ("team",)) and ("core", ()) in taken(report), report.lines()
+    # The line a function starts on is a line of the function: its type changed, its arms were not.
+    typed = {k: v.replace("fn body(on: bool)", "pub(crate) fn body(on: bool)") for k, v in {core: FIXTURE[core] + arm}.items()}
+    report = forms(MemoryTree({**FIXTURE, **typed}), MemoryTree({**FIXTURE, core: FIXTURE[core] + arm}),
+                   {core: Change(frozenset({8}), frozenset({8}))}, legs)
+    assert ("engine", ("team",)) in taken(report), report.lines()
+    # The forms of the dependents are asked for what the package's own leave open, and for no more.
+    report = asked({core: FIXTURE[core] + "\nfn far() {}\n"}, {core: Change(frozenset(), frozenset({7, 8}))})
+    assert taken(report) == [("core", ())] and report.tried == 1, report.lines()
+
+    # A line is the same place when it is indented or its attribute stands on it, and a line moved
+    # past the lines between two edits is not looked for: it is one gone and one new.
+    def shift_of(was: str, now: str, change: Change) -> Moved:
+        return moved_places(surface.source(was, PurePosixPath("a.rs")), surface.source(now, PurePosixPath("a.rs")), change)
+
+    for now, change in (('fn a() {\n    #[cfg(feature = "std")]\n    {\n        b();\n    }\n}\n',
+                         Change(frozenset({2}), frozenset({2, 3, 4, 5}))),
+                        ('fn a() {\n    #[cfg(feature = "std")] b();\n}\n', Change(frozenset({2}), frozenset({2})))):
+        shift = shift_of("fn a() {\n    b();\n}\n", now, change)
+        assert set(shift.asks) == {frozenset({free})} and shift.lost == {free: {2}}, (now, shift)
+    assert not shift_of("fn a() {\n    b();\n}\n", "fn a() {\n    c();\n    b();\n}\n",
+                        Change(frozenset(), frozenset({2}))).asks
+    assert none_of(frozenset({free})) == std and none_of(frozenset({std, spare})) == ("not", (("all", (spare, std)),))
+    bound = "use a::{b::C, d as E, self};\npub(crate) use f::g;\npub use h::*;\n"
+    assert [(d.name, d.reach, d.first) for d in imports(surface.source(bound, PurePosixPath("a.rs")))] \
+        == [("C", "", 1), ("E", "", 1), ("g", "crate", 2)]
+
+    # What no build holds is asked of none: predicates that exclude each other, and a feature off
+    # beside one that turns it on.
+    assert possible(frozenset({spare, free}), frozenset()) and not possible(frozenset({std, free}), frozenset())
+    assert not possible(frozenset({spare, free}), frozenset({("spare", "std")}))
+    assert ("team", "std") in implications(
+        MemoryTree({"e/Cargo.toml": '[features]\nstd = []\nmid = ["std"]\nteam = ["core/waits", "mid"]\n'}), "e")
 
     # A build script that needs more than rustc leaves its cfgs unknown, and says so.
     tool = "w/tool/src/lib.rs"
@@ -1378,10 +2216,30 @@ def selftest() -> None:
     p1, p2 = Form("w", "k", "a", ()), Form("v", "k", "b", ())
     x1, x2, y1 = Form("w", "k", "a", ("x",)), Form("w", "k", "a", ("x2",)), Form("v", "k", "b", ("y",))
     assert ranked([(p1, 0), (x1, 4), (x2, 1), (p2, 2), (y1, 3)], {p1, p2}) == [(p1, 0), (p2, 2), (x1, 4), (y1, 3), (x2, 1)]
+    # The forms of the moved places come before the plain builds and before one that answers more, and
+    # the cover takes them before the rest. Red if either order is by the counts alone, or if the
+    # plain builds of many packages push such a form past a cut.
+    assert ranked([(p1, 0), (x1, 4), (x2, 1), (p2, 2), (y1, 3)], {p1, p2}, {x2}) == [(x2, 1), (p1, 0), (p2, 2), (x1, 4), (y1, 3)]
+    crowd = [(Form("w", str(n), f"p{n}", ()), 9) for n in range(LAND_FIRST)]
+    full = Report(ranked([*crowd, (x2, 1)], {form for form, _ in crowd}, {x2}), {}, set(), [], {}, [], 9, apart=1)
+    assert x2 in [form for _, form, _ in full.part(first=LAND_FIRST)] and len(full.part(first=LAND_FIRST)) == LAND_FIRST
+    many = {Condition("w", False, frozenset({("id", str(n))})) for n in range(3)}
+    one = Condition("w", False, frozenset({("id", "one")}))
+    assert cover(many | {one}, {x1: many, x2: {one}}, [], {one}) == [(x2, 1), (x1, 3)]
     cut = Report([(p1, 0), (x1, 4), (y1, 3)], {}, set(), [], {}, [], 9)
     assert [r for r, _, _ in cut.part(first=2)] == [1, 2] and [r for r, _, _ in cut.part(after=2)] == [3]
+    # A cut holds whatever stands past it, and names the forms of moved places it leaves out. Red if
+    # the cut moves for them, if one goes unsaid, or if a form of the rest is said for one.
+    short = Report([(x1, 4), (y1, 3), (p1, 0)], {}, set(), [], {}, [], 9, apart=2)
+    assert [r for r, _, _ in short.part(first=1)] == [1] and [r for r, _, _ in short.part(after=1)] == [2, 3]
+    assert [x for x in short.lines(first=1) if x.startswith("# CUT ")] \
+        == [f"# CUT 2. {y1.unit_id()}, for a place that moved or a side left off: {y1.command()}",
+            f"# CUT 3. {p1.unit_id()}: {p1.command()}"], short.lines(first=1)
+    assert not any("# CUT " in x for x in short.lines(first=3) + short.lines()), short.lines(first=3)
     assert cut.part(after=3) == [] and cut.lines(after=3)[0].endswith(", none past the cut"), cut.lines(after=3)
     assert cut.lines(first=2)[0].endswith(", ranks 1 to 2 shown") and cut.lines()[0].endswith("3 of 9 form(s)")
+    import shape_runner  # noqa: PLC0415 -- read only where units are printed
+
     # A form's unit: its id is a row's unit of deploy/red-lanes.json, its argv the runner's around the
     # form's cargo words, and a form's environment words reach the runner.
     with contextlib.redirect_stderr(io.StringIO()) as why, Fixture() as bare:
@@ -1390,8 +2248,22 @@ def selftest() -> None:
     # A tree whose builds are not read gives no inputs, and says so: bx keys the unit by the whole tree.
     assert "inputs" not in locked_unit and f"{locked.unit_id()} is keyed by the whole tree: " in why.getvalue()
     assert re.fullmatch(r"form:engine\.[0-9a-f]{8}", locked.unit_id()) and locked_unit["name"] == locked.unit_id()
-    assert locked_unit["argv"][:6] == ["python3", "scripts/lib/shape_runner.py", "--cwd", ".", "--env", "ENGINE_LOCKS=off"]
-    assert locked_unit["argv"][6:] == ["--", "cargo", *locked.cargo()] and locked_unit["exclusive"], locked_unit
+    assert locked_unit["argv"][:9] == ["python3", "-I", "scripts/lib/shape_runner.py", "--slot", "engine", "--cwd", ".",
+                                       "--env", "ENGINE_LOCKS=off"]
+    assert locked_unit["argv"][9:] == ["--", "cargo", *locked.cargo()], locked_unit
+    # Red if a form excludes the others while it has a target directory to itself, or shares one with them
+    # and excludes none: they would wait for cargo's lock on machines given to them.
+    assert "exclusive" not in locked_unit and shape_runner.parse(locked_unit["argv"][3:])[4] == "engine", locked_unit
+    # Red if a form names its memory where bx has measured it, the bytes of a slot in memory are asked of
+    # no one, or a word that is no number is read as none.
+    assert SLOT_GB_ENV in os.environ or "mem_gb" not in locked_unit, locked_unit
+    assert (form_mem_gb({}), form_mem_gb({SLOT_GB_ENV: "2.5"})) == (None, FORM_MEM_GB + 2.5)
+    for word in ("much", "-1", "inf", "nan"):
+        try:
+            form_mem_gb({SLOT_GB_ENV: word})
+            raise AssertionError(word)
+        except ValueError as err:
+            assert SLOT_GB_ENV in str(err)
     assert locked.unit_id() != Form("w", "", "engine", ("team",)).unit_id()
     assert first_error("warning: x\nerror: could not compile `engine`\n") == "error: could not compile `engine`"
     assert first_error("PASS\n") == "" and plan_units([json.dumps(locked_unit)]) == [locked_unit]
@@ -1404,6 +2276,13 @@ def selftest() -> None:
     assert patterns([*held, "v/x"], set(), {"v/sub"}, set()) == ["v/sub/**"]
     # Red if the root's names are spelled as anything but bx's root listing.
     assert patterns(held, set(), set(), {""}) == [ROOT_LISTING]
+    # What is only looked at: each directory by its name, the highest whose every directory is looked at with all
+    # below it, none under one given whole, and one listed as well once. Red if a directory nobody looks at is
+    # given with the one above it, or a file looked at is given by what it holds.
+    assert patterns(held, {"f/g.rs"}, {"v/sub"}, {"a", ""}, {"a/b", "f"}) == [ROOT_LISTING, "a/", "f/g.rs", "look:a/b/", "look:f/", "v/**"]
+    assert patterns(held, set(), set(), {"a"}, {"a", "a/b", ""}) == ["look:./", "look:a/**/"]
+    assert patterns([*held, "a/b/d/e.rs"], set(), set(), set(), {"a", "a/b"}) == ["look:a/", "look:a/b/"]
+    assert patterns(held, {"a/b/c.rs", "a/b/d.rs"}, set(), set(), {"a", "a/b"}) == ["a/b/**", "look:a/**/"]
     for name in ("a/[b].rs", "a/*"):
         try:
             patterns([name, "a/z"], {name}, set(), set())
@@ -1422,9 +2301,16 @@ def selftest() -> None:
             given = unit(form, tree)["inputs"]
             got: dict[str, str] = {}
             for p in given:
-                base = "" if p == ROOT_LISTING else p[:-len("**")] if p.endswith("/**") else p
-                rows = {e: "" if p.endswith("/") else tree.entries[e].oid for e in tree.entries
-                        if e == p or ((not base or base.endswith("/")) and e.startswith(base))}
+                listing = p.removeprefix(LOOK)
+                if listing.endswith("/"):
+                    # The names in each directory the pattern gives, and nothing of what they hold.
+                    base = "" if listing == ROOT_LISTING else listing.removesuffix("**/")
+                    deep = listing.endswith("/**/")
+                    rest = [e[len(base):].split("/") for e in tree.entries if e.startswith(base)]
+                    rows = {base + "/".join(r[:i]): "" for r in rest for i in range(1, len(r) + 1 if deep else 2)}
+                else:
+                    base = p[:-len("**")] if p.endswith("/**") else ""
+                    rows = {e: tree.entries[e].oid for e in tree.entries if e == p or (base and e.startswith(base))}
                 assert rows, f"{p} names no path of the tree"
                 got.update({f"{p} {e}": oid for e, oid in rows.items()})
             return got
@@ -1432,11 +2318,13 @@ def selftest() -> None:
         first = keyed({**FIXTURE, "scripts/run-ci.sh": "", ".github/workflows/ci.yml": "jobs: {}\n",
                        "scripts/lib/shape_runner.py": "", "rust-toolchain.toml": "",
                        "w/core/src/more.rs": "", "w/tool/src/more.rs": "", "w/tool/tests/t.rs": "", "docs/x.md": ""})
-        assert keyed({"w/tool/src/more.rs": "pub fn n() {}\n", "w/tool/tests/t.rs": "\n", "docs/x.md": "y"}) == first
+        # Red if a file cargo only looks up of a package the form does not build moves it by what it holds.
+        assert keyed({"w/tool/src/more.rs": "pub fn n() {}\n", "w/tool/tests/t.rs": "\n", "w/tool/src/lib.rs": "pub fn m() {}\n",
+                      "docs/x.md": "y"}) == first
         for moved in ({"w/core/src/more.rs": "pub fn n() {}\n"}, {"w/engine/src/new.rs": ""}, {"w/app/src/lib.rs": ""},
                       {"w/tool/Cargo.toml": FIXTURE["w/tool/Cargo.toml"] + "y = []\n"}, {"w/tool/tests/u.rs": ""},
                       {"w/Cargo.lock": FIXTURE["w/Cargo.lock"] + "\n"}, {"scripts/lib/shape_runner.py": "pass\n"},
-                      {"rust-toolchain.toml": "\n"}, {"w/tool/src/lib.rs": ""}):
+                      {"rust-toolchain.toml": "\n"}, {"w/tool/src/lib.rs": None, "w/tool/src/main.rs": "fn main() {}\n"}):
             after = keyed(moved)
             assert after != first, moved
             first = after
@@ -1449,6 +2337,8 @@ def selftest() -> None:
         scripted = unit(Form("w", "", "app", ()), GitTree(repo.root, "HEAD"))["inputs"]
         assert {ROOT_LISTING, "w/", "w/core/**", "w/engine/**", ".gitmodules"} <= set(scripted), scripted
         assert "w/tool/**" not in scripted, scripted
+        # Red if what cargo only looks at is given as names alone: the copy would refuse the look.
+        assert f"{LOOK}w/tool/**/" in scripted, scripted
 
     # A command read back is the form it was written from: a row of a form red after its landing
     # keeps the command, and the sheriff compiles it again from there. Red if a word is lost.

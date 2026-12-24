@@ -190,6 +190,9 @@ mod transfer_ledger_tests;
 pub mod transfer_part;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod transfer_row_tests;
+// What every document says of a message whose body the byte ceiling took.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod let_go_tests;
 // Where a row says its transfer began, whole, in windows and after a trim.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod transfer_begun_tests;
@@ -261,6 +264,8 @@ pub mod message_context;
 pub mod node;
 #[cfg(feature = "network-codecs")]
 mod verdict_column;
+// How the lists a kept fold stopped at are named now. Documents itself.
+mod list_moves;
 // A fold over a capture that remembers where it stopped, and the census planes
 // built on it. Documented by its own `//!` text and carrying no outer `///`
 // here, for the reason the transport build modules give.
@@ -294,6 +299,10 @@ mod payload_size_tests;
 // again at every call, and the work it did.
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod selection_since_tests;
+// Every reading kept between calls, across stream flows that come to stand in
+// front of the datagram flows it holds.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod list_moves_tests;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod window_tests;
 // A map that is cheap to copy while it is being grown, which is what lets a plane
@@ -509,6 +518,9 @@ pub mod payload;
 // Private on purpose: the file boundary is an authoring convenience and must
 // not become a second place a caller looks for a decoder.
 mod payload_builtin;
+// A payload as the decoders are handed it: together, or in the pieces it stands
+// in. Ungated, as the decoders are.
+pub mod payload_run;
 // R311y914 (open-debt items 433, 434) — the CBOR scanner and walk, beside the
 // JSON one it is modelled on.
 //
@@ -527,6 +539,10 @@ mod payload_cbor;
 // walker.
 #[cfg(feature = "dissect")]
 pub mod payload_decode;
+// How far into a row a walk reads that shows the start of its payload. Gated as
+// the core's front reading of a row is.
+#[cfg(feature = "dissect")]
+mod front;
 // R2114 (open-debt item 237) — a payload format a deployment DESCRIBES in the
 // declaration dialect rather than implements in Rust.
 //
@@ -544,6 +560,14 @@ mod payload_names;
 pub mod tree_facts;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod tree_facts_tests;
+// How much of one string or byte string the payload decoders keep. Ungated, as
+// the decoders are.
+pub mod value_limit;
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod value_limit_tests;
+// The documents read by the fronts of rows, held to what they say read whole.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod front_tests;
 
 // The `cdr` format: a payload in CDR read by a ROS message definition, the
 // `cdr@<package>/msg/<Type>` rule. Private for the reason [`payload_builtin`]
@@ -657,6 +681,8 @@ mod golden;
 mod record_clock_tests;
 // The oldest packet a run map still names, beside the map.
 mod packet_floor;
+mod plaintext;
+use plaintext::Plaintext;
 // The receipt a list hands back when a release of containers takes from it,
 // and the fold that is the only way to be rid of one that counted something.
 mod released;
@@ -1392,14 +1418,16 @@ pub enum MessageListOrigin {
 }
 
 /// For each list of the enumeration `current`, the mark of `prev` it CONTINUES,
-/// or `None` for a list that is new; or `None` altogether when `prev` is not a
-/// prefix of the enumeration: a list the mark held is gone, or a list appeared in
-/// front of one (a stream flow in front of the datagram lists), which moves the
-/// position a list is known by.
+/// or `None` for a list that is new; or `None` altogether when a list the marks
+/// name is gone, or stands on the other side of another.
 ///
-/// The serial list is the last of the enumeration whatever else appears, so the
-/// lists in front of it are what a position means; it continues in place when no
-/// list appeared, and is otherwise compared by being empty on both sides.
+/// A list is known by its flow and its producer, which never change, and not by
+/// its position, which a stream flow that appears in front of the datagram lists
+/// moves. New lists may stand anywhere among the ones that continue; what a
+/// caller keeps by position it renames by where they stand now
+/// ([`list_moves::ListMoves`]). The enumeration itself never puts two lists it
+/// holds in another order: each flow table only grows at its end, and so do the
+/// lists of one flow.
 ///
 /// The structure half of [`Dissection::capture_order_since`], shared with the
 /// node census's memory, which has no use for the order half.
@@ -1407,38 +1435,16 @@ pub(crate) fn list_continuations(
     current: &[(FlowKey, MessageListOrigin, messages::Messages<'_>)],
     prev: Option<&[ListMark]>,
 ) -> Option<alloc::vec::Vec<Option<usize>>> {
-    let body = |lists: usize, serial_last: bool| lists - usize::from(serial_last);
-    let current_body = body(
-        current.len(),
-        current
-            .last()
-            .is_some_and(|(_, o, _)| *o == MessageListOrigin::Serial),
-    );
-    let mut continues: alloc::vec::Vec<Option<usize>> = alloc::vec![None; current.len()];
-    if let Some(p) = prev {
-        let prev_serial = p
-            .last()
-            .is_some_and(|m| m.origin == MessageListOrigin::Serial);
-        let prev_body = body(p.len(), prev_serial);
-        if prev_body > current_body {
-            return None;
-        }
-        for (i, slot) in continues.iter_mut().enumerate().take(prev_body) {
-            *slot = Some(i);
-        }
-        if prev_serial {
-            let serial_at = current.len() - 1;
-            if prev_body == current_body {
-                // Same position: the serial list continues like any other.
-                continues[serial_at] = Some(p.len() - 1);
-            } else if p[p.len() - 1].produced != 0 || current[serial_at].2.produced() != 0 {
-                // A list appeared in front of a serial list that holds messages,
-                // which moved its position.
-                return None;
-            }
-        }
-    }
-    Some(continues)
+    let mut marks = prev.unwrap_or_default().iter().enumerate().peekable();
+    let continues = current
+        .iter()
+        .map(|(flow, origin, _)| {
+            marks
+                .next_if(|(_, mark)| mark.flow == *flow && mark.origin == *origin)
+                .map(|(at, _)| at)
+        })
+        .collect();
+    marks.next().is_none().then_some(continues)
 }
 
 /// Where a fold over the messages of one list stopped: what
@@ -1493,6 +1499,28 @@ pub struct CaptureOrder<'a> {
 }
 
 impl<'a> CaptureOrder<'a> {
+    /// The same walk for a reader that reads no more than `payload_bytes` of the
+    /// payload a row ends in ([`messages::Messages::by_front`]), and
+    /// `usize::MAX` for one that reads it whole. A build without `dissect` reads
+    /// every row whole.
+    pub(crate) fn reading(self, payload_bytes: usize) -> Self {
+        #[cfg(feature = "dissect")]
+        if payload_bytes < usize::MAX {
+            let reach = front::reach(payload_bytes);
+            return Self {
+                lists: self
+                    .lists
+                    .into_iter()
+                    .map(|(flow, list)| (flow, list.by_front(reach)))
+                    .collect(),
+                ..self
+            };
+        }
+        #[cfg(not(feature = "dissect"))]
+        let _ = payload_bytes;
+        self
+    }
+
     /// How many messages the walk takes.
     pub(crate) fn messages(&self) -> usize {
         self.keys.len()
@@ -1715,6 +1743,17 @@ pub(crate) struct OrderMarks {
     pub(crate) last_key: Option<(usize, usize, u64)>,
 }
 
+/// What a memory that goes on goes on with ([`Dissection::goes_on_since`]).
+pub(crate) struct GoingOn<'a> {
+    /// The messages it has not taken, in capture order.
+    pub(crate) frames: OrderedFrames<'a>,
+    /// Where it stands once it has.
+    pub(crate) marks: OrderMarks,
+    /// Where what it keeps by a list's position or a session's token is named
+    /// now.
+    pub(crate) moves: list_moves::ListMoves,
+}
+
 /// Which list a message `DissectionLimits::frames_total` counts is in. Ordered,
 /// because the order breaks a tie between two lists whose oldest messages resolve
 /// to one packet, and a tie broken by anything else would make which message goes
@@ -1756,7 +1795,9 @@ pub(crate) enum TrimPolicy {
     #[default]
     Restart,
     /// A trim is not a reason to begin again: the fold takes the messages that
-    /// arrived and the ones it already took stay folded.
+    /// arrived and the ones it already took stay folded. Only the readers the
+    /// field layer carries keep a history.
+    #[cfg(feature = "dissect")]
     Continue,
 }
 
@@ -1950,41 +1991,70 @@ impl Carried {
     }
 }
 
-/// One direction of a recovered stream's plaintext, from absolute stream offset
-/// `from` on.
-#[derive(Debug, Default)]
-struct Plaintext {
-    bytes: Vec<u8>,
-    from: usize,
+/// One message list of a dissection that holds bodies, by where it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HeldList {
+    /// The TCP flow at this index.
+    Stream(usize),
+    /// The cleartext list of the datagram flow at this index.
+    Datagram(usize),
+    /// Its recovered RFC 9221 datagrams.
+    QuicDatagram(usize),
+    /// Its recovered QUIC stream at the second index.
+    QuicStream(usize, usize),
+    /// The serial line.
+    Serial,
 }
 
-impl Plaintext {
-    /// Bytes `from..to` of the direction's stream, when they are held.
-    fn get(&self, from: usize, to: usize) -> Option<&[u8]> {
-        self.bytes
-            .get(from.checked_sub(self.from)?..to.checked_sub(self.from)?)
-    }
+/// Bytes [`DissectionLimits::stream_bytes_total`] counts, by who holds them. In
+/// the order one packet's go in: a body its list holds before the bytes behind it
+/// in the stream it came out of, which nothing reads for that body any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum HeldBytes {
+    /// The bodies the list holds itself.
+    Bodies(HeldList),
+    /// The plaintext kept beside the list, of the direction at this index.
+    Plaintext(HeldList, usize),
+    /// The reassembled stream of the TCP flow at the first index, of the
+    /// direction at the second.
+    Stream(usize, usize),
+}
 
-    /// Let go of the bytes before stream offset `at`, and say how many went.
-    fn release_before(&mut self, at: usize) -> usize {
-        let cut = at.saturating_sub(self.from).min(self.bytes.len());
-        if cut == 0 {
-            return 0;
-        }
-        self.bytes.drain(..cut);
-        self.from += cut;
-        // As the TCP stream's kept bytes do (R3358): a buffer that once held a
-        // lot gives its capacity back past twice what it holds now.
-        let held = self.bytes.len();
-        if self.bytes.capacity() > 2 * held + 4096 {
-            self.bytes.shrink_to(held + held / 4 + 4096);
-        }
-        cut
+/// The packet the oldest body `list` holds came in.
+fn oldest_body(list: &mut messages::MessageList) -> Option<u64> {
+    if list.body_bytes() == 0 {
+        return None;
     }
+    list.oldest_body()
+}
+
+/// The packet the oldest unit of `direction` that `list` reads from `source`'s
+/// stream came in: `0` for one no packet can be named for, `None` for no unit.
+fn oldest_unread_unit(
+    list: &mut messages::MessageList,
+    direction: Direction,
+    source: &dyn messages::UnitBytes,
+) -> Option<u64> {
+    let unit = list.oldest_streamed_unit(direction)?;
+    Some(source.packet_of(direction, unit.anchor).unwrap_or(0))
+}
+
+/// Let go of the oldest body `list` holds: the bytes it held before, what went,
+/// and the bytes it holds after.
+fn let_go_oldest(
+    list: &mut messages::MessageList,
+    source: &dyn messages::UnitBytes,
+) -> (usize, messages::LetGo, usize) {
+    let before = list.body_bytes();
+    let went = list.let_go_oldest_body(source);
+    (before, went, list.body_bytes())
 }
 
 /// The two directions' plaintext as a list's source, beside the list.
-struct Plaintexts<'a>(&'a [Plaintext; 2]);
+struct Plaintexts<'a> {
+    bytes: &'a [Plaintext; 2],
+    carried: &'a [Carried; 2],
+}
 
 impl messages::UnitBytes for Plaintexts<'_> {
     fn stream_bytes(
@@ -1993,9 +2063,18 @@ impl messages::UnitBytes for Plaintexts<'_> {
         from: usize,
         to: usize,
     ) -> Option<alloc::borrow::Cow<'_, [u8]>> {
-        self.0[dir_index(direction)]
-            .get(from, to)
-            .map(alloc::borrow::Cow::Borrowed)
+        self.bytes[dir_index(direction)].get(from, to)
+    }
+
+    fn packet_of(&self, direction: Direction, offset: usize) -> Option<u64> {
+        self.carried[dir_index(direction)]
+            .packet_of(offset)
+            .map(|packet| packet as u64)
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
     }
 }
 
@@ -2006,13 +2085,38 @@ impl messages::UnitBytes for QuicStreamDissection {
         from: usize,
         to: usize,
     ) -> Option<alloc::borrow::Cow<'_, [u8]>> {
-        self.plaintext[dir_index(direction)]
-            .get(from, to)
-            .map(alloc::borrow::Cow::Borrowed)
+        self.plaintext[dir_index(direction)].get(from, to)
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
     }
 }
 
 impl QuicStreamDissection {
+    /// The list and what it is read from, apart, so a caller can change the one
+    /// with the other in hand.
+    fn list_and_source(&mut self) -> (&mut messages::MessageList, Plaintexts<'_>) {
+        (
+            &mut self.frames,
+            Plaintexts {
+                bytes: &self.plaintext,
+                carried: &self.carried,
+            },
+        )
+    }
+
+    /// Hand the oldest unit of direction `seat` still read from the plaintext to
+    /// the list, and let go of the plaintext up to its end; how many bytes went.
+    /// The run map stays: the rows of the unit are still held, and it names
+    /// their packets.
+    fn hand_over_oldest_unit(&mut self, seat: usize) -> usize {
+        let (list, source) = self.list_and_source();
+        let end = hand_over_oldest_unit(list, idx_direction(seat), &source);
+        end.map_or(0, |end| self.plaintext[seat].release_before(end))
+    }
+
     /// Decoded transport messages, oldest first, kept as index entries read
     /// again from the stream's recovered plaintext, which this stream keeps
     /// (open-debt item 924, D8).
@@ -2126,7 +2230,10 @@ impl QuicStreamDissection {
             .oldest_message_packet()
             .is_some_and(|first| first < packet)
         {
-            let Some(receipt) = self.frames.discard_oldest(&Plaintexts(&self.plaintext)) else {
+            let Some(receipt) = ({
+                let (list, source) = self.list_and_source();
+                list.discard_oldest(&source)
+            }) else {
                 break;
             };
             census.absorb(receipt);
@@ -2138,6 +2245,22 @@ impl QuicStreamDissection {
         }
         went
     }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// What a body that was let go of reads as: a byte of no meaning, which a
+    /// test moves to show that nothing is read off it.
+    static FILLER: core::cell::Cell<u8> = const { core::cell::Cell::new(0) };
+}
+
+/// What `read` finds when every body let go of reads as `filler`.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+pub(crate) fn with_filler<T>(filler: u8, read: impl FnOnce() -> T) -> T {
+    let before = FILLER.replace(filler);
+    let found = read();
+    FILLER.set(before);
+    found
 }
 
 /// A datagram flow is the source of its own lists: it holds no stream, and
@@ -2154,6 +2277,11 @@ impl messages::UnitBytes for DatagramDissection {
 
     fn container(&self) -> Option<&dyn wz_session_core::byte_log::LentBytes> {
         lent_bytes(&self.lent)
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
     }
 }
 
@@ -2586,8 +2714,8 @@ pub struct DissectionMemory {
     /// The scouting lists: their rows and their logged payloads.
     pub scouting: usize,
     /// Per-packet records outside any list: the packets skipped, the serial
-    /// line's frames and envelopes, and the interfaces each flow direction's
-    /// packets were read off.
+    /// line's frames and envelopes, the interfaces each flow direction's packets
+    /// were read off, and what each TCP flow's segments said of its connection.
     pub packets: usize,
 }
 
@@ -2617,7 +2745,8 @@ impl FlowDissection {
     /// Add what this flow holds to `into`.
     fn add_memory(&self, into: &mut DissectionMemory) {
         into.lists = into.lists.plus(&self.frames.memory());
-        into.packets += self.ingest.ip_facts().allocated_bytes();
+        into.packets +=
+            self.ingest.ip_facts().allocated_bytes() + self.ingest.tcp_facts().allocated_bytes();
         for assembler in [&self.low_to_high, &self.high_to_low] {
             let stream = assembler.memory();
             into.stream_kept += stream.kept;
@@ -2632,7 +2761,7 @@ impl FlowDissection {
             into.tls_records += state.memory();
         }
         for plaintext in self.plaintext.iter().flat_map(|pair| pair.iter()) {
-            into.plaintext += wz_session_core::heap_account::vec_bytes(&plaintext.bytes);
+            into.plaintext += plaintext.allocated_bytes();
         }
     }
 }
@@ -2667,7 +2796,7 @@ impl DatagramDissection {
             into.lists = into.lists.plus(&stream.frames.memory());
             into.plaintext += stream.session.buffer_capacity();
             for plaintext in &stream.plaintext {
-                into.plaintext += wz_session_core::heap_account::vec_bytes(&plaintext.bytes);
+                into.plaintext += plaintext.allocated_bytes();
             }
             for carried in &stream.carried {
                 into.plaintext += carried.allocated_bytes();
@@ -3143,9 +3272,11 @@ pub struct DecryptedStream<'a> {
     pub flow: link::FlowKey,
     /// Which half of it.
     pub direction: Direction,
-    /// Every `application_data` record of this direction, opened and
-    /// concatenated in wire order. This is the byte stream the session was fed,
-    /// and the space the messages in it are framed in.
+    /// The `application_data` records of this direction, opened and concatenated
+    /// in wire order, from the head of the first of [`Self::frames`] on: the
+    /// whole stream on a flow's first pass, and what a later pass added. This is
+    /// the byte stream the session was fed, and the space the messages in it are
+    /// framed in.
     pub plaintext: &'a [u8],
     /// R311y678 — the frames the session decoded OUT OF [`Self::plaintext`],
     /// with their coordinates still in the stream's space, which
@@ -3533,12 +3664,67 @@ impl messages::UnitBytes for Streams<'_> {
         to: usize,
     ) -> Option<alloc::borrow::Cow<'_, [u8]>> {
         match self.plaintext {
-            Some(plaintext) => plaintext[dir_index(direction)]
-                .get(from, to)
-                .map(alloc::borrow::Cow::Borrowed),
+            Some(plaintext) => plaintext[dir_index(direction)].get(from, to),
             None => self.assembler(direction).bytes(from, to, self.container),
         }
     }
+
+    /// Of a decrypted flow too: its rows stand at their records in the TCP
+    /// stream, and a unit still being framed is placed by [`Decrypting`].
+    fn packet_of(&self, direction: Direction, offset: usize) -> Option<u64> {
+        self.assembler(direction)
+            .packet_for_offset(offset)
+            .map(|packet| packet as u64)
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
+    }
+}
+
+/// [`Streams`] of a flow whose plaintext is being framed: its messages stand at
+/// plaintext offsets until they are restated to their records'.
+struct Decrypting<'a> {
+    streams: Streams<'a>,
+    /// Where the record a plaintext byte came out of begins in the TCP stream.
+    record_of: &'a dyn Fn(Direction, usize) -> usize,
+}
+
+impl messages::UnitBytes for Decrypting<'_> {
+    fn stream_bytes(
+        &self,
+        direction: Direction,
+        from: usize,
+        to: usize,
+    ) -> Option<alloc::borrow::Cow<'_, [u8]>> {
+        self.streams.stream_bytes(direction, from, to)
+    }
+
+    fn packet_of(&self, direction: Direction, offset: usize) -> Option<u64> {
+        self.streams
+            .packet_of(direction, (self.record_of)(direction, offset))
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
+    }
+}
+
+/// Hand the oldest unit of `direction` that `list` reads from `source`'s stream
+/// to the list, and say where in that stream the unit ends. `None` when the list
+/// reads none from there.
+fn hand_over_oldest_unit(
+    list: &mut messages::MessageList,
+    direction: Direction,
+    source: &dyn messages::UnitBytes,
+) -> Option<usize> {
+    let unit = list.oldest_streamed_unit(direction)?;
+    // A unit the source had already let go of reads as no message whichever way
+    // this answers.
+    let _ = list.keep_before(direction, unit.end, source);
+    Some(unit.end)
 }
 
 impl<'a> Streams<'a> {
@@ -3559,13 +3745,16 @@ impl messages::UnitBytes for FlowDissection {
         to: usize,
     ) -> Option<alloc::borrow::Cow<'_, [u8]>> {
         match &self.plaintext {
-            Some(plaintext) => plaintext[dir_index(direction)]
-                .get(from, to)
-                .map(alloc::borrow::Cow::Borrowed),
+            Some(plaintext) => plaintext[dir_index(direction)].get(from, to),
             None => self
                 .assembler(direction)
                 .bytes(from, to, lent_bytes(&self.lent)),
         }
+    }
+
+    #[cfg(test)]
+    fn filler(&self) -> u8 {
+        FILLER.get()
     }
 }
 
@@ -3628,6 +3817,13 @@ impl FlowDissection {
     /// Discard the oldest message of this flow, reading it from this flow's
     /// stream if the list keeps it as an entry.
     fn discard_oldest_frame(&mut self) -> Option<messages::Discarded> {
+        let (list, source) = self.list_and_source();
+        list.discard_oldest(&source)
+    }
+
+    /// The list and what it is read from, apart, so a caller can change the one
+    /// with the other in hand.
+    fn list_and_source(&mut self) -> (&mut messages::MessageList, Streams<'_>) {
         let Self {
             frames,
             low_to_high,
@@ -3636,12 +3832,28 @@ impl FlowDissection {
             plaintext,
             ..
         } = self;
-        frames.discard_oldest(&Streams {
-            low_to_high,
-            high_to_low,
-            container: lent_bytes(lent),
-            plaintext: plaintext.as_deref(),
-        })
+        (
+            frames,
+            Streams {
+                low_to_high,
+                high_to_low,
+                container: lent_bytes(lent),
+                plaintext: plaintext.as_deref(),
+            },
+        )
+    }
+
+    /// Hand the oldest unit of direction `seat` still read from the flow's
+    /// plaintext to the list, and let go of the plaintext up to its end; how many
+    /// bytes went.
+    fn hand_over_oldest_unit(&mut self, seat: usize) -> usize {
+        let (list, source) = self.list_and_source();
+        let Some(end) = hand_over_oldest_unit(list, idx_direction(seat), &source) else {
+            return 0;
+        };
+        self.plaintext
+            .as_deref_mut()
+            .map_or(0, |plaintext| plaintext[seat].release_before(end))
     }
 
     /// The earliest capture instant a message this flow has not read yet can
@@ -3693,11 +3905,11 @@ impl FlowDissection {
     }
 
     /// Release the bytes of `direction`'s stream before absolute `offset`,
-    /// keeping whole first every message that would be read again from them.
+    /// handing the list first every unit a held message is read from them.
     /// Returns how many bytes went.
     ///
     /// A decrypted flow's messages are read from its plaintext, which this does
-    /// not touch, so none of them is kept whole for it.
+    /// not touch, so none of its units is handed over for it.
     ///
     /// An encrypted flow's kept records are views of the stream, so `offset` is
     /// held to the oldest of them ([`tls::TlsFlowState::trim_floor`]): the stream
@@ -3707,31 +3919,15 @@ impl FlowDissection {
             Framing::Encrypted(state) => offset.min(state.trim_floor(dir_index(direction))),
             _ => offset,
         };
-        let Self {
-            frames,
-            low_to_high,
-            high_to_low,
-            lent,
-            plaintext,
-            ..
-        } = self;
-        if plaintext.is_none() {
+        if self.plaintext.is_none() {
+            let (list, source) = self.list_and_source();
             // A unit the stream had already let go of reads as no message
             // whichever way this answers: there is nothing left to keep of it.
-            let _ = frames.keep_whole_before(
-                direction,
-                offset,
-                &Streams {
-                    low_to_high,
-                    high_to_low,
-                    container: lent_bytes(lent),
-                    plaintext: None,
-                },
-            );
+            let _ = list.keep_before(direction, offset, &source);
         }
         match direction {
-            Direction::A => low_to_high.trim_before(offset),
-            Direction::B => high_to_low.trim_before(offset),
+            Direction::A => self.low_to_high.trim_before(offset),
+            Direction::B => self.high_to_low.trim_before(offset),
         }
     }
 
@@ -3952,9 +4148,9 @@ impl FlowDissection {
                     continue;
                 };
                 let held = &mut plaintext[seat];
-                let unreachable = from.saturating_sub(held.from);
+                let unreachable = from.saturating_sub(held.from());
                 if unreachable >= STREAM_RELEASE_SLACK
-                    && unreachable >= held.bytes.len() / STREAM_RELEASE_DIVISOR
+                    && unreachable >= held.len() / STREAM_RELEASE_DIVISOR
                 {
                     went.absorb(Released::of_plaintext(held.release_before(from) as u64));
                 }
@@ -4228,10 +4424,11 @@ impl FlowDissection {
     /// witness would carry its own copy of this arithmetic. There is one
     /// correct slice per frame and this is it.
     ///
-    /// # The three ways it declines, and why prose rather than a code
+    /// # The ways it declines, and why prose rather than a code
     ///
     /// `Err` carries a sentence because each case is a different statement
-    /// about the CAPTURE rather than about this call: bytes retired ahead of
+    /// about the CAPTURE rather than about this call: content let go of to stay
+    /// inside [`DissectionLimits::stream_bytes_total`], bytes retired ahead of
     /// the retention window, a framing unit longer than the stream that
     /// survived, and a batch coordinate past the end of its own unit. A caller
     /// renders it; nothing branches on it.
@@ -4263,32 +4460,50 @@ impl FlowDissection {
         &'a self,
         row: &messages::Row<'_>,
     ) -> Result<alloc::borrow::Cow<'a, [u8]>, alloc::string::String> {
+        self.message_front(row, usize::MAX).map(|(bytes, _)| bytes)
+    }
+
+    /// At least the `first` first bytes of [`Self::message_bytes`], all of them
+    /// when they are no more, and how many there are in all. The rest is not
+    /// copied; a message out of a compressed batch is handed whole.
+    fn message_front<'a>(
+        &'a self,
+        row: &messages::Row<'_>,
+        first: usize,
+    ) -> Result<(alloc::borrow::Cow<'a, [u8]>, usize), alloc::string::String> {
         use core::fmt::Write as _;
         use messages::UnitBytes as _;
 
         let frame: &PassiveFrame = row;
-        if let Some(own) = &frame.decompressed {
-            return Ok(alloc::borrow::Cow::Owned(own.clone()));
+        if frame.body.is_let_go() {
+            return Err(alloc::string::String::from(LET_GO));
         }
+        if let Some(own) = &frame.decompressed {
+            return Ok((alloc::borrow::Cow::Owned(own.clone()), own.len()));
+        }
+        let unit = || {
+            let list = self.frames();
+            let oldest = list.produced() - list.len() as u64;
+            let position = usize::try_from(row.produced().checked_sub(oldest)?).ok()?;
+            list.unit_front(position, frame.unit_offset.saturating_add(first))
+        };
         if frame.offset_space == wz_session_core::passive::OffsetSpace::PacketIndex
             || self.plaintext.is_some()
         {
-            let list = self.frames();
-            let first = list.produced() - list.len() as u64;
-            let payload = row
-                .produced()
-                .checked_sub(first)
-                .and_then(|position| list.unit_bytes(usize::try_from(position).ok()?))
-                .ok_or_else(|| {
-                    alloc::string::String::from(
-                        "this message's payload is not among the ones its flow keeps",
-                    )
-                })?;
-            return message_in_unit(payload, frame);
+            let payload = unit().ok_or_else(|| {
+                alloc::string::String::from(
+                    "this message's payload is not among the ones its flow keeps",
+                )
+            })?;
+            return message_in_unit(payload, frame, first);
         }
         let assembler = self.assembler(frame.direction);
         let origin = assembler.retained_from();
         if frame.stream_offset < origin {
+            // The list took the unit over when the stream let go of its front.
+            if let Some(payload) = unit() {
+                return message_in_unit(payload, frame, first);
+            }
             let mut why = alloc::string::String::from(
                 "bytes discarded to stay inside the retained stream (from ",
             );
@@ -4324,7 +4539,8 @@ impl FlowDissection {
             );
             return Err(why);
         }
-        self.stream_bytes(frame.direction, start, end)
+        self.stream_bytes(frame.direction, start, end.min(start.saturating_add(first)))
+            .map(|bytes| (bytes, end - start))
             .ok_or_else(|| {
                 alloc::string::String::from(
                     "the bytes are retained in a capture container this flow is no longer lent",
@@ -5112,15 +5328,17 @@ impl FlowDissection {
     /// where they stand into the ciphertext's space and leaves where they are
     /// read from alone.
     ///
-    /// `appended` is how many bytes at the END of the direction's plaintext no
-    /// call has fed: the session is handed those and nothing before them, so a
-    /// pass that continues the flow appends to what it framed rather than
-    /// framing it again.
+    /// `appended` is the end of the direction's plaintext that no call has fed:
+    /// the session is handed those bytes and nothing before them, so a pass that
+    /// continues the flow appends to what it framed rather than framing it again.
+    /// `record_of` says where in the TCP stream the record of a plaintext byte
+    /// begins.
     fn feed_decrypted_stream(
         &mut self,
         direction: Direction,
-        appended: usize,
+        appended: &[u8],
         instant_of: &dyn Fn(Direction, usize) -> Option<u64>,
+        record_of: &dyn Fn(Direction, usize) -> usize,
     ) {
         let Self {
             session,
@@ -5136,13 +5354,15 @@ impl FlowDissection {
         let Some(plaintext) = plaintext.as_deref() else {
             return;
         };
-        let source = Streams {
-            low_to_high,
-            high_to_low,
-            container: None,
-            plaintext: Some(plaintext),
+        let source = Decrypting {
+            streams: Streams {
+                low_to_high,
+                high_to_low,
+                container: None,
+                plaintext: Some(plaintext),
+            },
+            record_of,
         };
-        let held = &plaintext[dir_index(direction)].bytes;
         stream_into_session(
             session,
             frames,
@@ -5150,7 +5370,7 @@ impl FlowDissection {
             ingest,
             Fed {
                 direction,
-                bytes: &held[held.len().saturating_sub(appended)..],
+                bytes: appended,
                 instant_of,
                 entries_from: match keep {
                     Keep::Entries => Some(&source as &dyn messages::UnitBytes),
@@ -5214,10 +5434,13 @@ impl FlowDissection {
         let produced: [usize; 2] = core::array::from_fn(|index| {
             self.plaintext
                 .as_deref()
-                .map_or(0, |held| held[index].from + held[index].bytes.len())
+                .map_or(0, |held| held[index].end())
         });
         for (index, opened) in carry.iter_mut().enumerate() {
-            let from = self.plaintext.as_deref().map_or(0, |held| held[index].from);
+            let from = self
+                .plaintext
+                .as_deref()
+                .map_or(0, |held| held[index].from());
             opened.release_before(from);
         }
         // R311y669 — the reason PER DIRECTION, beside the flow's first one: a
@@ -5353,28 +5576,49 @@ impl FlowDissection {
         }
         // Open-debt item 924, step 4c — the flow keeps the plaintext, which its
         // messages are read again from: appended before any message is read
-        // from it, and moved rather than copied where the flow holds none yet.
-        let appended: [usize; 2] = [fresh[0].len(), fresh[1].len()];
-        let plaintext_end: [usize; 2] = [produced[0] + appended[0], produced[1] + appended[1]];
+        // from it.
+        let plaintext_end: [usize; 2] =
+            [produced[0] + fresh[0].len(), produced[1] + fresh[1].len()];
         let held = self.plaintext.get_or_insert_with(Default::default);
-        for (index, bytes) in fresh.iter_mut().enumerate() {
-            if held[index].bytes.is_empty() {
-                held[index].bytes = core::mem::take(bytes);
-            } else {
-                held[index].bytes.append(bytes);
-            }
+        for (held, fresh) in held.iter_mut().zip(&fresh) {
+            held.append(fresh);
         }
-        for (index, appended) in appended.into_iter().enumerate() {
-            if appended == 0 {
+        for (index, fresh) in fresh.iter().enumerate() {
+            if fresh.is_empty() {
                 continue;
             }
+            let direction = idx_direction(index);
             let before = self.frames.len();
-            self.feed_decrypted_stream(idx_direction(index), appended, &|dir, plain_offset| {
-                let seat = dir_index(dir);
-                instant_of_plaintext(&carry[seat].spans, &carry[seat].instants, plain_offset)
-            });
+            self.feed_decrypted_stream(
+                direction,
+                fresh,
+                &|dir, plain_offset| {
+                    let seat = dir_index(dir);
+                    instant_of_plaintext(&carry[seat].spans, &carry[seat].instants, plain_offset)
+                },
+                &|dir, plain_offset| {
+                    let seat = dir_index(dir);
+                    record_coordinates(&carry[seat].spans, &carry[seat].ends, plain_offset, None).0
+                },
+            );
             let Some(plaintext) = self.plaintext.as_deref() else {
                 break;
+            };
+            // From the head of the first message this call framed, which an
+            // earlier call can have carried the first bytes of.
+            let base = self
+                .frames()
+                .heads_from(before)
+                .find(|head| head.direction == direction)
+                .map_or(produced[index], |head| {
+                    head.stream_offset.min(produced[index])
+                });
+            let (offered, base) = match plaintext[index].get(base, plaintext_end[index]) {
+                Some(bytes) => (bytes, base),
+                None => (
+                    alloc::borrow::Cow::Borrowed(fresh.as_slice()),
+                    produced[index],
+                ),
             };
             // R311y678 — OFFERED here: after the session has framed the
             // plaintext and BEFORE the remap below rewrites those frames'
@@ -5384,11 +5628,11 @@ impl FlowDissection {
             // itself would hold a second opinion about where the messages are.
             sink.on_plaintext(DecryptedStream {
                 flow: self.flow,
-                direction: idx_direction(index),
-                plaintext: &plaintext[index].bytes,
+                direction,
+                plaintext: &offered,
                 frames: self.frames().rows_from(before),
                 record_origins: &carry[index].spans,
-                base: plaintext[index].from,
+                base,
             });
             // Each by the records of ITS direction: feeding one direction can
             // release messages of the other that waited on a context.
@@ -5421,20 +5665,37 @@ impl FlowDissection {
 /// (a logged datagram payload, or a recovered stream's kept plaintext). `None`
 /// for a message the list does not keep as an entry, and past the end.
 fn unit_message_bytes(messages: messages::Messages<'_>, index: usize) -> Option<MessageBytes<'_>> {
-    let (payload, frame) = (messages.unit_bytes(index)?, messages.get(index)?);
-    Some(match message_in_unit(payload, &frame) {
-        Ok(bytes) => MessageBytes::Retained(bytes),
+    let frame = messages.get(index)?;
+    if frame.body.is_let_go() {
+        return Some(MessageBytes::Retired(alloc::string::String::from(LET_GO)));
+    }
+    let payload = messages.unit_bytes(index)?;
+    Some(match message_in_unit(payload, &frame, usize::MAX) {
+        Ok((bytes, _)) => MessageBytes::Retained(bytes),
         Err(why) => MessageBytes::Retired(why),
     })
 }
 
-/// The bytes of the message `frame` stands for, out of `payload`, the framing
-/// unit it was read from: from the message's first byte to the unit's end.
+/// The reason a content was let go of has in every document: the `state` of a
+/// field-values record, the `declined_by` of a field document's row and the
+/// `undecided_by` of a selection's.
+pub(crate) const RETIRED: &str = "retired";
+
+/// Why a message whose content its list let go of has no bytes to hand back.
+const LET_GO: &str = "this message's content was let go of to stay inside the byte ceiling";
+
+/// The `first` first bytes of the message `frame` stands for, all of them when
+/// they are no more, out of `payload`, the framing unit it was read from as far
+/// as those bytes reach: from the message's first byte to the unit's end. With
+/// them, how many the message has in all.
 fn message_in_unit<'a>(
     payload: alloc::borrow::Cow<'a, [u8]>,
     frame: &PassiveFrame,
-) -> Result<alloc::borrow::Cow<'a, [u8]>, alloc::string::String> {
-    let span = frame.unit_offset..frame.unit_len;
+    first: usize,
+) -> Result<(alloc::borrow::Cow<'a, [u8]>, usize), alloc::string::String> {
+    let whole = frame.unit_len.saturating_sub(frame.unit_offset);
+    let end = frame.unit_offset.saturating_add(first).min(frame.unit_len);
+    let span = frame.unit_offset..end;
     let short = |held: usize| {
         alloc::format!(
             "this message stands {} byte(s) into a unit of {} and the payload holds {held}",
@@ -5444,11 +5705,11 @@ fn message_in_unit<'a>(
     };
     match payload {
         alloc::borrow::Cow::Borrowed(payload) => match payload.get(span) {
-            Some(bytes) => Ok(alloc::borrow::Cow::Borrowed(bytes)),
+            Some(bytes) => Ok((alloc::borrow::Cow::Borrowed(bytes), whole)),
             None => Err(short(payload.len())),
         },
         alloc::borrow::Cow::Owned(payload) => match payload.get(span) {
-            Some(bytes) => Ok(alloc::borrow::Cow::Owned(bytes.to_vec())),
+            Some(bytes) => Ok((alloc::borrow::Cow::Owned(bytes.to_vec()), whole)),
             None => Err(short(payload.len())),
         },
     }
@@ -5688,14 +5949,19 @@ pub struct DissectionLimits {
     /// message taken once the ceiling is reached: proportional to the number of
     /// flows held, which [`Self::max_flows_per_table`] bounds.
     pub frames_total: Option<usize>,
-    /// Reassembled bytes kept per DIRECTION of each TCP flow. Where a message
+    /// Reassembled bytes kept per DIRECTION of each TCP flow's stream. It says
+    /// where a held message's bytes are and not whether they are: a unit a held
+    /// message is read from goes to the message list as the stream lets go of it,
+    /// and stays there until [`Self::stream_bytes_total`] takes it. Where a message
     /// ceiling is also set, the stream is released behind the oldest held message
     /// first, so this bites only for a flow whose held messages themselves span
     /// more than this.
     pub stream_bytes_per_direction: Option<usize>,
-    /// Reassembled bytes kept IN ALL, over both directions of every TCP flow.
-    /// Beyond it the OLDEST bytes held go, whichever flow and direction holds
-    /// them.
+    /// Bytes of message bodies kept IN ALL: both directions of every TCP flow's
+    /// reassembled stream, the plaintext a TLS or QUIC flow decrypted into, the
+    /// datagrams and WebSocket messages the lists keep a copy of, and the units a
+    /// list took over from a stream that let go of them. Beyond it the OLDEST
+    /// held go, whichever flow and list holds them.
     ///
     /// # What it bounds, and what [`Self::stream_bytes_per_direction`] cannot
     ///
@@ -5708,17 +5974,21 @@ pub struct DissectionLimits {
     ///
     /// # What it takes
     ///
-    /// Bytes, never messages, as the per-direction ceiling: a held message whose
-    /// bytes it takes is kept whole first and keeps its record and rows, and from
-    /// then its bytes are retired. Every byte it takes is counted in
-    /// [`DissectionDrops::stream_bytes`]. The bytes a held TLS record still covers
-    /// are not taken before the record goes.
+    /// Bytes, never messages. The content of the oldest message is let go of and
+    /// its row stays, with everything of it that is not content (its coordinates,
+    /// its records, its key, the length of what went); from then its content reads
+    /// as let go of and its bytes are retired. Counted in
+    /// [`DissectionDrops::bodies`]. What a stream stops holding is counted in
+    /// [`DissectionDrops::stream_bytes`] too, whether or not a message was read
+    /// from it. The bytes a held TLS record still covers are not taken before the
+    /// record goes.
     ///
     /// # What it costs
     ///
-    /// A pass over the TCP flows per segment that adds bytes, and the same pass
-    /// per run of bytes given up once the ceiling is reached: proportional to the
-    /// number of flows held, which [`Self::max_flows_per_table`] bounds.
+    /// A pass over the flows per packet that adds bytes, and the same pass per
+    /// body or run of bytes given up once the ceiling is reached: proportional to
+    /// the number of flows held, which [`Self::max_flows_per_table`] bounds, and
+    /// not to the messages they hold.
     pub stream_bytes_total: Option<usize>,
     /// The bytes one fragment chain may join into a message. `None` is
     /// [`DEFAULT_CHAIN_BYTES`] and NOT unbounded: a chain always has a ceiling,
@@ -6684,8 +6954,10 @@ pub struct DissectionDrops {
     /// Decoded frames discarded to stay inside `frames_per_flow` or
     /// `frames_total`: what EITHER ceiling took, counted once each.
     pub frames: usize,
-    /// Reassembled bytes discarded to stay inside
-    /// `stream_bytes_per_direction`.
+    /// Reassembled bytes discarded to stay inside `stream_bytes_per_direction`
+    /// or `stream_bytes_total`. The units a held message is read from are the
+    /// message lists' before they go, so this counts what the stream stopped
+    /// holding and not what a reader lost: that is [`Self::bodies`].
     pub stream_bytes: usize,
     /// Skipped-packet records discarded to stay inside `skipped_packets`.
     pub skipped: usize,
@@ -6710,9 +6982,22 @@ pub struct DissectionDrops {
     /// and decodes as an `Open` — the exact misread R311y608 closed. A bound
     /// that bit silently would look like the bug coming back.
     pub scout_askers: usize,
+    /// Held messages whose content was let go of to stay inside
+    /// `stream_bytes_total`. Each keeps its row and everything read of it
+    /// before; its content reads as let go of from then on.
+    pub bodies: usize,
+    /// The bytes of content that went with [`Self::bodies`]. A message joined
+    /// out of several is counted at the rows of its pieces and not again.
+    pub body_bytes: usize,
 }
 
 impl DissectionDrops {
+    /// Count what a list let go of.
+    fn let_go(&mut self, went: messages::LetGo) {
+        self.bodies += usize::try_from(went.bodies).unwrap_or(usize::MAX);
+        self.body_bytes += usize::try_from(went.bytes).unwrap_or(usize::MAX);
+    }
+
     /// `true` when anything at all was given up.
     pub fn any(&self) -> bool {
         self.frames > 0
@@ -6721,6 +7006,7 @@ impl DissectionDrops {
             || self.flows > 0
             || self.scouting > 0
             || self.scout_askers > 0
+            || self.bodies > 0
     }
 }
 
@@ -8624,20 +8910,20 @@ impl Dissection {
     /// is the checked fallback: it costs what the walk always cost, and it can only
     /// be wrong by being slow.
     ///
-    /// * **The lists are the same lists.** Each list the mark names is at the same
-    ///   position, under the same flow and origin. A flow that appeared among the
-    ///   stream flows moves every datagram list's position, and a position is half
-    ///   of a keyexpr space's name, so it ends the point; a datagram flow that
-    ///   appeared after the others does not, and neither does the serial list while
-    ///   it is empty.
+    /// * **The lists are the same lists.** Each list the mark names is still there,
+    ///   under the same flow and origin. Its position is not its name: a flow that
+    ///   appeared among the stream flows moves every datagram list's, and the fold
+    ///   renames what it keeps by position before it takes another message
+    ///   ([`Self::goes_on_since`]).
     /// * **Nothing was trimmed from a list's front.** A trim renumbers the
     ///   positions behind it, and a fold that already counted the trimmed message
     ///   is a fold over a list that no longer exists.
     /// * **Nothing is held that was not produced.** `produced` only grows.
     /// * **Every new message sorts AFTER the last one folded**, by the key the walk
-    ///   sorts on (packet, list, position). A message that sorts before it is one
-    ///   the fold would have met earlier, for instance a declaration decoded after
-    ///   a packet that followed it, and the fold's state has no place for it.
+    ///   sorts on (packet, list, position), the list being where it stands now. A
+    ///   message that sorts before it is one the fold would have met earlier, for
+    ///   instance a declaration decoded after a packet that followed it, and the
+    ///   fold's state has no place for it.
     ///
     /// The packet a message resolves to is a function of the message and of its
     /// flow's run map, and a run map only extends over bytes that have arrived in
@@ -8655,6 +8941,7 @@ impl Dissection {
     /// for a list it does not name (one that appeared since), every one no
     /// longer held. 0 when the lists are not the ones `prev` was taken over,
     /// which no walk from it goes on across.
+    #[cfg(feature = "dissect")]
     pub(crate) fn trimmed_unwalked(&self, prev: &OrderMarks) -> u64 {
         let current: alloc::vec::Vec<(FlowKey, MessageListOrigin, messages::Messages<'_>)> =
             self.message_lists_with_origin().collect();
@@ -8712,14 +8999,51 @@ impl Dissection {
                 .all(|head| carries_no_network_message(head.kind))
     }
 
-    /// [`Self::capture_order_since`] for a fold that holds the HISTORY of the
-    /// messages it has taken and so may go on across a front trim: the same four
-    /// conditions with the second one lifted. See [`TrimPolicy::Continue`].
-    pub(crate) fn capture_order_since_across_trims(
+    /// WHETHER WHAT WAS KEPT OF THIS CAPTURE GOES ON, and with what: the one
+    /// question every memory kept between calls asks, before it takes a message.
+    /// `marks` is where it stopped and `was` the session grouping it read the
+    /// messages under, `now` the grouping as it is; `moving` and `regroups` say
+    /// what it read of them ([`node::SessionGrouping::goes_on_as`]; the places of
+    /// the lists it took a message of are asked here, where the marks are), and
+    /// `trims` what a front trim is to it: under [`TrimPolicy::Continue`] the
+    /// second condition of [`Self::capture_order_since`] is lifted.
+    ///
+    /// The answer names the lists and the sessions as they stand now, and what
+    /// the memory keeps names them as they stood: a memory whose
+    /// [`GoingOn::moves`] do not [`list_moves::ListMoves::stand`] renames what it
+    /// keeps by them first.
+    pub(crate) fn goes_on_since(
         &self,
-        prev: Option<&OrderMarks>,
-    ) -> Option<(OrderedFrames<'_>, OrderMarks)> {
-        self.capture_order_since_policy(prev, TrimPolicy::Continue)
+        was: &node::SessionGrouping,
+        marks: &OrderMarks,
+        now: &node::SessionGrouping,
+        moving: filter::MovingFacts,
+        regroups: bool,
+        trims: TrimPolicy,
+    ) -> Option<GoingOn<'_>> {
+        let lists = {
+            let current: alloc::vec::Vec<_> = self.message_lists_with_origin().collect();
+            let continues = list_continuations(&current, Some(&marks.lists))?;
+            list_moves::ListMoves::of(&continues, marks.lists.len())
+        };
+        // A list nothing was taken of has no row judged by its place, and the
+        // empty lists at the end of the enumeration move with every new flow.
+        let judged_places_stand = || {
+            let mut had = marks.lists.iter().enumerate();
+            had.all(|(at, mark)| mark.produced == 0 || lists.list(at) == at)
+        };
+        if moving.place && !judged_places_stand() {
+            return None;
+        }
+        let moves = was.goes_on_as(now, lists, moving, regroups, |list| {
+            self.walked_only_transport(list, marks)
+        })?;
+        let (frames, marks) = self.capture_order_since_policy(Some(marks), trims)?;
+        Some(GoingOn {
+            frames,
+            marks,
+            moves,
+        })
     }
 
     fn capture_order_since_policy(
@@ -8797,7 +9121,14 @@ impl Dissection {
         let remembered = |&(packet, list, position): &(usize, usize, usize)| {
             (packet, list, marks[list].first_produced + position as u64)
         };
-        let prev_last = prev.and_then(|p| p.last_key);
+        // The last key of the walk before, its list where it stands now.
+        let moved = prev.map(|p| list_moves::ListMoves::of(&continues, p.lists.len()));
+        let prev_last = prev
+            .and_then(|p| p.last_key)
+            .map(|(packet, list, produced)| {
+                let list = moved.as_ref().map_or(list, |moved| moved.list(list));
+                (packet, list, produced)
+            });
         if let (Some(before), Some(first)) = (prev_last, keys.first()) {
             if remembered(first) <= before {
                 return None;
@@ -8871,9 +9202,14 @@ impl Dissection {
                 let own = self
                     .datagram_flows
                     .find(&flow)
-                    .and_then(|f| f.frames().get(index))
-                    .and_then(|frame| frame.decompressed.clone());
-                match own {
+                    .and_then(|f| f.frames().get(index));
+                let let_go = own
+                    .as_ref()
+                    .is_some_and(|frame| frame.decompressed.is_some() && frame.body.is_let_go());
+                if let_go {
+                    return MessageBytes::Retired(alloc::string::String::from(LET_GO));
+                }
+                match own.and_then(|frame| frame.decompressed.clone()) {
                     Some(bytes) => MessageBytes::Retained(alloc::borrow::Cow::Owned(bytes)),
                     None => MessageBytes::NoSource(NoByteSource::CallerHoldsThePacket),
                 }
@@ -8891,6 +9227,7 @@ impl Dissection {
                 let messages = dg.quic_datagrams();
                 let own = messages
                     .get(index)
+                    .filter(|frame| !frame.body.is_let_go())
                     .and_then(|frame| frame.decompressed.clone());
                 match own {
                     Some(bytes) => MessageBytes::Retained(alloc::borrow::Cow::Owned(bytes)),
@@ -8917,6 +9254,7 @@ impl Dissection {
                 let messages = stream.frames();
                 let own = messages
                     .get(index)
+                    .filter(|frame| !frame.body.is_let_go())
                     .and_then(|frame| frame.decompressed.clone());
                 match own {
                     Some(bytes) => MessageBytes::Retained(alloc::borrow::Cow::Owned(bytes)),
@@ -9083,6 +9421,7 @@ impl Dissection {
         }
         // What the plaintext was evidence of is observed at each flow's last
         // packet, and settled as a packet's is.
+        self.enforce_total_stream_bytes();
         self.settle_every_flow();
         summary
     }
@@ -9144,6 +9483,7 @@ impl Dissection {
         for key in changed {
             self.touch(Touched::Stream(key));
         }
+        self.enforce_total_stream_bytes();
         self.settle_touched();
         summary
     }
@@ -9339,9 +9679,7 @@ impl Dissection {
         // Open-debt item 924, D8 — the offer's plaintext is kept, in its
         // direction's stream space, so the messages framed out of it are read
         // again from it: offsets in the session start at zero where `fed` does.
-        stream.plaintext[dir_index(direction)]
-            .bytes
-            .extend_from_slice(bytes);
+        stream.plaintext[dir_index(direction)].append(bytes);
         if !bytes.is_empty() {
             let carried = &mut stream.carried[dir_index(direction)];
             if carriers.first().is_none_or(|first| first.at > 0) {
@@ -9361,10 +9699,14 @@ impl Dissection {
             session,
             frames,
             plaintext,
+            carried,
             keep,
             ..
         } = &mut *stream;
-        let source = Plaintexts(plaintext);
+        let source = Plaintexts {
+            bytes: plaintext,
+            carried,
+        };
         loop {
             let mut progressed = false;
             for dir in [Direction::A, Direction::B] {
@@ -9450,7 +9792,7 @@ impl Dissection {
         let end = base as usize + bytes.len();
         let kept = &stream.plaintext[dir_index(direction)];
         let mut walk_from = window_start;
-        let mut offered: Option<(&[u8], usize)> = None;
+        let mut offered: Option<(alloc::borrow::Cow<'_, [u8]>, usize)> = None;
         while walk_from < stream.frames.len() {
             let head_direction = stream
                 .frames()
@@ -9464,7 +9806,7 @@ impl Dissection {
                 .stream_offset;
             if head_direction == direction {
                 if head as u64 >= base {
-                    offered = Some((bytes, base as usize));
+                    offered = Some((alloc::borrow::Cow::Borrowed(bytes), base as usize));
                     break;
                 }
                 if let Some(widened) = kept.get(head, end) {
@@ -9479,7 +9821,7 @@ impl Dissection {
             Some((plaintext, at)) => sink.on_plaintext(DecryptedStream {
                 flow,
                 direction,
-                plaintext,
+                plaintext: &plaintext,
                 frames: stream.frames().rows_from(walk_from),
                 record_origins: &[],
                 base: at,
@@ -9494,6 +9836,7 @@ impl Dissection {
         // bytes came out of datagrams this flow counted as recovered, and they
         // have now reached a decoder.
         dg.residue.fed += bytes.len() as u64;
+        self.enforce_total_stream_bytes();
         feed
     }
 
@@ -10176,6 +10519,7 @@ impl Dissection {
                 Keep::Whole => self.serial_frames.append(unit.frames),
             }
         }
+        self.enforce_total_stream_bytes();
     }
 
     /// R311y720 (§D M3) — decode the buffered serial line, once its direction
@@ -10482,77 +10826,190 @@ impl Dissection {
         self.enforce_total_stream_bytes();
     }
 
-    /// The reassembled bytes every TCP flow retains, both directions together:
-    /// what [`DissectionLimits::stream_bytes_total`] bounds.
-    fn total_retained_stream_bytes(&self) -> usize {
-        self.flows
-            .iter()
-            .map(|f| f.low_to_high.retained_len() + f.high_to_low.retained_len())
-            .sum()
+    /// The bytes of message bodies held, wherever they are kept: every TCP
+    /// flow's reassembled stream, the plaintext of the decrypted ones and of the
+    /// recovered QUIC streams, and what the message lists hold themselves. What
+    /// [`DissectionLimits::stream_bytes_total`] bounds. A scouting message is a
+    /// few dozen bytes and carries no content, so its list is not among them.
+    pub(crate) fn total_held_bytes(&self) -> usize {
+        let streams = self.flows.iter().map(|flow| {
+            let plaintext = flow.plaintext.iter().flat_map(|pair| pair.iter());
+            flow.low_to_high.retained_len()
+                + flow.high_to_low.retained_len()
+                + flow.frames.body_bytes()
+                + plaintext.map(Plaintext::len).sum::<usize>()
+        });
+        let datagrams = self.datagram_flows.iter().map(|flow| {
+            let recovered = flow.quic_streams.iter().map(|stream| {
+                stream.frames.body_bytes()
+                    + stream.plaintext.iter().map(Plaintext::len).sum::<usize>()
+            });
+            flow.frames.body_bytes() + flow.quic_datagrams.body_bytes() + recovered.sum::<usize>()
+        });
+        streams.sum::<usize>() + datagrams.sum::<usize>() + self.serial_frames.body_bytes()
     }
 
-    /// The direction of a TCP flow whose oldest retained byte arrived first, as
-    /// `(packet, flow, direction)`, leaving out the directions in `stuck` (by
-    /// flow and direction index), or `None` when no other direction retains a
-    /// byte. The order is `(packet, flow, direction)`, so a tie is decided by the
-    /// flow tables' order and not left to chance; a first byte no packet can be
-    /// named for reads as packet `0`, the oldest there is.
-    fn oldest_retained_stream_byte(&self, stuck: &[(usize, usize)]) -> Option<(usize, Direction)> {
-        let mut oldest: Option<(usize, usize, usize)> = None;
-        for (i, flow) in self.flows.iter().enumerate() {
-            for direction in [Direction::A, Direction::B] {
-                let side = dir_index(direction);
+    /// The oldest bytes held that [`Self::total_held_bytes`] counts and that are
+    /// not among `stuck`, or `None` when there are none.
+    ///
+    /// The order is `(packet, place)`: the packet that carried the first of them,
+    /// and within one packet the order of [`HeldBytes`], so a tie is not left to
+    /// chance. Bytes no packet can be named for read as packet `0`, the oldest
+    /// there is.
+    ///
+    /// Asking changes only how far a list has looked for its oldest body, which
+    /// no reader sees, so no flow's revision moves.
+    fn oldest_held_bytes(&mut self, stuck: &[HeldBytes]) -> Option<HeldBytes> {
+        let mut oldest: Option<(u64, HeldBytes)> = None;
+        let mut offer = |packet: u64, bytes: HeldBytes| {
+            let key = (packet, bytes);
+            // A `match` and not `is_none_or`, which is newer than this crate's MSRV.
+            match oldest {
+                _ if stuck.contains(&bytes) => {}
+                Some(best) if best <= key => {}
+                _ => oldest = Some(key),
+            }
+        };
+        for (i, flow) in self.flows.rows_to_search().enumerate() {
+            let at = HeldList::Stream(i);
+            for (side, direction) in [Direction::A, Direction::B].into_iter().enumerate() {
                 let assembler = flow.assembler(direction);
-                if assembler.retained_len() == 0 || stuck.contains(&(i, side)) {
-                    continue;
+                if assembler.retained_len() > 0 {
+                    let packet = assembler
+                        .packet_for_offset(assembler.retained_from())
+                        .unwrap_or(0);
+                    offer(packet as u64, HeldBytes::Stream(i, side));
                 }
-                let packet = assembler
-                    .packet_for_offset(assembler.retained_from())
-                    .unwrap_or(0);
-                let key = (packet, i, side);
-                // A `match` and not `is_none_or`, which is newer than this crate's MSRV.
-                match oldest {
-                    Some(best) if best <= key => {}
-                    _ => oldest = Some(key),
+                let plaintext = flow.plaintext.as_deref();
+                if plaintext.is_some_and(|plaintext| plaintext[side].len() > 0) {
+                    let (list, source) = flow.list_and_source();
+                    if let Some(packet) = oldest_unread_unit(list, direction, &source) {
+                        offer(packet, HeldBytes::Plaintext(at, side));
+                    }
+                }
+            }
+            if let Some(packet) = oldest_body(&mut flow.frames) {
+                offer(packet, HeldBytes::Bodies(at));
+            }
+        }
+        for (i, flow) in self.datagram_flows.rows_to_search().enumerate() {
+            if let Some(packet) = oldest_body(&mut flow.frames) {
+                offer(packet, HeldBytes::Bodies(HeldList::Datagram(i)));
+            }
+            if let Some(packet) = oldest_body(&mut flow.quic_datagrams) {
+                offer(packet, HeldBytes::Bodies(HeldList::QuicDatagram(i)));
+            }
+            for (k, stream) in flow.quic_streams.iter_mut().enumerate() {
+                let at = HeldList::QuicStream(i, k);
+                for (side, direction) in [Direction::A, Direction::B].into_iter().enumerate() {
+                    if stream.plaintext[side].len() > 0 {
+                        let (list, source) = stream.list_and_source();
+                        if let Some(packet) = oldest_unread_unit(list, direction, &source) {
+                            offer(packet, HeldBytes::Plaintext(at, side));
+                        }
+                    }
+                }
+                if let Some(packet) = oldest_body(&mut stream.frames) {
+                    offer(packet, HeldBytes::Bodies(at));
                 }
             }
         }
-        oldest.map(|(_, i, side)| (i, [Direction::A, Direction::B][side]))
+        if let Some(packet) = oldest_body(&mut self.serial_frames) {
+            offer(packet, HeldBytes::Bodies(HeldList::Serial));
+        }
+        oldest.map(|(_, bytes)| bytes)
     }
 
-    /// Hold the reassembled bytes every TCP flow retains inside
-    /// [`DissectionLimits::stream_bytes_total`]: while more are retained than the
-    /// ceiling allows, give up the oldest bytes held, a run of one packet's bytes
-    /// at a time and no more than the excess, whichever flow and direction holds
-    /// them.
+    /// Hold the bytes of message bodies inside
+    /// [`DissectionLimits::stream_bytes_total`]: while more are held than the
+    /// ceiling allows, give up the oldest, whichever flow and list holds them.
     ///
-    /// Called after the per-flow ceilings, at every place a stream can have
-    /// grown. A direction that can give up nothing (the bytes a held TLS record
-    /// covers) is passed over for the next oldest, so the walk ends. Every byte
-    /// taken is counted in [`DissectionDrops::stream_bytes`].
+    /// Every body goes from ONE place, the list that holds its row. A unit still
+    /// read from a stream is handed to its list as the stream's bytes go, and is
+    /// then the oldest body there is; so a step may move bytes without lowering
+    /// the count, and the step after it lowers it by them.
+    ///
+    /// Called after the message ceilings, at every place a stream, a plaintext or
+    /// a list can have grown. A direction that can give up nothing (the bytes a
+    /// held TLS record covers) is passed over for the next oldest, so the walk
+    /// ends.
     fn enforce_total_stream_bytes(&mut self) {
         let Some(cap) = self.limits.stream_bytes_total else {
             return;
         };
-        let mut held = self.total_retained_stream_bytes();
-        let mut stuck: Vec<(usize, usize)> = Vec::new();
+        let mut held = self.total_held_bytes();
+        let mut stuck: Vec<HeldBytes> = Vec::new();
         while held > cap {
-            let Some((i, direction)) = self.oldest_retained_stream_byte(&stuck) else {
+            let Some(bytes) = self.oldest_held_bytes(&stuck) else {
                 return;
             };
-            let assembler = self.flows[i].assembler(direction);
-            let from = assembler.retained_from();
-            let to = assembler
-                .run_end_after(from)
-                .unwrap_or_else(|| assembler.len())
-                .min(from + (held - cap));
-            let taken = self.flows.row_mut(i).trim_stream_before(direction, to);
-            if taken == 0 {
-                stuck.push((i, dir_index(direction)));
-                continue;
+            if !self.give_up(bytes, held - cap) {
+                stuck.push(bytes);
             }
-            self.drops.stream_bytes += taken;
-            held = held.saturating_sub(taken);
+            held = self.total_held_bytes();
+        }
+    }
+
+    /// One step of [`Self::enforce_total_stream_bytes`]: give up the oldest of
+    /// `bytes`, and say whether any could go. Of a stream, a run of one packet's
+    /// bytes and no more than `excess`; of a plaintext, one unit; of a list, one
+    /// body.
+    fn give_up(&mut self, bytes: HeldBytes, excess: usize) -> bool {
+        match bytes {
+            HeldBytes::Stream(i, side) => {
+                let direction = idx_direction(side);
+                let assembler = self.flows[i].assembler(direction);
+                let from = assembler.retained_from();
+                let to = assembler
+                    .run_end_after(from)
+                    .unwrap_or_else(|| assembler.len())
+                    .min(from + excess);
+                let taken = self.flows.row_mut(i).trim_stream_before(direction, to);
+                self.drops.stream_bytes += taken;
+                taken > 0
+            }
+            HeldBytes::Plaintext(at, side) => {
+                let moved = match at {
+                    HeldList::Stream(i) => self.flows.row_mut(i).hand_over_oldest_unit(side),
+                    HeldList::QuicStream(i, k) => {
+                        self.datagram_flows.row_mut(i).quic_streams[k].hand_over_oldest_unit(side)
+                    }
+                    HeldList::Datagram(_) | HeldList::QuicDatagram(_) | HeldList::Serial => 0,
+                };
+                moved > 0
+            }
+            HeldBytes::Bodies(at) => {
+                let (before, went, after) = match at {
+                    HeldList::Stream(i) => {
+                        let (list, source) = self.flows.row_mut(i).list_and_source();
+                        let_go_oldest(list, &source)
+                    }
+                    HeldList::Datagram(i) => {
+                        let DatagramDissection { frames, lent, .. } =
+                            self.datagram_flows.row_mut(i);
+                        let_go_oldest(frames, &DatagramDissection::datagrams(lent))
+                    }
+                    HeldList::QuicDatagram(i) => {
+                        let DatagramDissection {
+                            quic_datagrams,
+                            lent,
+                            ..
+                        } = self.datagram_flows.row_mut(i);
+                        let_go_oldest(quic_datagrams, &DatagramDissection::datagrams(lent))
+                    }
+                    HeldList::QuicStream(i, k) => {
+                        let stream = &mut self.datagram_flows.row_mut(i).quic_streams[k];
+                        let (list, source) = stream.list_and_source();
+                        let_go_oldest(list, &source)
+                    }
+                    HeldList::Serial => let_go_oldest(
+                        &mut self.serial_frames,
+                        &messages::Datagrams { container: None },
+                    ),
+                };
+                self.drops.let_go(went);
+                after < before
+            }
         }
     }
 
@@ -11040,6 +11497,7 @@ impl Dissection {
     fn enforce_datagram_message_cap(&mut self, idx: usize) {
         self.enforce_datagram_flow_cap(idx);
         self.enforce_total_frames();
+        self.enforce_total_stream_bytes();
     }
 
     /// R311y713 (§B3) — hold one datagram flow's DECODED MESSAGES inside
@@ -23664,12 +24122,18 @@ mod tls_flow_tests {
         ));
         let step = unit.len() as u32;
 
-        // A byte ceiling of one unit per direction, so the stream list holds
-        // messages whose bytes it has let go: the `stream/no` cell of the grid,
-        // which no list fills structurally since the recovered stream keeps its
-        // plaintext (open-debt item 924, D8).
+        // A byte ceiling of one unit, and a message with a body before them, so
+        // the stream list holds a message whose body it has let go of: the
+        // `stream/no` cell of the grid, which no list fills structurally since
+        // the recovered stream keeps its plaintext (open-debt item 924, D8).
+        let put = crate::datagram_tests::frame_carrying(&crate::datagram_tests::push(
+            crate::datagram_tests::sender_space(0, Some("demo/a")),
+            &[7u8; 64],
+        ));
+        let mut bodied = (put.len() as u16).to_le_bytes().to_vec();
+        bodied.extend_from_slice(&put);
         let mut d = Dissection::with_limits(DissectionLimits {
-            stream_bytes_per_direction: Some(unit.len()),
+            stream_bytes_total: Some(unit.len()),
             ..DissectionLimits::default()
         });
         // Declared rather than sniffed, exactly as `--serial` does it. The
@@ -23680,8 +24144,11 @@ mod tls_flow_tests {
         // 1 — the STREAM list: a TCP flow, both directions, three units each so
         // the direction's byte offsets advance past any packet index here.
         let mut at = 0usize;
+        let first = 1000 + bodied.len() as u32;
+        d.push_packet(LINKTYPE_ETHERNET, at, &tcp_packet(1000, &bodied));
+        at += 1;
         for i in 0..3u32 {
-            d.push_packet(LINKTYPE_ETHERNET, at, &tcp_packet(1000 + i * step, &unit));
+            d.push_packet(LINKTYPE_ETHERNET, at, &tcp_packet(first + i * step, &unit));
             at += 1;
             d.push_packet(
                 LINKTYPE_ETHERNET,

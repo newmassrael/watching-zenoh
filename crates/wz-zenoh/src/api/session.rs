@@ -904,8 +904,8 @@ impl Engine {
         // mode: the plan resolves it there. What to dial is stated here, because the plan reads it
         // from the caller and an entry that names a strategy has to be refused by its key.
         let stated = StatedEndpoints {
-            connect: open_document::connect_endpoints(&expanded, expanded.mode())?,
-            listen: Vec::new(),
+            connect: open_document::connect_endpoints(&expanded, expanded.mode())?.into(),
+            listen: Default::default(),
         };
         let document = open_document::document_of(&expanded, role, &zid)?;
         open_document::refuse_repeated_ids(&document)?;
@@ -2014,11 +2014,11 @@ impl Engine {
                 RouterEngine::refuse_links(links)?;
                 // The node tells the subscription through its own face alone: one leg.
                 let id = router.entity_id()?;
-                let leg = port_glue::liveliness_legs(callback, notifier)();
+                let sink = port_glue::liveliness_sink(callback, notifier);
                 let face = router.node.liveliness().subscribe(
                     key,
                     history,
-                    Box::new(move |change: tokio_engine::LivelinessSample<'_>| leg(change)),
+                    Box::new(move |change: tokio_engine::LivelinessSample<'_>| sink.call(change)),
                 );
                 // Undeclared through the subscribers' call, which finds it here by its id.
                 router
@@ -2039,8 +2039,8 @@ impl Engine {
                     notifier,
                 } = subscription;
                 let wire = port_glue::wire_key_of(scope, suffix);
-                // Through the port's one entry, its callback minted for each leg the registry tells
-                // it through.
+                // Through the port's one entry, its callback counting each leg the registry tells it
+                // through.
                 let declared = state
                     .shared
                     .as_engine()
@@ -2051,9 +2051,7 @@ impl Engine {
                         None,
                         wz_capi_port::ListenerAsk::liveliness_subscriber(
                             history,
-                            wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
-                                callback, notifier,
-                            )),
+                            port_glue::liveliness_sink(callback, notifier),
                         ),
                     )
                     .map_err(|refused| {
@@ -2643,6 +2641,7 @@ impl Engine {
 mod open_document {
     use wz_open_plan::open_plan::{key_state, EngineBuild, KeyState, OpenRefusal, SessionReach};
     use wz_open_plan::zenoh_config::SESSION_HONOURED_KEYS;
+    use wz_session_core::endpoint::ShownEndpoint;
     use wz_session_core::WhatAmI as EngineWhatAmI;
     use zenoh_config::{wrappers::ZenohId, ExpandedConfig, ModeDependent};
     use zenoh_protocol::core::{EndPoints, WhatAmI};
@@ -3010,13 +3009,19 @@ mod open_document {
     }
 
     /// The endpoints the configuration says to connect to as `mode`, as upstream writes them when it
-    /// says which it could not connect to.
+    /// says which it could not connect to, but for the keys their configs state, which are not
+    /// written.
     pub(super) fn peers_text(config: &ExpandedConfig, mode: WhatAmI) -> String {
-        config
-            .connect
-            .endpoints
-            .get(mode)
-            .map_or_else(|| "[]".to_owned(), |peers| format!("{peers:?}"))
+        config.connect.endpoints.get(mode).map_or_else(
+            || "[]".to_owned(),
+            |peers| {
+                let shown: Vec<String> = peers
+                    .iter()
+                    .map(|peer| ShownEndpoint(&format!("{peer:?}")).to_string())
+                    .collect();
+                format!("[{}]", shown.join(", "))
+            },
+        )
     }
 }
 
@@ -3091,7 +3096,7 @@ mod tokio_engine {
         callback: Callback<zenoh_config::wrappers::Hello>,
     ) -> ZResult<Box<dyn Send>> {
         use wz_capi_core::{
-            runtime::zenoh_config::ZenohNodeConfig,
+            runtime::zenoh_config::{SecretText, ZenohNodeConfig},
             scouting_node::{ScoutStream, ScoutingPlan},
         };
         use zenoh_protocol::{
@@ -3102,13 +3107,10 @@ mod tokio_engine {
         let expanded = config.0.clone().expanded();
         let document =
             super::open_document::document_of(&expanded, EngineWhatAmI::Peer, &expanded.id())?;
-        let node = ZenohNodeConfig::from_json5(&document.to_string())
+        let node = ZenohNodeConfig::from_json5(SecretText::of(&document).expose())
             .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?
             .config;
-        let asked = [WhatAmI::Router, WhatAmI::Peer, WhatAmI::Client]
-            .into_iter()
-            .filter(|role| what.matches(*role))
-            .fold(0u8, |bits, role| bits | role as u8);
+        let asked = crate::api::scouting::roles_asked(what);
         let plan = ScoutingPlan::for_scout(&node, asked)
             .map_err(|error| zerror!("the configuration cannot be scouted with: {error:?}"))?;
         // The scout's snapshot, resolved from its configuration as an open resolves one.
@@ -8966,36 +8968,107 @@ mod tests {
         );
     }
 
-    /// A put the node refuses is the put's own error, and is published nowhere: a node used to
-    /// answer `Ok` whatever it did not send (the fan-in lane, Round 4617). The node refuses a
-    /// publication longer than it may send before any face is sent it; the build's bound is none,
-    /// so the test declares one.
+    /// A put of the node longer than a receiver rejoins leaves the node as a fragment chain and is
+    /// the put's `Ok`: only the receiver's bound (`transport/link/rx/max_message_size`) drops it,
+    /// as upstream's pipeline cuts what does not fit a batch and refuses no send for what a peer
+    /// rejoins. CONTROL: a put within that bound, past the batch too, is rejoined whole, and one
+    /// put after the long ones is heard with none of them before it. Turned red by a node that
+    /// refuses its own publication for what a receiver stages.
     // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).
     #[cfg(feature = "engine-tokio")]
     #[test]
-    fn a_put_the_node_refuses_is_the_puts_error() {
-        let session = with_the_node(|| open(peer("a1b2fe40")).wait().expect("opens"));
-        let Engine::Router(router) = &*session.0.engine else {
-            panic!("a peer that listens and does not scout is a node");
-        };
-        router.node.forwarder().set_max_reassembly_bytes(100);
-        let error = session
-            .put("demo/refused", vec![0x5Au8; 200])
+    fn a_put_of_the_node_past_a_receivers_bound_leaves_and_only_the_receiver_drops_it() {
+        use std::time::Duration;
+        const BATCH: usize = 1_024;
+        const BOUND: usize = 4_096;
+        let port = unautoselected_port();
+        let node = with_the_node(|| {
+            open(
+                Config::from_json5(&format!(
+                    r#"{{ id: "a1b2fe40", mode: "peer",
+                          listen: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+                          transport: {{ link: {{ tx: {{ batch_size: {BATCH} }} }} }},
+                          scouting: {{ multicast: {{ enabled: false }} }} }}"#
+                ))
+                .expect("a configuration zenoh reads"),
+            )
             .wait()
-            .expect_err("a put past the node's bound");
-        assert!(error.to_string().contains("demo/refused"), "{error}");
-        session
-            .put("demo/refused", vec![0x5Au8; 20])
-            .wait()
-            .expect("a put within the bound");
-        let publisher = session
-            .declare_publisher("demo/refused")
+            .expect("opens")
+        });
+        assert!(
+            matches!(&*node.0.engine, Engine::Router(_)),
+            "a peer that listens and does not scout is a node"
+        );
+        let reader = open(
+            Config::from_json5(&format!(
+                r#"{{ id: "a1b2fe41", mode: "peer",
+                      connect: {{ endpoints: ["tcp/127.0.0.1:{port}"] }},
+                      transport: {{ link: {{ rx: {{ max_message_size: {BOUND} }} }} }},
+                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads"),
+        )
+        .wait()
+        .expect("opens");
+        let (sender, heard) = std::sync::mpsc::channel();
+        let sender = std::sync::Mutex::new(sender);
+        let _subscriber = reader
+            .declare_subscriber("demo/past")
+            .callback(move |sample| {
+                let _ = sender
+                    .lock()
+                    .unwrap()
+                    .send(sample.payload().to_bytes().into_owned());
+            })
             .wait()
             .expect("declares");
+        let within = vec![0x3Cu8; 2 * BATCH];
+        let past = vec![0x5Au8; 4 * BOUND];
+        let after = vec![0xC3u8; 2 * BATCH];
+
+        // Put again until the reader's subscription has reached the node.
+        let first = (0..50).find_map(|_| {
+            node.put("demo/past", within.clone())
+                .wait()
+                .expect("a put within the bound");
+            heard.recv_timeout(Duration::from_millis(200)).ok()
+        });
         assert!(
-            publisher.put(vec![0x5Au8; 200]).wait().is_err(),
-            "a declared publisher's put is refused the same"
+            first.as_deref() == Some(within.as_slice()),
+            "CONTROL: a put within the reader's bound is rejoined whole: {:?} bytes",
+            first.as_deref().map(<[u8]>::len)
         );
+
+        node.put("demo/past", past.clone())
+            .wait()
+            .expect("a put past a receiver's bound is the node's Ok");
+        let publisher = node
+            .declare_publisher("demo/past")
+            .wait()
+            .expect("declares");
+        publisher
+            .put(past.clone())
+            .wait()
+            .expect("a declared publisher's put past it is the same Ok");
+        node.put("demo/past", after.clone()).wait().expect("puts");
+        loop {
+            let bytes = heard
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the reader hears the put after the long ones");
+            assert_ne!(
+                bytes.len(),
+                past.len(),
+                "only the reader's bound drops a put past it, and it did not"
+            );
+            if bytes == after {
+                break;
+            }
+            assert!(
+                bytes == within,
+                "a put the test made: {} bytes",
+                bytes.len()
+            );
+        }
     }
 
     // A node of the tokio engine, which the cooperative engine carries with R8 (3.8 row 14).

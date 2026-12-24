@@ -371,31 +371,34 @@ pub extern "C" fn z_random_u64() -> u64 {
 mod tests {
     use super::*;
 
-    /// The elapsed readings must be MONOTONIC and consistent with each other:
-    /// microseconds >= milliseconds >= seconds after truncating division. A clock
-    /// that ran backwards, or one whose divisors were transposed, fails here.
-    ///
-    /// The three are separate samples of a clock that keeps going, so they are read COARSEST
-    /// FIRST: a coarser reading taken earlier can never exceed a finer one taken later. Read the
-    /// other way round, a millisecond boundary falling between two calls makes the later, coarser
-    /// reading the larger, and the inequality fails on a busy host with nothing wrong (it did on a
-    /// macOS runner: `us (34999) must dominate ms (35)`; measured, the finer-first order breaks
-    /// for about one pair in three hundred and the coarser-first order for none).
+    /// Each elapsed reading is the interval in its own unit, truncated: it lies between the
+    /// intervals two reads of the same monotonic clock around it give, however long the host takes
+    /// between them. The interval is made by a start set back five seconds, so each unit's divisor
+    /// shows, and nothing is waited for. A clock that ran backwards, or divisors transposed, fails
+    /// here.
     #[test]
-    fn the_three_elapsed_readings_agree_on_one_interval() {
-        let start = z_clock_now();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        // SAFETY: `start` is a live local.
-        let (s, ms, us) = unsafe {
-            (
-                z_clock_elapsed_s(&start),
-                z_clock_elapsed_ms(&start),
-                z_clock_elapsed_us(&start),
-            )
+    fn each_elapsed_reading_is_the_interval_in_its_unit() {
+        const BACK_NS: u64 = 5_000_000_000;
+        // A host up for less than that starts at its clock's zero, and the bounds below follow.
+        let start = z_clock_t {
+            t: z_clock_now().t.saturating_sub(BACK_NS),
+            t_base: std::ptr::null(),
         };
-        assert!(ms >= 20, "20 ms of sleep must be visible, saw {ms} ms");
-        assert!(us >= ms * 1_000, "us ({us}) must dominate ms ({ms})");
-        assert_eq!(s, 0, "20 ms is under a second");
+        let doors: [(unsafe extern "C" fn(*const z_clock_t) -> u64, u64); 3] = [
+            (z_clock_elapsed_us, 1_000),
+            (z_clock_elapsed_ms, 1_000_000),
+            (z_clock_elapsed_s, 1_000_000_000),
+        ];
+        for (elapsed, unit_ns) in doors {
+            let before = z_clock_now().t - start.t;
+            // SAFETY: `start` is a live local.
+            let read = unsafe { elapsed(&start) };
+            let after = z_clock_now().t - start.t;
+            assert!(
+                (before / unit_ns..=after / unit_ns).contains(&read),
+                "{read} units of {unit_ns} ns between {before} and {after} ns"
+            );
+        }
     }
 
     /// A null clock is 0, not a crash and not an enormous interval — the guard is
@@ -461,9 +464,10 @@ mod tests {
         let (seconds, micros) = text.split_once('.').expect("a point");
         assert_eq!(micros.len(), 6, "six digits of microseconds in {text}");
         let seconds: u64 = seconds.parse().expect("whole seconds");
+        let (after, _) = wz_host_sync::wall_clock().expect("a host clock after 1970");
         assert!(
-            (before..=before + 5).contains(&seconds),
-            "{seconds} is the wall clock's {before}"
+            (before..=after).contains(&seconds),
+            "{seconds} is read between {before} and {after} of the wall clock"
         );
 
         let mut short = [0x7f as c_char; 4];

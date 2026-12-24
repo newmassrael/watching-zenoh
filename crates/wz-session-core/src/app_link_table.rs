@@ -62,10 +62,14 @@ use sce_rust_runtime::helpers::session_id::SessionId;
 
 use crate::app_link::{AppLinkActions, AppLinkEvent, AppLinkMachine, AppLinkPolicy, AppLinkState};
 
+#[cfg(feature = "app-link-lend")]
+mod places;
 mod rows;
 use crate::duty_outbox::DutyOutbox;
 use crate::limit_binding::Quota;
 use crate::text_out::TextOut as _;
+#[cfg(feature = "app-link-lend")]
+use places::Places;
 use rows::{Mark, Place, Rows};
 pub(crate) use rows::{ReadyWord, Retired, RunKeep};
 
@@ -252,6 +256,10 @@ pub enum InboundRefusal {
     /// (`AppLinkTable::lend_rows`), and takes no storage past them: nothing was taken. A row is
     /// free again once a link of the session is closed.
     NoRoom,
+    /// The call does not fit the loan of the link's place (`app-link-lend`): bytes handed in or a
+    /// second loan asked while one is out, or a commit that names no loan of that link. Nothing
+    /// was taken.
+    Lent,
 }
 
 /// What a transport's program hands with every group datagram, stated once for the transport
@@ -549,6 +557,44 @@ pub enum StreamRead {
     End,
 }
 
+/// A place of a stream link lent to the program's stack ([`HeldTable::lend_place`]): it may write
+/// the `len` bytes from `at`, which nothing else reaches, until the loan named `loan` ends
+/// ([`HeldTable::commit_place`]).
+#[cfg(feature = "app-link-lend")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LentPlace {
+    /// Where the stack writes.
+    pub at: NonNull<u8>,
+    /// How many bytes it may write there.
+    pub len: usize,
+    /// The loan's name, given to no other of the table.
+    pub loan: u64,
+}
+
+/// What a commit that ended a loan answers ([`HeldTable::commit_place`]): the next place of the
+/// link or none, or why nothing was taken.
+#[cfg(feature = "app-link-lend")]
+pub type Committed = Result<Option<LentPlace>, InboundRefusal>;
+
+/// What a session that reads a stream's bytes where they lie found
+/// ([`HeldTable::hold_stream`]).
+#[cfg(feature = "app-link-lend")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamHold {
+    /// The oldest unread bytes that lie in one piece: `len` from `at`, which nothing writes until
+    /// the session lets go of them ([`HeldTable::let_go_stream`]).
+    Bytes {
+        /// Where they start.
+        at: NonNull<u8>,
+        /// How many they are.
+        len: usize,
+    },
+    /// As [`StreamRead::Empty`].
+    Empty,
+    /// As [`StreamRead::End`].
+    End,
+}
+
 /// What a read of a datagram link found: `T` is what the reader made of the datagram it was lent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DatagramRead<T> {
@@ -667,6 +713,23 @@ enum Store {
 unsafe impl Send for Store {}
 
 impl Store {
+    /// How many bytes it is, read without reaching one: the program's stack may be writing them.
+    fn len(&self) -> usize {
+        match self {
+            Self::Own(bytes) => bytes.len(),
+            Self::Lent { len, .. } => *len,
+        }
+    }
+
+    /// Where its bytes start, for a copy that makes no reference to them.
+    #[cfg(feature = "app-link-lend")]
+    fn base(&mut self) -> *mut u8 {
+        match self {
+            Self::Own(bytes) => bytes.as_mut_ptr(),
+            Self::Lent { base, .. } => base.as_ptr(),
+        }
+    }
+
     fn bytes(&self) -> &[u8] {
         match self {
             Self::Own(bytes) => bytes,
@@ -703,7 +766,7 @@ impl RxRing {
     }
 
     fn capacity(&self) -> usize {
-        self.buf.bytes().len()
+        self.buf.len()
     }
 
     fn is_empty(&self) -> bool {
@@ -728,22 +791,31 @@ impl RxRing {
         self.head = 0;
     }
 
-    /// Append `bytes`, which the caller has found room for.
+    /// Append `bytes`, which the caller has found room for: one copy as far as the storage's end,
+    /// and one from its front for what that cuts off.
     // Out of line, as `Self::take_into` is: a datagram is queued and read in three pieces.
     #[inline(never)]
-    fn push(&mut self, bytes: &[u8]) {
+    fn push(&mut self, mut bytes: &[u8]) {
         debug_assert!(bytes.len() <= self.free(), "the caller found room");
-        let capacity = self.capacity();
-        // `head` is within the storage and `len` at most its length, so their sum cannot wrap.
-        let Some(tail) = self.head.wrapping_add(self.len).checked_rem(capacity) else {
-            return;
-        };
-        // The split point is at most `bytes.len()`, so the split is within it.
-        let (to_end, to_front) = bytes.split_at(bytes.len().min(capacity.saturating_sub(tail)));
-        let buf = self.buf.bytes_mut();
-        copy_at(buf, tail, to_end);
-        copy_at(buf, 0, to_front);
-        self.len = self.len.saturating_add(bytes.len());
+        while !bytes.is_empty() {
+            let tail = self.around(self.len);
+            let room = self.buf.bytes_mut().get_mut(tail..).unwrap_or_default();
+            // At most `bytes.len()`, so the split is within it.
+            let (run, rest) = bytes.split_at(bytes.len().min(room.len()));
+            let Some(to) = room.get_mut(..run.len()).filter(|to| !to.is_empty()) else {
+                return;
+            };
+            to.copy_from_slice(run);
+            self.len = self.len.saturating_add(run.len());
+            bytes = rest;
+        }
+    }
+
+    /// Where the byte `n` past the oldest lies, for an `n` of at most the storage's length.
+    fn around(&self, n: usize) -> usize {
+        // `head` is within the storage: the sum cannot wrap, and is less than twice its length.
+        let at = self.head.wrapping_add(n);
+        at.checked_sub(self.capacity()).unwrap_or(at)
     }
 
     /// The oldest `n` bytes held (all of them when fewer are), in at most two runs.
@@ -764,22 +836,26 @@ impl RxRing {
         self.len = self.len.saturating_sub(n);
         self.head = match self.len {
             0 => 0,
-            // `head` is within the storage and `n` at most its length: the sum cannot wrap.
-            _ => self
-                .head
-                .wrapping_add(n)
-                .checked_rem(self.capacity())
-                .unwrap_or(0),
+            _ => self.around(n),
         };
     }
 
     /// Move the oldest bytes into `out`, as many as it holds: how many were moved.
     #[inline(never)]
     fn take_into(&mut self, out: &mut [u8]) -> usize {
-        let (first, second) = self.front(out.len());
-        let n = copy_runs(out, first, second);
-        self.consume(n);
-        n
+        let mut taken = 0usize;
+        while !self.is_empty() {
+            let rest = out.get_mut(taken..).unwrap_or_default();
+            let (run, _) = self.front(rest.len());
+            let n = run.len();
+            let Some(to) = rest.get_mut(..n).filter(|to| !to.is_empty()) else {
+                break;
+            };
+            to.copy_from_slice(run);
+            taken = taken.saturating_add(n);
+            self.consume(n);
+        }
+        taken
     }
 }
 
@@ -803,19 +879,15 @@ fn copy_runs(out: &mut [u8], first: &[u8], second: &[u8]) -> usize {
     from_first.saturating_add(from_second)
 }
 
-/// Copy `bytes` into `buf` from `at`, where the caller found room for them.
-fn copy_at(buf: &mut [u8], at: usize, bytes: &[u8]) {
-    if let Some(to) = buf.get_mut(at..at.saturating_add(bytes.len())) {
-        to.copy_from_slice(bytes);
-    }
-}
-
 /// The storage a link of `kind` held to `queue` takes when it is made: the bound, and room
 /// beside it for one datagram's head and widest locator, so an empty queue takes any datagram up
 /// to the bound. A bound of 0 is read as 1, as [`Link::admits`] reads it; a listener carries
-/// nothing; a link with no bound starts empty and grows.
+/// nothing; a link with no bound starts empty and grows, but for a stream whose storage is places
+/// (`app-link-lend`), which do not grow.
 const fn rx_capacity(kind: AppLinkKind, queue: Quota) -> usize {
     match (kind.is_listener(), queue.most()) {
+        #[cfg(feature = "app-link-lend")]
+        (false, None) if kind.is_stream() => PLACE_UNBOUNDED.saturating_mul(2),
         (true, _) | (false, None) => 0,
         (false, Some(most)) if kind.is_datagram() => at_least_one(most)
             .saturating_add(RECORD_HEAD)
@@ -823,6 +895,11 @@ const fn rx_capacity(kind: AppLinkKind, queue: Quota) -> usize {
         (false, Some(most)) => at_least_one(most),
     }
 }
+
+/// Each place of a stream link with no bound: the longest batch and its two length bytes, so none
+/// is longer than a place.
+#[cfg(feature = "app-link-lend")]
+const PLACE_UNBOUNDED: usize = (1 << 16) + 1;
 
 /// A bound of 0 read as 1, as [`Link::admits`] reads it.
 const fn at_least_one(most: usize) -> usize {
@@ -851,7 +928,11 @@ fn new_machine() -> AppLinkMachine<LinkDuties> {
 struct Link {
     kind: AppLinkKind,
     machine: AppLinkMachine<LinkDuties>,
+    /// A datagram link's queue. A stream's too, but where its storage is two places
+    /// (`app-link-lend`): those reach the bytes, and the ring holds none.
     rx: RxRing,
+    #[cfg(feature = "app-link-lend")]
+    places: Places,
     /// The bytes the program handed in and the session has not read: what the bound counts, the
     /// datagrams' heads and locators left out.
     queued: usize,
@@ -912,6 +993,34 @@ struct Link {
 }
 
 impl Link {
+    /// [`HeldTable::aim_group`] of this link, a group's, which keeps no destination yet.
+    // Out of line: the read group is a value of its own, and the open of every kind of link would
+    // hold room for it beside the locator the program is handed.
+    #[inline(never)]
+    fn aim(&mut self, locator: &str) {
+        let Ok(read) = crate::group_locator::parse_group_locator(
+            locator,
+            crate::locator_grammar::PairRule::OF_THE_BUILD,
+        ) else {
+            return;
+        };
+        let Some(udp) = read.udp() else {
+            return;
+        };
+        let port = udp.group().port();
+        for address in core::iter::once(udp.group().ip()).chain(udp.joins().iter().copied()) {
+            // A scope is no part of the text a destination is handed in. Written by the core's
+            // address writer, so the image carries no `core::net` text form for it.
+            self.aimed_at.push_str("udp/");
+            self.aimed_at
+                .push_socket_addr(core::net::SocketAddr::new(address, port));
+            self.aimed_at.push(' ');
+        }
+        if let Some(iface) = udp.iface() {
+            self.iface.push_str(iface);
+        }
+    }
+
     /// A link with no handle yet over the storage `rx`, written at `at` field by field: no frame
     /// holds a copy of the whole link, which its locator makes hundreds of bytes.
     ///
@@ -925,6 +1034,8 @@ impl Link {
                 kind: AppLinkKind::StreamDial,
                 machine: new_machine(),
                 rx: rx,
+                #[cfg(feature = "app-link-lend")]
+                places: Places::over(0),
                 queued: 0,
                 accepted_by: 0,
                 accepted_order: 0,
@@ -979,6 +1090,10 @@ impl Link {
             Store::Own(_) => None,
         };
         self.rx = RxRing::with_capacity(0);
+        #[cfg(feature = "app-link-lend")]
+        {
+            self.places = Places::over(0);
+        }
         self.queued = 0;
         if let Some((base, bytes)) = block.filter(|(_, bytes)| *bytes != 0) {
             // SAFETY: the block is what `take_block` took of `memory` for these bytes; the link
@@ -998,6 +1113,14 @@ impl Link {
         self.kind = kind;
         self.machine = new_machine();
         self.rx.consume(usize::MAX);
+        #[cfg(feature = "app-link-lend")]
+        {
+            self.places = Places::over(if kind.is_stream() {
+                rx_capacity(kind, queue)
+            } else {
+                0
+            });
+        }
         self.queued = 0;
         self.accepted_by = 0;
         self.accepted_order = 0;
@@ -1020,13 +1143,134 @@ impl Link {
 
     /// Whether a read of the link would answer now, `waiting` a link accepted on it or not.
     fn is_readable(&self, waiting: bool) -> bool {
-        waiting || !self.rx.is_empty() || self.is_gone()
+        waiting || !self.holds_nothing() || self.is_gone()
     }
 
-    /// Lower the `mark` of a link that holds bytes or datagrams once a read left it nothing more to
-    /// read.
-    fn lower_if_read(&self, mark: Mark<'_>) {
-        if !self.is_readable(false) {
+    /// Whether the link holds no byte and no datagram unread.
+    fn holds_nothing(&self) -> bool {
+        // A stream's bytes lie in its places, so its ring is empty whatever they hold, and a
+        // datagram of no bytes is one all the same: neither answers for the other.
+        #[cfg(feature = "app-link-lend")]
+        {
+            debug_assert!(
+                !self.kind.is_stream() || self.places.is_empty() == (self.queued == 0),
+                "the places hold what the link counts"
+            );
+            if self.queued != 0 {
+                return false;
+            }
+        }
+        self.rx.is_empty()
+    }
+
+    /// Copy the oldest bytes of a stream into `buf`, as much as fits: how many.
+    fn take_stream(&mut self, buf: &mut [u8]) -> usize {
+        #[cfg(feature = "app-link-lend")]
+        {
+            let base = self.rx.buf.base();
+            // SAFETY: the places are of this link's storage, whose `rx_capacity` bytes the row
+            // holds (`Self::fits`), reached through this link alone under the table's lock.
+            unsafe { self.places.take_into(base, buf) }
+        }
+        #[cfg(not(feature = "app-link-lend"))]
+        self.rx.take_into(buf)
+    }
+
+    /// Whether a stream refused for having no room has it again.
+    fn has_room_again(&self) -> bool {
+        #[cfg(feature = "app-link-lend")]
+        if self.kind.is_stream() {
+            return self.places.has_room();
+        }
+        true
+    }
+
+    /// The half of a bound of `most` bytes that a link is read down to before the program it
+    /// refused is told. Of a stream's two places it is the larger, which may be full while the
+    /// other is free.
+    fn half_of(&self, most: usize) -> usize {
+        let half = most.checked_div(2).unwrap_or(0);
+        #[cfg(feature = "app-link-lend")]
+        if self.kind.is_stream() {
+            return most.saturating_sub(half);
+        }
+        half
+    }
+
+    /// Hold `bytes` the program hands in on a stream whose storage is places, behind what they hold,
+    /// and wake the reader. A body of its own beside [`Self::admit`] and [`Self::push`], which take
+    /// datagrams alone here, so a datagram's path is the one it has in a build that lends no place.
+    #[cfg(feature = "app-link-lend")]
+    fn push_placed(
+        &mut self,
+        dues: &mut Dues<'_>,
+        bytes: &[u8],
+    ) -> Result<Effects, InboundRefusal> {
+        self.admit_placed(bytes.len())?;
+        let base = self.rx.buf.base();
+        // SAFETY: as `Self::take_stream`; the program's bytes are no part of the storage, as no
+        // place of it is lent (`Self::admit_placed`).
+        unsafe { self.places.push(base, bytes) };
+        Ok(self.brought(dues, bytes.len()))
+    }
+
+    /// Whether a stream whose storage is places takes `len` bytes the program hands in: both places
+    /// hold the bound between them, so an empty link takes any call within it.
+    #[cfg(feature = "app-link-lend")]
+    fn admit_placed(&mut self, len: usize) -> Result<(), InboundRefusal> {
+        if self.places.is_lent() {
+            return Err(InboundRefusal::Lent);
+        }
+        if len > rx_capacity(self.kind, self.queue) {
+            return Err(InboundRefusal::TooLarge);
+        }
+        if len > self.places.room() {
+            self.refused_full = true;
+            return Err(InboundRefusal::Full);
+        }
+        Ok(())
+    }
+
+    /// Why the program's stack may receive no more on the link, where it may not.
+    #[cfg(feature = "app-link-lend")]
+    fn refuses_bytes(&self) -> Option<InboundRefusal> {
+        match self.state() {
+            AppLinkState::Opening => Some(InboundRefusal::NotOpen),
+            AppLinkState::Open | AppLinkState::Blocked => None,
+            // Its close returned: the row stays for the loan alone, and the program holds no link
+            // of this name any more.
+            state if self.released && has_ended(state) => Some(InboundRefusal::NoSuchLink),
+            _ => Some(InboundRefusal::Closed),
+        }
+    }
+
+    /// Lend the place the next bytes land in, by the name `loan`; none where neither has room,
+    /// when the program is told once one has.
+    #[cfg(feature = "app-link-lend")]
+    fn lend_next(&mut self, loan: u64) -> Option<LentPlace> {
+        let Some(span) = self.places.lend(loan) else {
+            self.refused_full = true;
+            return None;
+        };
+        Some(LentPlace {
+            at: self.at(span.at),
+            len: span.len,
+            loan,
+        })
+    }
+
+    /// Where byte `n` of the link's storage lies, for an `n` of a span its places answered.
+    #[cfg(feature = "app-link-lend")]
+    fn at(&mut self, n: usize) -> NonNull<u8> {
+        // SAFETY: the places are of this link's storage (`Self::take_stream`), so `n` is within
+        // it, and no storage of a byte or more starts at null.
+        unsafe { NonNull::new_unchecked(self.rx.buf.base().add(n)) }
+    }
+
+    /// Lower the `mark` of a link once a read left it nothing more to read: `empty`, which the
+    /// reader answers of the storage it read.
+    fn lower_if_read(&self, empty: bool, mark: Mark<'_>) {
+        if empty && !self.is_gone() {
             mark.lower();
         }
     }
@@ -1074,11 +1318,14 @@ impl Link {
     /// After a read: a link that refused the program for being full and is now read down to half
     /// of its bound is one the program is told of. A link with no bound refuses nothing.
     fn note_read(&mut self, dues: &mut Dues<'_>) {
+        if !self.refused_full {
+            return;
+        }
         let read_down = match self.queue.most() {
-            Some(most) => self.queued() <= most.max(1).checked_div(2).unwrap_or(0),
+            Some(most) => self.queued() <= self.half_of(most.max(1)),
             None => true,
         };
-        if self.refused_full && read_down {
+        if read_down && self.has_room_again() {
             self.refused_full = false;
             if !self.drained_due {
                 dues.owed.drains = dues.owed.drains.saturating_add(1);
@@ -1108,6 +1355,18 @@ impl Link {
             && !self.close_due
             && !self.drained_due
             && self.calls_out == 0
+            && self.is_reached_by_none()
+    }
+
+    /// Whether neither the program's stack nor the session's reader is in the link's storage
+    /// outside the table's lock: the row, and what its storage stands by, stay while one is.
+    fn is_reached_by_none(&self) -> bool {
+        #[cfg(feature = "app-link-lend")]
+        {
+            self.places.is_idle()
+        }
+        #[cfg(not(feature = "app-link-lend"))]
+        true
     }
 
     /// A call the table let through on the link ended: a close or a drained left due for it is
@@ -1178,7 +1437,12 @@ impl Link {
             self.rx.push(name);
         }
         self.rx.push(bytes);
-        self.queued = self.queued.saturating_add(bytes.len());
+        self.brought(dues, bytes.len())
+    }
+
+    /// The link holds `len` bytes more of the program's: they are counted and the reader woken.
+    fn brought(&mut self, dues: &mut Dues<'_>, len: usize) -> Effects {
+        self.queued = self.queued.saturating_add(len);
         let reader = self.reader.take();
         self.wake(dues, reader)
     }
@@ -1671,8 +1935,10 @@ impl Row {
 pub struct AppLinkTable {
     rows: Rows,
     next: LinkHandle,
-    /// The order the next link a listener accepts is given.
-    accepted_order: u64,
+    /// The order the next link a listener accepts is given, and the count each loan of a place is
+    /// named from (`HeldTable::next_loan`): one count, as a program's storage for a transport holds the
+    /// table and no more.
+    serial: u64,
     /// How many sessions bound the transport's drive thread ([`Self::bind_drive`]): the binding
     /// goes with the last of them.
     drive_binders: usize,
@@ -1724,7 +1990,7 @@ impl AppLinkTable {
         Self {
             rows: Rows::new(),
             next: 1,
-            accepted_order: 0,
+            serial: 0,
             drive_binders: 0,
             facts: DatagramFacts(0),
             for_no_link: 0,
@@ -1987,7 +2253,7 @@ impl AppLinkTable {
         self.rows
             .iter()
             .filter(|row| row.handle != 0)
-            .all(|row| row.link.rx.is_empty() && row.link.accepted_by == 0)
+            .all(|row| row.link.holds_nothing() && row.link.accepted_by == 0)
     }
 }
 
@@ -2134,29 +2400,8 @@ impl HeldTable<'_> {
         };
         link.aimed_at.clear();
         link.iface.clear();
-        if link.kind != AppLinkKind::Group {
-            return;
-        }
-        let Ok(read) = crate::group_locator::parse_group_locator(
-            locator,
-            crate::locator_grammar::PairRule::OF_THE_BUILD,
-        ) else {
-            return;
-        };
-        let Some(udp) = read.udp() else {
-            return;
-        };
-        let port = udp.group().port();
-        for address in core::iter::once(udp.group().ip()).chain(udp.joins().iter().copied()) {
-            // A scope is no part of the text a destination is handed in. Written by the core's
-            // address writer, so the image carries no `core::net` text form for it.
-            link.aimed_at.push_str("udp/");
-            link.aimed_at
-                .push_socket_addr(core::net::SocketAddr::new(address, port));
-            link.aimed_at.push(' ');
-        }
-        if let Some(iface) = udp.iface() {
-            link.iface.push_str(iface);
+        if link.kind == AppLinkKind::Group {
+            link.aim(locator);
         }
     }
 
@@ -2286,9 +2531,9 @@ impl HeldTable<'_> {
         let handle = self
             .take_row(accepted_kind, queue, rows_of)
             .ok_or(InboundRefusal::NoRoom)?;
-        let order = self.accepted_order;
+        let order = self.serial;
         // A count of the links ever accepted, which no table lives long enough to wrap.
-        self.accepted_order = self.accepted_order.wrapping_add(1);
+        self.serial = self.serial.wrapping_add(1);
         let (stream, mut dues) = self.link_owed(handle).ok_or(InboundRefusal::NoSuchLink)?;
         stream.remote.set(remote);
         stream.remote_named = true;
@@ -2367,6 +2612,10 @@ impl HeldTable<'_> {
             return Ok(Effects::default());
         }
         let datagram = link.kind.is_datagram();
+        #[cfg(feature = "app-link-lend")]
+        if !datagram {
+            return link.push_placed(&mut dues, bytes);
+        }
         // A stream's bytes carry no locator: a source the program names with them is dropped.
         let source = if datagram { meta.source } else { None };
         if datagram
@@ -2426,12 +2675,12 @@ impl HeldTable<'_> {
         let Some((link, mut dues)) = self.link_owed(handle) else {
             return StreamRead::End;
         };
-        let copied = link.rx.take_into(buf);
+        let copied = link.take_stream(buf);
         link.queued = link.queued.saturating_sub(copied);
         if copied > 0 {
             link.note_read(&mut dues);
         }
-        link.lower_if_read(dues.mark);
+        link.lower_if_read(link.holds_nothing(), dues.mark);
         if copied > 0 || buf.is_empty() {
             return StreamRead::Bytes(copied);
         }
@@ -2440,6 +2689,135 @@ impl HeldTable<'_> {
         }
         keep(&mut link.reader, waker);
         StreamRead::Empty
+    }
+
+    /// The oldest unread bytes of stream `handle` that lie in one piece, for its session to read
+    /// where they are until [`Self::let_go_stream`]: they are written over, and the row is let go
+    /// of, only after it. Asked again before then, it answers the same bytes, and what landed
+    /// behind them since.
+    #[cfg(feature = "app-link-lend")]
+    pub fn hold_stream(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> StreamHold {
+        let Some((link, dues)) = self.link_owed(handle) else {
+            return StreamHold::End;
+        };
+        if let Some(span) = link.places.reading() {
+            return StreamHold::Bytes {
+                at: link.at(span.at),
+                len: span.len,
+            };
+        }
+        if link.is_gone() {
+            return StreamHold::End;
+        }
+        dues.mark.lower();
+        keep(&mut link.reader, waker);
+        StreamHold::Empty
+    }
+
+    /// The session reads no byte of `handle` it held ([`Self::hold_stream`]) any more, and read
+    /// the oldest `read` of them. A place read to its end is free from here, which the program is
+    /// told of where it found none; the row of a link that ended meanwhile goes.
+    #[cfg(feature = "app-link-lend")]
+    pub fn let_go_stream(&mut self, handle: LinkHandle, read: usize) -> Effects {
+        let Some((link, mut dues)) = self.link_owed(handle) else {
+            return Effects::default();
+        };
+        link.places.read(read);
+        link.queued = link.queued.saturating_sub(read);
+        link.note_read(&mut dues);
+        link.lower_if_read(link.holds_nothing(), dues.mark);
+        let mut effects = Effects {
+            due: link.drained_due,
+        };
+        effects.absorb(self.free_if_done(handle));
+        effects
+    }
+
+    /// Lend the program's stack the place the next bytes of stream `handle` are received into.
+    /// The loan lasts until [`Self::commit_place`], past the link's close and its session's, whose
+    /// row and storage stay for it. Refused while a loan of the link is out
+    /// ([`InboundRefusal::Lent`]), and where neither place has room ([`InboundRefusal::Full`]),
+    /// when the program is told once one has.
+    #[cfg(feature = "app-link-lend")]
+    pub fn lend_place(&mut self, handle: LinkHandle) -> Result<LentPlace, InboundRefusal> {
+        let loan = self.next_loan();
+        let link = self.link_mut(handle).ok_or(InboundRefusal::NoSuchLink)?;
+        if !link.kind.is_stream() {
+            return Err(InboundRefusal::WrongKind);
+        }
+        if let Some(refusal) = link.refuses_bytes() {
+            return Err(refusal);
+        }
+        if link.places.is_lent() {
+            return Err(InboundRefusal::Lent);
+        }
+        link.lend_next(loan).ok_or(InboundRefusal::Full)
+    }
+
+    /// The stack wrote `taken` bytes from the start of the place lent of `handle` as `loan`, and
+    /// writes there no more: the loan ends, whatever the answer. `None`, with nothing changed, for a
+    /// loan that is not out. The next place, or none where neither has room, when the program is
+    /// told once one has; `taken` 0 gives the place back and lends none, on a link that ended as on
+    /// one that is up. Refused, with nothing taken, for another link's loan
+    /// ([`InboundRefusal::Lent`]), for a link that ended, and for more than was lent
+    /// ([`InboundRefusal::TooLarge`]), which fails the link: the stack wrote past the place.
+    ///
+    /// No call of the program's is left due by it, so its host makes none
+    /// (`AppTransport::commit_place`).
+    #[cfg(feature = "app-link-lend")]
+    pub fn commit_place(
+        &mut self,
+        handle: LinkHandle,
+        loan: u64,
+        taken: usize,
+    ) -> (Option<Committed>, Effects) {
+        let next = self.next_loan();
+        let named = self
+            .link_owed(handle)
+            .filter(|(link, _)| link.places.lent_as(loan));
+        let Some((link, mut dues)) = named else {
+            return match self.end_misnamed(loan) {
+                Some(effects) => (Some(Err(InboundRefusal::Lent)), effects),
+                None => (None, Effects::default()),
+            };
+        };
+        if taken == 0 {
+            let _ = link.places.end_loan(0);
+            return (Some(Ok(None)), self.free_if_done(handle));
+        }
+        if let Some(refusal) = link.refuses_bytes() {
+            let _ = link.places.end_loan(0);
+            return (Some(Err(refusal)), self.free_if_done(handle));
+        }
+        if !link.places.end_loan(taken) {
+            let cause = crate::link::LinkCause::new(crate::link::LinkCauseKind::Other, 0);
+            let effects = self.fail(handle, cause).unwrap_or_default();
+            return (Some(Err(InboundRefusal::TooLarge)), effects);
+        }
+        let effects = link.brought(&mut dues, taken);
+        (Some(Ok(link.lend_next(next))), effects)
+    }
+
+    /// End the loan named `loan` of whichever link holds it, the program having named another;
+    /// `None` where none does.
+    #[cfg(feature = "app-link-lend")]
+    fn end_misnamed(&mut self, loan: u64) -> Option<Effects> {
+        let row = self
+            .rows
+            .iter_mut()
+            .find(|row| row.link.places.lent_as(loan))?;
+        let _ = row.link.places.end_loan(0);
+        let handle = row.handle;
+        Some(self.free_if_done(handle))
+    }
+
+    /// The name of the loan that may follow: 0 names none.
+    #[cfg(feature = "app-link-lend")]
+    fn next_loan(&mut self) -> u64 {
+        // A count of the loans ever asked and the links ever accepted, which no table lives long
+        // enough to wrap.
+        self.serial = self.serial.wrapping_add(1);
+        self.serial
     }
 
     /// Whether a read of `handle` would answer now: bytes or a datagram are queued, a link is
@@ -2509,7 +2887,7 @@ impl HeldTable<'_> {
             source,
         });
         link.datagram_read(&mut dues, len);
-        link.lower_if_read(dues.mark);
+        link.lower_if_read(link.rx.is_empty(), dues.mark);
         DatagramRead::Datagram(taken)
     }
 
@@ -4012,6 +4390,299 @@ mod tests {
         assert_eq!(table.queued_bytes(handle), 8);
     }
 
+    /// Receive `bytes` into the place lent as `place`, as the program's stack does.
+    #[cfg(feature = "app-link-lend")]
+    fn receive_into(place: LentPlace, bytes: &[u8]) {
+        assert!(bytes.len() <= place.len);
+        // SAFETY: the place is lent to this stack alone, for `place.len` bytes.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), place.at.as_ptr(), bytes.len()) };
+    }
+
+    /// The bytes a session holds of `handle` where they lie.
+    #[cfg(feature = "app-link-lend")]
+    fn held(table: &mut HeldTable<'_>, handle: LinkHandle) -> Vec<u8> {
+        match table.hold_stream(handle, None) {
+            // SAFETY: the run is held for this reader until it lets go of it.
+            StreamHold::Bytes { at, len } => unsafe {
+                core::slice::from_raw_parts(at.as_ptr(), len).to_vec()
+            },
+            StreamHold::Empty | StreamHold::End => Vec::new(),
+        }
+    }
+
+    /// Bytes received into a lent place are read where they were written, wake the reader and mark
+    /// the link, and the place is lent again once they are read. Turned red by a commit that wakes
+    /// no one or marks nothing, by a copy between the two, and by a place let go of late.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn bytes_received_into_a_lent_place_are_read_where_they_lie() {
+        let mut alone = Alone::new();
+        let (mut table, word) = alone.parts();
+        let link = open_stream_under(&mut table, Quota::at_most(16));
+        let (count, waker) = counter();
+        assert_eq!(table.hold_stream(link, Some(&waker)), StreamHold::Empty);
+        assert!(!word.marked(link));
+        let first = table.lend_place(link).expect("lent");
+        assert_eq!(first.len, 8);
+        receive_into(first, b"abc");
+        let (next, effects) = table.commit_place(link, first.loan, 3);
+        assert_eq!(perform(&mut table, effects).wakes, 1);
+        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        assert!(word.marked(link), "a step's look finds it");
+        let next = next.expect("out").expect("taken").expect("the other");
+        assert_ne!(next.loan, first.loan);
+        assert_eq!(
+            table.hold_stream(link, None),
+            StreamHold::Bytes {
+                at: first.at,
+                len: 3
+            }
+        );
+        assert_eq!(held(&mut table, link), b"abc");
+        assert_eq!(table.queued_bytes(link), 3, "held bytes are unread");
+        assert!(table.let_go_stream(link, 3).is_empty());
+        assert_eq!(table.queued_bytes(link), 0);
+        assert!(!word.marked(link));
+        receive_into(next, b"de");
+        let (again, _) = table.commit_place(link, next.loan, 2);
+        let again = again.expect("out").expect("taken").expect("free");
+        assert_eq!(again.at, first.at, "read, so free");
+        assert_eq!(held(&mut table, link), b"de");
+    }
+
+    /// A commit that finds no place owes one drained, told at the read that frees one, and no
+    /// place goes free with the program owed nothing. Turned red by a commit that answers no place
+    /// and leaves no mark of it, and by a let go that tells no one.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_commit_that_finds_no_place_is_told_once_one_is_free() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream_under(&mut table, Quota::at_most(16));
+        let first = table.lend_place(link).unwrap();
+        receive_into(first, b"abcdefgh");
+        let (second, _) = table.commit_place(link, first.loan, 8);
+        let second = second.expect("out").expect("taken").expect("the other");
+        receive_into(second, b"ijklmnop");
+        assert_eq!(table.commit_place(link, second.loan, 8).0, Some(Ok(None)));
+        assert_eq!(table.lend_place(link), Err(InboundRefusal::Full));
+        assert_eq!(held(&mut table, link), b"abcdefgh");
+        let effects = table.let_go_stream(link, 5);
+        assert!(effects.is_empty(), "three of the place are unread");
+        assert_eq!(held(&mut table, link), b"fgh");
+        let effects = table.let_go_stream(link, 3);
+        assert_eq!(perform(&mut table, effects).drained, [link]);
+        let _ = table.drained_done(link);
+        assert_eq!(table.lend_place(link).unwrap().at, first.at);
+        assert_eq!(held(&mut table, link), b"ijklmnop");
+    }
+
+    /// A loan is one at a time, for a stream that is up; the old call is refused beside it and
+    /// takes nothing. Turned red by any of the refusals let through.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_place_is_lent_once_and_only_of_a_stream_that_is_up() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream(&mut table);
+        let place = table.lend_place(link).unwrap();
+        assert_eq!(table.lend_place(link), Err(InboundRefusal::Lent));
+        assert_eq!(
+            table.received(link, b"x", None).unwrap_err(),
+            InboundRefusal::Lent
+        );
+        let (given_back, effects) = table.commit_place(link, place.loan, 0);
+        assert_eq!((given_back, effects.is_empty()), (Some(Ok(None)), true));
+        assert!(table.take_drained().is_empty(), "given back, owed nothing");
+        let _ = table.received(link, b"x", None).unwrap();
+
+        assert_eq!(table.lend_place(0), Err(InboundRefusal::NoSuchLink));
+        let opening = table.reserve(AppLinkKind::StreamDial, QUEUE);
+        assert_eq!(table.lend_place(opening), Err(InboundRefusal::NotOpen));
+        for kind in [
+            AppLinkKind::StreamListen,
+            AppLinkKind::DatagramListen,
+            AppLinkKind::Datagram,
+            AppLinkKind::Group,
+        ] {
+            let other = table.reserve(kind, QUEUE);
+            let _ = table.opened(other, ProgramOpen::Up);
+            assert_eq!(table.lend_place(other), Err(InboundRefusal::WrongKind));
+        }
+        let _ = table.event(link, ProgramEvent::Closed).unwrap();
+        assert_eq!(table.lend_place(link), Err(InboundRefusal::Closed));
+    }
+
+    /// A commit for another link takes nothing, and the loan it names ends, so its place is lent
+    /// again; one of a loan that is not out says so and changes nothing. Turned red by bytes
+    /// counted on either link, a loan left out for good, or a commit that names none answered as
+    /// one that ended a loan, whose hold its caller would let go of twice.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_commit_that_names_the_wrong_loan_or_link_takes_nothing() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream(&mut table);
+        let other = open_stream(&mut table);
+        let place = table.lend_place(link).unwrap();
+        assert_eq!(
+            table.commit_place(link, place.loan + 100, 1),
+            (None, Effects::default())
+        );
+        assert_eq!(
+            table.lend_place(link),
+            Err(InboundRefusal::Lent),
+            "it stands"
+        );
+        assert_eq!(
+            table.commit_place(other, place.loan, 1).0,
+            Some(Err(InboundRefusal::Lent))
+        );
+        assert_eq!(
+            table.commit_place(link, place.loan, 1).0,
+            None,
+            "ended by the commit that named another link"
+        );
+        assert_eq!(
+            (table.queued_bytes(link), table.queued_bytes(other)),
+            (0, 0)
+        );
+        assert_eq!(table.lend_place(link).unwrap().at, place.at);
+    }
+
+    /// More bytes than were lent fail the link, the loan ended and nothing taken. Turned red by a
+    /// count cut to the place, which would read bytes the stack put elsewhere.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_commit_past_the_place_fails_the_link() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream(&mut table);
+        let place = table.lend_place(link).unwrap();
+        let (answer, _) = table.commit_place(link, place.loan, place.len + 1);
+        assert_eq!(answer, Some(Err(InboundRefusal::TooLarge)));
+        assert_eq!(table.queued_bytes(link), 0);
+        assert_eq!(table.state(link), Some(AppLinkState::Closed));
+        assert_eq!(
+            table.end_cause(link),
+            Some(crate::link::LostCause::Stated(crate::link::LinkCause::new(
+                crate::link::LinkCauseKind::Other,
+                0
+            )))
+        );
+    }
+
+    /// A loan outlives its link's close and its session's storage's withdrawal: the row and the
+    /// storage stay until its commit, which gives them back. A place given back is answered as on a
+    /// link that is up, bytes for the link that is gone are not taken. Turned red by a row done with
+    /// a loan out (`Link::is_done`), whose storage goes back under the stack's receive, and by a
+    /// place given back that is refused.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_loan_keeps_its_row_and_the_storage_past_every_close() {
+        for (taken, expected) in [(32, Err(InboundRefusal::NoSuchLink)), (0, Ok(None))] {
+            let queue = Quota::at_most(64);
+            let (mut storage, lent) = lent_storage(1, 0, queue);
+            let mut alone = Alone::new();
+            let mut table = alone.held();
+            let lender = table.lend_rows(lent, || None).expect("lent");
+            let link = table
+                .reserve_lent(AppLinkKind::StreamDial, queue, lender)
+                .expect("a row");
+            let _ = table.opened(link, ProgramOpen::Up);
+            let place = table.lend_place(link).unwrap();
+            let effects = table.release(link);
+            assert_eq!(perform(&mut table, effects).close, [link]);
+            let _ = table.close_done(link);
+            table.withdraw(lender);
+            assert_eq!(table.lent_rows(), 1, "the loan's");
+            receive_into(place, &[7; 32]);
+            let (answer, _) = table.commit_place(link, place.loan, taken);
+            assert_eq!(answer, Some(expected));
+            assert_eq!(table.lent_rows(), 0);
+            assert_eq!(table.state(link), None);
+            storage.fill(0);
+        }
+    }
+
+    /// The program is told once a place is free, whichever of the two: a bound of an odd count of
+    /// bytes makes one a byte longer, and that one is full while the other goes free. Turned red by
+    /// the lesser half taken for the count to read down to, which tells the program a place later.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn the_longer_place_full_does_not_hold_back_the_word_of_the_other_free() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream_under(&mut table, Quota::at_most(9));
+        let commit = |table: &mut HeldTable<'_>, place: LentPlace, n: usize| {
+            let (answer, _) = table.commit_place(link, place.loan, n);
+            answer.expect("out").expect("taken")
+        };
+        let longer = table.lend_place(link).unwrap();
+        assert_eq!(longer.len, 5);
+        let shorter = commit(&mut table, longer, 1).expect("the other");
+        assert_eq!(shorter.len, 4);
+        assert_eq!(commit(&mut table, shorter, 4), None);
+        assert_eq!(held(&mut table, link).len(), 1);
+        let effects = table.let_go_stream(link, 1);
+        assert_eq!(perform(&mut table, effects).drained, [link]);
+        let _ = table.drained_done(link);
+        let longer = table.lend_place(link).unwrap();
+        assert_eq!(commit(&mut table, longer, 5), None);
+        assert_eq!(held(&mut table, link).len(), 4);
+        let effects = table.let_go_stream(link, 4);
+        assert_eq!(table.queued_bytes(link), 5, "the longer one is full");
+        assert_eq!(perform(&mut table, effects).drained, [link]);
+    }
+
+    /// The bytes a session holds outlive the link it lets go of meanwhile, from the callback that
+    /// was handed them, and the row goes when it lets go of them. Turned red by a row done under a
+    /// reader.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn held_bytes_outlive_the_link_let_go_of_under_them() {
+        let queue = Quota::at_most(64);
+        let (_storage, lent) = lent_storage(1, 0, queue);
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let lender = table.lend_rows(lent, || None).expect("lent");
+        let link = table
+            .reserve_lent(AppLinkKind::StreamDial, queue, lender)
+            .expect("a row");
+        let _ = table.opened(link, ProgramOpen::Up);
+        let _ = table.received(link, b"payload", None).unwrap();
+        assert_eq!(held(&mut table, link), b"payload");
+        let _ = table.release(link);
+        let _ = table.close_done(link);
+        table.withdraw(lender);
+        assert_eq!(table.lent_rows(), 1, "the reader's");
+        let _ = table.let_go_stream(link, 7);
+        assert_eq!(table.lent_rows(), 0);
+    }
+
+    /// A stream with no bound holds two places of a batch each and no more. Turned red by a
+    /// storage that grows under a place lent of it.
+    #[cfg(feature = "app-link-lend")]
+    #[test]
+    fn a_stream_with_no_bound_does_not_grow() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let link = open_stream_under(&mut table, Quota::UNBOUNDED);
+        assert_eq!(table.lend_place(link).unwrap().len, PLACE_UNBOUNDED);
+        let link = open_stream_under(&mut table, Quota::UNBOUNDED);
+        let whole = alloc::vec![1u8; PLACE_UNBOUNDED * 2];
+        let _ = table.received(link, &whole, None).unwrap();
+        assert_eq!(
+            table.received(link, b"x", None).unwrap_err(),
+            InboundRefusal::Full
+        );
+        let past = alloc::vec![1u8; whole.len() + 1];
+        assert_eq!(
+            table.received(link, &past, None).unwrap_err(),
+            InboundRefusal::TooLarge
+        );
+    }
+
     #[test]
     fn a_refused_program_is_told_once_the_queue_is_read_down_to_half() {
         let mut alone = Alone::new();
@@ -4221,6 +4892,46 @@ mod tests {
         assert_eq!(rest[..10_000], first[30_000..]);
         assert_eq!(rest[10_000..], second[..]);
         assert_eq!(table.queued_bytes(handle), 0);
+    }
+
+    #[test]
+    fn a_ring_moves_bytes_in_order_wherever_its_end_cuts_them() {
+        const ROOM: usize = 5;
+        for head in 0..ROOM {
+            for (held, more, most) in (0..=ROOM)
+                .flat_map(|held| (0..=ROOM - held).map(move |more| (held, more)))
+                .flat_map(|(held, more)| (0..=ROOM + 1).map(move |most| (held, more, most)))
+            {
+                let case = alloc::format!("head {head}, {held} held, {more} more, {most} read");
+                let mut ring = RxRing::with_capacity(ROOM);
+                ring.head = head;
+                let bytes = pattern(held + more, 1);
+                ring.push(&bytes[..held]);
+                ring.push(&bytes[held..]);
+                assert_eq!(ring.len, held + more, "{case}");
+                let mut out = [0u8; ROOM + 1];
+                let first = ring.take_into(&mut out[..most]);
+                assert_eq!(first, most.min(held + more), "{case}");
+                assert_eq!(out[..first], bytes[..first], "{case}");
+                // What the first read left, and a byte the reads never reach.
+                let mut rest = [0xEEu8; ROOM + 1];
+                let left = ring.take_into(&mut rest);
+                assert_eq!(first + left, held + more, "{case}");
+                assert_eq!(rest[..left], bytes[first..], "{case}");
+                assert!(rest[left..].iter().all(|byte| *byte == 0xEE), "{case}");
+                assert!(ring.is_empty(), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_of_no_storage_moves_nothing() {
+        let mut ring = RxRing::with_capacity(0);
+        ring.push(b"");
+        let mut out = [7u8; 2];
+        assert_eq!(ring.take_into(&mut out), 0);
+        assert_eq!(out, [7, 7]);
+        assert_eq!((ring.head, ring.len), (0, 0));
     }
 
     #[test]
@@ -6017,6 +6728,26 @@ mod tests {
         let _ = table.event(datagram, ProgramEvent::Writable).unwrap();
         assert!(matches!(read(&mut table), DatagramRead::Empty));
         assert!(!word.marked(datagram), "found empty");
+    }
+
+    /// A datagram of no bytes is one to read: its link is marked and readable until it is read, and
+    /// one behind it keeps the mark. Turned red by a link asked what it holds by the count of its
+    /// bytes alone (`Link::holds_nothing`, `HeldTable::read_datagram`).
+    #[test]
+    fn a_datagram_of_no_bytes_is_input_until_it_is_read() {
+        let mut alone = Alone::new();
+        let (mut table, word) = alone.parts();
+        let link = open_datagram_under(&mut table, Quota::at_most(64));
+        let _ = table.received(link, b"", None).unwrap();
+        let _ = table.received(link, b"", None).unwrap();
+        assert_eq!(table.queued_bytes(link), 0, "CONTROL: no byte is counted");
+        for behind in [true, false] {
+            assert!(word.marked(link) && table.poll_readable(link, None));
+            let read = table.read_datagram(link, None, |datagram| datagram.len());
+            assert!(matches!(read, DatagramRead::Datagram(0)));
+            assert_eq!(word.marked(link), behind);
+        }
+        assert!(!table.poll_readable(link, None));
     }
 
     /// A listener is marked while a link it accepted waits to be taken, of two accepted until the

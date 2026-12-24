@@ -520,8 +520,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> Session<R, T, T
                 let local = owned.is_local;
                 let mut replies = wz_session_core::reply_pass::ReplyPass::new(
                     reply_bounds,
-                    |parts: wz_session_core::reply_stage::ReplyParts<'_>| {
-                        let reply = wz_session_core::query::QueryReply::from_parts(&parts);
+                    |parts: &wz_session_core::reply_stage::ReplyParts<'_>| {
+                        let reply = wz_session_core::query::QueryReply::from_parts(parts);
                         if local {
                             // Loopback origin: into the local reply registry (the requester's
                             // pending entry). The reply plane's own deferred fires staged here
@@ -1020,8 +1020,8 @@ pub enum QueryableError {
     /// R2238 (open-debt item 580) — the session's fragment TX budget ran out
     /// while this DECLARE's chain was being emitted, so it was abandoned.
     ///
-    /// ⚠ Kept apart from [`Self::ExceedsCapacity`], which the codec and
-    /// reassembly bounds share because both mean "too large to send; NO WIRE
+    /// ⚠ Kept apart from [`Self::ExceedsCapacity`], the codec's bound, which
+    /// means "too large to send; NO WIRE
     /// BYTES EMITTED, and nothing cached". Only the second half differs here
     /// and it is the half a caller acts on: fragments may already be on the
     /// wire, followed by a `0x3 Drop` stop fragment telling the peer to

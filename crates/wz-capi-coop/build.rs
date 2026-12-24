@@ -160,8 +160,22 @@ const GROUP_BYTES_FORM: [&str; 6] = [
     "CARGO_FEATURE_STD",
 ];
 
+/// Has the linker compress the debug sections of this crate's test programs: the names of the
+/// engine's instances, one for each transport and clock a test opens it over, are most of the
+/// file, and a backtrace reads its files and lines out of the compressed sections as they were.
+/// It pays for that in the process that prints one, which holds the sections whole. An argument of
+/// this script reaches the links of this package alone, and an rlib is not linked, so no image
+/// that carries the engine is linked with it.
+fn compress_test_debug_sections() {
+    let is = |key: &str, value: &str| std::env::var(key).is_ok_and(|given| given == value);
+    if is("CARGO_CFG_TARGET_OS", "linux") && is("PROFILE", "debug") {
+        println!("cargo:rustc-link-arg=-Wl,--compress-debug-sections=zlib");
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=src/dep_statements.rs");
+    compress_test_debug_sections();
     let vars: Vec<String> = std::env::vars_os()
         .filter_map(|(var, _)| var.into_string().ok())
         .collect();
@@ -226,6 +240,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_fans_out)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_writes)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_up_wires)");
+    println!("cargo:rustc-check-cfg=cfg(wz_walks_reach)");
     println!("cargo:rustc-check-cfg=cfg(wz_reaches)");
     println!("cargo:rustc-check-cfg=cfg(wz_walks_face_sets)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_sets)");
@@ -418,14 +433,16 @@ fn main() {
         println!("cargo:rustc-cfg=wz_one_send_place");
     }
     // The Pushes of one publisher on one link are handed as a run, known by their bytes
-    // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a read task beside
-    // the program's calls steps a host's faces with the session's lock let go of. How a send holds
-    // its face (`face_places`, `send_lock`) is nothing to a run. Only where the session core's
+    // (`src/engine/push/repeats.rs`), in a build that names `push-runs`, where a step hands a link's
+    // records with nothing of the session held: a read task's beside the program's calls, but under
+    // the one lock, and every step of a build of one thread. How a send holds its face
+    // (`face_places`, `send_lock`) is nothing to a run. Only where the session core's
     // walk hands the records it knows by their bytes (`DEP_WZ_SESSION_CORE_WALK_REPEATS`): one that
     // counts each record on its way hands none, and a run would never be kept.
     println!("cargo:rerun-if-env-changed={WALK_REPEATS}");
+    let steps_free = !threads || face_places || send_lock;
     let walk_repeats = std::env::var(WALK_REPEATS).is_ok_and(|hands| hands == "1");
-    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && (face_places || send_lock) && walk_repeats {
+    if pushes && set("CARGO_FEATURE_PUSH_RUNS") && steps_free && walk_repeats {
         println!("cargo:rustc-cfg=wz_push_runs");
     }
     // A bare put sent as the last take of its filter's kept it, with nothing of the session taken but
@@ -644,6 +661,20 @@ fn main() {
     if walks_up_wires {
         println!("cargo:rustc-cfg=wz_walks_up_wires");
     }
+    // A walk of the wires of the faces a reach takes (`EngineState::up_wires_on`): the walk of every
+    // face up, a get asked under the take that decides it, and a put sent under one send place, on
+    // the dial role's one face, under its promises or to the nodes of a set. A write or a get whose
+    // legs go out past its take reads its faces from the kept set (`Session::faces_reached`).
+    let asks_in_take = queries && !request_after_take;
+    let puts_on_wires = pushes
+        && (set("CARGO_FEATURE_PUBLISH_TARGETS")
+            || !(face_places || send_lock)
+            || (!face_places
+                && set("CARGO_FEATURE_LISTEN")
+                && (set("CARGO_FEATURE_ATOMIC_TX") || set("CARGO_FEATURE_ADMISSION_RETRY"))));
+    if walks_up_wires || asks_in_take || puts_on_wires {
+        println!("cargo:rustc-cfg=wz_walks_reach");
+    }
     // What a write or a get reaches of the faces and groups (`filter_scope::Reach`): a put's, a
     // get's, a filter's row's, a group's, a reach addressed to nodes, a put retried on admission,
     // and the walk of every face up.
@@ -710,8 +741,8 @@ fn main() {
         println!("cargo:rustc-cfg=wz_hands_news");
     }
     // A pinned walk that hands a record to each call it makes (`Walk`): a sample, a token's news
-    // or its history, a peer's query, and a get's reply or its end.
-    if hands_news || queries || set("CARGO_FEATURE_QUERYABLE") {
+    // or its history, and a query.
+    if hands_news || set("CARGO_FEATURE_QUERYABLE") {
         println!("cargo:rustc-cfg=wz_walks_records");
     }
     // Reads from several threads lead and follow each other on the reader's seat where the read

@@ -1375,7 +1375,7 @@ fn absorb_declare_view_into(
                 &d.keyexpr.body,
                 MappingSpaces::peer_only(&aliases),
                 None::<&OwnSpace<'_, crate::bounded::Heap>>,
-                &mut composed,
+                (&mut composed).into(),
             ) {
                 Ok(Some(literal)) => alloc::string::String::from(literal),
                 Ok(None) | Err(_) => return,
@@ -1394,7 +1394,7 @@ fn absorb_declare_view_into(
                 match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &d.keyexpr.body,
                     MappingSpaces::peer_only(&aliases),
-                    &mut composed,
+                    (&mut composed).into(),
                 ) {
                     Ok(Some(literal)) => alloc::string::String::from(literal),
                     Ok(None) | Err(_) => return,
@@ -1533,6 +1533,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.room_for_member()
     }
 
+    fn keeps_requests(&self) -> bool {
+        self.sink.keeps_requests()
+    }
+
     fn judges(&self) -> bool {
         self.gate.is_some() || self.sink.judges()
     }
@@ -1552,6 +1556,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.record(record)
     }
 
+    fn takes_asks(&self) -> bool {
+        self.sink.takes_asks()
+    }
+
     fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
         self.sink.fragment(fragment)
     }
@@ -1564,18 +1572,8 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.leaves_request()
     }
 
-    // A Request handed apart is lent through this sink too (`multicast_rx::lend_member_records`),
-    // so the gate is asked of it as of any record.
-    fn hands_requests_apart(&self) -> bool {
-        self.sink.hands_requests_apart()
-    }
-
     fn end_records(&mut self) {
         self.sink.end_records()
-    }
-
-    fn runs_on(&mut self) -> bool {
-        self.sink.runs_on()
     }
 
     fn takes_units(&mut self, begun: bool) {
@@ -3948,10 +3946,7 @@ mod tests {
             peer_idx,
             &batch,
             (true, 0, crate::qos::Priority::DEFAULT),
-            crate::multicast_rx::MemberLend::Records {
-                may_stop: false,
-                apart: false,
-            },
+            false,
             crate::group_hold::Held::of(&mut |event: IterationEvent<'_, '_>| {
                 let IterationEvent::InPlace(record) = event else {
                     return;
@@ -6731,11 +6726,6 @@ mod tests {
                 if let Some(chain) = self.open.take() {
                     self.payloads.push(chain);
                 }
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

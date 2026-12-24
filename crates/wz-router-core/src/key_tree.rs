@@ -1,0 +1,619 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The keys some declarations stand on, as a tree of their chunks: which of them may meet a key
+//! expression a remote names, found without trying every key.
+//!
+//! The structure is upstream's resource tree and its `KeTree`s
+//! (`commons/zenoh-keyexpr/src/keyexpr_tree/mod.rs` @ `Key Expression Trees (KeTrees)`): a key is
+//! the path of its chunks from the root, and a query walks only the branches its own chunks can
+//! meet. A node keeps its literal children apart from its wild ones (a chunk holding a `*`), so a
+//! query chunk with no `*` follows one literal child by hash and every wild child, and never the
+//! other literals: a query of a key with no wildcard against keys with none costs the key's depth.
+//!
+//! A node is hashed by the text of its path. So a key is found by its text alone, hashed and compared
+//! once whatever its depth, and a walk down reads each text once, the hash of a child carrying on
+//! from that of the path to it.
+//!
+//! The tree is the FILTER half of filter and refine (the shape spatial indexes take, Orenstein
+//! 1986; Guttman 1984): [`KeyTree::meeting`] yields every key that can intersect the query, and may
+//! yield more; the caller refines each with the exact matcher
+//! (`wz_session_core::keyexpr_match::keyexpr_intersects`). The walk prunes only by what holds
+//! under every keyexpr feature: a chunk with no `*` meets only the same chunk, and a `**` on either
+//! side may stand for any number of chunks. The exact rules (verbatim `@` chunks, `$*` within a
+//! chunk, a feature turned off that makes `*` a literal) stay in the matcher.
+//!
+//! A node is a row ([`Rows`]), and what it heads (the declarations on its key, the members of an
+//! index) is its owner's, a list whose first row the node names. A node is in the tree while it
+//! heads something or has a child, as upstream's resource is
+//! (`zenoh/src/net/routing/dispatcher/resource.rs` @ `if Arc::strong_count(res) <= 3 && res.children.is_empty() {`).
+//!
+//! A node's text is the text of a key whose path passes through it, up to the node's own chunk: a
+//! key takes one text whatever its depth, and a node outlives the key its text came with by
+//! holding that text.
+
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::cell::OnceCell;
+use core::hash::{BuildHasher, Hasher};
+use core::ops::Deref;
+
+use wz_session_core::keyexpr_match::is_wild;
+
+use crate::hash::{LocalKeySet, RemoteKeyHasher};
+use crate::rows::{Chained, Chains, Place, Rows};
+
+/// The chunk that stands for any number of chunks, on either side.
+const ANY_CHUNKS: &str = "**";
+
+/// A key as the tree holds it: the text it shares with every key that passes through it.
+#[derive(Clone)]
+pub struct HeldKey {
+    text: Arc<str>,
+    end: u32,
+}
+
+impl Deref for HeldKey {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.text[..self.end as usize]
+    }
+}
+
+impl core::fmt::Debug for HeldKey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+/// A node: the key its path spells.
+#[derive(Clone)]
+struct KeyNode {
+    key: HeldKey,
+    /// Where the node's own chunk starts in `key`.
+    chunk: u32,
+    /// The hash of `key`, which a remote chooses.
+    hash: u32,
+    next_in_chain: Option<Place>,
+    parent: Option<Place>,
+    /// The neighbours among the parent's children of the node's own kind, literal or wild.
+    before: Option<Place>,
+    after: Option<Place>,
+    children: Children,
+    /// The first row of what the node heads.
+    first: Option<Place>,
+    /// How many the owner says the node heads.
+    count: u32,
+}
+
+/// The first child of each kind.
+#[derive(Clone, Copy, Debug, Default)]
+struct Children {
+    /// Whose chunk holds no `*`.
+    literal: Option<Place>,
+    /// Whose chunk holds a `*`: `*`, `**`, or a chunk with `$*` in it.
+    wild: Option<Place>,
+}
+
+impl Children {
+    fn of_kind_mut(&mut self, wild: bool) -> &mut Option<Place> {
+        if wild {
+            &mut self.wild
+        } else {
+            &mut self.literal
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.literal.is_none() && self.wild.is_none()
+    }
+}
+
+impl KeyNode {
+    fn chunk(&self) -> &str {
+        &self.key[self.chunk as usize..]
+    }
+
+    /// What the node's path adds to its parent's: its chunk, and the `/` before it.
+    fn step(&self) -> &str {
+        &self.key[(self.chunk as usize).saturating_sub(1)..]
+    }
+}
+
+impl Chained for KeyNode {
+    fn hash(&self) -> u32 {
+        self.hash
+    }
+    fn next(&self) -> Option<Place> {
+        self.next_in_chain
+    }
+    fn set_next(&mut self, next: Option<Place>) {
+        self.next_in_chain = next;
+    }
+}
+
+/// The keys held, by chunk. See the module documentation.
+#[derive(Clone, Debug)]
+pub(crate) struct KeyTree {
+    nodes: Rows<KeyNode>,
+    /// The nodes by the texts of their paths.
+    by_path: Chains,
+    top: Children,
+    /// The keys of the router the tree belongs to: a path is a remote's to choose.
+    hasher: RemoteKeyHasher,
+}
+
+/// The hash of a path as far as it is read. What it answers is that of the text read, in however
+/// many parts, so a node is found by its key at once and by its chunks one after the other.
+#[derive(Clone)]
+struct PathHash(<RemoteKeyHasher as BuildHasher>::Hasher);
+
+impl PathHash {
+    fn read(&mut self, text: &str) {
+        self.0.write(text.as_bytes());
+    }
+
+    fn hash(&self) -> u32 {
+        self.0.finish() as u32
+    }
+}
+
+/// The path a walk has come down to a node, whose hash is read when a child is looked for by it and
+/// then kept: each chunk of a branch is read once, however many children are looked for below it,
+/// and none where none is.
+struct Path<'p> {
+    /// The path to the node above, `None` at the root.
+    above: Option<&'p Path<'p>>,
+    node: Option<Place>,
+    hash: OnceCell<PathHash>,
+}
+
+impl Path<'_> {
+    fn root() -> Self {
+        Self {
+            above: None,
+            node: None,
+            hash: OnceCell::new(),
+        }
+    }
+
+    fn to(&self, child: Place) -> Path<'_> {
+        Path {
+            above: Some(self),
+            node: Some(child),
+            hash: OnceCell::new(),
+        }
+    }
+
+    fn hash(&self, tree: &KeyTree) -> &PathHash {
+        self.hash.get_or_init(|| match (self.above, self.node) {
+            (Some(above), Some(node)) => {
+                let mut hash = above.hash(tree).clone();
+                hash.read(tree.nodes[node].step());
+                hash
+            }
+            _ => tree.path(""),
+        })
+    }
+}
+
+/// `keyexpr`'s chunks, each with where it starts and ends.
+fn chunks(keyexpr: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    let mut start = 0;
+    keyexpr.split('/').map(move |chunk| {
+        let at = (start, start + chunk.len());
+        start = at.1 + 1;
+        at
+    })
+}
+
+impl KeyTree {
+    pub(crate) const fn new(hasher: RemoteKeyHasher) -> Self {
+        Self {
+            nodes: Rows::new(),
+            by_path: Chains::new(),
+            top: Children {
+                literal: None,
+                wild: None,
+            },
+            hasher,
+        }
+    }
+
+    pub(crate) fn hasher(&self) -> RemoteKeyHasher {
+        self.hasher
+    }
+
+    /// The hash of the path `text` spells.
+    fn path(&self, text: &str) -> PathHash {
+        let mut path = PathHash(self.hasher.build_hasher());
+        path.read(text);
+        path
+    }
+
+    /// The child of `parent` under `chunk`, `hash` being that of the path to it.
+    fn child(&self, parent: Option<Place>, hash: u32, chunk: &str) -> Option<Place> {
+        self.by_path
+            .find(&self.nodes, hash, |node| {
+                node.parent == parent && node.chunk() == chunk
+            })
+            .map(|(place, _)| place)
+    }
+
+    /// Found by its text alone, with no walk.
+    fn node_of(&self, keyexpr: &str) -> Option<(Place, &KeyNode)> {
+        let hash = self.path(keyexpr).hash();
+        self.by_path
+            .find(&self.nodes, hash, |node| *node.key == *keyexpr)
+    }
+
+    /// The node whose path spells `keyexpr`, whatever it heads.
+    pub(crate) fn find(&self, keyexpr: &str) -> Option<Place> {
+        self.node_of(keyexpr).map(|(place, _)| place)
+    }
+
+    /// The node whose path spells `keyexpr`, if it heads something.
+    pub(crate) fn heading(&self, keyexpr: &str) -> Option<Place> {
+        self.node_of(keyexpr)
+            .filter(|(_, node)| node.first.is_some())
+            .map(|(place, _)| place)
+    }
+
+    /// The node whose path spells `keyexpr`, with what it lacks of the path made. The caller gives
+    /// it something to head, or [`release`](Self::release)s it.
+    pub(crate) fn make(&mut self, keyexpr: &str) -> Place {
+        let mut text: Option<Arc<str>> = None;
+        let mut at = None;
+        let (mut path, mut read) = (self.path(""), 0);
+        for (start, end) in chunks(keyexpr) {
+            let chunk = &keyexpr[start..end];
+            path.read(&keyexpr[read..end]);
+            read = end;
+            let hash = path.hash();
+            let node = self.child(at, hash, chunk).unwrap_or_else(|| {
+                let text = text.get_or_insert_with(|| Arc::from(keyexpr));
+                self.add(at, hash, chunk_of(text, start, end))
+            });
+            at = Some(node);
+        }
+        at.expect("a key expression has a chunk")
+    }
+
+    fn add(&mut self, parent: Option<Place>, hash: u32, (key, chunk): (HeldKey, u32)) -> Place {
+        let wild = is_wild(&key[chunk as usize..]);
+        let place = self.nodes.insert(KeyNode {
+            key,
+            chunk,
+            hash,
+            next_in_chain: None,
+            parent,
+            before: None,
+            after: None,
+            children: Children::default(),
+            first: None,
+            count: 0,
+        });
+        let after = self.children_mut(parent).of_kind_mut(wild).replace(place);
+        self.nodes.at_mut(place).after = after;
+        if let Some(after) = after {
+            self.nodes.at_mut(after).before = Some(place);
+        }
+        self.by_path.enter(&mut self.nodes, place);
+        place
+    }
+
+    fn children(&self, of: Option<Place>) -> Children {
+        of.map_or(self.top, |node| self.nodes[node].children)
+    }
+
+    fn children_mut(&mut self, of: Option<Place>) -> &mut Children {
+        match of {
+            Some(node) => &mut self.nodes.at_mut(node).children,
+            None => &mut self.top,
+        }
+    }
+
+    /// Take the node at `place` out if it heads nothing and has no child, and then each node above
+    /// it that this leaves so.
+    pub(crate) fn release(&mut self, place: Place) {
+        let mut at = Some(place);
+        while let Some(place) = at {
+            let node = &self.nodes[place];
+            if node.first.is_some() || !node.children.is_empty() {
+                return;
+            }
+            let (parent, before, after) = (node.parent, node.before, node.after);
+            let wild = is_wild(node.chunk());
+            match before {
+                Some(before) => self.nodes.at_mut(before).after = after,
+                None => *self.children_mut(parent).of_kind_mut(wild) = after,
+            }
+            if let Some(after) = after {
+                self.nodes.at_mut(after).before = before;
+            }
+            self.by_path.leave(&mut self.nodes, place);
+            self.nodes.remove(place);
+            at = parent;
+        }
+    }
+
+    /// The key of the node at `place`.
+    pub(crate) fn key(&self, place: Place) -> &HeldKey {
+        &self.nodes[place].key
+    }
+
+    /// The first row of what the node at `place` heads.
+    pub(crate) fn first(&self, place: Place) -> Option<Place> {
+        self.nodes[place].first
+    }
+
+    /// Say what the node at `place` heads: its first row, and how many the owner counts.
+    pub(crate) fn head(&mut self, place: Place, first: Option<Place>, count: u32) {
+        let node = self.nodes.at_mut(place);
+        node.first = first;
+        node.count = count;
+    }
+
+    /// How many the owner said the node at `place` heads.
+    pub(crate) fn count(&self, place: Place) -> u32 {
+        self.nodes[place].count
+    }
+
+    /// The nodes that head something and whose key may intersect `keyexpr`, each once, and possibly
+    /// some whose key does not (see the module documentation). `None`, the walk stopped, once
+    /// they head more than `most` together.
+    pub(crate) fn meeting(&self, keyexpr: &str, most: usize) -> Option<Vec<Place>> {
+        if self.nodes.is_empty() {
+            return Some(Vec::new());
+        }
+        let walk = self.walk(keyexpr, most);
+        (walk.heads <= most).then_some(walk.found)
+    }
+
+    /// Every node that heads something.
+    pub(crate) fn heads(&self) -> Vec<Place> {
+        self.meeting(ANY_CHUNKS, usize::MAX).unwrap_or_default()
+    }
+
+    pub(crate) fn walk<'q>(&self, keyexpr: &'q str, most: usize) -> Walk<'_, 'q> {
+        let mut walk = Walk {
+            tree: self,
+            keyexpr,
+            chunks: chunks(keyexpr).collect(),
+            seen: LocalKeySet::default(),
+            found: Vec::new(),
+            heads: 0,
+            most,
+        };
+        walk.visit(&Path::root(), 0);
+        walk
+    }
+
+    /// Whether the tree holds no node.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.top.is_empty()
+    }
+
+    /// The siblings from `first` on.
+    fn siblings(&self, first: Option<Place>) -> impl Iterator<Item = Place> + '_ {
+        core::iter::successors(first, |node| self.nodes[*node].after)
+    }
+}
+
+/// The key `text` spells up to `end`, and where its last chunk starts.
+fn chunk_of(text: &Arc<str>, start: usize, end: usize) -> (HeldKey, u32) {
+    let narrow = |at: usize| u32::try_from(at).expect("a key's length is a u16 on the wire");
+    let key = HeldKey {
+        text: Arc::clone(text),
+        end: narrow(end),
+    };
+    (key, narrow(start))
+}
+
+/// One query's walk: the query's chunks, the states already visited, and the nodes found.
+///
+/// A state is a node and how many of the query's chunks the path to it has consumed. A `**` on
+/// either side lets one node be reached at several positions and one position at several nodes;
+/// visiting each state once bounds the walk by the nodes times the positions, and finds each node
+/// once, since it is taken only where the query is consumed.
+pub(crate) struct Walk<'t, 'q> {
+    tree: &'t KeyTree,
+    keyexpr: &'q str,
+    /// Where each chunk of `keyexpr` starts and ends.
+    chunks: Vec<(usize, usize)>,
+    pub(crate) seen: LocalKeySet<(Option<Place>, usize)>,
+    pub(crate) found: Vec<Place>,
+    /// What the nodes found head together.
+    heads: usize,
+    most: usize,
+}
+
+impl Walk<'_, '_> {
+    fn visit(&mut self, path: &Path<'_>, at: usize) {
+        let node = path.node;
+        if self.heads > self.most || !self.seen.insert((node, at)) {
+            return;
+        }
+        let tree = self.tree;
+        let children = tree.children(node);
+        // A stored `**` stands for none or any number of the query's remaining chunks.
+        for child in tree.siblings(children.wild) {
+            if tree.nodes[child].chunk() == ANY_CHUNKS {
+                let below = path.to(child);
+                for next in at..=self.chunks.len() {
+                    self.visit(&below, next);
+                }
+            }
+        }
+        let Some(&(start, end)) = self.chunks.get(at) else {
+            if let Some(node) = node.filter(|node| tree.first(*node).is_some()) {
+                self.heads += tree.count(node) as usize;
+                self.found.push(node);
+            }
+            return;
+        };
+        let head = &self.keyexpr[start..end];
+        if head == ANY_CHUNKS {
+            // The query's `**` stands for none of what follows, or for the next stored chunk and
+            // possibly more.
+            self.visit(path, at + 1);
+            for child in tree
+                .siblings(children.literal)
+                .chain(tree.siblings(children.wild))
+            {
+                self.visit(&path.to(child), at);
+            }
+            return;
+        }
+        if is_wild(head) {
+            // A wild chunk may meet any one stored chunk.
+            for child in tree.siblings(children.literal) {
+                self.visit(&path.to(child), at + 1);
+            }
+        } else if children.literal.is_some() {
+            // A chunk with no `*` meets the same chunk and the wild ones.
+            let mut hash = path.hash(tree).clone();
+            if node.is_none() || start > 0 {
+                // The query's own text has the `/` before the chunk, unless a stored `**` stood for
+                // none of it.
+                hash.read(&self.keyexpr[start - usize::from(node.is_some())..end]);
+            } else {
+                hash.read("/");
+                hash.read(head);
+            }
+            if let Some(child) = tree.child(node, hash.hash(), head) {
+                let below = path.to(child);
+                let _ = below.hash.set(hash);
+                self.visit(&below, at + 1);
+            }
+        }
+        for child in tree.siblings(children.wild) {
+            self.visit(&path.to(child), at + 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys() -> RemoteKeyHasher {
+        RemoteKeyHasher::new(0x1d3e_0001, 0x1d3e_0002)
+    }
+
+    fn mark() -> Option<Place> {
+        Some(Rows::new().insert(()))
+    }
+
+    fn stand(tree: &mut KeyTree, keyexpr: &str) -> Place {
+        let node = tree.make(keyexpr);
+        tree.head(node, mark(), 1);
+        node
+    }
+
+    fn drop_from(tree: &mut KeyTree, keyexpr: &str) {
+        let node = tree.find(keyexpr).expect("held");
+        tree.head(node, None, 0);
+        tree.release(node);
+    }
+
+    /// A key is found by its own text alone, a prefix of it heads nothing, and once it goes the
+    /// nodes that were its alone go, siblings and all, while another key's stay. Turned red by a
+    /// release that stops at the key's own node, or that takes a node with a child.
+    #[test]
+    fn a_key_takes_its_own_nodes_with_it_and_no_other() {
+        let mut tree = KeyTree::new(keys());
+        for keyexpr in [
+            "demo/a/b", "demo/a/c", "demo/*", "demo/**", "other", "a//b", "",
+        ] {
+            let node = stand(&mut tree, keyexpr);
+            assert_eq!(&**tree.key(node), keyexpr);
+            assert_eq!(tree.find(keyexpr), Some(node));
+        }
+        let prefix = tree.find("demo/a").expect("on the path of two keys");
+        assert_eq!((tree.first(prefix), &**tree.key(prefix)), (None, "demo/a"));
+        assert_eq!(tree.find("demo/b"), None);
+        assert_eq!(tree.nodes.len(), 11);
+        drop_from(&mut tree, "demo/a/b");
+        assert_eq!(tree.find("demo/a/b"), None);
+        assert_eq!(tree.nodes.len(), 10, "the path is another key's too");
+        drop_from(&mut tree, "demo/a/c");
+        assert_eq!(tree.nodes.len(), 8, "the last key below takes the prefix");
+        for keyexpr in ["demo/**", "a//b", "demo/*", "", "other"] {
+            assert!(tree.find(keyexpr).is_some(), "{keyexpr:?} is still held");
+            drop_from(&mut tree, keyexpr);
+        }
+        assert!(tree.is_empty());
+    }
+
+    /// A key takes one text whatever its depth, and a node keeps the text it was made with when
+    /// that key goes and another stays.
+    #[test]
+    fn a_key_takes_one_text_and_a_node_keeps_the_one_it_has() {
+        let mut tree = KeyTree::new(keys());
+        let long = stand(&mut tree, "demo/a/b/c");
+        let text = Arc::clone(&tree.key(long).text);
+        assert_eq!(Arc::strong_count(&text), 5, "a count for each node");
+        stand(&mut tree, "demo/a");
+        assert_eq!(Arc::strong_count(&text), 5, "no node is made for a prefix");
+        drop_from(&mut tree, "demo/a/b/c");
+        let kept = tree.find("demo/a").expect("held");
+        assert!(Arc::ptr_eq(&tree.key(kept).text, &text));
+        assert_eq!(&**tree.key(kept), "demo/a");
+    }
+
+    /// A path is hashed under the router's keys, as a remote chooses it, and alike in one part and
+    /// in several, however they fall on the words a hasher takes at once: turned red by a hasher
+    /// that tells the parts apart, under which a key made is not found.
+    #[test]
+    fn a_path_hashes_under_the_routers_keys_and_alike_in_parts() {
+        let tree = KeyTree::new(keys());
+        let other = KeyTree::new(RemoteKeyHasher::new(0x1d3e_0001, 0x1d3e_0003));
+        let text = "demo/a/longer-than-a-word/b//c";
+        assert_ne!(tree.path(text).hash(), other.path(text).hash());
+        for first in 0..=text.len() {
+            for second in first..=text.len() {
+                let mut path = tree.path(&text[..first]);
+                path.read(&text[first..second]);
+                path.read(&text[second..]);
+                assert_eq!(path.hash(), tree.path(text).hash());
+            }
+        }
+    }
+
+    /// A walk that left the query's own text, by a stored wildcard, still follows the literal
+    /// child below. Turned red by a walk that carries the hash of the query's text there, and by a
+    /// path that leaves out a `/` where a stored `**` stood for none of the query.
+    #[test]
+    fn a_literal_chunk_is_followed_below_a_wild_one() {
+        let mut tree = KeyTree::new(keys());
+        for keyexpr in ["demo/*/end", "**/end", "demo/**/mid/end", "demo/a/end"] {
+            stand(&mut tree, keyexpr);
+        }
+        let mut met: Vec<&str> = tree
+            .meeting("demo/a/end", usize::MAX)
+            .expect("no most")
+            .into_iter()
+            .map(|node| &**tree.key(node))
+            .collect();
+        met.sort_unstable();
+        assert_eq!(met, ["**/end", "demo/*/end", "demo/a/end"]);
+        assert_eq!(tree.heading("demo/a"), None, "a prefix heads nothing");
+        assert_eq!(tree.heading("demo/a/end"), tree.find("demo/a/end"));
+    }
+
+    /// The walk stops once what it found heads more than the most asked for, and not before.
+    #[test]
+    fn a_walk_stops_past_the_most_asked_for() {
+        let mut tree = KeyTree::new(keys());
+        for (keyexpr, count) in [("demo/a", 2), ("demo/b", 3)] {
+            let node = tree.make(keyexpr);
+            tree.head(node, mark(), count);
+        }
+        assert_eq!(tree.meeting("demo/*", 5).map(|found| found.len()), Some(2));
+        assert_eq!(tree.meeting("demo/*", 4), None);
+        assert_eq!(tree.meeting("demo/a", 2).map(|found| found.len()), Some(1));
+    }
+}

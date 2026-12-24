@@ -118,21 +118,71 @@ fn a_peer_that_diverges_again_is_pulled_once_by_its_latest() {
 }
 
 /// Turned red by a stop that does not end the wait, keeps what waited, or takes more.
+#[cfg(feature = "model")]
 #[test]
 fn a_stopped_queue_hands_out_nothing() {
-    let pending = Arc::new(Pending::default());
-    let waiting = {
-        let pending = Arc::clone(&pending);
-        std::thread::spawn(move || pending.next())
-    };
-    pending.push("p", 1);
-    pending.stop();
-    pending.push("q", 2);
-    // The waiter took the first divergence before the stop, or found the queue stopped.
-    let first = waiting.join().expect("the waiter does not panic");
-    assert!(first.is_none() || first == Some(("p".to_string(), 1)));
-    assert!(pending.stopped());
-    assert_eq!(pending.next(), None);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // With nothing pushed before it, the stop alone ends the wait.
+    for pushed in [false, true] {
+        let taken = Arc::new(AtomicUsize::new(0));
+        let refused = Arc::new(AtomicUsize::new(0));
+        let (took, found_stopped) = (Arc::clone(&taken), Arc::clone(&refused));
+        wz_host_sync::model::check(move || {
+            let pending = Arc::new(Pending::default());
+            let first = Arc::new(Mutex::new(None));
+            let waiting = {
+                let (pending, first) = (Arc::clone(&pending), Arc::clone(&first));
+                PULL.spawn(move || *first.lock() = Some(pending.next()))
+                    .expect("the host starts a thread")
+            };
+            if pushed {
+                pending.push("p", 1);
+            }
+            pending.stop();
+            pending.push("q", 2);
+            waiting.join().expect("the waiter does not panic");
+            // The waiter took the first divergence before the stop, or found the queue stopped.
+            match first.lock().take().expect("the wait ended") {
+                Some(item) => {
+                    assert_eq!((pushed, item), (true, ("p".to_string(), 1)));
+                    took.fetch_add(1, Ordering::Relaxed);
+                }
+                None => {
+                    found_stopped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            assert!(pending.stopped());
+            assert_eq!(pending.next(), None);
+        });
+        assert_eq!(taken.load(Ordering::Relaxed) > 0, pushed);
+        assert!(refused.load(Ordering::Relaxed) > 0);
+    }
+}
+
+/// A dropped puller ends its thread, whether it waits for a divergence, has one to take or has not
+/// begun. Turned red by a drop that leaves the thread waiting: the search finds a run in which
+/// every thread left sleeps.
+#[cfg(feature = "model")]
+#[test]
+fn a_dropped_puller_ends_its_thread() {
+    for pushed in [false, true] {
+        wz_host_sync::model::check(move || {
+            let pending = Arc::new(Pending::default());
+            let waiting = Arc::clone(&pending);
+            let puller = Puller::spawn(
+                Arc::clone(&pending),
+                move || {
+                    while waiting.next().is_some() {}
+                },
+            )
+            .expect("the host starts a thread");
+            if pushed {
+                pending.push("p", 1);
+            }
+            drop(puller);
+        });
+    }
 }
 
 /// Turned red by a mode that maps onto another.

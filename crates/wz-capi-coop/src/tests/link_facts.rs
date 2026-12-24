@@ -189,11 +189,7 @@ fn declared_links_lost_are_those_whose_peer_was_being_told() {
             "CONTROL, seed {seed:#x}: a link told the session's declarations"
         );
         let at_once = Arc::new(Mutex::new(None));
-        *listener
-            .takes
-            .after_bring_up
-            .lock()
-            .expect("no test hook panicked") = Some(Box::new({
+        listener.takes.after_bring_up.set(Box::new({
             let at_once = at_once.clone();
             move || {
                 let read = session.upgrade().and_then(|it| it.declared_to_peer());

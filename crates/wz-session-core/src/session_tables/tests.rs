@@ -1944,6 +1944,7 @@ fn a_face_forgets_the_plan_of_every_alias_its_peer_declared() {
             &peer.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
             None::<&crate::wireexpr_resolve::OwnSpace<'_, Static>>,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
     let kept =
@@ -6688,21 +6689,21 @@ impl RowCallbacks for NoneKept {
 #[test]
 fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
     let rows = small_rows();
-    // The set's handle, two lines of each table's columns, and one of the held replies where the
-    // build holds any.
+    // The set's handle, a line of each table's slots, and one of the held replies where the build
+    // holds any.
     let held = usize::from(cfg!(feature = "storage-profile"));
     assert_eq!(
         SessionTables::<NoneKept, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        1 + 2 + 2 + held,
+        1 + 2 + held,
         "the optional kinds take no line"
     );
     assert_eq!(
         SessionTables::<Calls, crate::bounded::Lent>::places(0)
             .seq_lines()
             .len(),
-        1 + 4 * 2 + held,
+        1 + 4 + held,
         "CONTROL: every kind kept takes its lines"
     );
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);
@@ -7999,6 +8000,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         heard(&tables, subscriber.handle),
@@ -8012,6 +8014,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id + 1))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         heard(&tables, subscriber.handle),
@@ -8040,6 +8043,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         (
@@ -8146,6 +8150,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         &peer_declares(ours.id, "theirs/x"),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     peer.dispatch(
         &keys,
@@ -8156,6 +8161,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         (
@@ -8174,6 +8180,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         (
@@ -8230,6 +8237,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         &peer_declares(id, "theirs/x"),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     peer.dispatch(
         &keys,
@@ -8240,6 +8248,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     let seen = || (ours.load(Ordering::Relaxed), theirs.load(Ordering::Relaxed));
     assert_eq!(
@@ -8256,6 +8265,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         seen(),
@@ -8318,17 +8328,22 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
     let own = Some(tables.declared_space());
     let mut out = KeyexprBuf::new();
     assert_eq!(
-        resolve_wireexpr_into_over(&sender, spaces, own.as_ref(), &mut out),
+        resolve_wireexpr_into_over(&sender, spaces, own.as_ref(), (&mut out).into()),
         Ok(Some("peers/temp")),
         "M=1 reads the peer's aliases"
     );
     assert_eq!(
-        resolve_wireexpr_into_over(&receiver, spaces, own.as_ref(), &mut out),
+        resolve_wireexpr_into_over(&receiver, spaces, own.as_ref(), (&mut out).into()),
         Ok(Some("ours/temp")),
         "M=0 reads the table set's declarations under the same id"
     );
     assert_eq!(
-        resolve_wireexpr_into_over(&receiver, spaces, None::<&OwnSpace<'_, Static>>, &mut out),
+        resolve_wireexpr_into_over(
+            &receiver,
+            spaces,
+            None::<&OwnSpace<'_, Static>>,
+            (&mut out).into()
+        ),
         Ok(None),
         "CONTROL: with no own space handed the M=0 key resolves to nothing"
     );
@@ -8340,7 +8355,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
         Some(&installed as &dyn OwnMappingSpace),
     );
     assert_eq!(
-        resolve_wireexpr_into_over(&receiver, with_handle, own.as_ref(), &mut out),
+        resolve_wireexpr_into_over(&receiver, with_handle, own.as_ref(), (&mut out).into()),
         Ok(Some("installed/temp")),
         "a space installed on the pair is read before the tables"
     );
@@ -8753,17 +8768,25 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire))
             .expect("it decodes");
         let mut answered = Vec::new();
-        peer.take_link_interest(&keys, tables, &view, 0, keeps, &mut |_, interest| {
-            assert_eq!(interest.key, LinkKey::Key("a/*"), "its key, resolved");
-            answered.push((
-                interest.id,
-                interest.subscribers,
-                interest.queryables,
-                interest.aggregate,
-                interest.kept,
-            ));
-            interest.aggregate && interest.kept.is_some()
-        });
+        peer.take_link_interest(
+            &keys,
+            tables,
+            &view,
+            0,
+            keeps,
+            crate::pubsub::OnLinkInterest::new(&mut |_, interest| {
+                assert_eq!(interest.key, LinkKey::Key("a/*"), "its key, resolved");
+                answered.push((
+                    interest.id,
+                    interest.subscribers,
+                    interest.queryables,
+                    interest.aggregate,
+                    interest.kept,
+                ));
+                interest.aggregate && interest.kept.is_some()
+            }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
         answered
     };
     let both = (true, true, true);
@@ -8858,10 +8881,18 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire))
             .expect("it decodes");
         let mut answered = 0usize;
-        peer.take_link_interest(&keys, &mut tables, &view, 0, true, &mut |_, _| {
-            answered += 1;
-            false
-        });
+        peer.take_link_interest(
+            &keys,
+            &mut tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, _| {
+                answered += 1;
+                false
+            }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
         answered
     };
     let current = lent_interest(7, InterestKinds::SUBSCRIBERS, (true, false, false), "a/*");
@@ -8931,9 +8962,17 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
         let PeerTables {
             subscribers, keys, ..
         } = &mut peer;
-        subscribers.take_link_interest(keys, &mut tables, &view, 0, true, &mut |_, _| {
-            unreachable!("a FUTURE Interest alone is not answered")
-        });
+        subscribers.take_link_interest(
+            keys,
+            &mut tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, _| {
+                unreachable!("a FUTURE Interest alone is not answered")
+            }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
     }
     assert_eq!(
         peer.subscribers.interest_count(&peer.keys),
@@ -9000,9 +9039,17 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     ] {
         let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
-        peer.take_link_interest(&keys, &mut tables, &view, 0, true, &mut |_, _| {
-            unreachable!("a FUTURE Interest alone is not answered")
-        });
+        peer.take_link_interest(
+            &keys,
+            &mut tables,
+            &view,
+            0,
+            true,
+            crate::pubsub::OnLinkInterest::new(&mut |_, _| {
+                unreachable!("a FUTURE Interest alone is not answered")
+            }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
+        );
     }
     assert_eq!(peer.interest_count(&keys,), 2, "both are kept");
     let mut told = Vec::new();
@@ -11349,7 +11396,7 @@ fn a_pin_out_of_room_leaves_the_walk_at_the_row_it_had_no_room_for() {
 /// zenoh-pico's delivery calls the subscriptions it listed under its lock once (lines 230 to 259 of
 /// `vendor/zenoh-pico/src/session/subscription.c` @ `static z_result_t _z_subscription_get_infos(_z_session_t *zn, _z_subscriber_kind_t kind,`, and `_z_trigger_subscriptions_impl` below it). Turned red by a later pin that reaches a
 /// row past the walk's fence (`row.id > fence` in `SessionTables::pin`), or a fence set at a
-/// later pin than the first stop (`PinReach::fence_at`).
+/// later pin than the first stop (`PinPlace::stop_at`).
 #[test]
 fn a_walk_past_its_room_reaches_the_rows_its_first_pin_saw() {
     let mut tables = latched_tables();
@@ -11401,7 +11448,7 @@ fn a_walk_past_its_room_reaches_the_rows_its_first_pin_saw() {
 /// A walk over more rows than the room of a pin holds reaches each once and in the table's order,
 /// one room after another, whatever the count of rows: the room of every delivery is a chunk
 /// (`PIN_CHUNK`), not the most rows of a kind. Turned red by a pin that loses or repeats a row
-/// where a room ends (`PinReach::resume_at`), or a room sized by the rows again.
+/// where a room ends (`PinPlace::stop_at`), or a room sized by the rows again.
 #[test]
 fn a_walk_over_more_rows_than_its_room_reaches_each_once_in_order() {
     const { assert!(PINNED_ROWS <= PIN_CHUNK, "a pin's room is a chunk") };
@@ -11565,7 +11612,7 @@ fn a_pin_of_the_rows_told_out_of_room_leaves_the_walk_at_the_row_it_had_no_room_
 /// A pin over the rows told that stops at a full room fences the walk at the rows told, so the pin
 /// of the tables that goes on from it passes a row declared since, as a pin of the tables that
 /// stops does. Turned red by a pin over the rows told that leaves its walk unfenced
-/// (`fence_at` in `PinnedFanOut::pin_published`).
+/// (`PinPlace::stop_at` in `PinnedFanOut::pin_published`).
 #[test]
 fn a_pin_of_the_rows_told_out_of_room_fences_the_walk_at_the_rows_told() {
     let board = Board::<LatchedRow>::new();
@@ -14255,6 +14302,81 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     assert!(plain(&tables, filter).is_none(), "not kept from its put");
     tables.keep_write_filter_plain(filter, Some((levels, own)));
     assert!(plain(&tables, filter).is_none(), "nor stated after");
+}
+
+/// A write filter's plain way let go of is stated again as its declaration kept it, from the
+/// levels the row's word holds by then: named by the declaration the row holds, with the head of
+/// the new QoS, and once the levels are what they were with the head it was declared with. A row
+/// that holds no declaration keeps none. Turned red by a way stated from other levels than the
+/// word's or named by another declaration (`SessionTables::state_write_filter_plain`), or one
+/// stated for a row that names its key whole. A build with no Push codec keeps no way.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[test]
+fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
+    use crate::publish_options::QosLevels;
+    use core::sync::atomic::Ordering;
+    let mut tables = of_build::<Calls>();
+    let declared = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Drop,
+        priority: crate::qos::Priority::DEFAULT,
+        is_express: false,
+        reliability: crate::sample::Reliability::Reliable,
+        destination: Locality::Any,
+    };
+    let changed = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Block,
+        priority: crate::qos::Priority::from_wire(2),
+        ..declared
+    };
+    let made = declare_in(
+        &mut tables,
+        Asked {
+            key: "demo/x",
+            stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+            links: None,
+        },
+        Entity::Filter(own_key::RowAsk::WriteFilter {
+            plane: Plane::Subscribers,
+            word: declared.to_bits(),
+            timeout_ms: 0,
+            node: None,
+            aggregate: false,
+            asks: own_key::Asking::Always,
+            schema: None,
+            plain: true,
+        }),
+    )
+    .expect("a filter with room");
+    let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let own = own_of(&tables, &made);
+    let whole = tables
+        .declare_write_filter(Plane::Subscribers, "demo/y", false)
+        .unwrap()
+        .handle;
+    let row = tables.write_filters().get(filter).unwrap();
+    let head = || row.plain().map(|way| way.head.expect("a declared key"));
+    let kept = head().expect("CONTROL: the way of its declaration");
+    for levels in [changed, declared] {
+        tables.keep_write_filter_plain(filter, None);
+        assert!(head().is_none(), "let go of");
+        row.filter_facts()
+            .word()
+            .store(levels.to_bits(), Ordering::Relaxed);
+        tables.state_write_filter_plain(filter);
+        let qos = levels.plain_params().and_then(|params| params.qos);
+        assert_eq!(
+            head(),
+            crate::lent_push::PutHead::new(own.id, qos.expect("a QoS byte")),
+            "{levels:?}"
+        );
+        assert_eq!(row.plain_params(), levels.plain_params());
+    }
+    assert_eq!(head(), Some(kept), "the way it was declared with again");
+    tables.state_write_filter_plain(whole);
+    assert!(
+        tables.write_filters().get(whole).unwrap().plain().is_none(),
+        "a key named whole keeps none"
+    );
 }
 
 /// A write filter's row keeps every link until its entity's ABI limits it, and the set it is

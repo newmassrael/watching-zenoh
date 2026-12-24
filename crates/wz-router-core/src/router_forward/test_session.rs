@@ -165,13 +165,6 @@ impl SessionRuntime for TestRuntime {
         Self::with_mutex_mut(lock, f)
     }
 
-    fn try_with_own_lock<T: OwnLocked, U>(
-        lock: &Mutex<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Self::try_with_mutex_mut(lock, f)
-    }
-
     #[cfg(wz_unicast_runtime_items)]
     type ActionsHandle<T: TimeSource> =
         Arc<wz_session_core::session_actions::SessionLinkActions<Self, T>>;
@@ -403,11 +396,6 @@ pub(crate) fn established_actions(
 ) -> Arc<SessionLinkActions> {
     let actions = SessionLinkActions::new_generic(driver, params, TestClock::new())
         .expect("the heap has room");
-    // The engine's bound of what its receivers stage, which its sessions refuse to send past.
-    #[cfg(feature = "transport-fragmentation")]
-    actions.set_max_reassembly_bytes(
-        <TestLocks as crate::router_engine::RouterEngine>::REASSEMBLY_CHAIN_CAP,
-    );
     actions.enter_established();
     actions
 }

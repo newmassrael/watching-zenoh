@@ -1,6 +1,6 @@
 # Dial paths of the cooperative engine
 
-Status: reference, 2026-12-22.
+Status: reference, 2026-12-24.
 
 Every dial the cooperative engine (`wz-capi-coop`'s `CoopEngine`) makes, for the dial role's
 face and for a face attached later, goes through one call: `Core::begin_dial`
@@ -27,7 +27,8 @@ and what it waits for while the session is held.
 | `udp/` over lwIP | `LwipLinks` | no | binds a socket; `tcp/`, `tls/` unsupported |
 | `tcp/` over lwIP's raw API | `LwipTcpDial` in an `IpLinks` | no | SYN handed to lwIP, one poll per ask |
 | `udp/` over Zephyr | `ZephyrLinks` | no | binds a socket; `tcp/` unsupported |
-| `tcp/` over Zephyr sockets | `ZephyrIpLinks` (`ZephyrTcpDial`) | **yes** | blocking `connect`; see below |
+| `tcp/` over Zephyr sockets | `ZephyrIpLinks` (`ZephyrTcpDial`) | no | non-blocking connect, asked for writability |
+| `unixsock-stream/`, `vsock/` | `SockStreamLinks` (`SockDial`) | no | non-blocking connect, asked for writability |
 | in-memory pair | `MemoryLinks` (`wz-session-mcu`) | no | a pair of queues |
 
 No other link kind is dialled: `LinkProto` is `udp`, `tcp` and `tls` alone
@@ -38,7 +39,7 @@ are not covered here.
 ## 1. `tcp/` over host sockets
 
 `IpLinks::begin_initiator` (`crates/wz-runtime-coop/src/ip_stack.rs:543`) claims the link's buffers,
-begins the connect (`StreamDial::dial_started`: `PosixTcpSocket::connect_started`,
+begins the connect (`StreamDial::dial_for`: `PosixTcpSocket::connect_started`,
 `crates/wz-runtime-posix/src/stream.rs:93`; the Windows twin at
 `crates/wz-runtime-posix/src/windows/stream.rs:84`) and returns a `PendingStream`
 (`ip_stack.rs:625`) whose `poll` asks `StreamSocket::connected` (`stream.rs:349`): writability with
@@ -79,8 +80,8 @@ the stream took them. A fresh connection's send buffer takes a handshake flight 
 write does not wait in practice. The accepting end (`TlsListener::accept`, `stream.rs:728`) was
 already stepped one handshake step per accept and is unchanged.
 
-Tests: `crates/wz-tls-mbedtls/tests/dial_started.rs` (a silent peer leaves twenty asks under one
-second with the ClientHello sent; a peer that answers completes over several asks and the stream
+Tests: `crates/wz-tls-mbedtls/tests/dial_started.rs` (a silent peer is waited for by none of
+twenty asks, the ClientHello sent; a peer that answers completes over several asks and the stream
 then names it and carries bytes; a closed port is refused; an untrusted chain fails as the
 channel's error), `a_heap_tls_dial_is_begun_and_asked_never_waited_for` in `ip_stack.rs` (the
 begun dial answers nothing while the channel opens, holds and returns its buffers, never calls the
@@ -120,38 +121,47 @@ node's own loop, not this engine) still uses the waiting dial. Tests:
 `a_begun_dial_polls_lwip_once_for_each_ask_and_never_waits` and
 `a_begun_dial_to_a_port_nobody_listens_on_is_refused_by_a_later_ask` in `stream.rs`.
 
-## 5. Zephyr `tcp/`: still blocking
+## 5. Zephyr `tcp/`
 
-`ZephyrIpLinks` (`crates/wz-runtime-zephyr/src/links.rs`, the links of the pico C ABI's Zephyr host,
-`crates/wz-capi-pico/src/coop_host.rs:155`) dials `tcp/` with `ZephyrTcpDial`, which has no
-`dial_started`: the trait's default runs `ZephyrTcpSocket::connect`
-(`crates/wz-runtime-zephyr/src/stream.rs:99`), a blocking `connect` (`:112`) under the session, for
-as long as the stack takes to answer or give up the SYN. A `tls/` dial over it (`TlsDial` over
-`ZephyrTcpDial`) steps its handshake, but its connect waits the same way.
-
-Making it non-blocking takes three things that are missing (Zephyr's sources read at
-v4.4.0-6201-gdaad7c59b8e):
-
-1. `O_NONBLOCK` on the socket. Zephyr's `fcntl` is in `subsys/portability/posix/options/fd_mgmt.c`
-   (`POSIX_FD_MGMT`), which `POSIX_API` implies but `POSIX_NETWORKING` alone (the
-   `deploy/zephyr-app`, `zephyr-tls-loopback`, `zephyr-admin-loopback` images) does not bring, and
-   `zephyr-sys` declares neither `fcntl` nor `getsockopt`.
-2. Telling a connect under way from one refused at once. A non-blocking `connect` returns -1 for
-   both, and the reason is in `errno`, which this crate cannot read through the FFI (its module
-   doc says so).
-3. Asking a connect under way without a wait that is unsafe. Zephyr's `poll` for `POLLOUT` on a
-   native TCP socket waits on the connection's semaphore (`sockets_inet.c`,
-   `zsock_poll_prepare_ctx`: `net_tcp_conn_sem_get` while `NET_CONTEXT_CONNECTING`, else
-   `net_tcp_tx_sem_get`), and both read `ctx->tcp` without a check (`subsys/net/ip/tcp.c`). Whether
-   `ctx->tcp` is always set after a connect that failed at once was not established; reported
-   only after `SO_ERROR` (`ZSOCK_SO_ERROR`, 4) is read, which needs `getsockopt`.
-
-Until then a Zephyr image's `tcp/` dial holds the session for the connect; the redial wait is
-counted from the end of that connect, so the session is free between dials.
+`ZephyrIpLinks` (`crates/wz-runtime-zephyr/src/links.rs`, the links of the pico C ABI's Zephyr host)
+dials `tcp/` with `ZephyrTcpDial`, whose `dial_started` runs a non-blocking `connect` and leaves it
+under way (`ZephyrTcpSocket::connect_started`), and whose stream is asked for writability and then
+for `SO_ERROR` (`connect_ended`). A `tls/` dial over it (`TlsDial` over `ZephyrTcpDial`) steps its
+handshake over that connection.
 
 ## 6. The trait's default (`Dialled`)
 
 The default `begin_initiator` is used by `LwipLinks`, `ZephyrLinks` and
-`MemoryLinks`, whose opens bind a socket or a queue and do not wait, and by `ZephyrIpLinks` for
-`tcp/` (above). `IpLinks` itself falls back to `open_initiator` only for `udp/` (a bind) and for a
+`MemoryLinks`, whose opens bind a socket or a queue and do not wait. `IpLinks` itself falls back to `open_initiator` only for `udp/` (a bind) and for a
 protocol it does not carry, which is refused before any socket or buffer is taken.
+
+## 7. What the one stream dial still costs
+
+The retirement of `dial-in-flight` made every image that dials a stream hold the begin, the asks
+and the answer of a dial. Read by `scripts/size-verdict.sh` at `1182aaff38d` against `fbd8ca1c57c`:
+nostd +1,872, pdef +1,864 and api +2,296 bytes of flash, RAM 0 in each. The bodies that grew most
+in nostd, each a body to read again (row `DIAL-1` of the size register):
+
+| body | bytes | what it does |
+|------|-------|--------------|
+| the supervisor's answer of a dial (`LinkSupervisor`) | +909 | begins, asks, passes to the next address and places the answer or the refusal in the face's row |
+| `LinkShape::link` | +893 | writes the link of a `udp/` begin and of a stream's answer; part of it stood in `IpLinks::begin_by`, which lost 531 |
+| `Begun::begin_next` | +651 | begins at one address after another; part of it stood in `dial::begin`, which lost 339 |
+| `LinkDial::poll_in` | +346 | asks the socket for its answer and its names |
+| `Session::pump` | +325 | names the dial's answer in the session's wait |
+
+Two more are owed. A `LinkDial` keeps a copy of the `LinkShape` its links already hold, 104 bytes
+of the dial, which an answer handed the shape by its caller would not need. And pdef and api read
++1,464 and +1,896 against the main before, 400 less each: in pdef `Session::look` went from +63 to
++189 and the session's wait from +228 to +300, with no work found done twice in the source. That the
+compiler placed the calls elsewhere is a guess no disassembly has confirmed.
+
+`begin_next` stays in an image whose endpoints happen to name one address each. An endpoint is text
+the program hands at run time and a host's addresses are counted when it resolves, so no build
+knows the count; the walk over them is zenoh-pico's contract
+(`docs/size/steps/links-open.md` section 5.1). A build that states its endpoints are addresses alone
+could leave out the resolver and the walk, and the zenoh-pico preset states no such thing.
+
+The register's `LNK-4` (`docs/size/steps/links-pico.md` section 7) opens a link in its call, over a
+connect that blocks, and deletes bodies this dial is made of. As written it would have a step wait
+for a peer again, so it is to be taken only for an open that waits by its own contract.

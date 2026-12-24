@@ -32,8 +32,9 @@
 //! A program with both listeners — which is what upstream's own `z_info.c` is —
 //! sees that order in its output. Each listener is a row of the engine's face plane, written
 //! there where it stays (`Listeners`): the transport listeners' rows lie before the link
-//! listeners', and a change is told along the rows on an arrival and back along them on a
-//! departure, so the order is pico's whatever order the listeners were declared in.
+//! listeners', and a change is told the rows of one plane and then those of the other, the
+//! transport listeners' first on an arrival and the link listeners' first on a departure, so the
+//! order of the two is pico's whatever order the listeners were declared in.
 //!
 //! ## What a link reports is what PICO's link of that kind reports
 //!
@@ -106,7 +107,7 @@ use crate::abi::z_owned_string_t;
 use crate::bytes::{store_owned_string, Block, ByteBuf, NoRoom};
 use crate::ffi::{catch, guarded, CClosure};
 use crate::link_properties::pico_link_properties;
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::pubsub::{
     z_closure_drop_callback_t, z_sample_kind_t, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
@@ -2134,13 +2135,13 @@ pub struct z_info_links_options_t {
 }
 
 /// The defaults [`z_info_links_options_default`] writes: every transport's links.
-static INFO_LINKS_DEFAULTS: Defaults = Defaults::of::<z_info_links_options_t>(&[]);
+const INFO_LINKS_DEFAULTS: Defaults = defaults!(z_info_links_options_t);
 
 /// Default `z_info_links` options (pico `z_info_links_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_info_links_options_default(options: *mut z_info_links_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &INFO_LINKS_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), INFO_LINKS_DEFAULTS) };
 }
 
 /// Take the transport filter out of an options' moved transport, releasing the
@@ -2238,8 +2239,7 @@ pub struct z_link_events_listener_options_t {
 }
 
 /// The defaults [`z_transport_events_listener_options_default`] writes: no history.
-static TRANSPORT_EVENTS_DEFAULTS: Defaults =
-    Defaults::of::<z_transport_events_listener_options_t>(&[]);
+const TRANSPORT_EVENTS_DEFAULTS: Defaults = defaults!(z_transport_events_listener_options_t);
 
 /// Default transport listener options (pico
 /// `z_transport_events_listener_options_default`).
@@ -2248,11 +2248,11 @@ pub unsafe extern "C" fn z_transport_events_listener_options_default(
     options: *mut z_transport_events_listener_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &TRANSPORT_EVENTS_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), TRANSPORT_EVENTS_DEFAULTS) };
 }
 
 /// The defaults [`z_link_events_listener_options_default`] writes: no history, every transport.
-static LINK_EVENTS_DEFAULTS: Defaults = Defaults::of::<z_link_events_listener_options_t>(&[]);
+const LINK_EVENTS_DEFAULTS: Defaults = defaults!(z_link_events_listener_options_t);
 
 /// Default link listener options (pico `z_link_events_listener_options_default`).
 #[no_mangle]
@@ -2260,7 +2260,7 @@ pub unsafe extern "C" fn z_link_events_listener_options_default(
     options: *mut z_link_events_listener_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &LINK_EVENTS_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), LINK_EVENTS_DEFAULTS) };
 }
 
 #[cfg(test)]
@@ -2276,13 +2276,13 @@ mod option_default_tests {
         let zero = |bytes: std::vec::Vec<u8>| bytes.iter().all(|byte| *byte == 0);
         // SAFETY: each door fills a struct of its own type.
         unsafe {
-            assert!(zero(defaulted(&INFO_LINKS_DEFAULTS, |at| {
+            assert!(zero(defaulted(INFO_LINKS_DEFAULTS, |at| {
                 z_info_links_options_default(at.cast());
             })));
-            assert!(zero(defaulted(&TRANSPORT_EVENTS_DEFAULTS, |at| {
+            assert!(zero(defaulted(TRANSPORT_EVENTS_DEFAULTS, |at| {
                 z_transport_events_listener_options_default(at.cast());
             })));
-            assert!(zero(defaulted(&LINK_EVENTS_DEFAULTS, |at| {
+            assert!(zero(defaulted(LINK_EVENTS_DEFAULTS, |at| {
                 z_link_events_listener_options_default(at.cast());
             })));
         }
@@ -2421,6 +2421,7 @@ pub unsafe extern "C" fn z_declare_transport_events_listener(
 ) -> ZResult {
     crate::door::declare(
         &TRANSPORT_LISTENER,
+        crate::door::Moves::Written(declare_transport_listener_row),
         zs,
         listener.cast(),
         core::ptr::null(),
@@ -2440,6 +2441,7 @@ pub unsafe extern "C" fn z_declare_background_transport_events_listener(
 ) -> ZResult {
     crate::door::declare(
         &BACKGROUND_TRANSPORT_LISTENER,
+        crate::door::Moves::Written(declare_transport_listener_row),
         zs,
         core::ptr::null_mut(),
         core::ptr::null(),
@@ -2465,6 +2467,7 @@ pub unsafe extern "C" fn z_declare_link_events_listener(
 ) -> ZResult {
     crate::door::declare(
         &LINK_LISTENER,
+        crate::door::Moves::Written(declare_link_listener_row),
         zs,
         listener.cast(),
         core::ptr::null(),
@@ -2484,6 +2487,7 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 ) -> ZResult {
     crate::door::declare(
         &BACKGROUND_LINK_LISTENER,
+        crate::door::Moves::Written(declare_link_listener_row),
         zs,
         core::ptr::null_mut(),
         core::ptr::null(),
@@ -2496,7 +2500,7 @@ pub unsafe extern "C" fn z_declare_background_link_events_listener(
 static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_transport_listener_row),
+    declare: crate::door::Declare::Written,
     background: false,
 };
 
@@ -2504,7 +2508,7 @@ static TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_transport_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_transport_listener_row),
+    declare: crate::door::Declare::Written,
     background: true,
 };
 
@@ -2513,7 +2517,7 @@ static BACKGROUND_TRANSPORT_LISTENER: crate::door::DeclareRow = crate::door::Dec
 static ZEXT_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_zext_link_listener_row),
+    declare: crate::door::Declare::Written,
     background: false,
 };
 
@@ -2542,6 +2546,7 @@ pub unsafe extern "C" fn zext_declare_link_events_listener(
 ) -> ZResult {
     crate::door::declare(
         &ZEXT_LINK_LISTENER,
+        crate::door::Moves::Written(declare_zext_link_listener_row),
         zs,
         listener.cast(),
         core::ptr::null(),
@@ -2554,7 +2559,7 @@ pub unsafe extern "C" fn zext_declare_link_events_listener(
 static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_link_listener_row),
+    declare: crate::door::Declare::Written,
     background: false,
 };
 
@@ -2562,7 +2567,7 @@ static LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
 static BACKGROUND_LINK_LISTENER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_link_events_listener_t>(),
-    declare: crate::door::Declare::Written(declare_link_listener_row),
+    declare: crate::door::Declare::Written,
     background: true,
 };
 
@@ -2590,7 +2595,7 @@ unsafe fn write_handle(out: *mut c_void, engine: &crate::session::EngineHold, id
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for a transport event closure and options.
-unsafe fn declare_transport_listener_row(
+pub(crate) unsafe fn declare_transport_listener_row(
     zs: *const z_loaned_session_t,
     _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut c_void,
@@ -2655,7 +2660,7 @@ unsafe fn link_listener_asks(
 ///
 /// # Safety
 /// As [`crate::door::declare`]'s, for a link event closure and options.
-unsafe fn declare_link_listener_row(
+pub(crate) unsafe fn declare_link_listener_row(
     zs: *const z_loaned_session_t,
     _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut c_void,
@@ -2695,7 +2700,7 @@ unsafe fn declare_link_listener_row(
 /// # Safety
 /// As [`crate::door::declare`]'s, for wz's link event closure and pico's link options.
 #[cfg(feature = "link-event-cause")]
-unsafe fn declare_zext_link_listener_row(
+pub(crate) unsafe fn declare_zext_link_listener_row(
     zs: *const z_loaned_session_t,
     _keyexpr: *const crate::abi::z_loaned_keyexpr_t,
     callback: *mut c_void,

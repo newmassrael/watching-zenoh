@@ -155,15 +155,17 @@ An entity's record pays both as a key's does.
 |---|---:|---:|---:|---:|---:|---|
 | A | 260 | 260 | 260 | 130 | 130 | kept |
 | B | 800 | 700 | 950 | 430 | 270 | DRX-4 |
-| C | 160 | 160 | 160 | 80 | 80 | DRX-2b |
+| C | 306 | 306 | 306 | 144 | 144 | DRX-2b (5.1) |
 | D | 1,670 | 1,519 | 778 | 554 | 275 | DRX-2 |
 | E | 0 | 0 | 0 | 0 | 0 | DRX-1, measured (5) |
-| **sum (E)** | **2,890** | **2,639** | **2,148** | **1,194** | **755** | |
+| **sum (E)** | **3,036** | **2,785** | **2,294** | **1,258** | **819** | |
 | now (D) | 5,230.5 | 4,926 | 4,531 | 1,762 | 1,246 | |
 
 D is 112 less in each case: each holds one key's record, and DRX-2 ends it at its alias. D keeps what the
-alias table's bind or unbind costs, at most 446 and 235 (D), and about 40 around it. C is 80 a record,
-whatever the record is but a token: DRX-2b takes the 101 of 5.1 from each of the two.
+alias table's bind or unbind costs, at most 446 and 235 (D), and about 40 around it. C goes down by 37 for a
+key's record and by 17 for an entity's, counted in 5.1. It was written here as 80 a record, by an estimate no
+count bore out; what stays of it is the face's lookup, the two calls and the end of the hold. The 20 of the
+key's 37 that lies in `dispatch_declare_record` is counted in this row, not in D's.
 
 E is zero because no record of the five cases meets a filter (5). Where a record meets one, every
 filter is still judged again; no case of the cell measures that.
@@ -191,29 +193,15 @@ Its bytes, `213a87102fc` against the same base (M; the commits after it change n
 pdef +112, api +48 and ship +80 of flash, RAM +0 in all four. DRX-2, which takes the arm out again, has
 the 112 to pay back.
 
+DRX-1 and DRX-2 together, `f23facc4d5d` against `28cedd45878` (M): nostd +16, pdef +64, api +32 and
+ship +80, RAM +0 in all four. So DRX-2 is 0, -48, -16 and 0 (D). What is left is in
+`dispatch_declare_record` alone.
+
 **Stage E is gone from all five cases, not from three.** decl/sub and undecl/sub fell as much as
 decl/qbl, where no filter is met. So the subscriber's record of those cases meets no filter
 either: the key's record alone had the filters judged again (5.2).
 
-What is left to come, with the targets of section 4 (E):
-
-| | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
-|---|---:|---:|---:|---:|---:|
-| 1. with DRX-1 and every target of A to D | 8,935 | 8,717 | 8,195 | 5,738 | 5,308 |
-| its margin under the reference | -697 | 287 | -615 | -1,107 | -1,767 |
-| 2. and one-read 4 and 5 and rxs-L1 (-1,912) | 7,023 | 6,805 | 6,283 | 3,826 | 3,396 |
-| its margin under the reference | 1,215 | 2,199 | 1,297 | 805 | 145 |
-| the wake's half may cost at most | 5,348 | 6,365 | 5,432 | 3,437 | 2,786 |
-
-A margin over zero is a win.
-
-- **This lane alone wins decl/qbl**, and no other of the five. Without DRX-4 it is 8,979, 25 under:
-  too little to call won on estimates.
-- Line 2 is the estimate from before IDLE-1. 5.1 replaces it for undecl/pub; the other four cells
-  were not counted again.
-- -1,912 is `rx-session.md`'s estimate for receive/8: -1,362 of the turn and -550 of the link's
-  read. Those are the receiving session's and the link's lanes', and it is not measured. With it and
-  DRX-1 alone four cells win: 7,651, 7,379, 6,953 and 4,183. undecl/pub does not.
+What is left to come is 5.3's table, item by item.
 
 **Where decl/sub and decl/qbl part.** wz pays 271.5 more for the subscriber (M), and the reference 766
 less. Of the 271.5 the read is 153.5, of which the text check is 114.5 at most, the tables are 151, and
@@ -221,34 +209,41 @@ the wake's half is 33 the other way (D). The text check is work wz keeps. The 15
 write filters and the relation with one, asked once, and the undeclaration takes the answer the row kept.
 Neither is a body to delete. What is left to delete lies in both cases alike: the hand (DRX-2b).
 
-### 5.1 undecl/pub is not proved
+### 5.1 DRX-2b, counted before the step
 
-| undecl/pub | whose | takes | total | margin |
-|---|---|---:|---:|---:|
-| with DRX-1 (M) | this lane | | 5,588 | -2,047 |
-| IDLE-1, a step that finds nothing ends at one word, at 325 (E) | receiving session | 843 | 4,745 | -1,204 |
-| DRX-2 and DRX-2b (E) | this lane | 213 | 4,532 | -991 |
-| one-read 4, rxs-L1, rxs-L2 (E) | receiving session, link | 742 | 3,790 | -249 |
-| one-read 5, on the step that has work (E) | receiving session | 690 | 3,100 | 441 |
+The first estimate, 101 a record, was wrong. The hand's own path was read in the image of `b0f5fe2c608`
+(pdef, one thread), instruction by instruction (D). What goes, for a record that is no token:
 
-The margin is 12% of the reference. The cell is won though the four estimates together, 2,488, fall
-17% short, and lost at 18%. All but DRX-1 is estimated, so it is not written down as won. Three things
-the table does not hold:
+| what goes | where | a key's record | an entity's |
+|---|---|---:|---:|
+| the room of a token, written and its answer read | `DirectSink::declare` | 9 | 9 |
+| the kind asked before the token is read | `lend_token` | 5 | 5 |
+| the places beside the face, copied twice, 40 bytes each | `FaceSets::split_with` | 11 | 11 |
+| the session's own key space, lent for a key declared under no id | `SubscriberPeer::take_declare` | 20 (E) | 0 |
+| what comes in: the kind read by the sink, the room asked for | | -8 | -8 |
+| **together** | | **37** | **17** |
 
-- The operation holds one step that finds nothing, 1,168 now (M). IDLE-1 is what brings it to 325.
-- The link's 742 is taken at what a received sample pays. A declaration reads two units here, not one.
-- `rxs-4a-1223` measured 116 more a received sample than main (M). Unless a later step gives that
-  back, it comes off the margin.
+The kind is not handed on to `dispatch_declare_record`. It is one byte of the body, which that function
+compares once whatever else it asks, so an argument is one compare more, read in the nostd code of a first
+form that had one (D).
 
-DRX-4 would take 67 more, and waits for SCE. This lane's 213 is these two:
+By item (E), from what DRX-2 measured. A two-record item holds one of each:
 
-- **DRX-2, 112.** `dispatch_declare_record` ran the token's plane, the id spaces and the remote
-  table's match after the alias was unbound. None has work for a key's record. D goes from 387 to 275.
-- **DRX-2b, 101.** `DirectSink::declare` builds a `TokenRoom` (a key's row and the token's news) for
-  every Declare, and reads its answer after. A key's record is no token. C goes from 181 to 80.
+| | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
+|---|---:|---:|---:|---:|---:|
+| records of a key, of an entity | 1, 1 | 1, 1 | 1, 1 | 1, 0 | 1, 0 |
+| DRX-2b | -54 | -54 | -54 | -37 | -37 |
 
-No other body was found in the record's half. What stays of it is the walk (130), the read (270) and
-the unbind (at most 235): 635 with no hand at all, against zenoh-pico's 751 for its whole half.
+- The copies are not a Declare's alone: each record handed to the tables under its face's lookup makes
+  them, so what a put or a query receives loses them too.
+- A declared key's scope says no space on the wire, so the own space is still lent where the scope is
+  an id. The cases declare their keys spelt out.
+- IDLE-1 takes nothing of this: it changes the wait and the step, not the hand of a record.
+
+**Its bytes.** DRX-1 and DRX-2 left `dispatch_declare_record` 16, 64, 32 and 80 larger (nostd, pdef, api,
+ship). This step is to give that back: the kind asked in `lend_token` and the copies go from the images that
+hold a token's plane or a second face. An image with neither, nostd, has only the test of a key's scope to
+gain, and no copy to lose.
 
 ### 5.2 Which let-go judges the filters
 
@@ -275,6 +270,301 @@ moved: the call finds its inputs as they were and returns. One call would do. Th
 due its own memo. A test of the inputs before the call would be the memo's second comparison, which
 LG-1 deletes, so it is not a step here.
 
+### 5.3 What closes the replacement: each item, on one base
+
+The replacement is finished when each of these five items costs no more than the reference, not when
+their sum does. Every figure of the rows marked M is the measuring lane's; an item is all the
+session's thread does in it. A figure over zero is what wz still pays more.
+
+| | decl/sub | decl/qbl | undecl/sub | decl/pub | undecl/pub |
+|---|---:|---:|---:|---:|---:|
+| reference (M) | 8,409 | 9,184 | 7,778 | 4,757 | 3,658 |
+| main `36bbdf6af4a`, with DRX-2 (M) | 9,505 | 9,206 | 8,808 | 6,045 | 5,541 |
+| with rxs-4a and DRX-2b (M, `b08ca365415`) | 9,529 | 9,232 | 8,845 | 6,070 | 5,576 |
+| what DRX-5 took (M) | -74 | -74 | -74 | -37 | -37 |
+| **with DRX-5 (M, `ebba9e0170a`)** | **9,455** | **9,158** | **8,771** | **6,033** | **5,539** |
+| what IDLE-1 took over rxs-4a (M) | -1,113 | -1,113 | -1,113 | -969 | -969 |
+| both (D) | 8,342 | 8,045 | 7,658 | 5,064 | 4,570 |
+| **over the reference (D)** | **-67** | **-1,139** | **-120** | **+307** | **+912** |
+| rxs-L1, the ring straight (E, section 9) | -137 | -137 | -137 | -95 | -95 |
+| after it (E) | -204 | -1,276 | -257 | +212 | +817 |
+| the receive's wait replaced, one-read 4 and 5 in it (E) | not counted | not counted | not counted | -881 | -881 |
+| after it (E) | -204 | -1,276 | -257 | -669 | -64 |
+| DRX-4, the Declare read straight (E) | -315 | -262 | -358 | -144 | -67 |
+| **at the end (E)** | **-519** | **-1,538** | **-615** | **-813** | **-131** |
+
+- **decl/sub, decl/qbl and undecl/sub are won once IDLE-1 and this branch are on one main (D).** None is
+  counted won before that main is measured. Main has since grown by 29 to 35 in these items, which
+  decl/sub's 67 has to bear.
+- **undecl/pub is lost by 912 then.** The rows still to come are 1,043, every one of them estimated, so their
+  sum wins it by 131. It is lost if they come out an eighth short, and is not counted won before.
+- **undecl/pub's reference is 3,658, what each time after the first costs.** The first costs it 9,154: a
+  matching of declarations put off until then runs inside it. A mean over a run's few holds that once, and
+  falls as the run grows. wz pays the same each time.
+- **decl/pub is won by the same replacement.** rxs-L1 and DRX-4 come to 239 against 307: without the wait's
+  replacement it is not won.
+- The replacement's 881 is its own lane's count of what each body is left with, in an item of one record:
+
+| body | now (M, `3477be82033`) | after (E) |
+|---|---:|---:|
+| `step_asks` | 510 | 300 |
+| `row_turn` | 326 | 200 |
+| `pump` | 242 | 130 |
+| `OnUnit`'s call | 231 | 60 |
+| `zext_session_step` | 200 | 170 |
+| the closure of `step_reported` | 183 | 130 |
+| `walk_read` | 119 | 60 |
+| `rows_due_us` | 78 | 0 |
+| `take_held` | 62 | 20 |
+| sum | 1,951 | 1,070 |
+
+- `look_of` 48, `placed_wait` 44 and the core's guard 40 fall too, by an amount its lane has not read; none
+  of it is in the 881. That `rows_due_us` goes whole on the application's own link is to be measured.
+- No step names these: `receive` 241, `stream_try_read` 112, `received_meta` 108, `read_direct` 96,
+  `zext_transport_received` 58, `now_us` 42, `delivers_here` 40. 9.3 sets them beside the reference.
+- An item here reads 35 to 63 more than the difference of two run lengths that sections 1 and 5 take, and
+  the reference's 117 to 198 more. A saving moves from one to the other; a total does not.
+- That IDLE-1 adds to the steps of this lane is taken, not measured: they change what runs for a record, it
+  the step and the wait.
+- DRX-2b took 46, 44, 32, 46 and 36 (M) and rxs-4a beside it cost 74 to 76 (M): `seat_wait` 42 to 44 and
+  `pump` 32, the bodies IDLE-1 replaces.
+- DRX-2b's functions (M): `bind_alias` -39, `lend_ref` -20, `place` -15, `dispatch_declare_record` +25 to +27.
+  In the pdef image nothing new is written into the last: `bind_alias` lies in it before the step and after,
+  and the whole of it counts 1 less on a declared key and 1 more on an undeclared one (D). So the 39 and
+  the 25 may be one body told under two names, which the measured image has yet to say.
+
+**Side by side, by role.** Each function's own instructions, put to one role by its name (D from the measured
+runs; wz with IDLE-1 added; the simulator's own left out). They read 45 to 63 under wz's totals above and
+117 to 198 under the reference's. zenoh-pico is the simulator's, for reading and not for judging.
+
+| item | side | the link's read | the wait and the turn | the record read | the tables |
+|---|---|---:|---:|---:|---:|
+| undecl/pub | wz | 1,297 | 2,061 | 539 | 401 |
+| | reference, after the first | 889 | 1,048 | 863 | 245 |
+| | zenoh-pico | 266 | 427 | 520 | 302 |
+| decl/pub | wz | 1,297 | 2,081 | 627 | 787 |
+| | reference | 982 | 1,048 | 1,375 | 701 |
+| | zenoh-pico | 268 | 427 | 858 | 197 |
+| undecl/sub | wz | 1,753 | 2,827 | 1,616 | 1,076 |
+| | reference | 1,588 | 2,430 | 2,278 | 473 |
+| | zenoh-pico | 392 | 448 | 1,291 | 884 |
+| decl/sub | wz | 1,753 | 2,902 | 1,187 | 2,114 |
+| | reference | 1,385 | 2,473 | 2,469 | 1,229 |
+| | zenoh-pico | 487 | 448 | 1,708 | 749 |
+
+What wz alone does, in an item of one record (M, IDLE-1's image):
+
+- the wait and the turn: `step_asks` 510, `OnUnit`'s call 231, `rows_due_us` 78, `look_of` 48, `placed_wait` 44. A
+  step is taken once more after the one that read, and what is due is asked by one body after another;
+- the link: `take_into` 79, `RxRing::push` 63 and one block copy. What came is moved twice (section 9).
+
+**Why the two kinds of item lose apart.** By layer, wz less the reference, on the image of section 1 (D, by
+function):
+
+| layer | decl/sub | undecl/sub | decl/pub | undecl/pub |
+|---|---:|---:|---:|---:|
+| the link's read | 1,094 | 865 | 651 | 682 |
+| the turn and the dispatch | 84 | 39 | 1,240 | 1,380 |
+| the tables and the verdicts | 2,615 | 2,827 | 417 | 776 |
+| the rest | 88 | 117 | 74 | 126 |
+
+- **A publisher's item loses in the turn.** It is one record, and wz pays a whole step for it, and one more
+  step that finds nothing. The reference's own dispatch grows by about 1,800 from one record to two, and wz's by
+  650. So the same turn that loses 1,240 on one record breaks even on two.
+- **A subscriber's item loses in the link and the tables.** It reads two units, and its key and its entity each
+  went through the tables. DRX-1 and DRX-2 took 1,825 of the tables' part, and the link's part is rxs-L1's.
+- **In undecl/pub the record's half is not what is left.** Reading the record costs wz less than the reference in
+  all four items. The turn and the wait hold 1,013 of what undecl/pub is over and 1,033 of decl/pub's.
+- The sixth received item, undecl/qbl, is won: 8,920.5 against 14,529.2.
+- **The declaring side loses no item.** The session that declares a subscriber or a queryable is the
+  one that receives a publisher, and the other way round, so the losing decl/sub, decl/qbl and
+  undecl/sub are received ones. The six declaring items cost 0.38 to 0.76 of the reference.
+
+### 5.4 What is still there to delete in the record's half
+
+The four bodies of undecl/pub's half, 622 of its own instructions (M): `lend_view` 201,
+`dispatch_declare_record` 161, `declare` 133, `walk_lent` 127. Read line by line on a key's undeclaration:
+the first in the nostd image of `f5fc51f74d7`, the next two in the pdef image of `b0f5fe2c608` (D). What
+the counts do not hold is said in the row.
+
+| what goes | where | its instructions | its bytes | how |
+|---|---|---:|---:|---|
+| the whole view copied once more after it is read, 168 bytes | `lend_where_read`, by `read_with`'s value | 7, and 30 in the C library's copy (M) | 24 | **DRX-5**: `read_into_with`, which the codec has already |
+| the planes asked of a key's record | `dispatch_declare_record` | 101 (M) | in DRX-2 | landed |
+| the own key space lent for an undeclared key | `take_declare` | 20 (E) | in DRX-2b | DRX-2b |
+| a token's room, its kind asked again, the places beside a face copied twice | `declare`, `split_with` | 25, less 8 that come in | in DRX-2b | DRX-2b |
+| the chain hook put on the cursor and taken off, the view's default made and written over | `lend_view` | in DRX-4's 67 | not counted | DRX-4 |
+
+- **DRX-5 is the one deletion this reading found**, 37 a record, so 74 in an item of two (M). It does not wait
+  for SCE. DRX-4 writes the same read again: whether its 67 held a part of these 37 was not counted when
+  it was estimated, so its rows in 5.3 may hold up to 37 a record too much.
+- Not a deletion: the face looked up again for each record (`split_mut` 20, and about 13 around it), since
+  the lock is let go of between two of them; the row taken out of the sorted column of aliases
+  (`place_of_id`, a block move); the release of the alias's text.
+- No other body of the four is a second copy of a work done elsewhere. With DRX-5 in, undecl/pub's end
+  is 87 under (E): still planned as lost.
+
+### 5.5 The chain's stack
+
+A Declare taken is one of the five chains that write the receive thread's third page
+(`listener-face-at-open.md` 8.14): 9,816 B deep where two pages are 8,192, so 1,624 are to go. That
+note's frames are of its own release build; the ones below are read off the size images' code, by what
+each function takes at its entry with its return address, and tell what a step moves:
+
+| frame, B | `lend_view` of a Declare: nostd | pdef | api | `DirectSink::declare`: pdef | api |
+|---|---:|---:|---:|---:|---:|
+| main `4b5e47a8740` | 608 | 592 | 592 | 1,168 | 1,184 |
+| with DRX-2b and DRX-5 | 480 | 480 | 480 | 1,152 | 1,168 |
+| with DRX-6 too (M, `57ad526f25a`) | 480 | 480 | 480 | 896 | 912 |
+| with DRX-7's first form too (M, `13ab1cfc0e5`) | 480 | 480 | 480 | 576 | 592 |
+| with DRX-7 as it is (M, `9cadd7cd0dd`) | 480 | 480 | 480 | 160 | 160 |
+
+DRX-6 against main `399f0a003b8`, bytes of the images (M): nostd 0, pdef -128, api +96, RAM 0 in each. All of
+it is the one body `DirectSink::declare`; no other frame of the chain moved. With DRX-7's first form against the
+same main: nostd 0, pdef +32, api +112, RAM 0, so that form alone was +160 in pdef, past its estimate, and +16 in
+api.
+
+**DRX-7 as it is, against main `673a74dc849` (M):** nostd 0, pdef +112, api +80, all of it text, RAM 0 in each. The
+one body of 1,548 is gone; `lend_token` 627, `hand_token` 245, `hand_peer_token` 227 and `declare_token` 178 stand in
+its place beside a `declare` of about 230, and `lend_view` of a Declare holds the choice between them, +200 in api
+and +246 in pdef.
+
+**Every Declare is shallower for it, a token's too (M, the same frames in pdef and api).** Down to the end of
+`dispatch_declare_record`:
+
+| a Declare of | main | DRX-7 as it is |
+|---|---|---|
+| anything but a token | `declare` 912, the planes 640: 1,552 | `declare` 160, the planes 640: 800 |
+| a token | the same | `declare_token` 336, `declare` 160, the planes 640: 1,136 |
+
+The first form was deeper for a token, 1,216 and 1,232 to the end of `declare`. What a token's reading takes, 480 in
+`lend_token`, is left before the planes are entered, and its hands, 208 and 160, stand under `declare_token` alone.
+
+- **What stood twice in `lend_view` was the view**, returned by the codec's read and copied to be handed.
+  DRX-5 leaves one, of 168 B.
+- **What stands twice in `declare` is a token's key.** `TokenRoom` holds a key for a token that answers a
+  get and another in the news of one that does not, each of `MAX_KEYEXPR_BYTES`, and a token is one
+  or the other. Every Declare's hand has both on its frame, though only a token's fills one. DRX-6 leaves
+  the news's.
+- `walk_lent` is the receive lane's to write again, and no step of this note changes it.
+- **Read again by unwinding on main `399f0a003b8` (M, that note's run, a subscriber and a queryable declared):**
+  `walk_lent` 1,056, `lend_view` 528, `declare` 1,232, which ends 9,312 B deep, its callees not counted. The unwinder
+  tells where a function's own frame ends, so each size is read against its caller's.
+- **What is left (D, of that note's first frames).** 6,864 B of the 9,816 lie above `walk_lent`, so `walk_lent` and all
+  below it have 1,328 B; they take 2,952. DRX-2b, DRX-5 and DRX-6 take about 400 of it (E, off the size
+  images), so about 1,220 stay to go.
+- **The largest is `walk_lent`**: 1,064 B in that note's build and 256 in the pdef image. At 256 about 420 would
+  stay (E): these steps do not bring the chain under by themselves.
+- **Above `walk_lent` 352 B more go (E)** with the walk's hand that stood three times in `walk_read`, which is
+  the listener's lane's (`AO-rx-stack`). About 870 stay then, and about 60 with `walk_lent` at 256.
+- `dispatch_declare_record`, 624 B in the pdef image, holds a key's room too, 264 B: where a key named by an
+  alias and a suffix is composed (`remote.rs`'s `composed`) before the row's block is made and it is copied in.
+- **The slots of that build's code (M, by the source line that writes each; before these steps):**
+
+  | body | its frame | what stands there and is no part of a Declare that names no token |
+  |---|---:|---|
+  | `walk_lent` | 1,064 | the hand of a repeated Push, inlined from `push/repeats.rs` and the ABI's callbacks: about 660 |
+  | `DirectSink::declare` | 1,208 | the token's room, 560, and the answer a token is handed to a get as, about 200 |
+  | `lend_view` of a Declare | 616 | the second view, taken by DRX-5 |
+
+- **So DRX-7 gives a token's Declare a frame of its own.** `declare` was to be about 450 after it (E: 1,208 less 560
+  and 200); the size images read 160.
+- **The hand of a repeated Push is the receive lane's**, whose walk it is in. Out of line it leaves `walk_lent`
+  about 400 (E), and costs a repeated Push a call.
+- What the chain comes to, over two pages (E: 6,512 above it, then `walk_lent`, `lend_view` 504, `declare` 450):
+
+  | a Declare of | below `declare` | with `walk_lent` 1,064 | with it 400 |
+  |---|---:|---:|---:|
+  | a Final, which the chain above was read of | 64 | +402 | **-262** |
+  | a subscriber or a queryable, through the plane's `dispatch_declare_record` | 624 and its callees | +962 | +298 |
+
+- **A plane's Declare is deeper than the chain that was read**, which had none come in. Under two pages it
+  needs about 300 more, of `dispatch_declare_record`'s 624 or of what lies above the walk.
+- **The first of it to look at is the room a key is composed in, 264 (D).** The data path composes in its policy's
+  room; a declaration composes in the session's one room, which its observer keeps (5.7).
+- The page comes back only with the other four chains, so no step here is counted as RAM.
+
+### 5.6 The same frames where one thread does it all
+
+In the build of one thread, session 1's peak in the reference is 2,952 B. The stage of a declare and of a
+recover is 4,232 B deep on main `23e56125455` (M, the measuring lane's chain), and 2,400 of it are three
+bodies of this row, so the other 1,832 are not this row's. **More than 1,280 B are to go**, or the three may
+hold less than 1,120. This is a condition of the row's end beside the instructions.
+
+| body | its frame (M) | why it is large (D, by the line that writes each slot, 5.5) | what goes (E) |
+|---|---:|---|---:|
+| `DirectSink::declare` | 1,216 | a token's room, with the text of its key twice, and the hand of a token are made here for every Declare | 256 by DRX-6; about 500 more with neither room nor hand here |
+| `dispatch_declare_record` | 704 | a key named by an alias and a suffix is composed here, and then copied into its row | 264 |
+| `lend_view` of a Declare | 480 | the view the codec reads, 168 B, is made here and lent; its second copy went with DRX-5 | not read past the view |
+
+- **What is named comes to about 1,020 and is short by about 260.** The rest is to be found in what
+  `lend_view` holds beside the view and in the 440 of `dispatch_declare_record` that are no key.
+- All three are the one fault: a value is made in the frame of a body every Declare passes, for the few that
+  use it, or on its way to the place it is kept in.
+
+### 5.7 The room a key is composed in, lent by its type
+
+A key named by an alias and a suffix is composed before it is matched or kept. The frame of
+`dispatch_declare_record` had 264 B for it under every Declare, and the pooled forms had a session's room
+beside it: a cell with a mark, read through a pointer, that a hold marked and unmarked as it went.
+
+**The room is now the last field of the session's observer**, `room: P::Compose`, of the type its policy names:
+
+| the policy's room | what it is | the frame beside it |
+|---|---|---|
+| a composed row (`ComposeInline`) | the session's one place | `NoFrame`, of no bytes |
+| `ComposeInFrame`, of no bytes | none | a `KeyexprBuf`, as before |
+
+`ComposeRoom::buffer` borrows both by `&mut` and answers the `KeyexprOut` a key is composed in. So a second
+composition in one record does not compile, and the mark, its debug assertion and the pointer are deleted. It
+is last, so no field a Push reads moves.
+
+**Do two reading threads want it at once? No.** Twelve bodies resolve a key in the many-thread library (M,
+`cbb475cae40`). Three took the session's room: a key's declaration under an alias, `read_link_interest` and
+`read_link_interest_once`. All three run under the session's hold with the tables by `&mut`. A Push composes in the row
+of the frame that reads it, a Request in `keep_request`'s and a Reply in `hand_reply`'s.
+
+**What taking the room cost** (counted off the machine code of `3d42cc1a496`, not off a run):
+
+| the path | took it | instructions |
+|---|---|---:|
+| a Push | no; it made an empty hold and looked at it as it left | 4 |
+| a key declared under an alias | yes | about 7 |
+| an Interest | yes | about 7 |
+| an entity's Declare | no; it had its own `KeyexprBuf` | 0 |
+
+The mark is neither read nor written now, and no hold is made or let go. A run of it is not measured yet. Two more
+things go in the same step:
+
+- A token was looked up among the gets once to choose its place and again to be admitted, by two bodies. One
+  body admits it at the place the lookup answered, so `admit_own_token` and `admit_routed_token` are one.
+- A Declare was read under a hold that was then moved to where the read keeps it. It is read where the hold is
+  taken to: 7 fewer for a Declare (counted off the code).
+
+**The frames** (M, the size images of `c770730130f` over main `377c806f10f`; pdef and api read the same):
+
+| body | before | after |
+|---|---:|---:|
+| `dispatch_declare_record` | 640 | **432** |
+| the same where every row stands in the image | 528 | **272** |
+| `DirectSink::declare` | 160 | 192 |
+| `DirectSink::declare_token` | 336 | 368 |
+| `lend_view` of a Declare | 480 | 480 |
+| down to the end of a Declare's planes | 1,280 | **1,104** |
+| the same for a token's | 1,616 | **1,472** |
+
+- `declare` and `declare_token` hold 32 more each: the hold is kept where it was taken.
+- **The three images** (M): pdef -560 B and api -416 of text, so the 112 and 80 of DRX-7 are paid back; static
+  RAM 0 in each.
+- **The image of static rows alone is 16 B of text more**, all of it where the next body starts. `lend_view` has the
+  same 686 instructions and is 2 B more: the compiler took `r12` for a base in place of `r15`, a byte longer to write in
+  each of two. `dispatch_declare_record` is 2 B less and has 301 instructions for 299: the room's address is made at its
+  start for every record, and kept over two of its calls, where the places it stood in the frame were made as needed.
+
+**Can `hand_token` and `hand_peer_token` be one?** Not to a gain. They share what every body ends with and nothing
+else, and `hand_peer_token` has a second caller, the let-go of a lost link's tokens. One body would save about 20 B
+(E). What was written twice between them was a lookup and a copy of the snapshot's claim, and those are deleted.
+
 ## 6. Steps
 
 Each deletes the path it replaces, adds no field, and lands on its own.
@@ -288,9 +578,32 @@ the two readers in the wake's half. Measured (5): -2,563, -2,566 and -2,570 in t
 switch does. No declaration plane is handed it, and DRX-1's arm in the remote table goes with its
 test. What the record says of the Interest it answers is read before the return. Stage D.
 
-**DRX-2b. A Declare is handed by its kind once.** `DirectSink::declare` makes a `TokenRoom` for a token's
-record alone, and any other goes to its own table: `DeclKind::named_by` is not read in `lend_token` and
-again in `declarations_of_record`. Stage C. After `rxs-4a-1223`, which changes the same body.
+**DRX-2b. A token's room for a token's record alone.** `DirectSink::declare` reads the kind and makes a
+`TokenRoom` for a token's record alone, and `lend_token` is called for such a one alone. The places
+beside a face are read where its lookup answers them, and the session's own key space is lent for a key
+declared under an id alone. Stage C. Over `rxs-4a-1223`, which changes the same body. Measured (5.3): -46,
+-44, -32, -46 and -36.
+
+**DRX-5. A record's view read where it is handed from.** `lend_where_read` makes the view's default and has
+the codec's `read_into_with` read into it, in place of `read_with`, which returns the view by value. The
+copy of the whole view goes, of a Declare, an Oam and a ResponseFinal. An Interest's was returned with no copy,
+so its read stays the one that returns it. Stage B. Measured (5.3): -37 a record.
+
+**DRX-6. A peer token's key held once.** `TokenRoom` loses its own key, and the get's claim writes the
+news's (5.5). Judged on the frame of `DirectSink::declare`; no instruction is counted.
+
+**DRX-7. A token's Declare in its own frame.** `declare` holds no room and no hand: one body for every
+Declare. A token's record is read through it by `declare_token`, which gives the room, keeps the hold, and
+hands the token with the dispatch's frame gone (5.5). `lend_token`, `hand_token` and `hand_peer_token` are bodies
+out of line, so their places stand under no other Declare. `SplitWith` goes first, in a commit of its own
+(8). Judged on the frame of `DirectSink::declare`, and on no Declare of another kind costing an instruction
+more. A token's makes one call more.
+
+**DRX-8. A declaration's key composed in the session's one room.** The room is a field of the session's
+observer, of its policy's type, and is lent for one record by `&mut`. The 264 B leave the frame of
+`dispatch_declare_record`, and the mark that kept a second hold out is deleted with the pointer it was read
+through (5.7). A token's get is looked up once, and a Declare is read in the place its hold is taken to.
+Judged on the frames of the chain, with no Push and no Declare costing an instruction more.
 
 **DRX-3 is withdrawn.** It was to meet the filters by `KeyFacts` instead of the general relation, on the
 belief that the relation walks both keys whole. It does not (section 3), and `KeyFacts::of` reads the whole
@@ -299,6 +612,17 @@ this side.
 
 **DRX-4. The Declare read straight.** `declare` joins `HOT_DECODE_CODECS`. It waits for SCE's
 straight read (`dec.md` 8.0), without which the read stands beside the walker and grows the images.
+SCE's answer (2026-12-23), not on its main yet:
+
+- a read names its admission as a type, `cursor.read_frame_by(ByDocument, &mut hook, ..)`, and moving
+  the pin alone changes nothing;
+- a codec that is not named hot shares one body out of line, so `declare` need not join the hot ones;
+- one read left by the set keeps both walkers in the image. So every read of an image moves at once, and
+  the size is taken in that form.
+
+The GET lane owns the move. This note's part of it is one site, `DeclareView`'s `LentView::lend`
+(`network_message/pull.rs`), which every lent Declare is read by. A heap host also decodes the owned
+form (`network_message.rs` @ `wz_codecs::declare::DeclareIn::<LentHeap<'_>>::decode(cursor)?`).
 
 **rxs-T1 is withdrawn.** Stage E, which it was to cut, is gone from the five cells (5.2). The walk
 stays for a session whose filter a peer's declaration does meet, which no case measures. If a case
@@ -331,3 +655,169 @@ session's own entities, not of a peer's.
 - The split of `publish_verdicts_at`'s 1,303 below its own 410 between the peers' rows and the
   session's own subscribers is not read. Only the 15 largest bodies of each case are in the table.
 - The simulator's zenoh-pico is not `scripts/pico-compare.sh`'s.
+
+## 8. The one-thread chain, by what holds each byte
+
+5.6 was read on an older main. This is the same chain on `3d42cc1a496`, and what DRX-7 and DRX-8 take of it.
+
+In the one-thread library the first session's deepest call is this chain in three of the measured phases: a
+peer's declarations read, the same read again over a new link, and the entities declared after that. It is
+4,072 B in each (M, main `3d42cc1a496`, before DRX-6). The reference is 3,224 in the first two, so 848 were to go.
+The frames, from the read down, for a subscriber's declaration:
+
+| frame | B (M) | whose |
+|---|---:|---|
+| `Session::walk_read`, `RowRx::take_held`, `StreamFlow::receive`, `OnUnit`'s call | 128, 192, 320, 368 | the link's read |
+| `walk_lent`, `lend_view` of a Declare | 240, 480 | the receive lane |
+| **`DirectSink::declare`** | **1,232** | this note |
+| **`SlotObserverOf::dispatch_declare_record`** | **704** | this note |
+| `RemoteDeclPeer::bind` and what is under it | 408 | not looked at |
+
+Read off that library's code, each slot by the source that writes it (D; the sums are the frames):
+
+| `DirectSink::declare` | B | written for |
+|---|---:|---|
+| the token's room: two key texts; DRX-6 left one, so about 256 less on main (E) | 560 | a token |
+| the reply a token answers a get as, or the news a subscriber is told, and that call's own places | 280 | a token |
+| the key spaces a token's key is read through, that key resolved, the rows lent for both | 144 | a token |
+| the face's split, the sets beside it, the snapshot's claim, the drop of a stale snapshot leg | 96 | any |
+| the saved values of the body | 96 | any |
+| the registers saved, the return address | 56 | any |
+
+| `dispatch_declare_record` | B | written for |
+|---|---:|---|
+| the room a key is composed in; a queryable's extension and a token's spaces lie over it | 264 | a key of an alias and a suffix, or of an id of the session's own |
+| the key spaces, laid from the values below | 80 | an entity |
+| the values the key spaces are laid from, kept apart from them, 8 of them padding | 64 | an entity |
+| what the filters and the verdicts are asked through, the rows lent under an alias | 72 | any |
+| a queryable's extension as it is read | 40 | a queryable |
+| the resolved key | 24 | any |
+| the saved values of the body | 88 | any |
+| the registers saved, the return address, two arguments pushed for `bind` | 72 | any |
+
+- **984 of `declare`'s 1,232 are written for a token alone.** With DRX-6, on `cbb475cae40`, `declare` is 960 (M) in
+  the one-thread and the many-thread library alike, so 712 of them are a token's; `dispatch_declare_record` is 16
+  more than here (M).
+- **264 of `dispatch_declare_record`'s 704 are written for a composed key alone.** Whether a declaration of these
+  phases composes one is not read yet.
+
+**Whether it wins (E).** 4,072 less the 272 of DRX-6 and with those 16 is 3,816. DRX-7 takes the token's 712 and
+gives back at most 32 of saved values: about 3,136, which is 88 under. DRX-8 takes up to 264 more. The phase
+then ends at its next deepest call, which no table names yet.
+
+**With the frames of DRX-7 as it is (E, the size images' laid on that chain):** `declare` is 752 less, so about
+3,064 for a subscriber's or a queryable's, 160 under. A token's stands on `declare_token` too, 416 less than main:
+about 3,400, 176 over until DRX-8 takes its 264.
+
+**With DRX-7 landed (M, the measuring lane):** the one-thread chain is 3,816 to 3,032 where
+declarations are read and 3,672 to 2,888 where they are read again, so both are under the reference's 3,224. The other
+two phases did not move, 4,536 where the entities are declared and 3,960 where they are said again: their deepest
+calls are the sender's, under `write_face` and `send_change`, and no step of this note is in them.
+A token's own chain is not measured. With DRX-8 the two read phases are
+176 less again (E), by the frames of 5.7.
+
+**The declaring thread of the many-thread library** stands on the same two bodies: its chain is 9,576 B deep, 8,336 to
+the end of `declare`, itself 992 there (M, `b8bb984f012`), where two pages are 8,192. With DRX-7 and DRX-8 it is
+about 440 over (E), and that is the read's above them.
+
+**Why DRX-7's first form was held.** It cost every Declare 81 instructions (M). Of a publisher's four, for each record
+(M): `FaceSets::split_with` +32, its callback +36, `dispatch_declare_record` +47, `lend_view` +5, `declare` -37.
+What stood between the face's lookup and its planes had been written into `declare`, and became bodies of their
+own:
+
+| what stood there | why | now |
+|---|---|---|
+| `split_with` | tells a place that holds another face, and lends the sets beside | kept, written into `with_face`, its one caller |
+| `SplitWith`, a function pointer over a closure | one body for the closure, by a type of its own | deleted: the closure has one caller, and the pointer kept it apart |
+| the Declare's closure | lends the token, then hands the planes the record | kept, written into the split |
+
+## 9. The link's bytes: rxs-L1
+
+The row is taken over from `rx-session.md` 3.3. Its code waits for IDLE-1 on main.
+
+### 9.1 The two moves, and which links make them
+
+| link | first move | second move |
+|---|---|---|
+| a stream of the program's transport | the program's bytes into the link's ring, in the program's call | the ring into the link's stream buffer, in the session's receive |
+| a datagram of it | the same, with a head and a locator before it | the ring into the link's buffer |
+| a stream over a socket | none: what came waits in the stack | the stack into the stream buffer |
+| a secure channel, over a socket | the stack into the channel's own buffer | its plain bytes into the stream buffer |
+
+- **Why the first.** The program's buffer is its own again once its call returns, and the call may come from
+  another thread, or from inside a callback, while a batch of the link's buffer is lent.
+- **Why the second.** The framing reads a batch where it lies whole, and the ring may cut it at its end.
+- **Only the program's transport has the ring.** It carries no secure channel (`app_link.rs`'s `kind_at`
+  refuses a `tls/` locator), and a socket's receive runs neither move of it. So this step is no part of a
+  receive over a socket, and is counted in no row of one.
+
+What they cost (M, `3477be82033`, a call with all it calls):
+
+| | one record | two records |
+|---|---:|---:|
+| `RxRing::push`, of it the block copy | 91, 28 | 174 to 180, 54 |
+| `RxRing::take_into`, of it the block copy | 107, 28 | 103 to 104, 24 |
+
+A two-record item is handed in twice and read once, so the second move is not paid twice. Each move makes
+two block copies, one to the ring's end and one from its front, and the second is empty.
+
+### 9.2 Four forms, and the ring straight
+
+| form | saves, one record (E) | a batch cut at the ring's end | why not |
+|---|---:|---|---|
+| the read posted, as a completion port's is (`read_posted`) | 0 | cannot be | the receive runs once an item and lends (M): none runs after it to post the next read |
+| the batch lent where the ring holds it | 107, less a hold of the table | copied out, a second way to read | the lent batch keeps its room in the queue, so a chunk within the bound is refused where an empty queue took it; given back at the lend's end it costs a hold more |
+| the bytes written behind what the stream buffer holds | about 125 | goes to the ring, as today | the ring stays for what does not fit, so nothing is deleted; 12 bytes of RAM a link; the receive must rewind this link's buffer by another rule |
+| **the ring straight**: the bytes that do not reach its end go in one copy and out in one | **about 95** | both runs, as today, in a body out of the way | |
+
+- The straight ring keeps the two moves and makes each one block copy. An empty ring starts at its front
+  (`RxRing::consume`), so what comes to a quiet link never reaches the end.
+- It is 63 to about 35 and 79 to about 40 of the bodies' own, and an empty block copy of 14 each: 95 in an item
+  of one record, 137 in one of two, which pushes twice.
+- One body serves both kinds of link, and a datagram gains most: it is queued in three pieces.
+- **The one copy itself is worth about 30 more**, for one form's RAM and a rule of its own. At 1,024 bytes the
+  second copy is worth more, and no case of the five reads that much. It is not taken.
+- **rxs-L1 is this form, a diet** (decided 2026-12-24): no image grows, and no RAM.
+
+### 9.3 What no step touches, beside the reference
+
+undecl/pub, own instructions (M), the simulator's own left out on both sides:
+
+| place | wz | reference |
+|---|---:|---:|
+| the bytes handed in, without the ring's move | `received_meta` 108, `zext_transport_received` 58, `Link::push` 37, `admit` 31, `wake` 23: **257** | none: they wait in its stack |
+| the read of the link | `stream_try_read` 112 | 56 |
+| the framing | `receive` 241 | 439 |
+| the turn of the read | `read_direct` 96 | 120 |
+| the clock | `now_us` 42 | 34 |
+| whether this thread delivers | `delivers_here` 40 | 54 |
+
+- **The framing, the turn and the delivery already cost less than the reference's.** Nothing is looked for there.
+- **The next candidate is the hand-in, 257.** It is the largest of what wz alone does here. The call builds a
+  datagram's facts for a stream, asks the link's kind once for each rule of the other kinds, and finds the
+  bound in `admit` and again in the ring. A stream met once by its kind is about 160 (E), so about 95 an item
+  of one record and twice that in one of two.
+- It is row rxs-L3 (9.4). It would take undecl/pub's margin from 131 to about 226 (E), which is still not
+  counted won.
+- It is the program's transport's alone: over a socket it saves nothing. There `stream_try_read`'s 112 is the
+  line over the reference, and it holds the table of this transport, so a socket's has to be read apart.
+
+### 9.4 rxs-L3: a stream is not asked a datagram's rules
+
+A link's kind is fixed where it is opened (`Link::reset`) and does not move after. The hand-in reads it once
+and goes one way:
+
+| rule | asked now of a stream | after |
+|---|---|---|
+| a listener carries nothing | yes | by the one match on the kind |
+| a group's missing fact, its destination | twice, by the kind | in a datagram's arm |
+| a group's source | once more, after the state | in a datagram's arm |
+| no bytes, of a stream | by the kind | in a stream's arm |
+| the longest datagram and locator | by the kind | in a datagram's arm |
+| what a record takes in the ring (`stored_len`) | by the kind | in a datagram's arm: a stream's is its length |
+| the head and the locator pushed before the bytes (`Link::push`) | by the kind | in a datagram's arm |
+| the state, the bound, the mark | yes | yes, one body for both |
+
+- The order of the refusals is kept: a program is answered as now for every kind and state.
+- 257 to about 160 (E), so about 95 an item of one record and twice that in one of two. No field is added.
+- A diet, after rxs-L1, which writes the ring's half of the same call. Both wait for IDLE-1 on main.

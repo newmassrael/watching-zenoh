@@ -1,0 +1,353 @@
+# A session becomes a node at its first client
+
+Status: design, not built. Replacement `node-on-first-client`. Figures marked "in a face" and "in a
+declaration" were not read apart: section 3 gives the whole they are part of. Figures marked
+"target" are of rows not written yet.
+
+## 1. The rule
+
+A session whose build carries the router is a plain session at its open: its puts and what it
+receives do not go through a router. It becomes a node when the first face that is placed SOUTH of
+it comes up. For a peer under the default partition that is a client and nothing else.
+
+- Upstream builds the client region in every gateway at its start
+  (`zenoh/src/net/routing/gateway.rs` @ `regions.push(Region::default_south(WhatAmI::Client));`),
+  and places a remote by the two modes (`zenoh/src/net/runtime/region.rs` @
+  `fn compute_auto_region`): a client of a peer is south, a peer of a peer is north on both sides.
+  A region with no face routes nothing, so a node made at the first south face answers as one made
+  at the open.
+- One rule for every ABI. No ABI states whether its peers are nodes; the value that let one do so
+  (`ListeningPeers`, only ever on an unlanded branch) is not brought to main.
+- A router, and a config that states `gateway/south`, open as nodes as they do now.
+- A node is not turned back when its last south face leaves; upstream keeps the region too.
+- A build without `router` has none of this: 0 bytes of code and of reservation.
+
+## 2. The storage policy that holds it
+
+The one there is: `wz_session_core::bounded::Storage`, with the engine's `FacePolicy` and
+`RowPolicy` as its value (`crates/wz-capi-coop/src/lib.rs`). The router's tables take `S: Storage`
+and are written once.
+
+| What the router needs | In the policy now | Missing |
+|---|---|---|
+| rows of a declaration, an alias, an interest | `Storage::Pooled`, `Storage::Ids` over `row_pool` | nothing |
+| face rows that stay where they are put | `Storage::SlotColumns` | nothing |
+| key texts | `Storage::Key`, `Storage::Keys` (`key_arena`) | nothing |
+| the graph of a link-state region | `GossipStore` (`crates/wz-router-core/src/gossip/rows.rs`), one body over fixed, held and growing rows | links' weights and trees |
+| finding declarations by a key that intersects | none | an index of rows by chunk |
+| routes kept by key | none | a fixed count of route rows |
+
+The value `Heap` is the growing form (zenohd's preset, whose storage T7 decides); `Lent` and
+`Region` are the planned one. The logic does not read which.
+
+`routing-table-sharing` is a second, independent choice: how readers and a writer share the
+tables, and not where the rows lie (section 5).
+
+A general allocator over a reserved span (`wz_heap::tlsf`) under today's `Arc`s was weighed and is
+not taken. It would keep every block of section 3; the span that never fails for blocks of mixed
+sizes is the live bytes times the logarithm of the largest block over the smallest (Robson, 1974),
+so no limit of the plan names it; and running out would refuse whatever asked last, not the
+declaration past its limit. `Arc` also takes no allocator in stable Rust.
+
+## 3. What the tables take now, and what replaces it
+
+Blocks are counted from the source, for the first of each kind in an empty table under `rwlock`.
+A peer node with no face is 152 allocations, 12,736 bytes held after them (`wz-capi-coop`,
+`router,host-pages`). The other readings are of the router's tables alone, over the test's face
+(8 bytes), with the token tables built:
+
+| What is held | Blocks | Bytes |
+|---|---:|---:|
+| a peer node, no face | 130 | 10,692 |
+| the first client face | 13 | 1,160 |
+| each client face after it | 8 | 624 |
+| 1 / 8 / 64 / 512 subscribers | 37 / 151 / 1,167 / 8,993 | 3,517 / 9,743 / 64,095 / 503,335 |
+| 1 / 8 / 64 / 512 queryables | 37 / 159 / 1,175 / 9,001 | 3,525 / 10,095 / 64,863 / 507,751 |
+| 1 / 8 / 64 / 512 tokens | 44 / 180 / 1,348 / 10,200 | 3,841 / 10,892 / 71,716 / 551,516 |
+| 1 / 8 / 64 / 512 aliases | 2 / 9 / 65 / 513 | 163 / 664 / 5,200 / 41,488 |
+| a kept route to one face | 15 | 758 |
+
+From the 64th to the 512th a subscriber takes 17.5 blocks and 980 bytes, a queryable 17.5 and 989,
+a token 19.8 and 1,071, an alias 1 and 81, for a key of 15 bytes. The tests that print them:
+`what_the_tables_keep_of_the_heap_by_what_they_hold` and `the_bytes_of_each_record_of_the_tables`
+(`wz-router-core`), `what_becoming_a_node_takes_of_the_heap_by_its_faces` (`wz-capi-coop`).
+
+| Type | Blocks now | Bytes | Replaced by |
+|---|---|---|---|
+| `PersistentMap` | 1 for an empty map's root | 32 the handle | no map: a column of the row it was keyed to, or the index |
+| its entry | 1 (`Arc<Entry>`), and the node's `Vec` of slots; a node and a `Vec` more where two hashes share a level | in a declaration | the row itself |
+| `RouterFaceState` | 1 | 112 | a face row at the session's own face place |
+| `FaceRuntime` | 1, and 1 each for the gate's wake, the chain flags and the room flag | 240, the three beside it in a face | columns of the face row; the flags are bits of one word |
+| `AliasRoutes` | 1, then a table and a `Vec` for the first alias routed | 48 | a route number beside the alias in its row |
+| alias table (`keyexpr_table`) | 1 table, and 1 `String` an alias | 81 an alias | the alias rows the peer already has (section 4) |
+| `ClientStore` declaration | an entry in `by_face`, one in `by_key`, the holders' map and the id map in it, the text, a chunk of the log | 980 a subscriber, with its index nodes | the declaration row the peer already has, with two links |
+| `KeyexprIndex` node | 1 `Box<str>`, 1 entry, 3 roots of its own maps, for each chunk | in a declaration | one index row a chunk |
+| `ChangeLog` | 1 chunk of 64 entries, up to 64 chunks | in a declaration | none: a changed key walks the index to the routes it meets |
+| kept route | 1 text, 1 list of faces, 1 entry | 758 | one route row, its faces a bit each |
+| takeover (`hand_over`, `adopt`) | a `Vec` and a message for each declaration, encoded and read back | none stays | none (section 4) |
+
+## 4. One holder of what a peer declared
+
+A session reserves at its open the rows of everything its peers may declare
+(`SESSION_MAX_REMOTE_DECLS` a plane, `SESSION_MAX_PEER_KEYEXPR_ALIASES`,
+`SESSION_MAX_INBOUND_SUB_INTERESTS`). Today a node leaves those rows empty and holds the same facts
+again in the router. The replacement keeps the rows and changes who holds them:
+
+- As the session becomes a node, the pools of its peers' rows pass whole to the router's tables.
+  From then on the router reads and writes them, and the session none of them: every face's
+  declarations are read by the router. Each row stays where it is.
+- So becoming a node reserves no second table of declarations, tells the router nothing it must
+  parse, and cannot mistake a declaration told before for a new one: the row says what was told.
+- A key's text cannot pass with its row. The session's key arena is one thread's at a time, under
+  the session's lock (`crates/wz-session-core/src/key_arena.rs`, "One thread"), and the router's
+  tables have a lock of their own. The router has a key arena of its own, of the same
+  `KEY_ARENA_BYTES`; the takeover copies each distinct key into it once and gives the session's
+  back. A key that does not fit is refused as the arena refuses one now.
+
+New rows, beside the pools:
+
+- **Declaration links**: 8 bytes a declaration row: the index row of its key, and the next
+  declaration of the same key.
+- **Index row** (target 32 bytes): one a chunk of a key: its chunk's text by place and length, its
+  parent, first child, next sibling, next in its hash chain, and the first declaration of each
+  plane. A chunk is at least a byte and its slash, so `KEY_ARENA_BYTES / 2` rows hold every chunk
+  the arena can: no limit of its own is needed. Children are found by a hash of (parent, chunk)
+  under the router's keys, as a remote chooses both.
+- **Face row** (target 64 bytes): region, zid, send state. One a face place.
+- **Route row**: the key's hash and length, the version it was computed at and a bit a face.
+  `MATCH_MEMO_SLOTS` of them a plane, direct mapped, as the receive cache of the session is. A key
+  that finds its slot taken is computed by a walk of the index, and never refused.
+
+Limits: faces, declarations, aliases, interests and key bytes are the open's, and nothing new is
+named. Where a node's `ROUTER_MAX_*` states less than the pool holds, it refuses first, as it does
+now. Past either, the refusal is the session tables': dropped and counted.
+
+## 5. Versions, and when an old one is used again
+
+The question that decides whether a reservation is possible at all.
+
+**`rwlock`, which the coop engine and every preset run: one version.** Rows are written in place,
+under the write guard, which no reader holds beside. A route is read, and its sends are made, under
+the read guard. So a face's or a declaration's row is free for reuse as soon as the write that
+removed it ends, and the bound is one copy. A route
+row holds face places, and the memo is emptied of a face's bit by the write that removes the face,
+so no route keeps a row (`Arc<[HeldFace]>` goes). A face's row alone waits for more: four holders
+outlive a guard under `rwlock` today, and step 1 has to give each an answer:
+
+| Holder outside the guard | Where | Answer |
+|---|---|---|
+| a chain of fragments sent off the router's threads, with the lane's mark | `router_forward/egress.rs` @ `fn send_chain_off_thread(` | the mark is a bit of the face row beside the row's generation. A row is given to a new face only once no lane is marked, so at most one row a face place waits |
+| a source that waits at its gate | `router_forward/egress.rs` @ `fn gate_of(` | the wait is on the face's place and generation; a face that leaves wakes it |
+| the waker a destination's link calls once it has room | `router_forward/egress.rs` @ `room_waker` | the same place and generation; one that names a past generation does nothing |
+| a reading of every face with the tables let go (counters, close, status) | `router_forward.rs` @ `fn with_links<R>(` | walks the places, taking one face's link at a time |
+
+**`snapshot` over planned rows: two copies, never more.** Today its retired versions are a list
+with no bound, freed as readers let them go. The choices:
+
+| Scheme | Bound on what is not yet reclaimed | Why or why not |
+|---|---|---|
+| epochs (Fraser, 2004) | none: one reader that stays in its epoch stops all reclamation | a read here may wait for a link's room |
+| hazard pointers (Michael, 2004) | proportional to the reader threads | the program chooses its threads; no limit of the plan names them |
+| two instances, "left-right" (Ramalhete and Correia, 2015) | exactly one copy beside the published one, however many readers | taken |
+
+Readers count themselves into the published copy and wait for nobody. A writer writes the other
+copy, publishes it, waits for the last reader of the old one, and brings that one up to date. The
+planned tables name their rows by number and hold no pointer, so bringing it up to date is a copy
+of the rows the write marked, not a second run of the write. The cost is stated: a writer waits for
+the readers under way, as it does under `rwlock`; readers do not wait for the writer, which is what
+`snapshot` is for. The reservation doubles, in pages not touched until a node is made.
+
+This is not built in this replacement: no preset asks for `snapshot` over planned rows, and a build
+that states the two together is refused by name until it is. `snapshot` over `Heap` stays as it is.
+
+## 6. What is reserved, by case
+
+Reserved at the open of a session that can have a south: the build carries `router`, the session is
+a peer, and it listens (a client never accepts, so a peer that only dials meets none).
+`F` faces with the dial's, `D` declarations a plane, `K` key bytes, `R` route rows a plane.
+
+| Part | Rows | Bytes | default peer: F 1,001, D 16,016 | 10 faces: F 11, D 176 | 1 face: F 2, D 32 |
+|---|---|---|---:|---:|---:|
+| peers' rows | the session's own pools | 0 new | 0 | 0 | 0 |
+| declaration links | 3 D | 8 | 384,384 | 4,224 | 768 |
+| index rows | K / 2 | 32 | 191,744 | 191,744 | 191,744 |
+| index chains | 8,192 | 2 | 16,384 | 16,384 | 16,384 |
+| face rows | F | 64 | 64,064 | 704 | 128 |
+| route rows | 2 R | 16 + a word a 64 faces | 2,304 | 384 | 384 |
+| router's key arena | 1 | K | 11,984 | 11,984 | 11,984 |
+| total (target) | | | 670,864 | 225,424 | 221,392 |
+| session that cannot have a south | | | 0 | 0 | 0 |
+| build without `router` | | | 0 | 0 | 0 |
+
+K is the default 11,984 and R the default 8. In the small cases K decides the size: a build that
+states fewer key bytes reserves less in proportion. Pending queries, a destination's queue
+and a link-state region's graph are not in the total. A graph is reserved only for a config that has
+such a region. The other two are settled before step 3 is built, and a default peer whose sum passes
+1 MiB is asked about first:
+
+- **A destination's queue cannot be reserved as it is.** It holds copies of messages, up to 256 KiB
+  a destination and 64 MiB a node (`EgressBudget`), and gates the source once that is full. The
+  form to reserve keeps no copy: a source is gated at the first destination with no room, its frame
+  stays in the receive buffer the open gave its face, and what is kept is where the frame is read to
+  and a bit a face still owed. Upstream parks the receive task of that link the same way. For the
+  default peer: 1,001 rows of 128 bytes, 128,128 bytes, a sum of 798,992. What a gated source can no
+  longer send past a slow destination is a cost to measure. A declaration owed to a face is not
+  kept as a message either: its row says whether that face was told.
+- **Pending queries** leave 249,584 bytes under 1 MiB at the default. No limit the open reads
+  today counts the queries a node forwards; which one does is to be found, or asked.
+
+**An image with no pages** pays the total as RAM, and only where it turns `router` on.
+
+**A peer with no client pays no resident page.** The rows are laid after everything the open writes
+and start on a page of their own; zero is their empty state (`ZeroEmpty`), so the open writes none.
+Shown by `tests/peer_open_memory.rs`, which lists the resident pages of the arena
+(`print_written_pages`): the same listening peer opened with and without the reservation has the
+same resident bytes, asserted and not only printed. This holds where the arena's pages come fresh
+and said zero; an ABI whose memory is not said zero writes it at the open.
+
+**Builds that take tables on use** (`wz_on_use`) take each of these at its first row, as their
+session tables do; nothing is reserved for them and the rule is theirs, not this note's.
+
+### 6.1 A destination with no room
+
+Which messages stop their source, and for how long, is upstream's rule:
+
+| Message | Upstream | Here |
+|---|---|---|
+| best effort, or congestion control `Drop` | waits `wait_before_drop` (1 ms; a fragmented one up to `max_wait_before_drop_fragments`, 50 ms), is dropped and counted, and marks its priority congested: the next such message is dropped at once (`io/zenoh-transport/src/common/pipeline.rs` @ `let (wait_time, max_wait_time) = if msg.is_droppable() {`) | the same, by the link's own send. The source is not stopped |
+| reliable and `Block` | the receiving task waits up to `wait_before_close` (5 s) | the source's reading stops, its frame stays where it was received, and the destination is marked owed |
+| reliable and `BlockFirst` | one a link and priority waits on a thread of its own; another waits `wait_before_drop` for that place, then is dropped and counted (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if msg.congestion_control() == CongestionControl::BlockFirst {`) | the source is not stopped, so the one that waits needs a place of its own. Step 3 settles the count of those places from a limit the open reads; with none free the message is dropped and counted |
+
+**After `wait_before_close`** upstream closes the destination and not the source
+(`io/zenoh-transport/src/unicast/universal/tx.rs` @ `fn handle_push_result(`): the link is marked
+disabled at once, so every later send to it fails without waiting, and it is torn down with no Close
+frame, which could not leave either. Here: the first owed mark on a destination starts its deadline;
+at the deadline the destination leaves the tables, its bit is cleared in every source's row, and
+each source with no bit left reads on. So a source is stopped by one slow destination for at most
+`wait_before_close`, and by several at once for no longer, as their deadlines run together.
+
+**Two nodes that stop each other.** Each has stopped reading the other because the other's link has
+no room, and neither link drains. Upstream has the same circle, and the same thing ends it: the
+deadline. So the claim to prove is not that the circle cannot form but that it always ends, by room
+or by the deadline, and that nothing else is lost to it:
+
+- what a stopped face is sent goes on: KeepAlive and Close do not wait behind an owed message;
+- what a stopped face sent is not read past the kept frame, so its KeepAlives are not either. Its
+  lease does not run while this node is the one not reading;
+- its Close, or the end of its link, is acted on when it reads again, at most
+  `wait_before_close` later. The end of the link seen by the driver is acted on at once.
+
+Proof, through every order (`every_schedule`): two nodes, each with a source and a full link to the
+other. Every order ends with both reading again or the full link closed at its deadline, no lease
+expired, and a KeepAlive sent in each stopped interval longer than its period. Red with the deadline
+taken out, and with the lease left running.
+
+## 7. The transition
+
+One critical section, under the session's lock, in the reader's seat:
+
+1. take the seat, then the session's lock;
+2. pass the pools to the router's tables, copy the keys, link and index the rows;
+3. give every face that is up its row, and host the session's own entities;
+4. set the router's cell and stop the session's own replays;
+5. let the lock go. What the new client is owed is told after it.
+
+The router's tables are otherwise never taken under the session's lock. Here they are not yet
+published, so no thread can hold them and wait for the session: the order cannot turn into a cycle.
+
+Today the session starts to speak through the router at step 4 of its own (`make_router`) and the
+faces are taken over later, one by one (`route_faces`): a put between the two goes to a router that
+holds no face. A put also asks whether a router speaks at three places of its body
+(`crates/wz-capi-coop/src/engine/push/put.rs`). It has to ask once, in the take of the session that
+reads the faces, and carry the answer; else a put that began before the transition can go both ways.
+
+Neither happens in a session of today's main: its one caller outside the tests is the open
+(`open_links_until`), which makes the router before any link is up, and the router is never unset.
+So there is no put with a face to reach on either side of the change. It becomes reachable with this
+rule, and is mended with it.
+
+Proofs, each through every order of the world (`every_schedule`), not a sample of them:
+
+- a put beside the arrival of the first client reaches the peer that was there exactly once.
+  Red with the router's cell set before the faces' rows, and with the put asking twice;
+- the peer that was there is told each of the session's declarations once over its link's life, and
+  so is the client. Red with a declaration's told mark dropped at the takeover.
+
+A third test counts the heap across the transition: 0 blocks, for 0, 1, 2 and 8 faces, with
+declarations on each.
+
+## 8. After the last client leaves
+
+| Cell | Plain peer | Node, client gone | Verdict |
+|---|---|---|---|
+| put to one peer, instructions | to be measured | to be measured | dealt with if it loses |
+| receive to one subscriber, instructions | to be measured | to be measured | dealt with if it loses |
+| resident bytes | to be measured | to be measured | recorded |
+
+## 9. What the replacement deletes
+
+- `ClientStore`, `MeshDeclaredIds`, `KeyexprIndex`'s heap nodes, `ChangeLog`, `RouterFaceState`,
+  `FaceRuntime` and `AliasRoutes` as records of their own;
+- `PersistentMap` from the tables, for `rwlock` over either storage; it stays only as what
+  `snapshot` over `Heap` copies by, until T7 decides that preset's storage;
+- `hand_over`, `RouterInbound::adopt` and the messages between them, for the coop engine;
+- `route_faces` as a walk that finds a router already speaking.
+
+## 10. Steps
+
+Each lands alone, its tests green, its bytes recorded in the register row. The rows come first: a
+session that is a node from its open gains by each, and no step makes a session take heap at its
+first client, as memory is taken at the open alone.
+
+1. Faces: the face row in place of `RouterFaceState` and `FaceRuntime`; the four holders
+   outside a guard answered as section 5 says. In parts, each read by
+   `what_the_tables_keep_of_the_heap_by_what_they_hold`:
+
+   | A client face after the first of its region | Blocks | Bytes |
+   |---|---:|---:|
+   | before | 8 | 624 |
+   | a. what outlives the face (its gate's wake, its chains, its room) in one block | 6 | 568 |
+   | b. its facts in the table's own entry, its tier a bit in a word for 64 ids | 4 | 512 |
+
+   The four left are the table's entry, `FaceRuntime`, its marks and `AliasRoutes`. A kept route
+   holds the runtime by `Arc`, and a face's alias routes hold other faces' runtimes, so neither can
+   move into the row before step 3 has routes name faces by place: moved now, two faces whose
+   aliases route to each other would keep each other.
+2. Declarations: the pools pass to the router, the index, the router's key arena; the old stores go.
+   In parts, by the same reading:
+
+   | A subscriber on a key of its own, from the 64th to the 512th | Blocks | Bytes |
+   |---|---:|---:|
+   | before | 17.5 | 980 |
+   | a. the declaration, its face's list and its key's chunks in rows over the heap | 1.3 | 192 |
+
+   The block left is the key's text. A peer node with no face went from 130 blocks and 10,692 bytes
+   to 83 and 9,084 by the same part, and a kept route to one face from 15 and 758 to 7 and 320, as
+   the memo's index is the same tree. A key takes one text whatever its depth, and a chunk's node
+   names its key by it.
+
+   | A future interest on a key of its own, from the 64th to the 512th | Blocks | Bytes |
+   |---|---:|---:|
+   | before | 4.7 | 378 |
+   | b. an interest, and what it was told, a declaration in the same rows | 2.3 | 272 |
+
+   The two blocks left are two texts, the interest's key and the key it was told of. A mesh's
+   declared ids are declarations of its faces in the same rows, so the router has one owner of what
+   a face declared under an id. A peer node with no face takes 89 blocks and 9,836 bytes with part b:
+   the first leaf of each new table.
+
+   | A token on a key of its own, from the 64th to the 512th | Blocks | Bytes |
+   |---|---:|---:|
+   | before | 19.8 | 1,071 |
+   | a. its declaration in rows, what the mesh was told in a set of texts | 3.8 | 293 |
+   | c. what the mesh was told in the key index, its region the member | 2.5 | 344 |
+
+   Part c takes 51 bytes more than part a: what was told stands on a node of its own beside the
+   declaration's, on the same key. The one index of section 4, whose row a key has once for every
+   plane, gives them back. What part c leaves in the maps of before: the aliases.
+3. Routes, pending queries and the destinations' queues in rows, their sum settled first. Routes
+   name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as blocks
+   of their own. Finished is no block of the heap a face.
+4. Together: the reservation in the plan with the resident-page test, and the rule with its one
+   critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of
+   section 8.

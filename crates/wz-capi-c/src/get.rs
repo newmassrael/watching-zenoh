@@ -45,7 +45,7 @@ use crate::abi::{
 use crate::bytes::{BytesState, Payload};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
-use crate::option_defaults::{image, preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::{sample_kind_of, SampleMarshal};
 use crate::session::session_handle;
@@ -94,9 +94,9 @@ pub const Z_CONSOLIDATION_MODE_LATEST: c_int = 2;
 /// `libzenohc.so` after this crate had it as 0. Read from the constant rather
 /// than restated, so the two cannot drift.
 ///
-/// R2239 — RENAMED from `zc_reply_keyexpr_default`. zenoh-c 1.10.0 defines
-/// `z_reply_keyexpr_default` and NO `zc_` spelling (measured with `nm -D` on
-/// the pinned `libzenohc.so`), so the old name was a symbol wz exported and the
+/// R2239 — RENAMED from `zc_reply_keyexpr_default`. zenoh-c defines
+/// `z_reply_keyexpr_default` and NO `zc_` spelling
+/// (`zenoh-c/src/commons.rs` @ `pub extern "C" fn z_reply_keyexpr_default() -> z_reply_keyexpr_t {`), so the old name was a symbol wz exported and the
 /// reference did not while the new one was a symbol a C program could name and
 /// not link. One rename closes both halves. Note the contrast with its
 /// neighbour: upstream kept BOTH spellings of `locality_default`, which is why
@@ -257,7 +257,7 @@ pub unsafe extern "C" fn z_query_target_default() -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn z_get_options_default(this_: *mut z_get_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &GET_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), GET_DEFAULTS) };
 }
 
 /// The defaults [`z_get_options_default`] writes, over null pointers, no express and no
@@ -266,21 +266,24 @@ pub unsafe extern "C" fn z_get_options_default(this_: *mut z_get_options_t) {
 /// (`CongestionControl::DEFAULT_REQUEST`), which the zenoh preset states. The reply keys are
 /// MATCHING_QUERY (1), measured against the real libzenohc on the unstable oracle. A timeout of 0
 /// means the session's, not never: the runtime resolves it, as upstream does.
-static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(image!(&[
-    preset!(z_get_options_t, target: c_int = Z_QUERY_TARGET_BEST_MATCHING),
-    preset!(z_get_options_t, consolidation.mode: c_int = Z_CONSOLIDATION_MODE_AUTO),
-    preset!(
-        z_get_options_t,
-        congestion_control: c_int = crate::publisher::REQUEST_CONGESTION
-    ),
-    preset!(
-        z_get_options_t,
-        allowed_destination: c_int = crate::publisher::ZC_LOCALITY_ANY
-    ),
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
-    preset!(z_get_options_t, accept_replies: c_int = ZC_REPLY_KEYEXPR_MATCHING_QUERY),
-    preset!(z_get_options_t, priority: c_int = crate::publisher::Z_PRIORITY_DATA),
-]));
+const GET_DEFAULTS: Defaults = defaults!(
+    z_get_options_t,
+    &[
+        preset!(z_get_options_t, target: c_int = Z_QUERY_TARGET_BEST_MATCHING),
+        preset!(z_get_options_t, consolidation.mode: c_int = Z_CONSOLIDATION_MODE_AUTO),
+        preset!(
+            z_get_options_t,
+            congestion_control: c_int = crate::publisher::REQUEST_CONGESTION
+        ),
+        preset!(
+            z_get_options_t,
+            allowed_destination: c_int = crate::publisher::ZC_LOCALITY_ANY
+        ),
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        preset!(z_get_options_t, accept_replies: c_int = ZC_REPLY_KEYEXPR_MATCHING_QUERY),
+        preset!(z_get_options_t, priority: c_int = crate::publisher::Z_PRIORITY_DATA),
+    ]
+);
 
 /// The owned marshal behind a borrowed `z_loaned_reply_t`.
 ///
@@ -1320,14 +1323,21 @@ pub(crate) const fn query_target_of(
 }
 
 /// zenoh-c's consolidation constant as a wz mode, or `Z_EINVAL` for a value the enum does not
-/// name. `AUTO` (-1) is `None`: the wire byte is elided and the peer applies its own default,
-/// which is what AUTO means.
+/// name. `AUTO` (-1) is what this build of zenoh-c makes of it. With the unstable API it is `None`,
+/// named nothing, which the session resolves as zenoh's does: LATEST, or NONE for a selector with a
+/// time range. Without it, zenoh's session never reads the range (`zenoh/src/api/session.rs` @
+/// `ConsolidationMode::Auto if parameters.time_range().is_some() => ConsolidationMode::None,` sits
+/// under its `unstable` feature), so AUTO is LATEST whatever the selector says, named here for the
+/// session to keep.
 pub(crate) const fn consolidation_of(
     mode: c_int,
 ) -> Result<Option<wz_session_core::query_mode::ConsolidationMode>, ZResult> {
     use wz_session_core::query_mode::ConsolidationMode;
     match mode {
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
         Z_CONSOLIDATION_MODE_AUTO => Ok(None),
+        #[cfg(feature = "zenoh-c-no-unstable-api")]
+        Z_CONSOLIDATION_MODE_AUTO => Ok(Some(ConsolidationMode::Latest)),
         0 => Ok(Some(ConsolidationMode::None)),
         1 => Ok(Some(ConsolidationMode::Monotonic)),
         2 => Ok(Some(ConsolidationMode::Latest)),
@@ -1513,6 +1523,32 @@ pub(crate) unsafe fn get_with_selector(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a default get under a time range resolves to, as the session resolves the mode the
+    /// options name: zenoh's session reads the time range only where its `unstable` feature is
+    /// compiled in (`zenoh/src/api/session.rs` @ `#[cfg(feature = "unstable")]` above
+    /// `zenoh/src/api/session.rs` @
+    /// `ConsolidationMode::Auto if parameters.time_range().is_some() => ConsolidationMode::None,`),
+    /// so a build without zenoh-c's unstable API, zenoh-c's own default
+    /// (`zenoh-c/CMakeLists.txt` @
+    /// `declare_cache_var(ZENOHC_BUILD_WITH_UNSTABLE_API FALSE BOOL "Enable unstable API feature")`),
+    /// resolves AUTO to LATEST whatever the selector says, and one with it to NONE. Turned red by a
+    /// build that reads the range where its original does not.
+    #[test]
+    fn auto_under_a_time_range_resolves_as_the_build_of_zenoh_c_does() {
+        use wz_session_core::query_mode::ConsolidationMode;
+        let named = consolidation_of(Z_CONSOLIDATION_MODE_AUTO).expect("a mode of the enum");
+        let resolved = ConsolidationMode::resolve_auto(named, "_time=[now(-3s)..]");
+        #[cfg(feature = "zenoh-c-no-unstable-api")]
+        assert_eq!(resolved, ConsolidationMode::Latest);
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        assert_eq!(resolved, ConsolidationMode::None);
+        // With no range both builds resolve to LATEST (`ConsolidationMode::Auto => ConsolidationMode::Latest,`).
+        assert_eq!(
+            ConsolidationMode::resolve_auto(named, ""),
+            ConsolidationMode::Latest
+        );
+    }
 
     /// A query whose call states no timeout takes the session's `queries_default_timeout`, and
     /// one that states a timeout keeps it (the CONTROL). Turned red by a get that leaves an
@@ -1987,11 +2023,18 @@ mod tests {
     /// AUTO is NEGATIVE (-1), which is the detail an unsigned field or a
     /// zero-default would silently get wrong: it would land on
     /// `Z_CONSOLIDATION_MODE_NONE` and disable consolidation rather than
-    /// deferring to the peer.
+    /// resolving it. With the unstable API it names nothing, for the session to resolve; without
+    /// it, it is LATEST, which zenoh's session resolves it to there.
     #[test]
-    fn auto_consolidation_is_negative_and_elides_the_wire_byte() {
+    fn auto_consolidation_is_negative_and_named_as_the_build_resolves_it() {
         assert_eq!(Z_CONSOLIDATION_MODE_AUTO, -1);
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
         assert_eq!(consolidation_of(Z_CONSOLIDATION_MODE_AUTO), Ok(None));
+        #[cfg(feature = "zenoh-c-no-unstable-api")]
+        assert_eq!(
+            consolidation_of(Z_CONSOLIDATION_MODE_AUTO),
+            Ok(Some(wz_session_core::query_mode::ConsolidationMode::Latest))
+        );
         assert!(matches!(consolidation_of(0), Ok(Some(_))));
         assert_eq!(query_target_of(Z_QUERY_TARGET_BEST_MATCHING), Ok(None));
         assert!(matches!(query_target_of(2), Ok(Some(_))));

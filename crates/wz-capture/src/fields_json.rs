@@ -51,15 +51,20 @@
 //! the listing looking whole, which is the failure this whole layer exists to
 //! end.
 
+use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use wz_session_core::doc_out::{CborOut, DocOut, JsonOut};
 use wz_session_core::passive::{Direction, PassiveFrame};
+use wz_session_core::unit_front::{Front, Reach};
 
 use crate::census_json::{dir_name, write_flow};
-use crate::payload_decode::{decode_payload, write_decoding, Declarations, KeyexprAt};
+use crate::payload_decode::{
+    decode_payload_at_the_end_of, write_decoding, Declarations, KeyexprAt,
+};
+use crate::payload_run::RowEnd;
 
 /// Every message in `capture`, dissected into fields.
 ///
@@ -418,9 +423,9 @@ pub fn fields_json_since_coordinated(
 /// pieces of a row are a fact about the pieces BEFORE it, so the memory keeps the
 /// streams the last walk left and joins the pieces that arrived against them. What
 /// still begins the walk again, at the cost of a pass over what is held, is any
-/// state the prefix test refuses (a flow that left or appeared in front of one, a
-/// message that sorts before one already taken, a handshake that changes who owns
-/// a list).
+/// state the prefix test refuses (a flow that left, a message that sorts before
+/// one already taken, a handshake that changes who owns a list that had carried a
+/// network message).
 ///
 /// # What it does not claim
 ///
@@ -443,6 +448,11 @@ pub struct FieldsMemory {
     /// digests it holds: another encoding empties it, as another declaration
     /// text does.
     encoding: Option<&'static str>,
+    /// How much of a value the rows it wrote hold
+    /// ([`crate::payload::formats::FormatMap::value_limit`]): under another
+    /// limit a row is another text, so it empties the memory as another
+    /// declaration text does.
+    limit: crate::value_limit::ValueLimit,
     /// The shape of every row this memory writes. Not emptied with the rest when
     /// the declaration text changes.
     trees: Trees,
@@ -947,13 +957,18 @@ fn document_since_judged<W: DocOut>(
     progress: Option<&crate::Progress<'_>>,
     heads: Heads,
 ) -> Option<W::Done> {
-    if memory.key.as_deref() != Some(key) || memory.encoding != Some(W::ENCODING) {
+    let limit = map.map(|m| m.value_limit()).unwrap_or_default();
+    if memory.key.as_deref() != Some(key)
+        || memory.encoding != Some(W::ENCODING)
+        || memory.limit != limit
+    {
         let nodes = core::mem::take(&mut memory.nodes);
         let pairing = core::mem::take(&mut memory.pairing);
         let pairing_work = memory.pairing_work;
         *memory = FieldsMemory {
             key: Some(String::from(key)),
             encoding: Some(W::ENCODING),
+            limit,
             trees: memory.trees,
             nodes,
             pairing,
@@ -978,17 +993,27 @@ fn document_since_judged<W: DocOut>(
     let advance = memory
         .saved
         .as_ref()
-        .filter(|saved| {
-            saved.origin_ms == origin_ms
-                && saved.grouping.goes_on_as(
-                    &grouping,
-                    crate::filter::MovingFacts::default(),
-                    true,
-                    |list| d.walked_only_transport(list, &saved.marks),
-                )
-        })
-        .and_then(|saved| d.capture_order_since_across_trims(Some(&saved.marks)));
+        .filter(|saved| saved.origin_ms == origin_ms)
+        .and_then(|saved| {
+            d.goes_on_since(
+                &saved.grouping,
+                &saved.marks,
+                &grouping,
+                crate::filter::MovingFacts::default(),
+                true,
+                crate::TrimPolicy::Continue,
+            )
+        });
     let continues = advance.is_some();
+    // What this memory keeps by a list's place is named by where the list stands
+    // now before anything reads it. The pairing's fold renames its own.
+    let relisted = advance.as_ref().is_some_and(|on| !on.moves.stand());
+    if let Some(on) = advance.as_ref().filter(|_| relisted) {
+        memory.walk.tables.relist(&on.moves);
+        if let Some(pieces) = &mut memory.pieces {
+            pieces.relist(&on.moves);
+        }
+    }
     // The heads the last document wrote are what the consumer holds only while
     // it goes on from that document: from a cursor at or past its ceiling.
     if memory
@@ -1040,7 +1065,7 @@ fn document_since_judged<W: DocOut>(
     });
     let resume_plans = (|| {
         let saved = memory.saved.as_ref()?;
-        let (_, _) = advance.as_ref()?;
+        advance.as_ref()?;
         if since.after_seq < saved.through_seq
             || (joins_pieces && !memory.pieces_may_continue())
             || memory
@@ -1209,8 +1234,9 @@ fn document_since_judged<W: DocOut>(
             Some(fold) => (fold.table(), fed),
             None => {
                 // Stopped: a walk that keeps its table may have absorbed some of
-                // the new messages into it, so it begins again next time.
-                if keep_table {
+                // the new messages into it, and what was renamed is not named as
+                // the marks saved beside it name it, so it begins again next time.
+                if keep_table || relisted {
                     memory.saved = None;
                     memory.walk = WalkState::default();
                 }
@@ -1297,7 +1323,11 @@ fn document_since_judged<W: DocOut>(
     // message (which is a sort of every message and would put the cost back).
     // Messages the pairing's walk already absorbed are not absorbed again.
     let (new_frames, advance_marks) = match advance {
-        Some((frames, marks)) => ((keep_table && !absorbed).then_some(frames), Some(marks)),
+        Some(on) => (
+            // For their declarations, as every message is absorbed.
+            (keep_table && !absorbed).then(|| on.frames.reading(0)),
+            Some(on.marks),
+        ),
         None => (None, None),
     };
     // A walk that begins with a new table takes the one the pairing's walk filled,
@@ -1575,11 +1605,13 @@ pub const REVISABLE_ROW_CELLS: &[&str] = &[
 /// A consumer that already holds the row keeps a true row: the bytes were the
 /// message's when it was written. What it must not do is re-request the row and
 /// treat a `declined` where it holds a walk as a correction. A datagram row is
-/// re-read from the capture container the caller holds and is not subject to it.
+/// re-read from the capture container the caller holds and is subject to it only
+/// where it completed a message joined out of others.
 pub const RETIRABLE_ROW_CELLS: &[&str] = &[
     "/above_transport",
     "/carried",
     "/declined",
+    "/declined_by",
     "/fields",
     "/first_byte",
     "/l2",
@@ -2010,6 +2042,16 @@ pub(crate) struct CaptureTables {
 }
 
 impl CaptureTables {
+    /// Name every space and every list by what `moves` says it is named now.
+    fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
+        let Self { spaces, requests } = self;
+        spaces.relist(moves);
+        *requests = core::mem::take(requests)
+            .into_iter()
+            .map(|(list, requests)| (moves.list(list), requests))
+            .collect();
+    }
+
     /// Take one message of the capture, in capture order: the message of list
     /// `list` at packet `packet`.
     fn absorb(
@@ -2024,7 +2066,8 @@ impl CaptureTables {
 
     /// Take every message of the capture, in capture order.
     fn absorb_every(&mut self, d: &crate::Dissection, grouping: &crate::node::SessionGrouping) {
-        for (_flow, list, packet, row) in d.message_frames_in_capture_order() {
+        // The declarations are taken and no payload.
+        for (_flow, list, packet, row) in d.message_frames_in_capture_order().reading(0) {
             self.absorb(grouping, list, packet, &row);
         }
     }
@@ -3028,7 +3071,9 @@ fn push_stream_flow<W: DocOut>(
     // asks for those rows in its next window, and a walk that began again then will
     // fold them in their turn.
     let mut end = flow.frames.len();
-    for (position, row) in flow.frames().iter().enumerate().skip(start) {
+    let reach = row_reach(tags.trees, declarations);
+    let list = read_to(flow.frames(), reach);
+    for (position, row) in list.iter().enumerate().skip(start) {
         if tags.beyond_window(tags.frame_seq(first_produced + position as u64)) {
             end = position;
             break;
@@ -3121,12 +3166,13 @@ fn push_stream_flow<W: DocOut>(
             .checked_sub(start)
             .and_then(|at| handed.get_mut(at))
             .and_then(Option::take)
-            .unwrap_or_else(|| {
-                flow.frames()
-                    .get(position)
-                    .expect("a message the list holds")
-            });
+            .unwrap_or_else(|| list.get(position).expect("a message the list holds"));
         let frame: &PassiveFrame = &row;
+        let session = SessionFrame {
+            frame,
+            end: RowEnd::of(list, position),
+            reach,
+        };
         let FoldedRow {
             packet,
             session: session_row,
@@ -3163,7 +3209,7 @@ fn push_stream_flow<W: DocOut>(
                         framed: &message_name(frame),
                         spaces,
                         declarations,
-                        carried: Some(&frame.carried),
+                        session: Some(session),
                         e2e,
                         closes: None,
                         trees: tags.trees,
@@ -3225,25 +3271,27 @@ fn push_stream_flow<W: DocOut>(
             w,
         );
         push_selected(tags.selection, &row, w);
-        match flow.message_bytes(&row) {
+        let space = MidSpace::of_frame(frame);
+        match space.read(reach, |first| flow.message_front(&row, first)) {
             Err(why) => {
                 declined = true;
                 pieces_unread(declarations);
-                push_declined(&why, w)
+                push_declined(&why, frame.body.is_let_go().then_some(crate::RETIRED), w)
             }
-            Ok(bytes) => push_walk(
+            Ok((bytes, walked)) => push_walk(
                 RowWalk {
                     bytes: &bytes,
-                    space: MidSpace::of_frame(frame),
+                    space,
                     direction: frame.direction,
                     framed: &message_name(frame),
                     spaces,
                     declarations,
-                    carried: Some(&frame.carried),
+                    session: Some(session),
                     e2e,
                     closes: RowCloses::of(&tags, tags.requests, &row),
                     trees: tags.trees,
                 },
+                walked,
                 w,
             ),
         }
@@ -3415,8 +3463,15 @@ fn push_datagram_flow<W: DocOut>(
     // The walk's place is saved at it, so the next window goes on from there.
     let mut frames_end = flow.frames.len();
     let mut scouting_end = flow.scouting.len();
-    for (position, row) in flow.frames().iter().enumerate().skip(start) {
+    let reach = row_reach(tags.trees, declarations);
+    let list = read_to(flow.frames(), reach);
+    for (position, row) in list.iter().enumerate().skip(start) {
         let frame: &PassiveFrame = &row;
+        let session = SessionFrame {
+            frame,
+            end: RowEnd::of(list, position),
+            reach,
+        };
         if tags.beyond_window(tags.frame_seq(first_produced + position as u64)) {
             frames_end = position;
             if let Some(d) = declarations {
@@ -3463,7 +3518,11 @@ fn push_datagram_flow<W: DocOut>(
             if declarations.is_some_and(|d| d.has_segment_rules()) {
                 let datagram = reread
                     .and_then(|file| reread_datagram(file, flow, frame.direction, index).ok());
-                match datagram.as_ref().and_then(|d| datagram_message(frame, d)) {
+                match datagram
+                    .as_ref()
+                    .filter(|_| !joined_let_go(frame))
+                    .and_then(|d| datagram_message(frame, d))
+                {
                     Some(message) => judge_unwritten_row(RowWalk {
                         bytes: message,
                         space: MidSpace::of_frame(frame),
@@ -3471,7 +3530,7 @@ fn push_datagram_flow<W: DocOut>(
                         framed: &message_name(frame),
                         spaces,
                         declarations,
-                        carried: Some(&frame.carried),
+                        session: Some(session),
                         e2e,
                         closes: None,
                         trees: tags.trees,
@@ -3528,25 +3587,39 @@ fn push_datagram_flow<W: DocOut>(
         w.uint(index as u64);
         push_coordinates(tags.list_id, index as u64, frame.batch_index as u64, seq, w);
         push_selected(tags.selection, &row, w);
-        push_walk(
-            RowWalk {
-                bytes: message,
-                // The space the session read the unit in, as the stream
-                // producer takes it: a lowlatency datagram IS its network
-                // message, and read in the transport space its MID names no
-                // transport message (`0x1e` is a `Declare`, not an unknown).
-                space: MidSpace::of_frame(frame),
-                direction: frame.direction,
-                framed: &message_name(frame),
-                spaces,
-                declarations,
-                carried: Some(&frame.carried),
-                e2e,
-                closes: RowCloses::of(&tags, tags.requests, &row),
-                trees: tags.trees,
-            },
-            w,
-        );
+        // The packet still has the row's own bytes and nothing has the message
+        // joined out of the others.
+        let declined = joined_let_go(frame);
+        if declined {
+            pieces_unread(declarations);
+            push_declined(crate::LET_GO, Some(crate::RETIRED), w);
+        } else {
+            // The space the session read the unit in, as the stream producer takes
+            // it: a lowlatency datagram IS its network message, and read in the
+            // transport space its MID names no transport message (`0x1e` is a
+            // `Declare`, not an unknown).
+            let space = MidSpace::of_frame(frame);
+            // The payloads of a compressed batch stand nowhere but in the row, so
+            // its tree holds them whole.
+            let reach = reach.filter(|_| frame.decompressed.is_none());
+            let walked = space.read_from(reach, message);
+            push_walk(
+                RowWalk {
+                    bytes: message,
+                    space,
+                    direction: frame.direction,
+                    framed: &message_name(frame),
+                    spaces,
+                    declarations,
+                    session: Some(session),
+                    e2e,
+                    closes: RowCloses::of(&tags, tags.requests, &row),
+                    trees: tags.trees,
+                },
+                walked,
+                w,
+            );
+        }
         push_session_row(&session_row, w);
         push_first_byte(
             // A decompressed message has no byte in the packet to point at.
@@ -3559,7 +3632,7 @@ fn push_datagram_flow<W: DocOut>(
             w,
         );
         w.close_map();
-        tags.record_row(seq, w.written_since(row_start), false);
+        tags.record_row(seq, w.written_since(row_start), declined);
         if revising {
             tags.keep_revised(seq, again.finish());
         }
@@ -3648,13 +3721,14 @@ fn push_datagram_flow<W: DocOut>(
                 // A scouting datagram is not a session frame: there is no
                 // `Carried` to report, and `null` says so rather than leaving
                 // the key absent.
-                carried: None,
+                session: None,
                 // Nor does it carry a sample, so there is no frame to judge.
                 e2e: E2eSource::default(),
                 // And no exchange: scouting is not a request protocol.
                 closes: None,
                 trees: tags.trees,
             },
+            MidSpace::Scouting.walk(read.payload),
             rows,
         );
         // No SN and no chain on a scouting message, said as `null`
@@ -3943,6 +4017,42 @@ fn reread_datagram<'a>(
 /// rather than recovered here, because the bytes cannot answer either: `0x01`
 /// is `Init` on a session and `Scout` on the scouting group, and a walker
 /// choosing by byte is the confident wrong answer.
+/// The frame the session read a row's bytes as, and how the document reads it.
+#[derive(Clone, Copy)]
+struct SessionFrame<'a> {
+    frame: &'a PassiveFrame,
+    /// The row, where the rest of a payload read by its front stands.
+    end: RowEnd<'a>,
+    /// How far into the row the document reads ([`row_reach`]).
+    reach: Option<Reach>,
+}
+
+/// How far into each row a document reads, `None` for one that reads rows whole:
+/// one that writes their trees, one whose segment rules join pieces out of them,
+/// and one that writes values without a limit.
+fn row_reach(trees: Trees, declarations: Option<&Declarations<'_>>) -> Option<Reach> {
+    if trees == Trees::Written {
+        return None;
+    }
+    match declarations {
+        // Without a declaration a payload is named by its place and its length.
+        None => Some(crate::front::reach(0)),
+        Some(d) if d.has_segment_rules() || !d.value_limit().is_set() => None,
+        Some(d) => Some(crate::front::reach(d.value_limit().reads())),
+    }
+}
+
+/// `list`, its rows read as far as `reach` says.
+fn read_to(
+    list: crate::messages::Messages<'_>,
+    reach: Option<Reach>,
+) -> crate::messages::Messages<'_> {
+    match reach {
+        Some(reach) => list.by_front(reach),
+        None => list,
+    }
+}
+
 /// One row's inputs, grouped.
 ///
 /// R2706 — a STRUCT rather than an eighth parameter, and the boundary is not
@@ -3962,7 +4072,7 @@ struct RowWalk<'a> {
     /// What the SESSION made of this frame, for the two facts a second walk
     /// over these bytes structurally cannot reach. `None` for a scouting row,
     /// which has no session frame. See [`push_above_transport`].
-    carried: Option<&'a wz_session_core::passive::Carried>,
+    session: Option<SessionFrame<'a>>,
     /// The half the row travelled, which names the sender of its pieces.
     e2e: E2eSource,
     /// The pairing the `carried` entry of each `ResponseFinal` names its request
@@ -3974,7 +4084,8 @@ struct RowWalk<'a> {
     trees: Trees,
 }
 
-fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
+/// Write `row`, whose bytes were walked as `walked` ([`MidSpace::read`]).
+fn push_walk<W: DocOut>(row: RowWalk<'_>, walked: WalkedTree, out: &mut W) {
     let RowWalk {
         bytes,
         space,
@@ -3982,7 +4093,7 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
         framed,
         spaces,
         declarations,
-        carried,
+        session,
         e2e,
         closes,
         trees,
@@ -3991,11 +4102,12 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
         declarations,
         source: e2e,
     };
-    match space.walk(bytes) {
+    let end = session.map(|s| s.end);
+    match walked {
         Err(err) => {
             let mut why = String::from("the field walker refused these bytes: ");
             why.push_str(&err);
-            push_declined(&why, out);
+            push_declined(&why, None, out);
         }
         // Only the scouting walker gives this answer, and only for a byte
         // outside its space — which the first pass, having put these bytes in
@@ -4005,7 +4117,7 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
             let mut why = String::from("the session read these bytes as ");
             why.push_str(framed);
             why.push_str(" and the field walker names no message in their MID space");
-            push_declined(&why, out);
+            push_declined(&why, None, out);
         }
         Ok(Some(field)) => {
             if walk_agrees(&field.name, framed) {
@@ -4019,10 +4131,10 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
                 push_row_header_facts(&field, out);
                 let planes = RecordPlanes {
                     closes,
-                    session: SessionBatch::of_row(carried, &field, space),
+                    session: SessionBatch::of_row(session.map(|s| s.frame), &field, space),
                 };
                 push_carried(bytes, &field, space, at, judging, planes, out);
-                push_payload_block(&field, declarations, at, out);
+                push_payload_block(end, &field, declarations, at, out);
             } else {
                 let mut why = String::from("the session read these bytes as ");
                 why.push_str(framed);
@@ -4032,7 +4144,7 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
                     ", so the coordinate this row was sliced at does not name \
                      the message the session framed",
                 );
-                push_declined(&why, out);
+                push_declined(&why, None, out);
             }
         }
     }
@@ -4042,7 +4154,7 @@ fn push_walk<W: DocOut>(row: RowWalk<'_>, out: &mut W) {
     // here, and `above_transport` is the only thing on the row that can say
     // whether the session nonetheless read what they carried.
     push_above_transport(
-        carried,
+        session,
         KeyexprAt::new(direction, spaces),
         judging,
         closes,
@@ -4277,7 +4389,7 @@ fn judge_unwritten_row(row: RowWalk<'_>) {
         framed,
         spaces,
         declarations,
-        carried,
+        session,
         e2e,
         // A row that is only judged writes nothing, so it names no request and
         // writes no tree.
@@ -4303,7 +4415,11 @@ fn judge_unwritten_row(row: RowWalk<'_>) {
             }
         }
     }
-    if let Some(wz_session_core::passive::Carried::Reassembled { joined, .. }) = carried {
+    // Under a segment rule rows are read whole ([`row_reach`]), so this is all of
+    // the message.
+    if let Some(wz_session_core::passive::Carried::Reassembled { joined, .. }) =
+        session.map(|s| &s.frame.carried)
+    {
         let walked = wz_session_core::dissect::dissect_batch(joined, 0);
         for (place, record) in walked.records.iter().enumerate() {
             let keyexpr = crate::payload_decode::subtree_keyexpr_outcome(record, at);
@@ -4333,9 +4449,23 @@ fn pieces_unread(declarations: Option<&Declarations<'_>>) {
     }
 }
 
-fn push_declined<W: DocOut>(why: &str, out: &mut W) {
+/// Whether `frame` completed a message joined out of fragments whose bytes were
+/// let go of since.
+fn joined_let_go(frame: &PassiveFrame) -> bool {
+    frame.body.is_let_go()
+        && matches!(
+            frame.carried,
+            wz_session_core::passive::Carried::Reassembled { .. }
+        )
+}
+
+/// Why a row has no walk: `why` in words, and in `declined_by` the name of the
+/// one cause a reader can act on, [`crate::RETIRED`], or `null`.
+fn push_declined<W: DocOut>(why: &str, by: Option<&'static str>, out: &mut W) {
     out.key("declined");
     out.text(why);
+    out.key("declined_by");
+    out.opt_text(by);
 }
 
 /// The `payload_decode` key of ONE walked message, or nothing.
@@ -4369,6 +4499,7 @@ fn push_declined<W: DocOut>(why: &str, out: &mut W) {
 /// surface's own sufficient condition is exactly this marker -- it does not ask
 /// for the descriptor bytes, which were never on the wire either.
 fn push_payload_block<W: DocOut>(
+    end: Option<RowEnd<'_>>,
     field: &wz_session_core::dissect::Field,
     declarations: Option<&Declarations<'_>>,
     at: KeyexprAt<'_>,
@@ -4376,7 +4507,10 @@ fn push_payload_block<W: DocOut>(
 ) {
     if let Some(declarations) = declarations {
         out.key("payload_decode");
-        write_decoding(&decode_payload(field, declarations, at), out);
+        write_decoding(
+            &decode_payload_at_the_end_of(end, field, declarations, at),
+            out,
+        );
     } else if let Some(decoding) = crate::payload_decode::shm_decoding(field) {
         out.key("payload_decode");
         write_decoding(&decoding, out);
@@ -5230,6 +5364,8 @@ struct SessionBatch<'a> {
     parse: &'a wz_session_core::network_message::BatchParse,
     /// Where offset 0 of `parse.spans` sits in the walk's coordinates.
     base: usize,
+    /// The row the batch is of.
+    frame: &'a PassiveFrame,
 }
 
 impl<'a> SessionBatch<'a> {
@@ -5241,11 +5377,12 @@ impl<'a> SessionBatch<'a> {
     /// it is a fragment, whose records a completed chain reports under
     /// `above_transport`), and for a `Frame` whose walk names no payload group.
     fn of_row(
-        carried: Option<&'a wz_session_core::passive::Carried>,
+        frame: Option<&'a PassiveFrame>,
         field: &wz_session_core::dissect::Field,
         space: MidSpace,
     ) -> Option<Self> {
-        let Some(wz_session_core::passive::Carried::Batch(parse)) = carried else {
+        let frame = frame?;
+        let wz_session_core::passive::Carried::Batch(parse) = &frame.carried else {
             return None;
         };
         let base = if matches!(space, MidSpace::Network) {
@@ -5256,21 +5393,29 @@ impl<'a> SessionBatch<'a> {
             };
             children.iter().find(|c| c.name == "payload")?.span.start
         };
-        Some(Self { parse, base })
+        Some(Self { parse, base, frame })
     }
 
     /// The batch a completed chain's records are, walked from offset 0 of the
     /// joined buffer the session parsed.
-    fn joined(parse: &'a wz_session_core::network_message::BatchParse) -> Self {
-        Self { parse, base: 0 }
+    fn joined(
+        frame: &'a PassiveFrame,
+        parse: &'a wz_session_core::network_message::BatchParse,
+    ) -> Self {
+        Self {
+            parse,
+            base: 0,
+            frame,
+        }
     }
 
-    /// The parsed message at the walked record's place, or `None` when the
-    /// session parsed none there.
-    fn message_at(
+    /// The census's size of the parsed message at the walked record's place, or
+    /// `None` when the session parsed none there or the census sizes no payload
+    /// of it.
+    fn payload_size_at(
         &self,
         record: &wz_session_core::dissect::Field,
-    ) -> Option<&'a wz_session_core::network_message::NetworkMessage> {
+    ) -> Option<crate::agg::PayloadSize> {
         let offset = record.span.start.checked_sub(self.base)?;
         // `spans` is in wire order, so it is sorted by offset.
         let index = self
@@ -5282,7 +5427,8 @@ impl<'a> SessionBatch<'a> {
         if len != record.span.len() {
             return None;
         }
-        self.parse.messages.get(index)
+        let message = self.parse.messages.get(index)?;
+        crate::agg::payload_size(message, self.frame.payload_unread_of(index))
     }
 }
 
@@ -5332,8 +5478,7 @@ fn push_payload_size<W: DocOut>(
     out.key("payload_size");
     let size = record
         .zip(session)
-        .and_then(|(record, session)| session.message_at(record))
-        .and_then(crate::agg::payload_size);
+        .and_then(|(record, session)| session.payload_size_at(record));
     let Some(size) = size else {
         out.null();
         return;
@@ -5645,7 +5790,7 @@ impl CarriedState {
 /// order of this array; a fragment row carries no records of its own, so the
 /// record's place here is its place in the pairing.
 fn push_above_transport<W: DocOut>(
-    carried: Option<&wz_session_core::passive::Carried>,
+    session: Option<SessionFrame<'_>>,
     at: KeyexprAt<'_>,
     judging: E2eRow<'_>,
     closes: Option<RowCloses<'_>>,
@@ -5654,18 +5799,19 @@ fn push_above_transport<W: DocOut>(
 ) {
     let declarations = judging.declarations;
     out.key("above_transport");
-    let Some(carried) = carried else {
+    let Some(SessionFrame { frame, end, reach }) = session else {
         out.null();
         return;
     };
+    let carried = &frame.carried;
     out.open_map();
     out.key("carried_state");
     out.text(carried_state(carried).name());
     if let wz_session_core::passive::Carried::Reassembled { joined, batch, .. } = carried {
-        let walked = wz_session_core::dissect::dissect_batch(joined, 0);
+        let walked = walked_records(joined, joined.len() + frame.payload_unread, reach);
         // Walked from offset 0 of the buffer the session parsed, so the two
         // readers' coordinates are the same.
-        let session = SessionBatch::joined(batch);
+        let session = SessionBatch::joined(frame, batch);
         if trees == Trees::Written {
             out.key("fields");
             out.open_array();
@@ -5720,7 +5866,7 @@ fn push_above_transport<W: DocOut>(
             push_e2e(judged.e2e.as_ref(), out);
             push_segment(judged.segment.as_ref(), record, declarations, at, out);
             push_transfer(judged.transfer.as_ref(), declarations, at, out);
-            push_payload_block(record, declarations, at, out);
+            push_payload_block(Some(end), record, declarations, at, out);
             // On every entry, like the row's own, and from the same pairing: the
             // exchange plane folded this record at this row, at place `i`.
             // Last, so the keys the entry always wrote keep their order.
@@ -9290,6 +9436,30 @@ enum MidSpace {
     Scouting,
 }
 
+/// What the field walker made of a row's bytes: its tree, `None` for a byte that
+/// names no message in the row's space, or why it was refused.
+type WalkedTree = Result<Option<wz_session_core::dissect::Field>, String>;
+
+/// The records of a message of `whole` bytes joined out of fragments, of which
+/// `joined` are held: the tree of each, of the payload that ends the last no more
+/// than `reach` keeps.
+fn walked_records(
+    joined: &[u8],
+    whole: usize,
+    reach: Option<Reach>,
+) -> wz_session_core::dissect::BatchDissection {
+    use wz_session_core::dissect::{dissect_batch, dissect_batch_front};
+    if let Some(reach) = reach {
+        let first = joined.get(..reach.first()).unwrap_or(joined);
+        let front = dissect_batch_front(Front::new(first, whole, reach.keep), 0);
+        // What halts a front may be the front.
+        if front.halt.is_none() {
+            return front;
+        }
+    }
+    dissect_batch(joined, 0)
+}
+
 impl MidSpace {
     fn of_frame(frame: &PassiveFrame) -> Self {
         if matches!(
@@ -9302,6 +9472,52 @@ impl MidSpace {
         }
     }
 
+    /// Walk one row's message, of which `message` answers at least so many first
+    /// bytes as it is asked for and how many there are: its bytes, as far as they
+    /// were read, and what was made of them.
+    ///
+    /// Read as far as `reach` says, and whole where that does not say all that
+    /// stands in front of its payload.
+    fn read<'b, E>(
+        self,
+        reach: Option<Reach>,
+        message: impl Fn(usize) -> Result<(Cow<'b, [u8]>, usize), E>,
+    ) -> Result<(Cow<'b, [u8]>, WalkedTree), E> {
+        let first = reach.map_or(usize::MAX, Reach::first);
+        let (mut bytes, whole) = message(first)?;
+        if let Some(reach) = reach.filter(|_| bytes.len() < whole) {
+            if let Some(tree) = self.walk_front(Front::new(&bytes, whole, reach.keep)) {
+                return Ok((bytes, Ok(Some(tree))));
+            }
+            (bytes, _) = message(usize::MAX)?;
+        }
+        let walked = self.walk(&bytes);
+        Ok((bytes, walked))
+    }
+
+    /// [`Self::read`] of a message whose bytes are all at hand.
+    fn read_from(self, reach: Option<Reach>, message: &[u8]) -> WalkedTree {
+        let read: Result<_, core::convert::Infallible> = self.read(reach, |first| {
+            let front = message.get(..first).unwrap_or(message);
+            Ok((Cow::Borrowed(front), message.len()))
+        });
+        match read {
+            Ok((_, walked)) => walked,
+            Err(never) => match never {},
+        }
+    }
+
+    /// The tree of a message read by its front, or `None` where the front does not
+    /// say it.
+    fn walk_front(self, message: Front<'_>) -> Option<wz_session_core::dissect::Field> {
+        use wz_session_core::dissect::{dissect_network_front, dissect_transport_front};
+        match self {
+            Self::Transport => dissect_transport_front(message, 0).ok(),
+            Self::Network => dissect_network_front(message, 0).ok().flatten(),
+            Self::Scouting => None,
+        }
+    }
+
     /// Walk `bytes` at base 0 in this space.
     ///
     /// `Ok(None)` is the scouting walker's "not a MID of mine"; the transport
@@ -9309,7 +9525,7 @@ impl MidSpace {
     /// The error is rendered rather than named: its type is
     /// `sce_forge_runtime`'s and is not re-exported here, and this crate has no
     /// reason to take that dependency on for one message string.
-    fn walk(self, bytes: &[u8]) -> Result<Option<wz_session_core::dissect::Field>, String> {
+    fn walk(self, bytes: &[u8]) -> WalkedTree {
         fn rendered<E: core::fmt::Debug>(err: E) -> String {
             let mut s = String::new();
             let _ = write!(s, "{err:?}");
@@ -11758,6 +11974,7 @@ pub(crate) mod tests {
                 type_hash: None,
                 chosen_by,
                 encoding_schema: Some(String::from("pkg.Reading")),
+                sized: false,
             };
             let refused = crate::payload_decode::PayloadDecoding::Refused {
                 keyexpr: String::from("demo/a"),
@@ -13815,6 +14032,9 @@ pub(crate) mod tests {
         // And the documents that carry `payload_size` (revision 55) under each
         // of its three words, `at_most_bytes` among them.
         rendered.extend(crate::payload_size_tests::pin_documents());
+        // And the documents that carry `declined` and `declined_by` (revision
+        // 104), which only a row whose body went has.
+        rendered.extend(crate::let_go_tests::pin_documents());
         let states = PayloadDecoding::all();
         assert_eq!(
             states.len(),
@@ -13850,6 +14070,10 @@ pub(crate) mod tests {
                         start: 0,
                         end: 1,
                         typed: None,
+                        size: Some(crate::value_limit::ValueSize {
+                            whole_bytes: 1,
+                            cut: false,
+                        }),
                     }],
                     despite_encoding: None,
                     typed: false,
@@ -13857,6 +14081,7 @@ pub(crate) mod tests {
                     type_hash: None,
                     chosen_by: crate::payload_decode::ChosenBy::Rule,
                     encoding_schema: None,
+                    sized: true,
                 },
                 &mut out,
             );
@@ -14005,7 +14230,7 @@ pub(crate) mod tests {
         // against a rename and against each other and against NOTHING a
         // consumer could read.
         let mut failures: Vec<String> = Vec::new();
-        let live: [(&str, &str, Vec<&'static str>); 132] = [
+        let live: [(&str, &str, Vec<&'static str>); 135] = [
             // The node a `payload` range is the span of: the walk over the
             // closed set its writer's word comes from.
             (
@@ -14024,6 +14249,15 @@ pub(crate) mod tests {
                 crate::field_values::state_names(),
             ),
             // On what grounds a session parameter's value is known.
+            // Why a content a document would have read is not there: the one
+            // constant every writer of the word takes it from.
+            (rev::FIELDS, "declined_by", alloc::vec![crate::RETIRED]),
+            (rev::SELECTION, "undecided_by", alloc::vec![crate::RETIRED]),
+            (
+                rev::SELECTION_SINCE,
+                "undecided_by",
+                alloc::vec![crate::RETIRED],
+            ),
             (rev::FIELDS, "basis", BasisWord::names()),
             // The session's per-frame verdicts, each held to the
             // walk its emitter's exhaustive match is bound to.
@@ -15302,6 +15536,8 @@ pub(crate) mod tests {
         closes_docs.extend(crate::payload_size_tests::datagram_pin_documents());
         // Revision 63 — a flow's `ended_chains`, with two of its endings.
         closes_docs.extend(crate::unresolved_chain_tests::ended_chain_documents());
+        // Revision 104 — the rows whose body went, on both links.
+        closes_docs.extend(crate::let_go_tests::pin_documents());
         let mut fields_docs: Vec<&String> = alloc::vec![
             &with,
             &without,
@@ -15549,7 +15785,12 @@ pub(crate) mod tests {
         // The description document, over a schema with every type word, label
         // and syntax, and one of each shape of refusal.
         let describe_docs = crate::proto_describe_tests::documents_for_the_carries_gate();
-        let since_docs = crate::selection_json::tests::since_documents_for_the_gates();
+        let mut since_docs = crate::selection_json::tests::since_documents_for_the_gates();
+        // The rows that are undecided because their body went, in both the
+        // documents that say so.
+        let [verdict, since] = crate::let_go_tests::selection_documents_for_the_gates();
+        verdict_docs.push(verdict);
+        since_docs.push(since);
         let field_list = crate::filter::selector_fields_json();
         let transfer_docs = crate::transfers_tests::documents_for_the_gates();
         // The values document, one per record state.
@@ -16184,7 +16425,12 @@ pub(crate) mod tests {
     fn a_row_the_stream_cannot_supply_is_declined_with_the_reason() {
         let mut stream = Vec::new();
         for _ in 0..40 {
-            stream.extend_from_slice(&framed_keepalive());
+            let unit = crate::datagram_tests::frame_carrying(&crate::datagram_tests::push(
+                crate::datagram_tests::sender_space(0, Some("demo/a")),
+                &[7u8; 64],
+            ));
+            stream.extend_from_slice(&(unit.len() as u16).to_le_bytes());
+            stream.extend_from_slice(&unit);
         }
         let packet = tcp_packet(1000, &stream);
         let file = crate::pcap::write(1, &[(0, 0, packet.as_slice())]);
@@ -16192,14 +16438,17 @@ pub(crate) mod tests {
         // Keep far fewer bytes than the stream holds, so the early messages'
         // bytes are gone while their frames remain.
         let limits = crate::DissectionLimits {
-            stream_bytes_per_direction: Some(16),
+            stream_bytes_total: Some(400),
             ..Default::default()
         };
         let d = crate::Dissection::from_capture_bounded(&file, limits).expect("the capture reads");
 
         let json = fields_json(&d, &file, None, None);
         assert!(
-            json.contains("\"declined\":\"bytes discarded to stay inside the retained stream"),
+            json.contains(&alloc::format!(
+                "\"declined\":\"{}\",\"declined_by\":\"retired\"",
+                crate::LET_GO
+            )),
             "a message whose bytes were trimmed must be DECLINED with the \
              reason -- not dropped, and not walked from whatever happens to sit \
              at that offset now: {json}"
@@ -16209,7 +16458,7 @@ pub(crate) mod tests {
         // declined everything, which is the same vacuity in the other
         // direction.
         assert!(
-            json.contains("\"fields\":{\"name\":\"KeepAlive\""),
+            json.contains("\"fields\":{\"name\":\"Frame\""),
             "the messages still inside the retained window must still walk: {json}"
         );
     }

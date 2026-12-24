@@ -14,8 +14,8 @@ the work; cost is not the measure, the lasting structure is.
 |---|---|---|---|---|
 | 1 | dirty tree refused, `git fetch origin main` | git | seconds | no |
 | 2 | `land_preflight.py --check` | `bx --land-queue --json`; git's merges of the item onto main's tip and the open items ahead, in scratch objects; gate 0m's judgment of the item's own merges, each of which a clone makes again once | seconds; 41.6 s for an item of 10 merges, 5 of them with generated files to derive, at its first reading (32 CPUs, load 9 to 20, 2026-12-13); reads git objects, builds nothing | the integrator makes the merge itself and its pre-push hook judges gate 0m: the preflight predicts what the integrator decides |
-| 3 | `round_descriptor.py write` | reads the four prose files, writes the TOML, reads it back | under a second | the derive `file-round` reads it (`emit`) |
-| 4 | `file-round.sh --check` | `round_descriptor.py emit`; `append-round.sh --check-only`: `mnemosyne-cli query --list-sections` (0.29 s, 77 MB resident, measured on this tree), the home-path scan of the prose, and three gates of tools/wz-verify through `scripts/wz-verify.sh`: `upstream_citation_anchor_gate --prose`, `tree_citation_gate --prose`, `round_prose_shape --bullets` | the first gate builds tools/wz-verify in release into the worktree's own target directory, cold in a new worktree; on 2026-12-10 that rustc was killed for memory and the landing refused. The upstream gate reads the pinned upstream checkout where the machine has one | yes, all of it: the derive `file-round` runs `append-round.sh` on the candidate with the same impact resolution and the same gates before it appends |
+| 3 | `round_descriptor.py write` | reads the four prose files, writes the TOML, reads it back | under a second | the derive `file-round` reads it (`append --first`) |
+| 4 | `file-round.sh --check` | `round_descriptor.py append --check`, which runs `append-round.sh --check-only` once: `mnemosyne-cli query --list-sections` (0.29 s, 77 MB resident, measured on this tree), the home-path scan of the prose, and three gates of tools/wz-verify through `scripts/wz-verify.sh`: `upstream_citation_anchor_gate --prose`, `tree_citation_gate --prose`, `round_prose_shape --bullets` | the first gate builds tools/wz-verify in release into the worktree's own target directory, cold in a new worktree; on 2026-12-10 that rustc was killed for memory and the landing refused. The upstream gate reads the pinned upstream checkout where the machine has one | yes, all of it: the derive `file-round` runs `append-round.sh` on the candidate with the same impact resolution and the same gates before it appends |
 | 5 | `git commit` of the descriptor | pre-commit: schema pin, identity, the home-path delta of the staged blob, removed-module callers, `runci_plan.py --check --tree ':'` (passes untouched with no plan input staged), and `validate_once.py`; commit-msg | the new file changes the checkout, so `validate_once` misses its key and runs `mnemosyne-cli validate-workspace` (19-69 s, its docstring) | the pre-push hook's SSOT gate validates the candidate |
 | 6 | `bx --land` | submits and waits | nothing runs here | - |
 | 7 | `git fetch`, reset or rebase onto origin/main | git | seconds | - |
@@ -44,17 +44,60 @@ A judgment runs where its inputs are, once.
 
 ## 3. The submit side after this design
 
-Steps 1, 2, 3, 5, 6 and 7. Step 3 also refuses an impact id with white space in it (no section
-id of the store holds any; such an id is a phrase, not an id). Step 4 leaves
-`land.sh`: nothing on the submit side reads the store, builds a tool or reads the upstream
-checkout. `file-round.sh --check` stays, unchanged, as the whole dry run an author may ask for
-before landing; it needs `mnemosyne-cli` and tools/wz-verify, so it is run through bx
-(`bx -- bash scripts/file-round.sh --check <descriptor>`), where bx places it.
+Every step of section 1. Step 3 also refuses an impact id with white space in it (no section
+id of the store holds any; such an id is a phrase, not an id).
 
-What an author loses: an impact id that names no section, or a citation that does not resolve,
-is returned by the integrator (`derive-failed`, the derive's own words) after the item's turn,
-not refused before submission. That is the integrator's verdict on the tree the round is filed
-on, where the local check judged another tree and could pass a round the integrator refuses.
+Step 4 was taken out of `land.sh` on 2026-12-10, for the tool it built on the session's machine and
+because the integrator judges the same round again, and it is back. Items are judged many at a time
+now, and a derive that fails on one item's round ends the turn of all: on 2026-12-24 a hard-wrapped
+bullet of one item failed a turn of 25. The build is gone too: bx makes a gate binary the machine has not
+kept (section 4). `land.sh` runs `file-round.sh --check` with no file, so the round being submitted and every
+descriptor the commit already carries are asked by the script that files them, and there is no
+second list of the checks. The step that must not be made twice is a build; this one reads prose for
+seconds.
+
+The integrator's verdict, on the tree the round is filed on, still decides: a section or a cited
+line that main removed since is returned there (`derive-failed`, the derive's own words).
+
+The filing asks once for the whole landing. A candidate of n items carries n descriptors, and until
+2026-12-24 each was judged and appended by its own run of `append-round.sh`: the store's sections,
+the upstream checkout, this tree's files and the gate binary were read n times. The chain the filing
+stands in took 16.8 s with one round, 30.7 s with 4, 74.6 s with 10 and 122.7 to 141.9 s with 20
+(the integrator's logs of that day). Now `round_descriptor.py append` gives every descriptor to one
+run of `append-round.sh`, which asks each question once of all the prose and then appends each
+round; what is left of a round's own cost is one append. The run says what each part took
+(`append-round: took: ...`).
+
+One refused descriptor files none, and does not hide the next: every question is asked, and the run
+ends with one line for each refusal, `<descriptor>:<line> (<key> line <n>): <why>`. They stand last
+because the queue shows an item's author the last lines of the action that failed (bx RFC 0024,
+4.5g). Which item goes back is bx's to find: today by judging shorter prefixes of the queue, and with bx RFC
+0134, 4.3 by running this one action over fewer of the items that change what it reads. Both need the
+answer for a round not to depend on the others beside it, and it does not: the questions are
+asked of each prose file by itself. An inventory edit does depend on those filed before it, below: it
+is the later file that is refused, by its own path, and the shorter prefix without it is filed. The path that begins each line is one item's, the one that added
+the descriptor, so an integrator that read it would need no second run.
+
+**A change of the store's inventory is carried the same way.** No commit of an item writes the store, and
+a lane's change can make an entry untrue (the debt it repays, a line an entry cites that it deletes) or owe
+a new one. The lane commits the change as `docs/rounds/pending/<slug>.inventory.toml`, whose form
+`scripts/lib/inventory_edits.py` states, and the filing applies it after the rounds with the store's
+`set-inventory-status` and `add-inventory-entry`. The frozen ledger is not touched: it holds the rounds, and
+an entry of the inventory may change as often as it is wrong.
+
+| two items change | what the filing does |
+|---|---|
+| different parts of one entry's reason | applies both |
+| the same part | applies the first; the second no longer finds its `reason_old` and is refused |
+| one status, or one new id | applies the first; the second is refused by its `status_old`, or since the id is there |
+
+An edit names a part of the reason that stands there once, and not a whole new reason, because a whole one
+would write over what the item before it said. Everything is judged before the first write, and where the
+store does not take what was judged, a round or an edit, its files are put back. `land.sh` asks the same
+before it submits, and `reason_citation_gate.py` with it, which reads the reasons as the filing will leave
+them, on the lane's own tree too. The other gates that read a reason (its grade, the lanes it names, its
+upstream citations) read the store as it is until the filing: a landing is judged after it, so they judge the
+new text there, and a change of an atom's grade can look inconsistent to them on the branch before.
 
 ## 4. Tool binaries are made once for their sources
 
@@ -68,6 +111,12 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 - the key is the content of the inputs as the checkout holds them, staged into a scratch index, so
   a checkout with changes of its own has a key too and is built once for that content, not once per
   call; the machine's C library is a part of the key;
+- what is keyed is what is built: a call takes the inputs out of the checkout once, and the key and the
+  build are of that copy (bx is given a commit of it), wherever the checkout moves while the build
+  waits. On 2026-12-24 a checkout that lands one item after another left a binary of the next item under
+  the key of the one before, and every tip of those sources was judged by it;
+- a binary says the digest of the sources it was built from, and one that does not say the key's is
+  neither kept nor run;
 - one key is made once at a time: a lock of the key, and a second caller waits for the first. An
   entry is written under a name of its writer's own and renamed in, so no caller reads half of one;
 - the slots of a build machine share the store (`[view] shared` in bx.toml), so a run in a fresh
@@ -77,14 +126,27 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 
 Making a missing entry is a placement, so it is bx's (owner rule: heavy builds go to bx):
 `[actions.wz-verify]` in bx.toml is a product action (bx RFC 0105), keyed by the same inputs, whose
-product is the binary at `products/wz-verify` (ignored by git); `bx --action wz-verify` makes it
-once in the fleet and places it in the checkout, and `wz-verify.sh` keeps it in the store under
-its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
+product is the binary at `products/wz-verify`; `bx --product wz-verify --at <commit>` makes it
+once in the fleet, and `wz-verify.sh` keeps it in the store under its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
 where bx is on the machine and the call is not inside a run bx placed (`BX_RUN_SLICE`) or the
 action itself (`BX_ACTION`), else `local` (a hosted runner, a fleet run, the action). A product
 that does not run here (another C library) is refused by name, never run. The declaration needs
 `critical = ["actions.*.products"]` (RFC 0105, 4.15), so its commit lands only once every machine
 of the fleet and the integrator run a bx that reads it.
+
+A derive that runs a gate names the product among its inputs (`[actions.file-round]`), and bx makes it once
+for the candidate, beside the other derives, and lays it in the run's copy (bx RFC 0105, 32). Before, a filing
+on a machine whose store lacked it compiled it, alone and on the way of every item of the batch. The integrator's
+hook, whose gates 1g and 1i run the same binary, is then given what the derive had made.
+
+The check of a round before it is submitted (step 4) waits for no build either: where the item's own binary
+is not kept, main's answers (`WZ_VERIFY_AS_OF`), here or at the site. It is a prediction, as the step is: the
+filing judges the round with the candidate's own. A refusal by main's rules is not taken for the item's; its own
+binary is then made and asked.
+
+A call that waits for a binary holds the lock of its key alone. What makes it runs in a process group that ends
+with the call and never has the lock: a call that was killed left subshells that held it until their build ended,
+and every other call of the key waited (2026-12-24).
 
 The preflight (section 8) asks the store for the binary of gate 1g and never makes it here: on
 2026-12-11, at load 73, that build held two submissions for forty minutes. A missing binary is said
@@ -96,7 +158,7 @@ waits for nothing, and the next submission finds it.
 The steps left on the submit side are python tools of scripts/lib and git. Each takes a row of
 the budget table of the tool-memory lane (`scripts/lib/tool_budgets.toml`,
 docs/design/tool-memory-budgets.md) when that table lands: `land_preflight.py --check`,
-`round_descriptor.py write`, `opcount_lowered.py --pend`, `land_flow_stats.py submit`, `where = "local"`, each measured on its
+`round_descriptor.py write`, `opcount_lowered.py --pend`, `test_sets.py --carry`, `land_flow_stats.py submit`, `where = "local"`, each measured on its
 selftest. This design adds no row before the table exists.
 
 ## 6. Measured before and after
@@ -104,7 +166,8 @@ selftest. This design adds no row before the table exists.
 `land.sh` records each submit-side step it runs, its seconds and its exit status, as one JSON line
 to `<git common dir>/wz-land-steps.jsonl` (every worktree of a clone writes the one file):
 `fetch`, `preflight`, `descriptor`, `readings` (what main's lanes read of the instructions per operation below
-their rows, carried in the descriptor's commit: docs/pico-perf-matrix.md section 3.3), `descriptor-commit` (its
+their rows, carried in the descriptor's commit: docs/pico-perf-matrix.md section 3.3), `tests` (the tests main's
+hosted runs ran that its records lack, carried there too: `scripts/lib/test_sets.py`, `--carry`), `descriptor-commit` (its
 hooks), `submit` (the handover), `wait` (the queue's time, section 7) and `settle`. A submission prints its own steps' seconds in one line, and the
 preflight the seconds of each of its parts. `land_flow_stats.py submit` prints each step's count, p50,
 p90 and max per window (`--split`), and the submit side's own time without the queue's wait. The
@@ -137,7 +200,8 @@ Exit codes are split the same way. Submitting: 0 submitted (or nothing to land),
 refused before anything was submitted (the commit named is not HEAD, the preflight, the
 descriptor), 2 usage, a dirty tree or no bx, 3 the queue did not take the item. Waiting: 0 landed, 1 returned, 3 cancelled, not in the
 queue or its end not known, 4 landed and the branch was not moved because that conflicted or the
-tree had uncommitted changes, 2 usage.
+tree had uncommitted changes, 5 a form does not compile at the queue's tip since this item, which is still
+in the queue, 2 usage.
 
 A branch whose item is still open may be submitted again with more commits. The second item
 carries the first one's commits, so their reach overlaps and the queue lands them in its order;
@@ -145,10 +209,28 @@ the first one's round descriptor is carried by both, and git keeps its deletion 
 lands before the second. A new round on such a branch is therefore allowed when every descriptor
 already in its tree is carried, the same blob at the same path, by an item the queue holds open.
 A descriptor no open item carries is the round of an item that was returned or never submitted,
-and arguments after `--` would file a second round for the same work: the preflight refuses
-that (`land_preflight.py --check --new-round`), and `bash scripts/land.sh --commit <sha>` with no
-round lands it again, as before. The preflight already reads the open items for step 2, so this costs no second
-read of the queue.
+and arguments after `--` would file a second round for the same work; `bash scripts/land.sh --commit <sha>`
+with no round lands it again, as before. A call that does write a round takes such a descriptor out in
+the commit of its own (`land_preflight.py --ahead`, `rounds_left`), and says its name: the branch gained
+commits since the item came back, so the author tells the whole of it anew. Refused instead, as it
+was, each came back to its author to be taken out by hand: on 2026-12-24 two submissions of 21. What is
+taken out is what the queue's record says, never what a file looks like. A descriptor the merge base with
+main holds came with an item that landed and is not asked about. One whose path an open item holds in another
+text stays and the preflight refuses it (`--check --new-round`), since this branch may hold that item's
+commit, and taken out here the round would be gone from what that item lands. Where the commit of an
+open item cannot be read, or an item ended between the two reads of the queue, the refusal stands too.
+
+**The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
+without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
+called, one added an import main had gained at another line of the same file, and two had added one dependency to
+a manifest. The integrator finds that when the second item's turn comes, after the whole of its wait.
+So `land.sh` starts, once the item is submitted and apart from the call, a compile of the forms gate 1l
+would ask, by its judge, at the commit that holds main and every open item. One runs at a time in a
+clone and one waits for it, so many submissions close together are one compile, of what is new since
+the last. A red is narrowed to the item it starts failing at and is told, never acted on: the item stays
+in the queue. `--wait` ends with it once, in 5, and `--status` shows it. The verdicts are a file of the
+clone, so a wait reads nothing more of the remote. The third of the three needs no compiler, and the
+preflight returns it: a merge that leaves a manifest cargo does not read is a conflict.
 
 The steps' records (section 6) keep `submit` as the handover alone and `wait` as the queue's
 time, so the time on this machine is every step but `wait`.
@@ -200,13 +282,30 @@ judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record
 for its round) is what the integrator files on the candidate. A gate that could not judge is said
 and refuses nothing, since the integrator asks it again.
 
+Gate `arms`, the selftests of the gate modules and shell scripts an item changes, is no gate of the hook, so
+nothing asks it again before the landing. An item it did not judge is therefore refused, with why
+(`TipGate.must`), it is waited for to its end, and what it ran is said with its seconds. It reads the
+whole checkout, so it asks that the folder be the commit's; where it is not, the item is refused only for an
+arm the commits alone select (`changed_gate_selftests.py --range R --selected`). `land.sh` names the files it wrote itself
+(`--wrote`), which are its next commit's. Until 2026-12-24 it did not, and a submission with a round never ran
+an arm: 317 of 357 said so in a line beside a pass.
+
+**Gate 0m judges by the landing's scripts** (`landing_checkout`). The integrator makes each merge of the
+item again on the candidate, so by main's merge drivers. Run in the item's checkout it used the drivers
+the branch left main with: two merges whose lock an older driver had written without a dependency were
+git's own merge to that driver, passed before the item was submitted, and were refused on the candidate
+nine minutes into its landing (2026-12-24). So the gate runs in a checkout of its own that holds the
+scripts and bx.toml of git's merge of the item onto main, and links to the rest; and a merge the clone
+kept as passed is kept under the drivers' programs too (`merge_keeps_parents_gate.rule_of`).
+
 **The preflight has an end** (`GATE_SECS`, `MERGE_SECS`). It predicts what the integrator decides, so
 a prediction that has not come costs an item's return at worst, and waiting for it costs every
 submission. The gates start before the queue is read and are ended, with what they started, a fixed
 time later; the merges likewise, since a merge driver may derive a file. What was ended is said in
-one line and refuses nothing. One gate is waited for (`TipGate.waited`): 1j, the capability macros a
-profile turns on with no pending record, which ends by itself in seconds and whose miss was charged
-to the next item that held a record. Only an item ahead that changes a path the item changes is merged: one
+one line and refuses nothing. Three gates end by themselves and are waited for (`TipGate.waited`): 1j, the
+capability macros a profile turns on with no pending record, whose miss was charged to the next item
+that held a record; `model`, the feature models; and 0m, the item's own merges, whose miss is found after
+the candidate is derived and returns every item of it. Only an item ahead that changes a path the item changes is merged: one
 that changes none of them decides neither a conflict nor what is left. What paths do not show, a
 directory one item renames and another adds to, is the integrator's to say. On 2026-12-11, sixteen
 items ahead took 44 of the preflight's 47 seconds; eighteen take one of six.
@@ -240,15 +339,25 @@ the push after the hook had ended. What a gate prints goes to a file and is said
   integrator (no fleet action and no hooked commit per item in the serial section) stands, and its
   bx request (`[land] stamp`) serves it equally when the stamp runs the filing, with its gates, in
   the integrator's own worktree.
-- The descriptor's own commit (step 5) pays `validate_once`'s miss because its key is the whole
-  checkout (13 s on this workstation for this design's own commits). Two ways remove that cost,
-  each with an owner other than this lane: key `validate_once` by what the validator reads, which
-  is wider than its scan paths (its exclusion check reads files of any language across the tree,
-  4007 of them on this tree) and so has to be learned from mnemosyne's walk or traced, not
-  listed by hand; or carry the descriptor with the submission instead of in a commit of the
-  branch, which is a change of `bx --land`. Until one lands, `land.sh` writes the descriptor
-  before the preflight and validates, beside it, the state the commit will make (an index of its
-  own), so the commit's hook replays that pass; the step's time is in the records of section 6.
+- The descriptor's own commit (step 5) paid `validate_once`'s miss while its key was the whole
+  checkout (13 s on this workstation for this design's own commits). Since 2026-12-24 the key is what
+  the validator reads: the files under the scan's paths and its exclusions, the name of every other
+  Rust source, and what it asks git, read in the source of the pinned build and held to a trace of a
+  run (24,700 files opened, none beside them). A descriptor is none of these, so its commit replays
+  the pass of the commit it stands on. `land.sh` still validates, beside the preflight, the state
+  the commit will make: a branch that has just merged a ledger round has no pass of its own yet.
+- What the hook asks of a commit that holds one new descriptor and nothing else (342 of the 370 such
+  commits of 2026-12-23 and 24; the others carry test records of main's runs too, and are judged for
+  them). Each check decides by the paths or the content it reads; none is passed over by an option:
+
+  | check | a descriptor is its input | what it does then |
+  |---|---|---|
+  | 1, 2, 7, 8, 10, 12, 13, 14, 16, 17 | no: a manifest, a lock, Rust, shell, a module, a test record, a generated file, a package header, a merge | nothing: the staged paths name none |
+  | 3 schema pin, 9 removed modules, 11 planner | no | reads the index and ends, 0.1 s each |
+  | 5 identity | the commit, whatever it holds | the author's and the committer's address |
+  | 6 home paths | yes | the staged text |
+  | 15 what Layer C0 refuses | yes, by `prose_feature_gate`: a cargo command in the prose | that gate alone; `upstream_citation_anchor_gate` counted the whole tree for the folder that is new with the file, and leaves the pending rounds to `--prose` now |
+  | 4 the store | no: the validator opens no such file | replays the pass |
 - docs/design/bx-request-flow-tracing.md gives land.sh's steps spans of a trace. The records of
   section 6 are the measure asked for now, in a file a session reads with one command; when the
   spans land, a step's line and its span name the same boundaries.

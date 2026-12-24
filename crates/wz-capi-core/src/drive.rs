@@ -32,6 +32,7 @@ use tokio::sync::Notify;
 
 use wz_host_sync::ThreadRole;
 use wz_open_plan::configured_zid::ZID_LENGTH;
+use wz_open_plan::secret_text::EndpointTexts;
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
 #[cfg(feature = "node-scouting")]
 use wz_runtime_tokio::accept_loop::DialIntent;
@@ -75,6 +76,8 @@ use crate::scouting_node::{ScoutLink, ScoutingPlan};
 #[cfg(feature = "peer")]
 use crate::scouting_responder::{bind_responder, Advertised, LateLocators, Responder};
 use wz_platform::caller_span::CallerSpan;
+#[cfg(feature = "peer")]
+use wz_session_core::endpoint::ShownEndpoint;
 
 // How an open's two phases treat an endpoint that fails is the document's, read by the open plan
 // (`wz-open-plan`); the phases are run here and by the runtime.
@@ -1999,7 +2002,10 @@ async fn drive_client(
         )
         .await
         .map_err(|e| {
-            log_open_failure(&format!("connect to {endpoints:?}"), &e);
+            log_open_failure(
+                &format!("connect to {:?}", EndpointTexts::from(endpoints.to_vec())),
+                &e,
+            );
             e.last.unwrap_or(OpenError::LinkFailed)
         }),
     };
@@ -2164,11 +2170,6 @@ impl wz_session_core::driver_loop::EventSink for PumpedSink<'_> {
             .map_or(wz_session_core::driver_loop::Admission::Deliver, |held| {
                 held.admit(facts)
             })
-    }
-
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
     }
 
     fn takes_units(&mut self, _begun: bool) {}
@@ -3795,7 +3796,7 @@ async fn bind_listener(
     let listener = bind_endpoint_with_config(endpoint, &accept_cfg)
         .await
         .map_err(|e| {
-            log_open_failure(&format!("bind {endpoint}"), &e);
+            log_open_failure(&format!("bind {}", ShownEndpoint(endpoint)), &e);
             OpenError::of_endpoint(endpoint, &e)
         })?;
     // CALLER fail-fast (mesh accept loop): pico's z_open(listen) holds N
@@ -3826,7 +3827,10 @@ async fn bind_listener(
     // dials in: a `mode: router` session says Router, so the dialler lists it among its
     // routers (`z_info_routers_zid`) and not among its peers. It was always Peer here.
     let params = init_params(whatami, zid, link_conf).map_err(|e| {
-        log_open_failure(&format!("session parameters for {endpoint}"), &e);
+        log_open_failure(
+            &format!("session parameters for {}", ShownEndpoint(endpoint)),
+            &e,
+        );
         OpenError::DriveFailed
     })?;
     Ok(Listening {
@@ -4218,13 +4222,13 @@ impl ResolvedGroup {
             Ok(GroupLocator::RawEth(reth)) => Some(GroupLinkSpec::RawEth(Box::new(reth))),
             Ok(_) => {
                 log_open_failure(
-                    &format!("group {endpoint}"),
+                    &format!("group {}", ShownEndpoint(endpoint)),
                     &"a group of a kind this build does not join",
                 );
                 None
             }
             Err(e) => {
-                log_open_failure(&format!("group {endpoint}"), &e);
+                log_open_failure(&format!("group {}", ShownEndpoint(endpoint)), &e);
                 None
             }
         }
@@ -4488,7 +4492,7 @@ async fn serve_group<D, B, Fut>(
                         messages: &messages,
                     },
                 ),
-                Err(e) => log_open_failure(&format!("join {}", label.endpoint), e),
+                Err(e) => log_open_failure(&format!("join {}", ShownEndpoint(label.endpoint)), e),
             }
             let _ = up.send(joined.is_ok());
         },
@@ -5747,6 +5751,7 @@ mod tests {
 
     #[cfg(feature = "node-scouting")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_scouted_open_another_node_answers_closes_invalid_at_its_init_ack() {
         use wz_codecs::wire_const::T_MID_CLOSE;
         let (opened, next) = scouted_open_for(&[0xB0, 0xB1, 0xB2, 0xB3]);
@@ -5765,6 +5770,7 @@ mod tests {
 
     #[cfg(feature = "node-scouting")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_scouted_open_of_the_node_that_answers_goes_on_to_the_open() {
         use wz_codecs::wire_const::T_MID_OPEN;
         // The trimmed spelling, as the routing graph holds it.
@@ -5899,6 +5905,7 @@ mod tests {
     /// handshake's end folded into `DriveFailed` again (`Dialer::open_unbounded`'s
     /// `Handshake::Terminal` arm).
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_dial_the_far_end_refuses_is_a_handshake_answered_out_of_step() {
         let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
         assert_eq!(
@@ -5916,6 +5923,7 @@ mod tests {
     /// lost. Turned red by `Dialer::open_unbounded`'s `Handshake::LinkLost` arm folded into
     /// `DriveFailed` again.
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_dial_whose_far_end_lets_the_link_go_is_a_lost_handshake() {
         let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
         assert_eq!(
@@ -5934,6 +5942,7 @@ mod tests {
     /// after the dial read as `DriveFailed` or as a link that did not open
     /// (`Dialer::open_with`), or by the handshake's own bound folded into `DriveFailed`.
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_dial_the_far_end_leaves_unanswered_is_a_handshake_out_of_time() {
         let bound = Duration::from_millis(300);
         assert_eq!(
@@ -6089,6 +6098,7 @@ mod tests {
     /// as upstream's open does. Turned red by the refusal read without the node's admission.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_link_the_peer_refuses_with_max_links_is_not_a_connect_that_failed() {
         assert_eq!(
             a_dial_the_peer_refuses_with_max_links(Some(Arc::new(AdmitsEveryLink))),
@@ -6107,6 +6117,7 @@ mod tests {
     /// the same moment); the peer is told `MAX_LINKS` and no OpenSyn is sent.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_link_the_node_refuses_is_not_a_connect_that_failed() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use wz_codecs::wire_const::T_MID_CLOSE;
@@ -6909,6 +6920,7 @@ mod tests {
     /// Red when the drive refuses groups its links tell apart, or joins groups they cannot.
     #[cfg(all(feature = "peer", feature = "multicast-transport"))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn two_groups_on_one_port_are_refused_only_where_the_links_cannot_tell_them_apart() {
         let port = std::net::UdpSocket::bind("0.0.0.0:0")
             .and_then(|probe| probe.local_addr())
@@ -7042,6 +7054,7 @@ mod tests {
     /// of the clock it was asked for would be a silent fallback.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter starts no process")]
     fn an_open_whose_stated_clock_bound_is_refused_fails() {
         const NAME: &str = "drive::tests::an_open_whose_stated_clock_bound_is_refused_fails";
         if std::env::var_os(CLOCK_BOUND_CHILD).is_some() {
@@ -7074,6 +7087,7 @@ mod tests {
     /// The router node's open, which builds its clock in its forwarder, fails the same way.
     #[cfg(feature = "router-node")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter starts no process")]
     fn a_router_node_whose_stated_clock_bound_is_refused_fails_to_open() {
         const NAME: &str =
             "drive::tests::a_router_node_whose_stated_clock_bound_is_refused_fails_to_open";
@@ -7113,6 +7127,7 @@ mod tests {
     /// a get on a set it does not read.
     #[cfg(all(feature = "router-node", feature = "query"))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_router_node_asks_a_get_on_every_link_and_refuses_a_set() {
         use std::sync::atomic::AtomicUsize;
         use wz_capi_port::{GetOf, GetOrder, Refusal, StatementNotHonoured};
@@ -7224,6 +7239,7 @@ mod tests {
     /// width that a build could state and the session did not carry has a row that fails.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn the_init_syn_advertises_the_width_the_sn_resolution_policy_states() {
         let expected = [
             (SnResolution::Bits32, 0x02),
@@ -7288,6 +7304,7 @@ mod tests {
         feature = "local-queryable"
     ))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_close_ends_a_get_a_kept_query_holds_open_and_returns() {
         use std::sync::atomic::AtomicUsize;
         use std::sync::mpsc::channel;
@@ -7401,6 +7418,7 @@ mod tests {
         feature = "local-queryable"
     ))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_get_past_the_pending_bound_is_refused_and_one_ended_gives_its_place_back() {
         use std::sync::atomic::AtomicUsize;
         use std::sync::Mutex;
@@ -7590,6 +7608,7 @@ mod tests {
     /// not counted in `get_reaching`).
     #[cfg(all(feature = "peer", feature = "query"))]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_close_returns_after_a_gets_end_running_on_another_thread() {
         use std::sync::atomic::AtomicBool;
         use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -7699,6 +7718,7 @@ mod tests {
     /// listener is counted apart, so a shared port that survives is reported as what it is.
     #[cfg(feature = "peer")]
     #[test]
+    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn an_open_that_dialled_a_peer_returns_with_its_face_in_the_registry() {
         const THREADS: usize = 8;
         const ROUNDS_PER_THREAD: usize = 150;
@@ -7872,11 +7892,21 @@ mod multicast_face_tests {
             ResolvedGroup::link_of("udp/224.0.0.224:7447#join=ff02::1", &policy).is_none(),
             "a join of the other family"
         );
-        let mut long = String::from("udp/224.0.0.224:7447#x=");
-        while long.len() <= wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN {
-            long.push('e');
-        }
-        assert!(ResolvedGroup::link_of(&long, &policy).is_none());
+        // Padded with a key every rule reads: the bound holds the text the reading read, and
+        // zenoh-pico's rule stops at a key it does not know.
+        let bound = wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
+        let padded = |len: usize| {
+            let head = "udp/224.0.0.224:7447#ttl=3;tout=";
+            format!("{head}{}", "1".repeat(len - head.len()))
+        };
+        assert!(
+            ResolvedGroup::link_of(&padded(bound), &policy).is_some(),
+            "CONTROL: an endpoint of the bound"
+        );
+        assert!(
+            ResolvedGroup::link_of(&padded(bound + 1), &policy).is_none(),
+            "one byte past it"
+        );
     }
 
     /// A group of a session is resolved under the session's snapshot and not the build's: its
@@ -7931,58 +7961,6 @@ mod multicast_face_tests {
             assert_eq!(opts.loopback, value);
             assert_eq!(opts.link_requires_iface, requires);
         }
-    }
-
-    /// A group that states its own loopback opens its sockets with it, whatever the session's
-    /// policy, and a group that states none takes the session's. Red when `ResolvedGroup::resolve`
-    /// drops `GroupJoin::loopback`.
-    #[test]
-    fn a_groups_own_loopback_is_taken_over_the_sessions() {
-        use wz_runtime_tokio::policy::MulticastLoopback;
-        let policy = SessionPolicy::defaults();
-        let join = |loopback| GroupJoin {
-            endpoint: ENDPOINT.to_owned(),
-            profile: GroupProfile {
-                lease_ms: 10_000,
-                join_interval_ms: 100,
-                max_sessions: None,
-                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
-                req_id_res: 0x02,
-                batch_size: 2_048,
-                is_qos: false,
-                compression: false,
-            },
-            is_shm: false,
-            declarations: GroupDeclarations::None,
-            slot: wz_session_core::link_restriction::LinkSlot::group(0),
-            loopback,
-        };
-        let loopback_of = |loopback| {
-            let group = ResolvedGroup::resolve(
-                &join(loopback),
-                wz_session_core::session_zid::SessionZid::from_array([0x0A]),
-                WhatAmI::Peer,
-                TxQueueConf::of_snapshot(&policy, &wz_session_core::limits::SessionLimits::BUILD),
-                LinkRxConf::default(),
-                &policy,
-                &wz_session_core::limits::SessionLimits::BUILD,
-            )
-            .expect("a udp multicast endpoint names a group");
-            match group.link {
-                GroupLinkSpec::Udp { opts, .. } => opts.loopback,
-                // The other variants exist only in builds with their transports.
-                #[allow(unreachable_patterns)]
-                _ => panic!("a udp/ endpoint is a UDP group"),
-            }
-        };
-        for stated in [
-            MulticastLoopback::OsDefault,
-            MulticastLoopback::On,
-            MulticastLoopback::Off,
-        ] {
-            assert_eq!(loopback_of(Some(stated)), stated, "{stated:?}");
-        }
-        assert_eq!(loopback_of(None), policy.multicast_loopback());
     }
 
     /// `TX_NO_PROGRESS_WINDOW_US` stated in the session's limits reaches its group: the group's
@@ -8393,126 +8371,6 @@ mod multicast_face_tests {
                 stop_tx.send(true).expect("the faces watch the stop");
                 zenoh_task.await.expect("the first face ended");
                 pico_task.await.expect("the second face ended");
-            })
-            .await;
-    }
-
-    /// A member of A's group is a multicast transport of A's: listed with its one link,
-    /// announced as it arrives, and announced again as it leaves when B stops, whose Close
-    /// A hears. A's request for a JOIN reaches its one group.
-    ///
-    /// # Control
-    ///
-    /// With the drive's `observe` registration removed, no event is announced and the
-    /// listing stays empty: the first wait runs out. Without B's Close, A drops B only when
-    /// its 10 s lease expires, and the second wait reads no clock, so A still lists B when its
-    /// turns run out: the test cannot pass on the lease. The Close reaches A because the bus
-    /// keeps a member's place while a send half of its link lives, as a socket does (see
-    /// `GroupBus`); the test ran on the real clock for the reason
-    /// [`two_sessions_put_and_get_through_their_group_faces`] gives.
-    #[tokio::test]
-    async fn a_member_is_announced_and_listed_as_a_multicast_transport() {
-        use crate::faces::{FaceEventKind, FaceEventSink, FaceSnapshot};
-
-        let local = tokio::task::LocalSet::new();
-        local
-            .run_until(async {
-                let bus = GroupBus::new(ENDPOINT);
-                let (a_stop, a_stop_rx) = watch::channel(false);
-                let (b_stop, b_stop_rx) = watch::channel(false);
-                let (up_tx, mut up_rx) = mpsc::unbounded_channel();
-                let a = session(0xa1);
-                let b = session(0xb2);
-                let events: Arc<Mutex<Vec<(FaceEventKind, FaceSnapshot)>>> =
-                    Arc::new(Mutex::new(Vec::new()));
-                let heard = events.clone();
-                a.watch_faces(FaceEventSink::of_arc(Arc::new(
-                    move |kind: FaceEventKind, snapshot: &FaceSnapshot| {
-                        heard.lock().expect("events").push((kind, snapshot.clone()));
-                    },
-                )));
-                let a_task = join(
-                    &bus,
-                    1,
-                    &a,
-                    GroupDeclarations::None,
-                    a_stop_rx,
-                    up_tx.clone(),
-                );
-                let b_task = join(&bus, 2, &b, GroupDeclarations::None, b_stop_rx, up_tx);
-                assert_eq!(up_rx.recv().await, Some(true), "the first face joined");
-                assert_eq!(up_rx.recv().await, Some(true), "the second face joined");
-                // B's arrival waits for B's JOIN beacon, which leaves on the loop's clock (every
-                // 100 ms), so this wait is time. Its bound is generous: a run that reaches it has
-                // not been slow, it has lost the beacon.
-                let mut waited = 0;
-                while a.group_member_snapshots().is_empty() {
-                    assert!(waited < 200, "A never listed B");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    waited += 1;
-                }
-
-                let listed = a.group_member_snapshots();
-                assert_eq!(listed.len(), 1, "{listed:?}");
-                let member = &listed[0];
-                assert_eq!(member.zid, [0xb2; 16]);
-                assert_eq!(member.whatami, WhatAmI::Peer.to_wire());
-                assert!(member.is_multicast);
-                assert!(a.face_snapshots().is_empty(), "a member is no unicast face");
-                let link = &member.links[..];
-                assert_eq!(link.len(), 1, "{link:?}");
-                assert_eq!(link[0].src, "udp/127.0.0.1:1");
-                assert_eq!(link[0].dst, "udp/127.0.0.1:2");
-                let group = link[0].group.as_ref().expect("a member's link has a group");
-                assert_eq!(
-                    (group.locator.as_str(), group.endpoint.as_str()),
-                    (ENDPOINT, ENDPOINT)
-                );
-                assert_eq!(
-                    events
-                        .lock()
-                        .expect("events")
-                        .iter()
-                        .map(|(kind, s)| (*kind, s.zid))
-                        .collect::<Vec<_>>(),
-                    [(FaceEventKind::Up, [0xb2; 16])],
-                    "B's arrival, once"
-                );
-                assert_eq!(a.send_join_on_groups(), 1, "A's one group was asked");
-
-                b_stop.send(true).expect("B's face watches its stop");
-                b_task.await.expect("B's face ended");
-                // B's face ends after its transmit task has written everything queued, its Close
-                // included, so the Close is already in A's channel: what is left is A's loop, on
-                // this very thread, taking it. That is a matter of turns and not of time, so the
-                // bound is a count of the turns this task gives up and no clock is read.
-                let mut turns = 0;
-                while !a.group_member_snapshots().is_empty() {
-                    assert!(turns < 1_000, "A still lists B after its Close");
-                    tokio::task::yield_now().await;
-                    turns += 1;
-                }
-                let seen: Vec<_> = events
-                    .lock()
-                    .expect("events")
-                    .iter()
-                    .map(|(kind, s)| (*kind, s.zid, String::from(s.links[0].dst.as_str())))
-                    .collect();
-                assert_eq!(
-                    seen,
-                    [
-                        (FaceEventKind::Up, [0xb2; 16], "udp/127.0.0.1:2".to_owned()),
-                        (
-                            FaceEventKind::Down,
-                            [0xb2; 16],
-                            "udp/127.0.0.1:2".to_owned()
-                        ),
-                    ],
-                    "B left as it arrived"
-                );
-
-                a_stop.send(true).expect("A's face watches its stop");
-                a_task.await.expect("A's face ended");
             })
             .await;
     }

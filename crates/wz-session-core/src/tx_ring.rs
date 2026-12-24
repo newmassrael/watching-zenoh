@@ -192,6 +192,11 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         self.with_book(|book| book.any_reserved())
     }
 
+    /// Whether a published record waits behind a reservation the writer still holds.
+    pub fn holds_back(&self) -> bool {
+        self.with_book(|book| book.published_behind_reserved())
+    }
+
     /// Whether a reservation of `want` bytes would be granted now. Changes nothing.
     #[cfg_attr(not(wz_ring_of_batches), inline(never))]
     pub fn has_room(&self, want: usize) -> bool {

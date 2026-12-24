@@ -30,7 +30,7 @@ const GROUP: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 22
 const BUDGET_MS: u64 = 50;
 
 /// The calls of the world's lookup socket.
-static SIM_LOOKUP: LookupPort = LookupPort::of::<LookSocket<SimUdpSocket>>();
+const SIM_LOOKUP: LookupPort = LookupPort::of::<LookSocket<SimUdpSocket>>();
 
 /// A client of the world that states nothing to dial and looks its node up, looking again after a
 /// loss where `after_loss`, its walk started again at the smallest wait after a loss.
@@ -43,7 +43,7 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> crate::tests:
     sim.config()
         .with(|config| CoopConfig {
             dial_from: DialFrom::LookedUp(LookAsk {
-                port: &SIM_LOOKUP,
+                port: SIM_LOOKUP,
                 // A router is asked for, naming no asker.
                 scout: ScoutAsk::under(
                     (GROUP.ip(), GROUP.port()),
@@ -82,14 +82,14 @@ fn the_looks_room_is_judged_before_the_open_takes_anything() {
     let sim = Sim::new(SEED);
     let config = looking(&sim, false);
     let ask = config.look_ask();
-    let holds = cell_holding(lookup_place(&SIM_LOOKUP));
+    let holds = cell_holding(lookup_place(SIM_LOOKUP));
     assert_eq!(
         admit(ask, holds),
         Ok(()),
         "CONTROL: a cell that holds the place"
     );
     let short = Err(ArenaRefused::NoMemory {
-        bytes: lookup_place(&SIM_LOOKUP).size(),
+        bytes: lookup_place(SIM_LOOKUP).size(),
     });
     assert_eq!(admit(ask, holds - 1), short);
     assert_eq!(admit(ask, 0), short);
@@ -118,10 +118,11 @@ fn a_looked_up_sessions_dial_rows_are_those_its_look_asks_for() {
 
 /// A region laid out for a session that looks its node up takes no byte more than one laid out for
 /// a session that dials the endpoints its config lists, each look taking a transmit slot; where
-/// the slots are too short for a look, the first alone holds a place for it. Turned red by a place
-/// laid out beside slots that hold a look (`ArenaPlan::lay_lookup`), by none laid out beside slots
-/// too short for one, or by a place laid out for every region that holds the ABI's
-/// (`HeldPlaces::lookup_of`).
+/// the slots are too short for a look, the first alone holds a place for it. Links that bring
+/// buffers of their own have no slot in the region, which then holds a place for every look.
+/// Turned red by a place laid out beside slots that hold a look (`ArenaPlan::lay_lookup`), by
+/// none laid out beside slots too short for one, or by a place laid out for every region that
+/// holds the ABI's (`HeldPlaces::lookup_of`).
 #[test]
 fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_holds_it() {
     use crate::arena::{HeldPlaces, OpenRegions, PlanShape};
@@ -165,7 +166,14 @@ fn a_look_takes_a_transmit_slot_and_the_region_of_one_no_place_where_a_slot_hold
     };
     let reserved =
         |region: &crate::arena::ShapeRegion| region.reserved_bytes().expect("the region's bytes");
-    assert_eq!(reserved(second), reserved(first), "a slot holds a look");
+    if cfg!(any(wz_links_lent, wz_on_use)) {
+        assert_eq!(reserved(second), reserved(first), "a slot holds a look");
+    } else {
+        assert!(
+            reserved(second) > reserved(first),
+            "no slot of the region's, so the look has a place in it"
+        );
+    }
     assert_eq!(reserved(first_apart), reserved(first), "no look, no place");
     // Where the tables take their memory on use the arena holds neither.
     #[cfg(not(wz_on_use))]

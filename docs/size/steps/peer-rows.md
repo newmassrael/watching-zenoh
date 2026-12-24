@@ -1051,9 +1051,9 @@ it already takes once to gather its kept set; no second table is made.
 (`threads`): a running group with its input and due, one with nothing due, one waiting to be
 joined again and one joined no more stay; a seat owed, an ask owed, input left, a due now or at
 once, and a stack that gives no wait are refused (red if `run_entry` keeps any of them).
-`tests::host_group`'s `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`group-host`,
-`listen`, `query`, `queryable`, `threads`; ignored where the host has no multicast route, as
-every test of the host's group sockets is): a session that listens and joins a group finds its
+`tests::quiet_read`'s `a_quiet_read_reads_a_face_and_a_group_in_one_run` (`group`,
+`multicast-beside-unicast`, `listen`, `query`, `queryable`, `threads`; in the simulated world,
+whose network carries the group): a session that listens and joins a group finds its
 client face quiet beside the group (the CONTROL: red while `quiet_until` refuses a joined group),
 and puts from its client and from another member in turn cost the face fewer than one turn in
 four batches (red if the run refuses the group or `run_waits` leaves its input out).
@@ -1177,8 +1177,8 @@ interface, so that firewall drops it as it drops a peer's, and no member hears a
 datagram test reads no code of this lane: `host_group.rs`, `wz_runtime_posix::multicast` and
 `wz_runtime_coop::group_transport` are main's byte for byte, and it opens no engine, so the host
 decides it, not the lane. Nothing is changed for it. The tests stay ignored where the host gives its
-own sockets no multicast route, and run where one is given (Layer M); `a_quiet_read` is read on
-such a host before it is taken as held.
+own sockets no multicast route, and run where one is given (Layer M); `a_quiet_read` was the third
+beside them and is the simulated world's since, where the network it is read over is no host's.
 
 ### 7.14 Merge of integration j: main's typed sink, carried life and on-use tables over the table
 
@@ -1369,21 +1369,14 @@ span of its place where faces come and go (`ComposeRow`), a row inline in its ta
 or on use (`ComposeInline`), the room a trait of the policy (`Storage::Compose`). That row was
 the whole of what a place's span held, so a session paid a row and a span's walk for each place.
 
-- **The room is the session's.** Where the session keeps its peers' rows in its pools, one row
-  kept with the pools' directory (`SessionRoom` in `PeerSpaces`), taken by one hold at a time
-  (`ComposeHold`, `KeySpace::compose_room`), every take under the session's hold, which
-  `KeyStore::assert_owner_lock` states; a session that lent no pools has no room and refuses
-  every key it would compose, as it refuses every row it would keep. No lock was the
-  face's: every compose ran under the session's hold through `&mut` of the face's side, and
-  the one path that hands a key out with the session let go of (`lend_in_place_apart`)
-  composes into its caller's row, never into the room. A second take while a hold is out is a
-  debug assertion and, in a release build, a refusal (`CapacityFull`), never a second writer.
-  Heap and Static compose into a buffer of their own as before. A region, which holds one face,
-  and OnUse, whose tables keep what the peer writes inline, keep the row inline in the face's
-  tables (`ComposeInline`): the region's one face's row is its session's one, and the first tip
-  that moved both into the session's room grew the client's image by 408 B and pdef's by 32 B
-  (the hold's take, release and `KeyexprOut` arms where an inline row costs none), so that form
-  is refused for the cases of one face.
+- **The room is the session's**, on every policy but Heap and Static, which compose into a buffer
+  of their own as before. No lock was the face's: every compose ran under the session's hold
+  through `&mut` of the face's side, and the one path that hands a key out with the session let go
+  of (`lend_in_place_apart`) composes into its caller's row, never into the room.
+- **How it is kept is DRX-8's now** (`decl-receive.md` 5.7): a field of the session's observer, lent
+  by `&mut` for one record (`ComposeInline`). This step kept it with the pools' directory, taken by a
+  mark that a second take found set, and a region and OnUse kept a row in the face's tables instead,
+  as the mark's take and release cost the client's image 408 B and pdef's 32.
 - **A face's place stands alone.** With no row to lend, the span went: the plan's row of a
   face's peer tables (`ArenaPart::PeerTables`), the set's description (`set_peer_bytes`,
   `FaceRow::places`, `FaceRow::lend_set_at`, `FACE_ROW_LINES`) and the place's span in
@@ -1394,9 +1387,7 @@ the whole of what a place's span held, so a session paid a row and a span's walk
   `two_faces_compose_the_keys_they_alias_in_turn_each_its_own` (written first, on the room of
   each face: red if one face's compose reads the other's base or alias);
   `pubsub::in_place`'s `two_sides_of_a_session_compose_in_its_one_room_in_turn`;
-  `key_arena`'s `a_sessions_room_is_taken_by_one_hold_after_another`,
-  `a_second_hold_of_a_sessions_room_is_stopped` (red if a second hold is let take the room)
-  and `a_session_that_lent_no_pools_has_no_room`; `bounded`'s
+  `slot_observer`'s `a_sessions_peers_compose_the_keys_they_declare_in_its_one_room`; `bounded`'s
   `an_inline_room_composes_in_its_own_row`;
   `registry::tests`' `the_sets_part_holds_a_place_for_each_set_the_plan_counts` (red if a
   place lies apart from the run, one place's bytes apart) and

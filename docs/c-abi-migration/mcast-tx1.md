@@ -513,8 +513,8 @@ trait object and no walk generic over them. T3a-2 moves them first, then the emi
   `bundle_tests::a_link_compresses_from_its_establishment_what_its_session_negotiated` (red if
   the establishment settles anything but the negotiated capability, if a link compresses before
   it is established, or if a reopen leaves it compressing) and by the compression end-to-end
-  tests of `wz-runtime-tokio` (`compression_e2e`, `transport_compose_e2e`,
-  `transport_mode_pairs_e2e`).
+  tests (`compression_e2e` and `transport_compose_e2e` of `wz-runtime-tokio`,
+  `transport_mode_pairs_e2e` of `wz-session-core`).
 - **The counters are the transmit state's.** The wire counters (`stats`), the
   registry partition (`metrics`, under a lock of its own instead of the session's facts lock)
   and the lend-only refusals (one `R::Word` per cause, where they were a row of the facts) move

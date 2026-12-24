@@ -124,9 +124,7 @@ impl SyncGroup {
 
     #[zenoh_macros::pub_visibility_if_internal]
     pub(crate) fn wait(&self) {
-        let s = self.semaphore.clone();
-        let _p = ZRuntime::Application.block_in_place(s.acquire_many(Self::max_permits()));
-        self.close();
+        ZRuntime::Application.block_in_place(self.wait_async());
     }
 
     #[zenoh_macros::pub_visibility_if_internal]
@@ -345,16 +343,20 @@ impl CancellationToken {
         }
     }
 
-    fn cancel_inner(&self) -> ZResult<()> {
-        if let Some(res) = self.execute_on_cancel_handlers() {
-            match res {
-                Ok(_) => self.sync_group.wait(),
-                Err(_) => self.sync_group.close(),
-            };
-        } else {
-            self.sync_group.wait();
+    /// Run the handlers unless another cancel took them: whether this one then waits for the
+    /// group's notifiers. One whose handler failed waits for none. One that finds the handlers
+    /// taken waits, and the cancel that runs them holds a notifier until it has their result.
+    fn begin_cancel(&self) -> bool {
+        let failed = matches!(self.execute_on_cancel_handlers(), Some(Err(_)));
+        if failed {
+            self.sync_group.close();
         }
-        // self.cancel_result is guaranteed to be set after this point
+        !failed
+    }
+
+    /// What a cancel answers once it has waited: the result of the handlers.
+    fn cancel_answer(&self) -> ZResult<()> {
+        // self.cancel_result is guaranteed to be set at this point
         if let Some(res) = self.cancel_result.get() {
             match res {
                 Ok(_) => Ok(()),
@@ -366,25 +368,18 @@ impl CancellationToken {
         }
     }
 
+    fn cancel_inner(&self) -> ZResult<()> {
+        if self.begin_cancel() {
+            self.sync_group.wait();
+        }
+        self.cancel_answer()
+    }
+
     async fn cancel_inner_async(&self) -> ZResult<()> {
-        if let Some(res) = self.execute_on_cancel_handlers() {
-            match res {
-                Ok(_) => self.sync_group.wait_async().await,
-                Err(_) => self.sync_group.close(),
-            };
-        } else {
+        if self.begin_cancel() {
             self.sync_group.wait_async().await;
         }
-        // self.cancel_result is guaranteed to be set after this point
-        if let Some(res) = self.cancel_result.get() {
-            match res {
-                Ok(_) => Ok(()),
-                Err(e) => bail!("Cancel failed: {e}"),
-            }
-        } else {
-            // normally should never happen
-            bail!("Cancellation token invariant is broken")
-        }
+        self.cancel_answer()
     }
 }
 
@@ -415,58 +410,65 @@ pub trait CancellationTokenBuilderTrait {
 #[cfg(feature = "unstable")]
 #[cfg(test)]
 mod test {
-    use std::{sync::atomic::AtomicUsize, time::Duration};
+    use std::{
+        future::IntoFuture,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        },
+        task::Poll,
+    };
 
+    use wz_host_test_support::turns::{polled, Woken};
     use zenoh_core::Wait;
 
     use crate::cancellation::CancellationToken;
 
+    /// A cancel begun while another's handler runs waits until that handler has ended and answers
+    /// what it said, as the other does, and runs no handler again. The second is begun inside the
+    /// handler, so nothing decides the order but the test. Turned red by a cancel that does not
+    /// wait for the one under way, or that answers without its result.
     #[test]
-    fn concurrent_cancel() {
-        let ct = CancellationToken::default();
+    fn a_cancel_begun_while_a_handler_runs_waits_for_it_and_answers_alike() {
+        for refuses in [false, true] {
+            let ct = CancellationToken::default();
+            let runs = Arc::new(AtomicUsize::new(0));
+            let woken = Arc::<Woken>::default();
+            let begun = Arc::new(Mutex::new(None));
+            let handler = {
+                let (ct, runs) = (ct.clone(), runs.clone());
+                let (woken, begun) = (woken.clone(), begun.clone());
+                move || {
+                    let mut second = ct.cancel().into_future();
+                    assert!(polled(second.as_mut(), &woken).is_pending());
+                    *begun.lock().unwrap() = Some(second);
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    if refuses {
+                        bail!("refused");
+                    }
+                    Ok(())
+                }
+            };
+            assert!(ct.add_on_cancel_handler(handler).is_ok());
 
-        let n = std::sync::Arc::new(AtomicUsize::new(0));
-        let n_clone = n.clone();
-        let f = move || {
-            std::thread::sleep(Duration::from_secs(5));
-            n_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        };
-        let _ = ct.add_on_cancel_handler(Box::new(f));
-
-        let ct_clone = ct.clone();
-        let n_clone = n.clone();
-        let t = std::thread::spawn(move || {
-            ct_clone.cancel().wait().unwrap();
-            n_clone.load(std::sync::atomic::Ordering::SeqCst)
-        });
-        ct.cancel().wait().unwrap();
-        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(t.join().unwrap(), 1);
-    }
-
-    #[test]
-    fn concurrent_cancel_with_err() {
-        let ct = CancellationToken::default();
-
-        let n = std::sync::Arc::new(AtomicUsize::new(0));
-        let n_clone = n.clone();
-        let f = move || {
-            std::thread::sleep(Duration::from_secs(5));
-            n_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            bail!("Error");
-        };
-        let _ = ct.add_on_cancel_handler(Box::new(f));
-
-        let ct_clone = ct.clone();
-        let n_clone = n.clone();
-        let t = std::thread::spawn(move || {
-            ct_clone.cancel().wait().unwrap_err();
-            n_clone.load(std::sync::atomic::Ordering::SeqCst)
-        });
-        ct.cancel().wait().unwrap_err();
-        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(t.join().unwrap(), 1);
+            let mut first = ct.cancel().into_future();
+            let mut answer = polled(first.as_mut(), &woken);
+            let mut second = begun.lock().unwrap().take().expect("the handler ran");
+            let second = polled(second.as_mut(), &woken);
+            if answer.is_pending() {
+                answer = polled(first.as_mut(), &woken);
+            }
+            for answer in [answer, second] {
+                let Poll::Ready(answer) = answer else {
+                    panic!("the handler has ended, and nothing else is waited for");
+                };
+                match answer {
+                    Ok(()) => assert!(!refuses),
+                    Err(error) => assert!(refuses && error.to_string().contains("refused")),
+                }
+            }
+            assert_eq!(runs.load(Ordering::SeqCst), 1);
+        }
     }
 
     /// Upstream's handler registration (`zenoh/src/api/cancellation.rs` @
@@ -476,11 +478,9 @@ mod test {
     /// once.
     #[test]
     fn a_handler_is_run_once_by_the_cancel_unless_removed_and_refused_after_it() {
-        use std::sync::atomic::Ordering;
-
         let ct = CancellationToken::default();
-        let runs = std::sync::Arc::new(AtomicUsize::new(0));
-        let counting = |runs: &std::sync::Arc<AtomicUsize>| {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let counting = |runs: &Arc<AtomicUsize>| {
             let runs = runs.clone();
             move || {
                 runs.fetch_add(1, Ordering::SeqCst);
@@ -521,27 +521,24 @@ mod test {
     /// so this is what makes "the callback is called no more once cancel returns" hold.
     #[test]
     fn a_cancel_returns_once_every_notifier_taken_before_it_is_let_go_of() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
         let ct = CancellationToken::default();
-        let notifier = ct
-            .notifier()
-            .expect("a token not cancelled gives a notifier");
-        let let_go = std::sync::Arc::new(AtomicBool::new(false));
-        let holder = {
-            let let_go = let_go.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(300));
-                let_go.store(true, Ordering::SeqCst);
-                drop(notifier);
-            })
+        let woken = Arc::<Woken>::default();
+        let held = [(); 2].map(|()| {
+            ct.notifier()
+                .expect("a token not cancelled gives a notifier")
+        });
+        let mut cancel = ct.cancel().into_future();
+        assert!(polled(cancel.as_mut(), &woken).is_pending());
+        let [first, last] = held;
+        drop(first);
+        assert!(polled(cancel.as_mut(), &woken).is_pending());
+        let before = woken.times();
+        drop(last);
+        assert_eq!(woken.times(), before + 1);
+        let Poll::Ready(answer) = polled(cancel.as_mut(), &woken) else {
+            panic!("every notifier was let go of");
         };
-        ct.cancel().wait().expect("cancels");
-        assert!(
-            let_go.load(Ordering::SeqCst),
-            "the cancel returned before the notifier was let go of"
-        );
-        holder.join().expect("the holder ends");
+        answer.expect("cancels");
         assert!(
             ct.notifier().is_none(),
             "a cancelled token gives no notifier"
@@ -563,61 +560,26 @@ mod test {
         assert!(error.to_string().contains("refused"), "{error}");
         assert!(ct.is_cancelled());
     }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn concurrent_cancel_async() {
-        let ct = CancellationToken::default();
-
-        let n = std::sync::Arc::new(AtomicUsize::new(0));
-        let n_clone = n.clone();
-        let f = move || {
-            std::thread::sleep(Duration::from_secs(5));
-            n_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        };
-        let _ = ct.add_on_cancel_handler(Box::new(f));
-
-        let ct_clone = ct.clone();
-        let n_clone = n.clone();
-        let t = tokio::spawn(async move {
-            ct_clone.cancel().await.unwrap();
-            n_clone.load(std::sync::atomic::Ordering::SeqCst)
-        });
-        ct.cancel().await.unwrap();
-        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(t.await.unwrap(), 1);
-    }
 }
 
 #[cfg(test)]
 mod blocking_tests {
-    use std::time::{Duration, Instant};
+    use zenoh_runtime::ZRuntime;
 
     use super::blocking;
 
-    /// With one worker, a sleep of the runtime can only end while another task of the worker
-    /// blocks if the worker gave its core to another thread when it began to.
+    /// A blocking call on a worker of a runtime leaves the runtime's other tasks running: here it
+    /// waits for one of them, which waited behind it for the one worker the role has unless the
+    /// environment names more. Turned red at once by a call that does not tell the runtime, which
+    /// refuses a wait on a worker it still counts on.
     #[test]
-    fn a_blocking_call_on_a_worker_leaves_the_timers_of_its_runtime_running() {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        let slept = runtime.block_on(async {
-            let blocker = tokio::spawn(async {
-                blocking(|| std::thread::sleep(Duration::from_millis(1500)));
-            });
-            let started = Instant::now();
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            let slept = started.elapsed();
-            blocker.await.expect("the blocking task ends");
-            slept
+    fn a_blocking_call_on_a_worker_leaves_the_tasks_of_its_runtime_running() {
+        let calls = ZRuntime::Application.spawn(async {
+            let beside = ZRuntime::Application.spawn(async { 1 });
+            blocking(|| ZRuntime::Application.block_on(beside)).expect("the task beside ends")
         });
-        assert!(
-            slept < Duration::from_millis(1000),
-            "the sleep ended after {slept:?}, when the blocking call had ended"
-        );
+        let answer = ZRuntime::Application.block_in_place(calls);
+        assert_eq!(answer.expect("the wait is not refused"), 1);
     }
 
     /// On a thread of a single-threaded runtime, where `block_in_place` is refused, and on one of

@@ -97,12 +97,11 @@ feature-sets = [
 # wz-runtime-core dep is feature-gated so the no-alloc build stays
 # trait-skeleton-free.
 #
-# The defaults are behaviours of the links (`dial-in-flight`, `dial-address-reader`,
+# The defaults are behaviours of the links (`dial-address-reader`,
 # `endpoint-metadata`, `handshake-sieve` and `keeps-rest`, below), which pull no dependency, so a
 # build with default features still pulls only the sync primitives.
 [features]
 default = [
-    "dial-in-flight",
     "dial-address-reader",
     "endpoint-metadata",
     "handshake-sieve",
@@ -156,6 +155,10 @@ held-sessions = ["alloc", "session-unicast"]
 # without it carries none of a posted read's table entries or paths, and refuses such a socket
 # where its table is made.
 posted-reads = []
+# Input a stream holds in places of its own, which its link reads where it lies and lets go of
+# (`StreamSocket::HOLDS_INPUT`), its buffer taking only a batch cut between two places: what a stack
+# whose streams say so names. A build without it carries none of it.
+placed-reads = []
 # Writes a stream leaves standing on its stack once the stack has no room for them, posted from the
 # record of the link's ring they lie in and taken from there after the call, as a socket on a
 # completion port does (`StreamSocket::COMPLETES_FROM_BUFFER`): what a stack whose streams say so
@@ -265,21 +268,6 @@ link-pipeline = ["alloc", "session-unicast", "wz-session-core/link-pipeline"]
 # frame is lent through the session core's lend of promised room (its `room-promises`), and every
 # other lend, a KeepAlive's among them, is answered past the room promised.
 room-promises = ["alloc", "session-unicast", "wz-session-core/room-promises"]
-
-# `dial-in-flight`: a dial that does not hold whoever holds the session (`dial`, `faces`,
-# `ip_stack`). The heap profile's IP stack begins a `tcp/` or `tls/` connect without waiting
-# (`StreamDial::dial_started`) and the face asks it at each later step, and a connect the network
-# refuses once under way passes to the next address of the host the endpoint names, for links
-# told so (`SessionLinks::dial_in_flight`, the session's `dial-in-flight` policy; a stack told
-# nothing leaves its dials under way); links told otherwise connect in the call. A behaviour
-# zenoh-pico's link does not have: its open connects and waits in one call, walking the resolver's
-# addresses there (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
-# `static z_result_t _z_tcp_posix_open(`). On in a build that names nothing; the pico ABI turns it
-# on through its capability of the same name (deploy/wz-config.toml), which the zenoh-pico preset
-# leaves off, so that preset's IP stack connects in the call that begins the dial and its faces
-# keep no addresses to pass to later. A stack whose own dial is answered later still is: the face
-# asks it at each step, and its refusal is the dial's.
-dial-in-flight = []
 
 # `dial-address-reader`: a dial reads the address its endpoint's text writes with this crate's own
 # reader (`locator_text`), held to zenoh's grammar of a socket address, and hands the network's
@@ -669,6 +657,9 @@ switchboard = ["dep:wz-session-core", "wz-session-core/switchboard"]
 # profile's, so it takes `alloc` and the unicast session. What the program does not take of a
 # frame stays in the link's send ring (`keeps-rest`), the one place it is kept.
 app-link = ["session-unicast", "alloc", "keeps-rest", "wz-session-core/app-link"]
+# `app-link-lend`: a place of a stream's storage lent to the program's stack to receive into, which
+# the session's link reads where it lies (`placed-reads`).
+app-link-lend = ["app-link", "placed-reads", "wz-session-core/app-link-lend"]
 # The program's time base (`wz-node-time`'s `time_base`) as the clock the bounded waits of the links
 # over the program's transport count on (`app_link::LinkClock`): a copy that holds none of it. Off,
 # no program moves the clock, the links' waits count on the wall clock and the type has no value.
@@ -848,6 +839,12 @@ wz-node-time = { path = "../wz-node-time", default-features = false, features = 
 
 [lints]
 workspace = true
+
+# Where each feature comes from (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."
+placed-reads = "use: A stream that holds what it received in memory of its own has its link read it there, and only a batch split between two pieces is copied."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

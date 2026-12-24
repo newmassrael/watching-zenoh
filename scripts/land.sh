@@ -50,15 +50,21 @@
 #      (`docs/rounds/pending/`, `round_descriptor.py write`, before step 2, which refuses what the
 #      descriptor alone decides: its keys, empty prose, an impact id holding a comma or
 #      white space) and, after step 2, commits it; an item the queue returns keeps that commit, and
-#      `bash scripts/land.sh --commit <sha>`, with no round, lands it again (step 2 refuses a new round beside a
-#      descriptor no open item carries; one an open item carries is that item's round). What the round is judged by against a
-#      store, a tree or the pinned upstream (its impact ids naming sections, its citations,
-#      its prose's shape) is judged once, where it is filed: the integrator's derive runs
-#      `file-round.sh` on the candidate, and returns the item with the gate's words. The same
+#      `bash scripts/land.sh --commit <sha>`, with no round, lands it again. A new round takes the place of
+#      each one the branch still holds that no open item does: the same commit takes that descriptor out,
+#      by name, and one an open item holds is that item's round (`land_preflight.py --ahead`). Before step 2
+#      it asks that round, and every descriptor the commit carries, what the filing will ask
+#      (`file-round.sh --check`, the same `append-round.sh` the integrator's derive runs: the impact ids,
+#      the home paths, the two citations, the prose's shape) and does not submit an item it refuses:
+#      a derive that fails on one round ends the turn of every item judged beside it. The same
 #      commit carries what main's lanes read of the instructions per operation below their rows,
 #      which the integrator files as the new rows (`scripts/lib/opcount_lowered.py --pend`: the
-#      receipts of the hosted runs, asked of GitHub in a bounded time). A landing with no round
-#      and one of the ledger alone carry none; what cannot be read is said and holds nothing back;
+#      receipts of the hosted runs, asked of GitHub in a bounded time), and the tests those runs
+#      ran that main's records lack (`scripts/lib/test_sets.py --carry`), which it files into them,
+#      less what an open item of the queue carries (`land_preflight.py --ahead`), and a mark of up to when
+#      those runs were read (`scripts/lib/hosted_artifacts.py`).
+#      A landing with no round and one of the ledger alone carry none; what cannot be read is said
+#      and holds nothing back, and what can be read no more is named, and the item not submitted;
 #   4. submits that commit (or the descriptor's on it) with `bx --land --submit` (never before the items `--land-after` names),
 #      prints `LAND_ITEM=<id>` and ends: it does not wait.
 #
@@ -69,6 +75,12 @@
 # the integrator filed; it moves it only when this worktree submitted the item (`wz-land-submitted`
 # of its git directory), the branch still carries the item's commit and no other item of this
 # worktree's that has not reached main's tip, and says why it did not otherwise.
+#
+# Once the item is submitted, the forms of the queue's open items are compiled at the queue's tip,
+# apart from this call (`scripts/lib/queue_forms.py`): items that merge without a conflict may not
+# compile together, and the integrator would say so only when the item's turn comes. A red takes no
+# item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
+# what is known of every item.
 #
 # It never pushes `main`, and it passes nothing that turns a hook off.
 #
@@ -81,12 +93,11 @@
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
 # the hook's gates that judge a commit, and builds and tests nothing. A gate or a merge that has
-# not ended in the seconds it is given (`GATE_SECS`, `MERGE_GATE_SECS` for each merge of the item,
-# `MERGE_SECS`) is said and refuses nothing. Nothing here reads the store,
-# builds a tool or reads the upstream checkout: those judge the candidate, which only the
-# integrator holds, and a judgment of the author's tree here would be the same judgment made
-# twice, once of the wrong tree (docs/design/land-submit-side.md). `file-round.sh --check` is
-# the whole dry run of a round for an author who wants one first, run where bx places it.
+# not ended in the seconds it is given (`GATE_SECS`, `MERGE_SECS`) is said and refuses nothing, but
+# one that ends by itself and is waited for (`TipGate.waited`; gate 0m is one). The round's check reads the store and the
+# upstream checkout of the author's tree and is the one judgment made twice; the integrator's, on
+# the candidate, decides (docs/design/land-submit-side.md, 3). It builds nothing here: a gate binary
+# this machine has not kept is made by bx, and the check waits for it.
 #
 # Each step it runs is timed and kept as one line of `wz-land-steps.jsonl` in the clone's common
 # git directory, which `scripts/lib/land_flow_stats.py submit` reads: what a landing costs the
@@ -104,7 +115,8 @@
 #                                                 # a round of the ledger with no change beside
 #                                                 # it, from a branch at origin/main
 #   bash scripts/land.sh --wait <item>            # its end; once landed, the branch moves
-#   bash scripts/land.sh --status                 # the queue (`bx --land-queue`)
+#   bash scripts/land.sh --status                 # the queue (`bx --land-queue`), and what its tip's
+#                                                 # compile said of its items
 #   bash scripts/land.sh --commit <sha> --land-after <item>   # never before that open item (repeatable): a
 #                                                 # branch that merged its commit to resolve a
 #                                                 # conflict with it
@@ -123,7 +135,8 @@
 # `--commit` among it), a dirty tree or no bx; 3 the queue did not take the item.
 # Waiting: 0 landed; 1 the queue returned the item; 2 usage; 3 it was cancelled, is not in
 # the queue or its end is not known; 4 it landed, and the branch was not moved onto
-# main's tip because that conflicted (aborted) or the tree had uncommitted changes.
+# main's tip because that conflicted (aborted) or the tree had uncommitted changes; 5 a form does not
+# compile at the queue's tip since this item: it is still in the queue, and this is said once.
 
 set -euo pipefail
 
@@ -196,7 +209,8 @@ if [[ -z "$bx_bin" ]]; then
     exit 2
 fi
 if [[ $status -eq 1 ]]; then
-    exec "$bx_bin" --land-queue
+    "$bx_bin" --land-queue
+    exec python3 -I -B scripts/lib/queue_forms.py --show
 fi
 if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 || -n "$commit_arg" || $ledger_only -eq 1 ) ]]; then
     echo "land: --wait waits for an item already submitted; it takes no --commit, --ledger-only, --land-after or round" >&2
@@ -286,8 +300,27 @@ forget() {
 
 if [[ -n "$wait_item" ]]; then
     rc=0
+    ended=""
     step_begin
-    "$bx_bin" --land-wait "$wait_item" || rc=$?
+    "$bx_bin" --land-wait "$wait_item" &
+    waited=$!
+    python3 -I -B scripts/lib/queue_forms.py --watch "$wait_item" &
+    watched=$!
+    # Neither is in the foreground, so an interrupt of this call would leave them.
+    trap 'kill "$waited" "$watched" 2>/dev/null || true' EXIT
+    wait -n -p ended "$waited" "$watched" || rc=$?
+    if [[ "$ended" == "$watched" && $rc -eq 5 ]]; then
+        step_end wait 5
+        echo "land: the item does not compile at the queue's tip (the lines above say which form); it is still in the queue, and waiting for it again waits for its end" >&2
+        exit 5
+    fi
+    if [[ "$ended" == "$watched" ]]; then
+        rc=0
+        wait "$waited" || rc=$?
+    else
+        kill "$watched" 2>/dev/null || true
+    fi
+    trap - EXIT
     step_end wait "$rc"
     # The item's line, by its id or its number.
     mine=""
@@ -370,18 +403,30 @@ main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 descriptor=""
 validating=""
 validated_index=""
+staged=0
 readings=()
+left=()
+ahead=()
 # shellcheck disable=SC2317,SC2329 # called by the trap
 descriptor_undone() {
     # The validator reads the file, and a pass it records has to be of a tree that held it.
     [[ -z "$validating" ]] || wait "$validating" || true
     [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
+    # Staged and not committed: a folder left so is refused by every landing after this one.
+    if [[ $staged -eq 1 ]]; then
+        git reset -q -- "$descriptor" ${readings[@]+"${readings[@]}"} ${left[@]+"${left[@]}"} || true
+    fi
     if [[ -n "$descriptor" ]] && ! git ls-files --error-unmatch -- "$descriptor" >/dev/null 2>&1; then
         rm -f -- "$descriptor"
     fi
     local reading
     for reading in ${readings[@]+"${readings[@]}"}; do
         git ls-files --error-unmatch -- "$reading" >/dev/null 2>&1 || rm -f -- "$reading"
+    done
+    # Back in the folder and the index, unless the commit that takes it out was made.
+    local round
+    for round in ${left[@]+"${left[@]}"}; do
+        ! git cat-file -e "HEAD:$round" 2>/dev/null || git checkout -q HEAD -- "$round" || true
     done
 }
 trap descriptor_undone EXIT
@@ -397,17 +442,63 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
         echo "land: the ledger arguments are not a round (the line above says why)" >&2
         exit 1
     fi
+    # What the open items hold: what they carry of main's runs lands before this item, so it is not carried
+    # again; and a round the branch still holds that none of them does is of an item that was returned or
+    # never submitted, whose work the round just written tells. The commit of that one takes it out.
+    step_rc=0
+    step_begin
+    said="$(python3 -I -B scripts/lib/land_preflight.py --ahead --bx "$bx_bin" --commit "$named" --base "$main_tip")" || step_rc=$?
+    step_end ahead "$step_rc"
+    while read -r what one; do
+        case "$what" in
+        item) ahead+=(--ahead "$one") ;;
+        round)
+            left+=("$one")
+            rm -- "$one"
+            echo "land: $one is no open item's round: the commit of this landing's round takes it out (git show ${named:0:12}:$one)"
+            ;;
+        esac
+    done <<<"$said"
+fi
+# What the filing asks of a round, by the filing's own script: of the round just written and of
+# every descriptor the commit carries. It ends at once where there is none. Where the item's own gates
+# are not kept, main's are asked: the filing asks the candidate's again, and a build waited for here
+# held a submission for 38 minutes (2026-12-24).
+step_rc=0
+step_begin
+WZ_VERIFY_AS_OF=origin/main bash scripts/file-round.sh --check || step_rc=$?
+step_end round "$step_rc"
+if [[ $step_rc -ne 0 ]]; then
+    steps_took
+    echo "land: not submitted: the integrator would not file a round of this item (the lines above say why); a refused derive ends the turn of every item judged with it" >&2
+    exit 1
+fi
+if [[ ${#ledger_args[@]} -gt 0 ]]; then
     if [[ $ledger_only -eq 0 ]]; then
+        # No later landing carries what can be read no more, so the item is not submitted (hosted_artifacts.py, "LOST").
+        read_no_more() {
+            steps_took
+            echo "land: not submitted: some of what main's runs kept can be read no more (the lines above say which runs, and what the item takes with it to repair that)" >&2
+            exit 1
+        }
         step_rc=0
         step_begin
-        said="$(python3 -I scripts/lib/opcount_lowered.py --pend --base "$main_tip")" || step_rc=$?
+        said="$(python3 -I scripts/lib/opcount_lowered.py --pend --base "$main_tip" ${ahead[@]+"${ahead[@]}"})" || step_rc=$?
         step_end readings "$step_rc"
         [[ -z "$said" ]] || mapfile -t readings <<<"$said"
+        [[ $step_rc -ne 3 ]] || read_no_more
         [[ $step_rc -eq 0 ]] || echo "land: the lower instruction counts of main's lanes were not all read (above); a later landing carries them" >&2
+        step_rc=0
+        step_begin
+        said="$(python3 -I scripts/lib/test_sets.py --carry --base "$main_tip" ${ahead[@]+"${ahead[@]}"})" || step_rc=$?
+        step_end tests "$step_rc"
+        [[ -z "$said" ]] || mapfile -t -O "${#readings[@]}" readings <<<"$said"
+        [[ $step_rc -ne 3 ]] || read_no_more
+        [[ $step_rc -eq 0 ]] || echo "land: the tests main's runs ran were not all read (above); a later landing carries them" >&2
     fi
     validated_index="$(mktemp "$(git rev-parse --absolute-git-dir)/wz-land-index.XXXXXX")"
     if cp -- "$(git rev-parse --git-path index)" "$validated_index" \
-        && GIT_INDEX_FILE="$validated_index" git add -- "$descriptor" ${readings[@]+"${readings[@]}"}; then
+        && GIT_INDEX_FILE="$validated_index" git add -- "$descriptor" ${readings[@]+"${readings[@]}"} ${left[@]+"${left[@]}"}; then
         GIT_INDEX_FILE="$validated_index" python3 -I scripts/lib/validate_once.py >/dev/null 2>&1 &
         validating=$!
     fi
@@ -419,7 +510,15 @@ preflight_rc=0
 step_begin
 preflight_args=(--commit "$named" --base "$main_tip")
 [[ ${#ledger_args[@]} -eq 0 ]] || preflight_args+=(--new-round)
+for round in ${left[@]+"${left[@]}"}; do
+    preflight_args+=(--left "$round")
+done
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
+# What this call wrote is its next commit's. Unnamed, it made the folder another than the commit named to
+# every gate that reads the whole of it, and none of them ran beside a round.
+for one in ${descriptor:+"$descriptor"} ${readings[@]+"${readings[@]}"}; do
+    preflight_args+=(--wrote "$one")
+done
 python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
 step_end preflight "$preflight_rc"
 [[ $preflight_rc -eq 0 ]] || steps_took
@@ -443,17 +542,19 @@ if [[ "$(git rev-parse HEAD)" != "$named" ]]; then
 fi
 submitted="$named"
 if [[ -n "$descriptor" ]]; then
-    git add -- "$descriptor" ${readings[@]+"${readings[@]}"}
+    staged=1
+    git add -- "$descriptor" ${readings[@]+"${readings[@]}"} ${left[@]+"${left[@]}"}
     step_rc=0
     step_begin
     [[ -z "$validating" ]] || wait "$validating" || true
     printf '%s\n' "docs: Carry the ledger round of this landing" \
-        | git commit -q -F - -- "$descriptor" ${readings[@]+"${readings[@]}"} || step_rc=$?
+        | git commit -q -F - -- "$descriptor" ${readings[@]+"${readings[@]}"} ${left[@]+"${left[@]}"} || step_rc=$?
     step_end descriptor-commit "$step_rc"
     if [[ $step_rc -ne 0 ]]; then
-        echo "land: the commit of the round descriptor was refused; $descriptor is staged" >&2
+        echo "land: the commit of the round descriptor was refused (the lines above say why); what this call wrote is taken back, and the same call lands it once that is repaired" >&2
         exit 1
     fi
+    staged=0
     submitted="$(git rev-parse HEAD)"
     if [[ "$(git rev-parse HEAD^)" != "$named" ]]; then
         echo "land: not submitted: the round descriptor was committed on $(a_commit HEAD^), not on the commit named, $(a_commit "$named")" >&2
@@ -495,3 +596,5 @@ printf '%s %s %s\n' "$id" "$seq" "$submitted" >>"$submitted_file" \
     || echo "land: item $seq could not be kept in $submitted_file; --wait will not move this branch" >&2
 echo "LAND_ITEM=$id"
 echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
+python3 -I -B scripts/lib/queue_forms.py --start \
+    || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2

@@ -13,7 +13,7 @@
 //!
 //! An endpoint may be bound to a session (`binding`, the pico ABI's file too), which then carries
 //! its samples and keeps its time; what is this library's own of a binding is the doors of a
-//! session it is made of (`port`): a subscriber, a transport listener and a put to one node.
+//! session it is made of (`port`): a subscriber, a watch of its transports and a put to one node.
 
 use std::ffi::{c_char, c_void};
 
@@ -29,9 +29,6 @@ use crate::zid::z_id_t;
 #[path = "../../wz-capi-pico/src/transfer_endpoint/body.rs"]
 mod body;
 
-// The binding is made of the transport listener's doors, which a build without zenoh-c's unstable
-// API leaves out.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #[path = "../../wz-capi-pico/src/transfer_endpoint/binding.rs"]
 mod binding;
 
@@ -65,28 +62,19 @@ mod codes {
 }
 
 /// What binds an endpoint to a session: the binding's.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 type Bound = Option<binding::Bound>;
 
-/// What binds an endpoint to a session: nothing, in a build without the doors a binding is made of.
-#[cfg(feature = "zenoh-c-no-unstable-api")]
-type Bound = ();
-
 /// The doors of this ABI a binding is made of, under the names the binding calls them by.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 mod port {
+    use alloc::sync::Arc;
+
     use wz_app_frame::transfer_endpoint::Outcome;
     use wz_capi_port::FanoutError;
     use wz_session_core::session_zid::SessionZid;
 
     pub(super) use crate::abi::{
         z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t, z_owned_subscriber_t,
-        z_view_keyexpr_t, Z_SAMPLE_KIND_DELETE,
-    };
-    pub(super) use crate::events::{
-        z_closure_transport_event, z_loaned_transport_event_t, z_owned_closure_transport_event_t,
-        z_owned_transport_events_listener_t, z_transport_event_kind, z_transport_event_transport,
-        z_transport_zid,
+        z_view_keyexpr_t,
     };
     pub(super) use crate::keyexpr::z_view_keyexpr_from_substr;
     pub(super) use crate::result::WZ_CAPI_C_E_POLICY_OFF as POLICY_OFF;
@@ -97,12 +85,12 @@ mod port {
     use crate::abi::{
         z_moved_bytes_t, z_moved_closure_sample_t, z_moved_subscriber_t, z_owned_bytes_t,
     };
-    use crate::events::{
-        z_declare_transport_events_listener, z_moved_closure_transport_event_t,
-        z_moved_transport_events_listener_t, z_undeclare_transport_events_listener,
-    };
     use crate::keyexpr::z_view_keyexpr_loan;
+    use crate::result::watch_refusal;
+    use crate::session::EngineHold;
     use crate::sub::{z_declare_subscriber, z_undeclare_subscriber};
+    use wz_capi_port::SessionApi;
+    use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::publish_options::PublishOptions;
 
     /// What a binding asks of its session.
@@ -158,31 +146,45 @@ mod port {
         z_undeclare_subscriber(core::ptr::from_mut(subscriber).cast::<z_moved_subscriber_t>());
     }
 
-    /// Declare `listener` of the session's transports, handing it `closure`.
+    /// A watch of the session's transports ([`watch_closed`]), which stops as it is let go of.
+    pub(super) struct ClosedWatch {
+        engine: EngineHold,
+        watcher: u64,
+    }
+
+    impl Drop for ClosedWatch {
+        fn drop(&mut self) {
+            SessionApi::unwatch_faces(&*self.engine, self.watcher);
+        }
+    }
+
+    /// Tell `told` the node of each transport of the session that closes from now on, until the
+    /// watch is let go of; `Err` with the code of the watch refused, `told` let go of. The
+    /// session's engine is watched itself: the listener zenoh-c declares over the same watch is of
+    /// its unstable API, which a build may leave out.
     ///
     /// # Safety
     /// `session` is a loaned session.
-    pub(super) unsafe fn declare_listener(
+    pub(super) unsafe fn watch_closed<F: Fn(z_id_t) + Send + Sync + 'static>(
         session: &z_loaned_session_t,
-        listener: &mut z_owned_transport_events_listener_t,
-        closure: &mut z_owned_closure_transport_event_t,
-    ) -> ZResult {
-        z_declare_transport_events_listener(
-            session,
-            listener,
-            core::ptr::from_mut(closure).cast::<z_moved_closure_transport_event_t>(),
-            core::ptr::null(),
+        told: F,
+    ) -> Result<ClosedWatch, ZResult> {
+        let engine = crate::session::session_handle(session)
+            .ok_or(NULL)?
+            .engine();
+        let watcher = SessionApi::watch_faces(
+            &*engine,
+            FaceEventSink::of_arc(Arc::new(
+                move |kind: FaceEventKind, transport: &FaceSnapshot| {
+                    // A link lost under a transport that stands closes no transport.
+                    if matches!(kind, FaceEventKind::Down) {
+                        told(z_id_t { id: transport.zid });
+                    }
+                },
+            )),
         )
-    }
-
-    /// Undeclare `listener`, leaving the gravestone, which a second undeclaration takes as done.
-    ///
-    /// # Safety
-    /// `listener` is one this ABI declared, or the gravestone.
-    pub(super) unsafe fn undeclare_listener(listener: &mut z_owned_transport_events_listener_t) {
-        z_undeclare_transport_events_listener(
-            core::ptr::from_mut(listener).cast::<z_moved_transport_events_listener_t>(),
-        );
+        .map_err(watch_refusal)?;
+        Ok(ClosedWatch { engine, watcher })
     }
 
     /// The node at the far end of the link `sample` came over; `None` for a sample of the
@@ -351,6 +353,8 @@ pub type wz_capi_c_transfer_recipient_t = zext_transfer_recipient_t;
 pub type wz_capi_c_transfer_put_t = zext_transfer_put_t;
 /// `zext_transfer_endpoint_event_t` under this library's name.
 pub type wz_capi_c_transfer_endpoint_event_t = zext_transfer_endpoint_event_t;
+/// `zext_transfer_endpoint_counts_t` under this library's name.
+pub type wz_capi_c_transfer_endpoint_counts_t = zext_transfer_endpoint_counts_t;
 
 /// An owned endpoint: the handle in its one word, null for the gravestone.
 #[repr(C)]
@@ -408,7 +412,7 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_options_default(
     this_: *mut wz_capi_c_transfer_endpoint_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(this_.cast(), &ENDPOINT_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), ENDPOINT_DEFAULTS) };
 }
 
 /// An endpoint of the transfer protocol `protocol_json` describes, holding as much at once as
@@ -648,6 +652,21 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_settle(
     body::settle(word(this_), outcome, now_ms)
 }
 
+/// What the endpoint counted since it was made, written to `out`.
+///
+/// The pico ABI's `zext_transfer_endpoint_get_counts`; its cases and codes are in `wz_capi_c.h`.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_get_counts(
+    this_: *const wz_capi_c_loaned_transfer_endpoint_t,
+    out: *mut wz_capi_c_transfer_endpoint_counts_t,
+) -> ZResult {
+    body::get_counts(word(this_), out)
+}
+
 /// What came of a message since the last event, written to `out`.
 ///
 /// The pico ABI's `zext_transfer_endpoint_next_event`; its cases and codes are in `wz_capi_c.h`.
@@ -751,7 +770,6 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_move(
 }
 
 /// `zext_transfer_binding_options_t` under this library's name.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 pub type wz_capi_c_transfer_binding_options_t = binding::zext_transfer_binding_options_t;
 
 /// Fill in the default binding options, the pico ABI's `zext_transfer_binding_options_default`:
@@ -759,13 +777,12 @@ pub type wz_capi_c_transfer_binding_options_t = binding::zext_transfer_binding_o
 ///
 /// # Safety
 /// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_transfer_binding_options_default(
     this_: *mut wz_capi_c_transfer_binding_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { binding::options_default(this_) };
+    unsafe { write_defaults(this_.cast(), binding::BINDING_DEFAULTS) };
 }
 
 /// Bind the endpoint to `session`, which then carries its samples and keeps its time: the pico
@@ -775,7 +792,6 @@ pub unsafe extern "C" fn wz_capi_c_transfer_binding_options_default(
 /// `this_` is null or a loaned endpoint; `session` is null or a loaned session that outlives the
 /// endpoint; `keys` is readable for `count` pointers, each null or a NUL-terminated C string;
 /// `options` is null or a struct of its `struct_size`; `refusal` is null or writable.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_bind(
     this_: *const wz_capi_c_loaned_transfer_endpoint_t,
@@ -793,7 +809,6 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_bind(
 ///
 /// # Safety
 /// `this_` is null or a loaned endpoint; `next_ms` is null or writable.
-#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_drive(
     this_: *const wz_capi_c_loaned_transfer_endpoint_t,
@@ -832,7 +847,6 @@ pub unsafe extern "C" fn wz_capi_c_transfer_endpoint_drop(
 /// # Safety
 /// `handle` is a live handle of the type, let go of once.
 unsafe fn free_endpoint(handle: *mut c_void) {
-    #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
     if let Some(state) = behind::<State>(&handle) {
         binding::unbind(state);
     }
@@ -865,10 +879,8 @@ pub unsafe extern "C" fn wz_capi_c_internal_transfer_endpoint_check(
     unsafe { check_owned(this_) }
 }
 
-/// The binding's doors over sessions of the simulated world.
 #[cfg(all(
     test,
-    not(feature = "zenoh-c-no-unstable-api"),
     feature = "app-transport",
     feature = "config-drive",
     feature = "session-step"
@@ -1193,6 +1205,75 @@ mod tests {
         }
     }
 
+    /// A receiver whose node is all zero is at the node that first answers, and what another node
+    /// answers under its number is counted through this library's door, which refuses in its
+    /// codes. Turned red by a count that is not the endpoint's, or a zero node read as a node.
+    #[test]
+    fn a_recipient_with_no_node_is_the_node_that_answers() {
+        // SAFETY: every pointer is a live local; each endpoint is dropped once, at the end.
+        unsafe {
+            let mut room = vec![0u8; PLACE_BYTES];
+            let mut low =
+                made(&mut [], &shape(1, 0), PROTOCOL, &options(1)).expect("the sender is made");
+            let mut high =
+                made(&mut room, &shape(0, 1), PROTOCOL, &options(2)).expect("the receiver is made");
+            let sender = wz_capi_c_transfer_endpoint_loan(&low);
+            let receiver = wz_capi_c_transfer_endpoint_loan(&high);
+            let whole = [7u8; 30];
+            let to = wz_capi_c_transfer_recipient_t {
+                number: 2,
+                node: z_id_t { id: [0; 16] },
+            };
+            let sent = wz_capi_c_transfer_endpoint_send(
+                sender,
+                whole.as_ptr(),
+                whole.len(),
+                TARGET,
+                &to,
+                1,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            );
+            assert_eq!(sent, Z_OK);
+            assert_eq!(carry(sender, 1, receiver, 0), 1, "the offer");
+            let mut answer = wz_capi_c_transfer_put_t::default();
+            let owed = wz_capi_c_transfer_endpoint_next_put(receiver, &mut answer);
+            assert_eq!(owed, Z_OK);
+            for from in [zid(2), zid(3)] {
+                let read = wz_capi_c_transfer_endpoint_receive(
+                    sender,
+                    answer.channel,
+                    answer.bytes,
+                    answer.len,
+                    &from,
+                    0,
+                );
+                assert_eq!(read, Z_OK);
+            }
+            let mut counts = wz_capi_c_transfer_endpoint_counts_t::default();
+            let read = wz_capi_c_transfer_endpoint_get_counts(sender, &mut counts);
+            assert_eq!((read, counts.other_answers), (Z_OK, 1));
+            let mut piece = wz_capi_c_transfer_put_t::default();
+            let owed = wz_capi_c_transfer_endpoint_next_put(sender, &mut piece);
+            assert_eq!((owed, piece.has_node), (Z_OK, true));
+            assert_eq!(piece.node.id, zid(2).id);
+
+            counts.struct_size -= 1;
+            let short = wz_capi_c_transfer_endpoint_get_counts(sender, &mut counts);
+            assert_eq!(short, Z_EINVAL);
+            let nowhere = wz_capi_c_transfer_endpoint_get_counts(sender, core::ptr::null_mut());
+            assert_eq!(nowhere, Z_ENULL);
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut low));
+            wz_capi_c_transfer_endpoint_drop(wz_capi_c_transfer_endpoint_move(&mut high));
+            let mut counts = wz_capi_c_transfer_endpoint_counts_t::default();
+            let gone = wz_capi_c_transfer_endpoint_loan(&low);
+            assert_eq!(
+                wz_capi_c_transfer_endpoint_get_counts(gone, &mut counts),
+                Z_ENULL
+            );
+        }
+    }
+
     /// Each door refuses in this library's codes: null arguments and the gravestone with
     /// `Z_ENULL`, a protocol no endpoint is made of with `Z_EPARSE` and its reason, a reserved
     /// byte set with `WZ_CAPI_C_E_UNSUPPORTED`, a name or an event not there with
@@ -1292,7 +1373,7 @@ mod tests {
     #[test]
     fn the_options_default_to_the_endpoint_s() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &ENDPOINT_DEFAULTS,
+            ENDPOINT_DEFAULTS,
             &wz_capi_c_transfer_endpoint_options_t::default(),
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.

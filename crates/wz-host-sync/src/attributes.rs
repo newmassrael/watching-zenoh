@@ -368,6 +368,54 @@ pub fn spawn_attributed_by<F: FnOnce() + Send + 'static>(
     spawn_told(role, attributes, Some(start_by), body)
 }
 
+/// A thread's body in a block of its own, run once or let go of unrun: where it lies and the one
+/// function that does either, so no table of a trait object's stands in the image's data.
+#[cfg(any(unix, windows))]
+struct BoxedBody {
+    at: core::ptr::NonNull<()>,
+    /// End the body at the address, run first where asked to.
+    end: unsafe fn(core::ptr::NonNull<()>, bool),
+}
+
+// SAFETY: made of a `Send` body alone (`Self::new`), which it owns.
+#[cfg(any(unix, windows))]
+unsafe impl Send for BoxedBody {}
+
+#[cfg(any(unix, windows))]
+impl BoxedBody {
+    fn new<F: FnOnce() + Send + 'static>(body: F) -> Self {
+        /// # Safety
+        /// `at` is a `Box<F>` let go of as a pointer, taken back here once.
+        unsafe fn end<F: FnOnce()>(at: core::ptr::NonNull<()>, run: bool) {
+            // SAFETY: the caller's contract.
+            let body = unsafe { Box::from_raw(at.cast::<F>().as_ptr()) };
+            if run {
+                body();
+            }
+        }
+        Self {
+            at: core::ptr::NonNull::from(Box::leak(Box::new(body))).cast(),
+            end: end::<F>,
+        }
+    }
+
+    /// Run the body.
+    fn run(self) {
+        let body = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `at` and `end` were made together of one body, and nothing reaches it after:
+        // the value it was held by is not dropped.
+        unsafe { (body.end)(body.at, true) }
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl Drop for BoxedBody {
+    fn drop(&mut self) {
+        // SAFETY: as in `run`, which drops no value it ran.
+        unsafe { (self.end)(self.at, false) }
+    }
+}
+
 /// [`spawn_attributed`], with a deadline of the start in a build with `thread-deadlines`.
 #[cfg(any(unix, windows))]
 fn spawn_told<F: FnOnce() + Send + 'static>(
@@ -401,10 +449,10 @@ fn spawn_told<F: FnOnce() + Send + 'static>(
     });
     let on_thread = Arc::clone(&told);
     // Boxed so the thread's record holds two words of it, whatever the body's size.
-    let body: Box<dyn FnOnce() + Send> = Box::new(body);
+    let body = BoxedBody::new(body);
     let thread = crate::spawn_sized(role, attributes.stack_bytes, move || {
         if on_thread.tell(on_thread.attributes.apply_here()) {
-            body();
+            body.run();
         }
     })?;
     #[cfg(not(feature = "thread-deadlines"))]
@@ -919,6 +967,26 @@ mod tests {
             );
         }
         assert!(!ran.load(Ordering::SeqCst), "a refused thread ran its body");
+    }
+
+    /// A boxed body is run once or let go of unrun, what it holds let go of once either way.
+    /// Turned red by a run that lets go of it twice or not at all (`BoxedBody::run`), or a body
+    /// run as it is let go of.
+    #[test]
+    fn a_boxed_body_is_run_once_or_let_go_of_unrun() {
+        for run in [true, false] {
+            let held = Arc::new(AtomicBool::new(false));
+            let in_body = Arc::clone(&held);
+            let body = BoxedBody::new(move || in_body.store(true, Ordering::SeqCst));
+            assert_eq!(Arc::strong_count(&held), 2, "CONTROL: the body holds it");
+            if run {
+                body.run();
+            } else {
+                drop(body);
+            }
+            assert_eq!(held.load(Ordering::SeqCst), run);
+            assert_eq!(Arc::strong_count(&held), 1, "let go of once");
+        }
     }
 
     /// A real-time policy the host refuses to the process leaves the body unrun, and one it takes

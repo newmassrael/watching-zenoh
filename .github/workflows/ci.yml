@@ -127,7 +127,8 @@ run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.change && 'CI change' || 
 #                         programs on them (owner, 2026-12-07: the Windows DLL is kept ready
 #                         ahead of size and speed, so it took capability-cost's place); observed
 #   nightly-verdict       the newest nights' reds
-#   feature-gates-peel-4  C4, C4b, C1i, on the runner nightly-verdict leaves (it needs that job)
+#   feature-gates-peel-4  C4, C4b, C1i, C1bv, C1ch, on the runner nightly-verdict leaves (it needs
+#                         that job)
 # No job of a run keeps house: the superseded cache generations a run's saves leave are deleted
 # by cache-prune.yml, which the run's end starts (workflow_run), so the run and its concurrency
 # group end when its verdicts do (docs/design/hosted-verdict-flow.md, 2.1). What a push
@@ -337,23 +338,6 @@ jobs:
           restore-keys: |
             lane-verdicts-
 
-      # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
-      # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
-      # tree or code is never read. On a miss the plan makes it; only main's own runs keep it.
-      - name: Name the table of this commit's lanes
-        id: table
-        run: |
-          key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" || key=""
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the table of this commit's lanes
-        id: table-restore
-        if: ${{ steps.table.outputs.key != '' }}
-        uses: actions/cache/restore@v4
-        with:
-          path: lane-table
-          key: lane-table-${{ steps.table.outputs.key }}
-
       - name: Plan the run against the manifest
         id: plan
         env:
@@ -367,7 +351,7 @@ jobs:
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out lane-verdicts-plan \
-            --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
+            --rev "$WZ_JUDGED_SHA" \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && !inputs.change && '--audit' || '' }} || rc=$?
           if [ "$rc" != 0 ]; then
@@ -382,13 +366,6 @@ jobs:
                 context: {event: $event, inputs: ($inputs // {})}, failed: $failed, jobs: null, units: []}' \
               > lane-verdicts-plan/lane-plan.json
           fi
-
-      - name: Keep the table of this commit's lanes
-        if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
-        uses: actions/cache/save@v4
-        with:
-          path: lane-table
-          key: lane-table-${{ steps.table.outputs.key }}
 
       - name: Keep the plan for the record
         if: ${{ !cancelled() }}
@@ -710,27 +687,6 @@ jobs:
       # E5u / E7u / E6u left for the new `e2e-demo` job, both in nightly.yml now. See the
       # budget note at the `Budget margin` step below for the measurement that
       # forced it.
-      - name: Layer C1bv — §5.24 dynamic storage-volume loading (unit + ABI + wire)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1bv') }}
-        # R311y497. Wired in the SAME commit that adds the lane.
-        #
-        # In THIS job rather than the cross-impl one, and that placement is the
-        # R311y495 lesson APPLIED instead of re-learned: C1bp bundles its unit legs
-        # with a pico e2e, was wired into this job, and SKIP-passed its first hosted
-        # run after 86s of real work because this job provisions no pico CLI. So
-        # R311y497 split the atom's proof in two — C1bv touches no foreign binary at
-        # all and therefore cannot skip anywhere, while every leg that needs pico is
-        # Layer E14, in the job that provisions it.
-        #
-        # It covers the two halves a dlopen boundary has: the ABI gate (a pure
-        # function, so exhaustively unit-testable — and it checks TWO layout
-        # fingerprints, since unlike the plugin ABI this one passes a struct by
-        # pointer), and the host driving a REAL cdylib across it, with the volume's
-        # own out-of-band counters confirming the calls landed. Plus the wire half:
-        # the storage-add payload's volume selection, without which a loaded volume
-        # is unreachable from any client.
-        run: bash scripts/run-ci.sh --layer C1bv
-
       - name: Layer C1b — cargo test -p wz-runtime-core --features alloc
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1b') }}
         # R269 — workspace test uses default features so the alloc-
@@ -764,10 +720,9 @@ jobs:
         # against the InitSyn actually sent, on FOUR parameters: the body's
         # three sizes (enforced since R311kc) and the `0x7` PATCH level on
         # the ext chain, which wz silently min()ed down instead. The whole
-        # `session_fsm_driver_loop` target runs in its own lane because no other
-        # lane in run-ci.sh selects it — it otherwise rides only Layer C1's
-        # unfiltered workspace run, where a target that stopped compiling
-        # would just make a summary number smaller.
+        # `session_fsm_driver_loop` file of the session core's handshake tests runs
+        # in its own lane, so a file that stopped compiling is a lane that ran no
+        # test and not a smaller number in a wide run's summary.
         run: bash scripts/run-ci.sh --layer C1cb
 
       - name: Layer C1cg — subsystem runtime partitioning
@@ -781,20 +736,8 @@ jobs:
         # that hands every subsystem the same runtime.
         run: bash scripts/run-ci.sh --layer C1cg
 
-      - name: Layer C1ch — the linked library says which config keys it honours
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'ci/C1ch') }}
-        # R2172 (open-debt item 548) — `wz_dissect_readable_surfaces` set the
-        # precedent that a build reports what it can READ out of its own
-        # dispatch; configuration had no counterpart, so a consumer asking
-        # which keys THIS build honours was left parsing
-        # `wz-open-plan/src/zenoh_config.rs` — and a parser aimed at a
-        # module that MOVED does not go red, it reports an empty set.
-        #
-        # In THIS job and not the C1cc..C1ce cluster: every lane there needs
-        # the machine-local zenoh-c oracle and SKIPs without it, which would
-        # have made the one check of a wz-own door conditional on somebody
-        # else's installation. This one opens wz's own cdylib through ctypes.
-        run: bash scripts/run-ci.sh --layer C1ch
+      # Layers C1bv and C1ch run in `feature-gates-peel-4`: see this job's
+      # `Budget margin` step for the measurement that moved them.
 
       # R2525 — Layer C1cf MOVED OUT of this job, to `defaults-off` below, in
       # the same split that took Layer C0. 301s of the 1811s; the pair is what
@@ -937,6 +880,15 @@ jobs:
         # dependency set C1 compiles and this job saves is the one it was.
         # Expected here: about 1260s (70%) on a partial match and 920s (51%)
         # on a full one; the next run that ends is the measurement.
+        #
+        # Run 51349712913 read 1761s (97%), its entry restored whole: C1 964s,
+        # C1ch 237s, C1so 136s, C1bv 78s. C1 is not cut further: each crate whose
+        # tests take long there (wz-integration-tests, wz-capi-coop, zenoh) builds
+        # only workspace crates that the rest of C1 builds as well (`cargo metadata`:
+        # 86 of 86, 45 of 45, 63 of 63), so a shard would compile them twice. C1ch
+        # and C1bv move to `feature-gates-peel-4` instead: they build feature sets
+        # of their own (the C ABI's full plane at debug and release, the dynamic
+        # volumes). Expected here: about 1446s (80%).
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 30 '${{ job.status }}'
 
@@ -954,7 +906,9 @@ jobs:
   # lane builds wz-capture and its dependencies only, all of them already in that
   # entry, and nothing it needs is a system package, so it installs none and saves
   # nothing. No disk prune either: one crate's tests are a fraction of the
-  # workspace build `ci` prunes for.
+  # workspace build `ci` prunes for. Layer C1zen, the shard of `zenoh` and
+  # `zenoh-ext`, runs beside it on the same terms: their dependencies outside the
+  # workspace are in that entry.
   #
   # NO BUDGET GATE YET, on the precedent of `pico-client-only`: a margin gate's floor
   # and alarm are derived from measured runs and this job has none. Expected from
@@ -962,7 +916,7 @@ jobs:
   # 45 s, the binary 330 s to 470 s, its compile on top): well under half of the 30
   # minutes. The first hosted run is the measurement.
   capture-shard:
-    name: workspace tests, the wz-capture shard (Layer C1cap)
+    name: workspace tests, the wz-capture and zenoh shards (Layers C1cap, C1zen)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'capture-shard')) && (github.event_name == 'workflow_dispatch' && inputs.night) }}
     runs-on: ubuntu-22.04
@@ -1005,6 +959,10 @@ jobs:
       - name: Layer C1cap — wz-capture's tests at Layer C1's features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1cap') }}
         run: bash scripts/run-ci.sh --layer C1cap
+
+      - name: Layer C1zen — zenoh's and zenoh-ext's tests at Layer C1's features
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'capture-shard/C1zen') }}
+        run: bash scripts/run-ci.sh --layer C1zen
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()
@@ -2528,8 +2486,9 @@ jobs:
   # the control) and the single-threaded 2.5. A scenario starts only where the deadline leaves the
   # longest its plays can take, 930 s for the client test and the scripts that run it, so the run
   # plays the longest first (pico_upstream_programs.py `Runner.by_need`) and needs its scenarios'
-  # time and one short reservation: 30.4 min multi-threaded with the router restored (35.1 when it
-  # builds), 9 single-threaded, whose API tests reserve 430 s each. The programs steps' own 34 and
+  # time and one short reservation. The multi-threaded scenarios' own time was 30.4 min on push run
+  # 51443580156, longer than one play at a time has before the deadline, so they are built once and
+  # played in two parts at once (`parts`); the single-threaded take 9, their API tests reserving 430 s each. The programs steps' own 34 and
   # 11 keep the job inside the push's 60 (PUSH TIME) whatever a scenario does. No size is read here:
   # those are `package-windows`' own steps, every night.
   pico-dll-windows:
@@ -2619,6 +2578,7 @@ jobs:
           package: ${{ steps.package-mt.outputs.directory }}
           control: "false"
           minutes: "34"
+          parts: "2"
           save: ${{ !inputs.sha }}
 
       - name: zenoh-pico's single-threaded programs on the single-threaded DLL, without the control
@@ -6020,6 +5980,13 @@ jobs:
   # engine too; no preset or subset reaches zenoh-pico-sys. That leaves
   # `feature-gates-peel-2` near 1090s (61%) and this job near 760s (42%).
   #
+  # C1bv and C1ch joined from `ci`, whose `Budget margin` step has the measurement:
+  # like the three above they build feature sets of their own and run no gate of
+  # tools/wz-verify. This job took 778s on run 51349712913, and they took 78s and
+  # 237s there; the default-form build of wz-capi-c that C1ch's two engine legs need
+  # is some 50s more, by the 43s its debug build took. Expected: about 1145s (64%),
+  # and more by what the two read of C1's build in `ci`, which no run has measured.
+  #
   # WHY IT NEEDS `nightly-verdict`. A push may hold six runners at once and its
   # longest chain of jobs may take 60 minutes (PUSH TIER above; soft_job_gate.py,
   # PUSH_JOBS and PUSH_TIME), and the push held six before this job. Waiting for
@@ -6139,6 +6106,40 @@ jobs:
         # socket-bound multicast e2e is the opt-in Layer M (multicast
         # routing is environment-dependent; not a default gate).
         run: bash scripts/run-ci.sh --layer C1i
+
+      - name: Layer C1bv — §5.24 dynamic storage-volume loading (unit + ABI + wire)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-4/C1bv') }}
+        # In a job that provisions no pico CLI rather than the cross-impl one, and that
+        # placement is the R311y495 lesson APPLIED instead of re-learned: C1bp bundles
+        # its unit legs with a pico e2e, was wired into such a job (`ci`), and
+        # SKIP-passed its first hosted run after 86s of real work. So
+        # R311y497 split the atom's proof in two — C1bv touches no foreign binary at
+        # all and therefore cannot skip anywhere, while every leg that needs pico is
+        # Layer E14, in the job that provisions it.
+        #
+        # It covers the two halves a dlopen boundary has: the ABI gate (a pure
+        # function, so exhaustively unit-testable — and it checks TWO layout
+        # fingerprints, since unlike the plugin ABI this one passes a struct by
+        # pointer), and the host driving a REAL cdylib across it, with the volume's
+        # own out-of-band counters confirming the calls landed. Plus the wire half:
+        # the storage-add payload's volume selection, without which a loaded volume
+        # is unreachable from any client.
+        run: bash scripts/run-ci.sh --layer C1bv
+
+      - name: Layer C1ch — the linked library says which config keys it honours
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'feature-gates-peel-4/C1ch') }}
+        # R2172 (open-debt item 548) — `wz_dissect_readable_surfaces` set the
+        # precedent that a build reports what it can READ out of its own
+        # dispatch; configuration had no counterpart, so a consumer asking
+        # which keys THIS build honours was left parsing
+        # `wz-open-plan/src/zenoh_config.rs` — and a parser aimed at a
+        # module that MOVED does not go red, it reports an empty set.
+        #
+        # Not in the C1cc..C1ce cluster: every lane there needs
+        # the machine-local zenoh-c oracle and SKIPs without it, which would
+        # have made the one check of a wz-own door conditional on somebody
+        # else's installation. This one opens wz's own cdylib through ctypes.
+        run: bash scripts/run-ci.sh --layer C1ch
 
       - name: Disk headroom after the lanes (measurement, not a gate)
         if: always()
@@ -7512,6 +7513,7 @@ jobs:
       actions: read
       checks: read
       contents: read
+      statuses: read
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -7577,6 +7579,16 @@ jobs:
               echo "nightly-verdict: the jobs $wf run $id meant to run could not be read (exit $unread)" \
                 | tee -a "$GITHUB_STEP_SUMMARY"
             fi
+            # A test its record holds and the night's legs list no more is a red no job of the night
+            # shows: the reading of its logs says it on the commit (test_sets.py --gather, which
+            # lane-verdicts.yml runs when the night ends), with the night's run as its target.
+            lost="$(RUN="/actions/runs/$id" gh api "repos/$REPO/commits/$sha/statuses?per_page=100" \
+              --jq '[.[] | select((.context | startswith("tests kept (")) and (.target_url | endswith(env.RUN)))][0] | select(. != null and .state == "failure") | .description')"
+            if [ -n "$lost" ]; then
+              line="nightly red: $lost, $wf run $id (${sha:0:10}); its lane-verdicts.yml reading names them"
+              echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=nightly red::$line"
+            fi
             unjudged=0
             while IFS= read -r line; do
               case "$line" in
@@ -7589,7 +7601,7 @@ jobs:
               esac
             done < "$RUNNER_TEMP/nightly-unjudged.txt"
             if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
-              if [ "$unjudged" = 0 ] && [ "$unread" -le 1 ]; then
+              if [ "$unjudged" = 0 ] && [ "$unread" -le 1 ] && [ -z "$lost" ]; then
                 echo "nightly-verdict: $wf run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
               fi
               continue

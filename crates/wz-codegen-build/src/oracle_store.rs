@@ -12,7 +12,7 @@
 //! name made of everything that decides the binary, and both doors look there
 //! first ("The store" in `scripts/lib/sce-codegen-oracle.sh`). Each function
 //! here names its shell twin; the two must name the same path, and
-//! `tests/provenance.rs` runs the shell to hold them to it.
+//! `tests/system/files/provenance.rs` runs the shell to hold them to it.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};

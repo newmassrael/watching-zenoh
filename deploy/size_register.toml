@@ -566,6 +566,10 @@ path = "docs/size/steps/face-site-lends.md"
 about = "the key's naming and the site's lends read by line, the waker's take in one body, a step's row handed to its sink"
 
 [[document]]
+path = "docs/size/steps/fixed-answer-stack.md"
+about = "The stack of a reply on the client without a heap (replacement QF): zenoh-pico's receive, the four steps and what is left"
+
+[[document]]
 path = "docs/size/steps/fixed-socket-calls.md"
 about = "a socket read as its one type where the place names one, with no table between"
 
@@ -866,6 +870,10 @@ path = "docs/size/steps/rx-session.md"
 about = "the receiving session: the wake-up's turn and link read, and the declaration tables, against zenoh-pico"
 
 [[document]]
+path = "docs/size/steps/receive-walk.md"
+about = "The walk of a frame whose Push repeats one: what it costs, what goes, and the walk around the unit (B1, B3)"
+
+[[document]]
 path = "docs/size/steps/decl-receive.md"
 about = "A peer's declaration and undeclaration received, stage by stage against zenoh-pico and the reference (replacement DRX)"
 
@@ -942,12 +950,24 @@ path = "docs/size/steps/open-in-place.md"
 about = "ST-8: the open built in place, every value written where the session keeps it (replacement ST-8)"
 
 [[document]]
+path = "docs/size/steps/open-engine-driven.md"
+about = "OE: the open driven by the engine's step: one start, one wait, one dial (replacement OE)"
+
+[[document]]
 path = "docs/size/steps/payload-arena.md"
 about = "PA: the payload pools as one arena, values as large as the memory with no heap (replacement PA)"
 
 [[document]]
 path = "docs/size/steps/listener-face-at-open.md"
 about = "A face a listener takes after the open allocates nothing: the pipeline's blocks are rows of the arena (replacement AO)"
+
+[[document]]
+path = "docs/size/steps/link-reads-into-the-place.md"
+about = "app-transport-lend: a program's transport receives into the place the session reads (replacement app-transport-lend)"
+
+[[document]]
+path = "docs/size/steps/tables-at-open.md"
+about = "ALLOC-open: the tables' memory at the open and at no other moment, the on-use form retired (replacement ALLOC-open)"
 
 [[document]]
 path = "docs/size/steps/get.md"

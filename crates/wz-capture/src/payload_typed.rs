@@ -51,7 +51,11 @@ use alloc::vec::Vec;
 use crate::payload::formats::{
     BodySchema, MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, Protobuf, TypedValue,
 };
-use crate::proto_decode::{DecodedField, SchemaMessage, SchemaSet, Unknown, Value};
+use crate::payload_run::PayloadRun;
+use crate::proto_decode::{
+    DecodedField, RunError, SchemaMessage, SchemaSet, Unknown, Value, WireError,
+};
+use crate::value_limit::{ValueLimit, ValueSize};
 
 /// The schema a rule reads with: the files read together, and the message the
 /// rule names in them.
@@ -65,22 +69,58 @@ pub struct LinkedBody {
 
 impl LinkedBody {
     /// Read `body` as one message, with spans counted from the start of
-    /// `body`.
-    pub fn read(&self, body: &[u8]) -> Result<Vec<PayloadField>, PayloadFormatError> {
-        let decoded =
-            self.set
-                .decode(self.message, body)
-                .map_err(|e| PayloadFormatError::Malformed {
-                    at: e.offset,
-                    why: match e.field {
-                        Some(field) => format!("{field}: {}", e.reason),
-                        None => e.reason,
-                    },
-                })?;
-        let mut out = Vec::new();
-        list(&decoded, "", &mut out);
-        Ok(out)
+    /// `body` and each string and byte string kept as far as `limit` goes
+    /// ([`crate::value_limit`]).
+    pub fn read(
+        &self,
+        body: &[u8],
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        let decoded = self
+            .set
+            .decode_within(self.message, body, limit.max())
+            .map_err(malformed)?;
+        Ok(listed(&decoded))
     }
+
+    /// [`Self::read`] of a body read where it stands: with no limit it is put
+    /// together, and under one only what is kept of each value is gone to.
+    fn read_run(
+        &self,
+        body: &PayloadRun<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        let Some(max) = limit.max() else {
+            let whole = body.whole().ok_or(PayloadFormatError::NotHeld)?;
+            return self.read(&whole, limit);
+        };
+        let decoded = self
+            .set
+            .decode_run(self.message, body, body.len(), max)
+            .map_err(|e| match e {
+                RunError::Wire(e) => malformed(e),
+                RunError::NotThere => PayloadFormatError::NotHeld,
+            })?;
+        Ok(listed(&decoded))
+    }
+}
+
+/// The payload format's word for bytes the schema's reader refuses.
+fn malformed(e: WireError) -> PayloadFormatError {
+    PayloadFormatError::Malformed {
+        at: e.offset,
+        why: match e.field {
+            Some(field) => format!("{field}: {}", e.reason),
+            None => e.reason,
+        },
+    }
+}
+
+/// The rows of a message's fields.
+fn listed(decoded: &[DecodedField]) -> Vec<PayloadField> {
+    let mut out = Vec::new();
+    list(decoded, "", &mut out);
+    out
 }
 
 /// The `protobuf` format with a body schema: the format a `protobuf@pkg.Msg`
@@ -138,9 +178,30 @@ impl PayloadFormat for SchemaProtobuf {
         payload: &[u8],
         messages: &MessagePaths<'_>,
     ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_within(payload, messages, ValueLimit::NONE)
+    }
+
+    fn decode_within(
+        &self,
+        payload: &[u8],
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
         match &self.linked {
-            Some(linked) => linked.read(payload),
-            None => Protobuf.decode_declared(payload, messages),
+            Some(linked) => linked.read(payload, limit),
+            None => Protobuf.decode_within(payload, messages, limit),
+        }
+    }
+
+    fn decode_run(
+        &self,
+        payload: &PayloadRun<'_>,
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        match &self.linked {
+            Some(linked) => linked.read_run(payload, limit),
+            None => Protobuf.decode_run(payload, messages, limit),
         }
     }
 
@@ -160,7 +221,7 @@ fn list(fields: &[DecodedField], parent: &str, out: &mut Vec<PayloadField>) {
         } else {
             format!("{parent}.{}", field.number)
         };
-        let (value, typed) = shown(field);
+        let (value, typed, size) = shown(field);
         out.push(PayloadField {
             path: path.clone(),
             name: field.name.clone(),
@@ -168,6 +229,7 @@ fn list(fields: &[DecodedField], parent: &str, out: &mut Vec<PayloadField>) {
             start: field.start,
             end: field.end,
             typed: Some(typed),
+            size,
         });
         if let Value::Message(children) = &field.value {
             list(children, &path, out);
@@ -179,8 +241,22 @@ fn list(fields: &[DecodedField], parent: &str, out: &mut Vec<PayloadField>) {
 ///
 /// The text is the JSON value where there is one, an enum value with its
 /// number beside its name, the field count of a message, and, for a field the
-/// schema does not know, the wire walk's own spelling of the wire value.
-fn shown(field: &DecodedField) -> (String, TypedValue) {
+/// schema does not know, the wire walk's own spelling of the wire value. The
+/// count of bytes a text states is the whole value's, and the size is said of a
+/// value whose bytes are written: a string or bytes the schema knows, read
+/// under a limit.
+fn shown(field: &DecodedField) -> (String, TypedValue, Option<ValueSize>) {
+    let whole = |kept: usize| field.whole_bytes.unwrap_or(kept);
+    let size = match &field.value {
+        Value::Text(text) => Some(text.len()),
+        Value::Bytes(bytes) => Some(bytes.len()),
+        _ => None,
+    }
+    .zip(field.whole_bytes)
+    .map(|(kept, whole)| ValueSize {
+        whole_bytes: whole as u64,
+        cut: kept < whole,
+    });
     let json = crate::proto_decode_json::value_json(&field.value);
     let (text, enum_number) = match &field.value {
         Value::Enum { number, name } => (
@@ -191,12 +267,14 @@ fn shown(field: &DecodedField) -> (String, TypedValue) {
             Some(*number),
         ),
         Value::Message(children) => (format!("{} field(s)", children.len()), None),
-        Value::Bytes(bytes) => (format!("{} byte(s)", bytes.len()), None),
+        Value::Bytes(bytes) => (format!("{} byte(s)", whole(bytes.len())), None),
         Value::Unknown(raw) => (
             match raw {
                 Unknown::Varint(v) | Unknown::Fixed64(v) => format!("{} {v}", raw.wire_type()),
                 Unknown::Fixed32(v) => format!("{} {v}", raw.wire_type()),
-                Unknown::Len(bytes) => format!("{} {} byte(s)", raw.wire_type(), bytes.len()),
+                Unknown::Len(bytes) => {
+                    format!("{} {} byte(s)", raw.wire_type(), whole(bytes.len()))
+                }
             },
             None,
         ),
@@ -209,5 +287,5 @@ fn shown(field: &DecodedField) -> (String, TypedValue) {
         json,
         enum_number,
     };
-    (text, typed)
+    (text, typed, size)
 }
