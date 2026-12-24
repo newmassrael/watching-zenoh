@@ -1194,8 +1194,8 @@ Put's header, that byte among them, which says which parts follow: the time, the
 repeat reads those by the codecs' own readers; the key, its row and the call come from what was kept.
 
 - One reader: a run is this read repeated, and a Push that says neither part reads its length as before.
-- A Put with a source, or an extension other than one attachment, is read whole. An attachment and a deletion are
-  known again since V2 (2.23).
+- A Put with an extension other than one attachment is read whole. An attachment and a deletion are
+  known again since V2 (2.23), a source since rxs-S1.
 - The header is found by reading the Push from its front, so a number not written shortest changes nothing (V2).
 - The build of one thread hands its repeats by the same body, in a step of its own below.
 
@@ -1204,9 +1204,10 @@ attachment's length lie behind it, so none is passed over by a compare.
 
 | the record | what happens |
 |---|---|
-| the same front, channel and priority; behind it any of a time, an encoding and one attachment, or none | a repeat; what is behind the front is read |
-| another set of parts | another header byte, so another front |
-| an extension on the body that is not one attachment (a source, the mark of shared memory, a stack of times, one not known, a second one) | not kept, read whole |
+| the same front, channel and priority; behind it a Put or a Del, with any of a time, an encoding, one source and one attachment, or none | a repeat; what is behind the front is read |
+| another set of parts than the last, or another encoding | a repeat (since rxs-S1): the header and the encoding are read again |
+| an extension on the body that is not its source or its one attachment (the mark of shared memory, a stack of times, one not known, a second one) | not kept, read whole |
+| a source with no number, with bytes behind it, or whose zid ends in a zero | no repeat: the whole read judges it |
 | a record cut anywhere, a clock's id past sixteen bytes | no repeat: the whole read judges it |
 | a key on an id of our own space, a key and front past 88 B, a key more than one subscriber hears | not kept |
 
@@ -1351,13 +1352,13 @@ tail, and the bodies above go. V2 goes first: d9's cells of rxs-F1 lose on an at
   straight to the sample and checks the body's header once, as the Push is kept: V2 checked it at each repeat and
   copied the parts by a value of their own, 21 a message with a time and 19 with an encoding by its cells.
 
-**V1, as it is built** (`rxs-V1`), not measured yet:
+**V1, as it is built** (`rxs-V1`). What it does with another encoding was changed by S1 below:
 
 | part | what it is |
 |---|---|
 | an encoding with no time before it | one of the bytes the Push is known by. The Push is kept as one that says none behind them, so a repeat with nothing else runs the read of a payload alone, and its sample says the encoding once a stretch |
 | where there is no room | an encoding that ends past the 88 B of a kept Push, or whose packed id is wider than two bytes, stays each repeat's to read, as in V2 |
-| another encoding | another front, so another kept Push: a publisher that says a new encoding with each message is read whole each time, where V2 knew it. One that takes turns among a few is known by one kept Push each, four with threads and one in a build of one thread |
+| another encoding | in V1's first form another front, so another kept Push: a publisher that took turns among eight was read whole each time, where V2 knew it. One such receive went from 3,880 to 6,324 instructions and sixteen in a batch from 18,199 to 43,110 (d9, with threads, `bd451fe66a8` to `1e7dab9f3d6`), so V1 lands with S1 alone |
 | behind a time | read by each repeat. Comparing it with the kept one costs what reading a number of one byte costs |
 | the stretch | every message of one front in one delivery and one call. All of one front write the same parts, so nothing of one is left in the next |
 | the C sample's views | all are taken for unwritten between two messages, by one store. The encoding's view is written again where the program asks for it: telling that it need not be would ask a question of each message of every stretch |
@@ -1368,6 +1369,59 @@ tail, and the bodies above go. V2 goes first: d9's cells of rxs-F1 lose on an at
   kind of a sample, which the body's header says.
 - What a link holds is not to grow: where the encoding's schema lies and its packed id take three bytes, within the padding.
 - Left: a message that is no Push on a link that does keep one is still asked, and forgets it.
+
+**S1, a repeat is told by its front alone** (`rxs-S1`), not measured yet. At main `705ac2c67ac` d9 counts a
+receive of a Put that says a source, with threads and in one thread, and the same with none:
+
+| receive | with a source | with none |
+|---|---:|---:|
+| one | 6,022 / 5,993 | 3,469 / 3,044 |
+| sixteen in a batch | 49,898 / 55,139 | 6,877 / 6,737 |
+
+The source itself is not what costs: `says_no_more` kept no such Push, so each was read whole. The one thread's
+5,241 more in a batch are the same reading, by `hand_lent_push_held`.
+
+What is among the bytes a Push is known by is lost where a publisher changes it: V1's encoding, and as well a
+source, which two nodes on one key say in turn, or the header, which moves when a part comes and goes. In a build of
+one thread, which keeps one Push, each of those puts out the one kept. So the front is what comes before the body,
+and nothing of the body is.
+
+| part | what it is |
+|---|---|
+| the header and an encoding right behind it | kept behind the front as the last record said them. A record is compared with all of it in one go, so one that says the same runs V1's read, and one that says nothing but a payload V2's |
+| a record that says another | the front is compared alone, and the two are read of the record. At the start of a stretch they take the place of the kept ones (`RepeatedPush::turned_by`); within one the next is compared with the record's own bytes, where they lie, and nothing is copied (`FrameRepeat::next`) |
+| the source | read of each record where it lies, as its time is: its zid is named in the frame. No node's is kept |
+| what the whole read may refuse of a source | a zid of zeros, bytes behind the number, a number or an entity past 32 bits: no repeat, so the rules of the session judge it |
+| a session's own sample come back | an engine whose reads are told who the session is drops it by its zid. The engine that keeps Pushes tells its reads of none, and hands it on as it did; a test holds that |
+
+- One stretch takes every record of one front, a put after a deletion as well: `turn` writes each part of the sample anew.
+- The receive buffer is named once a stretch, not once a record. That a payload of no byte keeps none is asked where one
+  is kept (`ByteBuf::try_clone`, `SampleParts::write_kept`).
+- A let-go owed as a stretch begins is told as a move of the count each record asks, so no record asks a second question.
+- A sample's record names its source where the bytes lie (`SourceRef`), as it names its timestamp and its encoding. Who keeps a
+  sample past its callback copies the zid with the rest it copies: `SourceRef::to_info` in the engine's own keepers, and the
+  one block of a kept C sample.
+- It deletes the `&mut Option<SourceInfo>` each way of a receive carried down to `sample_of`, the 16 bytes copied into it
+  with no holder to keep them, `SampleParts::source_info` with its pointing anew, and the kept key's place and the kept plain
+  mark of `RepeatedPush`.
+- What a link holds is the same.
+
+**Finished when** every receive below is at its figure or under, instructions, with threads and in one thread:
+
+| receive | one | sixteen in a batch |
+|---|---:|---:|
+| with a source | 5,037 / 5,628 | 41,937 / 40,128 |
+| of one encoding | 3,558 / - | 9,081 / - |
+| plain | the base's | 6,838 / the base's |
+| an encoding of eight in turn | 3,796 / 4,379 | 18,199 / 20,144 |
+| two nodes' sources in turn | 5,037 / 5,628 | 41,937 / 40,128 |
+| a source here and gone; a put and a deletion in turn | the base's | the base's |
+
+The base is `bd451fe66a8`, V2 as it landed. Where it is over the reference the reference's figure is the one: an encoding
+of eight in turn takes the base 3,880 and 5,227 for one and 18,199 and 46,591 for the batch, two nodes' sources in turn
+6,001 and 5,690, and 49,891 and 54,067 (d9). An encoding of eight in turn is then to call nothing of the read of a whole
+Push either: at `1e7dab9f3d6` that is 25 functions and 25,084 instructions of such a batch, `pull::lend_view` 5,288 and
+`walk_chain_with` 2,884 the most of them (d9, with threads).
 
 ## 3. Axis 1: the read of the link
 

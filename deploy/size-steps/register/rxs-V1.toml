@@ -2,7 +2,7 @@ title = "an encoding is among the bytes a kept Push is known by, and a stretch t
 design = "docs/size/steps/rx-session.md"
 section = "2.23"
 status = "branch"
-branch = "rxs-v1-1225"
+branch = "ml-rx-source-tail-1225"
 change = "I87ec3e049fb006027764726278b5da564cec62c8"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
@@ -10,6 +10,9 @@ owner = "rx-session-1223"
 # Judged on the receives of sixteen in one batch that each say an encoding or a time, with threads at
 # 9bcc1bda5d0: L1 misses 33.4 and 20.0 a batch behind the reference. Estimated at 9 to 12 lines for the
 # encoding and at the end and the start of a stretch a message for both. A batch of plain Pushes must not go
-# up. Not measured yet.
+# up. Measured at 1e7dab9f3d6 against bd451fe66a8, with threads: sixteen of one encoding 15,345 to 9,081, each
+# with a time 15,429 to 11,364, plain 6,838 to 6,896. An encoding that changes with each message was read
+# whole: one 3,880 to 6,324, sixteen 18,199 to 43,110. So it lands with rxs-S1 alone, which reads that one as
+# a repeat and holds those two and the plain batch to the base's figures.
 deletes = ["FrameRepeat::says_payload_alone and the delivery of one message it makes", "FrameRepeat::payload", "the kind a kept Push held beside its header"]
 after = ["rxs-N"]
