@@ -347,7 +347,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `false`, with nothing handed, for a Push `apart` keeps nothing to read by: the caller
     /// hands it with the session held. Where `repeats` is named, a Push that reached one row alone
     /// is kept there for the ones that repeat it, as [`Self::hand_lent_push_held`] keeps it.
+    // Out of line: the sample and the calls it makes lie in its frame, and the record's hand, which
+    // calls it, stands under the Push handed with the session held as well.
     #[cfg(wz_pushes_apart)]
+    #[inline(never)]
     pub(in crate::engine) fn hand_push_apart(
         &self,
         apart: &PushApart,
