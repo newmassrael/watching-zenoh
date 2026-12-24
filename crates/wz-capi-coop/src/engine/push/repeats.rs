@@ -43,7 +43,7 @@ use core::sync::atomic::Ordering;
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::InPlaceRecord;
-use wz_session_core::pubsub::{FrameRepeat, RepeatedPush};
+use wz_session_core::pubsub::RepeatedPush;
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
 
@@ -114,7 +114,7 @@ impl<Abi: EngineCallbacks> Kept<Abi> {
     }
 
     /// Whether the record at the front of `rest`, on a frame of `reliable` and `priority`, repeats
-    /// this Push and says the header and the encoding the last that did said.
+    /// this Push.
     #[inline(always)]
     fn known_by(&self, rest: &[u8], reliable: bool, priority: Priority) -> bool {
         #[cfg(all(test, feature = "std"))]
@@ -218,35 +218,29 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     }
 
     /// The Push kept that the record at the front of `rest` repeats on a frame of `reliable` and
-    /// `priority`, and what the records behind it are read by: the one found last is compared first,
-    /// as a publisher's Pushes follow each other, so those are compared with it alone. One whose body
-    /// begins otherwise than the last's is known by what comes before it
-    /// ([`RepeatedPush::turned_by`]).
-    // Out of line: inlined, the search is a body for each place, and the addresses all of them use
-    // are made before the first is compared.
-    #[inline(never)]
-    fn find(
-        &mut self,
-        rest: &[u8],
-        reliable: bool,
-        priority: Priority,
-    ) -> Option<(&Kept<Abi>, FrameRepeat<'_>)> {
-        let Self { kept, found, .. } = self;
-        if !kept
-            .get(usize::from(*found))?
+    /// `priority`: the one found last is compared first, as a publisher's Pushes follow each other, so
+    /// those are compared with it alone.
+    #[inline(always)]
+    fn find(&mut self, rest: &[u8], reliable: bool, priority: Priority) -> Option<&Kept<Abi>> {
+        if !self
+            .kept
+            .get(usize::from(self.found))?
             .known_by(rest, reliable, priority)
         {
             cold_path();
-            let turns = |kept: &mut Kept<Abi>| kept.push.turned_by(rest, reliable, priority);
-            if !kept.get_mut(usize::from(*found)).is_some_and(turns) {
-                *found = kept
-                    .iter_mut()
-                    .zip(0..)
-                    .find_map(|(kept, at)| (at != *found && turns(kept)).then_some(at))?;
-            }
+            self.found = self.found_beside(rest, reliable, priority)?;
         }
-        let last = kept.get(usize::from(*found))?;
-        Some((last, last.push.frame()))
+        self.kept.get(usize::from(self.found))
+    }
+
+    /// The place of the Push kept, another than the one found last, that the record repeats.
+    // Out of line: inlined, the search is a body for each place, and the addresses all of them use
+    // are made before the first is compared.
+    #[inline(never)]
+    fn found_beside(&self, rest: &[u8], reliable: bool, priority: Priority) -> Option<u8> {
+        self.kept.iter().zip(0..).find_map(|(kept, at)| {
+            (at != self.found && kept.known_by(rest, reliable, priority)).then_some(at)
+        })
     }
 }
 
@@ -420,12 +414,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let front = *left;
-        let Some((kept, mut frame)) = repeats.find(front, reliable, priority) else {
+        let Some(kept) = repeats.find(front, reliable, priority) else {
             cold_path();
             return None;
         };
         let mut sample = kept.push.sample();
-        let Some(mut after) = frame.behind(front, &mut sample) else {
+        let Some((mut frame, mut after)) = kept.push.first(front, &mut sample) else {
             cold_path();
             return None;
         };
@@ -480,7 +474,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 counted();
             }
             let next = stretch_step(|sample| {
-                *left = after;
                 if self.runs_cut() != cut_at {
                     cold_path();
                     return false;
@@ -513,6 +506,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             row.hand_each(&mut sample, next);
         });
+        *left = after;
         Some(())
     }
 
