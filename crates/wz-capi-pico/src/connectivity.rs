@@ -761,17 +761,6 @@ fn row_is_link(
         && written.0.dst.as_bytes() == link.dst.as_bytes())
 }
 
-/// Hand `each` what `engine` says of each of its links, a row at a time, in `z_info_links`'s
-/// order.
-#[cfg(feature = "link-facts")]
-pub(crate) fn each_link_facts(engine: &Engine, mut each: impl FnMut(wz_capi_port::LinkFacts)) {
-    let mut at = 0;
-    while let Some((_, _, facts)) = wz_capi_port::SessionApi::face_link_facts_at(engine, at) {
-        at = at.saturating_add(1);
-        each(facts);
-    }
-}
-
 // ===========================================================================
 // the listeners
 // ===========================================================================

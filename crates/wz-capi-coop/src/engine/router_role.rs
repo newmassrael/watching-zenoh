@@ -2419,16 +2419,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `facts` of the link of the face at place `place`, its declarations read synced as the
     /// router reads the peer's side where it holds the face: the end of the peer's initial
     /// declarations was handed over with the face, and the router reads the link since
-    /// (`Self::hand_peer_over`). `ours` and `peer_hat` are the session's side of the sync.
-    /// Read with nothing of the session held, as the router's tables are taken.
+    /// (`Self::hand_peer_over`). `side` is the session's side of the sync, none of a group's
+    /// member. Read with nothing of the session held, as the router's tables are taken.
     #[cfg(feature = "link-facts")]
     pub(super) fn synced_where_routed(
         &self,
         facts: wz_capi_port::LinkFacts,
-        place: usize,
-        ours: bool,
-        peer_hat: Option<bool>,
+        side: told::SyncSide,
     ) -> wz_capi_port::LinkFacts {
+        let Some((place, ours, peer_hat)) = side else {
+            return facts;
+        };
         let Some(owed) = self
             .router()
             .and_then(|router| router.initial_declarations_owed(RouterFaceId(place as u64)))
@@ -2439,6 +2440,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             declarations_synced: wz_capi_port::LinkFacts::synced(ours, peer_hat, !owed),
             ..facts
         }
+    }
+
+    /// Count the links of the session's faces into `counts` where it routes, and whether it does:
+    /// the peer's side of each link's sync is the router's to read with nothing of the session
+    /// held (`Self::synced_where_routed`), so each face is counted whole in a hold of its own.
+    #[cfg(feature = "link-facts")]
+    pub(super) fn count_routed(&self, counts: &mut wz_capi_port::SessionLinkCounts) -> bool {
+        if self.router().is_none() {
+            return false;
+        }
+        let mut from = 0;
+        while let Some(face) = self.live().and_then(|core| {
+            let next = core.0.counted_faces(&self.direct, from).next();
+            next
+        }) {
+            from = face.at.saturating_add(1);
+            let (facts, side) = face.said;
+            counts.count(&self.synced_where_routed(facts, side), face.links);
+        }
+        true
     }
 
     /// Have the router's link-state name this node where its ports are reached from another host,

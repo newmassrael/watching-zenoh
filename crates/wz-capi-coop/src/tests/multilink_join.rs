@@ -434,9 +434,11 @@ fn a_send_at_a_priority_rides_the_link_whose_band_holds_it() {
 
 /// Each row of a face two links carry says what its own link lost: the puts the second link had no
 /// room for are its row's alone, and those the first had none for are the first's. The CONTROL is
-/// both rows before a link was full, which lost nothing. Turned red by a row that reads the face's
+/// both rows before a link was full, which lost nothing. The session counts both links and the sum
+/// of their losses (`SessionApi::session_link_counts`). Turned red by a row that reads the face's
 /// own link whichever link it is of (`EngineState::face_link_facts_at`), where the second's loss is
-/// read by no row and the first's by both.
+/// read by no row and the first's by both, or by a count of the face's own link alone, or one that
+/// takes the session once a link.
 #[cfg(all(feature = "session-extqos", feature = "link-facts"))]
 #[test]
 fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
@@ -497,6 +499,23 @@ fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
             after,
             Some(second),
             "seed {seed:#x}: the second link lost no more"
+        );
+        let takes = || client.takes.core.load(std::sync::atomic::Ordering::SeqCst);
+        let before = takes();
+        let counts = SessionApi::session_link_counts(&*client);
+        assert_eq!(
+            takes() - before,
+            1,
+            "seed {seed:#x}: every link counted in one hold of the session"
+        );
+        assert_eq!(
+            (
+                counts.dialled,
+                counts.accepted,
+                counts.messages_lost_this_life
+            ),
+            (2, 0, first + second),
+            "seed {seed:#x}: both links counted, their losses summed"
         );
     });
 }

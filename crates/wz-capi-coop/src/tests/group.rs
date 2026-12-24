@@ -627,8 +627,14 @@ fn lost_messages_of_a_group_member_are_its_group_links() {
             "no member's count over every life"
         );
         assert_eq!(
-            SessionApi::session_link_counts(&*first).groups_messages_lost_this_life,
-            Some(0),
+            SessionApi::session_link_counts(&*first),
+            wz_capi_port::SessionLinkCounts {
+                links_lost: Some(0),
+                #[cfg(feature = "link-loss-detail")]
+                declared_links_lost: Some(0),
+                dispatch_lost: cfg!(feature = "link-dispatch").then_some(0),
+                ..wz_capi_port::SessionLinkCounts::default()
+            },
             "the group's link counted by the session"
         );
         SessionDrive::close(&*second);
@@ -6071,6 +6077,12 @@ mod cut {
             first.engine.group_congestion_drops(),
             crate::tests::group_congested::counted(1),
             "the chain found no room for a fragment"
+        );
+        #[cfg(feature = "link-facts")]
+        assert_eq!(
+            wz_capi_port::SessionApi::session_link_counts(&*first.engine).messages_lost_this_life,
+            1,
+            "the session counts the message its group's link lost"
         );
 
         // A JOIN asked while the socket is full waits for it, behind what the writer holds, and

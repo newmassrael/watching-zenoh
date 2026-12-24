@@ -273,6 +273,23 @@ pub struct LinkLoss {
     pub framed_data_this_life: u64,
 }
 
+#[cfg(feature = "link-loss-count")]
+impl LinkLoss {
+    /// Add what `other` lost to these counts, each saturating.
+    pub fn absorb(&mut self, other: &Self) {
+        self.frames = self.frames.saturating_add(other.frames);
+        self.messages_this_life = self
+            .messages_this_life
+            .saturating_add(other.messages_this_life);
+        #[cfg(feature = "link-loss-detail")]
+        {
+            self.framed_data_this_life = self
+                .framed_data_this_life
+                .saturating_add(other.framed_data_this_life);
+        }
+    }
+}
+
 /// What the session's record of a face keeps of what the link placed at the face counts
 /// ([`PeerParts::Placed`]), read with nothing of the link's place held: the reading the session
 /// retires a link it lets go of by (`resource-snapshot`), and what the link lost

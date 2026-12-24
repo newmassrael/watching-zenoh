@@ -25979,10 +25979,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The peer's side of the sync of a face the router holds is the router's to read, with
         // the session let go of.
         #[cfg(feature = "router")]
-        let facts = match side {
-            Some((place, ours, peer_hat)) => self.synced_where_routed(facts, place, ours, peer_hat),
-            None => facts,
-        };
+        let facts = self.synced_where_routed(facts, side);
         #[cfg(not(feature = "router"))]
         let () = side;
         // A link of a path that runs a dispatch task reports the lane's losses, read past the
@@ -25995,13 +25992,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some((row, texts, facts))
     }
 
-    /// The session's [`SessionApi::session_link_counts`]: what the engine keeps of its links as a
-    /// whole while it is open, and nothing counted once it closed.
+    /// The session's [`SessionApi::session_link_counts`], in one hold of the session, and nothing
+    /// counted once it closed. A session that routes counts its faces' links a face to a hold
+    /// (`Self::count_routed`).
     #[cfg(feature = "link-facts")]
     pub(crate) fn session_link_counts(&self) -> wz_capi_port::SessionLinkCounts {
-        let Some(counts) = self.live().map(|core| core.0.session_link_counts()) else {
-            return wz_capi_port::SessionLinkCounts::default();
-        };
+        let mut counts = wz_capi_port::SessionLinkCounts::default();
+        #[cfg(feature = "router")]
+        let routed = self.count_routed(&mut counts);
+        #[cfg(not(feature = "router"))]
+        let routed = false;
+        {
+            let Some(core) = self.live() else {
+                return wz_capi_port::SessionLinkCounts::default();
+            };
+            if !routed {
+                for face in core.0.counted_faces(&self.direct, 0) {
+                    counts.count(&face.said.0, face.links);
+                }
+            }
+            core.0.count_session(&mut counts);
+        }
         // The paths' dispatch lanes, read past the engine's lock as every task of a path is.
         #[cfg(feature = "link-dispatch")]
         let counts = wz_capi_port::SessionLinkCounts {
