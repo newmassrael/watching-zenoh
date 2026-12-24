@@ -13059,7 +13059,7 @@ mod unicast_transport {
     /// the host is handed the Query from its place, and the next lend reads what follows, telling
     /// of no record twice and of no empty frame. The CONTROL is a datagram its link does not keep,
     /// whose Query is handed by its walk. Turned red by a walk that goes on past a Query left
-    /// (`driver_loop::left_ask` in `walk_lending_requests`), by one that goes on inside a `Frame`
+    /// (what `lend_request` answers, in `walk_lending_requests`), by one that goes on inside a `Frame`
     /// it read to its end (`unit_walk::walk_units`, which would tell of an empty frame), and by a
     /// Query left off a datagram that is not kept (`driver_loop::lend_request`).
     #[cfg(all(

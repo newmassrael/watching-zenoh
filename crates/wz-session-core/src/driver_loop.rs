@@ -1956,7 +1956,8 @@ pub trait EventSink {
     /// (`driver_loop::lend_request`): the one read of a Request, which a walk of this sink stopped
     /// before. The payload is left at what follows the Request, which takes its header at the least,
     /// and as it was where the read fails. A sink whose walk is another sink's lends into that one
-    /// too.
+    /// too. Whether it was left for its host ([`Self::ask_place`]), which nothing more is read
+    /// before.
     #[cfg(all(
         any(
             all(
@@ -1985,7 +1986,7 @@ pub trait EventSink {
     fn lend_request(
         &mut self,
         walk: &mut LentWalk<'_>,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
+    ) -> Result<bool, crate::parse_error::InboundParseError> {
         lend_request(walk, self)
     }
 }
@@ -2059,9 +2060,9 @@ impl EventSink for Unread {
     fn lend_request(
         &mut self,
         walk: &mut LentWalk<'_>,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
+    ) -> Result<bool, crate::parse_error::InboundParseError> {
         walk.payload = &[];
-        Ok(())
+        Ok(false)
     }
 
     fn takes_units(&mut self, _begun: bool) {}
@@ -2349,17 +2350,6 @@ impl AskPlace {
         #[cfg(not(wz_asked_requests))]
         let _ = sink;
     }
-}
-
-/// Whether the walk just made left its host a Request ([`EventSink::ask_place`]), after which
-/// nothing more is read before the host is handed it.
-#[cfg(all(
-    feature = "storage-profile",
-    any(feature = "session-unicast", feature = "session-multicast")
-))]
-#[inline(always)]
-pub(crate) fn left_ask<S: EventSink + ?Sized>(sink: &mut S) -> bool {
-    sink.ask_place().is_some_and(|place| place.holds())
 }
 
 /// [`report_lent_record`]; a Request of a host that takes one as what it asks left in the host's
@@ -3340,7 +3330,7 @@ fn walk_behind_front<F: RepeatSink>(
 /// a sink stops before each Request unread, and the Request is lent by this, through the sink's own
 /// [`EventSink::lend_request`], once the walk has returned ([`walk_lending_requests`]). The
 /// payload is left at what follows the Request; an error where it does not decode, as the walk's
-/// own, leaves it as it was.
+/// own, leaves it as it was. Whether the Request was left for its host.
 #[cfg(all(
     any(
         all(
@@ -3367,7 +3357,7 @@ fn walk_behind_front<F: RepeatSink>(
 pub(crate) fn lend_request<F: EventSink + ?Sized>(
     walk: &mut LentWalk<'_>,
     on_event: &mut F,
-) -> Result<(), crate::parse_error::InboundParseError> {
+) -> Result<bool, crate::parse_error::InboundParseError> {
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -3414,14 +3404,14 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     // of a datagram the link keeps where it lies, which the walks that may stop read, in no frame
     // lent as shareable storage, which is the lend's.
     #[cfg(wz_asked_requests)]
-    {
+    let left = {
         let stays = walk.may_stop && read.is_ok();
         #[cfg(feature = "rx-shared-bytes")]
         let stays = stays && walk.place.frame.is_none();
-        if on_event
-            .ask_place()
-            .is_some_and(|place| place.holds() && !(stays && place.waits))
-        {
+        let (asked, left) = on_event.ask_place().map_or((false, false), |place| {
+            (place.holds(), place.holds() && stays && place.waits)
+        });
+        if asked && !left {
             on_event.hand_asked();
             // As after a record (`LentRecords::take_record`).
             #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -3429,9 +3419,12 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
                 on_event.hold();
             }
         }
-    }
+        left
+    };
+    #[cfg(not(wz_asked_requests))]
+    let left = false;
     walk.payload = read?;
-    Ok(())
+    Ok(left)
 }
 
 /// Walk `walk`'s records into `sink`, each Request among them lent by the one read of a Request
@@ -3484,26 +3477,25 @@ pub fn walk_lending_requests<F: EventSink + ?Sized>(
                     break stopped;
                 }
             }
-            let left = walk.may_stop && (!sink.takes_another() || sink.leaves_request());
-            let lent = if left {
-                Ok(())
+            let unread = walk.may_stop && (!sink.takes_another() || sink.leaves_request());
+            let lent = if unread {
+                Ok(true)
             } else {
                 sink.lend_request(walk)
             };
             if walk.lends {
                 sink.end_records();
             }
-            lent?;
+            // A Query left for its host stops the walk even where nothing follows it, so the link
+            // keeps the datagram it lies in until it is handed (`unit_walk::walk_units`).
+            let left = lent?;
             // The records end at the payload's end or at a transport message of the same batch, and
             // a walk entered there would tell of an empty frame.
             let follows = walk
                 .payload
                 .first()
                 .is_some_and(|header| !crate::network_message::is_transport_mid(header & 0x1F));
-            // A Query left for its host stops the walk even where nothing follows it, so the link
-            // keeps the datagram it lies in until it is handed (`unit_walk::walk_units`).
-            let stopped =
-                left || (walk.may_stop && (left_ask(sink) || (follows && !sink.takes_another())));
+            let stopped = left || (follows && walk.may_stop && !sink.takes_another());
             if !follows || stopped {
                 break stopped;
             }
@@ -5548,10 +5540,10 @@ mod kept_request_tests {
             }
         };
         let mut walk = LentWalk::kept(wire, key, false, Priority::DataHigh);
-        let read = host
-            .lend_request(&mut walk)
-            .ok()
-            .map(|()| wire.len() - walk.payload.len());
+        let read = host.lend_request(&mut walk).ok().map(|left| {
+            assert!(!left, "a kept Request waits for no take");
+            wire.len() - walk.payload.len()
+        });
         (handed, read)
     }
 

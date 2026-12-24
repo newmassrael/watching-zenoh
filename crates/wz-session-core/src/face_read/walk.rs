@@ -15,7 +15,7 @@
 
 #[cfg(feature = "session-unicast")]
 use crate::drive::LentDatagram;
-use crate::driver_loop::{left_ask, EventSink};
+use crate::driver_loop::EventSink;
 
 /// What a walk of what a face's link holds is handed. A datagram its owner read and hands the
 /// walk is walked apart ([`FaceRead::walk_handed`]), by a receive that can walk one
@@ -429,7 +429,7 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
     fn lend_request(
         &mut self,
         walk: &mut crate::driver_loop::LentWalk<'_>,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
+    ) -> Result<bool, crate::parse_error::InboundParseError> {
         self.0.lend_request(walk)
     }
 }
@@ -534,15 +534,19 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // zenoh-pico's read ends its transport on the Close it processed: a walk that left the end to
     // the next one would leave the link's due at once, for a wait that ends at once only to have
     // the next pass end it.
-    let turned = if stood {
-        !rx.stands()
-    } else {
-        !settled && rx.established()
-    };
-    if (due || !took || turned) && rx.serve(now_ms, hand) {
-        return Walked::Ended;
+    //
+    // A session that stood and stands yet, of a link that held input, is asked nothing more.
+    let stands = stood && rx.stands();
+    if due || !took || !stands {
+        let turned = stood != stands || (!settled && rx.established());
+        if (due || !took || turned) && rx.serve(now_ms, hand) {
+            return Walked::Ended;
+        }
+        if !took || !settled || turned {
+            return Walked::Done;
+        }
     }
-    while took && settled && !turned && rx.takes_on(run) && hand.reads_on() {
+    while rx.takes_on(run) && hand.reads_on() {
         let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
         hand_left::<R, H>(hand);
         if units == 0 {
@@ -557,11 +561,12 @@ fn run_rx<R: FaceRx, H: EventSink>(
 /// Hand `hand` the Query a take of `R` left it, where one may (`FaceRx::LEAVES_QUERIES`).
 #[inline(always)]
 fn hand_left<R: FaceRx, H: EventSink>(hand: &mut H) {
+    let left = hand.ask_place().is_some_and(|place| place.holds());
     if !R::LEAVES_QUERIES {
-        debug_assert!(!left_ask(hand), "a Query is left that no walk hands");
+        debug_assert!(!left, "a Query is left that no walk hands");
         return;
     }
-    if left_ask(hand) {
+    if left {
         hand.hand_asked();
     }
 }
