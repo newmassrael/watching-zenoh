@@ -1295,8 +1295,9 @@ the build and the plan's offsets give again, are 61 words more, 488 B. That leav
 1. `RoomTable::over` writes an empty room for every face, 32 B apart: eight pages at 1,000 faces.
 2. The owners' table writes a word for every two faces: a page.
 3. The dial role's row is made in a session that dials nobody, ahead of the first face's: pages 13
-   and 14 of the listener in section 8.17's map, 444 B not zero.
-4. A third row is written though one face was taken. Which call makes it is not read.
+   and 14 of the listener in section 8.17's map, 444 B not zero. `AO-dial-place` makes none.
+4. A third row is written though one face was taken: a port's look asks for the place of its next
+   link, and the row is made with it (`Session::free_place`, `row_for`), before a connection waits.
 
 A walk of the rows for their marks also reads each of the 1,000 rows, 997 pages mapped to the
 system's page of zeros. That is no memory of the process, but a fault each. Its caller is not read.
@@ -1313,12 +1314,13 @@ system's page of zeros. That is no memory of the process, but a fault each. Its 
    rows, the faces' rows, the program's links) are therefore one table of one step, as the entity
    tables are in section 6.6 of that note, and a step of it is as long in every session:
    a link's queue, whose length the limits set, lies outside the step. The row of the session's first
-   link ends the run and the next starts what is written on use. Reaching a row costs what it costs now. Which
-   row that is differs by role: the dial role's is the table's first and the engine reaches it with
-   no look (`PumpRows::dial`), so a port's first link takes the second. A session that dials nobody
-   then makes no first row, and how its run ends in the second is the open's lane's to choose.
-   One queue lies in the block, past the table: that of the session's first link, the first row's in
-   a session that dials and the second's in one that only listens. Each other link's is mapped as
+   link ends the run and the next starts what is written on use. Reaching a row costs what it costs now. The
+   run ends in the first face's row in every session: the dial role's where the session dials, and
+   where it dials nobody the first place is left to the first face it takes (`AO-dial-place`), so
+   no role's row lies ahead of it and the count of places is the faces' and the groups' alone
+   (`arena::places_of`). A build that takes no face beside its dial role's reaches that row with no
+   look (`PumpRows::dial`). One queue lies in the block, past the table: that of the session's first
+   link. Each other link's is mapped as
    its link stands, for a listener's queues, all reserved, would take about 288 MB at the default
    limits.
 3. *A fresh page's zero is the arena's promise.* A part is made by the bytes that are not zero. No
@@ -1395,7 +1397,7 @@ declaration or two, takes that next page away in both sessions.
 | the report lays the plan again | `HeldMemory` and its copy | the open's lane | with the next |
 | `AO-image-hot` | the state's tables past its heads; both copies of the limits; `ended_by` and the owners out of the engine; the first, second and fourth writes above; the rooms a frame's bytes come into, written in place | this lane | 7, and by the faces a listener holds |
 | `AO-session-tells` (built) | the marks of the whole session out of the dial role's row: the parts owed, the send lock's tell, the tell to sort | this lane | 0 by itself |
-| no dial role's row in a session that dials nobody | the third write above | this lane | 2, the listener's |
+| `AO-dial-place` (built): no dial role's row in a session that dials nobody, whose first place the first face takes | the third write above, the set of no rows and the count that told the two sessions' places apart | this lane | 2, the listener's |
 | the first rows of the process's table of engines in its static data | the page `GrownPlaces` maps for one row | this lane | 1 |
 | the parts say when they are written | `in_body`, the order by hand, `OPEN_ROWS_MOST` | the open's lane | 0 by itself |
 | the links' one table, and the first link's queue in the block | the rows of the claims, the faces and the program's links as tables of their own, and that queue's block | the open's lane | 11 |
