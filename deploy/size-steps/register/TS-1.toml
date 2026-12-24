@@ -1,13 +1,15 @@
 title = "a stamped put's time given by one word: the node clock's last stamp is the session's last time"
 design = "docs/size/steps/put-locks.md"
-section = "8"
+section = "9"
 status = "branch"
-branch = "stamp-one-read-1224"
+branch = "stamp-on-main-1224"
 change = "Ie222359d8d8994bab52739f11fb8865b5b7e3e2e"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "one-drive-1220"
 # Read-modify-writes a stamp, not bytes: four before, one after.
-# Images: not measured.
+# Images with the queued LC-7 under it (454799013e8 against 673a74dc849): nostd -128, pdef -112,
+#   api -48, ship -532, RAM 0 in each. LC-7 alone, on another main, was -96, -64, -64 and -564, so
+#   about -32, -48, +16 and +32 of these are this step's, a difference of two measurements.
 deletes = ["SessionTime::give_learned", "SessionTime::order_data_stamp"]
 after = []
