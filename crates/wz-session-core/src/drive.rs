@@ -2118,14 +2118,14 @@ fn read_control_in_place<R: SessionRuntime, T: TimeSource>(
     usize,
 ) {
     use crate::session_fsm_unicast::SessionFsmUnicastEvent as E;
-    // Judged where the read left it: the message and its facts are borrowed out of the read's
-    // answer, not moved out of it.
-    let read = crate::inbound::read_control(read_for.actions.chain_rules(), unit);
-    let (message, used) = match &read {
-        Ok((message, used)) => (message, *used),
+    // Judged where the read wrote it: the message's facts are borrowed out of it.
+    let mut message = crate::inbound::ControlRead::UNREAD;
+    let read = crate::inbound::read_control(read_for.actions.chain_rules(), unit, &mut message);
+    let used = match read {
+        Ok(used) => used,
         Err(err) => {
             return (
-                DriverLoopOutcome::ParseError(*err),
+                DriverLoopOutcome::ParseError(err),
                 Some(E::FramingError),
                 unit.len(),
             )
