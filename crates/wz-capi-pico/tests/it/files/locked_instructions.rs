@@ -170,10 +170,11 @@ fn place((at, trace): &(usize, Option<Backtrace>)) -> String {
     // The handler's own frames, and the kernel's return from it, come before the thread's.
     let past = names
         .iter()
-        .position(|name| name.ends_with("::trapped"))
+        .position(|name| name.rsplit("::").next() == Some("trapped"))
         .map_or(0, |handler| handler + 2);
     names[past.min(names.len())..]
         .iter()
+        .filter(|name| !name.contains("atomic_") && !name.contains("sync::atomic::"))
         .take(5)
         .cloned()
         .collect::<Vec<_>>()
