@@ -1,0 +1,18 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"E5 :: wz-integration-tests|tests/it/main.rs|files::wz_router_forward::wz_router_forwards_put_to_a_matching_subscriber_on_another_face" = ""
+"E5 :: wz-integration-tests|tests/it/main.rs|files::wz_router_forward::wz_router_re_literalizes_an_aliased_put_for_a_literal_subscriber" = ""
+"E5 :: wz-integration-tests|tests/it/main.rs|files::wz_router_forward::wz_router_routes_a_wz_query_to_a_wz_queryable_on_another_face" = ""
+"E5 pico peer beside a router :: wz-integration-tests|tests/it/main.rs|files::pico_keyexpr_declaration_twice_and_diff::wz_router_hears_a_pico_peer_advanced_publisher_the_same_on_wz_and_on_the_real_pico" = ""
+"E5 pico peer beside a router :: wz-integration-tests|tests/it/main.rs|files::pico_keyexpr_declaration_twice_and_diff::wz_router_hears_a_pico_peer_advanced_subscriber_the_same_on_wz_and_on_the_real_pico" = ""
+"E5 pico peer beside a router :: wz-integration-tests|tests/it/main.rs|files::pico_keyexpr_declaration_twice_and_diff::wz_router_hears_a_pico_peer_publisher_with_options_the_same_on_wz_and_on_the_real_pico" = ""
+"E5 pico peer beside a router :: wz-integration-tests|tests/it/main.rs|files::pico_keyexpr_declaration_twice_and_diff::wz_router_hears_a_pico_peer_the_same_on_wz_and_on_the_real_pico" = ""
+"E5 wz-router-routes-pico-interop :: wz-integration-tests|tests/it/main.rs|files::wz_router_routes_pico_interop::wz_router_finalizes_a_pico_get_that_matches_no_queryable" = ""
+"E5 wz-router-routes-pico-interop :: wz-integration-tests|tests/it/main.rs|files::wz_router_routes_pico_interop::wz_router_routes_a_pico_get_to_a_pico_queryable" = ""
+"E5 wz-router-routes-pico-interop :: wz-integration-tests|tests/it/main.rs|files::wz_router_routes_pico_interop::wz_router_routes_pico_pub_before_sub" = ""
+"E5 wz-router-routes-pico-interop :: wz-integration-tests|tests/it/main.rs|files::wz_router_routes_pico_interop::wz_router_routes_pico_pub_to_pico_sub" = ""
+"E5 wz-router-routes-pico-interop :: wz-integration-tests|tests/it/main.rs|files::wz_router_routes_pico_interop::wz_router_routes_pico_put_to_pico_sub" = ""

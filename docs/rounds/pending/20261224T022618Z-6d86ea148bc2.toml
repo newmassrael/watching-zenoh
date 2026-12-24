@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The import of the shown endpoint in the drive thread of the C ABI core stands where its callers stand.
+
+The four functions that show an endpoint in what they log are built with the peer feature: the listener of a peer and its groups, whose feature brings the peer. The import had no condition, so a build without the peer held an import nobody used and its clippy refused it. The import now carries the condition of its callers.
+'''
+changes = '''
+- crates/wz-capi-core/src/drive.rs: the import of ShownEndpoint is built with the peer feature.
+'''
+verification = '''
+- clippy of wz-capi-core with every target and warnings denied passes in the default form, with no default features and with every feature.
+- No test was added: the compiler is what reads an import.
+'''
+carry = '''
+- None.
+'''
