@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The open lent a session its tables in one call and answered with them, so the rows of the transport, the links' waits, the callbacks' places, the look's place, the admission and the program's queues each stood as a value in the open's frame before they were written where the engine keeps them. Each is made at that write now, over the arena laid out for it, and what the lend still hands back is only what is read once more after it.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/open/region.rs and open.rs: lend_session makes each table at the write that keeps it; the links' waits are made in the rooms, the admission over its rows
+- crates/wz-capi-coop/src/arena.rs: each table of the transport is read from its rows by a door of its own
+- deleted: TransportRows::laid and the value of all the transport's tables where the arena holds them; session_waits by value; LentBeside.groups and .room_places; OpenPlaces.rooms_at and .admission_at; Lent.waits
+- docs/size/steps: the steps' order, the frames' sums, the memories a session's head may come from, and the three bodies the open that returns has yet to lose
+'''
+verification = '''
+- size at cc57128a354 against 404df62b5f2: nostd -128, api -272, pdef -368, RAM +0; the commit after it is documents alone
+- stack, single-threaded package form, read at 78e6abb20fb: open of session 1 6,240 to 5,472 B, of session 2 6,272 to 5,824, against cbb475cae40
+- clippy with -D warnings, --all-targets, exit 0, at cc57128a354: wz-capi-coop in its default form and with tables-on-use and listen
+- tests passed, at cc57128a354, wz-capi-coop: default 70 named open, 16 named region, 27 named congestion; with tables-on-use and listen 82 named open; with runtime-plan 48 named plan
+- the static gates, exit 0; fact_owner_gate --entities lists the names held twice that main holds
+- not run: the full suites, the feature legs, mutations, the ship image
+'''
+carry = '''
+- the open's stack is not won: 5,472 B for a listening session in the single-threaded package form against 3,224; the reading of the config is the deepest chain now (ST-8j)
+- the stack was read on a tip that held other steps too, so how much of it is this step's is not read apart
+'''
