@@ -58,7 +58,9 @@ fn between() -> [Session; 3] {
     [router, one, other]
 }
 
-/// A put and a get of one client are answered by the other's entities across the router. Never answers
+/// A put and a get of one client are answered by the other's entities across the router, the get to its
+/// end. Turned red by a get whose end never comes, which its deadline then ends with an error of its own,
+/// as where the answering session's read fails once its callback returned. Never answers
 /// with a router's hand that asks the session's rules, which never saw the key the put is named by
 /// declared, or with a link whose NICs the router's rules are not told.
 #[test]
@@ -85,6 +87,6 @@ fn a_router_that_allows_its_loopback_nic_alone_hands_on_a_put_and_a_get_over_it(
         status.expect("a matching status").matching()
     });
     let replies = querier.get().wait().expect("asks");
-    let answered = replies.iter().filter(|reply| reply.result().is_ok());
-    assert_eq!(answered.count(), 1);
+    let answered: Vec<bool> = replies.iter().map(|reply| reply.result().is_ok()).collect();
+    assert_eq!(answered, [true], "the reply, and no word of a deadline");
 }
