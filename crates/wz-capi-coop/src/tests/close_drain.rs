@@ -294,9 +294,11 @@ fn a_close_waits_for_room_with_nothing_held_and_a_close_beside_it_for_that_close
             let any_held = wz_platform::sync::SessionHeld::any_here();
             finds.set(Some(any_held));
             if !any_held {
-                // A read beside the wait finds the session closed and leaves the link to the close.
+                // A read beside the wait finds the session closed, and one past that look, at its
+                // rows as the close began, leaves the link to the close.
                 let read = SessionDrive::step_once(&*closes, 0);
-                left.set((read.is_err(), closes.links_held()));
+                let let_go = closes.let_go_links();
+                left.set((read.is_err() && !let_go, closes.links_held()));
                 // What the close beside this one says first: that it waits, or that it returned.
                 let (says, said) = mpsc::channel::<&str>();
                 let waits = says.clone();

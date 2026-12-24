@@ -12188,7 +12188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ///
     /// Whether no row was left to a close under way (`Self::close_row`).
     #[cfg_attr(any(feature = "listen", feature = "group", wz_leaders), inline(never))]
-    pub(super) fn let_go_links(&self) -> bool {
+    pub(crate) fn let_go_links(&self) -> bool {
         // Before a row is closed, so no link's drop reads its peer out alone.
         #[cfg(any(feature = "listen", feature = "group"))]
         self.read_out_links();
