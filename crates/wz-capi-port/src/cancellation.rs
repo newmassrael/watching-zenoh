@@ -760,26 +760,40 @@ unsafe fn lodge_token(
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    // The tests' own shared state is std's; the token's lock is the port's.
-    use std::sync::Mutex;
-    use std::time::Duration;
+    use wz_host_sync::model::{check, scope};
 
     /// An engine that writes down what it was asked to do, by link.
     #[derive(Default)]
-    struct Seen(Mutex<Vec<(FanKey, &'static str)>>);
+    struct Seen {
+        asked: Mutex<Vec<(FanKey, &'static str)>>,
+        grown: Condvar,
+    }
 
     impl FanCanceller for Seen {
         fn cancel_fan(&self, key: FanKey) {
-            self.0.lock().unwrap().push((key, "cancel"));
+            self.write((key, "cancel"));
         }
         fn fan_over(&self, key: FanKey) {
-            self.0.lock().unwrap().push((key, "over"));
+            self.write((key, "over"));
         }
     }
 
     impl Seen {
+        fn write(&self, asked: (FanKey, &'static str)) {
+            self.asked.lock().push(asked);
+            self.grown.notify_all();
+        }
+
         fn taken(&self) -> Vec<(FanKey, &'static str)> {
-            self.0.lock().unwrap().clone()
+            (*self.asked.lock()).clone()
+        }
+
+        /// Wait until the engine was asked `count` things.
+        fn wait_for(&self, count: usize) {
+            let mut asked = self.asked.lock();
+            while asked.len() < count {
+                asked = self.grown.wait(asked);
+            }
         }
     }
 
@@ -801,39 +815,35 @@ mod tests {
 
     /// A registered link's get is cancelled through the engine it names, by its key, and the
     /// token's `cancel` does not return until the link is dropped; a cancelled token refuses the
-    /// next registration. Turned red by a cancel that returns before the link's drop, or that
-    /// does not reach the link's engine.
+    /// next registration, under every schedule of the two threads. Turned red by a cancel that
+    /// returns before the link's drop, or that does not reach the link's engine.
     #[test]
     fn a_registered_link_is_cancelled_through_its_engine_and_waited_for() {
-        let token = CancellationToken::new().expect("a token place is free");
-        let engine = engine();
-        let link = registered(&token, engine);
-        let key = link.key().expect("named as it registered");
-        assert_eq!(token.active(), 1);
-        let order = Mutex::new(Vec::new());
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                token.cancel();
-                order.lock().unwrap().push("cancel returned");
+        check(|| {
+            let token = CancellationToken::new().expect("a token place is free");
+            let engine = engine();
+            let link = registered(&token, engine);
+            let key = link.key().expect("named as it registered");
+            assert_eq!(token.active(), 1);
+            let order = Mutex::new(Vec::new());
+            scope(|s| {
+                s.spawn(|| {
+                    token.cancel();
+                    order.lock().push("cancel returned");
+                });
+                engine.wait_for(1);
+                order.lock().push("link dropped");
+                drop(link);
             });
-            while engine.taken().is_empty() {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            std::thread::sleep(Duration::from_millis(50));
-            order.lock().unwrap().push("link dropped");
-            drop(link);
+            assert_eq!(*order.lock(), vec!["link dropped", "cancel returned"]);
+            assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
+            assert!(token.is_cancelled());
+            assert_eq!(token.active(), 0);
+            assert!(matches!(
+                fan_on(Some(TokenRef::shared(token.clone())), canceller_of(engine)),
+                Err(crate::Refusal::Cancelled)
+            ));
         });
-        assert_eq!(
-            *order.lock().unwrap(),
-            vec!["link dropped", "cancel returned"]
-        );
-        assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
-        assert!(token.is_cancelled());
-        assert_eq!(token.active(), 0);
-        assert!(matches!(
-            fan_on(Some(TokenRef::shared(token.clone())), canceller_of(engine)),
-            Err(crate::Refusal::Cancelled)
-        ));
     }
 
     /// A link taken off its token's list where it lies is reached by no later cancel of the token,
@@ -885,34 +895,30 @@ mod tests {
     /// A cancel that lands after the link's get was retired, the link off the list and not yet
     /// dropped, tells its engine nothing, and its wait still ends once the link is dropped: the
     /// retirement is the get's end, and the drop the count's. Turned red by a cancel that ends the
-    /// retired get again (the engine is told a cancel), or that waits past the drop (the scope
-    /// never ends).
+    /// retired get again (the engine is told a cancel), that returns before the drop, or that
+    /// waits past it (a deadlock of the schedule).
     #[test]
     fn a_cancel_after_its_get_retired_tells_nothing_and_waits_for_the_drop() {
-        let token = CancellationToken::new().expect("a token place is free");
-        let engine = engine();
-        let link = registered(&token, engine);
-        let key = link.key().expect("named as it registered");
-        // The get's row retired: the link left the list, the token still counts it.
-        link.leave_token();
-        let (done, returned) = std::sync::mpsc::channel();
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                token.cancel();
-                let _ = done.send(());
+        check(|| {
+            let token = CancellationToken::new().expect("a token place is free");
+            let engine = engine();
+            let link = registered(&token, engine);
+            let key = link.key().expect("named as it registered");
+            // The get's row retired: the link left the list, the token still counts it.
+            link.leave_token();
+            let order = Mutex::new(Vec::new());
+            scope(|s| {
+                s.spawn(|| {
+                    token.cancel();
+                    order.lock().push("cancel returned");
+                });
+                order.lock().push("link dropped");
+                drop(link);
             });
-            assert!(
-                returned.recv_timeout(Duration::from_millis(100)).is_err(),
-                "CONTROL: the cancel waits for the link's drop"
-            );
-            drop(link);
-            assert!(
-                returned.recv_timeout(Duration::from_secs(10)).is_ok(),
-                "the drop ends the wait"
-            );
+            assert_eq!(*order.lock(), vec!["link dropped", "cancel returned"]);
+            assert_eq!(engine.taken(), vec![(key, "over")], "no cancel was told");
+            assert_eq!(token.active(), 0);
         });
-        assert_eq!(engine.taken(), vec![(key, "over")], "no cancel was told");
-        assert_eq!(token.active(), 0);
     }
 
     /// A get of no token is given no link; one asked under a token gets a link registered on it,
@@ -939,65 +945,62 @@ mod tests {
     /// A cancel that does not wait cancels every registered link's get through its engine and
     /// returns with a link still standing; the link's drop later closes the token's group as it
     /// would have under a waiting cancel. Turned red by a cancel without waiting that waits for the
-    /// links (the cancel returns only after the link's drop here) or that leaves a get uncancelled.
+    /// links (a deadlock, as the thread that would drop the link is the one that waits) or that
+    /// leaves a get uncancelled.
     #[test]
     fn a_cancel_without_waiting_returns_before_its_links_are_dropped() {
-        let token = CancellationToken::new().expect("a token place is free");
-        let engine = engine();
-        let link = registered(&token, engine);
-        let key = link.key().expect("named as it registered");
-        let (done, returned) = std::sync::mpsc::channel();
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                token.cancel_without_waiting();
-                let _ = done.send(());
-            });
-            let returned_first = returned.recv_timeout(Duration::from_secs(10)).is_ok();
-            // Dropped either way, so a cancel that waits is let go of and the scope ends.
+        check(|| {
+            let token = CancellationToken::new().expect("a token place is free");
+            let engine = engine();
+            let link = registered(&token, engine);
+            let key = link.key().expect("named as it registered");
+            token.cancel_without_waiting();
+            assert_eq!(engine.taken(), vec![(key, "cancel")]);
+            assert_eq!(token.active(), 1, "the link stands");
             drop(link);
-            assert!(returned_first, "the cancel returned with the link standing");
+            assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
+            assert!(token.is_cancelled());
+            assert_eq!(token.active(), 0, "the link's drop closed the group");
         });
-        assert_eq!(engine.taken(), vec![(key, "cancel"), (key, "over")]);
-        assert!(token.is_cancelled());
-        assert_eq!(token.active(), 0, "the link's drop closed the group");
     }
 
     /// Links lying in places of their own, on a token lying in its owner's: one dropped from the
-    /// middle of the list is unlinked, and the cancel reaches exactly the others. Turned red by
-    /// an unlink that leaves the dropped link on the list.
+    /// middle of the list is unlinked, and the cancel reaches exactly the others, each told over
+    /// once its cancel was told. The last cancel may still be told as the links are dropped, so
+    /// the two overs come in either order. Turned red by an unlink that leaves the dropped link on
+    /// the list.
     #[test]
     fn a_link_dropped_from_the_middle_is_off_its_tokens_list() {
-        let token = CancellationToken::new().expect("a token place is free");
-        let engine = engine();
-        let canceller = canceller_of(engine);
-        let mut links: Vec<Box<TokenLink>> = (0..3).map(|_| Box::default()).collect();
-        let keys: Vec<FanKey> = links.iter().map(|_| FanKey::serial()).collect();
-        for (link, key) in links.iter().zip(&keys) {
-            // SAFETY: each link is its box's and is not moved; the token is dropped after them.
-            assert!(unsafe { link.register(TokenRef::placed(&token), canceller, *key) });
-        }
-        assert_eq!(token.active(), 3);
-        drop(links.remove(1));
-        assert_eq!(token.active(), 2);
-        assert_eq!(engine.taken(), vec![(keys[1], "over")]);
-        std::thread::scope(|s| {
-            s.spawn(|| token.cancel());
-            while engine.taken().len() < 3 {
-                std::thread::sleep(Duration::from_millis(1));
+        check(|| {
+            let token = CancellationToken::new().expect("a token place is free");
+            let engine = engine();
+            let canceller = canceller_of(engine);
+            let mut links: Vec<Box<TokenLink>> = (0..3).map(|_| Box::default()).collect();
+            let keys: Vec<FanKey> = links.iter().map(|_| FanKey::serial()).collect();
+            for (link, key) in links.iter().zip(&keys) {
+                // SAFETY: each link is its box's and is not moved; the token is dropped after them.
+                assert!(unsafe { link.register(TokenRef::placed(&token), canceller, *key) });
             }
-            drop(links);
+            assert_eq!(token.active(), 3);
+            drop(links.remove(1));
+            assert_eq!(token.active(), 2);
+            assert_eq!(engine.taken(), vec![(keys[1], "over")]);
+            scope(|s| {
+                s.spawn(|| token.cancel());
+                engine.wait_for(3);
+                drop(links);
+            });
+            let taken = engine.taken();
+            assert_eq!(
+                taken[..3],
+                [(keys[1], "over"), (keys[2], "cancel"), (keys[0], "cancel")]
+            );
+            assert_eq!(taken.len(), 5);
+            for key in [keys[0], keys[2]] {
+                assert!(taken[3..].contains(&(key, "over")), "{key:?} is over");
+            }
+            assert_eq!(token.active(), 0);
         });
-        assert_eq!(
-            engine.taken(),
-            vec![
-                (keys[1], "over"),
-                (keys[2], "cancel"),
-                (keys[0], "cancel"),
-                (keys[0], "over"),
-                (keys[2], "over")
-            ]
-        );
-        assert_eq!(token.active(), 0);
     }
 
     /// A token cancelled twice tells each link's engine once, and a link named by its engine as
@@ -1053,7 +1056,7 @@ mod tests {
 
     impl FanCanceller for DropsInTell {
         fn cancel_fan(&self, key: FanKey) {
-            let mut slot = self.link.lock().unwrap();
+            let mut slot = self.link.lock();
             // The box is not moved while its link is on the token: a move of a box claims its
             // contents whole, and the token still reaches the link by the place it registered.
             if self.moves {
@@ -1089,7 +1092,7 @@ mod tests {
                 ..DropsInTell::default()
             }));
             let key = FanKey::serial();
-            let mut slot = engine.link.lock().unwrap();
+            let mut slot = engine.link.lock();
             let link = slot.insert(Box::new(TokenLink::new()));
             // SAFETY: the link lies in its box, in the engine's slot, until the engine moves it
             // off its token.
@@ -1155,9 +1158,9 @@ mod tests {
 
     impl FanCanceller for CancelsInTell {
         fn cancel_fan(&self, key: FanKey) {
-            if let Some(token) = self.token.lock().unwrap().take() {
+            if let Some(token) = self.token.lock().take() {
                 token.cancel_without_waiting();
-                *self.read.lock().unwrap() = Some(token.is_cancelled());
+                *self.read.lock() = Some(token.is_cancelled());
             }
             self.seen.cancel_fan(key);
         }
@@ -1174,7 +1177,7 @@ mod tests {
     fn a_cancel_begun_inside_another_cancels_telling_returns_at_once() {
         let token = CancellationToken::new().expect("a token place is free");
         let engine: &'static CancelsInTell = Box::leak(Box::default());
-        *engine.token.lock().unwrap() = Some(token.clone());
+        *engine.token.lock() = Some(token.clone());
         let key = FanKey::serial();
         let link = Box::new(TokenLink::new());
         // SAFETY: the link lies in its box and is dropped before the token.
@@ -1192,7 +1195,7 @@ mod tests {
             "CONTROL: the link's engine is told once"
         );
         assert_eq!(
-            *engine.read.lock().unwrap(),
+            *engine.read.lock(),
             Some(false),
             "not cancelled while the first cancel tells"
         );
@@ -1207,7 +1210,7 @@ mod tests {
     static TOLD: Mutex<Vec<(EngineAt, FanEnd)>> = Mutex::new(Vec::new());
 
     fn told(at: EngineAt, end: FanEnd) {
-        TOLD.lock().unwrap().push((at, end));
+        TOLD.lock().push((at, end));
     }
 
     /// A link naming an engine in its crate's table hands that crate the name and the end: a
@@ -1225,7 +1228,7 @@ mod tests {
         link.cancel();
         drop(link);
         assert_eq!(
-            *TOLD.lock().unwrap(),
+            *TOLD.lock(),
             vec![(at, FanEnd::Cancel(key)), (at, FanEnd::Over(key))]
         );
     }

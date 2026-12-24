@@ -342,8 +342,15 @@ pub(crate) trait RecordActions {
 
     /// The sink the face's records are answered through under the session's lock: `None` for a
     /// group's, which answers none there.
-    #[cfg(any(feature = "queryable", feature = "interest-answer"))]
+    #[cfg(feature = "interest-answer")]
     fn sink(&self) -> Option<&Self::Sink>;
+
+    /// Hold the replies the face's link sends from now on in their open frame, and say whether this
+    /// call raised the hold (`SessionLinkActions::hold_replies`). Nothing is written, so the read
+    /// raises it with no send place; what it held leaves by `Session::answer`, under that place,
+    /// and by no method of this trait. A group's records hold none.
+    #[cfg(feature = "queryable")]
+    fn hold_replies(&self) -> bool;
 
     /// Whether the face's peer is a client the session holds south of it, which a session that
     /// asks its faces tells only what the FUTURE Interests it keeps ask for
@@ -396,10 +403,16 @@ pub(crate) trait RecordActions {
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> RecordActions for &LinkActions<C, D> {
     type Sink = LinkActions<C, D>;
 
-    #[cfg(any(feature = "queryable", feature = "interest-answer"))]
+    #[cfg(feature = "interest-answer")]
     #[inline(always)]
     fn sink(&self) -> Option<&Self::Sink> {
         Some(self)
+    }
+
+    #[cfg(feature = "queryable")]
+    #[inline(always)]
+    fn hold_replies(&self) -> bool {
+        LinkActions::hold_replies(self)
     }
 
     #[cfg(any(feature = "interest-answer", feature = "keeps-client-interests"))]
@@ -466,12 +479,21 @@ where
 {
     type Sink = A::Sink;
 
-    #[cfg(any(feature = "queryable", feature = "interest-answer"))]
+    #[cfg(feature = "interest-answer")]
     #[inline(always)]
     fn sink(&self) -> Option<&A::Sink> {
         match self {
             FaceSink::Link(link) => link.sink(),
             FaceSink::Group(_) => None,
+        }
+    }
+
+    #[cfg(feature = "queryable")]
+    #[inline(always)]
+    fn hold_replies(&self) -> bool {
+        match self {
+            FaceSink::Link(link) => link.hold_replies(),
+            FaceSink::Group(_) => false,
         }
     }
 

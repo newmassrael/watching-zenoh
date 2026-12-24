@@ -19,8 +19,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::wire_id::ExprId;
 
-use super::host_guard::until;
 use super::{config, held_mapping, open_with, CatchAll, Router};
+use wz_host_test_support::stall::until;
 
 /// The key expressions the ordered thread declares, each followed by a put on its id.
 const KEYS: usize = 8;
