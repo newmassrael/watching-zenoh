@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Fourteen crates judge their waits, threads and draws by what happened and no longer by the host's clock, scheduler or entropy.
+The table of tests that reach the host held 305 rows owed a move at the merge base, and holds 273: tests that slept and hoped now search every schedule with the model checker, wait on the event itself, read time from an instant handed in, or draw from a seed they name. No deadline, retry or sleep was added.
+What measures a cost still reads the clock and judges nothing by it: the instruments of three crates are modules of their own, printed when asked for by name, and the row of each such file says the time the host takes is its subject.
+The gate that finds such tests reads the host's draw and the clock's reading, not the name of a crate or of a type: a generator made from a seed the test names, and an instant built from the epoch, reach nothing.
+The one body of a program that moved is a pause inside the release of the node's instruments, which a test hands in and the program inlines to nothing: the three images are the same byte for byte in size.
+'''
+changes = '''
+- wz-capture, wz-capi-dissect, wz-keyexpr-match: cost instruments in modules of their own; decode_cost states no ratio of two times
+- wz-auth, wz-open-plan: each RSA key from a seed the test names
+- wz-node-time, wz-capi-port, wz-platform, wz-ext-pubsub: threads and timed waits searched by the model checker; waits end on their event
+- wz-session-core: two tests hold that a release of a log moves nothing still held, which the ratio of times stood for
+- zenoh-config, zenoh-util, zenoh-runtime, zenoh-macros: a file named by its process, an instant handed in, one thread waited on, a field named as no runtime does
+- wz-verify, deterministic_test_layer_gate: reads a draw and a clock's reading; its 14 tests
+- run-ci.sh, Layer Msr: the eight cost legs by their new names
+'''
+verification = '''
+- Tests by name through bx, each run above 0 and 0 failed: wz-session-core 14, wz-auth 18, wz-open-plan 18, wz-capi-port 14, wz-node-time 18 and 8, zenoh-util 6, zenoh-config 1, zenoh-runtime 6, zenoh-macros 3, wz-ext-pubsub 192, wz-platform 22 and 23, wz-verify 14
+- The cost instruments are listed and left out by default: wz-keyexpr-match 1, wz-capture 1, wz-capi-dissect 6
+- clippy: the ten wz crates in their default form and with all features (wz-capi-port without defaults too), wz-verify, and the four zenoh crates in their default form (zenoh-config with unstable too): 0
+- 14 static gates and the four wz-verify gates: 0
+- size-verdict against the merge base: nostd, pdef and api +0 flash and +0 RAM
+- Not run by the author: the eight Msr legs under their new names, and the Windows arm of wz-platform's tests
+'''
+carry = '''
+- wz-zenoh-ext's six rows and wz-mesh-client's wait for the zenoh crate's test-support feature; wz-capi-pico's four scouting rows wait for a scout in the simulated world
+'''
