@@ -860,13 +860,13 @@ mod tests {
     /// and holds none. CONTROL: a key it reads is held.
     #[test]
     fn a_responder_refuses_a_key_it_cannot_read() {
-        let mut responder = PubKeyMethod::responder(keypair(), None);
+        let mut responder = PubKeyMethod::responder(keypair(28), None);
         assert_eq!(
             responder.accept_recv_init_syn(Some(AuthSubExt::Zbuf(&[0x05][..]))),
             Err(AuthError::Decode)
         );
         assert_eq!(responder.captured_peer_key_bytes(), None);
-        let offered = RsaPublicKey::from(&keypair());
+        let offered = RsaPublicKey::from(&keypair(29));
         responder
             .accept_recv_init_syn(Some(AuthSubExt::Zbuf(encode_init_syn(&offered).as_slice())))
             .expect("CONTROL: a key it reads");
