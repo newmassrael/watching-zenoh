@@ -41,12 +41,15 @@ mod owed;
 const DROP_WAIT: u64 = 20_000;
 /// What a blocking put waits for room, at most, in microseconds.
 const CLOSE_WAIT: u64 = 300_000;
+/// How long the socket stays full under a put that waits for it, in microseconds: past a droppable
+/// put's own wait.
+const FULL_FOR: u64 = 5 * DROP_WAIT;
 /// A payload that fills most of a frame of its own: two do not share a datagram.
 const PAYLOAD: [u8; 1_000] = [0x5a; 1_000];
 
 /// What `Session::group_congestion_drops` answers once `drops` messages were dropped: nothing in a
 /// build whose links count none.
-fn counted(drops: usize) -> Option<usize> {
+pub(super) fn counted(drops: usize) -> Option<usize> {
     cfg!(feature = "transport-stats").then_some(drops)
 }
 
@@ -54,6 +57,15 @@ fn counted(drops: usize) -> Option<usize> {
 /// none leaves in a test but the first, its policies changed by `select`.
 fn open_filling(
     seed: u64,
+    select: impl FnOnce(&mut SessionPolicy),
+) -> (Sim, EngineHold<MemberEngine>) {
+    open_filling_with(seed, |_| {}, select)
+}
+
+/// [`open_filling`], its config changed by `tune` before the open.
+fn open_filling_with(
+    seed: u64,
+    tune: impl FnOnce(&mut crate::tests::Stated),
     select: impl FnOnce(&mut SessionPolicy),
 ) -> (Sim, EngineHold<MemberEngine>) {
     let sim = Sim::new(seed);
@@ -70,6 +82,7 @@ fn open_filling(
             };
             config.groups[0].profile.lease_ms = 180_000;
             config.groups[0].profile.join_interval_ms = 60_000;
+            tune(config);
         },
         select,
     );
@@ -179,28 +192,110 @@ fn a_droppable_put_behind_a_held_frame_is_dropped_within_its_wait_and_counted() 
 /// one that drops it, as a build with the hold that held regardless would.
 #[test]
 fn without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it() {
-    /// How long the socket stays full under the put, in microseconds.
-    const FULL_FOR: u64 = 5 * DROP_WAIT;
-    each_seed(|seed| {
-        let (sim, member) = open_filling(seed, |_| {});
-        sim.fill_group(GROUP_AT);
-        let before = sim.sent_to_group(GROUP_AT);
-        sim.beside_withheld_room(|| group_room_after(GROUP_AT, FULL_FOR));
+    for congestion in [CongestionControl::Drop, CongestionControl::Block] {
+        each_seed(|seed| {
+            let (sim, member) = open_filling(seed, |_| {});
+            sim.fill_group(GROUP_AT);
+            let before = sim.sent_to_group(GROUP_AT);
+            sim.beside_withheld_room(|| group_room_after(GROUP_AT, FULL_FOR));
 
-        let took = put_with(&sim, &member, CongestionControl::Drop);
-        assert_eq!(took, FULL_FOR, "the put returned as the socket had room");
-        assert_eq!(
-            sim.sent_to_group(GROUP_AT),
-            before + 1,
-            "the frame left once the socket took datagrams"
-        );
-        assert_eq!(
-            member.group_congestion_drops(),
-            counted(0),
-            "a put that waited for the socket is no drop"
-        );
-        SessionDrive::close(&*member);
-    });
+            let took = put_with(&sim, &member, congestion);
+            assert_eq!(
+                took, FULL_FOR,
+                "the put returned as the socket had room: {congestion:?}"
+            );
+            assert_eq!(
+                sim.sent_to_group(GROUP_AT),
+                before + 1,
+                "the frame left once the socket took datagrams"
+            );
+            assert_eq!(
+                member.group_congestion_drops(),
+                counted(0),
+                "a put that waited for the socket is no drop"
+            );
+            SessionDrive::close(&*member);
+        });
+    }
+}
+
+/// Under the policy off, a droppable put of a chain on a full socket waits for the socket rather
+/// than cutting the chain, though the socket stays full past the put's own wait for room: once it
+/// has room the whole chain leaves inside the put, one sequence number after another, with no drop
+/// marker, and nothing is counted dropped, whether the queue credits a chain its fragments or not.
+/// Turned red by a socket that refuses its sender under the policy off, the chain then cut as under
+/// the policy on, or by a chain given up at the put's own wait.
+#[test]
+fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
+    use super::sim::SimUdpSocket;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use wz_runtime_coop::udp_link::DatagramSocket;
+    use wz_session_core::inbound::{parse_inbound, InboundFrame};
+
+    /// A payload of several more fragments than one batch of the group.
+    const LARGE: [u8; 12_000] = [0x6c; 12_000];
+
+    for credits in [false, true] {
+        each_seed(|seed| {
+            let (sim, member) = open_filling_with(
+                seed,
+                |config| config.tx_queue.fragment_credit = credits,
+                |_| {},
+            );
+            let reader = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+            let reader = SimUdpSocket::bind(SocketAddr::new(reader, GROUP_AT.port()))
+                .expect("a host of its own");
+            reader.receive_group(GROUP_AT);
+            sim.fill_group(GROUP_AT);
+            sim.beside_withheld_room(|| group_room_after(GROUP_AT, FULL_FOR));
+
+            let started = sim.clock().now_us();
+            let sent = member.publish_on_wire_all(
+                "demo/group/large",
+                &WireKey::literal(),
+                &LARGE,
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_congestion_control(CongestionControl::Drop),
+            );
+            assert_eq!(sent, Ok(0), "the put is taken");
+            assert_eq!(
+                sim.clock().now_us() - started,
+                FULL_FOR,
+                "the put returned as the socket had room"
+            );
+            assert_eq!(
+                member.group_congestion_drops(),
+                counted(0),
+                "a chain that waited for the socket is no drop"
+            );
+
+            let mut buf = vec![0; usize::from(u16::MAX)];
+            let mut fragments = Vec::new();
+            while let Ok(Some(got)) = reader.try_recv(&mut buf) {
+                if let Ok(InboundFrame::Fragment {
+                    sn, more, markers, ..
+                }) = parse_inbound(&buf[..got.len])
+                {
+                    fragments.push((sn, more, markers.dropped));
+                }
+            }
+            let (last, run) = fragments.split_last().expect("the chain was sent");
+            assert!(
+                !last.1 && !last.2 && run.iter().all(|(_, more, dropped)| *more && !*dropped),
+                "the chain ends with its last fragment, and none is the drop marker: {fragments:?}"
+            );
+            assert!(
+                fragments.len() > LARGE.len() / 2_048,
+                "the chain was sent whole: {fragments:?}"
+            );
+            assert!(
+                fragments.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
+                "one sequence number after another: {fragments:?}"
+            );
+            SessionDrive::close(&*member);
+        });
+    }
 }
 
 /// A put that states an admission retry, on a session that holds no link beside its group, is the

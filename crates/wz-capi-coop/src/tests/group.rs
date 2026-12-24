@@ -5395,10 +5395,10 @@ mod mapped {
 /// Both behaviours it reads are the build's: the socket is held full while the put is made, which
 /// returns only where the group's driver holds a frame the socket refused (`multicast-send-hold`,
 /// the build's feature and the session's policy of that name on; under the policy off the send
-/// waits on the socket until it takes the frame, as zenoh-pico's does, which the tests opened
-/// with the policy off read with another thread freeing the socket), and
-/// the chain ends with the drop marker only where the session sends the stop fragment
-/// (`tx-fragment-credit`; without it the chain ends where it was cut, as zenoh-pico's does).
+/// waits on the socket until it takes the frame, as zenoh-pico's does, which
+/// `tests::group_congested` reads), and the chain ends with the drop marker only where the session
+/// sends the stop fragment (`tx-fragment-credit`; without it the chain ends where it was cut, as
+/// zenoh-pico's does).
 #[cfg(all(feature = "multicast-send-hold", feature = "tx-fragment-credit"))]
 mod cut {
     use std::sync::atomic::AtomicBool;
@@ -5539,18 +5539,6 @@ mod cut {
         fn writable(&self) {
             open_gate(&self.full, &self.link, &self.transport);
         }
-
-        /// [`Self::writable`] from another thread, `after` from now, as a program's stack says
-        /// it is writable from its own while the session's caller waits in a send.
-        fn writable_after(&self, after: Duration) -> std::thread::JoinHandle<()> {
-            let full = Arc::clone(&self.full);
-            let link = Arc::clone(&self.link);
-            let transport = self.transport.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(after);
-                open_gate(&full, &link, &transport);
-            })
-        }
     }
 
     /// The gate of [`Gated`] takes datagrams again, and its transport is told the group's link
@@ -5560,9 +5548,6 @@ mod cut {
         let link = link.lock().unwrap().expect("the group was joined");
         let _ = transport.event(link, ProgramEvent::Writable);
     }
-
-    /// How long a test's socket stays full under a put that waits for it.
-    const FULL_FOR: Duration = Duration::from_millis(100);
 
     /// A reply a member's queryable makes while its group's socket is full and the group's link has
     /// no room left to keep it is refused to the queryable in its call (`ReplyError::NoRoom`), as
@@ -5856,7 +5841,7 @@ mod cut {
         );
         assert_eq!(
             first.engine.group_congestion_drops(),
-            crate::tests::group_stack::counted(0),
+            crate::tests::group_congested::counted(0),
             "CONTROL: the put's frame is held, not dropped"
         );
         let marked = row_due();
@@ -5985,50 +5970,6 @@ mod cut {
         );
     }
 
-    /// Under the policy off, upstream's, a blocking put on a full socket returns only once the
-    /// socket takes its frame, as zenoh-pico's group send blocks on its socket: the frame is
-    /// neither held nor dropped. Another thread frees the socket, as a program's stack says it is
-    /// writable from its own. Turned red by a send place that keeps under the policy off (the
-    /// session's `multicast-send-hold` not told to it, `group_drive::ReadyDriver::over`), the put
-    /// then returning before the socket took its frame.
-    #[test]
-    fn without_the_hold_a_put_on_a_full_socket_returns_once_the_socket_takes_its_frame() {
-        let network = Arc::new(Network::default());
-        let first = GatedMember::open(&network, 1, MulticastSendHold::Off);
-        first.full.store(true, Ordering::SeqCst);
-        let freeing = first.writable_after(FULL_FOR);
-        let started = Instant::now();
-        let sent = first.engine.publish_on_wire_all(
-            "demo/group/waited",
-            &WireKey::literal(),
-            b"waited-for-the-socket",
-            &PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_congestion_control(CongestionControl::Block),
-        );
-        let took = started.elapsed();
-        freeing.join().expect("the socket is freed");
-        assert!(sent.is_ok(), "the put is taken: {sent:?}");
-        assert!(
-            carried(&first.refused, b"waited-for-the-socket"),
-            "CONTROL: the full socket refused the put's frame first"
-        );
-        assert!(
-            took >= FULL_FOR,
-            "the put returned after {took:?}, before the socket took its frame"
-        );
-        assert!(
-            carried(&first.wire, b"waited-for-the-socket"),
-            "the frame left once the socket took datagrams"
-        );
-        assert_eq!(
-            first.engine.group_congestion_drops(),
-            crate::tests::group_stack::counted(0),
-            "a put that waited for the socket is no drop"
-        );
-        SessionDrive::close(&*first.engine);
-    }
-
     /// A JOIN asked from a thread that is not the reader, while the read task holds the reader's
     /// seat, leaves at once: the call sends it through the group's row's send place, and not at
     /// the next beacon a minute away. CONTROL: the open's JOIN alone has left once the reader
@@ -6137,7 +6078,7 @@ mod cut {
         assert_eq!(sent, Ok(0), "a dropped put succeeds, as zenoh's does");
         assert_eq!(
             first.engine.group_congestion_drops(),
-            crate::tests::group_stack::counted(1),
+            crate::tests::group_congested::counted(1),
             "the chain found no room for a fragment"
         );
 
@@ -6212,64 +6153,6 @@ mod cut {
         assert!(
             joins >= 2,
             "the JOIN of the open and the one asked during the cut: {joins}"
-        );
-    }
-
-    /// Under the policy off, a droppable put of a chain on a full socket waits for the socket at
-    /// each fragment rather than cutting the chain: the socket refuses the first fragment once,
-    /// and once another thread frees it the whole chain leaves, one sequence number after
-    /// another, with no drop marker, and nothing is counted dropped. Turned red by a driver that
-    /// holds or drops under the policy off, the chain then cut with the marker as under the
-    /// policy on.
-    #[test]
-    fn without_the_hold_a_chain_on_a_full_socket_waits_for_it_and_leaves_whole() {
-        let network = Arc::new(Network::default());
-        let first = GatedMember::open(&network, 1, MulticastSendHold::Off);
-        first.full.store(true, Ordering::SeqCst);
-        let freeing = first.writable_after(FULL_FOR);
-        let started = Instant::now();
-        let sent = first.engine.publish_on_wire_all(
-            "demo/group/large",
-            &WireKey::literal(),
-            &LARGE,
-            &PublishOptions::put()
-                .with_locality(Locality::Remote)
-                .with_congestion_control(CongestionControl::Drop),
-        );
-        let took = started.elapsed();
-        freeing.join().expect("the socket is freed");
-        assert!(sent.is_ok(), "the put is taken: {sent:?}");
-        assert!(
-            took >= FULL_FOR,
-            "the put returned after {took:?}, before the socket took its chain"
-        );
-        assert_eq!(
-            fragments_on(&first.refused).len(),
-            1,
-            "CONTROL: the full socket refused the chain's first fragment, once"
-        );
-        assert_eq!(
-            first.engine.group_congestion_drops(),
-            crate::tests::group_stack::counted(0),
-            "a chain that waited for the socket is no drop"
-        );
-        SessionDrive::close(&*first.engine);
-
-        let fragments = fragments_on(&first.wire);
-        let (last, run) = fragments
-            .split_last()
-            .expect("the chain's fragments were sent");
-        assert!(
-            !last.1 && !last.2 && run.iter().all(|(_, more, dropped)| *more && !*dropped),
-            "the chain ends with its last fragment, and none is the drop marker: {fragments:?}"
-        );
-        assert!(
-            fragments.len() > LARGE.len() / BATCH,
-            "the chain was sent whole: {fragments:?}"
-        );
-        assert!(
-            fragments.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1),
-            "one sequence number after another: {fragments:?}"
         );
     }
 }
