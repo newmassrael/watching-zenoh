@@ -13074,6 +13074,11 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     ) where
         C: Clone;
 
+    /// Whether the session knows a token the liveliness subscriber `handle` hears of a face its
+    /// links admit: what its history hands it, one at least, before the peers are asked.
+    #[cfg(feature = "liveliness")]
+    fn owes_history(&self, handle: LivelinessSubscriberHandle) -> bool;
+
     /// Hold the liveliness subscriber `row` as told to every face that is up, where the tables keep
     /// what each face was told: one that asks the peers once its history is handed, which no writer
     /// of what a face is owed asks before (`Self::ask_liveliness_subscriber`). A face that comes up
@@ -13425,6 +13430,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // Where the tables keep what each face was told, every face is owed the ask from here on.
         tables_mut(&mut self.app).tell_again(DeclaredRow::of(handle));
         self.announce(DeclaredRow::of(handle), false, legs);
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn owes_history(&self, handle: LivelinessSubscriberHandle) -> bool {
+        let subscribers = tables(&self.app).liveliness_subscribers();
+        subscribers.get(handle).is_some_and(|row| {
+            let reads = registry::KnownTokens::of_faces(row.key().as_str(), row.links());
+            let mut before_the_first = registry::HistoryCursor::default();
+            registry::next_known_token(&self.app, &self.faces, reads, &mut before_the_first)
+                .is_some()
+        })
     }
 
     #[cfg(feature = "liveliness")]
@@ -19984,6 +20000,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // session is told of keys (`Self::tell_history`).
         #[cfg(feature = "liveliness-to-self")]
         let mut known = None;
+        // Whether a liveliness subscriber is handed tokens before the peers are asked for the rest.
+        #[cfg(feature = "liveliness")]
+        let mut owes_history = false;
         // Whether the entity is a subscriber standing on an aggregate, which the router does not
         // host, and the aggregate's row made with it, which it does.
         #[cfg(all(feature = "router", feature = "open-plan"))]
@@ -20155,15 +20174,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if interest && history {
                 known = core.known_keys(u64::from(declared.id));
             }
+            // A history with no token to hand asks at once, as no history does: its key's
+            // declaration and the ask are then told together.
             #[cfg(feature = "liveliness")]
-            if let Some(handle) = row.handle().filter(|_| interest && !history) {
-                core.ask_liveliness_subscriber(handle, legs);
-            }
-            // One that asks after its history is handed is held told to the faces up now, so no
-            // writer of what a face is owed asks before then (`Self::liveliness_subscriber_declared`).
-            #[cfg(feature = "liveliness")]
-            if interest && history && CoopTables::<Abi>::TOLD_KEPT {
-                core.hold_unasked(row);
+            if let Some(handle) = row.handle().filter(|_| interest) {
+                #[cfg(not(feature = "liveliness-to-self"))]
+                let knows = || core.owes_history(handle);
+                #[cfg(feature = "liveliness-to-self")]
+                let knows = || match &known {
+                    Some(known) => known.len() > 0,
+                    None => core.owes_history(handle),
+                };
+                owes_history = history && knows();
+                if !owes_history {
+                    core.ask_liveliness_subscriber(handle, legs);
+                } else if CoopTables::<Abi>::TOLD_KEPT {
+                    // One that asks after its history is handed is held told to the faces up now,
+                    // so no writer of what a face is owed asks before then
+                    // (`Self::liveliness_subscriber_declared`).
+                    core.hold_unasked(row);
+                }
             }
             // A matching listener that counts the session's own entities of its kind may now
             // match: it is told, outside the lock.
@@ -20237,18 +20267,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A liveliness subscriber is handed its history now, past the lock.
         #[cfg(feature = "liveliness")]
-        let word = match made.0.table {
-            DeclaredTable::LivelinessSubscribers => {
-                self.liveliness_subscriber_declared(
-                    Declared { id: word },
-                    history,
-                    #[cfg(feature = "liveliness-to-self")]
-                    known,
-                )?
-                .id
-            }
-            _ => word,
-        };
+        if owes_history {
+            self.liveliness_subscriber_declared(
+                word,
+                #[cfg(feature = "liveliness-to-self")]
+                known,
+            )?;
+        }
         Ok((word, entity.loan))
     }
 
@@ -23311,35 +23336,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// A liveliness subscriber the port's declaration of the kind made (`declared`,
-    /// [`Self::declare_row`]), handed the tokens the session knows first with `history`.
+    /// Hand the liveliness subscriber `declared` names ([`Self::declare_row`]) the tokens the
+    /// session knows, and then ask the peers for the rest.
     #[cfg(feature = "liveliness")]
     fn liveliness_subscriber_declared(
         &self,
-        declared: Declared<EntityRow>,
-        history: bool,
+        declared: EntityRow,
         #[cfg(feature = "liveliness-to-self")] known: Option<pinned::KnownKeys>,
-    ) -> Result<Declared<EntityRow>, DeclareRefusal> {
+    ) -> Result<(), DeclareRefusal> {
         let gone = DeclareRefusal::Entity(Declined::Closed);
         // The row is a liveliness subscriber's, named by its handle's bits.
-        let handle: LivelinessSubscriberHandle = row_of(declared.id.row_id()).ok_or(gone)?;
-        // With `history`, the subscriber is handed the tokens the session already knows before
+        let handle: LivelinessSubscriberHandle = row_of(declared.row_id()).ok_or(gone)?;
+        // The subscriber is handed the tokens the session already knows before
         // the peers are asked for the rest, as zenoh-pico's is
         // (`vendor/zenoh-pico/src/net/liveliness.c` @ `_z_liveliness_subscription_trigger_history`):
         // on this thread, one at a time, with the session let go of while each is handed. A token
         // a peer's answer repeats is not handed again: the first declaration of an id wins.
-        if history {
-            self.tell_history(
-                handle,
-                #[cfg(feature = "liveliness-to-self")]
-                known,
-            );
-            self.planned(|core, legs| core.ask_liveliness_subscriber(handle, legs))
-                .ok_or(gone)?;
-        }
-        // A subscriber its own history's callback undeclared has no row left, whose loan the door
-        // then finds none of, as for a subscriber already gone.
-        Ok(declared)
+        self.tell_history(
+            handle,
+            #[cfg(feature = "liveliness-to-self")]
+            known,
+        );
+        // A subscriber its own history's callback undeclared has no row left: it asks nothing.
+        self.planned(|core, legs| core.ask_liveliness_subscriber(handle, legs))
+            .ok_or(gone)
     }
 }
 
