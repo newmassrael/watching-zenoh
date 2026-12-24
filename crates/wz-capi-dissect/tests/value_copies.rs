@@ -1,60 +1,60 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What a bounded read of a large message copies of it, at the door.
+//! What a read of the first bytes of each value takes from the allocator, held
+//! to those bytes and not to the size of the messages they are of.
+//!
+//! A consumer that shows a preview of each value asks for its first bytes
+//! (`max_value_bytes`). The document is short either way; what this gate holds is
+//! that making it is too: that no walk joins a message that came in pieces, copies
+//! its payload or keeps it, on the way to the bytes written.
+//!
+//! Every case is asked of two captures that differ in the size of their payloads
+//! alone: as many messages in as many fragments each, so the rows walked, the
+//! questions answered and the documents written are the same. What the allocator
+//! is asked for over the large ones may exceed what it is asked for over the small
+//! ones by less than one fragment of one message. The same calls without a limit
+//! are held to take at least what they hand over, which is what tells a counter
+//! that sees the copies from one that does not.
+//!
+//! The judgment is in bytes, not time: a byte count does not move with the host.
+//! The counter is per thread, and everything this reads runs on the calling
+//! thread.
 
-use core::cell::{Cell, RefCell};
-use core::ffi::{c_char, c_int};
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::ffi::{c_char, CStr};
+
 use wz_capi_dissect::live::LiveDissection;
 use wz_capi_dissect::{
     wz_dissect_live_close, wz_dissect_live_field_values_asked, wz_dissect_live_open_with,
     wz_dissect_live_push, wz_dissect_live_row_facts_limited, wz_dissect_string_free,
-    WzDissectLiveOptions, WZ_DISSECT_LIMITS_LIVE_TAP, WZ_DISSECT_OK,
+    WzDissectLiveOptions, WzDissectValueQuestion, WZ_DISSECT_LIMITS_LIVE_TAP, WZ_DISSECT_OK,
 };
-use wz_capture::fixtures::large_message_stream_capture;
+use wz_capture::fixtures::{message_stream_capture_in_pieces, LARGEST_PIECE};
 
 thread_local! {
+    /// Bytes this thread has asked the allocator for. `const`-initialised, so
+    /// reading it never allocates.
     static ASKED: Cell<usize> = const { Cell::new(0) };
-    static ON: Cell<bool> = const { Cell::new(false) };
-    static SITES: RefCell<Vec<(usize, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Counting;
 
-fn note(size: usize) {
-    if ON.try_with(Cell::get).unwrap_or(false) {
-        ASKED.with(|a| a.set(a.get() + size));
-        if size >= 32 * 1024 {
-            ON.with(|on| on.set(false));
-            let trace = std::backtrace::Backtrace::force_capture().to_string();
-            let mut site = String::new();
-            for line in trace.lines() {
-                let line = line.trim();
-                if line.contains("wz_")
-                    && !line.contains("value_copies")
-                    && !line.starts_with("at ")
-                {
-                    site.push_str(line.split_once(": ").map_or(line, |(_, s)| s));
-                    site.push_str(" < ");
-                }
-            }
-            SITES.with(|s| s.borrow_mut().push((size, site)));
-            ON.with(|on| on.set(true));
-        }
-    }
-}
-
+// SAFETY: every call is forwarded to the system allocator unchanged; the counter
+// only observes the sizes.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        note(layout.size());
+        let _ = ASKED.try_with(|c| c.set(c.get() + layout.size()));
         unsafe { System.alloc(layout) }
     }
+
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
     }
+
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        note(new_size);
+        let _ = ASKED.try_with(|c| c.set(c.get() + new_size));
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -62,118 +62,207 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
-fn counted<R>(what: &str, call: impl FnOnce() -> R) -> R {
-    ASKED.with(|a| a.set(0));
-    ON.with(|on| on.set(true));
-    let r = call();
-    ON.with(|on| on.set(false));
-    println!("== {what}: {} bytes asked", ASKED.with(Cell::get));
-    let mut sites: Vec<(usize, usize, String)> = Vec::new();
-    for (size, site) in SITES.with(|s| core::mem::take(&mut *s.borrow_mut())) {
-        match sites.iter_mut().find(|(_, _, s)| *s == site) {
-            Some(row) => {
-                row.0 += size;
-                row.1 += 1;
-            }
-            None => sites.push((size, 1, site)),
-        }
-    }
-    sites.sort_by(|a, b| b.0.cmp(&a.0));
-    for (bytes, times, site) in sites {
-        println!(
-            "SITE {bytes} in {times}: {}",
-            site.chars().take(1500).collect::<String>()
-        );
-    }
-    r
+/// What `call` asks the allocator for, in bytes.
+fn asked(call: impl FnOnce()) -> usize {
+    let before = ASKED.with(Cell::get);
+    call();
+    ASKED.with(Cell::get) - before
 }
 
-#[test]
-fn probe() {
-    let size = 2_000_000;
-    let file = large_message_stream_capture(3, size);
-    let options = WzDissectLiveOptions {
-        size: core::mem::size_of::<WzDissectLiveOptions>(),
-        limits: WZ_DISSECT_LIMITS_LIVE_TAP,
-        serial_link_type_count: 0,
-        serial_link_types: core::ptr::null(),
-        frames_per_flow: 0,
-        frames_total: 0,
-        stream_bytes_per_direction: 0,
-        reassembly_window_ms: 0,
-        chain_bytes: 2 * size as u64,
-        stream_bytes_total: 0,
-    };
-    let mut handle: *mut LiveDissection = core::ptr::null_mut();
-    let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
-    assert_eq!(rc, WZ_DISSECT_OK);
-    let mut at = 24;
-    let mut n = 0u64;
-    while at < file.len() {
-        let len = u32::from_le_bytes(file[at + 8..at + 12].try_into().unwrap()) as usize;
-        let p = &file[at + 16..at + 16 + len];
-        let rc = unsafe { wz_dissect_live_push(handle, 1, 1_000 + n, p.as_ptr(), p.len()) };
+/// Messages of one capture.
+const MESSAGES: usize = 3;
+/// Fragments of one message, in every capture.
+const PIECES: usize = 34;
+/// A payload that fills them with the largest pieces a stream carries, and one
+/// that fills them with pieces of `SMALL_PIECE`: each message has a header of its
+/// own before its payload, so the last piece is part full.
+const LARGE: usize = LARGEST_PIECE * PIECES - LARGEST_PIECE / 2;
+const SMALL_PIECE: usize = 1_000;
+const SMALL: usize = SMALL_PIECE * PIECES - SMALL_PIECE / 2;
+/// The first bytes of a value a call writes.
+const FIRST: u64 = 64;
+
+/// A payload a rule reads, of about the length asked for.
+struct Case {
+    declarations: &'static CStr,
+    /// The path of its large value.
+    path: &'static CStr,
+    payload: fn(usize) -> Vec<u8>,
+}
+
+const CASES: [Case; 1] = [Case {
+    declarations: c"large/**=text",
+    path: c"$",
+    payload: |length| vec![b'a'; length],
+}];
+
+/// A handle that was pushed every packet of a capture.
+struct Tap(*mut LiveDissection);
+
+impl Tap {
+    fn of(file: &[u8]) -> Self {
+        let options = WzDissectLiveOptions {
+            size: core::mem::size_of::<WzDissectLiveOptions>(),
+            limits: WZ_DISSECT_LIMITS_LIVE_TAP,
+            serial_link_type_count: 0,
+            serial_link_types: core::ptr::null(),
+            frames_per_flow: 0,
+            frames_total: 0,
+            stream_bytes_per_direction: 0,
+            reassembly_window_ms: 0,
+            chain_bytes: 2 * LARGE as u64,
+            stream_bytes_total: 0,
+        };
+        let mut handle: *mut LiveDissection = core::ptr::null_mut();
+        // SAFETY: both pointers are to live locals, and `options` states its size.
+        let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
         assert_eq!(rc, WZ_DISSECT_OK);
-        n += 1;
-        at += 16 + len;
+        let capture = wz_capture::pcap::parse(file).expect("the fixture is a capture");
+        for (n, packet) in capture.packets.iter().enumerate() {
+            let bytes = &packet.data;
+            // SAFETY: `handle` was opened above, and the bytes are `packet`'s.
+            let rc = unsafe {
+                wz_dissect_live_push(handle, 1, 1_000 + n as u64, bytes.as_ptr(), bytes.len())
+            };
+            assert_eq!(rc, WZ_DISSECT_OK);
+        }
+        Self(handle)
     }
-    let declarations = c"large/**=text";
-    let ask = |max_rows: u64| {
-        let question = wz_capi_dissect::WzDissectValueQuestion {
-            path: c"$".as_ptr(),
+
+    /// The values door's document of `case`'s value within `limit`, 0 for none.
+    fn values(&self, case: &Case, selector: &CStr, limit: u64) -> String {
+        let question = WzDissectValueQuestion {
+            path: case.path.as_ptr(),
             keyexpr: c"large/message".as_ptr(),
         };
         let mut out: *mut c_char = core::ptr::null_mut();
-        let rc: c_int = unsafe {
+        // SAFETY: every string is a live C string, `question` and `out` are live
+        // locals, and the handle is this value's.
+        let rc = unsafe {
             wz_dissect_live_field_values_asked(
-                handle,
-                declarations.as_ptr(),
-                c"".as_ptr(),
+                self.0,
+                case.declarations.as_ptr(),
+                selector.as_ptr(),
                 &question,
                 1,
-                64,
+                limit,
                 0,
-                max_rows,
+                0,
                 &mut out,
             )
         };
         assert_eq!(rc, WZ_DISSECT_OK);
-        let text = unsafe { std::ffi::CStr::from_ptr(out) }
+        // SAFETY: the door answered with a C string of its own, given back once
+        // after it was copied.
+        let text = unsafe { CStr::from_ptr(out) }
             .to_str()
-            .unwrap()
+            .expect("the document is UTF-8")
             .to_string();
         unsafe { wz_dissect_string_free(out) };
         text
-    };
-    let text = counted("values, first", || ask(0));
-    println!(
-        "values document {} bytes, decoded {}",
-        text.len(),
-        text.matches("\"decoded\"").count()
-    );
-    println!("{}", &text[..text.len().min(900)]);
-    counted("values, again", || ask(0));
-    let mut doc = vec![0u8; 1 << 20];
-    let mut needed = 0;
-    let mut facts = || unsafe {
-        wz_dissect_live_row_facts_limited(
-            handle,
-            core::ptr::null(),
-            0,
-            declarations.as_ptr(),
-            0,
-            0,
-            0,
-            64,
-            doc.as_mut_ptr(),
-            doc.len(),
-            &mut needed,
-        )
-    };
-    let rc = counted("facts, first", &mut facts);
-    assert_eq!(rc, WZ_DISSECT_OK);
-    let rc = counted("facts, again", &mut facts);
-    assert_eq!(rc, WZ_DISSECT_OK);
-    println!("facts document {needed} bytes");
-    unsafe { wz_dissect_live_close(handle) };
+    }
+
+    /// The length of the row facts document of every row, its values within
+    /// `limit`, written into `room`.
+    fn row_facts(&self, case: &Case, limit: u64, room: &mut [u8]) -> usize {
+        let mut length = 0;
+        // SAFETY: the handle is this value's, no selector is given, and `room` and
+        // `length` are live for the call.
+        let rc = unsafe {
+            wz_dissect_live_row_facts_limited(
+                self.0,
+                core::ptr::null(),
+                0,
+                case.declarations.as_ptr(),
+                0,
+                0,
+                0,
+                limit,
+                room.as_mut_ptr(),
+                room.len(),
+                &mut length,
+            )
+        };
+        assert_eq!(rc, WZ_DISSECT_OK);
+        length
+    }
+}
+
+impl Drop for Tap {
+    fn drop(&mut self) {
+        // SAFETY: the handle was opened by `of` and is closed once.
+        unsafe { wz_dissect_live_close(self.0) };
+    }
+}
+
+/// What each call asks for over `tap`, by name, in the order a consumer makes
+/// them: each door's first call, which walks every row, and its next, which reads
+/// on from what the handle kept.
+fn calls(tap: &Tap, case: &Case, limit: u64, room: &mut [u8]) -> Vec<(&'static str, usize)> {
+    let mut found = Vec::new();
+    for (name, selector) in [
+        ("values", c""),
+        ("values again", c""),
+        (
+            "values of a selector",
+            c"bytes > 100 and key == large/message",
+        ),
+    ] {
+        let mut document = String::new();
+        let took = asked(|| document = tap.values(case, selector, limit));
+        found.push((name, took));
+        assert_eq!(
+            document.matches("\"state\":\"decoded\"").count(),
+            MESSAGES,
+            "{name}: {}",
+            &document[..document.len().min(2_000)]
+        );
+        assert_eq!(
+            document.matches("\"cut\":true").count(),
+            if limit == 0 { 0 } else { MESSAGES },
+            "{name}"
+        );
+    }
+    for name in ["row facts", "row facts again"] {
+        let mut length = 0;
+        let took = asked(|| length = tap.row_facts(case, limit, room));
+        found.push((name, took));
+        assert!(length > 0 && length <= room.len(), "{name}: {length}");
+    }
+    found
+}
+
+#[test]
+fn the_first_bytes_of_a_large_value_cost_what_those_of_a_small_one_do() {
+    let mut room = vec![0u8; 4 * MESSAGES * LARGE];
+    for case in &CASES {
+        let of = |length: usize, piece: usize| {
+            let payload = (case.payload)(length);
+            let file = message_stream_capture_in_pieces(MESSAGES, &payload, piece);
+            let units = wz_capture::pcap::parse(&file).expect("a capture").packets;
+            (Tap::of(&file), units.len())
+        };
+        let (large, rows_of_large) = of(LARGE, LARGEST_PIECE);
+        let (small, rows_of_small) = of(SMALL, SMALL_PIECE);
+        assert_eq!(rows_of_large, rows_of_small, "as many rows to walk");
+        let of_large = calls(&large, case, FIRST, &mut room);
+        let of_small = calls(&small, case, FIRST, &mut room);
+        for ((name, large), (_, small)) in of_large.iter().zip(&of_small) {
+            println!("{:?} {name}: {large} against {small}", case.declarations);
+            assert!(
+                *large < small + LARGEST_PIECE,
+                "{:?}, {name}: {large} bytes asked for over payloads of {LARGE}, and {small} \
+                 over ones of {SMALL}",
+                case.declarations
+            );
+        }
+        for (name, whole) in calls(&large, case, 0, &mut room) {
+            println!("{:?} {name}, no limit: {whole}", case.declarations);
+            assert!(
+                whole > MESSAGES * LARGE,
+                "{:?}, {name}: {whole} bytes asked for to hand over {MESSAGES} values of {LARGE}",
+                case.declarations
+            );
+        }
+    }
 }
