@@ -297,10 +297,6 @@ fn resolves<L: wz_capi_coop::CoopLinks>() -> bool {
 fn refused_reading(why: wz_session_core::transport_refusal::DialRefused) -> Refused {
     use wz_session_core::transport_refusal::DialRefused;
     let reason = match why {
-        DialRefused::PeerNamedByAddress => {
-            "a ws/ link names its peer by the address it dials, so no \
-             host name is dialled over it"
-        }
         DialRefused::NoResolver => {
             "this platform has no resolver to turn a host name into an \
              address, so it dials addresses alone"
@@ -671,7 +667,6 @@ mod tests {
         );
         for (why, words) in [
             (DialRefused::NoResolver, "no resolver"),
-            (DialRefused::PeerNamedByAddress, "by the address"),
             (DialRefused::BadAddress, "no address"),
         ] {
             let (code, reason) = refused_reading(why);
