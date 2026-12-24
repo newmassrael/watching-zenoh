@@ -93,9 +93,9 @@ frees in. So no place goes free between the two unseen. This is the model's firs
     until then, whichever thread commits. commit with len 0 gives the place
     back: a receive that was cancelled, or found the stream's end, is ended so,
     and the end itself is told by zext_transport_event as before.
-      One place of a link is lent at a time. The lent length is never shorter
-    than the longest batch the session takes and its two length bytes; the
-    place has no alignment. What the stack wrote past len is not read.
+      One place of a link is lent at a time. The lent length differs from
+    one place to the next and is at least a quarter of APP_LINK_QUEUE_BYTES;
+    the place has no alignment. What the stack wrote past len is not read.
       A program holds the transport by each loan out: drop(context) runs after
     the last commit, within it where it was the last hold, though the program
     let its own reference go before.
@@ -128,57 +128,57 @@ frees in. So no place goes free between the two unseen. This is the model's firs
 
 ## 5. Where the place lies
 
-A stream link holds two receive buffers today: its row's queue (`APP_LINK_QUEUE_BYTES`) and the
-link's own (`STREAM_RX_CAPACITY`). They become the row's one block, and a stream's block is **two
-places** of half of it each. The program's stack fills one while the session reads the other. No
-page is made for a loan, and a link reserves what it does today: a datagram link's block is its
-queue and its link's buffer, as they are now.
+Each stream link's row has a queue of `APP_LINK_QUEUE_BYTES` (C), and the link reads it into a buffer
+of its own or, in a build that listens, of the pool its session's links share
+(`RxRegion::pooled`, `RX_POOL_BUFFERS`). The queue becomes **two places**, each half of it. The
+program's stack fills one while the session parses the other where it lies. The buffer stays what
+it is, and takes only a batch that does not lie whole in a place. No page is made for a loan, and
+nothing more is reserved than today: the row's block is the same C bytes.
 
-**Why half of the sum.** With C the bound and B the link's buffer, a place is (C + B) / 2. An empty
-queue owes any call of up to C (THE RECEIVE BOUND), and the default C, 262,144, is over B, 65,537:
-places of the lesser size would refuse such a call for good. At its worst the session holds the part
-of a batch, at most B, at the front of one place; what is free then is C + B less the part, at least
-C, so a call refused as full fits after its `drained`. The call is written behind the part first
-and then into the other place, which keeps the order.
+- The bytes of a place are parsed where they are, every batch that lies whole in it.
+- A batch cut at a place's end, or longer than a place, is collected in the link's buffer, as a
+  part of a batch is today: copied once, where every byte is copied twice today. The place it was
+  cut from is free from then on, so a part never holds one.
+- A place read to its end goes free **at the end of the receive that read it**, once its callback
+  returned, as a pool's buffer goes back there today (`RxRegion::idle`), not at the next receive: a
+  link whose session keeps up would else find its second place still taken at every other commit,
+  and pay a commit, a `drained` and a lend for each message. A batch kept for the next receive
+  (`Asked::Keep`) keeps its place taken. No payload shares a place's bytes: one kept past its
+  callback is copied, as one in a link's own buffer is.
+- The row is not let go while the session parses a place of it, as it is not with a loan out: a
+  callback that closes its session reads its payload to the end.
+
+**Where the next bytes go.** The front of a place that is free; else behind what the last place
+written holds, where half a place or more is left; else nowhere, and `drained` is owed.
+
+**The old function's bound holds.** A call of up to C on an empty queue is taken, over both places
+where it is longer than one, as nothing but unread bytes ever holds a place. A call refused as full
+is owed `drained`, and at the latest the read that empties the queue pays it.
 
 **How often a batch is cut.** A stack whose peer sends without a pause fills each place to its end,
-which cuts at most one batch: of batches of b bytes with their length, b / P are cut, and a cut one
-is copied whole, its part moved and its rest behind it.
+which cuts at most one batch: of batches of b bytes with their length, b / P are cut.
 
-| build | P | b | batches a place | cut, and so copied |
-|---|---:|---:|---:|---:|
-| the zenoh-pico preset, C 2,050 | 33,793 | 2,050 | 16.5 | 6.1 % |
-| the default, C 262,144, longest batch | 163,840 | 65,537 | 2.5 | 40 % |
-| the default, one message of 1,024 B a batch | 163,840 | about 1,060 | 155 | 0.6 % |
+| build | C | P | b | batches a place | cut, and so copied once |
+|---|---:|---:|---:|---:|---:|
+| the comparison build, one message of 1,024 B a batch | 65,537 | 32,768 | about 1,060 | 31 | 3.2 % |
+| the same, the longest batch | 65,537 | 32,768 | 65,537 | 0.5 | 100 % |
+| the default | 262,144 | 131,072 | 65,537 | 2 | 50 % |
+| the zenoh-pico preset | 2,050 | 1,025 | 1,060 | 0.97 | 100 % |
 
-Today every byte is copied twice. A receive that holds whole batches cuts none.
+A receive that holds whole batches cuts none. Places of a whole batch each would cut fewer, and
+reserve 32,768 B more a place for every link of the comparison build, whose links share two buffers
+in all, so they are not taken.
 
 **Why not one ring.** A batch that crosses a ring's end is not in one piece either and is copied to
 be parsed, so the ring saves no copy; and its next place is always behind the last bytes, so a link
 whose session keeps up would walk new cache lines through the whole block where two fronts stay in
 the same few.
 
-**Where the next bytes go.** The front of the other place where it is free; else behind what this
-place holds, where a batch and its length fit; else nowhere, and `drained` is owed.
-
-- A place read to its end goes free **at the end of the receive that read it**, once its callback
-  returned, as a pool's buffer goes back there today (`RxRegion::idle`), not at the next receive: a
-  link whose session keeps up would else find its second place still taken at every other commit,
-  and pay a commit, a `drained` and a lend for each message. It stays taken while a batch in it is
-  kept for the next receive (`Asked::Keep`) or a payload shares its bytes, and goes free when the
-  last of these lets go.
-- A batch cut at a place's end: the part is moved to that place's front, and the rest is copied
-  behind it from the other place's front. The part cannot be moved ahead into the next place, as
-  that one is lent, and being written, before the session has found the cut. No part is moved while
-  the room behind it is lent.
-- The program that hands bytes in by `zext_transport_received` keeps its function and its answers.
-  In a build with this capability its bytes are copied into a place, one copy where there were two.
-
 **A session with no bound** (`Quota::UNBOUNDED`). Its queue grows today, and no body that grows
-is kept beside the places. Its places are B each, and a call past what is free answers full, which
-the header allows on any link and says what the program does then. What changes is one call longer
-than both places: it was taken, and is refused with `Z_EINVAL` as a call past the bound is, so such
-a session has a bound of 131,074 bytes a call in a build with this capability.
+is kept beside the places. Its places are 65,537 B each, and a call past what is free answers full,
+which the header allows on any link and says what the program does then. What changes is one call
+longer than both places: it was taken, and is refused with `Z_EINVAL` as a call past the bound is,
+so such a session has a bound of 131,074 bytes a call in a build with this capability.
 
 **Datagrams are not in this step.** A listener's place would have to hold the longest datagram, and
 a listener's row holds no buffer today, so each would be a new 65,535 B. The bound of a datagram
@@ -190,11 +190,9 @@ datagram's source and destination would be read from fields added at the struct'
 
 In the build with the capability, in the step that adds it, with no old form beside the new:
 
-- a stream's use of `RxRing` (`push`, `take_into`, `grow_for`) and `HeldTable::read_stream`'s copy;
-- the receive buffer an app link claims of its own (`AppLinks::begin`, the accept's twin): the
-  refusal of a session with no room, which the claim gave before the program was asked, is the row's
-  (`HeldTable::take_row`), before it still;
-- the copy in `AppStreamSocket::try_read`.
+- a stream's use of `RxRing` (`push`, `take_into`, `grow_for`): its bytes lie in the places, and
+  `HeldTable::read_stream` copies out of them only for a batch the link collects;
+- the copy of every message in `AppStreamSocket::try_read`.
 
 The ring stays for datagrams. A build without the capability is unchanged.
 
@@ -213,7 +211,7 @@ The ring stays for datagrams. A build without the capability is unchanged.
 | nostd, pdef, api, ship, capability off | 0 | 0 |
 | the DLL with the capability | to be measured; the replacement is judged with its deletions | 0 |
 | an MCU image, capability off | 0 | 0 |
-| an MCU image, capability on | to be measured | at most today's: two places for two buffers |
+| an MCU image, capability on | to be measured | today's: the queue is the places |
 
 ## 8. Order
 
