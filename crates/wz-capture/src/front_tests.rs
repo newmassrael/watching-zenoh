@@ -22,12 +22,16 @@ use crate::Dissection;
 /// A head no row runs past: every row is read whole.
 const WHOLE: usize = usize::MAX;
 
-/// Declarations that read any payload: as text, by its wire, and by a schema
-/// whose fields nest and hold bytes and text, which goes through it in pieces.
-const READINGS: [&str; 3] = [
+/// Declarations that read any payload, the fixtures' being whatever they are: a
+/// decoder that refuses one says so at the same byte. All but the second go
+/// through a payload in pieces.
+const READINGS: [&str; 6] = [
     "**=text",
     "**=protobuf",
     "#@any.proto=\"syntax = \\\"proto3\\\"; package syn; message Any { Any any = 1; bytes data = 2; string text = 3; uint32 number = 4; }\"\n**=protobuf@syn.Any",
+    "#@syn_msgs/msg/Any.msg=\"uint8 id\\nuint8[] data\"\n**=cdr@syn_msgs/msg/Any",
+    "#record=id:u8,data:rest\n**=record",
+    "**=cbor",
 ];
 
 fn row_facts(d: &Dissection, file: &[u8], text: Option<&str>, limit: u64) -> String {

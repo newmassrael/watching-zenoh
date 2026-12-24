@@ -10115,8 +10115,8 @@ typedef struct wz_dissect_value_question {
  * protobuf field no schema names. A message that arrived in fragments is read
  * where the fragments lie by a `text`, `cdr` or `cbor` rule, by a described
  * record and by a `protobuf` rule whose schema is declared, and put together once
- * to be read by another; a payload whose declared encoding is a text, a JSON or a CBOR one is
- * checked against it whole.
+ * to be read by another; a payload whose declared encoding is a text, a JSON or
+ * a CBOR one is checked against it whole.
  *
  * WHAT THE HANDLE KEEPS IS THE LIMIT'S TOO. Of each payload the selector picks it
  * keeps the first bytes the limit of the call that met the message asked for. A
