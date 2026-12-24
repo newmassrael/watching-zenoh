@@ -43,14 +43,8 @@ wz-app-schema:message_catalog_table:::43253f51 0  # wz-app-schema --features <1>
 wz-app-schema:transfer_endpoint:::6b804ccc 0  # wz-app-schema --features <1> transfer_endpoint::
 wz-auth:pubkey:::711afbe4 1  # wz-auth --features <1> pubkey::
 wz-capi-c:*:ad9df26f 8  # wz-capi-c --features <9> <whole crate>
-wz-capi-c:--test=session_roles:3bd2a72b 13  # wz-capi-c --features <1> --test=session_roles
 wz-capi-c:advanced::tests::link_gates:::140143c2 0  # wz-capi-c --features <1> advanced::tests::link_gates::
 wz-capi-c:config::tests::wz_member:::821ad718 0  # wz-capi-c --features <1> config::tests::wz_member::
-wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 1  # wz-capi-c --features <3> files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does
-wz-capi-c:files::session_roles::a_router_is_refused_by_a_build_without_the_router_node:105a79fa 0  # wz-capi-c --features <3> files::session_roles::a_router_is_refused_by_a_build_without_the_router_node
-wz-capi-c:files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients:d2f84202 1  # wz-capi-c --features <3> files::session_roles::a_router_opened_through_the_c_abi_forwards_between_its_clients
-wz-capi-c:files::session_roles::a_router_with_nothing_to_listen_on_opens_and_the_peer_it_dials_attaches:d2f84202 1  # wz-capi-c --features <3> files::session_roles::a_router_with_nothing_to_listen_on_opens_and_the_peer_it_dials_attaches
-wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c 0  # wz-capi-c --features <4> files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background
 wz-capi-c:offload:2d1e3ae4 0  # wz-capi-c --features <5> offload
 wz-capi-c:publisher::congestion_tests:::dcea5959 0  # wz-capi-c --features <1> publisher::congestion_tests::
 wz-capi-c:serde::tests:::7a87c73a 0  # wz-capi-c --features <1> serde::tests::
@@ -61,7 +55,6 @@ wz-capi-c:session::coop_engine::tests::a_build_without_pubkey_refuses_a_config_t
 wz-capi-c:session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_quic_refuses_a_quic_endpoint
 wz-capi-c:session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint:abcec67a 0  # wz-capi-c --features <3> session::coop_engine::tests::a_build_without_vsock_refuses_a_vsock_endpoint
 wz-capi-c:session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group:105a79fa 1  # wz-capi-c --features <3> session::coop_engine::tests::a_client_finds_a_peer_that_answers_its_scouting_group
-wz-capi-c:session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory:692e49b9 0  # wz-capi-c --features <4> session::coop_engine::tests::a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory
 wz-capi-c:session::coop_engine::tests::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event:74155bca 1  # wz-capi-c --features <4> session::coop_engine::tests::a_link_that_joins_a_transport_is_a_link_event_and_no_transport_event
 wz-capi-c:session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links:74155bca 1  # wz-capi-c --features <4> session::coop_engine::tests::a_peer_that_dials_twice_holds_one_transport_over_two_links
 wz-capi-c:session::coop_engine::tests::a_peer_without_its_scouting_:49f86ec1 1  # wz-capi-c --features <4> session::coop_engine::tests::a_peer_without_its_scouting_
@@ -80,7 +73,10 @@ wz-capi-c:session::coop_engine::tests::puts::a_leaf_is_introduced_to_another_by_
 wz-capi-c:session::coop_engine::tests::quic:::0c5d90aa 2  # wz-capi-c --features <4> session::coop_engine::tests::quic::
 wz-capi-c:session::coop_engine::tests::quic:::63e46b89 1  # wz-capi-c --features <5> session::coop_engine::tests::quic::
 wz-capi-c:session::coop_engine::tests::reply_replier:::ce28be69 0  # wz-capi-c --features <8> session::coop_engine::tests::reply_replier::
+wz-capi-c:session::coop_engine::tests::roles:::93d8ad03 0  # wz-capi-c --features <8> session::coop_engine::tests::roles::
+wz-capi-c:session::coop_engine::tests::roles:::998a50ec 0  # wz-capi-c --features <8> session::coop_engine::tests::roles::
 wz-capi-c:session::coop_engine::tests::serial:::203f4b11 0  # wz-capi-c --features <5> session::coop_engine::tests::serial::
+wz-capi-c:session::coop_engine::tests::shared_memory:::5d69fc88 0  # wz-capi-c --features <7> session::coop_engine::tests::shared_memory::
 wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b 0  # wz-capi-c --features <5> session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open
 wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:b1370bcf 0  # wz-capi-c --features <5> session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open
 wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 1  # wz-capi-c --features <5> session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on
@@ -1013,9 +1009,9 @@ wz-tls-mbedtls:tests::psk:::ea50c5fc 0  # wz-tls-mbedtls --features <3> tests::p
 wz-tls-rustls:*:43253f51 0  # wz-tls-rustls --features <1> <whole crate>
 zenoh-codec:*:43253f51 0  # zenoh-codec --features <1> <whole crate>
 zenoh-config:*:3f76efba 0  # zenoh-config --features <1> <whole crate>
-zenoh-ext:*:3f76efba 9  # zenoh-ext --features <1> <whole crate>
+zenoh-ext:*:2aa40a21 5  # zenoh-ext --features <4> <whole crate>
+zenoh-ext:*:3f76efba 1  # zenoh-ext --features <1> <whole crate>
 zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 0  # zenoh-ext --features <1> advanced_publisher::tests::link_gates::
-zenoh-ext:members:::2aa40a21 2  # zenoh-ext --features <4> members::
 zenoh-ext:serialization::tests:::7a87c73a 0  # zenoh-ext --features <1> serialization::tests::
 zenoh-keyexpr:*:43253f51 0  # zenoh-keyexpr --features <1> <whole crate>
 zenoh-keyexpr:*:9baf38c1 1  # zenoh-keyexpr --features <2> <whole crate>

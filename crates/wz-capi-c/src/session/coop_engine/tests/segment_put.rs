@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! The put door of a segment sender (`wz_capi_c_segment_sender_put`) on a publisher of a session,
+//! whose own subscriber hears what it put. What the pieces of a message are, and that a reader
+//! joins them, is the split door's (`tests/it/files/segment_sender_roundtrip.rs`): here the put
+//! door puts the same pieces.
+
+use super::pair::{
+    alone, on_key, payload_in, publisher_of, undeclare_publisher, undeclare_subscriber,
+};
+use super::*;
+use std::ffi::c_void;
+
+use crate::abi::{
+    z_loaned_sample_t, z_moved_closure_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t,
+};
+use crate::publisher::z_publisher_loan;
+use crate::result::ZResult;
+use crate::segment_sender::{
+    wz_capi_c_owned_segment_sender_t, wz_capi_c_segment_put_options_default,
+    wz_capi_c_segment_put_options_t, wz_capi_c_segment_result_t, wz_capi_c_segment_sender_drop,
+    wz_capi_c_segment_sender_loan, wz_capi_c_segment_sender_new, wz_capi_c_segment_sender_put,
+    wz_capi_c_segment_sender_split, WZ_CAPI_C_SEGMENT_ROLLOVER_REFUSE,
+};
+use crate::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
+
+/// A made-up profile, unlike any deployed header: a fixed mark, a stream value, a transfer number,
+/// and little-endian size and offset.
+const PROFILE: &str = concat!(
+    r#"{"name":"made-up","segments":{"fields":["#,
+    r#"{"name":"mark","bytes":2,"equals":"0x6B1D"},"#,
+    r#"{"name":"origin","bytes":2},"#,
+    r#"{"name":"number","bytes":1},"#,
+    r#"{"name":"size","bytes":3,"order":"little"},"#,
+    r#"{"name":"at","bytes":3,"order":"little"}],"#,
+    r#""stream":["origin"],"transfer":"number","total":"size","offset":"at","total_max":65536}}"#
+);
+
+/// A sender under [`PROFILE`] whose first transfer is number 1.
+fn sender() -> wz_capi_c_owned_segment_sender_t {
+    let (profile, values) = (
+        CString::new(PROFILE).unwrap(),
+        CString::new(r#"{"origin":513}"#).unwrap(),
+    );
+    // SAFETY: a zeroed handle is the null one, which the door overwrites; the texts stand for the
+    // call, which may be asked for no refusal's text.
+    unsafe {
+        let mut sender: wz_capi_c_owned_segment_sender_t = std::mem::zeroed();
+        assert_eq!(
+            wz_capi_c_segment_sender_new(
+                &mut sender,
+                profile.as_ptr(),
+                values.as_ptr(),
+                1,
+                WZ_CAPI_C_SEGMENT_ROLLOVER_REFUSE,
+                std::ptr::null_mut(),
+            ),
+            Z_OK
+        );
+        sender
+    }
+}
+
+fn let_go(mut sender: wz_capi_c_owned_segment_sender_t) {
+    // SAFETY: a sender the test made, moved in.
+    unsafe {
+        wz_capi_c_segment_sender_drop((&mut sender as *mut wz_capi_c_owned_segment_sender_t).cast())
+    };
+}
+
+unsafe extern "C" fn collect(context: *mut c_void, piece: *const u8, len: usize) -> ZResult {
+    // SAFETY: the context is the test's list, lent for the split; the piece is the door's.
+    unsafe {
+        (*context.cast::<Vec<Vec<u8>>>()).push(std::slice::from_raw_parts(piece, len).to_vec());
+    }
+    Z_OK
+}
+
+/// What a subscriber heard: each sample's payload, and the time of its timestamp.
+type Pieces = std::sync::Mutex<Vec<(Vec<u8>, Option<u64>)>>;
+
+unsafe extern "C" fn hear_piece(sample: *const z_loaned_sample_t, context: *mut c_void) {
+    // SAFETY: the context is a leaked `Pieces` of the test's; the sample is the door's, live for
+    // this call, and so is the timestamp it lends.
+    unsafe {
+        let bytes = payload_in(sample);
+        let stamp = crate::sample::z_sample_timestamp(sample);
+        let time = (!stamp.is_null()).then(|| z_timestamp_ntp64_time(stamp));
+        (*context.cast::<Pieces>())
+            .lock()
+            .unwrap()
+            .push((bytes, time));
+    }
+}
+
+/// The put door puts, in order, the pieces the split door hands on for the same message, each with
+/// the timestamp the options gave. Turned red by a piece dropped, put twice or out of its order, or
+/// one put with a timestamp of its own or none.
+#[test]
+fn the_put_door_puts_the_pieces_of_the_split_door_with_one_timestamp() {
+    const KEY: &str = "wz/segment-sender/put";
+    const CHUNK: usize = 700;
+    let message: Vec<u8> = (0..3000).map(|i| (i * 13 + 5) as u8).collect();
+    let mut pieces: Vec<Vec<u8>> = Vec::new();
+    let splitting = sender();
+    // SAFETY: the message and the list stand for the call, which hands `collect` the list back.
+    let split = unsafe {
+        wz_capi_c_segment_sender_split(
+            wz_capi_c_segment_sender_loan(&splitting),
+            message.as_ptr(),
+            message.len(),
+            CHUNK,
+            Some(collect),
+            (&mut pieces as *mut Vec<Vec<u8>>).cast(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!((split, pieces.len()), (Z_OK, 5), "CONTROL");
+    let_go(splitting);
+
+    let (world, session) = alone();
+    let heard: &'static Pieces = Box::leak(Box::default());
+    let subscriber = on_key(KEY, |ke| {
+        // SAFETY: the closure and the subscriber are locals handed on; the context is 'static.
+        unsafe {
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(hear_piece),
+                None,
+                (heard as *const Pieces).cast_mut().cast(),
+            );
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(&*session),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            subscriber
+        }
+    });
+    let publisher = publisher_of(&session, KEY);
+    let putting = sender();
+    // SAFETY: every handle is a local of the test's, live for the calls, as are the message, the
+    // timestamp and the options that name it.
+    let (stamp, result) = unsafe {
+        let mut stamp: z_timestamp_t = std::mem::zeroed();
+        assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&*session)), Z_OK);
+        let mut options = std::mem::MaybeUninit::<wz_capi_c_segment_put_options_t>::uninit();
+        wz_capi_c_segment_put_options_default(options.as_mut_ptr());
+        let mut options = options.assume_init();
+        assert!(options.timestamp.is_null(), "the default stamps nothing");
+        options.timestamp = &stamp;
+        let mut result = wz_capi_c_segment_result_t {
+            transfer: 0,
+            pieces: 0,
+            sent: 0,
+        };
+        assert_eq!(
+            wz_capi_c_segment_sender_put(
+                wz_capi_c_segment_sender_loan(&putting),
+                z_publisher_loan(&publisher),
+                message.as_ptr(),
+                message.len(),
+                CHUNK,
+                &options,
+                &mut result,
+                std::ptr::null_mut(),
+            ),
+            Z_OK
+        );
+        (z_timestamp_ntp64_time(&stamp), result)
+    };
+    assert_eq!((result.transfer, result.pieces, result.sent), (1, 5, 5));
+    world.turns_to_rest();
+    let stamped: Vec<_> = pieces
+        .into_iter()
+        .map(|piece| (piece, Some(stamp)))
+        .collect();
+    assert_eq!(*heard.lock().unwrap(), stamped);
+    let_go(putting);
+    undeclare_publisher(publisher);
+    undeclare_subscriber(subscriber);
+    world.end([session]);
+}

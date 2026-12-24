@@ -44,15 +44,12 @@ wz-app-schema:message_catalog_table:::43253f51 9 wz-app-schema:18721788
 wz-auth:pubkey:::711afbe4 19 wz-auth:f9a6a0d2
 wz-capi-c:*:262a6fb0 59 wz-capi-c:5160d58f
 wz-capi-c:*:ad9df26f 52 wz-capi-c:64ec5fa8
-wz-capi-c:--test=session_roles:3bd2a72b 48 wz-capi-c:b95dd9d4
 wz-capi-c:29f911dd 30
 wz-capi-c:2e8ed813 31
 wz-capi-c:30ba2d52 21
 wz-capi-c:6b1f8698 27
 wz-capi-c:config::tests::wz_member:::821ad718 55 wz-capi-c:ea27de3e
 wz-capi-c:fbcb5121 8
-wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 42 wz-capi-c:70aaf891
-wz-capi-c:files::session_roles::a_router_with_nothing_to_open_ends_its_open_without_listen_in_background:5c53e30c 51 wz-capi-c:2848363a
 wz-capi-c:publisher::congestion_tests:::dcea5959 21 wz-capi-c:bf78413e
 wz-capi-c:serde::tests:::7a87c73a 48 wz-capi-c:7d47c63a
 wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff 40 wz-capi-c:fececa9f
@@ -1142,9 +1139,9 @@ wz-tls-rustls:*:43253f51 10 wz-tls-rustls:96aac6a5
 zenoh-codec:*:43253f51 9 zenoh-codec:bba73fd5
 zenoh-config:*:3f76efba 16 zenoh-config:dac40cc8
 zenoh-config:dac40cc8 8
+zenoh-ext:*:2aa40a21 50 zenoh-ext:51336d79
 zenoh-ext:*:3f76efba 52 zenoh-ext:61c650bf
 zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 74 zenoh-ext:a5690a34
-zenoh-ext:members:::2aa40a21 50 zenoh-ext:51336d79
 zenoh-ext:serialization::tests:::7a87c73a 68 zenoh-ext:c1102adb
 zenoh-keyexpr:*:43253f51 3 zenoh-keyexpr:f24022ae
 zenoh-keyexpr:*:9baf38c1 7 zenoh-keyexpr:81d405e4
