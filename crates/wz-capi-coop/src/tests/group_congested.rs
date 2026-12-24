@@ -14,9 +14,9 @@
 //! the session until a test does. The replies a program's transport has no room for run over that
 //! transport, whose link asks the room of each message (`DatagramSocket::ROOM_IS_ASKED`).
 
-#[cfg(feature = "multicast-send-hold")]
+#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
 use std::cell::Cell;
-#[cfg(feature = "multicast-send-hold")]
+#[cfg(all(feature = "threads", feature = "multicast-send-hold"))]
 use std::rc::Rc;
 
 use wz_capi_port::{SessionDrive, WireKey};
