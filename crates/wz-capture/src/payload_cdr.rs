@@ -88,10 +88,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::payload::formats::{
-    BodySchema, PayloadField, PayloadFormat, PayloadFormatError, TypedValue,
+    BodySchema, MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, TypedValue,
 };
 use crate::proto_decode_json::{bytes_json, float32_json, float_json, integer_json, text_json};
 use crate::ros_msg::{Arity, Base, FieldDef, MessageDef, Primitive, TypeSet, EMPTY_MEMBER};
+use crate::value_limit::{ValueLimit, ValueSize};
 
 /// The format token of a CDR rule, which names its type after the schema
 /// mark: `cdr@<package>/msg/<Type>`.
@@ -149,7 +150,16 @@ impl PayloadFormat for CdrFormat {
     }
 
     fn decode(&self, payload: &[u8]) -> Result<Vec<PayloadField>, PayloadFormatError> {
-        read(&self.set, &self.type_name, payload)
+        self.decode_within(payload, &MessagePaths::none(), ValueLimit::NONE)
+    }
+
+    fn decode_within(
+        &self,
+        payload: &[u8],
+        _messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        read(&self.set, &self.type_name, payload, limit)
     }
 
     /// The type is the body schema, and it was read: a CDR rule installs only
@@ -167,11 +177,13 @@ impl PayloadFormat for CdrFormat {
 }
 
 /// Read `payload` as an instance of `root`, with spans counted from the start
-/// of `payload` (the encapsulation header included).
+/// of `payload` (the encapsulation header included) and each string and byte
+/// sequence kept as far as `limit` goes ([`crate::value_limit`]).
 pub(crate) fn read(
     set: &TypeSet,
     root: &str,
     payload: &[u8],
+    limit: ValueLimit,
 ) -> Result<Vec<PayloadField>, PayloadFormatError> {
     let Some(def) = set.message(root) else {
         return Err(PayloadFormatError::Malformed {
@@ -191,6 +203,7 @@ pub(crate) fn read(
         max_align: representation.max_align,
         structure: representation.structure,
         delimited_collections: representation.delimited_collections,
+        limit,
         rows: Vec::new(),
     };
     let slot = reader.reserve("$", None, String::from(root));
@@ -270,6 +283,8 @@ struct Reader<'p> {
     max_align: usize,
     structure: Structure,
     delimited_collections: bool,
+    /// How much of a string or a byte sequence is kept.
+    limit: ValueLimit,
     rows: Vec<PayloadField>,
 }
 
@@ -348,6 +363,7 @@ impl<'p> Reader<'p> {
             start: self.at,
             end: self.at,
             typed: typed(ty, None),
+            size: None,
         });
         self.rows.len() - 1
     }
@@ -569,13 +585,15 @@ impl<'p> Reader<'p> {
         if let Base::Primitive(Primitive::Uint8 | Primitive::Byte | Primitive::Char) = field.base {
             let start = self.at;
             let raw = self.take(count, path, &spelling)?;
+            let (kept, size) = self.limit.of_bytes(raw);
             self.rows.push(PayloadField {
                 path: String::from(path),
                 name: Some(field.name.clone()),
                 value: format!("{count} byte(s)"),
                 start,
                 end: self.at,
-                typed: typed(spelling, Some(bytes_json(raw))),
+                typed: typed(spelling, Some(bytes_json(kept))),
+                size,
             });
             return Ok(());
         }
@@ -672,6 +690,7 @@ impl<'p> Reader<'p> {
             start,
             end: self.at,
             typed: typed(ty, Some(json)),
+            size: None,
         });
         Ok(())
     }
@@ -698,16 +717,19 @@ impl<'p> Reader<'p> {
                 })
             }
         };
-        let text = core::str::from_utf8(text).map_err(|e| PayloadFormatError::Malformed {
-            at: start + 4 + e.valid_up_to(),
-            why: format!("{path}: the string is not UTF-8"),
-        })?;
-        if let Some(bound) = bound.filter(|bound| text.len() > *bound as usize) {
+        let whole = text.len();
+        let (text, size) =
+            self.limit
+                .of_utf8(text)
+                .map_err(|at| PayloadFormatError::Malformed {
+                    at: start + 4 + at,
+                    why: format!("{path}: the string is not UTF-8"),
+                })?;
+        if let Some(bound) = bound.filter(|bound| whole > *bound as usize) {
             return Err(PayloadFormatError::Malformed {
                 at: start,
                 why: format!(
-                    "{path}: a string of {} byte(s) is longer than its bound {bound}",
-                    text.len()
+                    "{path}: a string of {whole} byte(s) is longer than its bound {bound}"
                 ),
             });
         }
@@ -718,6 +740,7 @@ impl<'p> Reader<'p> {
             start,
             end: self.at,
             typed: typed(ty, Some(text_json(text))),
+            size,
         });
         Ok(())
     }
@@ -755,22 +778,25 @@ impl Reader<'_> {
                 ),
             });
         }
-        let mut units: Vec<(usize, u16)> = Vec::with_capacity(count as usize);
-        for _ in 0..count {
-            let at = self.at;
-            let raw = self.take(4, path, "wstring code unit")?;
-            let unit = u32::from_le_bytes(self.le(raw));
-            let Ok(unit) = u16::try_from(unit) else {
-                return Err(PayloadFormatError::Malformed {
-                    at,
-                    why: format!(
-                        "{path}: a wstring holds UTF-16 code units, and 0x{unit:x} is above 0xffff"
-                    ),
-                });
-            };
-            units.push((at, unit));
+        let from = self.at;
+        let raw = self.take((count as usize).saturating_mul(4), path, "wstring")?;
+        // The code units, each with the byte it is read at.
+        let units = || {
+            raw.as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .map(|(at, raw)| (from + at * 4, u32::from_le_bytes(self.le(raw))))
+        };
+        if let Some((at, unit)) = units().find(|&(_, unit)| unit > 0xffff) {
+            return Err(PayloadFormatError::Malformed {
+                at,
+                why: format!(
+                    "{path}: a wstring holds UTF-16 code units, and 0x{unit:x} is above 0xffff"
+                ),
+            });
         }
-        let text = utf16(&units, path)?;
+        let (text, size) = utf16(units(), path, self.limit)?;
         self.rows.push(PayloadField {
             path: String::from(path),
             name: name.map(String::from),
@@ -778,40 +804,51 @@ impl Reader<'_> {
             start,
             end: self.at,
             typed: typed(ty, Some(text_json(&text))),
+            size,
         });
         Ok(())
     }
 }
 
 /// The text a run of UTF-16 code units spells, each with the byte it was read
-/// at, or a refusal at the byte of the first surrogate that is not half of a
-/// pair.
-fn utf16(units: &[(usize, u16)], path: &str) -> Result<String, PayloadFormatError> {
-    let unpaired = |at: usize, unit: u16| PayloadFormatError::Malformed {
+/// at, kept as far as `limit` goes, and its size; or a refusal at the byte of
+/// the first surrogate that is not half of a pair. Every unit is read: the
+/// count before them says how many there are and not how long the text is in
+/// UTF-8.
+fn utf16(
+    units: impl Iterator<Item = (usize, u32)>,
+    path: &str,
+    limit: ValueLimit,
+) -> Result<(String, Option<ValueSize>), PayloadFormatError> {
+    let unpaired = |at: usize, unit: u32| PayloadFormatError::Malformed {
         at,
         why: format!("{path}: the wstring's code unit 0x{unit:04x} is an unpaired surrogate"),
     };
-    let mut text = String::with_capacity(units.len());
-    let mut rest = units.iter();
-    while let Some(&(at, unit)) = rest.next() {
+    let mut text = String::new();
+    let mut whole = 0usize;
+    let mut cut = false;
+    let mut rest = units.peekable();
+    while let Some((at, unit)) = rest.next() {
         let code = match unit {
-            0xd800..=0xdbff => match rest.clone().next() {
-                Some(&(_, low @ 0xdc00..=0xdfff)) => {
-                    rest.next();
-                    0x1_0000 + ((u32::from(unit) - 0xd800) << 10) + (u32::from(low) - 0xdc00)
-                }
-                _ => return Err(unpaired(at, unit)),
+            0xd800..=0xdbff => match rest.next_if(|(_, low)| matches!(low, 0xdc00..=0xdfff)) {
+                Some((_, low)) => 0x1_0000 + ((unit - 0xd800) << 10) + (low - 0xdc00),
+                None => return Err(unpaired(at, unit)),
             },
             0xdc00..=0xdfff => return Err(unpaired(at, unit)),
-            _ => u32::from(unit),
+            _ => unit,
         };
         // Every value above is a scalar value: a surrogate is never left in it.
         let Some(c) = char::from_u32(code) else {
             return Err(unpaired(at, unit));
         };
-        text.push(c);
+        whole += c.len_utf8();
+        cut |= limit.max().is_some_and(|max| whole > max);
+        if !cut {
+            text.push(c);
+        }
     }
-    Ok(text)
+    let size = limit.size(whole, text.len());
+    Ok((text, size))
 }
 
 /// The typed reading of a row: its type, and its value as JSON text where it
@@ -831,6 +868,15 @@ mod tests {
     use crate::ros_msg::DefinitionFile;
     use alloc::string::ToString;
     use alloc::vec;
+
+    /// [`super::read`] with every value whole.
+    fn read(
+        set: &TypeSet,
+        root: &str,
+        payload: &[u8],
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        super::read(set, root, payload, ValueLimit::NONE)
+    }
 
     fn set_of(files: &[(&str, &str)]) -> TypeSet {
         let files: Vec<DefinitionFile<'_>> = files

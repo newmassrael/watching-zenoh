@@ -26,7 +26,7 @@
     "planner-call": {"zephyr-client-fixed": 2, "zephyr-client-heap": 2, "zephyr-client-fixed-batching": 2, "zephyr-client-fixed-get": 2, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 2},
     "planner-emit": {"zephyr-client-fixed": 3, "zephyr-client-heap": 3, "zephyr-client-fixed-batching": 3, "zephyr-client-fixed-get": 3, "zephyr-admin-fixed-tls": 3, "zephyr-client-fixed-tls": 3},
     "record": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
-    "sink": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-admin-fixed-tls": 0, "zephyr-client-fixed-tls": 0},
+    "session-step": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "own-mapping": {"zephyr-client-fixed": 1, "zephyr-client-heap": 1, "zephyr-client-fixed-batching": 1, "zephyr-client-fixed-get": 1, "zephyr-admin-fixed-tls": 1, "zephyr-client-fixed-tls": 1},
     "answer-reply": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 0, "zephyr-client-fixed-tls": 0},
     "fmt-builders": {"zephyr-client-fixed": 0, "zephyr-client-heap": 0, "zephyr-client-fixed-batching": 0, "zephyr-client-fixed-get": 6},
@@ -229,7 +229,7 @@
     },
     {
       "id": "reply-writer",
-      "where": {"file": "query.rs", "anchor": "replies.stage_reply(ReplyParts {"},
+      "where": {"file": "query.rs", "anchor": "replies.stage_reply(&ReplyParts {"},
       "callees": "reply_stage::StagesReplies>::stage_reply$",
       "why": "a responder writes each reply through the writer it is lent, held as a StagesReplies so whatever its session writes replies with serves: a pass that writes each onward as it is made (ReplyPass), or one that refuses a reply made where none may leave (NoReplyUnderLock)"
     },
@@ -327,9 +327,22 @@
     },
     {
       "id": "sink",
-      "where": {"file": "drive.rs"},
-      "callees": "driver_loop::EventSink>::(event|record|takes_another)$",
-      "why": "the receive chain reports to its sink, and asks it whether it takes another unit of a datagram"
+      "where": {"file": "wz-session-core/src/drive.rs", "anchor": "sink.sends("},
+      "callees": "driver_loop::EventSink>::sends$",
+      "why": "a step of a session's machine (`drive::step_session`, and a companion line's KeepAlive in `judge_keepalive`) is run under the hold its sink makes the link's sends in, through `&mut dyn EventSink`: the sink's `sends` and no other method of the trait. The receive reports its events and records to a sink whose type it knows, with no table"
+    },
+    {
+      "id": "session-step",
+      "where": {"function": "driver_loop::EventSink>::sends$"},
+      "callees": "^<wz_session_core::thin_call::Step>::new::call$",
+      "why": "a sink runs the one step it is handed (`thin_call::Step`, a closure's address and the one function that calls it): the trampoline `Step::new` made for the closure of the caller, which calls it directly (a turn of the session's machine with the link intents it left, a KeepAlive). Named by the function and ahead of `unit-thin-call`, whose sites in the send path would otherwise reach a turn of the machine and draw a cycle no execution takes"
+    },
+    {
+      "id": "run-rest-walk",
+      "where": {"file": "wz-session-core/src/byte_run.rs", "anchor": "rest.walk.each(WalkBytes::new(&mut f));"},
+      "callees": "NONE",
+      "absent": "^<wz_[a-z_]+::.* as .*RunWalk>::each$",
+      "why": "the bytes of a run past its first slice are handed by the walker its rest was made with (`byte_run::Rest::walked`). No code of these images makes a rest: a reply's run holds no word for one (`REPLY_REST`), so the put's run it is written as holds none, and the call is never made. The premise is that the image holds the address of no walker of the repository's own: a program that lends a payload of several pieces holds one, and this rule is then read again"
     },
     {
       "id": "own-mapping",

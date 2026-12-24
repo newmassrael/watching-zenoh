@@ -3140,9 +3140,17 @@ pub struct Session<
     /// Whether a turn of the session made beside the seat (`Session::serve_stepped`) found what
     /// the entries of the reader's wait name moved, or a step of a face took a new source off a
     /// port's socket, since the read that leads last asked: its next wait puts them anew
-    /// (`direct::ReaderOwn::kept_ms`).
+    /// (`direct::SessionWaits::KEPT`).
     #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
     waits_moved: AtomicBool,
+    /// Whether a due of a row was moved since the last look that found nothing to do
+    /// (`Session::stands_quiet`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    stirred: wz_runtime_coop::faces::Stirred,
+    /// What the last look that found nothing to do left for the steps after it
+    /// (`Session::stands_quiet`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    quiet: wz_runtime_coop::faces::QuietKept<crate::atomic::portable::AtomicU64>,
     /// The place of each face's claim, where a read that leads a pass holds the faces it claimed
     /// until it gives them back (`direct::ClaimRoom`), reserved at the open.
     #[cfg(wz_leaders)]
@@ -4104,12 +4112,24 @@ pub(crate) struct Takes {
     /// The steps that asked their links' stack what it holds (`direct`, `Session::step_asks`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) links_asked: core::sync::atomic::AtomicUsize,
+    /// The steps that turned the rows their door found marked, with no look of their own
+    /// (`direct`, `Session::turn_marked`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) marked_turns: core::sync::atomic::AtomicUsize,
+    /// How many steps ended with nothing asked of the rows, the last look still standing
+    /// (`Session::stands_quiet`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) short_steps: core::sync::atomic::AtomicUsize,
     /// The walks of the rows made for their dues alone (`direct`, `Session::rows_due_us`).
     #[cfg(any(feature = "listen", feature = "group"))]
     pub(crate) dues_walked: core::sync::atomic::AtomicUsize,
     /// The readings of the faces' dues a pass of the pump made for its wait (`direct`,
-    /// `Session::face_entries`).
+    /// `Session::look_rows`).
     pub(crate) pass_wait_dues: core::sync::atomic::AtomicUsize,
+    /// The waits whose faces' entries were read off their rows (`direct`,
+    /// `Session::face_entries`), and not kept from the wait before.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    pub(crate) faces_entries_read: core::sync::atomic::AtomicUsize,
     /// The KeepAlives the faces' links sent, each when its timer found a tick the line was silent
     /// in (`direct`).
     pub(crate) keep_alives: core::sync::atomic::AtomicUsize,
@@ -6808,6 +6828,21 @@ impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
             true
         }
     }
+}
+
+/// Run `decide`, a declaration's decision, in a frame of its own, which has returned before any
+/// face is told what it decided: the telling, the deepest of a declaration's calls, then stands on
+/// the few words the decision answers and not on what it was worked out in. Where each change is
+/// told as it is decided the telling stands inside the decision, and a frame of its own would lie
+/// under it.
+#[cfg_attr(not(wz_told_at_once), inline(never))]
+#[cfg_attr(wz_told_at_once, inline(always))]
+fn decided_apart<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks, U>(
+    decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    core: &mut EngineState<L, C, Abi>,
+    legs: &mut Legs<'_, C, L, Abi>,
+) -> U {
+    decide(core, legs)
 }
 
 /// Run `step` on the session's tables with the ids a key step of the session's own may take
@@ -15512,7 +15547,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let due = direct::SessionDue::new(
             clock.clone(),
-            #[cfg(wz_owners)]
             config.idle_wait_ms,
             <EngineState<L, C, Abi> as Timing<L, C, Abi>>::left_due_us,
         );
@@ -16236,6 +16270,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).returned).write(leader_seat::ReturnedRows::new());
             #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).waits_moved).write(AtomicBool::new(false));
+            #[cfg(any(feature = "listen", feature = "group"))]
+            addr_of_mut!((*at).stirred).write(wz_runtime_coop::faces::Stirred::new());
+            #[cfg(any(feature = "listen", feature = "group"))]
+            addr_of_mut!((*at).quiet).write(wz_runtime_coop::faces::QuietKept::none());
             #[cfg(wz_leaders)]
             addr_of_mut!((*at).claim_room).write(claim_room);
             #[cfg(wz_owners)]
@@ -16429,6 +16467,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     returned: _,
                 #[cfg(all(wz_leaders, any(feature = "listen", feature = "group")))]
                     waits_moved: _,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                    stirred: _,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                    quiet: _,
                 #[cfg(wz_leaders)]
                     claim_room: _,
                 #[cfg(wz_owners)]
@@ -16571,6 +16613,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How far into the session's block its arena starts, past the state and the engine.
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         wz_links_lent,
         any(target_os = "linux", target_os = "android")
@@ -17251,7 +17294,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the write filter `id` holds back, as its word was last published, and what the
     /// verdicts were last published at stands: what a test of a let-go reads. Under the lock,
     /// uncounted as a take.
-    #[cfg(all(feature = "push", test))]
+    #[cfg(all(feature = "push", test, feature = "std"))]
     pub(crate) fn verdict_published(&self, id: FilterId) -> (Option<bool>, bool) {
         let held = self.lock();
         let core = &held.0;
@@ -19936,7 +19979,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let declared = if closing {
             None
         } else {
-            self.planned_whole(take)
+            self.planned_whole(|core, legs| decided_apart(take, core, legs))
         };
         // The row it was made in and its id, and the word the port names it by.
         let ((entity, made_key, word), refused_at_write) = match declared {
@@ -25160,6 +25203,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "threads")]
         if Session::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
+        }
+        // Before the seat and a walk of the rows: most steps of a program find nothing.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if most_ms == 0 && self.stands_quiet(at) {
+            return Ok(());
         }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();

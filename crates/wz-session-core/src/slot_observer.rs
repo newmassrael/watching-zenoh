@@ -2297,7 +2297,7 @@ impl<K: ObserverSinks, P: Storage, M: MatchingReport> SlotObserverOf<K, P, M> {
         let mut finals = crate::reply_pass::FinalsAtOnce::new(replies);
         let mut pass = crate::reply_pass::ReplyPass::new(
             bounds,
-            |parts: crate::reply_stage::ReplyParts<'_>| replies.send_reply_parts(parts),
+            |parts: &crate::reply_stage::ReplyParts<'_>| replies.send_reply_parts(parts),
         );
         peers
             .queries
@@ -5081,7 +5081,7 @@ mod tests {
     #[cfg(feature = "interest-answer")]
     impl ResponseSink for Bursts {
         #[cfg(all(feature = "codec-response", feature = "storage-profile"))]
-        fn send_reply_parts(&self, _parts: crate::reply_stage::ReplyParts<'_>) {}
+        fn send_reply_parts(&self, _parts: &crate::reply_stage::ReplyParts<'_>) {}
 
         #[cfg(feature = "codec-response-final")]
         fn send_response_final(

@@ -74,80 +74,99 @@ impl Condition {
     }
 }
 
+// Every test runs on one thread: a wait is polled, and what another thread would do meanwhile is
+// done where it would fall.
 #[cfg(test)]
 mod tests {
     use std::{
+        future::Future,
+        pin::pin,
         sync::{Arc, Mutex},
-        time::Duration,
+        task::Context,
     };
+
+    use wz_host_test_support::turns::{polled, waker_that, Woken};
 
     use super::Condition;
 
-    const BOUND: Duration = Duration::from_secs(10);
-    const QUIET: Duration = Duration::from_millis(100);
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_task_waiting_under_the_lock_sees_what_the_notifier_set() {
+    /// A notifier that takes the lock the moment a wait lets it go, sets what is waited for and
+    /// notifies, is heard by that wait. Turned red by a wait that lets the lock go before it
+    /// listens, which then sleeps for good.
+    #[test]
+    fn a_notification_made_as_the_wait_lets_the_lock_go_is_heard() {
         let state = Arc::new(tokio::sync::Mutex::new(false));
         let condition = Arc::new(Condition::new());
-        let (seen, waited) = (state.clone(), condition.clone());
-        // The guard is held across the check and given up only by `wait` or by the end of the
-        // task: a waiter that found the flag already set and then locked again would wait on its
-        // own guard, which is what happens whenever the notifier takes the lock first.
-        let waiter = tokio::spawn(async move {
-            let mut guard = seen.lock().await;
-            while !*guard {
-                waited.wait(guard).await;
-                guard = seen.lock().await;
-            }
-            *guard
+        let guard = state.try_lock().expect("nobody holds the lock");
+        let (set, told) = (state.clone(), condition.clone());
+        let notifier = Arc::new(Mutex::new(Box::pin(async move {
+            *set.lock().await = true;
+            told.notify_all();
+        })));
+        let runs = notifier.clone();
+        let handed_the_lock = waker_that(move || {
+            let ended = polled(runs.lock().unwrap().as_mut(), &Arc::default());
+            assert!(ended.is_ready(), "the lock is the notifier's");
         });
-        *state.lock().await = true;
-        condition.notify_all();
-        let set = tokio::time::timeout(BOUND, waiter)
-            .await
-            .expect("the waiter was woken")
-            .expect("the waiter ran");
-        assert!(set);
+        let queued = notifier
+            .lock()
+            .unwrap()
+            .as_mut()
+            .poll(&mut Context::from_waker(&handed_the_lock));
+        assert!(queued.is_pending(), "CONTROL: the lock is held");
+        let mut wait = pin!(condition.wait(guard));
+        let heard = polled(wait.as_mut(), &Arc::default());
+        assert!(
+            *state.try_lock().expect("the lock is free"),
+            "CONTROL: the notifier ran inside the wait"
+        );
+        assert!(heard.is_ready());
     }
 
-    #[tokio::test]
-    async fn notify_one_wakes_the_first_waiter_and_leaves_the_second() {
+    /// One notification ends the wait of the first waiter registered, before it was ever polled,
+    /// and the next wakes the second. Turned red by a waiter registered at its first poll, or by a
+    /// notification that wakes both or neither.
+    #[test]
+    fn notify_one_wakes_the_first_waiter_and_leaves_the_second() {
         let lock = Mutex::new(());
         let condition = Condition::new();
-        let first = condition.waiter(lock.lock().unwrap());
+        let mut first = condition.waiter(lock.lock().unwrap());
         let mut second = condition.waiter(lock.lock().unwrap());
+        let woken = Arc::<Woken>::default();
         condition.notify_one();
-        tokio::time::timeout(BOUND, first)
-            .await
-            .expect("the first waiter was notified");
-        assert!(
-            tokio::time::timeout(QUIET, &mut second).await.is_err(),
-            "one notification wakes one waiter"
-        );
+        assert!(polled(first.as_mut(), &Arc::default()).is_ready());
+        assert!(polled(second.as_mut(), &woken).is_pending());
         condition.notify_one();
-        tokio::time::timeout(BOUND, second)
-            .await
-            .expect("the second notification wakes the second waiter");
+        assert_eq!(woken.times(), 1);
+        assert!(polled(second.as_mut(), &woken).is_ready());
     }
 
-    #[tokio::test]
-    async fn notify_all_wakes_every_waiter_and_none_registered_after_it() {
+    /// Two notifications made before either waiter runs wake both. Turned red by a notification that
+    /// counts a waiter notified already as its own.
+    #[test]
+    fn two_notifications_made_at_once_wake_two_waiters() {
+        let lock = Mutex::new(());
+        let condition = Condition::new();
+        let mut waiters = [(); 2].map(|()| condition.waiter(lock.lock().unwrap()));
+        condition.notify_one();
+        condition.notify_one();
+        for waiter in &mut waiters {
+            assert!(polled(waiter.as_mut(), &Arc::default()).is_ready());
+        }
+    }
+
+    /// Turned red by a notification that leaves a waiter asleep, or that is kept for a later one.
+    #[test]
+    fn notify_all_wakes_every_waiter_and_none_registered_after_it() {
         let lock = Mutex::new(());
         let condition = Condition::new();
         let waiters: Vec<_> = (0..3)
             .map(|_| condition.waiter(lock.lock().unwrap()))
             .collect();
         condition.notify_all();
-        for waiter in waiters {
-            tokio::time::timeout(BOUND, waiter)
-                .await
-                .expect("every waiter registered before the notification is woken");
+        for mut waiter in waiters {
+            assert!(polled(waiter.as_mut(), &Arc::default()).is_ready());
         }
-        let late = condition.waiter(lock.lock().unwrap());
-        assert!(
-            tokio::time::timeout(QUIET, late).await.is_err(),
-            "a waiter registered after the notification waits for the next"
-        );
+        let mut late = condition.waiter(lock.lock().unwrap());
+        assert!(polled(late.as_mut(), &Arc::default()).is_pending());
     }
 }

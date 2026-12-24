@@ -108,7 +108,7 @@ use wz_session_core::WhatAmI;
 /// Read as bytes, through the locator grammar's byte readers: every separator and prefix is
 /// ASCII, which no other character's UTF-8 encoding holds, so a byte search finds the places a
 /// character search would, and the library carries no character searcher. The open asks it of its
-/// listen locator with the reading it already has ([`ReadEndpoints::of`]); this is the question of a
+/// listen locator with the reading it already has ([`ReadEndpoints::fill`]); this is the question of a
 /// caller with a text alone: a group a row joins, an address of a document's listen list, and a
 /// connect locator where the session joins a group it connects to ([`group_opened`]).
 // Out of line: each question inlined carried the reading of the config span of its own.
@@ -127,6 +127,9 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
 /// `udp/` one or a group's: a group that names its interface, a `reth/` one among them where the
 /// build has the raweth transport, a group that names none, or a unicast endpoint; `None` for a
 /// locator of any other scheme.
+// Out of line: it reads the endpoint's config span into a value of its own, which the reading that
+// asks ([`ReadEndpoints::fill`]) would hold room for under each endpoint it judges after.
+#[inline(never)]
 fn listened_link(endpoint: &str, view: &EndpointView<'_>) -> Option<UdpLink> {
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
     if endpoint.starts_with("reth/") {
@@ -198,8 +201,18 @@ impl<'cfg> ReadEndpoints<'cfg> {
     /// passed over, as pico's open marks a locator it could not open for a reason no retry changes
     /// failed and goes on to the next (`vendor/zenoh-pico/src/net/session.c` @
     /// `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
+    // The open reads them where it holds them ([`Self::fill`]): a second reading is the door's that
+    // describes the open.
+    #[cfg(any(test, feature = "device-requires"))]
     pub(crate) fn of(open: &OpenConfig<'cfg>, port_zero: bool) -> Self {
-        let mut read = Self {
+        let mut read = Self::unread();
+        read.fill(open, port_zero);
+        read
+    }
+
+    /// The endpoints of a config not read yet, which [`Self::fill`] reads where they lie.
+    fn unread() -> Self {
+        Self {
             link: None,
             listens: ListenViews::new_static(),
             #[cfg(feature = "listen-set")]
@@ -208,12 +221,10 @@ impl<'cfg> ReadEndpoints<'cfg> {
             dials: DialViews::new_static(),
             dialled: Default::default(),
             refused: None,
-        };
-        read.fill(open, port_zero);
-        read
+        }
     }
 
-    /// Read the endpoints of `open` where the caller holds them ([`Self::of`]), which nothing was
+    /// Read the endpoints of `open` where the caller holds them ([`Self::unread`]), which nothing was
     /// read into yet: no frame of this reading holds the rows a second time.
     // Out of line: the open's reading and the door that describes the open ask it.
     #[inline(never)]
@@ -1833,7 +1844,8 @@ pub(crate) fn read_open<'cfg>(
     // Each endpoint is read here, once, whatever the resolution was: the rows of the dials beside a
     // listener follow the listener the policy takes, and a material the reading refuses is
     // answered before a resolution the build refuses, either way.
-    let mut endpoints = ReadEndpoints::of(
+    let mut endpoints = ReadEndpoints::unread();
+    endpoints.fill(
         &open,
         resolved.as_ref().is_ok_and(SessionPolicy::listen_port_zero),
     );
@@ -1842,7 +1854,7 @@ pub(crate) fn read_open<'cfg>(
         feature = "transport-link-tls",
         feature = "transport-link-quic"
     ))]
-    let tls = crate::tls_config::resolve_session_tls(cfg, &open, &endpoints)
+    let mut tls = crate::tls_config::resolve_session_tls(cfg, &open, &endpoints)
         .map_err(OpenRefused::TlsMaterial)?;
     let policy = resolved.map_err(OpenRefused::Resolution)?;
     // Whether a dial refuses roots that hold no certificate is the session's policy, on in
@@ -1852,7 +1864,7 @@ pub(crate) fn read_open<'cfg>(
         feature = "transport-link-tls",
         feature = "transport-link-quic"
     ))]
-    let tls = tls.refusing_empty_roots(policy.tls_empty_roots_refused());
+    tls.refuse_empty_roots(policy.tls_empty_roots_refused());
     // Every set an entity names is one the session can give it, under the policy that lets an
     // entity have one.
     #[cfg(feature = "entity-link-table")]
@@ -2100,24 +2112,47 @@ pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResu
 // Out of line: the open and the scout each inlined the walk of the digits.
 #[inline(never)]
 fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
-    if text.len() != 36 {
+    let text: &[u8; 36] = text.as_bytes().try_into().ok()?;
+    // The dashes part the digits into groups of 8, 4, 4, 4 and 12.
+    if [text[8], text[13], text[18], text[23]] != *b"----" {
         return None;
     }
+    // Four bytes of the id at a time, each from the two places its eight digits lie at.
+    let digits = |at: usize| text.get(at..)?.first_chunk::<4>().copied();
     let mut bytes = [0u8; 16];
-    // Walked a byte of the id at a time, at fixed places: a `str` pattern search would pull its
-    // searcher into a no_std build.
-    let mut digits = text.bytes();
-    for (at, byte) in bytes.iter_mut().enumerate() {
-        // The dashes part the digits into groups of 8, 4, 4, 4 and 12.
-        if matches!(at, 4 | 6 | 8 | 10) && digits.next()? != b'-' {
-            return None;
-        }
-        let high = char::from(digits.next()?).to_digit(16)?;
-        let low = char::from(digits.next()?).to_digit(16)?;
-        *byte = ((high << 4) | low) as u8;
+    let (fours, _) = bytes.as_chunks_mut::<4>();
+    for (four, (high, low)) in fours.iter_mut().zip([(0, 4), (9, 14), (19, 24), (28, 32)]) {
+        let eight = u64::from(u32::from_le_bytes(digits(high)?))
+            | u64::from(u32::from_le_bytes(digits(low)?)) << 32;
+        four.copy_from_slice(&hex_bytes(eight)?.to_le_bytes());
     }
     // The id of zero bytes is refused.
     SessionZid::new(&bytes).ok()
+}
+
+/// The four bytes the eight hex digits `text` holds name, the first digit in the lowest byte of
+/// `text` and the first byte in the lowest of the answer; `None` where one of the eight is no hex
+/// digit of either case. The eight are read together, each in its own byte.
+// One body for the four times an id is read by it.
+#[inline(never)]
+fn hex_bytes(text: u64) -> Option<u32> {
+    const EACH: u64 = u64::from_le_bytes([1; 8]);
+    // A letter has the bit 0x40 and a digit has not; a letter's low four bits count from 1.
+    let letters = (text >> 6) & EACH;
+    let values = (text & EACH.wrapping_mul(0x0f)).wrapping_add(letters.wrapping_mul(9))
+        & EACH.wrapping_mul(0x0f);
+    // Written back as lower-case digits and compared with the text in lower case: any other byte
+    // is written back as a digit it is not.
+    let past_nine = (values.wrapping_add(EACH.wrapping_mul(6)) >> 4) & EACH;
+    let written = values
+        .wrapping_add(EACH.wrapping_mul(u64::from(b'0')))
+        .wrapping_add(past_nine.wrapping_mul(u64::from(b'a' - b'0' - 10)));
+    if written != text | (letters << 5) {
+        return None;
+    }
+    let bytes = ((values << 4) | (values >> 8)) & 0x00ff_00ff_00ff_00ff;
+    let pairs = (bytes | (bytes >> 8)) & 0x0000_ffff_0000_ffff;
+    Some((pairs | (pairs >> 16)) as u32)
 }
 
 /// [`declaration_prologue`] of a door that declares no entity a row of the closed key set names a
@@ -2146,7 +2181,33 @@ unsafe fn prologue_of_no_entity<'a, 'k>(
 
 #[cfg(test)]
 mod zid_tests {
-    use super::pico_uuid_wire;
+    use super::{hex_bytes, pico_uuid_wire};
+
+    /// Each byte at each of the eight places is taken exactly where it is a hex digit, as that
+    /// digit's value, whatever its neighbours are. Turned red by a range that takes a byte beside
+    /// it (`/`, `:`, `@`, `G`, `\``, `g`, one with the high bit) or a carry into the next place.
+    #[test]
+    fn eight_digits_are_read_as_each_alone_is() {
+        for around in *b"09aF" {
+            let beside = char::from(around).to_digit(16).expect("a digit") as u8;
+            for place in 0..8 {
+                for byte in 0..=u8::MAX {
+                    let mut text = [around; 8];
+                    text[place] = byte;
+                    let expected = char::from(byte).to_digit(16).map(|value| {
+                        let mut values = [beside; 8];
+                        values[place] = value as u8;
+                        [0, 2, 4, 6].map(|at| values[at] << 4 | values[at + 1])
+                    });
+                    assert_eq!(
+                        hex_bytes(u64::from_le_bytes(text)).map(u32::to_le_bytes),
+                        expected,
+                        "{text:?}"
+                    );
+                }
+            }
+        }
+    }
 
     /// What zenoh-pico's `Z_CONFIG_SESSION_ZID_KEY` names: a UUID whose sixteen bytes are the id in
     /// the order written (`_z_uuid_to_bytes`), the first byte first, so `ff...` is a HIGH id and
@@ -2274,13 +2335,22 @@ fn open_persistence(
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
         };
-        [
+        const RUN: core::ops::RangeInclusive<u8> =
+            Z_CONFIG_CONNECT_TIMEOUT_KEY..=Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY;
+        let keys = [
             Z_CONFIG_LISTEN_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
             Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
-        ]
-        .map(|key| cfg.get(key))
+        ];
+        debug_assert!(keys.iter().all(|key| RUN.contains(key)));
+        // Most configs state none of the four, which follow one another: one walk of the rows
+        // tells it.
+        if cfg.entries.holds_any(RUN) {
+            keys.map(|key| cfg.get(key))
+        } else {
+            [None; 4]
+        }
     };
     #[cfg(not(feature = "unstable-api"))]
     let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
@@ -2372,7 +2442,7 @@ fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
 /// Where the open goes on, what it answers is the code pico's walk keeps of the last connect locator
 /// it passed over, for an open whose transport is dialled ([`walk_answer`]): none where the session
 /// opens on a group or a listener, whose open is answered by that transport. `endpoints`
-/// are the readings of `open`'s locators ([`ReadEndpoints::of`]), which are left with nothing to
+/// are the readings of `open`'s locators ([`ReadEndpoints::fill`]), which are left with nothing to
 /// listen on or to dial beside a group. A config that states more to dial than the region holds
 /// rows for is refused here, as a value of the config the build does not take, before the open
 /// drops one.

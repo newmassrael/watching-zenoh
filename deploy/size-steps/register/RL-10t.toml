@@ -1,0 +1,27 @@
+title = "the open's reading and a link's open hold each value once"
+design = "docs/size/steps/open-engine-driven.md"
+section = "6"
+status = "branch"
+branch = "open-frames-1224"
+change = "Ib2cecff8a101a4434511c8c31a7cb10776fec303"
+families = ["open-close"]
+cases = ["*"]
+owner = "one-owner"
+# These steps do not win the open's stack: 6,240 B against 3,224 for the session that listens and
+# 7,768 against 5,272 for the one that dials, both of the single-threaded package form at
+# 184acf00328. They pay the 248 B that reading each endpoint once added to the first.
+# read_open held two copies of the endpoints (184 B each) and all that an endpoint's TLS material
+# is made in; ReadEndpoints::fill (656 B) and checked_view (384 B) held the config span of a listened
+# link and the keys of a secure one under every endpoint judged after. begin_open (896 B) held a
+# group's locator and the C text of the locator twice each. Estimated: the listening session 1,000 B
+# less in its reading, the dialling one 400 B less in its link's open. Measured at 10b58cbeeeb, of the
+# painted stack of the calls alone: the listening one 6,240 -> 6,072, the dialling one 7,768 as it was.
+# Images with RL-10l at 610422749b5 against cbb475cae40: nostd +16, api -144, pdef -192, RAM 0.
+# What stays under the reading is place_session's own frame, 3,168 B: the limits stated (632), what
+# was read (616) and the engine's input (816), of which the input borrows the other two, so only the
+# input and the temporaries part from the reading by a stage of their own.
+deletes = [
+    "the endpoints of an open returned by value to the open that holds them",
+    "SessionTls::refusing_empty_roots, the material moved to state a policy over it",
+    "CLocator::new, the locator's text returned by value",
+]

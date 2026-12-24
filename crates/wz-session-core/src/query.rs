@@ -1749,7 +1749,7 @@ pub fn stage_answer<W: StagesReplies + ?Sized>(
         #[cfg(not(feature = "query-reply-err"))]
         QueryAnswer::Err(_) => return Ok(()),
     };
-    replies.stage_reply(ReplyParts {
+    replies.stage_reply(&ReplyParts {
         rid: of.rid,
         keyexpr,
         responder: of.responder,
@@ -4605,7 +4605,7 @@ mod tests {
         .expect("no quota is stated on this table");
 
         let req = request_query(7, 0, Some("home/temp"));
-        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
             assert_eq!(parts.rid, 7, "rid echoed from inbound Request");
             handed.fetch_add(1, Ordering::SeqCst);
         });
