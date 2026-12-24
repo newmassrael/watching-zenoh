@@ -1,12 +1,13 @@
 title = "the open's plan starts past the rows of the engine's types"
 design = "docs/size/steps/reloc-free.md"
 section = "7.3.1"
-status = "branch"
-branch = "open-plan-1224"
-change = "I9b8eda23421fcfb9be066fc11025220ca3893683"
+status = "folded"
+into = ["AO-const-plan"]
 families = ["text", "rest"]
 cases = ["*"]
 owner = "one-owner"
+# Superseded by AO-const-plan, which takes the whole plan from the build where this took its first
+# rows; none of this step's bodies is in the tree. As it was designed:
 # Step P of RL-10's open call. The rows no config counts, the transport's records, the rooms, the
 # runtime's span and the ABI's places, are laid out when the build is compiled by the walk an open
 # runs where its session moved a limit they are counted by; the build asserts the two agree. The
