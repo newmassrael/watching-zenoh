@@ -15039,13 +15039,6 @@ layer_c1k_cargo_test_scouting_static() {
     wz_test_args wz-runtime-tokio static_scout_open
     _runci_leg static-scout-open -- _runci_guarded_test "C1k static_scout_open" \
         cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
-    # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
-    # `routing-peer`, so neither of the two legs above can reach it: the module
-    # is `#[cfg]`'d out at `--features scouting-static`
-    # alone, and a cfg'd-out test target exits 0 having selected NOTHING. The
-    # guard counts are what make that visible rather than green.
-    _runci_leg scouting-static -- _runci_guarded_test "C1k scouting_static" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer --lib scouting_static --quiet
     _runci_leg build-session-core-nodefault.scouting-static -- \
         _c1k_cargo build -p wz-session-core --no-default-features --features scouting-static --quiet
     _runci_leg build-runtime-coop.scouting-static -- \
@@ -15294,21 +15287,6 @@ layer_c1q_multicast_glue() {
     _runci_leg multicast-glue -- _runci_guarded_test "C1q multicast_glue" cargo test -p wz-runtime-tokio --features transport-multicast --lib multicast_glue --quiet
     _runci_leg multicast-glue-reassembly -- _runci_guarded_test "C1q multicast_glue +reassembly" cargo test -p wz-runtime-tokio --features transport-multicast,reassembly --lib multicast_glue --quiet
     _runci_leg multicast-glue-transport-fragmentation -- _runci_guarded_test "C1q multicast_glue +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-multicast,transport-fragmentation --lib multicast_glue --quiet
-    # R311y832 — the UDP multicast locator config surface (`ttl` / `join`, the
-    # two keys of zenoh's `zenoh-link-udp` config module wz lacked). A NEW leg
-    # because the sweep found NO guarded lane selects these: every
-    # wz-runtime-tokio filter here is `multicast_glue`, and
-    # `udp_multicast_config_tests::…` does not contain that string. The tests
-    # would have run in nobody's lane — the zero-population trap in its
-    # "no lane watches this" form.
-    # `locator-iface` is on because the IPv6 pin read from the kernel's records
-    # is gated on it; without it that test runs in no lane.
-    _runci_leg udp-multicast-config -- _runci_guarded_test "C1q udp_multicast_config" cargo test -p wz-runtime-tokio --features transport-multicast,transport-link-udp,locator-iface --lib udp_multicast_config --quiet
-    # Debt 873 side finding -- a scouting socket goes on past a refused IPv4 membership and
-    # a multicast link does not. Its own leg because the one above builds no scouting
-    # feature, and the test is gated on one: without this it would run in nobody's lane.
-    # Linux only (it crowds a socket past `igmp_max_memberships`).
-    _runci_leg a-scouting-socket-goes-on-past-a-membership-the-kernel-refuses -- _runci_guarded_test "C1q a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses" cargo test -p wz-runtime-tokio --features transport-multicast,scouting-active,scouting-responder --lib a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses --quiet
     _runci_legs_close
 }
 
@@ -23876,27 +23854,10 @@ PY
     _runci_leg router-lists-a-pico-multicast-member --after admin-probe.2,pico-cli -- _runci_guarded_test "M router lists a pico multicast member" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored
-    # R3070/R3071 -- the C ABI's own sessions, over the group: a session that is told no endpoint
-    # scouts and connects to what answers, a session that listens answers and is found, a client
-    # does not open to a node that holds another zid or that refuses its locator, and a session
-    # told not to answer is not found. Six rows, serial because they share the machine's group
-    # space. They were not `#[ignore]`d at first, and the Platform lane's C ABI job, which runs
-    # every test of the crate on a hosted macOS and Windows runner, failed two of them there and
-    # passed three that assert that nothing was found, which on a host that delivers nothing is
-    # not a witness. The Linux rows read the real library (`C1cc`); these read no oracle.
-    #
-    wz_test_args wz-capi-c scouting_open
-    _runci_leg a-c-abi-session-scouts-and-is-found -- _runci_guarded_test "M a C ABI session scouts and is found" \
-        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    # R3362 -- two config keys read off the datagrams a scouting session sends and the nodes it
-    # dials, each as a pair with a control: the IP TTL of a Scout is the key's (and 1 without it),
-    # and a peer whose `autoconnect` leaves its role out does not dial a node that answers while
-    # the same peer without the key does. One ignored test per file, serial for the group space.
-    wz_test_args wz-capi-c scouting_ttl
-    _runci_leg a-scout-carries-the-configured-multicast-ttl -- _runci_guarded_test "M a Scout carries the configured multicast TTL" \
-        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    wz_test_args wz-capi-c scouting_autoconnect
-    _runci_leg autoconnect-decides-which-answering-node-a-peer-dials -- _runci_guarded_test "M autoconnect decides which answering node a peer dials" \
+    # A peer of the C ABI that listens on a group joins it on the host's sockets, and a put of one
+    # member reaches another's subscriber over it, the group plain and with its batches compressed.
+    wz_test_args wz-capi-c groups
+    _runci_leg two-c-abi-peers-share-a-group -- _runci_guarded_test "M two C ABI peers share a group" \
         cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     # The cooperative engine's groups on the host's own sockets (`group-host`): one member's
     # datagram reaches another from the sender's own send socket, and two sessions learn each

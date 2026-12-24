@@ -898,6 +898,10 @@ path = "docs/size/steps/one-session-layer.md"
 about = "The sessions area as one layer, measured: each op's engine half, its bars and its steps"
 
 [[document]]
+path = "docs/size/steps/one-thread.md"
+about = "One thread: a put of a build of one thread runs no locked instruction (replacement OT)"
+
+[[document]]
 path = "docs/size/steps/one-owner.md"
 about = "One owner of each entity: the three layers collapsed, entity by entity (replacement ONE)"
 
