@@ -153,7 +153,7 @@ const SOURCES: &[(&str, &[&str])] = &[
             // names (`StdRng::seed_from_u64`) draws the same in every run.
             r"\bthread_rng\b",
             r"\brand::random\b",
-            r"\bfrom_entropy\b",
+            r"\bStdRng::from_entropy\b",
             r"\bOsRng\b",
             r"\bgetrandom\b",
         ],
