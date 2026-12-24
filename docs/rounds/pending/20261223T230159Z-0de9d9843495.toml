@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A count of holders is given back by one fetch_sub again, and one given back below zero ends the program. The types of step OK-1 leave no holder that can be given back twice, so the compare-and-swap loop that refused it guarded nothing a safe program reaches. What is left is a broken invariant, and a broken invariant ends the program by one faulting instruction, not by a panic. This is step OK-2 of the replacement own-kernel, which is not finished, so its bytes are recorded here and judged when it is.
+'''
+changes = '''
+- crates/wz-own/src/count.rs: DynCount::release is one fetch_sub, whose count of zero before it calls fatal::trap
+- crates/wz-own/src/fatal.rs: trap, one faulting instruction for each architecture and the fast fail on Windows; an architecture it names none for does not build
+- crates/wz-own/src/sync.rs and crates/wz-own/src/lib.rs: the module and the words the count takes
+- deleted: the release's compare-and-swap loop and its debug assertion
+- tests: a_release_at_no_holder_ends_the_program, the_trap_ends_its_process_by_a_fault_not_a_panic, each run again as a child process and read by how it ended
+- docs/design/own-kernel.md, the census rows of the file, and deploy/size-steps OK-2
+'''
+verification = '''
+- the code is ad74d646c1a over main 399f0a003b8; every line below was read at 52153a19b11, and what follows it touches the register row alone
+- cargo test of crates/wz-own by the names count::, fatal:: and sync::, exit 0, 5 passed, the two trap tests among them
+- clippy with warnings denied, all targets, exit 0: crates/wz-own in its default form and with all features
+- eighteen static gates: exit 0
+- size against the merge base 399f0a003b8: nostd, pdef and api +0 of flash, ship +28 (text +16, rodata +12), RAM +0 in all four; DynCount::release is the one symbol that grew, by 13
+- not run: the trap on Windows and on any target but the Linux host's, loom, Miri, the instructions of a release
+'''
+carry = '''
+The ship image pays 28 bytes for the trap, over the step's estimate of 0 to 16; they are paid back when the own-kernel replacement is complete. Its later steps, OK-3 on, are not begun here.
+'''
