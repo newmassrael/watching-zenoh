@@ -324,6 +324,55 @@ thread_local! {
     static SEEN_NESTED: RefCell<Set<(Class, u64, u64)>> = RefCell::new(set());
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The locks set aside while this thread runs a turn that stands for another thread's
+    /// ([`set_aside`]).
+    static ASIDE: RefCell<List<Holding>> = const { RefCell::new(list()) };
+}
+
+/// Set aside the locks this thread holds until the returned guard is dropped
+/// ([`super::as_another_thread`]). One turn at a time.
+#[cfg(test)]
+pub(super) fn set_aside() -> SetAside {
+    let held = HOLDING.with(|holding| core::mem::replace(&mut *holding.borrow_mut(), list()));
+    ASIDE.with(|aside| {
+        let before = core::mem::replace(&mut *aside.borrow_mut(), held);
+        assert!(before.is_empty(), "a turn inside a turn");
+    });
+    SetAside(core::marker::PhantomData)
+}
+
+/// The locks of a thread set aside ([`set_aside`]), put back when it is dropped.
+#[cfg(test)]
+pub(super) struct SetAside(core::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl Drop for SetAside {
+    fn drop(&mut self) {
+        let held = ASIDE.with(|aside| core::mem::replace(&mut *aside.borrow_mut(), list()));
+        HOLDING.with(|holding| *holding.borrow_mut() = held);
+    }
+}
+
+/// Fail a turn that waits for a lock the thread it stands beside keeps.
+#[cfg(test)]
+fn refuse_what_is_aside(instance: u64, waited_at: &'static Location<'static>) {
+    let taken_at = ASIDE.with(|aside| {
+        let aside = aside.borrow();
+        aside
+            .iter()
+            .find(|one| one.instance == instance)
+            .map(|one| one.taken_at)
+    });
+    if let Some(taken_at) = taken_at {
+        panic!(
+            "another thread waits at {waited_at} for the lock this one keeps across its wait, \
+             taken at {taken_at}"
+        );
+    }
+}
+
 /// A walk's place: a class, and whether it was entered by a recursive read.
 type Step = (Class, bool);
 
@@ -365,6 +414,8 @@ pub(crate) fn before_wait(
     if mode() == Mode::Off {
         return;
     }
+    #[cfg(test)]
+    refuse_what_is_aside(instance, waited_at);
     let to = Class::of(made_at);
     let mut findings: Vec<String> = Vec::new();
     let mut fresh: List<(Order, Witness, Option<u64>)> = list();

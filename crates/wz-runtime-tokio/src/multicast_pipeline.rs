@@ -1435,7 +1435,10 @@ mod writer_pacing_tests {
 #[cfg(all(test, feature = "codec-response-final"))]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use crate::sync::stand_in::Waits;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::time::Duration;
     use wz_session_core::qos::CongestionControl;
     use wz_session_core::sample::QosLevel;
     use wz_session_core::session_init_params::{LinkRxConf, TxQueueConf};
@@ -1575,37 +1578,48 @@ mod tests {
     /// a blocking publish never blocked.
     #[test]
     fn a_blocking_push_waits_on_its_own_thread_before_it_is_dropped() {
+        let waits = Waits::alone();
         let (producer, _tap) = MulticastTxTap::attach(&params(false));
         fill(&producer, Priority::DEFAULT);
+        waits.taken();
 
-        let started = Instant::now();
         let outcome = producer.push(terminal(Priority::DEFAULT, CongestionControl::Block));
-        let waited = started.elapsed();
         assert_eq!(outcome, Ok(PushOutcome::Congested));
-        assert!(
-            waited >= CLOSE_WAIT,
-            "a blocking push returned after {waited:?}, before its {CLOSE_WAIT:?}"
+        assert_eq!(
+            waits.taken(),
+            [Some(CLOSE_WAIT)],
+            "a blocking push waits its whole wait_before_close"
         );
 
-        let started = Instant::now();
         let outcome = producer.push(terminal(Priority::DEFAULT, CongestionControl::Drop));
         assert_eq!(outcome, Ok(PushOutcome::Congested));
         assert!(
-            started.elapsed() < CLOSE_WAIT / 3,
+            waits.taken().is_empty(),
             "a droppable push on a congested lane does not wait"
         );
     }
 
-    /// Wait until another thread's push holds one of the group's conduits.
-    fn until_held(tap: &MulticastTxTap) {
-        let started = Instant::now();
-        while !tap.link.tx.sending() {
-            assert!(
-                started.elapsed() < CLOSE_WAIT / 2,
-                "the blocking push never took its conduit"
-            );
-            std::thread::yield_now();
-        }
+    /// What the push of `item` is answered while a blocking push of the Data band, whose lane
+    /// `fill` filled, waits for room, and the waits both made, the blocking one's first. The
+    /// blocking push finds no room.
+    fn push_beside_a_blocked_one(
+        waits: &Waits,
+        producer: &MulticastTxProducer,
+        item: OwnedSend,
+    ) -> (
+        Result<PushOutcome, MulticastTxRefused>,
+        Vec<Option<Duration>>,
+    ) {
+        let answered = Rc::new(Cell::new(None));
+        let (answer, second) = (Rc::clone(&answered), producer.clone());
+        waits.taken();
+        waits.meanwhile(move || answer.set(Some(second.push(item))));
+        assert_eq!(
+            producer.push(terminal(Priority::DEFAULT, CongestionControl::Block)),
+            Ok(PushOutcome::Congested)
+        );
+        let answer = answered.take().expect("the blocking push waited");
+        (answer, waits.taken())
     }
 
     /// A droppable push does not wait for the stage a blocking push holds across its wait for
@@ -1618,29 +1632,20 @@ mod tests {
     /// and a push that queued behind it would wait out the blocking one's `wait_before_close`.
     #[test]
     fn a_droppable_push_behind_a_blocking_one_is_dropped_within_its_own_wait() {
-        let (producer, tap) = MulticastTxTap::attach(&params(false));
+        let waits = Waits::alone();
+        let (producer, _tap) = MulticastTxTap::attach(&params(false));
         fill(&producer, Priority::DEFAULT);
-        let waiting = producer.clone();
-        let blocked = std::thread::spawn(move || {
-            waiting.push(terminal(Priority::DEFAULT, CongestionControl::Block))
-        });
-        until_held(&tap);
-
-        let started = Instant::now();
-        let outcome = producer.push(terminal(Priority::DEFAULT, CongestionControl::Drop));
-        let took = started.elapsed();
+        let (outcome, waited) = push_beside_a_blocked_one(
+            &waits,
+            &producer,
+            terminal(Priority::DEFAULT, CongestionControl::Drop),
+        );
         assert_eq!(outcome, Ok(PushOutcome::Congested));
-        assert!(
-            !blocked.is_finished(),
-            "the droppable push returned only once the blocking one let go of its stage"
-        );
-        assert!(
-            took < CLOSE_WAIT / 3,
-            "a droppable push waited {took:?} behind a blocking one"
-        );
         assert_eq!(
-            blocked.join().expect("blocked pusher"),
-            Ok(PushOutcome::Congested)
+            waited,
+            [Some(CLOSE_WAIT), Some(CLOSE_WAIT)],
+            "the droppable push, on a lane marked congested, waited for nothing, and the \
+             blocking one went on waiting"
         );
     }
 
@@ -1662,29 +1667,19 @@ mod tests {
                 &wz_session_core::limits::SessionLimits::BUILD,
             )
         };
-        let (producer, tap) = MulticastTxTap::attach(&pico);
+        let waits = Waits::alone();
+        let (producer, _tap) = MulticastTxTap::attach(&pico);
         fill(&producer, Priority::DEFAULT);
-        let waiting = producer.clone();
-        let blocked = std::thread::spawn(move || {
-            waiting.push(terminal(Priority::DEFAULT, CongestionControl::Block))
-        });
-        until_held(&tap);
-
-        let started = Instant::now();
-        let outcome = producer.push(terminal(Priority::DEFAULT, CongestionControl::Drop));
-        let took = started.elapsed();
+        let (outcome, waited) = push_beside_a_blocked_one(
+            &waits,
+            &producer,
+            terminal(Priority::DEFAULT, CongestionControl::Drop),
+        );
         assert_eq!(outcome, Ok(PushOutcome::Held));
-        assert!(
-            took < CLOSE_WAIT / 3,
-            "a push behind another push waited {took:?}"
-        );
-        assert!(
-            !blocked.is_finished(),
-            "CONTROL: the blocking push still held the conduit"
-        );
         assert_eq!(
-            blocked.join().expect("blocked pusher"),
-            Ok(PushOutcome::Congested)
+            waited,
+            [Some(CLOSE_WAIT), Some(CLOSE_WAIT)],
+            "the push behind the blocking one waited for nothing"
         );
     }
 
@@ -1695,31 +1690,23 @@ mod tests {
     #[cfg(feature = "transport-qos")]
     #[test]
     fn a_band_waiting_for_room_does_not_hold_another() {
+        let waits = Waits::alone();
         let (producer, _tap) = MulticastTxTap::attach(&params(true));
         fill(&producer, Priority::DEFAULT);
-
-        let waiting = producer.clone();
-        let blocked = std::thread::spawn(move || {
-            waiting.push(terminal(Priority::DEFAULT, CongestionControl::Block))
-        });
-        // Let the blocking push take its stage and start waiting.
-        std::thread::sleep(CLOSE_WAIT / 6);
-
-        let started = Instant::now();
-        let outcome = producer.push(terminal(Priority::RealTime, CongestionControl::Drop));
-        let took = started.elapsed();
+        let (outcome, waited) = push_beside_a_blocked_one(
+            &waits,
+            &producer,
+            terminal(Priority::RealTime, CongestionControl::Drop),
+        );
         assert_eq!(
             outcome,
             Ok(PushOutcome::Pushed),
             "the RealTime lane has room"
         );
-        assert!(
-            took < CLOSE_WAIT / 3,
-            "a RealTime push waited {took:?} behind a blocked Data push"
-        );
         assert_eq!(
-            blocked.join().expect("blocked pusher"),
-            Ok(PushOutcome::Congested)
+            waited,
+            [Some(CLOSE_WAIT), Some(CLOSE_WAIT)],
+            "the RealTime push waited for nothing"
         );
     }
 
@@ -1972,30 +1959,43 @@ mod tests {
         );
     }
 
+    /// Hold `tap`'s Data lane full, and let it go in the turn of the next push that waits for room
+    /// on it, which finds nothing queued yet.
+    fn let_go_while_waited_for(waits: &Waits, tap: MulticastTxTap) -> Rc<RefCell<MulticastTxTap>> {
+        let full = tap.hold_full(Priority::DEFAULT);
+        let tap = Rc::new(RefCell::new(tap));
+        let held = Rc::clone(&tap);
+        waits.meanwhile(move || {
+            let mut tap = held.borrow_mut();
+            tap.await_a_waiting_push();
+            assert!(finals_read(&mut tap).is_empty(), "nothing was queued yet");
+            drop(full);
+        });
+        tap
+    }
+
     /// The flush of a deferred push waits for room on a full lane as the push would have, under
     /// the lock that orders the group's queued pushes: a lock held across a wait for an event,
     /// under which the lock-order check of a debug build lets a thread wait for room (under any
-    /// other lock it refuses the wait). The lane is held full until the flush waits on it, so the
-    /// order of the two threads is fixed and no clock is read.
+    /// other lock it refuses the wait). The lane is held full until the flush waits on it.
     #[test]
     fn a_flush_waits_for_room_on_a_full_lane_and_pushes_once_there_is_some() {
         let mut long = params(false);
         long.tx_queue.wait_before_close_us = 3_600_000_000;
-        let (producer, mut tap) = MulticastTxTap::attach(&long);
+        let waits = Waits::alone();
+        let (producer, tap) = MulticastTxTap::attach(&long);
         let (defers, _) = deferring(&producer);
         assert_eq!(producer.push(final_of(1)), Ok(PushOutcome::Pushed));
         defers.store(false, std::sync::atomic::Ordering::SeqCst);
-        let full = tap.hold_full(Priority::DEFAULT);
-        let flushing = producer.clone();
-        let flushed = std::thread::spawn(move || flushing.flush_deferred_sends());
-        tap.await_a_waiting_push();
-        assert!(finals_read(&mut tap).is_empty(), "nothing was pushed yet");
-        drop(full);
-        flushed
-            .join()
-            .expect("the flush waited for room, holding no lock a wait is refused under");
+        let tap = let_go_while_waited_for(&waits, tap);
+        producer.flush_deferred_sends();
         assert_eq!(
-            finals_read(&mut tap),
+            waits.taken(),
+            [Some(Duration::from_secs(3_600))],
+            "the flush waited, holding no lock a wait is refused under"
+        );
+        assert_eq!(
+            finals_read(&mut tap.borrow_mut()),
             [1],
             "the flush pushed it once the lane was let go"
         );
@@ -2008,19 +2008,16 @@ mod tests {
     fn a_lane_held_full_holds_a_push_until_it_is_let_go() {
         let mut long = params(false);
         long.tx_queue.wait_before_close_us = 3_600_000_000;
-        let (producer, mut tap) = MulticastTxTap::attach(&long);
-        let full = tap.hold_full(Priority::DEFAULT);
-        let pushing = producer.clone();
-        let pushed = std::thread::spawn(move || pushing.push(final_of(1)));
-        tap.await_a_waiting_push();
-        assert!(finals_read(&mut tap).is_empty(), "nothing was queued yet");
-        drop(full);
+        let waits = Waits::alone();
+        let (producer, tap) = MulticastTxTap::attach(&long);
+        let tap = let_go_while_waited_for(&waits, tap);
         assert_eq!(
-            pushed.join().expect("the pushing thread ends"),
+            producer.push(final_of(1)),
             Ok(PushOutcome::Pushed),
             "the push found room once the lane was let go"
         );
-        assert_eq!(finals_read(&mut tap), [1]);
+        assert_eq!(waits.taken(), [Some(Duration::from_secs(3_600))]);
+        assert_eq!(finals_read(&mut tap.borrow_mut()), [1]);
     }
 
     /// Nothing attached: a push is dropped as unlinked, as upstream drops one

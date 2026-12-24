@@ -67,7 +67,7 @@ use std::sync::Arc;
 // The lanes' lock and the senders' wait for room are the runtime's own (`crate::sync`), so a
 // debug build checks them with every other lock of the node: a sender that waits for room while
 // it holds another lock (the routing tables) is reported where it waits.
-use crate::sync::{NeverPoisoned, PlainCondvar, PlainGuard, PlainMutex, WaitTimeoutResult};
+use crate::sync::{now, NeverPoisoned, PlainCondvar, PlainGuard, PlainMutex, WaitTimeoutResult};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{watch, Notify};
@@ -186,7 +186,7 @@ pub fn outbound_channel_with_capacity(
         first_staged_ns: AtomicU64::new(0),
         staged_at_flush: AtomicU64::new(0),
         batching_time_limit_us: AtomicU64::new(wz_session_core::link::BATCHING_TIME_LIMIT_US),
-        epoch: Instant::now(),
+        epoch: now(),
         last_flush_ns: AtomicU64::new(NEVER_FLUSHED),
         last_write_ns: AtomicU64::new(NEVER_FLUSHED),
         inline: std::sync::OnceLock::new(),
@@ -367,7 +367,7 @@ struct Lanes {
 impl Lanes {
     /// Nanoseconds since the queue was made.
     fn now_ns(&self) -> u64 {
-        self.epoch.elapsed().as_nanos() as u64
+        now().saturating_duration_since(self.epoch).as_nanos() as u64
     }
 
     /// Microseconds since the first message the open frames hold was staged
@@ -2401,7 +2401,7 @@ impl OutboundTx {
     /// out raises the mark, whichever kind of message it was; one that finds
     /// room lowers it.
     pub fn wait_for_room(&self, priority: Priority, wait: RoomWait) -> Room {
-        let deadline = Instant::now() + Duration::from_micros(wait.wait_us());
+        let deadline = now() + Duration::from_micros(wait.wait_us());
         let mut st = self.shared.state.lock().expect("outbound lanes poisoned");
         let lane = st.lane_of(priority);
         if let Some(room) = st.room_at_once(lane, wait) {
@@ -2417,7 +2417,7 @@ impl OutboundTx {
                 st.congested[lane] = false;
                 return Room::Free;
             }
-            let now = Instant::now();
+            let now = now();
             if now >= deadline {
                 st.congested[lane] = true;
                 return Room::Congested;
@@ -2442,7 +2442,7 @@ impl OutboundTx {
     pub fn block_first_acquire(&self, priority: Priority, wait_us: u64) -> bool {
         let slot = usize::from(priority.wire_byte());
         let take = || {
-            let deadline = Instant::now() + Duration::from_micros(wait_us);
+            let deadline = now() + Duration::from_micros(wait_us);
             let mut st = self.shared.state.lock().expect("outbound lanes poisoned");
             loop {
                 if st.closed {
@@ -2452,7 +2452,7 @@ impl OutboundTx {
                     st.block_first[slot] = true;
                     return true;
                 }
-                let now = Instant::now();
+                let now = now();
                 if now >= deadline {
                     return false;
                 }
@@ -2504,7 +2504,7 @@ impl OutboundTx {
         wait: RoomWait,
     ) -> wz_session_core::link::RoomAnswer {
         use wz_session_core::link::{LinkRoom, RoomAnswer};
-        let started = Instant::now();
+        let started = now();
         // R2923 — a sender that has to WAIT is usually on a runtime worker, and
         // the writer that would free the lane may be queued behind it on that
         // same worker. On a multi-thread runtime the wait therefore releases
@@ -2544,7 +2544,8 @@ impl OutboundTx {
         };
         RoomAnswer {
             room,
-            waited_us: u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+            waited_us: u64::try_from(now().saturating_duration_since(started).as_micros())
+                .unwrap_or(u64::MAX),
         }
     }
 
@@ -4159,6 +4160,9 @@ impl WriterHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::stand_in::Waits;
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -4592,11 +4596,17 @@ mod tests {
         assert!(rx.shared.has_queued(), "the keepalive waits in the carry");
     }
 
+    /// Whether the queue holds a wake-up for its writer, which this takes. Asked once and never
+    /// awaited: a wake-up is stored by the call that made it, before that call returns.
+    fn writer_woken(rx: &OutboundRx) -> bool {
+        core::pin::pin!(rx.shared.ready.notified()).enable()
+    }
+
     /// A lone message staged on a link that can be written from a sender's thread is flushed,
     /// written and finished by that thread, and the writer is not woken for it: nothing is
     /// queued and no wake-up is waiting.
-    #[tokio::test]
-    async fn a_lone_message_is_flushed_by_its_sender_and_the_writer_is_not_woken() {
+    #[test]
+    fn a_lone_message_is_flushed_by_its_sender_and_the_writer_is_not_woken() {
         let (tx, rx) = outbound_channel();
         let link = FakeLink::new(usize::MAX, 0);
         tx.set_inline_write(link.clone());
@@ -4614,9 +4624,7 @@ mod tests {
             "and nothing is left for the writer"
         );
         assert!(
-            tokio::time::timeout(Duration::from_millis(30), rx.shared.ready.notified())
-                .await
-                .is_err(),
+            !writer_woken(&rx),
             "the writer was not woken: the flush did not hand it a frame"
         );
     }
@@ -4638,12 +4646,7 @@ mod tests {
         tx.wake_for_flush();
 
         assert_eq!(link.bytes(), b"abc", "the link took three bytes of it");
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), rx.shared.ready.notified())
-                .await
-                .is_ok(),
-            "the writer is woken for the rest"
-        );
+        assert!(writer_woken(&rx), "the writer is woken for the rest");
         // Staged after the part write, so it must come after the rest.
         tx.send(Priority::DEFAULT, b"next".to_vec()).expect("send");
         let rest = rx.recv_wire_packed().await.expect("the carried rest");
@@ -4660,8 +4663,8 @@ mod tests {
     /// A stream is not flushed message by message by its senders: when many messages were
     /// staged since the last flush the writer coalesces them, and a sender that wrote its own
     /// would make a system call of each.
-    #[tokio::test]
-    async fn a_stream_is_left_to_the_writer() {
+    #[test]
+    fn a_stream_is_left_to_the_writer() {
         let (tx, rx) = outbound_channel();
         let link = FakeLink::new(usize::MAX, 0);
         tx.set_inline_write(link.clone());
@@ -4671,19 +4674,18 @@ mod tests {
 
         assert!(link.bytes().is_empty(), "no sender wrote anything");
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), rx.shared.ready.notified())
-                .await
-                .is_ok(),
+            writer_woken(&rx),
             "the writer is woken to flush, as it always was"
         );
     }
 
     /// A queue shaped with the batching bound `limit_us`, whose idle hook answers `answer` and
-    /// keeps the instant of every call, a frame handed to the queue on each `Drained`.
+    /// keeps the time of every call since the queue was made, a frame handed to the queue on each
+    /// `Drained`.
     fn shaped_with_hook(
         limit_us: u64,
         answer: impl Fn(usize) -> IdleFlush + Send + Sync + 'static,
-    ) -> (OutboundTx, OutboundRx, Arc<std::sync::Mutex<Vec<Instant>>>) {
+    ) -> (OutboundTx, OutboundRx, Arc<std::sync::Mutex<Vec<Duration>>>) {
         use wz_session_core::link::{TxPipeline, TxQueueShape};
         let (tx, rx) = outbound_channel();
         tx.reshape(TxQueueShape {
@@ -4701,7 +4703,7 @@ mod tests {
         let hook_tx = tx.clone();
         tx.set_idle_hook(Arc::new(move || {
             let mut calls = hook_calls.lock().expect("hook calls");
-            calls.push(Instant::now());
+            calls.push(now().duration_since(hook_tx.shared.epoch));
             let said = answer(calls.len());
             if said == IdleFlush::Drained {
                 let _ = hook_tx.send(Priority::DEFAULT, b"flushed".to_vec());
@@ -4711,18 +4713,16 @@ mod tests {
         (tx, rx, calls)
     }
 
-    /// A producer thread that stages until told to stop, on `tx`'s count.
-    fn staging_producer(tx: &OutboundTx) -> (Arc<AtomicBool>, std::thread::JoinHandle<()>) {
-        let stop = Arc::new(AtomicBool::new(false));
+    /// A producer that stages a message every millisecond, on `tx`'s count, for as long as the
+    /// test's runtime lives.
+    fn staging_producer(tx: &OutboundTx) {
         let shared = tx.shared.clone();
-        let flag = stop.clone();
-        let producer = std::thread::spawn(move || {
-            while !flag.load(Ordering::Relaxed) {
+        tokio::spawn(async move {
+            loop {
                 shared.staged.fetch_add(1, Ordering::Relaxed);
-                std::hint::spin_loop();
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
         });
-        (stop, producer)
     }
 
     /// `transport/link/tx/queue/batching/time_limit`, upstream's backoff threshold: a writer whose
@@ -4730,32 +4730,21 @@ mod tests {
     /// the producers keep staging until the bound has passed since the first of them, and no
     /// longer. Past the bound a sender that still holds its frame is the one to wake the writer,
     /// so the writer does not keep looking.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_writer_told_a_sender_held_a_frame_backs_off_for_the_bound_and_no_longer() {
         const LIMIT: Duration = Duration::from_millis(50);
         let (tx, mut rx, calls) =
             shaped_with_hook(LIMIT.as_micros() as u64, |_| IdleFlush::SenderHeld);
-        let (stop, producer) = staging_producer(&tx);
-        let staged_at = Instant::now();
+        staging_producer(&tx);
         tx.wake_for_flush();
         let writer = tokio::spawn(async move { rx.recv_wire_packed().await.is_some() });
         tokio::time::sleep(LIMIT * 4).await;
-        stop.store(true, Ordering::Relaxed);
-        producer.join().expect("the producer thread");
         writer.abort();
         let calls = calls.lock().expect("hook calls").clone();
-        assert!(calls.len() >= 2, "the writer backed off and looked again");
-        for (n, call) in calls.iter().enumerate().skip(1) {
-            let at = call.duration_since(staged_at);
-            assert!(
-                at >= LIMIT,
-                "flush {n} came {at:?} after the first message, inside the bound"
-            );
-        }
-        let second = calls[1].duration_since(staged_at);
-        assert!(
-            second < LIMIT + Duration::from_millis(150),
-            "the second flush came {second:?} after the first message, long past the bound"
+        assert_eq!(
+            calls.get(..2),
+            Some([Duration::ZERO, LIMIT].as_slice()),
+            "the writer looked, backed off, and looked again as the bound passed: {calls:?}"
         );
         // Past the bound the writer does not look again for a held frame: a third call is the
         // idle run it makes on any wake (the request's own notice, still stored), not a spin.
@@ -4769,15 +4758,13 @@ mod tests {
     /// A bound of nothing holds nothing back: a writer whose flush finds a producer holding a
     /// frame does not look again, as upstream's backoff with a zero threshold pulls at its first
     /// look. The control is the test above, the same producer and hook under a bound of 50 ms.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_zero_batching_bound_never_backs_off() {
         let (tx, mut rx, calls) = shaped_with_hook(0, |_| IdleFlush::SenderHeld);
-        let (stop, producer) = staging_producer(&tx);
+        staging_producer(&tx);
         tx.wake_for_flush();
         let writer = tokio::spawn(async move { rx.recv_wire_packed().await.is_some() });
         tokio::time::sleep(Duration::from_millis(100)).await;
-        stop.store(true, Ordering::Relaxed);
-        producer.join().expect("the producer thread");
         writer.abort();
         assert_eq!(calls.lock().expect("hook calls").len(), 1);
     }
@@ -4785,19 +4772,19 @@ mod tests {
     /// A flush that found no producer holding a frame leaves at once, whatever the bound and
     /// however fast the producers stage: the writer holds back only for a producer caught in the
     /// middle of adding, which is upstream's rule, and never for the count moving.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_flush_that_found_no_sender_holding_leaves_at_once_under_a_long_bound() {
         let (tx, mut rx, calls) = shaped_with_hook(10_000_000, |_| IdleFlush::Drained);
-        let (stop, producer) = staging_producer(&tx);
+        staging_producer(&tx);
         tx.wake_for_flush();
-        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv_wire_packed())
-            .await
-            .expect("the flush left well inside the bound")
-            .expect("a frame");
-        stop.store(true, Ordering::Relaxed);
-        producer.join().expect("the producer thread");
+        let frame = rx.recv_wire_packed().await.expect("a frame");
         assert_eq!(&*frame, b"flushed");
-        assert_eq!(calls.lock().expect("hook calls").len(), 1);
+        assert_eq!(
+            tx.shared.now_ns(),
+            0,
+            "the frame left with no time passed, the bound ahead of it"
+        );
+        assert_eq!(*calls.lock().expect("hook calls"), [Duration::ZERO]);
     }
 
     /// A queue that has not been shaped yet holds a stream back for the writer's own bound,
@@ -4999,8 +4986,8 @@ mod tests {
     /// were staged since: one sender of a stream always finds only its own, and a flush per
     /// message would turn the stream into a system call each. The last flush is put in the
     /// future so that no clock can make this pass by chance.
-    #[tokio::test]
-    async fn a_message_right_after_a_flush_is_left_to_the_writer() {
+    #[test]
+    fn a_message_right_after_a_flush_is_left_to_the_writer() {
         let (tx, rx) = outbound_channel();
         let link = FakeLink::new(usize::MAX, 0);
         tx.set_inline_write(link.clone());
@@ -5018,9 +5005,7 @@ mod tests {
 
         assert!(link.bytes().is_empty(), "no sender wrote anything");
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), rx.shared.ready.notified())
-                .await
-                .is_ok(),
+            writer_woken(&rx),
             "the writer is woken to flush, as it always was"
         );
 
@@ -5042,8 +5027,9 @@ mod tests {
     /// or after the batching time limit; a sender of a one-way stream, however slowly it makes
     /// each message, leaves it to the writer. Measured before this rule on wz's C ABI: an
     /// unoptimised build wrote a burst of 4,000 puts one put a batch.
-    #[tokio::test]
-    async fn a_one_way_stream_slower_than_the_floor_is_left_to_the_writer() {
+    #[test]
+    fn a_one_way_stream_slower_than_the_floor_is_left_to_the_writer() {
+        let waits = Waits::alone();
         let (tx, rx) = outbound_channel();
         let link = FakeLink::new(usize::MAX, 0);
         let hearing = LinkHearing::default();
@@ -5054,10 +5040,10 @@ mod tests {
             let _ = hook_tx.send(Priority::DEFAULT, b"frame".to_vec());
             IdleFlush::Drained
         }));
-        // Room on the queue's clock to place a flush in the past.
-        std::thread::sleep(Duration::from_millis(5));
         let limit_ns = wz_session_core::link::BATCHING_TIME_LIMIT_US * 1_000;
         let past_the_floor = || tx.shared.now_ns() - (INLINE_MIN_QUIET_NS + limit_ns) / 2;
+        // Room on the queue's clock to place a flush in the past.
+        waits.pass(Duration::from_nanos(limit_ns));
         tx.shared
             .last_flush_ns
             .store(past_the_floor(), Ordering::Relaxed);
@@ -5069,12 +5055,7 @@ mod tests {
             "a message past the floor but inside the time limit, with nothing heard, is not \
              written by its sender"
         );
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), rx.shared.ready.notified())
-                .await
-                .is_ok(),
-            "the writer is woken to flush it"
-        );
+        assert!(writer_woken(&rx), "the writer is woken to flush it");
 
         // The link hears a frame: the next message is a turn of a conversation.
         hearing.heard();
@@ -5112,8 +5093,8 @@ mod tests {
     /// quiet the link: the lone message stays staged, and the writer is woken to flush it. The
     /// same queue without the mark is flushed by its sender
     /// (`a_message_right_after_a_flush_is_left_to_the_writer`, its second half).
-    #[tokio::test]
-    async fn a_writer_only_queue_leaves_a_lone_message_to_the_writer() {
+    #[test]
+    fn a_writer_only_queue_leaves_a_lone_message_to_the_writer() {
         let (tx, rx) = outbound_channel();
         let link = FakeLink::new(usize::MAX, 0);
         tx.set_inline_write(link.clone());
@@ -5128,12 +5109,7 @@ mod tests {
 
         assert!(link.bytes().is_empty(), "no sender wrote anything");
         assert!(!rx.shared.has_queued(), "the message is still staged");
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), rx.shared.ready.notified())
-                .await
-                .is_ok(),
-            "the writer is woken to flush it"
-        );
+        assert!(writer_woken(&rx), "the writer is woken to flush it");
     }
 
     /// On a datagram link whose data is its writer's alone, a datagram that lands is left on
@@ -5415,15 +5391,17 @@ mod tests {
     /// refused, another priority is free, and a release wakes a waiter.
     #[test]
     fn the_block_first_slot_is_one_per_priority_and_a_release_wakes_a_waiter() {
+        let waits = Waits::alone();
         let (tx, _rx) = outbound_channel();
         assert!(tx.block_first_acquire(Priority::Data, 0));
-        let started = Instant::now();
+        assert!(waits.taken().is_empty(), "a free slot is taken at once");
         assert!(
             !tx.block_first_acquire(Priority::Data, 20_000),
             "the slot is taken, so the ask runs out"
         );
-        assert!(
-            started.elapsed() >= Duration::from_millis(20),
+        assert_eq!(
+            waits.taken(),
+            [Some(Duration::from_millis(20))],
             "and it waited"
         );
         assert!(
@@ -5431,15 +5409,13 @@ mod tests {
             "another priority has its own slot"
         );
 
-        let waiter = tx.clone();
-        let handle =
-            std::thread::spawn(move || waiter.block_first_acquire(Priority::Data, 2_000_000));
-        std::thread::sleep(Duration::from_millis(20));
-        tx.block_first_release(Priority::Data);
+        let releasing = tx.clone();
+        waits.meanwhile(move || releasing.block_first_release(Priority::Data));
         assert!(
-            handle.join().expect("waiter"),
+            tx.block_first_acquire(Priority::Data, 2_000_000),
             "the release woke it and it took the slot"
         );
+        assert_eq!(waits.taken(), [Some(Duration::from_secs(2))], "one wait");
     }
 
     /// R3052 -- THE ORDER A HANDSHAKE MESSAGE'S LANE IS CHOSEN FOR. The `Control`
@@ -5535,18 +5511,22 @@ mod tests {
     /// unbounded form did not fail — it stopped, because "the writer never ends"
     /// has no timeout of its own, and a control probe whose red is a job-level
     /// timeout costs the run its budget instead of naming the defect. The bound
-    /// is orders of magnitude over a drain of two queued frames, so it can only
-    /// expire on the property this test is about.
-    #[tokio::test]
+    /// is the paused clock's, which moves only once nothing can run, so it can
+    /// only expire on the property this test is about.
+    #[tokio::test(start_paused = true)]
     async fn dropping_the_handle_ends_the_writer_while_a_sender_clone_survives() {
         let (tx, rx) = outbound_channel();
         let seen = Arc::new(AtomicUsize::new(0));
         let seen_task = seen.clone();
-        let handle = WriterHandle::spawn(rx, move |mut queue| async move {
-            while let Some(frame) = queue.next().await {
-                seen_task.fetch_add(frame.len(), Ordering::SeqCst);
-            }
-        });
+        let handle = WriterHandle::spawn_on(
+            tokio::runtime::Handle::current(),
+            rx,
+            move |mut queue| async move {
+                while let Some(frame) = queue.next().await {
+                    seen_task.fetch_add(frame.len(), Ordering::SeqCst);
+                }
+            },
+        );
 
         tx.send(Priority::DEFAULT, vec![0u8; 3]).expect("enqueue");
         tx.send(Priority::DEFAULT, vec![0u8; 4]).expect("enqueue");
@@ -6279,21 +6259,28 @@ mod tests {
     /// as it is by a permit of the older door: the release notifies.
     #[test]
     fn a_sender_waiting_for_room_is_woken_by_a_room_permit_that_drops() {
+        let waits = Waits::alone();
         let (tx, _rx) = outbound_channel_with_capacity([1; Priority::NUM], 4);
         let held = tx.try_reserve_room(Priority::Data).expect("room");
-        let waiting = tx.clone();
-        let handle = std::thread::spawn(move || {
-            waiting.wait_for_room(Priority::Data, block(Duration::from_secs(10)))
-        });
-        // The waiter has to be in its wait before the room is given back for the wake-up to be
-        // what frees it; a short pause is enough and a late waiter finds the room at once.
-        std::thread::sleep(Duration::from_millis(50));
-        let started = Instant::now();
-        drop(held);
-        assert_eq!(handle.join().expect("the waiter ends"), Room::Free);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "woken by the release, not by its deadline"
+        let watched = Arc::new(AtomicUsize::new(0));
+        let notices = Arc::clone(&watched);
+        tx.watch_room(Some(Arc::new(move || {
+            notices.fetch_add(1, Ordering::SeqCst);
+        })));
+        waits.meanwhile(move || drop(held));
+        assert_eq!(
+            tx.wait_for_room(Priority::Data, block(Duration::from_secs(10))),
+            Room::Free
+        );
+        assert_eq!(
+            waits.taken(),
+            [Some(Duration::from_secs(10))],
+            "it waited once, and was woken with its deadline still ahead"
+        );
+        assert_eq!(
+            watched.load(Ordering::SeqCst),
+            1,
+            "the permit that dropped gave notice of the room"
         );
     }
 
@@ -6450,30 +6437,15 @@ mod tests {
         drop(permit);
     }
 
-    /// Many tasks on a multi-thread runtime reserve and send through a lane of two batches while one
-    /// thread writes: every frame arrives, nothing is promised at the end, and no task is left
-    /// waiting for a wake-up that was lost. The bound on time is the test's: a lost wake-up would
-    /// hang it, and a leaked promise would leave the lane full.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    /// Many tasks reserve and send through a lane of two batches while a writer takes one frame at
+    /// a turn: every frame arrives, nothing is promised at the end, and no task is left waiting for
+    /// a wake-up that was lost. The bound on time is the paused clock's, which moves only once no
+    /// task can go on: a lost wake-up ends the test, and a leaked promise leaves the lane full.
+    #[tokio::test(start_paused = true)]
     async fn many_tasks_reserving_and_sending_lose_no_frame_no_wakeup_and_no_room() {
         const TASKS: usize = 32;
         const PER_TASK: usize = 200;
         let (tx, mut rx) = outbound_channel_with_capacity([2; Priority::NUM], 4);
-        let received = Arc::new(AtomicUsize::new(0));
-        let writer = {
-            let received = Arc::clone(&received);
-            std::thread::spawn(move || {
-                while received.load(Ordering::SeqCst) < TASKS * PER_TASK {
-                    match rx.try_recv() {
-                        Some(_) => {
-                            received.fetch_add(1, Ordering::SeqCst);
-                        }
-                        None => std::thread::yield_now(),
-                    }
-                }
-                rx
-            })
-        };
         let mut tasks = Vec::new();
         for _ in 0..TASKS {
             let tx = tx.clone();
@@ -6487,16 +6459,22 @@ mod tests {
                 }
             }));
         }
+        let writer = tokio::spawn(async move {
+            for _ in 0..TASKS * PER_TASK {
+                rx.recv().await.expect("the queue stays open");
+                tokio::task::yield_now().await;
+            }
+            rx
+        });
         let all = async {
             for task in tasks {
                 task.await.expect("a sending task");
             }
+            writer.await.expect("the writer")
         };
-        tokio::time::timeout(Duration::from_secs(60), all)
+        let mut rx = tokio::time::timeout(Duration::from_secs(60), all)
             .await
             .expect("every task finished: no wake-up was lost");
-        let mut rx = writer.join().expect("the writer thread");
-        assert_eq!(received.load(Ordering::SeqCst), TASKS * PER_TASK);
         assert!(rx.try_recv().is_none(), "nothing is left queued");
         assert_eq!(
             tx.wait_for_room(Priority::Data, block(Duration::ZERO)),
@@ -6518,6 +6496,7 @@ mod tests {
     /// freeing the lane lowers the mark (zenoh's `set_congested` / `refill`).
     #[test]
     fn a_congested_lane_answers_a_droppable_message_at_once_until_the_writer_frees_it() {
+        let waits = Waits::alone();
         let (tx, mut rx) = outbound_channel_with_capacity([1; Priority::NUM], 4);
         tx.send(Priority::Data, vec![1u8; 4]).expect("enqueue");
         assert_eq!(
@@ -6525,16 +6504,15 @@ mod tests {
             Room::Congested,
             "the first droppable message waits its deadline out and finds none"
         );
+        assert_eq!(waits.taken(), [Some(Duration::from_millis(20))]);
 
-        let started = Instant::now();
         assert_eq!(
             tx.wait_for_room(Priority::Data, droppable(Duration::from_secs(10))),
             Room::Congested
         );
         assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "a droppable message on a marked lane must not wait: it waited {:?}",
-            started.elapsed()
+            waits.taken().is_empty(),
+            "a droppable message on a marked lane does not wait"
         );
         assert_eq!(
             tx.wait_for_room(Priority::RealTime, droppable(Duration::ZERO)),
@@ -6542,13 +6520,13 @@ mod tests {
             "the mark is the lane's own"
         );
 
-        let started = Instant::now();
         assert_eq!(
             tx.wait_for_room(Priority::Data, block(Duration::from_millis(30))),
             Room::Congested
         );
-        assert!(
-            started.elapsed() >= Duration::from_millis(30),
+        assert_eq!(
+            waits.taken(),
+            [Some(Duration::from_millis(30))],
             "a blocking message waits whatever the mark says"
         );
 
@@ -6569,44 +6547,47 @@ mod tests {
     /// one waiting when the queue closes is told so.
     #[test]
     fn a_waiting_sender_is_woken_by_room_and_released_by_its_deadline() {
-        let (tx, mut rx) = outbound_channel_with_capacity([1; Priority::NUM], 4);
+        let waits = Waits::alone();
+        let (tx, rx) = outbound_channel_with_capacity([1; Priority::NUM], 4);
+        let writer = Rc::new(RefCell::new(rx));
         tx.send(Priority::Data, vec![1u8; 4]).expect("enqueue");
 
-        let started = Instant::now();
         assert_eq!(
             tx.wait_for_room(Priority::Data, block(Duration::from_millis(30))),
             Room::Congested
         );
-        assert!(started.elapsed() >= Duration::from_millis(30), "it waited");
-
-        let waiter = {
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                let started = Instant::now();
-                let room = tx.wait_for_room(Priority::Data, block(Duration::from_secs(10)));
-                (room, started.elapsed())
-            })
-        };
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(rx.try_recv().is_some());
-        assert!(
-            rx.try_recv().is_none(),
-            "the written frame leaves the bound"
+        assert_eq!(
+            waits.taken(),
+            [Some(Duration::from_millis(30))],
+            "it waited"
         );
-        let (room, waited) = waiter.join().expect("waiter");
-        assert_eq!(room, Room::Free);
-        assert!(waited < Duration::from_secs(5), "woken, not timed out");
+
+        let writing = Rc::clone(&writer);
+        waits.meanwhile(move || {
+            let mut rx = writing.borrow_mut();
+            assert!(rx.try_recv().is_some());
+            assert!(
+                rx.try_recv().is_none(),
+                "the written frame leaves the bound"
+            );
+        });
+        assert_eq!(
+            tx.wait_for_room(Priority::Data, block(Duration::from_secs(10))),
+            Room::Free
+        );
+        assert_eq!(
+            waits.taken(),
+            [Some(Duration::from_secs(10))],
+            "woken, not timed out"
+        );
 
         tx.send(Priority::Data, vec![1u8; 4]).expect("enqueue");
-        let waiter = {
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                tx.wait_for_room(Priority::Data, block(Duration::from_secs(10)))
-            })
-        };
-        std::thread::sleep(Duration::from_millis(20));
-        rx.close();
-        assert_eq!(waiter.join().expect("waiter"), Room::Closed);
+        waits.meanwhile(move || writer.borrow_mut().close());
+        assert_eq!(
+            tx.wait_for_room(Priority::Data, block(Duration::from_secs(10))),
+            Room::Closed
+        );
+        assert_eq!(waits.taken(), [Some(Duration::from_secs(10))]);
     }
 
     /// How a test sender asks for room.
@@ -6884,46 +6865,17 @@ mod tests {
         assert_eq!(rest, [1, 2, 3, 4]);
     }
 
-    /// The CPU time a thread of this process has used, in clock ticks, read off
-    /// its own `/proc` entry.
-    #[cfg(all(feature = "runtime-zero-copy", target_os = "linux"))]
-    fn thread_cpu_ticks(tid: u32) -> u64 {
-        let stat = std::fs::read_to_string(format!("/proc/self/task/{tid}/stat"))
-            .expect("the thread's stat");
-        // The command name is parenthesised and may hold spaces; the fields
-        // after it start at the state, which is field 3, so utime and stime
-        // (fields 14 and 15) are the 12th and 13th after the closing bracket.
-        let after = &stat[stat.rfind(')').expect("the comm field ends") + 2..];
-        let field = |n: usize| -> u64 {
-            after
-                .split_whitespace()
-                .nth(n)
-                .and_then(|f| f.parse().ok())
-                .expect("a numeric stat field")
-        };
-        field(11) + field(12)
-    }
-
     /// A sender that needs a slot of a class whose budget is spent WAITS for the
     /// writer, as it waits when the whole pool is spent: it does not poll.
     ///
-    /// The wait used to ask "does ANY class have a slot to take", and the small
-    /// class always did, so a frame that only the large class holds found the
-    /// wait over at once, found no large slot, and went round again: a thread
-    /// spinning at full CPU until the writer happened to free a large slot.
-    /// Measured here as the waiter's own CPU time while it waits, which is
-    /// near nothing parked and most of the interval spinning.
-    #[cfg(all(feature = "runtime-zero-copy", target_os = "linux"))]
+    /// Turned red by a wait that asks "does ANY class have a slot to take", which the small class
+    /// always does: a frame that only the large class holds finds the wait over at once, finds no
+    /// large slot, and goes round again, so the writer's turn, which only a wait gives, never
+    /// comes and the test does not end.
+    #[cfg(feature = "runtime-zero-copy")]
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test reads /proc/thread-self, a host file the interpreter keeps from \
-                  its run"
-    )]
     fn a_lend_for_a_spent_class_parks_instead_of_spinning() {
-        use std::sync::mpsc;
-        use std::time::Duration;
-
+        let waits = Waits::alone();
         let (tx, mut rx) = outbound_channel_datagram_with_capacity([2; Priority::NUM], 1450);
         let past_small = TxPools::datagram().slot_size(0) + 1;
         let mut held = 0;
@@ -6942,41 +6894,13 @@ mod tests {
             tx.tx_class_stats(0).is_some_and(|(_, free, _)| free > 0),
             "CONTROL: the small class still has a slot, which is what fooled the wait"
         );
-
-        let waiter_tx = tx.clone();
-        let (tid_tx, tid_rx) = mpsc::channel();
-        let waiter = std::thread::spawn(move || {
-            let tid = std::fs::read_link("/proc/thread-self")
-                .expect("this thread's proc entry")
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.parse::<u32>().ok())
-                .expect("a tid");
-            tid_tx.send(tid).expect("main is listening");
-            let lend = waiter_tx.lend(Priority::DEFAULT, past_small);
-            let got = lend.is_some();
-            if let Some(lend) = lend {
-                waiter_tx.abort_lend(lend);
-            }
-            got
-        });
-        let tid = tid_rx.recv_timeout(Duration::from_secs(10)).expect("a tid");
-        let start = thread_cpu_ticks(tid);
-        std::thread::sleep(Duration::from_millis(400));
-        let spent = thread_cpu_ticks(tid) - start;
-        assert!(!waiter.is_finished(), "the lend waits for a large slot");
-        // At 100 ticks a second a spinning thread uses about 40 of these.
-        assert!(
-            spent <= 4,
-            "the waiting lend used {spent} ticks of CPU in 400 ms"
-        );
+        assert!(waits.taken().is_empty(), "CONTROL: no lend waited yet");
 
         // The writer takes one large frame and is done with it: the waiter lends.
-        drop(rx.try_recv_wire_tagged().expect("a queued frame").1);
-        assert!(
-            waiter.join().expect("the waiter ends"),
-            "it was lent a slot"
-        );
+        waits.meanwhile(move || drop(rx.try_recv_wire_tagged().expect("a queued frame").1));
+        let lend = tx.lend(Priority::DEFAULT, past_small);
+        assert_eq!(waits.taken(), [None], "one wait, for the writer");
+        tx.abort_lend(lend.expect("it was lent a slot"));
     }
 
     /// The shape an established session gives its link, with or without QoS.

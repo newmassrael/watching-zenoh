@@ -745,7 +745,8 @@ mod tests {
 /// tests by module path (`--lib link_tx_`) runs these too.
 #[cfg(test)]
 mod queue {
-    use std::time::Duration;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     use tokio::io::AsyncWriteExt;
     use wz_session_core::link::RoomWait;
@@ -753,6 +754,7 @@ mod queue {
 
     use super::TxSlotState as SlotState;
     use crate::session_tx_pool_ap::{SLOT_COUNT, SLOT_SIZE};
+    use crate::sync::stand_in::Waits;
     use crate::writer_queue::{
         outbound_channel_pooled, OutboundTx, PooledSendError, Room, WriterHandle,
     };
@@ -1020,43 +1022,34 @@ mod queue {
     /// waiting when the queue closes is told so.
     #[test]
     fn a_sender_past_the_pool_waits_for_the_writer_and_is_released_by_close() {
-        let (tx, mut rx) = outbound_channel_pooled();
+        let waits = Waits::alone();
+        let (tx, rx) = outbound_channel_pooled();
         let big = vec![0xA5u8; SLOT_SIZE / 2 + 1];
         for _ in 0..SLOT_COUNT {
             tx.send_framed(P, &[], &big).expect("queued");
         }
         assert_eq!(free(&tx), 0);
-        // The waiter reports through a channel read with a deadline, so a slot
-        // that never comes home reds this test instead of hanging the lane.
-        let spawn_waiter = |big: Vec<u8>| {
-            let tx = tx.clone();
-            let (done, outcome) = std::sync::mpsc::channel();
-            std::thread::spawn(move || {
-                let _ = done.send(tx.send_framed(P, &[], &big));
-            });
-            outcome
-        };
-        let bound = Duration::from_secs(10);
-        let outcome = spawn_waiter(big.clone());
-        assert!(
-            outcome.recv_timeout(Duration::from_millis(30)).is_err(),
-            "no slot: the sender waits"
-        );
-        let (_, wire) = rx.try_recv_wire_tagged().expect("the writer takes one");
-        drop(wire);
+        let rx = Rc::new(RefCell::new(rx));
+        let writer = Rc::clone(&rx);
+        waits.meanwhile(move || {
+            let (_, wire) = writer
+                .borrow_mut()
+                .try_recv_wire_tagged()
+                .expect("the writer takes one");
+            drop(wire);
+        });
         assert_eq!(
-            outcome
-                .recv_timeout(bound)
-                .expect("released by the slot coming home"),
-            Ok(())
+            tx.send_framed(P, &[], &big),
+            Ok(()),
+            "released by the slot coming home"
         );
+        assert_eq!(waits.taken(), [None], "one wait, without a deadline");
 
-        let outcome = spawn_waiter(big);
-        assert!(outcome.recv_timeout(Duration::from_millis(30)).is_err());
-        rx.close();
+        waits.meanwhile(move || rx.borrow_mut().close());
         assert_eq!(
-            outcome.recv_timeout(bound).expect("released by the close"),
-            Err(PooledSendError::Closed)
+            tx.send_framed(P, &[], &big),
+            Err(PooledSendError::Closed),
+            "released by the close"
         );
     }
 

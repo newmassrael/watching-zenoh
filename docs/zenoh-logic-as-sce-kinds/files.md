@@ -1297,6 +1297,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-tokio/src/stream_link.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/sync.rs` | S4, S5 | |
 | `crates/wz-runtime-tokio/src/sync/lock_order.rs` | S4 | |
+| `crates/wz-runtime-tokio/src/sync/stand_in.rs` | excluded: test | What a test puts in the place of a wait on a condition variable; compiled only under `#[cfg(test)]` (`sync.rs`). |
 | `crates/wz-runtime-tokio/src/test_fixtures.rs` | excluded: test | Fixtures for the crate's own unit tests, compiled only under `#[cfg(test)]` (`lib.rs:437`). |
 | `crates/wz-runtime-tokio/src/tls_config.rs` | S5 | |
 | `crates/wz-runtime-tokio/src/tls_keylog.rs` | S5 | |
