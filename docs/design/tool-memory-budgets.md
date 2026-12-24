@@ -136,7 +136,7 @@ runners and build hosts do not give, and a cgroup holds the programs the tool ru
   every tool when the table changes) held more than its table allows, or failed.
 
 The first three are asked with no selftest run of what a landing changes (`--range`, by
-`land_preflight.py`) and of what a commit stages (`--staged`, Check 18 of the commit hook), so a
+`land_preflight.py`) and of what a commit stages (`--staged`, Check 19 of the commit hook), so a
 tool with no row is refused before anything is built on it.
 
 A run is measured in a child that writes its own peak (`VmHWM`) at exit; the group is read
