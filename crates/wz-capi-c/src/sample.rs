@@ -183,10 +183,7 @@ pub(crate) struct SampleMarshal {
     /// The node at the far end of the link the sample came over, as that link's handshake named
     /// it: `None` for a sample of the session's own and one a program made. Read by a transfer
     /// endpoint's binding, which answers the node a sample came from.
-    #[cfg(all(
-        feature = "transfer-endpoint",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
+    #[cfg(feature = "transfer-endpoint")]
     link_peer: Option<wz_session_core::session_zid::SessionZid>,
 }
 
@@ -219,10 +216,7 @@ impl SampleMarshal {
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
             loaned_encoding: z_loaned_encoding_t::null_value(),
-            #[cfg(all(
-                feature = "transfer-endpoint",
-                not(feature = "zenoh-c-no-unstable-api")
-            ))]
+            #[cfg(feature = "transfer-endpoint")]
             link_peer: None,
         }
     }
@@ -285,10 +279,7 @@ impl SampleMarshal {
     /// [`Self::release`] runs before `view`'s borrow ends: until then the marshal reads it.
     unsafe fn reload(&mut self, view: &SampleRef<'_>) {
         self.loaned_keyexpr = z_loaned_keyexpr_t::alias(view.keyexpr);
-        #[cfg(all(
-            feature = "transfer-endpoint",
-            not(feature = "zenoh-c-no-unstable-api")
-        ))]
+        #[cfg(feature = "transfer-endpoint")]
         {
             self.link_peer = view.link_peer;
         }
@@ -448,10 +439,7 @@ unsafe fn marshal<'a>(this_: *const z_loaned_sample_t) -> Option<&'a SampleMarsh
 ///
 /// # Safety
 /// As [`marshal`].
-#[cfg(all(
-    feature = "transfer-endpoint",
-    not(feature = "zenoh-c-no-unstable-api")
-))]
+#[cfg(feature = "transfer-endpoint")]
 pub(crate) unsafe fn link_peer(
     this_: *const z_loaned_sample_t,
 ) -> Option<wz_session_core::session_zid::SessionZid> {
@@ -1433,10 +1421,7 @@ impl SampleMarshal {
             loaned_payload: z_loaned_bytes_t::null_value(),
             loaned_attachment: z_loaned_bytes_t::null_value(),
             loaned_encoding: z_loaned_encoding_t::null_value(),
-            #[cfg(all(
-                feature = "transfer-endpoint",
-                not(feature = "zenoh-c-no-unstable-api")
-            ))]
+            #[cfg(feature = "transfer-endpoint")]
             link_peer: self.link_peer,
         })
     }

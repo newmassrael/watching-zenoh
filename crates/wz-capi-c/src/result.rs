@@ -54,6 +54,20 @@ pub fn publish_refusal(why: wz_capi_port::FanoutError) -> ZResult {
     }
 }
 
+/// What the engine's refusal to watch the session's transports is answered with: the error zenoh-c
+/// declares a listener of them on a closed session with, and `Z_EUNAVAILABLE` for an engine that
+/// has no room for another watcher, as the other declares of this ABI answer.
+#[cfg(any(
+    feature = "transfer-endpoint",
+    not(feature = "zenoh-c-no-unstable-api")
+))]
+pub(crate) fn watch_refusal(refusal: wz_capi_port::Refusal) -> ZResult {
+    match refusal {
+        wz_capi_port::Refusal::Closed => Z_EGENERIC,
+        _ => Z_EUNAVAILABLE,
+    }
+}
+
 /// Success (`Z_OK`).
 pub const Z_OK: ZResult = 0;
 /// An argument was invalid (`Z_EINVAL`).
@@ -175,6 +189,20 @@ pub const Z_EGENERIC: ZResult = i8::MIN;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A watch refused on a closed session is told apart from one an engine has no room for.
+    #[cfg(any(
+        feature = "transfer-endpoint",
+        not(feature = "zenoh-c-no-unstable-api")
+    ))]
+    #[test]
+    fn a_refused_watch_is_answered_by_its_cause() {
+        assert_eq!(watch_refusal(wz_capi_port::Refusal::Closed), Z_EGENERIC);
+        assert_eq!(
+            watch_refusal(wz_capi_port::Refusal::TableFull),
+            Z_EUNAVAILABLE
+        );
+    }
 
     /// The codes must not collide with each other, and `Z_OK` must be the only
     /// non-negative one — a C caller's `< 0` test is the whole contract.

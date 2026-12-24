@@ -98,7 +98,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// `interest_id` of face `face`, to that get, as a peer's reply is handed
     /// (`Self::hand_reply`): admitted to the snapshot's row under the lock, and handed to its
     /// callback by the call that admission began once the lock is let go of.
+    // Out of line, as `Self::hand_peer_token` is.
     #[cfg(feature = "liveliness-get")]
+    #[inline(never)]
     pub(super) fn hand_token(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
