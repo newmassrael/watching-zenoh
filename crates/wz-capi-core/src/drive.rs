@@ -4230,6 +4230,30 @@ impl ResolvedGroup {
     }
 }
 
+/// Whether the links of `joins` keep each datagram to its own group, which those of one port do
+/// over the host's sockets where the host tells a datagram's destination; the groups they could
+/// not tell apart are refused, and named in the log.
+#[cfg(feature = "multicast-transport")]
+fn groups_told_apart(joins: &[GroupJoin]) -> Result<(), OpenError> {
+    let tells_apart = wz_runtime_tokio::UdpDriver::GROUP_LINKS_TELL_DESTINATION;
+    let Some(shared) = wz_capi_port::group::first_not_told_apart(joins, tells_apart) else {
+        return Ok(());
+    };
+    log_open_failure(
+        &format!(
+            "group {}",
+            joins
+                .get(shared.row)
+                .map_or("", |join| join.endpoint.as_str())
+        ),
+        &format_args!(
+            "the port {} of group {} is stated again",
+            shared.port, shared.with
+        ),
+    );
+    Err(OpenError::GroupsNotToldApart)
+}
+
 /// Open-debt item 913 — join the session's groups, then run `role` beside them, on the
 /// thread that runs the session's callbacks.
 ///
@@ -4255,23 +4279,8 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
         role.await;
         return;
     }
-    // A group link over the host's sockets keeps its own group's datagrams by their destination
-    // where the host tells it.
-    let tells_apart = wz_runtime_tokio::UdpDriver::GROUP_LINKS_TELL_DESTINATION;
-    if let Some(shared) = wz_capi_port::group::first_not_told_apart(&joins, tells_apart) {
-        log_open_failure(
-            &format!(
-                "group {}",
-                joins
-                    .get(shared.row)
-                    .map_or("", |join| join.endpoint.as_str())
-            ),
-            &format_args!(
-                "the port {} of group {} is stated again",
-                shared.port, shared.with
-            ),
-        );
-        let _ = opened.send(Err(OpenError::GroupsNotToldApart));
+    if let Err(refused) = groups_told_apart(&joins) {
+        let _ = opened.send(Err(refused));
         return;
     }
     let Some(groups) = joins
@@ -5659,89 +5668,161 @@ mod tests {
         assert_eq!(minted_zids([0u8; ZID_LENGTH]), None);
     }
 
-    /// Decision D4 on the C ABI: a scouted open is made for the node the Hello named, so a
-    /// locator another node answers closes at its InitAck, with INVALID and no OpenSyn, and the
-    /// open is `LinkFailed`; the same far end, dialled for the node it is, gets the OpenSyn. The
-    /// far end answers every InitSyn with an InitAck from `FIXTURE_LISTENER_ZID` and reports the
-    /// first frame the dialler sends after it.
-    #[cfg(feature = "node-scouting")]
-    fn scouted_open_for(expected: &[u8]) -> (Result<(), OpenError>, Vec<u8>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use wz_session_wire_fixtures::craft_initack_wire_with_caps;
+    /// What a far end does next, in the order of its script ([`dialled`]).
+    enum Far {
+        /// Reads one message of the dialler's.
+        Hears,
+        /// Writes one message.
+        Says(Vec<u8>),
+        /// Lets this much of the dialler's time pass.
+        LetsPass(Duration),
+        /// Lets the link go.
+        HangsUp,
+    }
 
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+    /// The InitAck of the node `FIXTURE_LISTENER_ZID`: the dialler's resolutions (2 and 2) and
+    /// batch, answered unchanged, so nothing but the zid can refuse it.
+    fn init_ack() -> Far {
+        Far::Says(wz_session_wire_fixtures::craft_initack_wire_with_caps(
+            &[0xC0, 0x01],
+            2 | (2 << 2),
+            1024,
+        ))
+    }
+
+    /// A Close of the link that carries `MAX_LINKS`, as a node sends that refuses the link at the
+    /// dialler's zid.
+    fn max_links() -> Far {
+        Far::Says(vec![
+            wz_codecs::wire_const::T_MID_CLOSE,
+            wz_session_core::close_reason::CloseReason::MaxLinks as u8,
+        ])
+    }
+
+    /// A dialler of the stream endpoint `endpoint`, as a session of `whatami` holds one.
+    fn dialler(
+        whatami: WhatAmI,
+        endpoint: &str,
+        open_timeout: Duration,
+        admission: Option<Arc<dyn wz_session_core::link_admission::LinkAdmission>>,
+    ) -> Dialer {
+        let dial_cfg = dial_config(&CapiTlsConfig::default(), endpoint).expect("dial config");
+        Dialer {
+            dial_cfgs: vec![(endpoint.to_owned(), dial_cfg)],
+            open_timeout,
+            params: init_params(
+                whatami,
+                [0xC1; 4].into(),
+                LinkConf {
+                    tx: LinkTx {
+                        queue: TxQueueConf::of_snapshot(
+                            &SessionPolicy::defaults(),
+                            &wz_session_core::limits::SessionLimits::BUILD,
+                        ),
+                        batch_size: 1024,
+                        lease_ms: DEFAULT_LEASE_MS,
+                        keep_alive: KeepAliveConf::default(),
+                        sn_resolution: SnResolution::default(),
+                    },
+                    rx: LinkRxConf::default(),
+                    accept: AcceptBounds::default(),
+                    policy: SessionPolicy::of_original(wz_session_core::policy::Original::ZenohC),
+                    limits: SessionLimits::BUILD,
+                },
+            )
+            .expect("entropy"),
+            offer: SessionOffer::universal(),
+            clock: TokioTime::new(),
+            #[cfg(feature = "node-scouting")]
+            tls: CapiTlsConfig::default(),
+            #[cfg(feature = "node-scouting")]
+            layer: LinkDefaults::default(),
+            #[cfg(feature = "node-scouting")]
+            keepalive: TcpKeepalive::default(),
+            auth: None,
+            #[cfg(feature = "routing-namespace")]
+            namespace: None,
+            admission,
+        }
+    }
+
+    /// What `dial` of a far end that goes by `script` came to, and the messages the far end heard.
+    ///
+    /// The link is the host's loopback, whose two ends take turns: each reads what the other
+    /// wrote. The dialler's clock stands still but where the script lets time pass, so an open
+    /// runs out of time by the script and never by how long the host took. The far end holds the
+    /// link until `dial` is over, unless the script hangs up.
+    fn dialled<T>(script: Vec<Far>, dial: impl AsyncFnOnce(String) -> T) -> (T, Vec<Vec<u8>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
+            .start_paused(true)
             .build()
             .expect("a runtime");
         rt.block_on(async {
+            // A paused clock moves on by itself while the runtime is idle, which it is while a
+            // message is on its way; it does not while a blocking task runs.
+            let (run_on, held) = mpsc::channel::<()>();
+            let clock = tokio::task::spawn_blocking(move || held.recv());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
                 .await
                 .expect("bind");
-            let addr = listener.local_addr().expect("local_addr");
-            let far_end = tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.expect("accept");
-                let mut len = [0u8; 2];
-                stream.read_exact(&mut len).await.expect("read prefix");
-                let mut body = vec![0u8; u16::from_le_bytes(len) as usize];
-                stream.read_exact(&mut body).await.expect("read InitSyn");
-                // The dialler's resolutions (2 and 2) and batch, answered unchanged: nothing
-                // but the zid can refuse this InitAck.
-                let init_ack = craft_initack_wire_with_caps(&[0xC0, 0x01], 2 | (2 << 2), 1024);
-                let mut wire = (init_ack.len() as u16).to_le_bytes().to_vec();
-                wire.extend_from_slice(&init_ack);
-                stream.write_all(&wire).await.expect("write InitAck");
-                stream.read_exact(&mut len).await.expect("read next prefix");
-                let mut next = vec![0u8; u16::from_le_bytes(len) as usize];
-                stream.read_exact(&mut next).await.expect("read next frame");
-                next
-            });
-            let dialer = Dialer {
-                dial_cfgs: Vec::new(),
-                open_timeout: wz_runtime_tokio::session_open::OPEN_TIMEOUT,
-                params: init_params(
-                    WhatAmI::Client,
-                    [0xC1; 4].into(),
-                    LinkConf {
-                        tx: LinkTx {
-                            queue: TxQueueConf::of_snapshot(
-                                &SessionPolicy::defaults(),
-                                &wz_session_core::limits::SessionLimits::BUILD,
-                            ),
-                            batch_size: 1024,
-                            lease_ms: DEFAULT_LEASE_MS,
-                            keep_alive: KeepAliveConf::default(),
-                            sn_resolution: SnResolution::default(),
-                        },
-                        rx: LinkRxConf::default(),
-                        accept: AcceptBounds::default(),
-                        policy: SessionPolicy::of_original(
-                            wz_session_core::policy::Original::ZenohC,
-                        ),
-                        limits: SessionLimits::BUILD,
-                    },
-                )
-                .expect("entropy"),
-                offer: SessionOffer::universal(),
-                clock: TokioTime::new(),
-                tls: CapiTlsConfig::default(),
-                layer: LinkDefaults::default(),
-                keepalive: TcpKeepalive::default(),
-                auth: None,
-                #[cfg(feature = "routing-namespace")]
-                namespace: None,
-                admission: None,
+            let endpoint = format!("tcp/{}", listener.local_addr().expect("local_addr"));
+            let far_end = async move {
+                let (stream, _) = listener.accept().await.expect("accept");
+                let mut link = Some(stream);
+                let mut heard = Vec::new();
+                for step in script {
+                    let stream = link.as_mut().expect("a script ends as it hangs up");
+                    match step {
+                        Far::Hears => {
+                            let mut len = [0u8; 2];
+                            stream
+                                .read_exact(&mut len)
+                                .await
+                                .expect("a message's length");
+                            let mut message = vec![0u8; u16::from_le_bytes(len) as usize];
+                            stream.read_exact(&mut message).await.expect("a message");
+                            heard.push(message);
+                        }
+                        Far::Says(message) => {
+                            let mut wire = (message.len() as u16).to_le_bytes().to_vec();
+                            wire.extend_from_slice(&message);
+                            stream.write_all(&wire).await.expect("write a message");
+                        }
+                        Far::LetsPass(time) => tokio::time::advance(time).await,
+                        Far::HangsUp => link = None,
+                    }
+                }
+                (heard, link)
             };
-            let opened = dialer
-                .open_scouted(&format!("tcp/{addr}"), expected)
-                .await
-                .map(|_| ());
-            let next = tokio::time::timeout(std::time::Duration::from_secs(5), far_end)
-                .await
-                .expect("the dialler sent a frame after the InitAck")
-                .expect("the far end ran");
-            (opened, next)
+            let (came, (heard, link)) = tokio::join!(dial(endpoint), far_end);
+            drop(link);
+            drop(run_on);
+            let _ = clock.await;
+            (came, heard)
         })
+    }
+
+    /// Decision D4 on the C ABI: a scouted open is made for the node the Hello named, so a
+    /// locator another node answers closes at its InitAck, with INVALID and no OpenSyn, and the
+    /// open is `LinkFailed`; the same far end, dialled for the node it is, gets the OpenSyn. The
+    /// far end answers every InitSyn with an InitAck from `FIXTURE_LISTENER_ZID`, and what is read
+    /// beside the open is the first message the dialler sends after it.
+    #[cfg(feature = "node-scouting")]
+    fn scouted_open_for(expected: &[u8]) -> (Result<(), OpenError>, Vec<u8>) {
+        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        let (opened, heard) = dialled(
+            vec![Far::Hears, init_ack(), Far::Hears, Far::HangsUp],
+            async |endpoint| {
+                dialler(WhatAmI::Client, &endpoint, bound, None)
+                    .open_scouted(&endpoint, expected)
+                    .await
+                    .map(drop)
+            },
+        );
+        (opened, heard[1].clone())
     }
 
     #[cfg(feature = "node-scouting")]
@@ -5754,7 +5835,7 @@ mod tests {
         assert_eq!(
             next.first().map(|h| h & 0x1f),
             Some(T_MID_CLOSE),
-            "the frame after the InitAck is a Close, not an OpenSyn: {next:02x?}"
+            "the message after the InitAck is a Close, not an OpenSyn: {next:02x?}"
         );
         assert_eq!(
             next.get(1).copied(),
@@ -5773,125 +5854,35 @@ mod tests {
         assert_eq!(
             next.first().map(|h| h & 0x1f),
             Some(T_MID_OPEN),
-            "the frame after the InitAck is the OpenSyn: {next:02x?}"
+            "the message after the InitAck is the OpenSyn: {next:02x?}"
         );
     }
 
-    /// What the far end of [`a_client_dials_a_far_end_that`] does once it has read the dialler's
-    /// InitSyn.
-    #[derive(Clone, Copy)]
-    enum FarEnd {
-        /// Answers the handshake: an InitAck, and an OpenAck to the OpenSyn.
-        Opens,
-        /// Closes the link with `MAX_LINKS` where its InitAck should come, as a node that refuses
-        /// the link at the dialler's zid does.
-        Refuses,
-        /// Lets the link go and answers nothing.
-        HangsUp,
-        /// Holds the link and answers nothing.
-        IsSilent,
+    /// A client's dial of a far end that goes by `script`, opened as a client's connect opens each
+    /// endpoint (`Dialer::open`).
+    fn a_client_dials(script: Vec<Far>) -> Result<(), OpenError> {
+        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        dialled(script, async |endpoint| {
+            dialler(WhatAmI::Client, &endpoint, bound, None)
+                .open(&endpoint)
+                .await
+                .map(drop)
+        })
+        .0
     }
 
-    /// A client's dial of a far end that does `far`, opened as a client's connect opens each
-    /// endpoint (`Dialer::open`), within `open_timeout`.
-    fn a_client_dials_a_far_end_that(far: FarEnd, open_timeout: Duration) -> Result<(), OpenError> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::TcpStream;
-        use wz_session_wire_fixtures::{craft_initack_wire_with_caps, craft_openack_wire};
-
-        async fn send(stream: &mut TcpStream, message: &[u8]) {
-            let mut wire = (message.len() as u16).to_le_bytes().to_vec();
-            wire.extend_from_slice(message);
-            stream.write_all(&wire).await.expect("write a message");
-        }
-        async fn take(stream: &mut TcpStream) {
-            let mut len = [0u8; 2];
-            stream.read_exact(&mut len).await.expect("read a prefix");
-            let mut body = vec![0u8; u16::from_le_bytes(len) as usize];
-            stream.read_exact(&mut body).await.expect("read a message");
-        }
-
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        rt.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("bind");
-            let endpoint = format!("tcp/{}", listener.local_addr().expect("local_addr"));
-            let far_end = tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.expect("accept");
-                take(&mut stream).await;
-                match far {
-                    FarEnd::Opens => {
-                        // The dialler's resolutions (2 and 2) and batch, answered unchanged.
-                        let init_ack =
-                            craft_initack_wire_with_caps(&[0xC0, 0x01], 2 | (2 << 2), 1024);
-                        send(&mut stream, &init_ack).await;
-                        take(&mut stream).await;
-                        send(&mut stream, &craft_openack_wire(0)).await;
-                    }
-                    FarEnd::Refuses => {
-                        let close = [
-                            wz_codecs::wire_const::T_MID_CLOSE,
-                            wz_session_core::close_reason::CloseReason::MaxLinks as u8,
-                        ];
-                        send(&mut stream, &close).await;
-                    }
-                    FarEnd::HangsUp => return,
-                    FarEnd::IsSilent => {}
-                }
-                // Held until the dialler lets it go, so the dialler reads what was said and no
-                // loss of the link.
-                let mut rest = Vec::new();
-                let _ = stream.read_to_end(&mut rest).await;
-            });
-            let dial_cfg = dial_config(&CapiTlsConfig::default(), &endpoint).expect("dial config");
-            let dialer = Dialer {
-                dial_cfgs: vec![(endpoint.clone(), dial_cfg)],
-                open_timeout,
-                params: init_params(
-                    WhatAmI::Client,
-                    [0xC1; 4].into(),
-                    LinkConf {
-                        tx: LinkTx {
-                            queue: TxQueueConf::of_snapshot(
-                                &SessionPolicy::defaults(),
-                                &wz_session_core::limits::SessionLimits::BUILD,
-                            ),
-                            batch_size: 1024,
-                            lease_ms: DEFAULT_LEASE_MS,
-                            keep_alive: KeepAliveConf::default(),
-                            sn_resolution: SnResolution::default(),
-                        },
-                        rx: LinkRxConf::default(),
-                        accept: AcceptBounds::default(),
-                        policy: SessionPolicy::of_original(
-                            wz_session_core::policy::Original::ZenohC,
-                        ),
-                        limits: SessionLimits::BUILD,
-                    },
-                )
-                .expect("entropy"),
-                offer: SessionOffer::universal(),
-                clock: TokioTime::new(),
-                #[cfg(feature = "node-scouting")]
-                tls: CapiTlsConfig::default(),
-                #[cfg(feature = "node-scouting")]
-                layer: LinkDefaults::default(),
-                #[cfg(feature = "node-scouting")]
-                keepalive: TcpKeepalive::default(),
-                auth: None,
-                #[cfg(feature = "routing-namespace")]
-                namespace: None,
-                admission: None,
-            };
-            let opened = dialer.open(&endpoint).await.map(drop);
-            far_end.abort();
-            opened
-        })
+    /// The CONTROL of the two dials below: the far end that answers the handshake opens.
+    fn a_far_end_that_answers_opens() {
+        assert_eq!(
+            a_client_dials(vec![
+                Far::Hears,
+                init_ack(),
+                Far::Hears,
+                Far::Says(wz_session_wire_fixtures::craft_openack_wire(0)),
+            ]),
+            Ok(()),
+            "a far end that answers the handshake opens"
+        );
     }
 
     /// A dial the far end refuses with a Close where its InitAck should come is a handshake
@@ -5902,14 +5893,9 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_dial_the_far_end_refuses_is_a_handshake_answered_out_of_step() {
-        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        a_far_end_that_answers_opens();
         assert_eq!(
-            a_client_dials_a_far_end_that(FarEnd::Opens, bound),
-            Ok(()),
-            "a far end that answers the handshake opens"
-        );
-        assert_eq!(
-            a_client_dials_a_far_end_that(FarEnd::Refuses, bound),
+            a_client_dials(vec![Far::Hears, max_links()]),
             Err(OpenError::HandshakeFailed(HandshakeFailure::Unexpected))
         );
     }
@@ -5920,49 +5906,55 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_dial_whose_far_end_lets_the_link_go_is_a_lost_handshake() {
-        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        a_far_end_that_answers_opens();
         assert_eq!(
-            a_client_dials_a_far_end_that(FarEnd::Opens, bound),
-            Ok(()),
-            "a far end that answers the handshake opens"
-        );
-        assert_eq!(
-            a_client_dials_a_far_end_that(FarEnd::HangsUp, bound),
+            a_client_dials(vec![Far::Hears, Far::HangsUp]),
             Err(OpenError::HandshakeFailed(HandshakeFailure::LinkLost))
         );
     }
 
     /// A dial whose far end holds the link and answers nothing is a handshake out of time once
-    /// the open's bound runs out, the dial itself having opened. Turned red by the bound's end
-    /// after the dial read as `DriveFailed` or as a link that did not open
+    /// the open's bound runs out, the dial itself having opened, and not before. Turned red by
+    /// the bound's end after the dial read as `DriveFailed` or as a link that did not open
     /// (`Dialer::open_with`), or by the handshake's own bound folded into `DriveFailed`.
     #[test]
     #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_dial_the_far_end_leaves_unanswered_is_a_handshake_out_of_time() {
-        let bound = Duration::from_millis(300);
+        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        let short_of_it = bound - Duration::from_secs(1);
         assert_eq!(
-            a_client_dials_a_far_end_that(FarEnd::Opens, bound),
+            a_client_dials(vec![
+                Far::Hears,
+                Far::LetsPass(short_of_it),
+                init_ack(),
+                Far::Hears,
+                Far::Says(wz_session_wire_fixtures::craft_openack_wire(0)),
+            ]),
             Ok(()),
-            "a far end that answers the handshake opens within the same bound"
+            "CONTROL: a far end that answers within the bound opens"
         );
         assert_eq!(
-            a_client_dials_a_far_end_that(FarEnd::IsSilent, bound),
+            a_client_dials(vec![
+                Far::Hears,
+                Far::LetsPass(bound + Duration::from_secs(1)),
+            ]),
             Err(OpenError::HandshakeFailed(HandshakeFailure::TimedOut))
         );
     }
 
-    /// An admission that refuses every link at the zid, as a node does that holds, or prefers,
-    /// another link to the node on the other end.
+    /// An admission that answers every link at the zid with its one word: a node's that holds, or
+    /// prefers, another link to the node on the other end refuses each (`false`), and one's that
+    /// holds no other admits each.
     #[cfg(feature = "peer")]
-    struct RefusesEveryLink;
+    struct AnswersEveryLink(bool);
 
     #[cfg(feature = "peer")]
-    impl wz_session_core::link_admission::LinkAdmission for RefusesEveryLink {
+    impl wz_session_core::link_admission::LinkAdmission for AnswersEveryLink {
         fn open(&self, _dialled: bool) -> u64 {
             1
         }
         fn reserve(&self, _token: u64, _remote_zid: &[u8]) -> bool {
-            false
+            self.0
         }
         fn confirm(&self, _token: u64) -> bool {
             true
@@ -5970,119 +5962,20 @@ mod tests {
         fn release(&self, _token: u64) {}
     }
 
-    /// An admission that admits every link, as a node's does that holds no other link to the node
-    /// on the other end.
+    /// A peer's dial of a far end that goes by `script`, opened as the first walk of a node's
+    /// connect endpoints opens it with `admission` installed on its link: whether it opened, or is
+    /// held by another link (`Ok(false)`), and what the far end heard.
     #[cfg(feature = "peer")]
-    struct AdmitsEveryLink;
-
-    #[cfg(feature = "peer")]
-    impl wz_session_core::link_admission::LinkAdmission for AdmitsEveryLink {
-        fn open(&self, _dialled: bool) -> u64 {
-            1
-        }
-        fn reserve(&self, _token: u64, _remote_zid: &[u8]) -> bool {
-            true
-        }
-        fn confirm(&self, _token: u64) -> bool {
-            true
-        }
-        fn release(&self, _token: u64) {}
-    }
-
-    /// A dial whose far end answers the InitAck and then closes the link with `MAX_LINKS` where
-    /// the OpenAck should come, opened as the first walk of a node's connect endpoints opens it
-    /// with `admission` installed on its link: whether it is held by another link (`Ok(false)`).
-    #[cfg(feature = "peer")]
-    fn a_dial_the_peer_refuses_with_max_links(
+    fn a_peer_dials(
+        script: Vec<Far>,
         admission: Option<Arc<dyn wz_session_core::link_admission::LinkAdmission>>,
-    ) -> Result<bool, OpenError> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use wz_session_wire_fixtures::craft_initack_wire_with_caps;
-
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        rt.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("bind");
-            let endpoint = format!("tcp/{}", listener.local_addr().expect("local_addr"));
-            let far_end = tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.expect("accept");
-                let mut len = [0u8; 2];
-                stream.read_exact(&mut len).await.expect("read prefix");
-                let mut body = vec![0u8; u16::from_le_bytes(len) as usize];
-                stream.read_exact(&mut body).await.expect("read InitSyn");
-                let init_ack = craft_initack_wire_with_caps(&[0xC0, 0x01], 2 | (2 << 2), 1024);
-                let mut wire = (init_ack.len() as u16).to_le_bytes().to_vec();
-                wire.extend_from_slice(&init_ack);
-                stream.write_all(&wire).await.expect("write InitAck");
-                stream
-                    .read_exact(&mut len)
-                    .await
-                    .expect("read OpenSyn prefix");
-                let mut open_syn = vec![0u8; u16::from_le_bytes(len) as usize];
-                stream
-                    .read_exact(&mut open_syn)
-                    .await
-                    .expect("read OpenSyn");
-                // A Close of the link, reason MAX_LINKS, where the OpenAck should be.
-                let close = [
-                    wz_codecs::wire_const::T_MID_CLOSE,
-                    wz_session_core::close_reason::CloseReason::MaxLinks as u8,
-                ];
-                let mut wire = (close.len() as u16).to_le_bytes().to_vec();
-                wire.extend_from_slice(&close);
-                stream.write_all(&wire).await.expect("write Close");
-            });
-            let dial_cfg = dial_config(&CapiTlsConfig::default(), &endpoint).expect("dial config");
-            let dialer = Dialer {
-                dial_cfgs: vec![(endpoint.clone(), dial_cfg)],
-                open_timeout: wz_runtime_tokio::session_open::OPEN_TIMEOUT,
-                params: init_params(
-                    WhatAmI::Peer,
-                    [0xC1; 4].into(),
-                    LinkConf {
-                        tx: LinkTx {
-                            queue: TxQueueConf::of_snapshot(
-                                &SessionPolicy::defaults(),
-                                &wz_session_core::limits::SessionLimits::BUILD,
-                            ),
-                            batch_size: 1024,
-                            lease_ms: DEFAULT_LEASE_MS,
-                            keep_alive: KeepAliveConf::default(),
-                            sn_resolution: SnResolution::default(),
-                        },
-                        rx: LinkRxConf::default(),
-                        accept: AcceptBounds::default(),
-                        policy: SessionPolicy::of_original(
-                            wz_session_core::policy::Original::ZenohC,
-                        ),
-                        limits: SessionLimits::BUILD,
-                    },
-                )
-                .expect("entropy"),
-                offer: SessionOffer::universal(),
-                clock: TokioTime::new(),
-                #[cfg(feature = "node-scouting")]
-                tls: CapiTlsConfig::default(),
-                #[cfg(feature = "node-scouting")]
-                layer: LinkDefaults::default(),
-                #[cfg(feature = "node-scouting")]
-                keepalive: TcpKeepalive::default(),
-                auth: None,
-                #[cfg(feature = "routing-namespace")]
-                namespace: None,
-                admission,
-            };
-            let held = dialer
+    ) -> (Result<bool, OpenError>, Vec<Vec<u8>>) {
+        let bound = wz_runtime_tokio::session_open::OPEN_TIMEOUT;
+        dialled(script, async |endpoint| {
+            dialler(WhatAmI::Peer, &endpoint, bound, admission)
                 .open_or_held(&endpoint)
                 .await
-                .map(|opened| opened.is_some());
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(5), far_end).await;
-            held
+                .map(|opened| opened.is_some())
         })
     }
 
@@ -6095,13 +5988,14 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_link_the_peer_refuses_with_max_links_is_not_a_connect_that_failed() {
+        let refused = || vec![Far::Hears, init_ack(), Far::Hears, max_links()];
         assert_eq!(
-            a_dial_the_peer_refuses_with_max_links(Some(Arc::new(AdmitsEveryLink))),
+            a_peer_dials(refused(), Some(Arc::new(AnswersEveryLink(true)))).0,
             Ok(false),
             "a link the peer closed with MAX_LINKS is held by another, not failed"
         );
         assert!(
-            a_dial_the_peer_refuses_with_max_links(None).is_err(),
+            a_peer_dials(refused(), None).0.is_err(),
             "a link no admission holds takes the peer's MAX_LINKS as a connect that failed"
         );
     }
@@ -6114,94 +6008,21 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_link_the_node_refuses_is_not_a_connect_that_failed() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use wz_codecs::wire_const::T_MID_CLOSE;
-        use wz_session_wire_fixtures::craft_initack_wire_with_caps;
-
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        let (held, next) = rt.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                .await
-                .expect("bind");
-            let endpoint = format!("tcp/{}", listener.local_addr().expect("local_addr"));
-            let far_end = tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.expect("accept");
-                let mut len = [0u8; 2];
-                stream.read_exact(&mut len).await.expect("read prefix");
-                let mut body = vec![0u8; u16::from_le_bytes(len) as usize];
-                stream.read_exact(&mut body).await.expect("read InitSyn");
-                let init_ack = craft_initack_wire_with_caps(&[0xC0, 0x01], 2 | (2 << 2), 1024);
-                let mut wire = (init_ack.len() as u16).to_le_bytes().to_vec();
-                wire.extend_from_slice(&init_ack);
-                stream.write_all(&wire).await.expect("write InitAck");
-                stream.read_exact(&mut len).await.expect("read next prefix");
-                let mut next = vec![0u8; u16::from_le_bytes(len) as usize];
-                stream.read_exact(&mut next).await.expect("read next frame");
-                next
-            });
-            let dial_cfg = dial_config(&CapiTlsConfig::default(), &endpoint).expect("dial config");
-            let dialer = Dialer {
-                dial_cfgs: vec![(endpoint.clone(), dial_cfg)],
-                open_timeout: wz_runtime_tokio::session_open::OPEN_TIMEOUT,
-                params: init_params(
-                    WhatAmI::Peer,
-                    [0xC1; 4].into(),
-                    LinkConf {
-                        tx: LinkTx {
-                            queue: TxQueueConf::of_snapshot(
-                                &SessionPolicy::defaults(),
-                                &wz_session_core::limits::SessionLimits::BUILD,
-                            ),
-                            batch_size: 1024,
-                            lease_ms: DEFAULT_LEASE_MS,
-                            keep_alive: KeepAliveConf::default(),
-                            sn_resolution: SnResolution::default(),
-                        },
-                        rx: LinkRxConf::default(),
-                        accept: AcceptBounds::default(),
-                        policy: SessionPolicy::of_original(
-                            wz_session_core::policy::Original::ZenohC,
-                        ),
-                        limits: SessionLimits::BUILD,
-                    },
-                )
-                .expect("entropy"),
-                offer: SessionOffer::universal(),
-                clock: TokioTime::new(),
-                #[cfg(feature = "node-scouting")]
-                tls: CapiTlsConfig::default(),
-                #[cfg(feature = "node-scouting")]
-                layer: LinkDefaults::default(),
-                #[cfg(feature = "node-scouting")]
-                keepalive: TcpKeepalive::default(),
-                auth: None,
-                #[cfg(feature = "routing-namespace")]
-                namespace: None,
-                admission: Some(Arc::new(RefusesEveryLink)),
-            };
-            let held = dialer
-                .open_or_held(&endpoint)
-                .await
-                .map(|opened| opened.is_some());
-            let next = tokio::time::timeout(std::time::Duration::from_secs(5), far_end)
-                .await
-                .expect("the dialler sent a frame after the InitAck")
-                .expect("the far end ran");
-            (held, next)
-        });
+        let (held, heard) = a_peer_dials(
+            vec![Far::Hears, init_ack(), Far::Hears],
+            Some(Arc::new(AnswersEveryLink(false))),
+        );
         assert_eq!(
             held,
             Ok(false),
             "a refused link is held by another, not failed"
         );
+        let next = &heard[1];
         assert_eq!(
             next.first().map(|h| h & 0x1f),
             Some(T_MID_CLOSE),
-            "the frame after the InitAck is a Close, not an OpenSyn: {next:02x?}"
+            "the message after the InitAck is a Close, not an OpenSyn: {next:02x?}"
         );
         assert_eq!(
             next.get(1).copied(),
@@ -6316,20 +6137,59 @@ mod tests {
         }
     }
 
-    fn runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("a current-thread runtime")
+    /// A thread's one wait, which the waker of the future it runs ends.
+    struct RunsOne(wz_host_sync::Parker);
+
+    impl std::task::Wake for RunsOne {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
     }
 
-    /// `delay`, then `act`, on a thread of its own: the C thread that starts or
-    /// closes a session the drive thread has stopped polling.
-    fn later(delay_ms: u64, act: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-            act();
-        })
+    /// Run `future` to its end on the calling thread, as the drive thread runs a session's:
+    /// polled, then parked until its waker is called.
+    fn run_to_end<F: Future>(future: F) -> F::Output {
+        let thread = Arc::new(RunsOne(wz_host_sync::Parker::new()));
+        let waker = Waker::from(Arc::clone(&thread));
+        let mut future = std::pin::pin!(future);
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+                return output;
+            }
+            thread.0.park();
+        }
+    }
+
+    /// How many times a future's waker was called.
+    #[derive(Default)]
+    struct Wakes(std::sync::atomic::AtomicUsize);
+
+    impl std::task::Wake for Wakes {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// `held` stands until `release` and is woken by it: polled once it is pending and its waker
+    /// uncalled, and after `release` its waker was called and it is ready.
+    fn is_released_by(held: impl Future<Output = ()>, release: impl FnOnce()) {
+        let wakes = Arc::new(Wakes::default());
+        let waker = Waker::from(Arc::clone(&wakes));
+        let mut held = std::pin::pin!(held);
+        assert!(held
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        assert_eq!(wakes.0.load(Ordering::SeqCst), 0, "nothing woke it yet");
+        release();
+        assert!(
+            wakes.0.load(Ordering::SeqCst) > 0,
+            "the release wakes what it releases"
+        );
+        assert!(held
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_ready());
     }
 
     /// The state pico's `zp_read_task_is_running` reads, through every transition:
@@ -6355,13 +6215,11 @@ mod tests {
     #[test]
     fn a_gate_that_starts_stopped_lets_the_open_through() {
         let gate = Arc::new(ReadGate::new(false));
-        let ran = Arc::new(AtomicBool::new(false));
-        let ran_in = ran.clone();
-        runtime().block_on(Pausable::new(gate.clone(), async move {
-            ran_in.store(true, Ordering::SeqCst)
-        }));
+        let mut open = std::pin::pin!(Pausable::new(gate.clone(), async {}));
         assert!(
-            ran.load(Ordering::SeqCst),
+            open.as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_ready(),
             "the open was held by a stopped gate"
         );
 
@@ -6374,36 +6232,24 @@ mod tests {
         );
     }
 
-    /// A stopped read task is not polled AT ALL, and a start resumes it. The
-    /// future reads the gate on its first poll, so a poll made while stopped
-    /// would record `false`: nothing about timing is asserted.
+    /// A stopped read task is not polled AT ALL, and a start resumes it: the future reads the
+    /// gate on its first poll, so a poll made while stopped records `false`. Turned red by a gate
+    /// that polls the future of a stopped task, or a start that wakes nothing.
     #[test]
     fn a_stopped_read_task_is_not_polled_until_it_is_started() {
         let gate = Arc::new(ReadGate::new(true));
         gate.mark_opened();
         gate.stop().expect("a stop off the drive thread");
-        let running_when_polled = Arc::new(AtomicBool::new(false));
-        let seen = running_when_polled.clone();
-        let inner_gate = gate.clone();
-        let starter = later(150, {
-            let gate = gate.clone();
-            move || gate.start().expect("a start off the drive thread")
+        let ran_as = Arc::new(StdMutex::new(Vec::new()));
+        let task = Pausable::new(gate.clone(), {
+            let (gate, ran_as) = (gate.clone(), ran_as.clone());
+            async move { ran_as.lock().unwrap().push(gate.is_running()) }
         });
-        runtime().block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                Pausable::new(gate.clone(), async move {
-                    seen.store(inner_gate.is_running(), Ordering::SeqCst);
-                }),
-            )
-            .await
-            .expect("a start must resume a stopped read task");
+        is_released_by(task, || {
+            assert!(ran_as.lock().unwrap().is_empty(), "a stopped task ran");
+            gate.start().expect("a start off the drive thread");
         });
-        starter.join().expect("the starter");
-        assert!(
-            running_when_polled.load(Ordering::SeqCst),
-            "the drive was polled while the read task was stopped"
-        );
+        assert_eq!(*ran_as.lock().unwrap(), [true], "it ran once, started");
     }
 
     /// Closing passes a stopped gate. Without it `SessionState::close` would join a
@@ -6414,339 +6260,288 @@ mod tests {
         let gate = Arc::new(ReadGate::new(true));
         gate.mark_opened();
         gate.stop().expect("a stop off the drive thread");
-        let closer = later(150, {
-            let gate = gate.clone();
-            move || gate.close()
-        });
-        runtime().block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                Pausable::new(gate.clone(), async {}),
-            )
-            .await
-            .expect("a close must wake a stopped read task");
-        });
-        closer.join().expect("the closer");
+        is_released_by(Pausable::new(gate.clone(), async {}), || gate.close());
     }
 
     /// The face-level wait: held while stopped, released by a start and by a
     /// close.
     #[test]
     fn a_face_waits_for_the_read_task_and_a_close_releases_it() {
-        let gate = Arc::new(ReadGate::new(false));
-        let rt = runtime();
-        let held = rt.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_millis(100), gate.wait_running()).await
+        let gate = ReadGate::new(false);
+        is_released_by(gate.wait_running(), || {
+            gate.start().expect("a start off the drive thread");
         });
-        assert!(held.is_err(), "a stopped read task must hold the face");
-
-        let starter = later(100, {
-            let gate = gate.clone();
-            move || gate.start().expect("a start off the drive thread")
-        });
-        rt.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(10), gate.wait_running()).await
-        })
-        .expect("a start must release the face");
-        starter.join().expect("the starter");
-
         gate.stop().expect("a stop off the drive thread");
-        let closer = later(100, {
-            let gate = gate.clone();
-            move || gate.close()
-        });
-        rt.block_on(async {
-            tokio::time::timeout(std::time::Duration::from_secs(10), gate.wait_running()).await
-        })
-        .expect("a close must release the face");
-        closer.join().expect("the closer");
+        is_released_by(gate.wait_running(), || gate.close());
     }
 
-    /// Stop the gate from a thread of its own and fail if that does not return in
-    /// five seconds: a stop that never returns is the defect, and it must read as
-    /// a failed test rather than a hung one.
-    fn stop_within_five_seconds(gate: &Arc<ReadGate>) {
-        let (tx, rx) = mpsc::channel();
-        let stopper = gate.clone();
-        std::thread::spawn(move || {
-            stopper.stop().expect("a stop off the drive thread");
-            let _ = tx.send(());
-        });
-        rx.recv_timeout(std::time::Duration::from_secs(5))
-            .expect("a stop did not return within five seconds");
-    }
+    /// The two calls that let what a gate holds go on.
+    const RELEASES: [fn(&ReadGate); 2] = [
+        |gate| gate.start().expect("a start off the drive thread"),
+        ReadGate::close,
+    ];
 
-    /// Spin until `cond` holds, or fail after ten seconds.
-    fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !cond() {
-            assert!(std::time::Instant::now() < deadline, "never saw: {what}");
-            std::thread::sleep(std::time::Duration::from_millis(5));
+    /// A start or a close that lands as a task parks is not lost, in every order of the two: the
+    /// task and the face's wait both go on. Turned red by a park that does not read the gate again
+    /// after its waker is out (`Pausable::poll`, `ReadGate::wait_running`), which leaves the
+    /// thread asleep for good.
+    #[test]
+    fn a_start_or_a_close_as_a_task_parks_reaches_it() {
+        use wz_host_sync::model::{check, scope};
+        for release in RELEASES {
+            check(move || {
+                let gate = Arc::new(ReadGate::new(false));
+                gate.mark_opened();
+                scope(|threads| {
+                    let task = Pausable::new(gate.clone(), async {});
+                    threads.spawn(move || run_to_end(task));
+                    release(&gate);
+                });
+            });
+            check(move || {
+                let gate = ReadGate::new(false);
+                scope(|threads| {
+                    threads.spawn(|| run_to_end(gate.wait_running()));
+                    release(&gate);
+                });
+            });
         }
     }
 
-    /// A stop is synchronous. The drive thread runs a future whose every step
-    /// blocks for a while, as a callback does; the stop is made while one is
-    /// running and must return only when it is over, after which nothing runs
-    /// until a start. A stop that returned at once would leave `in_flight` set.
+    /// What the steps of a gated future leave to read: whether one runs, and how many ended.
+    #[derive(Default)]
+    struct Steps {
+        runs: gate_word::AtomicBool,
+        ended: gate_word::AtomicUsize,
+    }
+
+    impl Steps {
+        /// `count` steps, each a poll of its own, inside which another thread may run, as it may
+        /// while a callback does.
+        async fn take(self: Arc<Self>, count: usize) {
+            for _ in 0..count {
+                self.runs.store(true, Ordering::SeqCst);
+                wz_host_sync::model::switch_point();
+                self.runs.store(false, Ordering::SeqCst);
+                self.ended.fetch_add(1, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+            }
+        }
+
+        /// No step runs now, and none ends before a start: a thread that could take one is let run
+        /// between the two readings.
+        fn stand_still(&self) {
+            assert!(
+                !self.runs.load(Ordering::SeqCst),
+                "the stop returned while a step was still running"
+            );
+            let ended = self.ended.load(Ordering::SeqCst);
+            wz_host_sync::model::switch_point();
+            assert_eq!(
+                self.ended.load(Ordering::SeqCst),
+                ended,
+                "a step ran after the stop returned"
+            );
+        }
+    }
+
+    /// A stop is synchronous. The drive thread runs a future of steps, as callbacks are; a stop
+    /// made at any moment of them returns only when none runs, after which none does until a
+    /// start, and the start lets the rest run. In every order of the two threads. Turned red by a
+    /// stop that does not wait for the drive's park, or a gate that polls while stopped.
     #[test]
     fn a_stop_returns_only_when_no_callback_is_running() {
-        let gate = Arc::new(ReadGate::new(true));
-        gate.mark_opened();
-        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let in_flight = Arc::new(AtomicBool::new(false));
-        let done = Arc::new(AtomicBool::new(false));
-        let drive = {
-            let (gate, polls, in_flight, done) =
-                (gate.clone(), polls.clone(), in_flight.clone(), done.clone());
-            std::thread::spawn(move || {
-                runtime().block_on(Pausable::new(gate, async move {
-                    while !done.load(Ordering::SeqCst) {
-                        in_flight.store(true, Ordering::SeqCst);
-                        std::thread::sleep(std::time::Duration::from_millis(40));
-                        polls.fetch_add(1, Ordering::SeqCst);
-                        in_flight.store(false, Ordering::SeqCst);
-                        tokio::task::yield_now().await;
-                    }
-                }));
-            })
-        };
-
-        wait_until("a step in flight", || in_flight.load(Ordering::SeqCst));
-        stop_within_five_seconds(&gate);
-        assert!(
-            !in_flight.load(Ordering::SeqCst),
-            "the stop returned while a step was still running"
-        );
-        let frozen = polls.load(Ordering::SeqCst);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(
-            polls.load(Ordering::SeqCst),
-            frozen,
-            "the drive ran after the stop returned"
-        );
-
-        gate.start().expect("a start off the drive thread");
-        wait_until("the drive to resume", || {
-            polls.load(Ordering::SeqCst) > frozen
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let gate = Arc::new(ReadGate::new(true));
+            gate.mark_opened();
+            let steps = Arc::new(Steps::default());
+            scope(|threads| {
+                let task = Pausable::new(gate.clone(), steps.clone().take(2));
+                threads.spawn(move || run_to_end(task));
+                gate.stop().expect("a stop off the drive thread");
+                steps.stand_still();
+                gate.start().expect("a start off the drive thread");
+            });
+            assert_eq!(steps.ended.load(Ordering::SeqCst), 2, "the drive went on");
         });
-        done.store(true, Ordering::SeqCst);
-        drive.join().expect("the drive thread");
+    }
+
+    /// A stop waits for EVERY gated future of the session, not for one of them: once each
+    /// face is a task of its own, callbacks run on several threads. Two futures on threads
+    /// of their own each take a step; a stop made at any moment of the two returns only when
+    /// neither runs, and none runs after it until a start. Turned red by a stop that returns at
+    /// the first park.
+    #[test]
+    fn a_stop_waits_for_every_gated_task() {
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let gate = Arc::new(ReadGate::new(true));
+            gate.mark_opened();
+            let faces: [Arc<Steps>; 2] = Default::default();
+            scope(|threads| {
+                for steps in &faces {
+                    let task = Pausable::new(gate.clone(), steps.clone().take(1));
+                    threads.spawn(move || run_to_end(task));
+                }
+                gate.stop().expect("a stop off the drive thread");
+                faces.iter().for_each(|steps| steps.stand_still());
+                gate.start().expect("a start off the drive thread");
+            });
+        });
     }
 
     /// Every callback runs on the drive thread, so a stop or a start made there
-    /// would wait for itself: both are refused and change nothing.
+    /// would wait for itself: both are refused and change nothing. Turned red by a stop that waits
+    /// there, which leaves the one thread of the run asleep for good.
     #[test]
     fn a_stop_or_a_start_on_the_drive_thread_is_refused_and_changes_nothing() {
-        let gate = Arc::new(ReadGate::new(true));
-        gate.mark_opened();
-        let (tx, rx) = mpsc::channel();
-        // On a thread of its own: a stop that waited for itself would never return,
-        // and that must read as a failed test rather than a hung one.
-        let gate_in = gate.clone();
-        std::thread::spawn(move || {
-            runtime().block_on(Pausable::new(gate_in.clone(), async move {
-                let stop = gate_in.stop();
-                let start = gate_in.start();
-                let _ = tx.send((stop, start, gate_in.is_running()));
-            }));
+        wz_host_sync::model::simulate(|| {
+            let gate = Arc::new(ReadGate::new(true));
+            gate.mark_opened();
+            let callback = {
+                let gate = gate.clone();
+                async move { (gate.stop(), gate.start(), gate.is_running()) }
+            };
+            assert_eq!(
+                run_to_end(Pausable::new(gate, callback)),
+                (Err(CalledFromReadTask), Err(CalledFromReadTask), true),
+                "a stop and a start on the drive thread must be refused, leaving the task running"
+            );
         });
-        let seen = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("a stop on the drive thread waited for itself");
-        assert_eq!(
-            seen,
-            (Err(CalledFromReadTask), Err(CalledFromReadTask), true),
-            "a stop and a start on the drive thread must be refused, leaving the task running"
-        );
     }
 
     /// A drive thread that is idle -- nothing to read, no timer due, which is where
     /// a session spends nearly all its time -- is woken by the stop and parks, so
-    /// the stop returns. A gate that only set the flag would leave it asleep.
+    /// the stop returns, whether it was made before the drive's first poll, before its open was
+    /// announced, or after. Turned red by a gate that only sets the flag, which leaves the drive
+    /// asleep, or by an announcement that asks no task again (`ReadGate::mark_opened`).
     #[test]
     fn a_stop_reaches_a_drive_that_is_idle() {
-        let gate = Arc::new(ReadGate::new(true));
-        gate.mark_opened();
-        let polled = Arc::new(AtomicBool::new(false));
-        let polled_in = polled.clone();
-        let release = Arc::new(Notify::new());
-        let release_in = release.clone();
-        let drive = {
-            let gate = gate.clone();
-            std::thread::spawn(move || {
-                runtime().block_on(Pausable::new(gate, async move {
-                    polled_in.store(true, Ordering::SeqCst);
-                    release_in.notified().await;
-                }));
-            })
-        };
-        wait_until("the drive's first poll", || polled.load(Ordering::SeqCst));
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let gate = Arc::new(ReadGate::new(true));
+            let closed = Arc::new(Notify::new());
+            scope(|threads| {
+                let role = {
+                    let (gate, closed) = (gate.clone(), closed.clone());
+                    async move {
+                        gate.mark_opened();
+                        closed.notified().await;
+                    }
+                };
+                let task = Pausable::new(gate.clone(), role);
+                threads.spawn(move || run_to_end(task));
+                gate.stop().expect("a stop off the drive thread");
+                gate.start().expect("a start off the drive thread");
+                closed.notify_one();
+            });
+        });
+    }
 
-        stop_within_five_seconds(&gate);
-
-        // Let the drive end, so its thread can be joined.
-        gate.start().expect("a start off the drive thread");
-        release.notify_one();
-        drive.join().expect("the drive thread");
+    /// A start or a close made while a stop waits ends the wait: the drive passes the gate again
+    /// and parks for no stop. In every order of the three threads. Turned red by a start or a
+    /// close that tells no stop (`ReadGate::tell_stops`), which leaves the stop waiting for good.
+    #[test]
+    fn a_start_or_a_close_ends_a_stop_that_waits() {
+        use wz_host_sync::model::{check, scope};
+        for release in RELEASES {
+            check(move || {
+                let gate = Arc::new(ReadGate::new(true));
+                gate.mark_opened();
+                let closed = Arc::new(Notify::new());
+                scope(|threads| {
+                    let role = {
+                        let closed = closed.clone();
+                        async move { closed.notified().await }
+                    };
+                    let task = Pausable::new(gate.clone(), role);
+                    threads.spawn(move || run_to_end(task));
+                    let stop = threads.spawn(|| gate.stop());
+                    release(&gate);
+                    stop.join().expect("a stop off the drive thread");
+                    // The stop may have come last.
+                    release(&gate);
+                    closed.notify_one();
+                });
+            });
+        }
     }
 
     /// A serial node's faces are local tasks polled inside the drive's own poll
     /// ([`Pausable::nested`]). With the drive idle when the stop comes -- the face waiting
     /// for its next frame -- the stop returns, the face does not run until a start, and it
-    /// runs again after one. A face that took a place in the gate never parked here: the
-    /// drive parks before it polls anything inside it, and the stop waited for the face.
+    /// runs again after one. Turned red by a nested face that takes a place in the gate, which
+    /// never parks: the drive parks before it polls anything inside it, and the stop waits for the
+    /// face.
     #[cfg(feature = "peer")]
     #[test]
     fn a_stop_reaches_an_idle_drive_whose_faces_are_nested() {
-        let gate = Arc::new(ReadGate::new(true));
-        gate.mark_opened();
-        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let tick = Arc::new(Notify::new());
-        let done = Arc::new(AtomicBool::new(false));
-        let drive = {
-            let (gate, ticks, tick, done) =
-                (gate.clone(), ticks.clone(), tick.clone(), done.clone());
-            std::thread::spawn(move || {
-                runtime().block_on(Pausable::new(gate.clone(), async move {
-                    let local = tokio::task::LocalSet::new();
-                    local
-                        .run_until(async move {
-                            let face =
-                                tokio::task::spawn_local(Pausable::nested(gate, async move {
-                                    while !done.load(Ordering::SeqCst) {
-                                        tick.notified().await;
-                                        ticks.fetch_add(1, Ordering::SeqCst);
-                                    }
-                                }));
-                            let _ = face.await;
-                        })
-                        .await;
-                }));
-            })
-        };
-        tick.notify_one();
-        wait_until("the face's first tick", || {
-            ticks.load(Ordering::SeqCst) >= 1
+        use wz_host_sync::model::{check, scope, switch_point};
+        check(|| {
+            let gate = Arc::new(ReadGate::new(true));
+            gate.mark_opened();
+            let ticks = Arc::new(gate_word::AtomicUsize::new(0));
+            let done = Arc::new(gate_word::AtomicBool::new(false));
+            let tick = Arc::new(Notify::new());
+            scope(|threads| {
+                let face = Pausable::nested(gate.clone(), {
+                    let (ticks, done, tick) = (ticks.clone(), done.clone(), tick.clone());
+                    async move {
+                        while !done.load(Ordering::SeqCst) {
+                            tick.notified().await;
+                            ticks.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+                let drive = Pausable::new(gate.clone(), face);
+                threads.spawn(move || run_to_end(drive));
+                tick.notify_one();
+                gate.stop().expect("a stop off the drive thread");
+                let frozen = ticks.load(Ordering::SeqCst);
+                tick.notify_one();
+                switch_point();
+                assert_eq!(
+                    ticks.load(Ordering::SeqCst),
+                    frozen,
+                    "a nested face ran after the stop returned"
+                );
+                gate.start().expect("a start off the drive thread");
+                done.store(true, Ordering::SeqCst);
+                tick.notify_one();
+            });
         });
-
-        stop_within_five_seconds(&gate);
-        let frozen = ticks.load(Ordering::SeqCst);
-        tick.notify_one();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert_eq!(
-            ticks.load(Ordering::SeqCst),
-            frozen,
-            "a nested face ran after the stop returned"
-        );
-
-        gate.start().expect("a start off the drive thread");
-        wait_until("the face to resume", || {
-            ticks.load(Ordering::SeqCst) > frozen
-        });
-        done.store(true, Ordering::SeqCst);
-        tick.notify_one();
-        drive.join().expect("the drive thread");
     }
 
     /// A drive that has ended has nobody left to park, so a stop made afterwards
     /// must not wait for it.
     #[test]
     fn a_stop_does_not_wait_for_a_drive_that_is_gone() {
-        let gate = Arc::new(ReadGate::new(true));
-        gate.mark_opened();
-        runtime().block_on(Pausable::new(gate.clone(), async {}));
-        stop_within_five_seconds(&gate);
-    }
-
-    /// A stop waits for EVERY gated future of the session, not for one of them: once each
-    /// face is a task of its own, callbacks run on several threads. Two futures on threads
-    /// of their own are each inside a step that blocks, the second for three times as long
-    /// as the first; the stop made while both are in flight returns only when both are over,
-    /// and after it neither runs until a start.
-    #[test]
-    fn a_stop_waits_for_every_gated_task() {
-        let gate = Arc::new(ReadGate::new(true));
-        gate.mark_opened();
-        let done = Arc::new(AtomicBool::new(false));
-        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let in_flight = [
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        ];
-        let steps_ms = [40u64, 120];
-        let drives: Vec<_> = (0..2)
-            .map(|i| {
-                let (gate, polls, done, in_flight) = (
-                    gate.clone(),
-                    polls.clone(),
-                    done.clone(),
-                    in_flight[i].clone(),
-                );
-                let step = steps_ms[i];
-                std::thread::spawn(move || {
-                    runtime().block_on(Pausable::new(gate, async move {
-                        while !done.load(Ordering::SeqCst) {
-                            in_flight.store(true, Ordering::SeqCst);
-                            std::thread::sleep(std::time::Duration::from_millis(step));
-                            polls.fetch_add(1, Ordering::SeqCst);
-                            in_flight.store(false, Ordering::SeqCst);
-                            tokio::task::yield_now().await;
-                        }
-                    }));
-                })
-            })
-            .collect();
-
-        wait_until("both steps in flight", || {
-            in_flight[0].load(Ordering::SeqCst) && in_flight[1].load(Ordering::SeqCst)
+        wz_host_sync::model::simulate(|| {
+            let gate = Arc::new(ReadGate::new(true));
+            gate.mark_opened();
+            run_to_end(Pausable::new(gate.clone(), async {}));
+            gate.stop().expect("a stop off the drive thread");
         });
-        stop_within_five_seconds(&gate);
-        assert!(
-            !in_flight[0].load(Ordering::SeqCst) && !in_flight[1].load(Ordering::SeqCst),
-            "the stop returned while a step of one of the futures was still running"
-        );
-        let frozen = polls.load(Ordering::SeqCst);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        assert_eq!(
-            polls.load(Ordering::SeqCst),
-            frozen,
-            "a future ran after the stop returned"
-        );
-
-        gate.start().expect("a start off a callback");
-        wait_until("the futures to resume", || {
-            polls.load(Ordering::SeqCst) > frozen
-        });
-        done.store(true, Ordering::SeqCst);
-        for drive in drives {
-            drive.join().expect("a drive thread");
-        }
     }
 
     /// "Inside a callback" is a property of ONE gate: a callback of one session may stop
     /// another session, which waits for that session's futures and not for itself.
     #[test]
     fn a_callback_of_one_session_may_stop_another() {
-        let first = Arc::new(ReadGate::new(true));
-        first.mark_opened();
-        let second = Arc::new(ReadGate::new(true));
-        second.mark_opened();
-        let (tx, rx) = mpsc::channel();
-        let (first_in, second_in) = (first.clone(), second.clone());
-        std::thread::spawn(move || {
-            runtime().block_on(Pausable::new(first_in, async move {
-                let _ = tx.send((second_in.stop(), second_in.is_running()));
-            }));
+        wz_host_sync::model::simulate(|| {
+            let [first, second] = [(); 2].map(|()| {
+                let gate = Arc::new(ReadGate::new(true));
+                gate.mark_opened();
+                gate
+            });
+            let callback = async move { (second.stop(), second.is_running()) };
+            assert_eq!(
+                run_to_end(Pausable::new(first, callback)),
+                (Ok(()), false),
+                "a callback of one session is not a callback of the other"
+            );
         });
-        let seen = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("a stop of another session from a callback did not return");
-        assert_eq!(
-            seen,
-            (Ok(()), false),
-            "a callback of one session is not a callback of the other"
-        );
     }
 
     #[cfg(feature = "peer")]
@@ -6909,39 +6704,27 @@ mod tests {
         ]
     }
 
-    /// Two groups on one port over the host's sockets are refused before any is joined exactly
-    /// where the host tells no destination; where it does, each link keeps its own group's
-    /// datagrams and the open goes on (whether the host then joins the groups is the host's).
-    /// Red when the drive refuses groups its links tell apart, or joins groups they cannot.
+    /// Two groups on one port over the host's sockets are refused, which the drive reads before it
+    /// joins any, exactly where the host tells no destination; where it does, each link keeps its
+    /// own group's datagrams and the open goes on. The CONTROL is two groups on two ports, told
+    /// apart on every host. Turned red by a drive that refuses groups its links tell apart, or
+    /// joins groups they cannot.
     #[cfg(all(feature = "peer", feature = "multicast-transport"))]
     #[test]
-    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn two_groups_on_one_port_are_refused_only_where_the_links_cannot_tell_them_apart() {
-        let port = std::net::UdpSocket::bind("0.0.0.0:0")
-            .and_then(|probe| probe.local_addr())
-            .expect("a free port")
-            .port();
-        let opened = open_blocking(
-            Vec::new(),
-            Vec::new(),
-            SessionTls::default(),
-            WhatAmI::Peer,
-            DialPhase::ONCE,
-            OpenStance {
-                groups: groups_on_one_port("239.255.77.21", "239.255.77.22", port),
-                ..peer_stance()
-            },
-        );
-        let refused = matches!(opened, Err(OpenError::GroupsNotToldApart));
+        let of_port = |port| groups_on_one_port("239.255.77.21", "239.255.77.22", port);
         assert_eq!(
-            refused,
-            !wz_runtime_tokio::UdpDriver::GROUP_LINKS_TELL_DESTINATION,
-            "{:?}",
-            opened.as_ref().err()
+            groups_told_apart(&of_port(7446)),
+            if wz_runtime_tokio::UdpDriver::GROUP_LINKS_TELL_DESTINATION {
+                Ok(())
+            } else {
+                Err(OpenError::GroupsNotToldApart)
+            }
         );
-        if let Ok(state) = opened {
-            state.close();
-        }
+        let mut on_two_ports = of_port(7446);
+        on_two_ports.truncate(1);
+        on_two_ports.extend(of_port(7447).pop());
+        assert_eq!(groups_told_apart(&on_two_ports), Ok(()), "CONTROL");
     }
 
     /// The node clock an open makes stamps by the `clock-quality-stamping` value of its stance's
@@ -7087,10 +6870,7 @@ mod tests {
         const NAME: &str =
             "drive::tests::a_router_node_whose_stated_clock_bound_is_refused_fails_to_open";
         if std::env::var_os(CLOCK_BOUND_CHILD).is_some() {
-            let listen = vec![format!(
-                "tcp/127.0.0.1:{}",
-                wz_runtime_tokio_test_support::free_port()
-            )];
+            let listen = vec!["tcp/127.0.0.1:0".to_owned()];
             let opened = open_router_blocking(
                 NodeRole::Router,
                 Vec::new(),
@@ -7135,10 +6915,7 @@ mod tests {
                 self.0.fetch_add(1, Ordering::SeqCst);
             }
         }
-        let listen = vec![format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        )];
+        let listen = vec!["tcp/127.0.0.1:0".to_owned()];
         let node = open_router_blocking(
             NodeRole::Router,
             Vec::new(),
@@ -7207,9 +6984,6 @@ mod tests {
             );
         });
         let (mut stream, _) = listener.accept().expect("the session dials");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .expect("a read timeout");
         let mut length = [0u8; 2];
         stream.read_exact(&mut length).expect("the frame's length");
         let mut frame = vec![0u8; u16::from_le_bytes(length) as usize];
@@ -7285,6 +7059,45 @@ mod tests {
         stance
     }
 
+    /// A queryable of the session at `key` that keeps each query it is handed: the queries kept, as
+    /// they come.
+    #[cfg(all(
+        feature = "peer",
+        feature = "query",
+        feature = "queryable",
+        feature = "local-queryable"
+    ))]
+    fn keeps_its_queries(
+        state: &SessionState,
+        key: &str,
+    ) -> mpsc::Receiver<wz_capi_port::QueryRow> {
+        let (keeps, kept) = mpsc::channel();
+        let session = Arc::downgrade(&state.shared);
+        let sink = wz_capi_port::QueryableSink::shared(move |_, row, _queryable| {
+            let session = session
+                .upgrade()
+                .expect("the session's queryable outlives it");
+            let row = wz_capi_port::SessionApi::keep_query(&*session, row)
+                .expect("the session keeps a query of its own queryable")
+                .expect("the query has a row");
+            let _ = keeps.send(row);
+        });
+        wz_capi_port::SessionApi::declare_entity_on_wire(
+            &*state.shared,
+            key,
+            wz_capi_port::WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::queryable(
+                wz_session_core::locality::Locality::Any,
+                true,
+                false,
+                sink,
+            ),
+        )
+        .expect("the session declares its queryable");
+        kept
+    }
+
     /// The close ends a get of the session's own that a query the program keeps on the session's
     /// own queryable holds open, and returns though the query is still kept and nobody releases
     /// it before the close returns: the get's end is handed out at the close, once, and the query's release after
@@ -7302,9 +7115,6 @@ mod tests {
     #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_close_ends_a_get_a_kept_query_holds_open_and_returns() {
         use std::sync::atomic::AtomicUsize;
-        use std::sync::mpsc::channel;
-        use std::sync::Mutex;
-        use std::time::{Duration, Instant};
 
         /// The get's callback's own drop: counted.
         struct Ends(Arc<AtomicUsize>);
@@ -7314,40 +7124,16 @@ mod tests {
             }
         }
 
-        let state = Arc::new(
-            open_blocking(
-                Vec::new(),
-                vec!["tcp/127.0.0.1:0".to_owned()],
-                SessionTls::default(),
-                WhatAmI::Peer,
-                DialPhase::ONCE,
-                asking_itself(peer_stance()),
-            )
-            .expect("a listening peer opens"),
-        );
-        let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
-        let (keeping, session) = (Arc::clone(&kept), Arc::downgrade(&state.shared));
-        let sink = wz_capi_port::QueryableSink::shared(move |_, row, _queryable| {
-            let Some(session) = session.upgrade() else {
-                return;
-            };
-            if let Ok(Some(row)) = wz_capi_port::SessionApi::keep_query(&*session, row) {
-                *keeping.lock().unwrap() = Some(row);
-            }
-        });
-        wz_capi_port::SessionApi::declare_entity_on_wire(
-            &*state.shared,
-            "demo/close/kept",
-            wz_capi_port::WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::queryable(
-                wz_session_core::locality::Locality::Any,
-                true,
-                false,
-                sink,
-            ),
+        let state = open_blocking(
+            Vec::new(),
+            Vec::new(),
+            SessionTls::default(),
+            WhatAmI::Peer,
+            DialPhase::ONCE,
+            asking_itself(peer_stance()),
         )
-        .expect("the session declares its queryable");
+        .expect("a peer with nothing to dial or bind opens alone");
+        let kept = keeps_its_queries(&state, "demo/close/kept");
         let ends = Arc::new(AtomicUsize::new(0));
         let end = Ends(Arc::clone(&ends));
         let callback = wz_capi_port::ReplyCallback::shared(move |_| {
@@ -7366,36 +7152,19 @@ mod tests {
             callback,
         );
         assert!(asked.is_ok(), "{asked:?}");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while kept.lock().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the queryable keeps the query");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        std::thread::sleep(Duration::from_millis(50));
+        let row = kept.recv().expect("the queryable keeps the query");
         assert_eq!(
             ends.load(Ordering::SeqCst),
             0,
             "CONTROL: the kept query holds the get open"
         );
-        // On a thread of its own, so a close that waits for the release fails the test, not
-        // hangs it; the release is made on this thread, after the close.
-        let (returned, closed) = channel::<usize>();
-        let closing = {
-            let (state, ends) = (Arc::clone(&state), Arc::clone(&ends));
-            std::thread::spawn(move || {
-                state.close();
-                let _ = returned.send(ends.load(Ordering::SeqCst));
-            })
-        };
+        // The release is made on this thread, so only after the close returned.
+        state.close();
         assert_eq!(
-            closed
-                .recv_timeout(Duration::from_secs(5))
-                .expect("the close returns with the query still kept"),
+            ends.load(Ordering::SeqCst),
             1,
             "the close handed the get's end out"
         );
-        closing.join().expect("the close returns");
-        let row = kept.lock().unwrap().take().expect("the kept query");
         wz_capi_port::SessionApi::release_query(&*state.shared, row);
         assert_eq!(ends.load(Ordering::SeqCst), 1, "once");
     }
@@ -7415,23 +7184,21 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_get_past_the_pending_bound_is_refused_and_one_ended_gives_its_place_back() {
-        use std::sync::atomic::AtomicUsize;
-        use std::sync::Mutex;
-        use std::time::{Duration, Instant};
+        use wz_runtime_tokio_test_support::stall;
 
-        /// The get's callback's own drop: counted.
-        struct Ends(Arc<AtomicUsize>);
+        /// The get's callback's own drop: told.
+        struct Ends(mpsc::Sender<()>);
         impl Drop for Ends {
             fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
+                let _ = self.0.send(());
             }
         }
-        /// Ask a get of the session's own queryable, whose callback's drop counts in `ends`.
+        /// Ask a get of the session's own queryable, whose callback's drop is told on `ends`.
         fn ask(
             state: &SessionState,
-            ends: &Arc<AtomicUsize>,
+            ends: &mpsc::Sender<()>,
         ) -> Result<usize, wz_capi_port::Refusal> {
-            let end = Ends(Arc::clone(ends));
+            let end = Ends(ends.clone());
             let callback = wz_capi_port::ReplyCallback::shared(move |_| {
                 let _ = &end;
             });
@@ -7451,7 +7218,7 @@ mod tests {
 
         let state = open_blocking(
             Vec::new(),
-            vec!["tcp/127.0.0.1:0".to_owned()],
+            Vec::new(),
             SessionTls::default(),
             WhatAmI::Peer,
             DialPhase::ONCE,
@@ -7463,70 +7230,35 @@ mod tests {
                 ..asking_itself(peer_stance())
             },
         )
-        .expect("a listening peer opens");
-        let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
-        let (keeping, session) = (Arc::clone(&kept), Arc::downgrade(&state.shared));
-        let sink = wz_capi_port::QueryableSink::shared(move |_, row, _queryable| {
-            let Some(session) = session.upgrade() else {
-                return;
-            };
-            if let Ok(Some(row)) = wz_capi_port::SessionApi::keep_query(&*session, row) {
-                *keeping.lock().unwrap() = Some(row);
-            }
-        });
-        wz_capi_port::SessionApi::declare_entity_on_wire(
-            &*state.shared,
-            "demo/bound/kept",
-            wz_capi_port::WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::queryable(
-                wz_session_core::locality::Locality::Any,
-                true,
-                false,
-                sink,
-            ),
-        )
-        .expect("the session declares its queryable");
-        let deadline = Instant::now() + Duration::from_secs(5);
+        .expect("a peer with nothing to dial or bind opens alone");
+        let kept = keeps_its_queries(&state, "demo/bound/kept");
 
-        let first = Arc::new(AtomicUsize::new(0));
+        let (ends, first) = mpsc::channel();
         assert!(
-            ask(&state, &first).is_ok(),
+            ask(&state, &ends).is_ok(),
             "CONTROL: the first get is asked"
         );
-        while kept.lock().unwrap().is_none() {
-            assert!(Instant::now() < deadline, "the queryable keeps the query");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(first.load(Ordering::SeqCst), 0, "the kept query holds it");
+        let row = kept.recv().expect("the queryable keeps the query");
+        assert!(first.try_recv().is_err(), "the kept query holds it");
 
-        let second = Arc::new(AtomicUsize::new(0));
+        let (ends, second) = mpsc::channel();
         assert_eq!(
-            ask(&state, &second),
+            ask(&state, &ends),
             Err(wz_capi_port::Refusal::TableFull),
             "past the bound"
         );
-        assert_eq!(
-            second.load(Ordering::SeqCst),
-            1,
-            "its callback let go of within the call"
-        );
+        second
+            .try_recv()
+            .expect("its callback let go of within the call");
 
-        let row = kept.lock().unwrap().take().expect("the kept query");
         wz_capi_port::SessionApi::release_query(&*state.shared, row);
-        while first.load(Ordering::SeqCst) == 0 {
-            assert!(Instant::now() < deadline, "the release ends the first get");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        first.recv().expect("the release ends the first get");
         // The place goes just after the callback, on the thread that let it go.
-        let third = Arc::new(AtomicUsize::new(0));
-        while ask(&state, &third).is_err() {
-            assert!(
-                Instant::now() < deadline,
-                "the ended get gave its place back"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        stall::until("the ended get to give its place back", || {
+            state.shared.pending_queries.admit()
+        });
+        let (ends, _third) = mpsc::channel();
+        assert!(ask(&state, &ends).is_ok(), "a get is asked again");
         state.close();
     }
 
@@ -7598,56 +7330,54 @@ mod tests {
     /// reached nobody ends inside its issue, on the program's thread, and while its drop runs
     /// there a close made on a third thread waits for it, as zenoh-pico's close waits for the
     /// callbacks in flight, so a program may free what the callback reads once the close returns.
-    /// The CONTROL is the close, not returned while the drop is held. Turned red by a close that
-    /// joins no get of the session (`SharedSession::end_live_gets` not called, or a get's callback
-    /// not counted in `get_reaching`).
+    /// The drop is held until the close ends the session's gets, the last thing it does before it
+    /// joins them: a get that stands beside it is ended there, and its end lets the drop go. Turned
+    /// red by a close that joins no get of the session (`SharedSession::end_live_gets` not called),
+    /// which returns with the drop still held. The join against an end that runs on by itself is
+    /// searched in `crate::live_gets`, in every order.
     #[cfg(all(feature = "peer", feature = "query"))]
     #[test]
-    #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
     fn a_close_returns_after_a_gets_end_running_on_another_thread() {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-        use std::sync::Mutex;
-        use std::time::Duration;
-
         /// The get's callback's own drop: tells it began, waits for its release, marks it over.
         struct SlowEnd {
-            entered: Mutex<Sender<()>>,
-            release: Mutex<Receiver<()>>,
+            entered: mpsc::Sender<()>,
+            release: StdMutex<mpsc::Receiver<()>>,
             over: Arc<AtomicBool>,
         }
         impl Drop for SlowEnd {
             fn drop(&mut self) {
-                let _ = self.entered.lock().unwrap().send(());
-                let _ = self
-                    .release
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(5));
+                let _ = self.entered.send(());
+                // Released by the sender's going, too.
+                let _ = self.release.lock().unwrap().recv();
                 self.over.store(true, Ordering::SeqCst);
             }
         }
 
-        let state = open_peer(Vec::new(), vec!["tcp/127.0.0.1:0".to_owned()])
-            .expect("a listening peer opens");
-        let (entered, inside) = channel::<()>();
-        let (release, released) = channel::<()>();
+        let state = open_peer(Vec::new(), Vec::new())
+            .expect("a peer with nothing to dial or bind opens alone");
+        let (entered, inside) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
         let over = Arc::new(AtomicBool::new(false));
         let end = SlowEnd {
-            entered: Mutex::new(entered),
-            release: Mutex::new(released),
+            entered,
+            release: StdMutex::new(released),
             over: Arc::clone(&over),
         };
         let callback = wz_capi_port::ReplyCallback::shared(move |_| {
             let _ = &end;
         });
+        let standing = state.shared.live_gets.counted(
+            None,
+            wz_capi_port::ReplyCallback::shared(move |_| {
+                let _ = &release;
+            }),
+        );
         // Of the session's faces alone, of which it has none: no leg is issued, and the issue's own
         // hold, its last, lets the callback go on the asking thread.
         let mut opts = wz_session_core::query_options::QueryOptions::get();
         opts.allowed_destination = wz_session_core::locality::Locality::Remote;
-        let (state, opts) = (&state, &opts);
         std::thread::scope(|scope| {
-            let asking = scope.spawn(move || {
+            let asking = scope.spawn(|| {
                 wz_capi_port::SessionApi::issue_get(
                     &*state.shared,
                     &wz_capi_port::GetOrder::plain(
@@ -7660,32 +7390,18 @@ mod tests {
                 )
             });
             inside
-                .recv_timeout(Duration::from_secs(5))
+                .recv()
                 .expect("the get's end runs on the asking thread");
-            let (returned, closed) = channel::<bool>();
-            let seen = Arc::clone(&over);
-            let closing = scope.spawn(move || {
-                state.close();
-                let _ = returned.send(seen.load(Ordering::SeqCst));
-            });
-            assert_eq!(
-                closed.recv_timeout(Duration::from_millis(200)),
-                Err(RecvTimeoutError::Timeout),
-                "CONTROL: the close waits while the get's end runs"
-            );
-            release.send(()).expect("the end waits for its release");
-            assert!(
-                closed
-                    .recv_timeout(Duration::from_secs(5))
-                    .expect("the end's return woke the close"),
-                "the end was over before the close returned"
-            );
-            closing.join().expect("the close returns");
+            state.close();
+            let was_over = over.load(Ordering::SeqCst);
+            // Lets the end go where the close did not.
+            drop(standing);
             assert_eq!(
                 asking.join().expect("the get returns"),
                 Ok(0),
                 "the get reached nobody"
             );
+            assert!(was_over, "the end was over before the close returned");
         });
     }
 }
@@ -7929,13 +7645,16 @@ mod multicast_face_tests {
         }
     }
 
+    /// A lease or a timeout no run of a test reaches: an hour.
+    const LONGER_THAN_ANY_RUN_MS: u32 = 3_600_000;
+
     /// A peer's beacon, every 100 ms.
     fn params(zid: &[u8]) -> MulticastParams {
         MulticastParams {
             whatami: WhatAmI::Peer,
             zid: wz_session_core::session_zid::SessionZid::new(zid)
                 .expect("a 1 to 16 byte zid, not all zero"),
-            lease_ms: 10_000,
+            lease_ms: LONGER_THAN_ANY_RUN_MS.into(),
             join_interval_ms: 100,
             seq_num_res: 0x02,
             req_id_res: 0x02,
@@ -8002,13 +7721,22 @@ mod multicast_face_tests {
         })
     }
 
-    /// A subscriber that counts what it hears on `demo/mc/put`.
-    fn counting_subscriber(heard: &Arc<AtomicUsize>) -> SubscriberSink {
+    /// Wait until `holds` does, the faces of the calling task's runtime run between two looks.
+    #[cfg(feature = "queryable")]
+    async fn until(mut holds: impl FnMut() -> bool) {
+        while !holds() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// A subscriber that counts what it hears, all of it on `key`.
+    #[cfg(feature = "queryable")]
+    fn counting_subscriber(key: &'static str, heard: &Arc<AtomicUsize>) -> SubscriberSink {
         let heard = heard.clone();
         Arc::new(move || {
             let heard = heard.clone();
             Box::new(move |sample: &SampleRef<'_>| {
-                assert_eq!(sample.keyexpr, "demo/mc/put");
+                assert_eq!(sample.keyexpr, key);
                 heard.fetch_add(1, Ordering::SeqCst);
             })
         })
@@ -8076,10 +7804,10 @@ mod multicast_face_tests {
     ///
     /// On the real clock, as every test of this module: each face's datagrams are written
     /// by a task on the process-wide transmit runtime
-    /// ([`wz_runtime_tokio::runtime_pool::WzRuntime::Tx`]),
-    /// which a paused clock does not wait for. While this runtime waits on that one, a
-    /// paused clock advances to its next timer, so a bound here would elapse before the
-    /// datagram it waits for was written.
+    /// ([`wz_runtime_tokio::runtime_pool::WzRuntime::Tx`]), which a paused clock does not wait for.
+    /// So nothing here is bounded by it: each step waits for what the one before it brings about,
+    /// the group carries what one member sends in its order, and the lease and the get's timeout
+    /// are longer than any run.
     #[cfg(feature = "queryable")]
     #[tokio::test]
     async fn two_sessions_put_and_get_through_their_group_faces() {
@@ -8096,7 +7824,7 @@ mod multicast_face_tests {
                     .port_subscriber(
                         "demo/mc/**".into(),
                         Locality::Any,
-                        counting_subscriber(&heard),
+                        counting_subscriber("demo/mc/put", &heard),
                     )
                     .expect("a session with ids left declares");
                 let a_task = join(
@@ -8124,22 +7852,11 @@ mod multicast_face_tests {
                 );
                 // Each admits the other from its beacon; a put before B admits A is dropped
                 // by B, as a frame from a member that never joined is.
-                for _ in 0..50 {
-                    a.publish_all("demo/mc/put", b"one", &PublishOptions::default())
-                        .expect("a put the codec can carry");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    if heard.load(Ordering::SeqCst) > 0 {
-                        break;
-                    }
-                }
-                assert!(heard.load(Ordering::SeqCst) > 0, "A's put never reached B");
-                // Two beacons more, so A holds B as a member whatever the order of the two.
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                assert_eq!(
-                    a.group_member_zids(),
-                    [b.zid().to_vec()],
-                    "A's group holds B"
-                );
+                until(|| a.group_member_zids() == [b.zid().to_vec()]).await;
+                until(|| b.group_member_zids() == [a.zid().to_vec()]).await;
+                a.publish_all("demo/mc/put", b"one", &PublishOptions::default())
+                    .expect("a put the codec can carry");
+                until(|| heard.load(Ordering::SeqCst) > 0).await;
 
                 let replies = Arc::new(Mutex::new(Vec::new()));
                 let ended = Arc::new(Notify::new());
@@ -8155,7 +7872,7 @@ mod multicast_face_tests {
                     query
                         .query(
                             "demo/mc/q",
-                            QueryOptions::default().with_timeout_ms(10_000),
+                            QueryOptions::default().with_timeout_ms(LONGER_THAN_ANY_RUN_MS),
                             move |view: &ReplyRef<'_>| leg.fire(view),
                         )
                         .ok()
@@ -8163,20 +7880,29 @@ mod multicast_face_tests {
                 });
                 drop(hold);
                 assert_eq!(legs, [Locality::Remote], "one leg: the group, and no face");
-                tokio::time::timeout(Duration::from_secs(5), ended.notified())
-                    .await
-                    .expect("the get ended on B's final, well before its 10 s timeout");
+                // On B's final: its own timeout is past any run.
+                ended.notified().await;
                 assert_eq!(*replies.lock().expect("replies"), [b"pong".to_vec()]);
 
                 b.port_retract(sub);
-                let before = heard.load(Ordering::SeqCst);
-                a.publish_all("demo/mc/put", b"two", &PublishOptions::default())
-                    .expect("a put the codec can carry");
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                let after = Arc::new(AtomicUsize::new(0));
+                b.port_subscriber(
+                    "demo/after".into(),
+                    Locality::Any,
+                    counting_subscriber("demo/after", &after),
+                )
+                .expect("a session with ids left declares");
+                // The put B has no subscriber for, then one it has: once the second was heard,
+                // the first was read.
+                for on in ["demo/mc/put", "demo/after"] {
+                    a.publish_all(on, b"two", &PublishOptions::default())
+                        .expect("a put the codec can carry");
+                }
+                until(|| after.load(Ordering::SeqCst) > 0).await;
                 assert_eq!(
                     heard.load(Ordering::SeqCst),
-                    before,
-                    "an undeclared subscriber heard"
+                    1,
+                    "the put of the subscriber's time alone"
                 );
 
                 // `resource-snapshot`: what the group's face delivered is in the session's count,
