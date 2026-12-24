@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The differential of the pico C interface held a refused view to be left as the program had it. zenoh-pico's header names a view an uninitialized memory location, so what it held before the call says nothing, and wz leaves a refused view empty, as its key views are. The contract in docs/capi-pico-differential.md 4.3 now says so, and the runner asks a refused view to be empty. A plain out parameter is still held untouched.
+'''
+changes = '''
+- docs/capi-pico-differential.md: 4.3 states a refused view is left empty, with the header line it rests on
+- scripts/lib/capi_pico_differential.py: each view cell records whether the view is empty after a refusal, a stronger row asks it, and three selftest arms hold both sides
+'''
+verification = '''
+- At 90bcf68627c, the merge of this night's eight tips over main 673a74dc849: cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico passed; capi_pico_differential.py --selftest and --check, exit 0
+- The static gates of a lane at 90bcf68627c: exit 0 each, except fact_owner_gate --entities, whose exit 1 names types this item does not touch
+- No product source changes; the images were not measured
+'''
+carry = '''
+- This changes the text of a contract and not only a test: a refused view was specified untouched before and is specified empty now
+'''
