@@ -20482,7 +20482,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links are the driver's to let go of, with no thread waiting for their peers
     /// (`Self::driven_close`): the callback runs on a worker those peers may need.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    pub(super) fn let_go_link_by(&self, mut left_us: u64) {
+    pub(crate) fn let_go_link_by(&self, mut left_us: u64) {
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
             return;
@@ -20603,19 +20603,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(waker) = &self.reader_wake {
             waker.wake_by_ref();
         }
-    }
-
-    /// The close's wait for a reader in the seat (`Self::let_go_link_by`), as a test makes it on a
-    /// closed session.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "threads",
-        feature = "listen",
-        feature = "connectivity"
-    ))]
-    pub(crate) fn wait_for_the_reader(&self, left_us: u64) {
-        self.let_go_link_by(left_us);
     }
 
     /// Sit in the reader's seat on the calling thread for `f`, then stand up as a read does

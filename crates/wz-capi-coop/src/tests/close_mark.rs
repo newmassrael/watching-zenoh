@@ -106,7 +106,7 @@ fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
         assert_eq!(engine.links_held(), 1, "CONTROL: the close left the link");
         waited = sim.waits_on_one_stream();
         std::thread::scope(|threads| {
-            threads.spawn(|| engine.wait_for_the_reader(30_000));
+            threads.spawn(|| engine.let_go_link_by(30_000));
         });
         assert_eq!(engine.links_held(), 1, "nothing is freed under the reader");
         assert_eq!(
