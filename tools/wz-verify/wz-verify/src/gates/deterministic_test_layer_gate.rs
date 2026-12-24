@@ -149,7 +149,11 @@ const SOURCES: &[(&str, &[&str])] = &[
         "random",
         &[
             r"\bPosixEntropy\b",
-            r"\brand::",
+            // What draws from the host, not the crate: a generator made from a seed the test
+            // names (`StdRng::seed_from_u64`) draws the same in every run.
+            r"\bthread_rng\b",
+            r"\brand::random\b",
+            r"\bfrom_entropy\b",
             r"\bOsRng\b",
             r"\bgetrandom\b",
         ],
@@ -2725,6 +2729,26 @@ fn needle_cases() -> Vec<Case> {
         (
             "CONTROL: a variant that bears a socket type's name is no socket",
             of("fn t() {\n    let _ = frame_unit(Framing::TcpStream, &[]);\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "the host's generator is the host's randomness",
+            of("fn t() {\n    let id: u8 = rand::thread_rng().gen();\n}\n"),
+            Py::strs(&["random"]),
+        ),
+        (
+            "a draw from the host's generator by its short form is too",
+            of("fn t() {\n    let id: u8 = rand::random();\n}\n"),
+            Py::strs(&["random"]),
+        ),
+        (
+            "a generator seeded from the host is too",
+            of("fn t() {\n    let mut rng = StdRng::from_entropy();\n}\n"),
+            Py::strs(&["random"]),
+        ),
+        (
+            "CONTROL: a generator made from a seed the test names draws the same in every run",
+            of("use rand::{rngs::StdRng, SeedableRng};\nfn t() {\n    let mut rng = StdRng::seed_from_u64(7);\n}\n"),
             Py::strs::<&str>(&[]),
         ),
         (

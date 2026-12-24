@@ -500,7 +500,9 @@ the system layer's.
   the subject starts itself, such as `start_read_task`, is the subject's and not the test's. A
   runtime's timers are not read: a paused clock (`start_paused`) is virtual time, and the text
   cannot tell it from a running one, nor read the `flavor` a literal names;
-- the host's randomness: `PosixEntropy`, `rand::`, `OsRng`, `getrandom`;
+- the host's randomness: `PosixEntropy`, `thread_rng`, `rand::random`, `from_entropy`,
+  `OsRng`, `getrandom`; a generator made from a seed the test names draws the
+  same in every run and is not read;
 - processes: `Command::new`;
 - state every test of the process shares: `env::set_var`, `env::remove_var`,
   `set_current_dir`, `static mut`. libtest runs a binary's tests on threads of one process, so
