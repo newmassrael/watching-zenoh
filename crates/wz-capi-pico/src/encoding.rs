@@ -289,29 +289,21 @@ fn mark_for(encoding: EncodingRef<'_>) -> Option<*mut c_void> {
     fits.then(|| core::ptr::without_provenance_mut(mark_of(encoding.packed_id, len)))
 }
 
-/// The wire word of the encoding the handle word `handle` is of alone, one of no schema; `None` for one
-/// whose schema lies elsewhere, in the words after the handle or behind it, and for the null encoding.
-fn id_alone(handle: *mut c_void) -> Option<u32> {
-    let word = handle.addr();
-    (is_mark(handle) && word >> LEN_AT == 0).then_some((word & ID_BITS) as u32)
+/// Whether the handle word `handle` is the whole of its encoding: one of no schema.
+fn is_whole(handle: *mut c_void) -> bool {
+    is_mark(handle) && handle.addr() >> LEN_AT == 0
 }
 
-/// An encoding a program moved into a call, let go of when this is dropped. One of no schema is its
-/// word, taken as it is moved: a message that states a well-known encoding reads and lets go of nothing
-/// in the program's memory after that. Any other is read where the program holds it, as zenoh-pico's
-/// put reads the one it is handed in place and drops it at its end
+/// An encoding a program moved into a call, let go of when this is dropped, in one word. One of no
+/// schema is its own handle word, taken as it is moved: a message that states a well-known encoding
+/// reads and lets go of nothing in the program's memory after that. Any other is the address of the
+/// program's struct, which is no mark's, and is read there, as zenoh-pico's put reads the one it is
+/// handed in place and drops it at its end
 /// (`vendor/zenoh-pico/src/api/api.c` @ `_z_encoding_t *encoding = _z_encoding_from_moved(opt.encoding);`).
 #[derive(Debug)]
-pub(crate) enum OwnedEncoding {
-    /// An encoding of no schema, by its wire word; the program's is null already.
-    Id(u32),
-    /// One with a schema, where the program holds it.
-    Moved(MovedEncoding),
-}
+pub(crate) struct OwnedEncoding(core::ptr::NonNull<c_void>);
 
-/// An encoding where the program that moved it holds it, let go of when this is dropped.
-#[derive(Debug)]
-pub(crate) struct MovedEncoding(core::ptr::NonNull<z_owned_encoding_t>);
+const _: () = assert!(core::mem::align_of::<z_owned_encoding_t>() > MARK);
 
 /// A state shown by what it reads.
 impl core::fmt::Debug for EncodingState {
@@ -322,36 +314,33 @@ impl core::fmt::Debug for EncodingState {
 
 // SAFETY: a moved encoding is the call's alone until this lets it go (`take_moved_encoding`), so it is
 // read and let go of from whichever thread holds this.
-unsafe impl Send for MovedEncoding {}
-unsafe impl Sync for MovedEncoding {}
+unsafe impl Send for OwnedEncoding {}
+unsafe impl Sync for OwnedEncoding {}
 
 impl OwnedEncoding {
-    /// The encoding.
-    pub(crate) fn view(&self) -> EncodingRef<'_> {
-        match self {
-            Self::Id(packed_id) => EncodingRef {
-                packed_id: *packed_id,
-                schema: None,
-            },
-            Self::Moved(moved) => moved.view(),
-        }
-    }
-}
-
-impl MovedEncoding {
-    /// The encoding, read where it lies. One body out of line for the doors that read one.
+    /// The encoding. One body out of line for the doors that read one.
     #[inline(never)]
-    fn view(&self) -> EncodingRef<'_> {
+    pub(crate) fn view(&self) -> EncodingRef<'_> {
+        let word = self.0.as_ptr();
+        if is_mark(word) {
+            return EncodingRef {
+                packed_id: (word.addr() & ID_BITS) as u32,
+                schema: None,
+            };
+        }
         // SAFETY: a live moved encoding, which stays where it is for as long as this holds it.
-        unsafe { encoding_view(self.0.as_ptr().cast_const().cast()) }.unwrap_or(NULL_READS_AS)
+        unsafe { encoding_view(word.cast_const().cast()) }.unwrap_or(NULL_READS_AS)
     }
 }
 
-impl Drop for MovedEncoding {
+impl Drop for OwnedEncoding {
     #[inline(never)]
     fn drop(&mut self) {
-        // SAFETY: the moved encoding this alone holds, let go of once.
-        unsafe { let_go(self.0.as_ptr()) }
+        let word = self.0.as_ptr();
+        if !is_mark(word) {
+            // SAFETY: the moved encoding this alone holds, let go of once.
+            unsafe { let_go(word.cast()) }
+        }
     }
 }
 
@@ -569,11 +558,14 @@ pub(crate) unsafe fn take_moved_encoding(moved: *mut c_void) -> Option<OwnedEnco
     let owned = core::ptr::NonNull::new(moved.cast::<z_owned_encoding_t>())?;
     // SAFETY: the caller's: a valid owned encoding, this call's alone.
     let handle = unsafe { &mut (*owned.as_ptr()).handle };
-    if let Some(packed_id) = id_alone(*handle) {
-        *handle = core::ptr::null_mut();
-        return Some(OwnedEncoding::Id(packed_id));
-    }
-    (!handle.is_null()).then_some(OwnedEncoding::Moved(MovedEncoding(owned)))
+    let word = if is_whole(*handle) {
+        core::mem::replace(handle, core::ptr::null_mut())
+    } else if handle.is_null() {
+        return None;
+    } else {
+        owned.as_ptr().cast()
+    };
+    core::ptr::NonNull::new(word).map(OwnedEncoding)
 }
 
 // --- exports ---------------------------------------------------------------
@@ -651,16 +643,45 @@ pub unsafe extern "C" fn z_encoding_equals(
     left: *const z_loaned_encoding_t,
     right: *const z_loaned_encoding_t,
 ) -> bool {
-    let read = |encoding| {
-        // SAFETY: the caller's: each is null or a live loan.
-        let view = unsafe { encoding_view(encoding) }.unwrap_or(NULL_READS_AS);
-        (view.packed_id >> 1, view.schema.unwrap_or_default())
-    };
-    let ((left, left_schema), (right, right_schema)) = (read(left), read(right));
+    // SAFETY: the caller's: each is null or a live loan.
+    let ((left, left_at, left_len), (right, right_at, len)) =
+        unsafe { (id_and_schema(left), id_and_schema(right)) };
     // A callback that asks each message for one encoding asks two of no schema: no bytes are compared.
     left == right
-        && left_schema.len() == right_schema.len()
-        && (left_schema.is_empty() || left_schema == right_schema)
+        && left_len == len
+        && (len == 0
+            // SAFETY: a schema that is not empty is `len` bytes at its place, on either side.
+            || unsafe {
+                core::slice::from_raw_parts(left_at, len)
+                    == core::slice::from_raw_parts(right_at, len)
+            })
+}
+
+/// The id of a loaned encoding and where its schema lies, of no bytes when it has none: what the null
+/// encoding reads as for a null loan or a null one. The place is read only for a length past zero.
+///
+/// # Safety
+/// As [`encoding_view`]'s.
+unsafe fn id_and_schema(ptr: *const z_loaned_encoding_t) -> (u32, *const u8, usize) {
+    const NULL: (u32, *const u8, usize) = (NULL_READS_AS.packed_id >> 1, core::ptr::null(), 0);
+    // SAFETY: the caller's.
+    let Some(loaned) = (unsafe { ptr.as_ref() }) else {
+        return NULL;
+    };
+    let word = loaned.handle.addr();
+    if is_mark(loaned.handle) {
+        return (
+            (word & ID_BITS) as u32 >> 1,
+            core::ptr::from_ref(&loaned._pad).cast(),
+            word >> LEN_AT,
+        );
+    }
+    // SAFETY: the caller's: null or the address of a live state, whose length is zero for a schema
+    // it has none of (`EncodingState::lent`).
+    match unsafe { loaned.handle.cast::<EncodingState>().as_ref() } {
+        Some(state) => (state.packed_id >> 1, state.schema_start, state.schema_len),
+        None => NULL,
+    }
 }
 
 /// Replace an encoding's schema from a NUL-terminated string (pico
@@ -1544,7 +1565,7 @@ mod tests {
                     let lent = lent.map(<[u8]>::as_ptr);
                     let taken = take_moved_encoding(z_encoding_move(&mut owned).cast());
                     let taken = taken.expect("an encoding");
-                    let by_word = matches!(taken, OwnedEncoding::Id(_));
+                    let by_word = is_mark(taken.0.as_ptr());
                     assert_eq!(by_word, schema.is_empty());
                     assert_eq!(z_internal_encoding_check(&owned), !by_word);
                     assert_eq!(taken.view().packed_id >> 1, 4);
