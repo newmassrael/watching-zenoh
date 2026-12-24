@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Three files of the integration tests that hold a session's bytes to zenoh-pico's codec in this process open their sessions in the simulated world. A test can hold an end of the world's stream by hand, as a peer it writes for, and read what each session sent. No socket, thread of the test's or clock of the host is waited on.
+'''
+changes = '''
+- crates/wz-zenoh/src/api/sim_world.rs: a dial and a listener held by hand (dialled_by_hand, listener_by_hand), whose batches a test writes and reads, and a record of what each session sent (keep_what_is_sent, batches_sent)
+- crates/wz-zenoh/src/lib.rs: test_support names Wire and WireListener too; a build without the feature test-support has neither
+- crates/wz-integration-tests/Cargo.toml: the zenoh dev-dependency turns on test-support; a session opened outside a world is as before
+- layer3_ext_chain_outbound.rs and layer3_inbound_init.rs of crates/wz-integration-tests: the test holds the other end of the session's stream; its loopback socket and its thread are gone
+- wz_storage_complete_flag_pico_codec.rs of crates/wz-integration-tests: the storage's declaration is read off what its peer sent in the world; the recording relay and the wait on the clock are gone
+- docs/deterministic-tests/system-layer.tsv: the three files' pending rows are gone
+'''
+verification = '''
+- the tip is bc4f5eb02e3, over f1a4cbb6a68 and main a385c360673
+- cargo test of the zenoh crate with engine-coop, transport_tcp and test-support, by the name sim_world::tests: exit 0, 7 passed, one of them new
+- cargo test of crates/wz-integration-tests, target wz_integration_tests_it_zenoh_pico_sys, by the three files' names: exit 0, 9 passed; the six that open a session or a world run under each of the eight fixed seeds
+- the storage test on a branch that does not land, where the storage is declared complete whatever its configuration says: 1 failed, the case of complete = false
+- clippy with warnings denied, all targets, exit 0: the zenoh crate in the form above, crates/wz-integration-tests by default
+- the static gates on the tip: exit 0, neutral_basis_gate not among them
+- not run: neutral_basis_gate, the other tests of crates/wz-integration-tests, clippy of the zenoh crate in its other forms, a size verdict; what changed in the library is behind test-support, which no image names
+'''
+carry = '''
+- a dial held by hand is up at once and its end takes every byte, so a test of a peer that reads slowly is not written with it yet
+'''
