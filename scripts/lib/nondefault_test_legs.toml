@@ -7600,6 +7600,15 @@
 "wz-runtime-posix:*:d866f4e4" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:d866f4e4 host-multicast" = ""
 
+# The kernel dropping what a member's own socket sent and keeping another member's
+# (`group-own-source-filter`), in the build of the row of `net::tests::`.
+"wz-runtime-posix:--test=datagram:dad002a1" = "wz-runtime-posix|hook|--test=datagram|"
+"wz-runtime-posix:--test=datagram:dad002a1 group-own-source-filter" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 host-multicast" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 interface-by-address" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 interface-list-no-heap" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 multicast-locator-keys" = ""
+
 # The host's TCP dial and listener size each socket as its endpoint states, and a dial of a link
 # kind's layer with it beneath the endpoint's own (`stream-socket-buffers`), read back from the
 # kernel against a socket set directly.
