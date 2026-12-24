@@ -389,14 +389,19 @@ pub trait SessionDatagramLink: LinkReadiness {
         CloseTurn::Ended
     }
 
-    /// Whether the datagram being lent, passed over rather than kept ([`AfterUnit`]), lies where
-    /// it was lent, unwritten, until the link is next asked to receive: asked from inside the `f` of
-    /// [`Self::lend`]. What a session read to its end but has not handed yet is then handed
-    /// once the receive returned, with no second lend of a datagram nothing is left of. The provided
-    /// form answers `false`, and the session has the link keep the datagram.
-    fn leaves_lent(&self) -> bool {
+    /// Have the datagram being lent, passed over rather than kept ([`AfterUnit`]), lie where it was
+    /// lent, unwritten, past the receive: until [`Self::let_go_lent`], or until the link is next
+    /// asked to receive. Called from inside the `f` of [`Self::lend`]; answers whether it will.
+    /// What a session read to its end but has not handed yet is then handed once the receive
+    /// returned, with no second lend of a datagram nothing is left of. The provided form answers
+    /// `false`, and the session has the link keep the datagram.
+    fn leave_lent(&self) -> bool {
         false
     }
+
+    /// The session is done with the datagram the link left ([`Self::leave_lent`]): what it lies in
+    /// may be read into again. Does nothing on a link that left none.
+    fn let_go_lent(&self) {}
 
     /// The link's session established the lean transport (`transport-lowlatency`, zenoh's
     /// `TransportUnicastLowlatency`): every batch the link writes and reads from now on is framed
@@ -1122,8 +1127,12 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).close_turn(now_us)
     }
 
-    fn leaves_lent(&self) -> bool {
-        (**self).leaves_lent()
+    fn leave_lent(&self) -> bool {
+        (**self).leave_lent()
+    }
+
+    fn let_go_lent(&self) {
+        (**self).let_go_lent()
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -1224,8 +1233,12 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).close_turn(now_us)
     }
 
-    fn leaves_lent(&self) -> bool {
-        (**self).leaves_lent()
+    fn leave_lent(&self) -> bool {
+        (**self).leave_lent()
+    }
+
+    fn let_go_lent(&self) {
+        (**self).let_go_lent()
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -1326,8 +1339,12 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).close_turn(now_us)
     }
 
-    fn leaves_lent(&self) -> bool {
-        (**self).leaves_lent()
+    fn leave_lent(&self) -> bool {
+        (**self).leave_lent()
+    }
+
+    fn let_go_lent(&self) {
+        (**self).let_go_lent()
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -5171,7 +5188,7 @@ impl<
             if turn.resumes_datagram() {
                 // One read to its end, which left its last Query for the session's sink, needs no
                 // second lend where it lies on until the Query is handed.
-                return if link.leaves_lent() && turn.ends_datagram(unit.len()) {
+                return if link.leave_lent() && turn.ends_datagram(unit.len()) {
                     AfterUnit::Passed
                 } else {
                     AfterUnit::Keep
@@ -5218,6 +5235,10 @@ impl<
     fn take_held<F: EventSink>(&mut self, now_ms: u64, most: usize, sink: &mut F) -> usize {
         self.session
             .take_input_now(self.transport, self.peer, now_ms, most, sink)
+    }
+
+    fn let_go(&mut self) {
+        self.session.link.let_go_lent();
     }
 
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
@@ -5834,8 +5855,12 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
         self.0.close_turn(now_us)
     }
 
-    fn leaves_lent(&self) -> bool {
-        self.0.leaves_lent()
+    fn leave_lent(&self) -> bool {
+        self.0.leave_lent()
+    }
+
+    fn let_go_lent(&self) {
+        self.0.let_go_lent()
     }
 
     #[cfg(feature = "transport-lowlatency")]

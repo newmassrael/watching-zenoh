@@ -457,6 +457,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         return true;
                     }
                     lent = true;
+                    self.rx.asked.set(Asked::Socket);
                     let keep = f.call(datagram, true) == AfterUnit::Keep;
                     if keep {
                         self.rx.behind.set(Behind::Whole { more: false });
