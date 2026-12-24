@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests moved to the simulated world and to one thread by the earlier steps are each seen red: a defect was put in for each of them, and for most a second one that its comment names, and every one was caught. One weakness was found on the way. Three tests of the event asked a wait of no limit before anything else had shown the event sound, so a notification lost left the test asleep for good instead of failing it. They ask the waits given no time first now, which fail on such a defect, and the wait of no limit last.
+'''
+changes = '''
+- crates/wz-zenoh-sync/src/event.rs, tests: a wait of no limit is asked only once the waits given no time answered as it must
+'''
+verification = '''
+- the defects were put in over 7ba1c255970 or 251249e7f63, which differ in the tests of the event alone
+- the event with a notification lost: the test asleep until its run was cancelled before this change, red after it
+- defects put in for the event and the cache, two for each test but the one of what comes before the listener, which has one: all red
+- defects put in for the tests of queries, router clients, the peer's and the node's admin space, link auth, compression, the traffic rules and the three of two peers the second step added, one or two for each, on the cooperative engine with every link but vsock: all red, compression by the world's own stall and not by the payload
+- defects put in for the changed tests of the host's links, the plugins and the scouting on the cooperative engine, and of the plugins and the scouting on the default engine: all red
+- two defects that changed nothing were put in anew: an admin space hosted unasked, which the open's plan refuses a second time, and a close its peer is not told of, which runs on another thread than the test's
+- at 8cb97d3b259, which has main at 1edd67eafbb in it: zenoh-sync, the event and the cache, 6 passed; zenoh on the cooperative engine, the callback queue and the cancellation, 11 passed
+- clippy with warnings denied, all targets, of zenoh-sync at 8cb97d3b259: exit 0
+- the static and the ported gates at 8cb97d3b259: exit 0; the entity holders' verdict exits 1 and names no type of this change
+- not run: the size verdict, since only tests change; the vsock link; the whole library tests
+'''
+carry = '''
+- No defect was put in for a session's peers read under a lease that runs out: the simulated world settles before one does.
+'''
