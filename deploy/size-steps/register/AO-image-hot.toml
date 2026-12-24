@@ -14,6 +14,8 @@ owner = "ao-tail-1224"
 # Completion: the state's head lies in 1,300 B of the run, held by an assertion of the build; the
 # fields come to 1,264. The byte the first subscriber writes at 11,984 of the block is the told set
 # of the first entity, and goes with the first rows of the tables, not into the head.
+# It is the second of the three steps the open of two sessions waits for (section 8.17): 14 pages in
+# all, and the last of the three to land brings the test that holds each place's pages.
 estimate = [-128, 128]
 deletes = ["the region's unwritten arrays between the state's written fields and the engine", "the engine's tables of rows as its own last fields"]
 after = ["AO-engine-tail", "AO-link-page"]

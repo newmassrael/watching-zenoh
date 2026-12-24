@@ -967,9 +967,9 @@ byte of the whole run is at 9,576, some 1,240 B under `declare`'s lower end, by 
 
 ### 8.15 The engine's fields the open writes, in two pages (`AO-engine-tail`)
 
-A design, of which two parts are built (`AO-engine-unwritten` and `AO-engine-rows`, below). The field sizes are
-those `print_the_parts_of_a_sessions_image` printed at `72ee3aa1be4`, with the twin's features and limits and the fields a test build alone has
-taken off. That build carries debug assertions: its fields sum to 26,832 B where the release engine
+A design, of which three parts are built (`AO-engine-unwritten`, `AO-engine-rows` and
+`AO-engine-owed`, below). The field sizes are those `print_the_parts_of_a_sessions_image` printed at
+`72ee3aa1be4`, with the twin's features and limits and the fields a test build alone has taken off. That build carries debug assertions: its fields sum to 26,832 B where the release engine
 is 26,536, and the 296 B between are not named. What the open writes was read off the code of each
 field's making; the pages and the bytes that are not zero were measured in the release build.
 
@@ -1045,8 +1045,8 @@ row is added and nothing is allocated, at the open or after it; an image in stat
 same bytes, but for what aligning a head apart from its rows takes, which each of the four images is
 to be read for.
 
-**What it deletes:** the `None` heads of `OwedAnswers::init_at`; the jobs' rows inline in the
-state; `HeldMemory`'s rows and the copy in its `write_at`. The four slots' making in
+**What it deletes:** `HeldMemory`'s rows and the copy in its `write_at`. The heads of the replies
+held and the jobs' rows inline in the state are gone with the parts built. The four slots' making in
 `PlanRoom::init_at` and the empty places of the nodes that wait for an answer (section 8.16) are gone
 with the part built, and `write_bytes` in `PublishedRows::init_at` went before it.
 
@@ -1083,9 +1083,22 @@ jobs and the read team (not the twin's form):
 | the plans | 6,512 | 64 |
 
 A test holds each to 160 B. With them out, the memory report's copy (672 B) and the replies' heads
-and bytes (2,224 B) are what still stands between the engine's written fields, so by the sums of
-section 8.16 it takes three pages and not yet two. That is an estimate; no page of this part was
-read. A reader of a published list goes through one pointer more, which is not measured either.
+and bytes (2,224 B) were what still stood between the engine's written fields.
+
+Read after it was built, over the two sessions of the comparison's open together (`3e2bf7d371b`
+against `a3c5f5a8c1c`): 5 pages fewer in the form of many threads, 3 in the form of one. The estimate
+was 3 a session, taken from the form of many threads, whose engine stood on six pages. In the form
+of one thread it stood on four, so there was less to give. Which pages went was not read.
+
+**The third part built (`AO-engine-owed`).** The replies made and not sent for want of room
+(`UnsentReplies`) are a store of the session core, as the waits for an answer are, over rows it is
+lent: the rows that name the replies and the bytes they share. Both lie in the engine's row of the
+arena, first of it, since a session holds a reply seldom. The engine keeps the store's lock, its
+marks and its counts, 72 B where 2,224 stood in the same test build. The open writes neither rows nor
+bytes: the first reply held writes the bytes whole, and a row is written as its reply is held. The
+count kept by hand, the mark that said whether the bytes were written, and the reads of unwritten
+memory both needed are gone. Of what the open writes, only the report's copy still parts the
+engine's fields.
 
 **Its tests:** every table made over zeroed memory reads as empty, and one made over bytes that are
 not zero does too where its owner writes before it reads (the plans, the heads of the replies); a
@@ -1185,3 +1198,40 @@ head besides: why a look ended the session (`ended_by`, 88 B, of which the open 
 the owner of each face (about 48 B), written as a face is owned. With both the run fits, and the
 engine stands about 12 B past its own share where the state has 36 to spare. So the assertion that
 binds is the run's, 12,288 B, and the shares under it are to be set by what each head came to.
+
+### 8.17 What the open of two sessions holds, by place, and when the cell is done
+
+The cell counts the pages a process holds once a listening and a dialling session are up, the two
+together. Three steps are left to it, and none of them alone, nor any two, brings it to its end.
+
+The pages by place, in the form of one thread. **This is not a reading of today's code**: it groups
+the pages a reading of `cbb475cae40` named at the end of a run, 47 of its 51, and the steps landed
+since have taken some of them. A reading at the open of the code with `AO-engine-rows`, 41 pages, is
+asked for and replaces the table.
+
+| place | pages, listening and dialling | pages after | the step |
+|---|---:|---:|---|
+| the process's pools, five records a page each | 5 | 2 | (c) the pools' records together |
+| the block's head and the state's region | 2 and 4 | 3 and 3, with the next line | (b) `AO-image-hot` |
+| the seam and the engine | 4 and 4 | | (b) `AO-image-hot` |
+| the arena's first rows | 2 and 2 | 2 and 2, with the next six lines | (a) the rows an open writes in one run |
+| the faces' rows, their locks and links | 4 and 3 | | (a) |
+| the byte cells' records | 2 and 0 | | (a) |
+| the link table's rows | 3 and 2 | | (a) |
+| the lists of free places | 1 and 1 | | (a) |
+| the replies' hold | 2 and 0 | | (a) |
+| the keys' arena | 2 and 2 | | (a) |
+| the queues of the program's link | 1 and 1 | 1 and 1 | none |
+| all | 47 | 14 | |
+
+(a) is the open's lane's, and the largest: 26 of the 47. (b) stands on `AO-engine-tail` with the
+report's copy gone, and takes the 14 pages of the head and the engine to 6: the three pages a
+session of section 8.16's run. (c) is the open's lane's too.
+
+**Completion:** 14 pages for the two sessions, all three steps landed. Fourteen is what the cell
+needs and leaves almost no room: one new table whose first row an open writes on a page of its own
+can take the cell back. So the step that lands last brings a test that opens the two sessions in the
+library's form and holds the pages **of each place** to the last column, and names the place that
+grew. A test of the sum alone would let one place's gain hide another's growth. The `after` column is
+an estimate from the bytes of sections 8.13 and 8.16, and the four pages the old reading did not name are
+in none of its lines.

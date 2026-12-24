@@ -1,0 +1,16 @@
+title = "the replies held for room lie in the engine's row of the arena"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.15"
+status = "branch"
+branch = "ao-owed-1225"
+change = "I3d18838de9b83dc2ce7f87a9ba470e23d2f85bc7"
+families = ["open-close"]
+cases = ["*"]
+owner = "ao-1222"
+# The third part of AO-engine-tail. The store of the replies made and not sent is the session
+# core's (`unsent_replies`), over rows and bytes the open lends it and does not write. The engine
+# keeps 72 B of the 2,224 (the test build's form).
+# Pages are not measured. The memory report's copy, 672 B, still parts the engine's written fields.
+estimate = [-128, 128]
+deletes = ["the empty heads of the replies held and their hand-kept count", "the mark that the replies' bytes were written and the unsafe reads it stood for"]
+after = ["AO-engine-rows", "ST-RX3"]
