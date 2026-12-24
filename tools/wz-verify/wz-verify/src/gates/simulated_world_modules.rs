@@ -21,7 +21,7 @@ use wz_corpus::{py, Corpus};
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
 pub const READS: Reads = Reads {
     graph: false,
-    paths: &["crates/wz-capi-coop/"],
+    paths: &["crates/wz-capi-coop"],
     env: &[],
     outside: &[],
 };
@@ -67,10 +67,7 @@ fn modules(corpus: &Corpus) -> Result<Vec<String>, String> {
 }
 
 fn print(cx: &Context) -> Report {
-    let found = cx
-        .corpus()
-        .map_err(|e| e.to_string())
-        .and_then(|corpus| modules(corpus));
+    let found = cx.corpus().map_err(|e| e.to_string()).and_then(modules);
     match found {
         Ok(found) => {
             let mut report = Report::default();

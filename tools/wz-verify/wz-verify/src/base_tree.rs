@@ -61,7 +61,6 @@ pub fn of(cx: &Context) -> Result<(String, Corpus), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gate::Gate;
     use crate::gates::{deterministic_test_layer_gate, host_test_rule_gate};
     use wz_corpus::scratch::Fixture;
 

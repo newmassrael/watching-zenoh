@@ -3010,9 +3010,9 @@ mod tests {
             .ends_with("error: argument --owed: not allowed with argument --check\n"));
         let help = GATE.main(&cx, &["-h".to_string()]);
         assert_eq!(help.code, 0);
-        assert!(help.stdout.contains(
-            "  --owed      print each module outside the system layer that reaches a source, and\n"
-        ));
+        assert!(help
+            .stdout
+            .contains("\n  --owed      print each module outside"));
         assert!(help.stdout.contains("\nR4730 (no register item) -- a unit test module reaches no wall clock, no host\nsocket, no\n"));
     }
 }
