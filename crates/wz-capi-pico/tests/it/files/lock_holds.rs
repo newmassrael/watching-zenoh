@@ -21,7 +21,7 @@
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread"
+    any(feature = "multi-thread", feature = "single-thread")
 ))]
 
 use std::backtrace::Backtrace;
@@ -259,21 +259,46 @@ unsafe fn put(publisher: &z_owned_publisher_t) {
     }
 }
 
-/// One put costs the session that sends it no more holds of the host's locks than
-/// [`MOST_PER_PUT`]: the put of a publisher that blocks for room, the time told once a pass and
-/// the sender's steps until the receiver hears it, as a program over its own transport pays them.
-/// CONTROL: every put is heard once, and holds are counted at all. Turned red by a take more on
-/// that path; the message names each site and its holds per put.
-#[test]
-fn a_put_costs_its_sender_no_more_holds_than_it_did() {
-    let _program = crate::programs::admit();
-    wz_host_sync::takes::tell(Some(released));
+/// A publisher of one session of the world, which blocks for room, and a subscriber of another that
+/// hears its samples, both stepped by the test.
+struct Heard<'a> {
+    world: &'a World,
+    sender: &'a Node,
+    receiver: &'a Node,
+    publisher: &'a z_owned_publisher_t,
+    /// How many samples the subscriber was handed.
+    heard: &'a AtomicUsize,
+}
+
+impl Heard<'_> {
+    /// Run `puts`, which makes `count` puts, then the program's passes until the subscriber was
+    /// handed as many samples more, each once.
+    fn until_heard(&self, count: usize, puts: impl FnOnce()) {
+        let want = self.heard.load(Ordering::SeqCst) + count;
+        puts();
+        for _ in 0..TURNS {
+            if self.heard.load(Ordering::SeqCst) >= want {
+                break;
+            }
+            pass(self.world, self.sender, self.receiver);
+        }
+        assert_eq!(
+            self.heard.load(Ordering::SeqCst),
+            want,
+            "CONTROL: each put is heard once"
+        );
+    }
+}
+
+/// Run `f` between two sessions of the world, the publisher of one known to be heard by the
+/// subscriber of the other and warmed by `WARM` puts, and close both.
+fn on_a_heard_publisher<R>(f: impl FnOnce(&Heard<'_>) -> R) -> R {
     let world = World::new();
     let streams = Streams::new();
     let heard = AtomicUsize::new(0);
     // SAFETY: configs, sessions, a publisher and a subscriber of this frame, all let go of before
     // it returns; the subscriber's context is `heard`, which outlives it.
-    let (holds, per_put) = unsafe {
+    unsafe {
         let sender = streams.open_listening(&world, &mut config());
         let mut key: z_view_keyexpr_t = std::mem::zeroed();
         assert_eq!(z_view_keyexpr_from_str(&mut key, KEY.as_ptr()), Z_OK);
@@ -317,41 +342,47 @@ fn a_put_costs_its_sender_no_more_holds_than_it_did() {
             || put(&publisher),
             || heard.load(Ordering::SeqCst) > 0,
         );
-        let wait_heard = |counting: bool| {
-            let want = heard.load(Ordering::SeqCst) + 1;
-            if counting {
-                counted(Counting::Sender, || put(&publisher));
-            } else {
-                put(&publisher);
-            }
-            for _ in 0..TURNS {
-                if heard.load(Ordering::SeqCst) >= want {
-                    break;
-                }
-                pass(&world, &sender, &receiver);
-            }
-            assert_eq!(
-                heard.load(Ordering::SeqCst),
-                want,
-                "CONTROL: the put is heard once"
-            );
+        let pair = Heard {
+            world: &world,
+            sender: &sender,
+            receiver: &receiver,
+            publisher: &publisher,
+            heard: &heard,
         };
         for _ in 0..WARM {
-            wait_heard(false);
+            pair.until_heard(1, || put(&publisher));
         }
-        HOLDS.with(|holds| holds.borrow_mut().clear());
-        for _ in 0..PUTS {
-            wait_heard(true);
-        }
-        let holds = HOLDS.with(|holds| std::mem::take(&mut *holds.borrow_mut()));
-        let per_put = sites(&holds);
+        let out = f(&pair);
 
         z_undeclare_subscriber(z_subscriber_move(&mut subscriber));
         z_publisher_drop(z_publisher_move(&mut publisher));
         world.close(receiver);
         world.close(sender);
+        out
+    }
+}
+
+/// One put costs the session that sends it no more holds of the host's locks than
+/// [`MOST_PER_PUT`]: the put of a publisher that blocks for room, the time told once a pass and
+/// the sender's steps until the receiver hears it, as a program over its own transport pays them.
+/// CONTROL: every put is heard once, and holds are counted at all. Turned red by a take more on
+/// that path; the message names each site and its holds per put.
+#[test]
+fn a_put_costs_its_sender_no_more_holds_than_it_did() {
+    let _program = crate::programs::admit();
+    wz_host_sync::takes::tell(Some(released));
+    let (holds, per_put) = on_a_heard_publisher(|pair| {
+        HOLDS.with(|holds| holds.borrow_mut().clear());
+        for _ in 0..PUTS {
+            pair.until_heard(1, || {
+                // SAFETY: the pair's publisher is live.
+                counted(Counting::Sender, || unsafe { put(pair.publisher) });
+            });
+        }
+        let holds = HOLDS.with(|holds| std::mem::take(&mut *holds.borrow_mut()));
+        let per_put = sites(&holds);
         (holds.len(), per_put)
-    };
+    });
     wz_host_sync::takes::tell(None);
     println!(
         "holds per put of the sender: {:.2}\n{per_put}",
@@ -364,6 +395,10 @@ fn a_put_costs_its_sender_no_more_holds_than_it_did() {
         holds as f64 / PUTS as f64
     );
 }
+
+/// What a put costs in locked instructions in a build of one thread, counted by the processor.
+#[cfg(all(feature = "single-thread", target_os = "linux", target_arch = "x86_64"))]
+mod locked;
 
 /// One get, asked of a queryable of the other session and answered by it, costs the two sessions no
 /// more holds of the host's locks than [`get::MOST_PER_GET`].

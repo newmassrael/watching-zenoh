@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! How many locked instructions a put costs the thread that makes it in a build of one thread
+//! (`single-thread`): the processor is asked to trap after each instruction of the puts, and each
+//! that is about to run is read for the bus lock (the `lock` prefix, or an exchange with memory,
+//! which holds it with no prefix). Zenoh-pico's single-threaded library runs none, as each of its
+//! mutex calls is nothing there (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
+//! `static inline z_result_t _z_transport_tx_mutex_lock(`).
+//!
+//! The puts are made in an open batch window, so what is counted is what every message pays: the
+//! write of a batch, which reaches the program's transport and its lock, is outside them.
+
+use super::*;
+
+use std::arch::asm;
+use std::ops::Range;
+
+use wz_capi_pico::{zp_batch_start, zp_batch_stop};
+
+/// The most locked instructions one put in an open window may cost: the count of the session's
+/// holders the put takes of its publisher's, and gives back.
+const MOST_PER_MESSAGE: usize = 2;
+
+/// The most a run keeps the places of.
+const MOST_KEPT: usize = 256;
+
+/// The trap flag of the processor's flags: a trap after every instruction.
+const TRAP: u64 = 0x100;
+
+std::thread_local! {
+    /// How many instructions the thread's window ran.
+    static STEPS: Cell<usize> = const { Cell::new(0) };
+    /// Where the locked ones it is about to run lie, as each is met.
+    static LOCKED: RefCell<Vec<(usize, Option<Backtrace>)>> = const { RefCell::new(Vec::new()) };
+    /// Where the instructions of this executable lie, whose places are kept with their frames.
+    static OWN: RefCell<Range<usize>> = const { RefCell::new(0..0) };
+}
+
+/// Whether the instruction at `at` locks the bus for a word of memory.
+///
+/// # Safety
+/// An instruction lies at `at`, about to run.
+unsafe fn is_locked(at: usize) -> bool {
+    // SAFETY: the caller's: the bytes read are the instruction's own, each read only where the
+    // ones before it say the instruction goes on.
+    let byte = |offset: usize| unsafe { (at as *const u8).wrapping_add(offset).read() };
+    let mut next = 0;
+    loop {
+        match byte(next) {
+            0xf0 => return true,
+            0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf2 | 0xf3 => next += 1,
+            _ => break,
+        }
+    }
+    // A REX prefix lies last, before the operation.
+    if byte(next) & 0xf0 == 0x40 {
+        next += 1;
+    }
+    // An exchange of a register and memory: with a register at both ends it locks nothing.
+    matches!(byte(next), 0x86 | 0x87) && byte(next + 1) >> 6 != 0b11
+}
+
+/// The trap after an instruction of the window: the next one is counted and read.
+unsafe extern "C" fn trapped(
+    _signal: libc::c_int,
+    _info: *mut libc::siginfo_t,
+    context: *mut c_void,
+) {
+    // SAFETY: the kernel hands a handler of this kind the context it stopped.
+    let context = unsafe { &*context.cast::<libc::ucontext_t>() };
+    let at = usize::try_from(context.uc_mcontext.gregs[libc::REG_RIP as usize]).unwrap_or(0);
+    STEPS.with(|steps| steps.set(steps.get() + 1));
+    // SAFETY: the thread stopped before the instruction at its instruction pointer.
+    if unsafe { is_locked(at) } {
+        // The frames are read only from this executable's own code, which holds no lock of the
+        // allocator's or of the loader's that reading them takes.
+        let own = OWN.with(|own| own.borrow().contains(&at));
+        let trace = own.then(Backtrace::force_capture);
+        LOCKED.with(|locked| {
+            let mut locked = locked.borrow_mut();
+            if locked.len() < MOST_KEPT {
+                locked.push((at, trace));
+            }
+        });
+    }
+}
+
+/// Where this executable's instructions lie in the process.
+fn own_instructions() -> Range<usize> {
+    let here = own_instructions as fn() -> Range<usize> as usize;
+    let maps = std::fs::read_to_string("/proc/self/maps").expect("the process's map");
+    maps.lines()
+        .filter_map(|line| {
+            let (from, to) = line.split_whitespace().next()?.split_once('-')?;
+            let from = usize::from_str_radix(from, 16).ok()?;
+            Some(from..usize::from_str_radix(to, 16).ok()?)
+        })
+        .find(|span| span.contains(&here))
+        .expect("the span of this function")
+}
+
+/// Run `f` a trap an instruction: how many ran, and where each locked one lies.
+fn stepped(f: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
+    OWN.with(|own| *own.borrow_mut() = own_instructions());
+    STEPS.with(|steps| steps.set(0));
+    LOCKED.with(|locked| {
+        let mut locked = locked.borrow_mut();
+        locked.clear();
+        // The handler keeps its places in memory taken here.
+        locked.reserve(MOST_KEPT);
+    });
+    // SAFETY: zeroed is a valid `sigaction`, whose handler is set to one of its kind.
+    let mut before: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = trapped as *const () as usize;
+    action.sa_flags = libc::SA_SIGINFO;
+    // SAFETY: two actions of this frame; no other test of the process raises this signal.
+    let set = unsafe { libc::sigaction(libc::SIGTRAP, &action, &mut before) };
+    assert_eq!(set, 0, "the trap's handler is set");
+    // SAFETY: the thread's flags are read, one bit of them set and written back, on its stack.
+    unsafe {
+        asm!("pushfq", "or qword ptr [rsp], {trap}", "popfq", trap = const TRAP);
+    }
+    f();
+    // SAFETY: as above, the bit cleared: no instruction after these traps.
+    unsafe {
+        asm!("pushfq", "and qword ptr [rsp], {rest}", "popfq", rest = const !(TRAP as i64));
+    }
+    // SAFETY: the action this function replaced.
+    let restored = unsafe { libc::sigaction(libc::SIGTRAP, &before, std::ptr::null_mut()) };
+    assert_eq!(restored, 0, "the handler before is back");
+    let locked = LOCKED.with(|locked| std::mem::take(&mut *locked.borrow_mut()));
+    (STEPS.with(Cell::get), locked)
+}
+
+/// The functions the thread was in at `trace`'s trap, the innermost first, or the address alone of
+/// an instruction outside this executable.
+fn place((at, trace): &(usize, Option<Backtrace>)) -> String {
+    let Some(trace) = trace else {
+        return format!("{at:#x}, outside this executable");
+    };
+    let text = trace.to_string();
+    let names: Vec<String> = text
+        .lines()
+        .filter_map(|line| line.trim().split_once(": "))
+        .map(|(_, name)| without_arguments(name))
+        .collect();
+    // The handler's own frames, and the kernel's return from it, come before the thread's.
+    let past = names
+        .iter()
+        .position(|name| name.ends_with("::trapped"))
+        .map_or(0, |handler| handler + 2);
+    names[past.min(names.len())..]
+        .iter()
+        .take(5)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" <- ")
+}
+
+/// Each place locked instructions ran at, with how many a message, the most first.
+fn places(locked: &[(usize, Option<Backtrace>)]) -> String {
+    let mut by_place: BTreeMap<String, usize> = BTreeMap::new();
+    for one in locked {
+        *by_place.entry(place(one)).or_default() += 1;
+    }
+    let mut by_count: Vec<_> = by_place.into_iter().collect();
+    by_count.sort_by(|one, other| other.1.cmp(&one.1).then_with(|| one.0.cmp(&other.0)));
+    by_count
+        .iter()
+        .map(|(place, count)| format!("{:>6.2}  {place}", *count as f64 / PUTS as f64))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The counter reads what it says: an atomic addition, one taken away and an exchange are one
+/// locked instruction each, and a load, a store and an exchange of two registers are none. Turned
+/// red by a reading of an instruction that misses the prefix behind another, the exchange that
+/// carries none, or one that takes an exchange of registers for one of memory (`is_locked`).
+#[test]
+fn a_window_counts_its_locked_instructions_alone() {
+    let _program = crate::programs::admit();
+    let word = AtomicUsize::new(1);
+    let small = std::sync::atomic::AtomicU16::new(1);
+    let (steps, locked) = stepped(|| {
+        let _ = std::hint::black_box(word.fetch_add(2, Ordering::Relaxed));
+        small.fetch_sub(1, Ordering::Relaxed);
+        let _ = std::hint::black_box(word.swap(4, Ordering::Relaxed));
+    });
+    assert_eq!(locked.len(), 3, "of {steps} steps:\n{}", places(&locked));
+    let (steps, locked) = stepped(|| {
+        let held = std::hint::black_box(word.load(Ordering::Relaxed));
+        word.store(held + 1, Ordering::Relaxed);
+        // SAFETY: two registers of this block are exchanged, and nothing else.
+        unsafe {
+            asm!("xchg {one}, {other}", one = inout(reg) held => _, other = inout(reg) steps => _);
+        }
+    });
+    assert!(steps > 0, "CONTROL: the window's instructions trap");
+    assert_eq!(locked.len(), 0, "{}", places(&locked));
+}
+
+/// One put into an open batch window, of a publisher whose sample a subscriber hears, costs the
+/// thread that makes it no more locked instructions than [`MOST_PER_MESSAGE`]. CONTROL: every put
+/// is heard once, and the window's instructions are counted. Turned red by a lock of threads, a
+/// read-modify-write or a full fence on the path of a message; the message names each place.
+#[test]
+fn a_put_locks_no_word_but_its_publishers_count() {
+    let _program = crate::programs::admit();
+    let (steps, locked) = on_a_heard_publisher(|pair| {
+        let mut run = (0, Vec::new());
+        pair.until_heard(PUTS, || {
+            // SAFETY: the pair's session and publisher are live, on this thread.
+            unsafe {
+                assert_eq!(zp_batch_start(z_session_loan(&**pair.sender)), Z_OK);
+                run = stepped(|| {
+                    for _ in 0..PUTS {
+                        put(pair.publisher);
+                    }
+                });
+                assert_eq!(zp_batch_stop(z_session_loan(&**pair.sender)), Z_OK);
+            }
+        });
+        run
+    });
+    let per_message = places(&locked);
+    println!(
+        "locked instructions a put: {:.2} of {}\n{per_message}",
+        locked.len() as f64 / PUTS as f64,
+        steps / PUTS
+    );
+    assert!(steps > PUTS, "CONTROL: the puts' instructions trap");
+    assert!(
+        locked.len() <= MOST_PER_MESSAGE * PUTS,
+        "a put ran {:.2} locked instructions, past {MOST_PER_MESSAGE}:\n{per_message}",
+        locked.len() as f64 / PUTS as f64
+    );
+}
