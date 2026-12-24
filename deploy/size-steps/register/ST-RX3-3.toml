@@ -1,0 +1,18 @@
+title = "a link's session read only where a mark says it moved"
+design = "docs/size/steps/turn-work.md"
+section = "5"
+status = "branch"
+branch = "st-rx3"
+change = "Iee90171c5f507f91933f5dc9df39703cab1fdc78"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Step 3 of 4 of ST-RX3. A quiet step's rows asked by one word each are the change
+# Iffdbc49968e7c2435f78d0c2481c1669de87b2d9, before it. Judged on the instructions of a received message, 80 to 110
+# estimated, and of a step that finds nothing.
+estimate = [-200, 200]
+deletes = [
+    "the two asks of a turn whether the link was asked something from outside its loop",
+    "the facts of a link read off its session where nothing of it moved",
+]
+after = ["ST-RX3-2"]
