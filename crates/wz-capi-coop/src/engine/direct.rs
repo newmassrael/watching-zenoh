@@ -956,10 +956,7 @@ struct DirectSink<
     /// it, a group's where its walk next reaches what the lock keeps (`EventSink::hold`).
     #[cfg(feature = "threads")]
     held: Option<super::CoreGuard<'a, L, C, Abi>>,
-    /// The call of the run of Pushes the step hands now, and how many more of its frame's records
-    /// are read alone to be kept (`Self::asks_repeats`).
-    #[cfg(wz_push_runs)]
-    run: super::push::repeats::PushRun<'a, L, C, Abi>,
+    /// How many more of its frame's Pushes are read alone to be kept (`Self::asks_repeats`).
     #[cfg(wz_push_runs)]
     kept_left: usize,
     /// The step's reading of the clock, in microseconds, made before its input was read: what the gets past their deadline are ended at before a reply or a
@@ -1029,8 +1026,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "threads")]
             held,
             #[cfg(wz_push_runs)]
-            run: super::push::repeats::PushRun::none(engine),
-            #[cfg(wz_push_runs)]
             kept_left: super::push::repeats::KEPT_A_FRAME,
             #[cfg(feature = "query")]
             read_us,
@@ -1093,8 +1088,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             ),
             #[cfg(feature = "threads")]
             held,
-            #[cfg(wz_push_runs)]
-            run: super::push::repeats::PushRun::none(engine),
             #[cfg(wz_push_runs)]
             kept_left: 0,
             #[cfg(feature = "query")]
@@ -1869,7 +1862,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             // Handed to its subscribers one row at a time (`push::receive`); a build without the
             // Push hands a peer's to no one.
             #[cfg(not(feature = "push"))]
-            RecordKind::Push => false,
+            RecordKind::Push => {
+                drop(held);
+                false
+            }
             #[cfg(feature = "push")]
             RecordKind::Push => {
                 #[cfg(test)]
@@ -2488,9 +2484,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.tell_undecoded(undecoded);
             return;
         }
-        // No callback but its own row's runs while a run's call is held.
-        #[cfg(wz_push_runs)]
-        self.run.end();
         // A group's event is noted against the group under the lock its step is made under, and
         // dispatched with that lock let go of, as every record's dispatch takes it itself.
         #[cfg(all(feature = "group", feature = "threads"))]
@@ -2622,9 +2615,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(always)]
     fn record(&mut self, record: InPlaceRecord<'_, '_>) {
         let kind = record.kind();
-        // No callback but its own row's runs while a run's call is held.
-        #[cfg(wz_push_runs)]
-        self.run.end();
         // The hold the Declare before it left is a Declare's to take over: another kind's arm takes
         // the session as its own calls and send places need it. A step made under the lock hands
         // its hold to every kind.
@@ -2785,7 +2775,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.end_push_run(false);
         #[cfg(wz_push_runs)]
         {
-            self.run.end();
             self.kept_left = super::push::repeats::KEPT_A_FRAME;
         }
     }
@@ -2877,7 +2866,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reliable: bool,
         priority: wz_session_core::qos::Priority,
     ) -> usize {
-        if !self.reads_repeats() {
+        if !self.records.repeats.holds() || !self.reads_repeats() {
             return 0;
         }
         // No link stands joined to the face as the run begins, and one that joins moves this count.
@@ -2902,7 +2891,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let link_joined = || false;
         let read = engine.hand_repeats(
             self.records.repeats,
-            &mut self.run,
             rest,
             (reliable, priority),
             link_joined,
@@ -15185,7 +15173,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`DirectSink::takes_another`).
         #[cfg(feature = "interest-answer")]
         let answer_stops = self.resume_answer_owed(
-            #[cfg(wz_owes_answers)]
+            #[cfg(any(feature = "queryable", wz_place_waits))]
             face,
             slot,
         );
@@ -15434,7 +15422,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(feature = "interest-answer")]
     fn resume_answer_owed(
         &self,
-        #[cfg(feature = "queryable")] face: &DirectFace<L, C, Abi>,
+        #[cfg(any(feature = "queryable", wz_place_waits))] face: &DirectFace<L, C, Abi>,
         slot: &mut RowRead<L, C, Abi>,
     ) -> bool {
         let RowRecords::Link(records) = slot.beside_mut() else {
