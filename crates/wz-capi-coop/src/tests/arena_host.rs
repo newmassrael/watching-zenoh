@@ -819,6 +819,7 @@ mod resident {
     fn print_the_words_the_opens_of_two_sessions_leave_by_part() {
         static LISTENS: Recorded = Recorded::new(true);
         static DIALS: Recorded = Recorded::new(true);
+        static DIALS_AGAIN: Recorded = Recorded::new(true);
         let opened = |memory: &'static Recorded, config: crate::tests::Stated| {
             let policy = crate::engine::resolve_policy(&config);
             Engine::open_made_in(
@@ -843,23 +844,29 @@ mod resident {
             .pop()
             .expect("one port is bound");
         wz_capi_port::SessionDrive::start_read_task(&*listener).expect("the read task starts");
-        let dials = super::super::client_config()
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Peer,
-                zid: config_zid(0xd1),
-                max_faces: 0,
-                batch_size,
-                ..config
-            })
-            .dial(std::vec![endpoint]);
+        let dialling = |zid: u8| {
+            super::super::client_config()
+                .with(|config| CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(zid),
+                    max_faces: 0,
+                    batch_size,
+                    ..config
+                })
+                .dial(std::vec![endpoint.clone()])
+        };
+        let (dials, again) = (dialling(0xd1), dialling(0xd2));
         let dials_plan = host_plan(&dials).expect("the limits lay an arena out");
         let dialler = opened(&DIALS, dials);
+        let second = opened(&DIALS_AGAIN, again);
         for (role, memory, plan) in [
             ("listens", &LISTENS, &listens_plan),
             ("dials", &DIALS, &dials_plan),
         ] {
             print_words(role, memory, plan);
         }
+        print_kinds(&DIALS, &DIALS_AGAIN);
+        wz_capi_port::SessionDrive::close(&*second);
         wz_capi_port::SessionDrive::close(&*dialler);
         wz_capi_port::SessionDrive::close(&*listener);
     }
@@ -932,6 +939,35 @@ mod resident {
             );
         }
         std::println!("open-words: {role} all {all} words, {} B", all * WORD);
+    }
+
+    /// Print each word the last block `one` gave holds that is not zero, by what it is against the word
+    /// at the same place of `other`'s, the block of a session opened alike: a place in its own block,
+    /// which where the block starts gives again; the same value in both, which one place of the
+    /// process could hold; or the session's own.
+    #[cfg(all(feature = "threads", not(wz_on_use)))]
+    fn print_kinds(one: &Recorded, other: &Recorded) {
+        let bounds = |memory: &Recorded| {
+            let base = memory.block[0].load(Ordering::SeqCst) as u64;
+            base..base + memory.block[1].load(Ordering::SeqCst) as u64
+        };
+        let (here, there) = (bounds(one), bounds(other));
+        for (at, (word, twin)) in words_of(one).into_iter().zip(words_of(other)).enumerate() {
+            let kind = match word {
+                0 => continue,
+                word if here.contains(&word) => {
+                    std::format!("place {}", word - here.start)
+                }
+                word if word == twin => std::format!("same {word:#x}"),
+                word => std::format!("own {word:#x} {twin:#x}"),
+            };
+            let apart = here.contains(&word) && twin.wrapping_sub(there.start) != word - here.start;
+            std::println!(
+                "open-word: {} {kind}{}",
+                at * core::mem::size_of::<u64>(),
+                if apart { " apart" } else { "" },
+            );
+        }
     }
 
     /// The pages of the last block `memory` gave that the process wrote, by index: present and its own
