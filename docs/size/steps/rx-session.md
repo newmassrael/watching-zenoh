@@ -905,6 +905,28 @@ the door's own: what it left the read (`StepRead`) was six words of the program'
 for values the door kept over its call of the clock. It leaves two words now (the clock, and how long from
 there nothing is due), the marks read anew in the seat, and reads the clock before the words it holds against it. The 48 of `read_direct` over `pump` go with rxs-U.
 
+**The branch whole.** Measured by d9 at `9e1b333940e` against main `cbb475cae40`, the one-thread form: rxs-K, rxs-Q, rxs-F,
+rxs-M, ST-RX1 and ST-RX2 together, no step's share known apart. Of 766 cells 151 were lost and 134 are: 20 lost no more,
+3 lost now.
+
+| scene | main | branch | target |
+|---|---:|---:|---:|
+| instructions, publish 8 B | 4,392 | 2,944 | 8,823 |
+| instructions, receive 8 B | 6,148 | 5,033 | 4,286 |
+| instructions, undeclare a publisher, second session | 4,538 | 3,423 | 4,238 |
+| instructions, a warm open's second session | 32,461 | 27,382 | 30,217 |
+| L1 misses, a gathered receive | 376 | 508 | 168 |
+| L1 misses, a gathered receive of deletes with options | 428 | 553 | 521 |
+| L1 misses, declare a publisher, second session | 297 | 315 | 298 |
+| L1 misses, declare a subscriber, second session | 747 | 822 | 825 |
+| stack at its peak, second session | 7,320 | 7,384 | 5,656 |
+
+No cell's instructions grew. The L1 misses grew where many messages are gathered and in the second session's
+declarations; the last three L1 rows are the cells lost now, the subscriber's judged so at 822 against 825. What made
+them grow is not known: no line count was made at this tip. The next step, ST-RX3, is judged by the gathered
+receive. The stack grew 64, its frames not counted anew. The images against the same main: nostd -16, pdef
++1,312 (`seat_wait` 848 of it), api +1,296, RAM +0 in the three; ship not finished when this was written.
+
 **The empty step (ST-RX2).** Every message has three of them in the compared scene, so a line of the door counts three
 times. Taken out of it: whether the thread delivers (asked where something is there, before the seat), a second read
 of the thread's word in a session its application drives, a second count of the links up and the remainder of the
