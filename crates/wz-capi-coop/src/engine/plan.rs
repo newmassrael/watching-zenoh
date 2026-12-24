@@ -90,7 +90,8 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    /// Write an empty plan at `at`: its entries and its text are read only up to what was written.
+    /// Write an empty plan at `at`, as an operation takes the slot: its entries and its text are read
+    /// only up to what was written.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Plan`.
@@ -102,16 +103,6 @@ impl Plan {
             addr_of_mut!((*at).text_len).write(0);
             addr_of_mut!((*at).whole).write(None);
         }
-    }
-
-    /// No entry and no text: a slot's plan as an operation takes the slot.
-    fn clear(&mut self) {
-        self.len = 0;
-        #[cfg(feature = "group")]
-        {
-            self.text_len = 0;
-        }
-        self.whole = None;
     }
 
     /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
@@ -340,7 +331,8 @@ fn slot_bit(slot: usize) -> u64 {
 pub(super) struct PlanSlot<'r> {
     room: &'r PlanRoom,
     slot: usize,
-    plan: &'r UnsafeCell<Plan>,
+    /// Written by the take that made this hold.
+    plan: &'r UnsafeCell<MaybeUninit<Plan>>,
     /// Whether a write refused the plan's declaration that fails whole (`Plan::whole`), noted by
     /// the slot's holder as it writes the legs and read by it once they are written.
     refused_whole: Cell<bool>,
@@ -354,8 +346,9 @@ impl PlanSlot<'_> {
 
     /// The plan, to write under the session's lock as the operation decides.
     pub(super) fn plan_mut(&mut self) -> &mut Plan {
-        // SAFETY: the slot is this hold's alone while it lives (`PlanRoom::take`).
-        unsafe { &mut *self.plan.get() }
+        // SAFETY: the slot is this hold's alone while it lives, its plan written as it was taken
+        // (`PlanRoom::take`).
+        unsafe { (*self.plan.get()).assume_init_mut() }
     }
 
     /// A write refused the plan's declaration that fails whole (`Plan::whole`).
@@ -372,7 +365,7 @@ impl PlanSlot<'_> {
     pub(super) fn plan(&self) -> &Plan {
         // SAFETY: as in `Self::plan_mut`; no writer writes it once the decision let go of the
         // session.
-        unsafe { &*self.plan.get() }
+        unsafe { (*self.plan.get()).assume_init_ref() }
     }
 }
 
@@ -393,7 +386,9 @@ pub(super) enum OnFull {
 /// The session's plans, one slot each, and the one wait object of the session's writers: what a
 /// writer whose face's turn has not come, or an operation that found no slot free, waits on.
 pub(super) struct PlanRoom {
-    plans: [UnsafeCell<Plan>; caps::PLAN_SLOTS],
+    /// Each written as an operation takes its slot ([`Self::take`]) and read by that slot's holder
+    /// alone, so the open writes none and a slot no operation took yet holds no page.
+    plans: [UnsafeCell<MaybeUninit<Plan>>; caps::PLAN_SLOTS],
     /// One bit for each slot of the session's own value, set while it is free.
     free: AtomicU64,
     /// How often a ticket advanced or a slot came free while a writer waited, under its lock: a
@@ -421,17 +416,12 @@ impl PlanRoom {
     /// without being dropped. The room is not moved from `at` until it is dropped there.
     pub(super) unsafe fn init_at(at: NonNull<Self>, slots: usize) {
         let at = at.as_ptr();
-        // SAFETY: a place of the room's field, made with no read of what it holds.
-        let plans = unsafe { addr_of_mut!((*at).plans) } as *mut [UnsafeCell<Plan>];
-        let slots = slots.clamp(1, plans.len());
+        let slots = slots.clamp(1, caps::PLAN_SLOTS);
         let free = (0..slots).fold(0u64, |free, slot| free | (1 << slot));
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
-        // so each field is too, and each is written once.
+        // so each field is too, and each is written once but the plans, which are left unwritten,
+        // a value of theirs.
         unsafe {
-            let first = plans.cast::<UnsafeCell<Plan>>();
-            for slot in 0..plans.len() {
-                Plan::init_at(UnsafeCell::raw_get(first.add(slot)));
-            }
             addr_of_mut!((*at).free).write(AtomicU64::new(free));
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).moves)), |moves| {
                 moves.write(0)
@@ -459,14 +449,14 @@ impl PlanRoom {
             self.refused.fetch_add(1, Ordering::Relaxed);
             return None;
         };
-        let mut slot = PlanSlot {
+        // SAFETY: the slot is this take's alone until its hold drops, and its place is a plan's.
+        unsafe { Plan::init_at(plan.get().cast()) };
+        Some(PlanSlot {
             room: self,
             slot,
             plan,
             refused_whole: Cell::new(false),
-        };
-        slot.plan_mut().clear();
-        Some(slot)
+        })
     }
 
     /// A free slot, taken, or `None` where every slot is taken.
@@ -645,6 +635,42 @@ mod tests {
         unsafe { place.assume_init() }
     }
 
+    /// A room made over other bytes writes none of its plans, and a take writes the plan it takes,
+    /// empty, and no other's: the bytes of a slot nobody took are those the place held, and nothing
+    /// of them is read from a plan taken. Turned red by a making that writes a plan, by a take that
+    /// leaves one of its plan's words as it was, or by a word of the room left unwritten.
+    #[test]
+    fn a_room_writes_a_plan_as_its_slot_is_taken_and_not_before() {
+        const OTHER: u8 = 0xa5;
+        let mut place = Box::<PlanRoom>::new_uninit();
+        // SAFETY: the box's place is valid for writes of its size.
+        unsafe { place.as_mut_ptr().write_bytes(OTHER, 1) };
+        // SAFETY: the box's place is aligned for a room, holds none and does not move.
+        unsafe { PlanRoom::init_at(NonNull::from(&mut *place).cast(), caps::PLAN_SLOTS) };
+        // SAFETY: every field is written but the plans, which a room holds unwritten.
+        let room = unsafe { place.assume_init() };
+        let untouched = |slot: usize| {
+            let plan = room.plans[slot].get().cast::<u8>();
+            (0..core::mem::size_of::<Plan>()).all(|at| {
+                // SAFETY: inside the slot's place, whose every byte was written above and which no
+                // hold is on while it is read.
+                unsafe { plan.add(at).read() == OTHER }
+            })
+        };
+        assert!((0..caps::PLAN_SLOTS).all(untouched), "the making wrote one");
+        assert_eq!(room.refused(), 0);
+        let slot = room
+            .take(OnFull::Block(Some(0)), || 0)
+            .expect("CONTROL: a free slot");
+        assert_eq!(slot.at(), 0, "the first slot first");
+        assert_eq!((slot.plan().len, slot.plan().whole()), (0, None));
+        #[cfg(feature = "group")]
+        assert_eq!(slot.plan().text_len, 0);
+        assert!((1..caps::PLAN_SLOTS).all(untouched), "the take wrote one");
+        drop(slot);
+        assert!(!untouched(0), "CONTROL: a plan written is told apart");
+    }
+
     /// A text copied into a plan reads back whole and by its tail, and one past the plan's room is
     /// not copied and takes none of it. Turned red by a copy that writes past the text it was
     /// given room for, or a tail measured from the front.
@@ -739,7 +765,7 @@ mod tests {
     /// The declaration a plan fails whole is the one its own decision marked: a slot taken again
     /// marks none and has noted no refusal, so an operation never takes back a declaration of the
     /// one before it. The CONTROL is the mark and the refusal read back in the slot that made them.
-    /// Turned red by a plan whose mark outlives its operation (`Plan::clear`), or a slot whose
+    /// Turned red by a plan whose mark outlives its operation (`Plan::init_at`), or a slot whose
     /// refusal note does (`PlanRoom::take`).
     #[test]
     fn a_plans_declaration_that_fails_whole_is_its_own_decisions() {

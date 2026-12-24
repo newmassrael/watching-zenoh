@@ -872,6 +872,83 @@ mod sessions {
         }
     }
 
+    /// A publisher whose writes carried metadata sends its bare puts from a plan again once it
+    /// carries none: while it carries some no put is sent from one, and the first after it is let
+    /// go of plans the way. Turned red by a plan that stands past a change that gives it metadata, or
+    /// none kept once that is taken away (`WriteFilter::follow_plain`).
+    #[test]
+    fn a_publisher_that_carries_no_metadata_any_more_is_planned_again() {
+        use crate::pubsub::send_rows::kept;
+        let world = World::new();
+        let heard = List::default();
+        let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
+        let count = || heard.lock().expect("the list").len();
+        // SAFETY: every pointer is to a live value of this frame; each owned block starts null
+        // and is let go before the frame ends.
+        unsafe {
+            let listener = open(&world, Z_CONFIG_LISTEN_KEY);
+            let mut closure: z_owned_closure_sample_t = core::mem::zeroed();
+            assert_eq!(z_closure_sample(&mut closure, Some(hear), None, ctx), Z_OK);
+            let mut subscriber: z_owned_subscriber_t = core::mem::zeroed();
+            let at = key("demo/pubmeta/plan");
+            assert_eq!(
+                z_declare_subscriber(
+                    z_session_loan(&*listener),
+                    &mut subscriber,
+                    &at,
+                    z_closure_sample_move(&mut closure),
+                    core::ptr::null(),
+                ),
+                Z_OK
+            );
+            let dialler = open(&world, Z_CONFIG_CONNECT_KEY);
+            let mut owned: z_owned_publisher_t = core::mem::zeroed();
+            assert_eq!(
+                zext_declare_publisher(
+                    z_session_loan(&*dialler),
+                    &mut owned,
+                    &at,
+                    core::ptr::null(),
+                    &zext_publisher_options_t {
+                        attachment_capacity: 6,
+                        ..zext_publisher_options_t::default()
+                    },
+                ),
+                Z_OK
+            );
+            let from_a_plan = || {
+                let before = kept();
+                put(&owned, core::ptr::null());
+                kept() - before
+            };
+            world.turns_until("a put from its plan", || from_a_plan() > 0);
+            world.turns_to_rest();
+            let two_after = |metadata: &zext_publisher_metadata_t| {
+                assert_eq!(
+                    zext_publisher_set_metadata(z_publisher_loan(&owned), metadata),
+                    Z_OK
+                );
+                let before = count();
+                let planned = [from_a_plan(), from_a_plan()];
+                world.turns_until("the two puts", || count() == before + 2);
+                let carried = heard.lock().expect("the list")[before..]
+                    .iter()
+                    .filter(|heard| heard.attachment.as_deref() == Some(&b"sealed"[..]))
+                    .count();
+                (planned, carried)
+            };
+            assert_eq!(two_after(&attaching(b"sealed")), ([0, 0], 2));
+            assert_eq!(
+                two_after(&stating(ZEXT_METADATA_ATTACHMENT)),
+                ([0, 1], 0),
+                "planned again once it carries none"
+            );
+            z_publisher_drop(z_publisher_move(&mut owned));
+            z_subscriber_drop(z_subscriber_move(&mut subscriber));
+            world.end([dialler, listener]);
+        }
+    }
+
     /// A publisher's reserved matching listener is its own to declare: another's is refused while
     /// it alone is left, declared or reserved, and a publisher that goes leaves its place. What was
     /// reserved is read back. Turned red by a door that reserves none, or by a refused publisher

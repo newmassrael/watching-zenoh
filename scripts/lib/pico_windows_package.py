@@ -562,7 +562,9 @@ ARM_READS = {
         "deploy/no_heap_ratchet.json",
         "deploy/pico_host_ceiling.json",
         "deploy/wz-config.schema.json",
-        "docs/abi/*/register.toml",
+        # The registers and the pending records of a lane: `*` over the folders, since a tree that
+        # declares no change has no pending folder, and a glob of it alone would name no path.
+        "docs/abi/*/*.toml",
         "scripts/host-bench/windows/size_ceiling.ps1",
         "scripts/lib/ucrt_apiset_exports.json",
         "vendor/zenoh-pico",
@@ -778,8 +780,8 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # every capability and the session's document or policies turn each behaviour on;
 # docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
 # policy has another name, `handshake-cookie`, at `fixed` in the package as zenoh-pico's acceptor;
-# `concurrent-reads`, `push-runs` and `thread-names` are of the multi-threaded arm alone, which each
-# capability implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
+# `concurrent-reads` and `thread-names` are of the multi-threaded arm alone, which each capability
+# implies; `push-runs` and `rx-key-plans` have no policy, as a subscriber is handed the
 # same samples in the same order with each and without it, nor has `face-send-places`, which changes
 # when a send waits for another and not what it sends, nor `prepared-group-puts`, whose puts go to
 # the same groups as a take sends them.
@@ -10280,6 +10282,12 @@ def selftest() -> int:
         expect("a summary is matched by whole words", revision_history_findings(stage, summaries) == [])
     expect("--check holds the staged texts to the register's history",
            len(revision_summaries(abi_register.corrected_register(ROOT))) > 0)
+    # The history above is read with the pending records of the tree, and a tree with none shows the
+    # audit no read of them. Red where a lane's record is a read the declaration leaves out.
+    records = [pathlib.PurePosixPath(abi_register.PICO_REGISTER.as_posix()),
+               pathlib.PurePosixPath((abi_register.PENDING / "lane.toml").as_posix())]
+    expect("the selftest declares the registers and the pending records it reads",
+           all(any(record.match(glob) for glob in ARM_READS["--selftest"]) for record in records))
     arm_notes = "a\n<!-- arm: multi-threaded -->\nm\n<!-- arm: end -->\nb\n<!-- arm: single-threaded -->\ns\n<!-- arm: end -->\n"
     expect("the notes of a package keep its arm's passages, without their markers, and drop the other's",
            arm_text(arm_notes, True) == "a\nm\nb\n" and arm_text(arm_notes, False) == "a\nb\ns\n"

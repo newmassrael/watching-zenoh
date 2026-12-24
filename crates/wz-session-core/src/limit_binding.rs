@@ -49,6 +49,7 @@ use core::marker::PhantomData;
 use core::ptr;
 
 use crate::bounded::Storage;
+use crate::id_order::{halve, order_of};
 use crate::policy_binding::{Driven, LimitKind};
 
 /// The quota of a bound: the most the running code admits, or no bound at all.
@@ -1153,14 +1154,7 @@ impl<S: LimitIds> LimitEntry<S> {
         if self.row.id_len as usize != id.len() {
             return false;
         }
-        let at = self.row.id_at as usize;
-        let Some((_, from)) = S::IDS.as_bytes().split_at_checked(at) else {
-            return false;
-        };
-        let Some((own, _)) = from.split_at_checked(self.row.id_len as usize) else {
-            return false;
-        };
-        let (mut own, mut asked) = (own, id.as_bytes());
+        let (mut own, mut asked) = (self.id_bytes(), id.as_bytes());
         loop {
             match (own, asked) {
                 ([], []) => return true,
@@ -1171,6 +1165,58 @@ impl<S: LimitIds> LimitEntry<S> {
                 _ => return false,
             }
         }
+    }
+
+    /// The bytes of the limit's id, in a constant too. The row was made by [`Self::of`], which found
+    /// the id in this text, so the range is there.
+    const fn id_bytes(&self) -> &'static [u8] {
+        let Some((_, from)) = S::IDS.as_bytes().split_at_checked(self.row.id_at as usize) else {
+            return &[];
+        };
+        match from.split_at_checked(self.row.id_len as usize) {
+            Some((id, _)) => id,
+            None => &[],
+        }
+    }
+
+    /// The places of `table`'s rows in the order of their ids ([`order_of`]).
+    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> [u8; N] {
+        let mut ids: [&[u8]; N] = [&[]; N];
+        let mut room: &mut [&[u8]] = &mut ids;
+        let mut rest: &[Self] = table;
+        while let ([slot, after @ ..], [entry, tail @ ..]) = (room, rest) {
+            *slot = entry.id_bytes();
+            room = after;
+            rest = tail;
+        }
+        order_of(&ids)
+    }
+
+    /// The place in `table` of the limit whose id is `id`, found by the `order`
+    /// [`Self::order_by_id`] made of it: an id's bytes are read only where the length its row holds
+    /// is the one asked for.
+    // One body for every reader, rather than the walk copied into each.
+    #[inline(never)]
+    pub(crate) fn place_by(order: &[u8], table: &[Self], id: &str) -> Option<usize> {
+        halve(order, |place| {
+            let entry = table.get(place)?;
+            Some(
+                usize::from(entry.row.id_len)
+                    .cmp(&id.len())
+                    .then_with(|| entry.id_bytes().cmp(id.as_bytes())),
+            )
+        })
+    }
+
+    /// The place in `table` of the limit whose id is `id`, for a table of few rows, which no order
+    /// is kept of. An id of another length is passed over by the byte of its row that holds it.
+    // One body for every reader of a snapshot's table, rather than the walk copied into each.
+    #[inline(never)]
+    pub fn place_in(table: &[Self], id: &str) -> Option<usize> {
+        let len = u8::try_from(id.len()).ok()?;
+        table
+            .iter()
+            .position(|entry| entry.row.id_len == len && entry.is_named(id))
     }
 
     /// Whether a stage after the build may select `value`, in a constant too: `Ok` where

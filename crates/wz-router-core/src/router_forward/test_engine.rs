@@ -37,7 +37,6 @@ pub(crate) enum TestHost {}
 impl HostSide for TestHost {
     type Runtime = super::test_session::TestRuntime;
     type OffloadRefused = io::Error;
-    #[cfg(feature = "router-multicast-faces")]
     type GroupTx = std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
 
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), io::Error> {
@@ -52,7 +51,6 @@ impl HostSide for TestHost {
             .map(drop)
     }
 
-    #[cfg(feature = "router-multicast-faces")]
     fn group_push(
         tx: &std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>,
         send: wz_session_core::owned_send::OwnedSend,

@@ -34,7 +34,8 @@ the pinned compiler, and every name the probe object leaves undefined that zenoh
 library exports as a function is one. That is every function a program written against the
 headers can bind in the library: called by name, or through a body a header inlines into the
 program. Its prototype is the headers' (`capi_abi_baseline_gate.py`'s reading, `extract`). The
-drawing also names, for a reader, each function wz's library of the same profile does not export
+drawing also holds the values of the options' enums (`option_values`, from the headers' text), and names,
+for a reader, each function wz's library of the same profile does not export
 (`wz_lacks`), each declared one the headers define themselves (`header_bodies`), each declared
 one zenoh-pico does not export (`unlinkable`) and each export no program reaches
 (`unreached`). `--drawn` is Layer Zpu's leg that holds the committed file to a new drawing; `--check`
@@ -54,13 +55,38 @@ parameter counted from 1 (0 for `call`). The verdicts:
     compared <path>::<test>       the cell runs against zenoh-pico and the records are equal
     stronger <path>::<test>       zenoh-pico's behaviour is undefined there; the test holds wz to
                                   the stronger guarantee of the design's section 4.3
-    pico-defect `vendor/zenoh-pico/<path>` @ `<text>` by <path>::<test>
-                                  zenoh-pico is the defective side, at that place
+    pico-defect `vendor/zenoh-pico/<path>` @ `<text>` against `<path>` @ `<text>`
+        by <path>::<test>         zenoh-pico is the defective side, at that place, and breaks that
+                                  promise
     exempt <reason>               not compared, and why
 
 A test's file is a path of this tree that names the test and the function. A zenoh-pico place is
 the tree's anchor form, its text found in that file at the pin. A function wz does not export has
 one cell, `0 missing`, red until wz exports it or its row exempts it with a reason.
+
+A `pico-defect` row also states the promise zenoh-pico breaks, after `against`: a path and a text of
+it, the first of the three places that speaks to the cell (owner 2026-12-24): zenoh-pico's public
+headers and documents, then zenoh-c at its pin (`zenoh-c/...`), then zenoh at `UPSTREAM_VERSION`
+(`zenoh/...`). This module finds the text of the first in the tree; the text of the other two is
+looked up in the pinned checkouts by the gate that resolves every such citation of the tree
+(`wz-verify.sh upstream_citation_anchor_gate`), and this one holds the form it resolves. With no
+promise to cite, the row is no `pico-defect`: zenoh-pico's answer is wz's, or the input is one its
+documents leave undefined.
+
+## The scenes
+
+Some behaviour shows in no class of a parameter: what a get hands its closure, reply after reply, is
+seen after the call returned. Such a cell is a scene. Each value a program can state for an enum of an
+options struct (`option_values` of the reference, read from the headers) has one, `"<value> 0 scene"`,
+judged by a test that plays what the value promises; a value with no row is listed as not compared,
+as a function is. A function may have scenes beside its cells, `"<function> 0 scene-<name>"`, one for
+each difference a test holds that no class of a parameter reaches; they compare no function whole.
+
+## The comments
+
+A comment of a crate judges nothing: one that says wz and zenoh-pico differ names the cell that does,
+`cell \x60<row key>\x60`. `--check` refuses a name no row has. A paragraph of comments that speaks of
+a difference and names no cell is counted, and `--added` refuses a range that raises the count.
 
 ## The ratchet
 
@@ -73,7 +99,7 @@ that wz does not export is red too, so the number the list states is the number 
 
 `--check` reads one tree and cannot tell why a line is there. `--added BASE..HEAD` reads the two
 commits: a line HEAD's list has and BASE's lacks is refused unless BASE's drawn list lacks the
-function and HEAD's has it (owner 2026-12-18), which a pin move and a better reading of the
+function or value and HEAD's has it (owner 2026-12-18), which a pin move and a better reading of the
 reference both are; a BASE that draws no reference draws nothing. A function BASE compares, listed
 again, is a comparison taken away, whatever else the range moves. The landing's preflight asks it
 of the item (`land_preflight.py`, gate `pico-diff`), as it asks `abi_register.py --added`. A BASE
@@ -92,7 +118,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import row_table  # noqa: E402  the form of the three tables
@@ -106,7 +132,9 @@ PICO_ROOT = "vendor/zenoh-pico/"
 #: The gitlink the reference is drawn at.
 PICO_PIN = PICO_ROOT.rstrip("/")
 REFERENCE_FORMAT = "wz-capi-pico-reference"
-REFERENCE_VERSION = 1
+REFERENCE_VERSION = 2
+#: The version before it, which a base of a range may still hold: it drew no value of an option.
+REFERENCE_BEFORE = 1
 #: The words of a drawn reference, and the lists of names it holds beside its functions.
 REFERENCE_TEXTS = ("format", "pin", "profile", "target")
 REFERENCE_LISTS = ("header_bodies", "unlinkable", "unreached", "wz_lacks")
@@ -114,11 +142,18 @@ REFERENCE_LISTS = ("header_bodies", "unlinkable", "unreached", "wz_lacks")
 #: begins), and those of every name the reading of the headers keeps.
 _WRITABLE = frozenset(string.ascii_letters)
 _EVERY_NAME = tuple(string.ascii_letters + "_")
+#: Where zenoh-pico's headers declare the options structs and their enums.
+OPTION_HEADERS = "include/zenoh-pico/api"
+#: Where zenoh-pico states what it promises: its public headers and its documents, never a body.
+PROMISES = (PICO_ROOT + "include/", PICO_ROOT + "docs/")
 
 #: The class of the one cell of a function of no parameter.
 CALL = "call"
 #: The one cell of a function wz does not export, at parameter 0; only an exemption judges it.
 MISSING = "missing"
+#: The one cell of a value of an option's enum, and the form of a scene of a function (parameter 0).
+SCENE = "scene"
+_NAMED_SCENE = re.compile(rf"0 {SCENE}-[a-z0-9][a-z0-9-]*")
 NOT_COMPARED_VALUE = "not compared"
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 _EVIDENCE = r"(?P<path>[\w./-]+)::(?P<test>\w+)"
@@ -126,7 +161,8 @@ VERDICTS = {
     "compared": re.compile(rf"compared {_EVIDENCE}"),
     "stronger": re.compile(rf"stronger {_EVIDENCE}"),
     "pico-defect": re.compile(
-        rf"pico-defect \x60(?P<place>{re.escape(PICO_ROOT)}[\w./-]+)\x60 @ \x60(?P<text>[^\x60]+)\x60 by {_EVIDENCE}"
+        rf"pico-defect \x60(?P<place>{re.escape(PICO_ROOT)}[\w./-]+)\x60 @ \x60(?P<text>[^\x60]+)\x60 "
+        rf"against (?P<promise>\x60(?P<source>[\w./-]+)\x60 @ \x60(?P<promised>[^\x60]+)\x60) by {_EVIDENCE}"
     ),
     "exempt": re.compile(r"exempt (?P<reason>\S+(?: \S+){2,})"),
 }
@@ -134,37 +170,56 @@ VERDICTS = {
 #: What the check reads of a path of the tree: its text, or None where there is no such file.
 Reader = Callable[[str], "str | None"]
 
+#: The comments the last rule counts: a paragraph that says zenoh-pico and wz differ. The words are a
+#: net and not a judge: a paragraph it misses is read by people, and one it takes that judges nothing
+#: is counted without harm, for the count only falls.
+_DIVERGES = re.compile(
+    r"\b(diverg\w*|departs?|departing|unlike|differs? from|not follow(ed)?|where (zenoh-)?pico|instead of (zenoh-)?pico"
+    r"|(zenoh-)?pico's (gap|defect|bug|quirk))\b[^.]{0,80}\bpico\b"
+    r"|\bpico\b[^.]{0,80}\b(diverg\w*|departs?|differs?|not follow(ed)?|bug|defect\w*|quirk)\b"
+    r"|where (zenoh-)?pico\b|pico-faithful", re.I)
+_COMMENT = re.compile(r"\s*//[/!]?\s?(.*)")
+_CELL_NAMED = re.compile(r"\bcell \x60([A-Za-z_]\w* \d+ [a-z0-9-]+)\x60")
+#: The sources whose comments are read.
+COMMENTED = "crates"
+
 
 @dataclass(frozen=True)
 class Inputs:
-    """What the check judges: the inventory (name to prototype), the three tables' rows, and the
-    functions of the inventory wz's library does not export."""
+    """What the check judges: the inventory (name to prototype), the three tables' rows, the
+    functions of the inventory wz's library does not export, and the values of the options' enums
+    (value to its enum)."""
 
     inventory: dict[str, str]
     families: dict[str, str]
     cells: dict[str, str]
     not_compared: dict[str, str]
     lacks: frozenset[str] = frozenset()
+    values: dict[str, str] = field(default_factory=dict)
 
 
-def reference_findings(doc: object) -> list[str]:
-    """What is wrong with `doc`, the JSON of a drawn reference: a key `--draw` does not write or one
-    it lacks, a value of another shape, and a function wz is said to lack that is not one of it."""
+def reference_findings(doc: object, version: int = REFERENCE_VERSION) -> list[str]:
+    """What is wrong with `doc`, the JSON of a drawn reference of `version`: a key `--draw` does not
+    write or one it lacks, a value of another shape, and a function wz is said to lack that is not
+    one of it."""
     if not isinstance(doc, dict):
         return [f"{REFERENCE}: not a JSON object"]
-    want = {*REFERENCE_TEXTS, "version", "functions", *REFERENCE_LISTS}
+    maps = ("functions",) if version == REFERENCE_BEFORE else ("functions", "option_values")
+    want = {*REFERENCE_TEXTS, "version", *maps, *REFERENCE_LISTS}
     if set(doc) != want:
         return [f"{REFERENCE}: its keys are not those --draw writes: {', '.join(sorted(set(doc) ^ want))}"]
     found = []
-    if doc["format"] != REFERENCE_FORMAT or doc["version"] != REFERENCE_VERSION:
+    if doc["format"] != REFERENCE_FORMAT or doc["version"] != version:
         found.append(f"{REFERENCE}: format {doc['format']!r} version {doc['version']!r}, not {REFERENCE_FORMAT!r} "
-                     f"version {REFERENCE_VERSION}")
+                     f"version {version}")
     if not all(isinstance(doc[key], str) and doc[key] for key in REFERENCE_TEXTS):
         found.append(f"{REFERENCE}: its {', '.join(REFERENCE_TEXTS)} are not each a word")
+    for key in maps:
+        held = doc[key]
+        if (not isinstance(held, dict) or not held
+                or not all(isinstance(name, str) and isinstance(said, str) for name, said in held.items())):
+            return found + [f"{REFERENCE}: its {key} is no map of names to what the headers say of each"]
     functions = doc["functions"]
-    if (not isinstance(functions, dict) or not functions
-            or not all(isinstance(fn, str) and isinstance(proto, str) for fn, proto in functions.items())):
-        return found + [f"{REFERENCE}: its functions are no map of names to prototypes"]
     for key in REFERENCE_LISTS:
         names = doc[key]
         if not isinstance(names, list) or not all(isinstance(n, str) for n in names) or names != sorted(set(names)):
@@ -173,6 +228,76 @@ def reference_findings(doc: object) -> list[str]:
             found.extend(f"{REFERENCE}: wz_lacks names {fn}, which is not one of its functions"
                          for fn in names if fn not in functions)
     return found
+
+
+def _declared(kind: str, text: str) -> list[tuple[str, str]]:
+    """The name and the body of each `typedef <kind>` of the header `text`, comments and preprocessor
+    lines taken out."""
+    text = re.sub(r"/[*].*?[*]/|//[^\n]*", " ", text, flags=re.S)
+    text = re.sub(r"^\s*#[^\n]*$", " ", text, flags=re.M)
+    return [(m[2], m[1]) for m in re.finditer(rf"\btypedef\s+{kind}\b[^{{;]*{{([^{{}}]*)}}\s*(\w+)\s*;", text)]
+
+
+def option_values(headers: list[str]) -> dict[str, str]:
+    """The values a program states for an enum of an options struct (value to its enum), read from the
+    texts of the headers that declare them: every enumerator of an enum that is a member of a
+    `..._options_t`, itself or through a struct it holds. An enumerator that names another of its enum
+    is that one, and one an underscore begins is the library's own (ISO C 7.1.3)."""
+    enums = {name: body for text in headers for name, body in _declared("enum", text)}
+    members = {name: {m[1] for m in re.finditer(r"(?:^|;)\s*(?:const\s+)?(\w+)\b[^;]*(?=;)", body)}
+               for text in headers for name, body in _declared("struct", text)}
+    seen, todo = set(), [name for name in members if name.endswith("_options_t")]
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo.extend(members.get(name, ()))
+    out = {}
+    for enum in sorted(seen & set(enums)):
+        stated = [part.split("=", 1) for part in enums[enum].split(",") if part.strip()]
+        names = {part[0].strip() for part in stated}
+        out.update({part[0].strip(): enum for part in stated
+                    if part[0].strip()[:1] in _WRITABLE and (len(part) == 1 or part[1].strip() not in names)})
+    return out
+
+
+def header_values(root: pathlib.Path) -> dict[str, str]:
+    """`option_values` of the headers of the zenoh-pico checked out in the tree at `root`."""
+    return option_values([path.read_text(encoding="utf-8")
+                          for path in sorted((root / PICO_PIN / OPTION_HEADERS).glob("*.h"))])
+
+
+def comment_paragraphs(text: str) -> list[tuple[int, str]]:
+    """The paragraphs of the line comments of the Rust source `text`, each with the line it begins
+    at: a run of comment lines a blank one or a line of code ends."""
+    out: list[tuple[int, str]] = []
+    at, held = 0, []
+    for number, line in enumerate([*text.splitlines(), ""], 1):
+        m = _COMMENT.fullmatch(line)
+        if m and m[1].strip():
+            at = at if held else number
+            held.append(m[1].strip())
+        elif held:
+            out.append((at, " ".join(held)))
+            held = []
+    return out
+
+
+def cells_named(text: str) -> list[tuple[int, str]]:
+    """The cell each comment of the Rust source `text` names, with the line its paragraph begins at."""
+    return [(at, key) for at, said in comment_paragraphs(text) for key in _CELL_NAMED.findall(said)]
+
+
+def judging_comments(text: str) -> list[tuple[int, str]]:
+    """The paragraphs of comments of `text` that say zenoh-pico and wz differ and name no cell."""
+    return [(at, said) for at, said in comment_paragraphs(text)
+            if _DIVERGES.search(said) and not _CELL_NAMED.search(said)]
+
+
+def named_findings(path: str, text: str, rows: dict[str, str]) -> list[str]:
+    """Each cell a comment of `text`, the source at `path`, names that has no row in `rows`."""
+    return [f"{path}:{at}: a comment names the cell {key!r}, and {CELLS} has no such row"
+            for at, key in cells_named(text) if key not in rows]
 
 
 def parameters(name: str, proto: str) -> list[str] | None:
@@ -227,10 +352,11 @@ def families_of(rows: dict[str, str]) -> tuple[dict[str, tuple[re.Pattern[str], 
 
 
 def cells_of(inputs: Inputs) -> tuple[dict[str, list[str]], list[str]]:
-    """Every cell of every inventory function (function to its cell keys, `"<parameter> <class>"`),
-    and the findings of a prototype that cannot be read and a spelling no family or two match."""
+    """Every cell of every inventory function and of every value of an option (each to its cell keys,
+    `"<parameter> <class>"`), and the findings of a prototype that cannot be read and a spelling no
+    family or two match."""
     families, findings = families_of(inputs.families)
-    out: dict[str, list[str]] = {}
+    out: dict[str, list[str]] = {value: [f"0 {SCENE}"] for value in inputs.values}
     for fn, proto in sorted(inputs.inventory.items()):
         if fn in inputs.lacks:
             out[fn] = [f"0 {MISSING}"]
@@ -272,18 +398,39 @@ def row_findings(key: str, value: str, read: Reader) -> list[str]:
         text = read(m["place"])
         if text is None or m["text"] not in text:
             found.append(f"{CELLS}: {key}: the text {m['text']!r} is not in {m['place']} at the pin")
+        found.extend(f"{CELLS}: {key}: {why}" for why in promise_findings(m["promise"], m["source"], m["promised"], read))
     return found
 
 
+def promise_findings(cited: str, source: str, promised: str, read: Reader) -> list[str]:
+    """What is wrong with the promise a `pico-defect` row cites as `cited`, the text `promised` of
+    `source`: a body of zenoh-pico, a text its header or document does not hold, or a citation of the
+    other two places the gate that looks those up would not read as one."""
+    import upstream_citation_anchor_gate as citations
+
+    if source.startswith(PICO_ROOT):
+        if not source.startswith(PROMISES):
+            return [f"{source} promises nothing: zenoh-pico's promises are its public headers and its documents"]
+        text = read(source)
+        return [] if text is not None and promised in text else [f"the promise {promised!r} is not in {source} at the pin"]
+    if citations.ZENOH_C_ANCHOR_CITE.fullmatch(cited) or citations.ANCHOR_CITE.fullmatch(cited):
+        return []
+    return [f"{cited} is no promise of zenoh-pico's headers or documents, of zenoh-c or of zenoh"]
+
+
 def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
-    """The findings of `inputs`, and the number of the inventory's functions wz exports that no cell
-    row names."""
+    """The findings of `inputs`, and how many of the inventory's functions wz exports and of the
+    options' values no cell row names."""
     cells, findings = cells_of(inputs)
+    subjects = {**inputs.inventory, **inputs.values}
     rowed: dict[str, set[str]] = {}
     for key, value in sorted(inputs.cells.items()):
         fn, _, cell = key.partition(" ")
-        if fn not in inputs.inventory:
-            findings.append(f"{CELLS}: {key}: {fn} is not a function of the inventory")
+        if fn not in subjects:
+            findings.append(f"{CELLS}: {key}: {fn} is not a function of the inventory, nor a value of an option")
+            continue
+        if fn in inputs.inventory and fn not in inputs.lacks and _NAMED_SCENE.fullmatch(cell):
+            findings.extend(row_findings(key, value, read))
             continue
         if fn in cells and cell not in cells[fn]:
             findings.append(f"{CELLS}: {key}: {fn} has no cell {cell!r} (its cells: {', '.join(cells[fn])})")
@@ -299,23 +446,28 @@ def check(inputs: Inputs, read: Reader) -> tuple[list[str], int]:
     for fn, value in sorted(inputs.not_compared.items()):
         if value != NOT_COMPARED_VALUE:
             findings.append(f"{NOT_COMPARED}: {fn}: the value is {value!r}, not {NOT_COMPARED_VALUE!r}")
-        if fn not in inputs.inventory:
-            findings.append(f"{NOT_COMPARED}: {fn} is no longer a function of the inventory: take its row out")
+        if fn not in subjects:
+            findings.append(f"{NOT_COMPARED}: {fn} is no longer a function of the inventory, nor a value of an "
+                            f"option: take its row out")
         elif fn in rowed:
             findings.append(f"{NOT_COMPARED}: TIGHTER: {fn} has cell rows: take its row out in the same commit")
         elif fn in inputs.lacks:
             findings.append(f"{NOT_COMPARED}: {fn}: wz exports no such function, so it is missing and not uncompared: "
                             f"take its row out")
-    for fn in sorted(inputs.inventory):
+    for fn in sorted(subjects):
         if fn in rowed or fn in inputs.not_compared:
             continue
         if fn in inputs.lacks:
             findings.append(f"MISSING: {fn} is a function zenoh-pico's build exports and wz's does not: export "
                             f"it, or exempt its cell \"{fn} 0 {MISSING}\" in {CELLS} with a reason")
+        elif fn in inputs.values:
+            findings.append(f"NEW: {fn} is a value of {inputs.values[fn]} whose promise is compared with zenoh-pico "
+                            f"nowhere: give its scene a row in {CELLS}, or, when the drawn list gained it in the same "
+                            f"commit, a line in {NOT_COMPARED}")
         else:
             findings.append(f"NEW: {fn} is exported and compared with zenoh-pico nowhere: give each of its cells a row "
                             f"in {CELLS}, or, when the drawn list gained it in the same commit, a line in {NOT_COMPARED}")
-    not_compared = sum(1 for fn in inputs.inventory if fn not in rowed and fn not in inputs.lacks)
+    not_compared = sum(1 for fn in subjects if fn not in rowed and fn not in inputs.lacks)
     return findings, not_compared
 
 
@@ -347,7 +499,9 @@ def load(root: pathlib.Path, pin_of: Callable[[pathlib.Path], str | None] | None
     findings = reference_findings(doc)
     if findings:
         return Inputs({}, *tables), findings
-    inputs = Inputs(dict(doc["functions"]), *tables, lacks=frozenset(doc["wz_lacks"]))
+    inputs = Inputs(dict(doc["functions"]), *tables, lacks=frozenset(doc["wz_lacks"]), values=dict(doc["option_values"]))
+    findings.extend(f"{REFERENCE} {line}, by the headers of {PICO_PIN}: draw it again at the pin"
+                    for line in drawn_differences({"option_values": inputs.values}, {"option_values": header_values(root)}))
     if pin_of is None:
         return inputs, findings
     try:
@@ -422,8 +576,9 @@ def _blobs(root: pathlib.Path, rev: str, paths: list[str]) -> dict[str, bytes]:
 
 
 def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[str] | None, set[str]]:
-    """At the commit `rev`: the rows of the list (None where it has none), the functions of its drawn
-    reference (None where it has none) and the functions its cell rows name."""
+    """At the commit `rev`: the rows of the list (None where it has none), the functions and values of
+    its drawn reference (None where it has none) and those its cell rows compare, a function's named
+    scene comparing none."""
     present = set(_git(root, "ls-tree", "--name-only", rev, "--", NOT_COMPARED, REFERENCE, CELLS)
                   .decode("utf-8").splitlines())
     blobs = _blobs(root, rev, sorted(present))
@@ -431,11 +586,33 @@ def at_commit(root: pathlib.Path, rev: str) -> tuple[dict[str, str] | None, set[
     drawn = None
     if REFERENCE in present:
         doc = json.loads(blobs[REFERENCE])
-        if reference_findings(doc):
+        if reference_findings(doc) and reference_findings(doc, REFERENCE_BEFORE):
             raise ValueError(f"{rev[:12]}:{REFERENCE} is not in the form --draw writes")
-        drawn = set(doc["functions"])
+        drawn = {*doc["functions"], *doc.get("option_values", ())}
     cells = table_rows(blobs[CELLS].decode("utf-8"), f"{rev[:12]}:{CELLS}") if CELLS in present else {}
-    return rows, drawn, {key.split(" ", 1)[0] for key in cells}
+    return rows, drawn, {fn for fn, _, cell in (key.partition(" ") for key in cells) if not _NAMED_SCENE.fullmatch(cell)}
+
+
+def judging_at(root: pathlib.Path, rev: str, moved: list[str]) -> dict[str, list[tuple[int, str]]]:
+    """The judging comments (`judging_comments`) of each of the sources `moved` the commit `rev` has."""
+    if not moved:
+        return {}
+    present = _git(root, "ls-tree", "-r", "--name-only", "-z", rev, "--", *moved).decode("utf-8").split("\0")
+    return {path: judging_comments(data.decode("utf-8", "replace"))
+            for path, data in _blobs(root, rev, [path for path in present if path]).items()}
+
+
+def comment_findings(before: dict[str, list[tuple[int, str]]], after: dict[str, list[tuple[int, str]]]) -> list[str]:
+    """What a range adds to the comments that say wz and zenoh-pico differ and name no cell: none
+    where the count of `after` (HEAD's, by path) is no higher than that of `before` (BASE's)."""
+    was, now = (sum(map(len, side.values())) for side in (before, after))
+    if now <= was:
+        return []
+    old = {said for found in before.values() for _, said in found}
+    new = [f"{path}:{at}: a comment says wz and zenoh-pico differ and names no cell: {said[:120]!r}"
+           for path, found in sorted(after.items()) for at, said in found if said not in old]
+    return [f"{now} comment(s) of the sources the range changes judge zenoh-pico by themselves, {was} at the base; the "
+            f"cell judges and the comment names it (cell \x60<row key>\x60, a row of {CELLS})", *new]
 
 
 def run_added(root: pathlib.Path, range_: str) -> int:
@@ -444,11 +621,18 @@ def run_added(root: pathlib.Path, range_: str) -> int:
         print("capi-pico-differential: --added takes '<base>..<commit>'", file=sys.stderr)
         return 2
     try:
+        moved = [path for path in _git(root, "diff", "--name-only", "--no-renames", "-z", base, head, "--", COMMENTED)
+                 .decode("utf-8").split("\0") if path.endswith(".rs")]
+        said = comment_findings(judging_at(root, base, moved), judging_at(root, head, moved))
         before, drawn_before, compared = at_commit(root, base)
         after, drawn_after, _ = at_commit(root, head)
     except (LookupError, ValueError) as err:
         print(f"capi-pico-differential: could not read the range: {err}", file=sys.stderr)
         return 2
+    for line in said:
+        print(f"capi-pico-differential: FAIL {line}")
+    if said:
+        return 1
     if after is None:
         print(f"capi-pico-differential: PASS {head[:12]} holds no {NOT_COMPARED}; --check judges that")
         return 0
@@ -461,7 +645,7 @@ def run_added(root: pathlib.Path, range_: str) -> int:
     if findings:
         return 1
     print(f"capi-pico-differential: PASS {head[:12]} adds {len(set(after) - set(before))} line(s) to "
-          f"{NOT_COMPARED} against {base[:12]}, each for a function the range's drawn list gained")
+          f"{NOT_COMPARED} against {base[:12]}, each for a function or value the range's drawn list gained, and no comment that judges zenoh-pico by itself")
     return 0
 
 
@@ -471,17 +655,29 @@ def run_check(root: pathlib.Path) -> int:
     except (OSError, ValueError) as err:
         print(f"capi-pico-differential: FAIL: {err}")
         return 1
-    more, not_compared = check(inputs, tree_reader(root))
+    more, _ = check(inputs, tree_reader(root))
     findings += more
     cells, _ = cells_of(inputs)
+    rowed = {key.split(" ", 1)[0] for key in inputs.cells if not _NAMED_SCENE.fullmatch(key.partition(" ")[2])}
+    try:
+        sources = [path for path in _git(root, "ls-files", "-z", "--", COMMENTED).decode("utf-8").split("\0")
+                   if path.endswith(".rs") and (root / path).is_file()]
+    except LookupError as err:
+        print(f"capi-pico-differential: FAIL: the tree's sources cannot be listed: {err}")
+        return 1
+    texts = {path: (root / path).read_text(encoding="utf-8", errors="replace") for path in sources}
+    findings += [line for path, text in texts.items() for line in named_findings(path, text, inputs.cells)]
     for line in findings:
         print(f"capi-pico-differential: {line}")
     total, lacked = len(inputs.inventory), len(inputs.lacks)
     exempt = sum(1 for fn in inputs.lacks if inputs.cells.get(f"{fn} 0 {MISSING}", "").startswith("exempt "))
     print(f"capi-pico-differential: {total} functions zenoh-pico's build lets a program bind; "
-          f"{not_compared} of the {total - lacked} wz exports not compared with zenoh-pico "
-          f"({sum(len(c) for fn, c in cells.items() if fn not in inputs.lacks)} cells, {len(inputs.cells)} rows); "
-          f"{lacked} wz does not export ({exempt} exempt)")
+          f"{len(set(inputs.inventory) - rowed - inputs.lacks)} of the {total - lacked} wz exports not compared with "
+          f"zenoh-pico ({sum(len(c) for fn, c in cells.items() if fn not in inputs.lacks)} cells, {len(inputs.cells)} "
+          f"rows); {lacked} wz does not export ({exempt} exempt); {len(set(inputs.values) - rowed)} of the "
+          f"{len(inputs.values)} values of the options' enums not compared; "
+          f"{sum(len(judging_comments(text)) for text in texts.values())} comment(s) say wz and zenoh-pico differ and "
+          f"name no cell")
     if findings:
         print(f"capi-pico-differential: FAIL ({len(findings)} finding(s))")
         return 1
@@ -510,9 +706,10 @@ def link_probe(entries: list[str]) -> str:
 
 
 def drawn_document(protos: dict[str, str], referenced: frozenset[str], exported: frozenset[str],
-                   wz: frozenset[str], pin: str, profile: str, target: str) -> dict:
+                   wz: frozenset[str], values: dict[str, str], pin: str, profile: str, target: str) -> dict:
     """The reference: `protos` the functions the headers declare, `referenced` the names the link
-    probe leaves undefined, `exported` and `wz` the functions zenoh-pico's library and wz's export.
+    probe leaves undefined, `exported` and `wz` the functions zenoh-pico's library and wz's export,
+    `values` the values of the options' enums (`option_values`).
     A ValueError where a function the headers reach has no prototype of theirs."""
     entries = set(entry_names(protos))
     inventory = sorted(referenced & exported)
@@ -521,7 +718,7 @@ def drawn_document(protos: dict[str, str], referenced: frozenset[str], exported:
         raise ValueError(f"{len(unread)} function(s) the headers reach are declared outside them, {unread[0]} "
                          "first, and the inventory holds only prototypes the headers state")
     return {"format": REFERENCE_FORMAT, "version": REFERENCE_VERSION, "pin": pin, "profile": profile,
-            "target": target, "functions": {fn: protos[fn] for fn in inventory},
+            "target": target, "functions": {fn: protos[fn] for fn in inventory}, "option_values": values,
             "wz_lacks": sorted(set(inventory) - wz),
             "header_bodies": sorted(entries - referenced),
             "unlinkable": sorted((entries & referenced) - exported),
@@ -606,7 +803,7 @@ def draw(top: pathlib.Path) -> dict:
         referenced = elf_facts.undefined_symbols((work / "probe_link.o").read_bytes())
     exported = elf_facts.exported_functions(shared_object(reference, "zenohpico").read_bytes())
     wz = elf_facts.exported_functions(shared_object(library, pwp.LIBRARY).read_bytes())
-    return drawn_document(protos, referenced, exported, wz, pin, release, triple)
+    return drawn_document(protos, referenced, exported, wz, header_values(ROOT), pin, release, triple)
 
 
 def reference_text(doc: dict) -> str:
@@ -648,6 +845,7 @@ def run_draw(top: str, judge: bool) -> int:
     if not judge:
         path.write_text(reference_text(doc), encoding="utf-8")
         print(f"capi-pico-differential: wrote {REFERENCE}: {len(doc['functions'])} functions, "
+              f"{len(doc['option_values'])} values of the options' enums, "
               f"{len(doc['wz_lacks'])} wz does not export, {len(doc['header_bodies'])} header bodies, "
               f"{len(doc['unlinkable'])} unlinkable, {len(doc['unreached'])} unreached")
         return 0
@@ -692,6 +890,7 @@ TYPICAL = {
     "signed": ("one",),
     "out-value": ("valid",),
     "value-read": ("typical",),
+    "options": ("defaulted",),
 }
 
 #: A role (design, 3.2): a parameter that is the length of the buffer another one points to, by
@@ -704,6 +903,10 @@ LENGTH_OF = {
     ("z_string_copy_from_substr", 3): 2,
     ("z_view_slice_from_buf", 3): 2,
 }
+#: A role: a parameter that is a key of a config, whose typical value is one a config has.
+CONFIG_KEY = frozenset({("zp_config_get", 2), ("zp_config_insert", 2)})
+#: A role: a returned text that ends at a NUL, so it is read and not only placed.
+TEXT_RETURNS = frozenset({"zp_config_get"})
 PAST_BUFFER = "a length past its buffer reads memory neither library owns"
 
 #: How a value of an owned type is made, by the type's stem: live, live-empty and boundary (one
@@ -714,6 +917,9 @@ _LIVE = {
               'z_slice_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
     "bytes": ('z_bytes_copy_from_buf(&{v}, (const uint8_t *)"live", 4)', "z_bytes_empty(&{v})",
               'z_bytes_copy_from_buf(&{v}, (const uint8_t *)"a", 1)'),
+    # zenoh-pico's null config is the config of no property, so its empty one is that state.
+    "config": ('(void)(z_config_default(&{v}), zp_config_insert(z_config_loan_mut(&{v}), Z_CONFIG_LISTEN_KEY, "live"))',
+               "z_internal_config_null(&{v})", "z_config_default(&{v})"),
 }
 #: What is read of a loaned value, by its stem: each a field and the C that prints it from the
 #: loan {l} under the record key {k}.
@@ -724,6 +930,7 @@ _READERS = {
               '{p}_hex({k}, "{f}.data", z_slice_data({l}), z_slice_len({l}));'),
     "bytes": ('{p}_size({k}, "{f}.len", z_bytes_len({l}));',),
     "reply_err": ('{p}_size({k}, "{f}.payload-len", z_bytes_len(z_reply_err_payload({l})));',),
+    "config": ('{p}_config({k}, "{f}", {l});',),
 }
 #: What is read of a plain value an out parameter receives, by its type.
 _VALUE_READERS = {
@@ -781,7 +988,8 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
             return Made([], f"({ctype}){value}")
         if family == "unsigned":
             top = _UNSIGNED_MAX[ctype]
-            value = {"zero": "0", "one": "1", "typical": "42", "max-minus-one": f"{top} - 1", "max": top}[cls]
+            typical = "Z_CONFIG_LISTEN_KEY" if (fn, at) in CONFIG_KEY else "42"
+            value = {"zero": "0", "one": "1", "typical": typical, "max-minus-one": f"{top} - 1", "max": top}[cls]
         else:
             low, top = _SIGNED[ctype]
             value = {"min": low, "minus-one": "-1", "zero": "0", "one": "1", "max": top}[cls]
@@ -816,8 +1024,20 @@ def make(fn: str, at: int, spelling: str, family: str, cls: str, key: str, buffe
         if family == "moved":
             return Made(decls, f"z_{stem}_move(&{o})", f"&{o}",
                         [f'{_P}_int({key}, "{f}.source-check", z_internal_{stem}_check(&{o}));'])
-        loan = f"z_{stem}_loan(&{o})" if family == "loaned-read" else f"z_{stem}_loan_mut(&{o})"
-        return Made(decls, loan, f"&{o}")
+        if family == "loaned-read":
+            return Made(decls, f"z_{stem}_loan(&{o})", f"&{o}")
+        # What a call leaves of a value it may write.
+        return Made(decls, f"z_{stem}_loan_mut(&{o})", f"&{o}",
+                    [f'{_P}_int({key}, "{f}.source-check", z_internal_{stem}_check(&{o}));',
+                     *_readers(stem, f"z_{stem}_loan(&{o})", f, key)])
+    if family == "options":
+        ctype = spelling.removeprefix("const ").removesuffix(" *")
+        fill = {"zeroed": f"memset(&{v}, 0, sizeof {v});", "defaulted": f"{ctype.removesuffix('_t')}_default(&{v});",
+                "member-out-of-range": f"memset(&{v}, 0xff, sizeof {v});"}[cls]
+        # The members and not the padding: a store of each member and a copy of a whole struct leave
+        # the padding differently, and no program reads it.
+        after = [f"__builtin_clear_padding(&{v});", f'{_P}_bytes({key}, "{f}", &{v}, sizeof {v});']
+        return Made([f"{ctype} {v};", fill], f"&{v}", f"&{v}", None if spelling.startswith("const ") else after)
     if family == "view-target":
         if cls != "junk":
             return f"the class {cls} of {family} is not made yet"
@@ -909,7 +1129,8 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out.append(f'{_P}_say({key}, "with", "{" ".join(used)}");')
     bases = [(i, made[i].base) for i in range(1, len(params) + 1) if made[i].base]
     if ret == "void":
-        out += [f"{fn}({args});", f"int {_P}_ok = 1;"]
+        # Said, so a call that returns and leaves nothing to read has a record.
+        out += [f"{fn}({args});", f'{_P}_say({key}, "ret", "void");', f"int {_P}_ok = 1;"]
     elif ret == "z_result_t":
         out += [f"z_result_t {_P}_r = {fn}({args});", f'{_P}_int({key}, "rc", (long long){_P}_r);',
                 f"int {_P}_ok = {_P}_r == 0;"]
@@ -917,10 +1138,15 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out += [f'{_P}_int({key}, "ret", (long long){fn}({args}));', f"int {_P}_ok = 1;"]
     elif ret in _UNSIGNED_MAX:
         out += [f'{_P}_size({key}, "ret", (size_t){fn}({args}));', f"int {_P}_ok = 1;"]
+    elif fn in TEXT_RETURNS:
+        out += [f"const char *{_P}_p = {fn}({args});", f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : {_P}_p);',
+                f"int {_P}_ok = 1;"]
     elif ret.endswith("*"):
         out.append(f"const void *{_P}_p = (const void *){fn}({args});")
         loaned = _STEM.fullmatch(ret)
-        if loaned and loaned.group(1) == "loaned":
+        if loaned and loaned.group(1) == "loaned" and cls == "junk":
+            out.append(f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");')
+        elif loaned and loaned.group(1) == "loaned":
             # A loan is read through its readers and placed as null or not: where it points is
             # the library's representation, which zenoh-pico's header documents no promise of.
             out += [f'{_P}_say({key}, "ret", {_P}_p == NULL ? "null" : "non-null");',
@@ -937,8 +1163,11 @@ def cell_body(fn: str, proto: str, cell: str, families: dict[str, tuple[re.Patte
         out.append(f"int {_P}_ok = 1;")
     else:
         return [f'{_P}_say({key}, "unmade", "the return type {ret} is not read yet");']
-    for i in range(1, len(params) + 1):
-        out += made[i].after or []
+    # A function that hands back a pointer into its argument makes no value of it, so what it was
+    # given uninitialised is so still, and no reader reads it.
+    if not (cls == "junk" and ret.endswith("*")):
+        for i in range(1, len(params) + 1):
+            out += made[i].after or []
     out.append(f"(void){_P}_ok;")
     return out
 
@@ -974,6 +1203,19 @@ static void @_hex(const char *k, const char *f, const void *p, size_t n) {
     printf("[");
     for (size_t i = 0; i < n; i++) printf("%02x", b[i]);
     printf("]\n");
+}
+static void @_bytes(const char *k, const char *f, const void *p, size_t n) {
+    for (size_t at = 0; at < n; at += 64) {
+        char part[64];
+        snprintf(part, sizeof part, "%s+%zu", f, at);
+        @_hex(k, part, (const unsigned char *)p + at, n - at < 64 ? n - at : 64);
+    }
+}
+static void @_config(const char *k, const char *f, const z_loaned_config_t *c) {
+    for (unsigned key = 0; key <= UINT8_MAX; key++) {
+        const char *v = zp_config_get(c, (uint8_t)key);
+        if (v != NULL) printf("%s\t%s.%02x=%.64s\n", k, f, key, v);
+    }
 }
 '''
 
@@ -1156,8 +1398,10 @@ _FIXTURE_INVENTORY = {
     "zp_tick": "void zp_tick(void)",
     "z_string_copy_from_str": "z_result_t z_string_copy_from_str(z_owned_string_t *, const char *)",
 }
+_FIXTURE_VALUES = {"Z_MODE_LATEST": "z_mode_t"}
 _FIXTURE_FILES = {
-    "t/bytes.rs": "fn bytes_len_cells() { z_bytes_len }",
+    "t/bytes.rs": "fn bytes_len_cells() { z_bytes_len Z_MODE_LATEST zp_tick }",
+    PICO_ROOT + "include/api" + ".h": "/* The length of the bytes. */",
     # Spelled in parts, so the citation gate does not read the fixture's file as a cited one.
     PICO_ROOT + "src/api/api" + ".c": "size_t z_bytes_len(const z_loaned_bytes_t *b) {",
 }
@@ -1171,8 +1415,10 @@ def _fixture() -> Inputs:
             "z_bytes_len 1 null": "stronger t/bytes.rs::bytes_len_cells",
             "z_bytes_len 1 typical": "compared t/bytes.rs::bytes_len_cells",
             "zp_tick 0 call": "exempt a platform tick no record can compare",
+            "Z_MODE_LATEST 0 scene": "compared t/bytes.rs::bytes_len_cells",
         },
         {"z_string_copy_from_str": NOT_COMPARED_VALUE},
+        values=dict(_FIXTURE_VALUES),
     )
 
 
@@ -1234,13 +1480,76 @@ def selftest() -> int:
            _with(base, cells={**base.cells, "z_bytes_len 1 typical": "compared t/bytes.rs::another_test"}),
            "does not name both")
     fixture_place = PICO_ROOT + "src/api/api" + ".c"
-    place = "\x60" + fixture_place + "\x60 @ \x60{}\x60 by t/bytes.rs::bytes_len_cells"
+    header = "\x60" + PICO_ROOT + "include/api" + ".h\x60 @ \x60The length of the bytes.\x60"
+
+    def place(text: str, promise: str = header) -> str:
+        return f"\x60{fixture_place}\x60 @ \x60{text}\x60 against {promise} by t/bytes.rs::bytes_len_cells"
+
     expect("a pico defect at its place",
-           _with(base, cells={**base.cells, "z_bytes_len 1 typical": "pico-defect " + place.format("size_t z_bytes_len(")}),
+           _with(base, cells={**base.cells, "z_bytes_len 1 typical": "pico-defect " + place("size_t z_bytes_len(")}),
            None, 1)
     expect("a pico defect whose text is not at the pin",
-           _with(base, cells={**base.cells, "z_bytes_len 1 typical": "pico-defect " + place.format("gone(")}),
+           _with(base, cells={**base.cells, "z_bytes_len 1 typical": "pico-defect " + place("gone(")}),
            "is not in " + fixture_place)
+    # The promise a pico defect breaks: stated, in one of the three places, and found where it is said to be.
+    for what, promise, needle in (
+        ("the promise of a header that does not hold it", header.replace("The length", "The width"), "the promise 'The width"),
+        ("a promise that is a body of zenoh-pico", f"\x60{fixture_place}\x60 @ \x60size_t z_bytes_len(\x60",
+         "promises nothing"),
+        ("a promise of zenoh-c, which another gate looks up", "\x60zenoh-c" + "/src/x.rs\x60 @ \x60a text\x60", None),
+        ("a promise of zenoh, which another gate looks up", "\x60zenoh" + "/src/x.rs\x60 @ \x60a text\x60", None),
+        ("a promise of this tree", "\x60crates/x.rs\x60 @ \x60a text\x60", "is no promise of"),
+    ):
+        expect(f"a pico defect against {what}",
+               _with(base, cells={**base.cells, "z_bytes_len 1 typical": "pico-defect " + place("size_t z_bytes_len(", promise)}),
+               needle)
+    expect("a pico defect that breaks no promise",
+           _with(base, cells={**base.cells, "z_bytes_len 1 typical": "pico-defect \x60" + fixture_place
+                              + "\x60 @ \x60size_t z_bytes_len(\x60 by t/bytes.rs::bytes_len_cells"}),
+           "not in the form of a pico-defect row")
+
+    # The scenes: the one cell of an option's value, and those a function has beside its cells.
+    expect("a value of an option in neither table", _with(base, cells=_drop(base.cells, "Z_MODE_LATEST 0 scene")),
+           "NEW: Z_MODE_LATEST is a value of z_mode_t", 2)
+    expect("a value of an option listed",
+           _with(base, cells=_drop(base.cells, "Z_MODE_LATEST 0 scene"),
+                 not_compared={**base.not_compared, "Z_MODE_LATEST": NOT_COMPARED_VALUE}), None, 2)
+    expect("a value of an option listed and judged",
+           _with(base, not_compared={**base.not_compared, "Z_MODE_LATEST": NOT_COMPARED_VALUE}), "TIGHTER: Z_MODE_LATEST")
+    expect("a named scene of a value", _with(base, cells={**base.cells, "Z_MODE_LATEST 0 scene-two": "exempt a b c"}),
+           "has no cell '0 scene-two'")
+    expect("a scene of a compared function",
+           _with(base, cells={**base.cells, "zp_tick 0 scene-late": "compared t/bytes.rs::bytes_len_cells"}), None, 1)
+    expect("a scene of a listed function compares it no further",
+           _with(base, cells={**base.cells, "z_string_copy_from_str 0 scene-late": "exempt a reason of words"}), None, 1)
+    expect("a scene of a function without a name", _with(base, cells={**base.cells, "zp_tick 0 scene": "exempt a b c"}),
+           "has no cell '0 scene'")
+    expect("a scene whose evidence does not name the function",
+           _with(base, cells={**base.cells, "z_string_copy_from_str 0 scene-late": "compared t/bytes.rs::bytes_len_cells"}),
+           "does not name both")
+
+    # The values of the options' enums, read from the headers' text.
+    headers = ["typedef enum { Z_A_ONE = -1, // one\n Z_A_TWO = (1 | 2), _Z_A_OWN = 4, Z_A_DEFAULT = Z_A_ONE } z_a_t;\n"
+               "typedef enum z_b_t { Z_B_ONE, Z_B_TWO, } z_b_t;\ntypedef enum { Z_C_ONE } z_c_t;\n",
+               "typedef struct { z_b_t mode; } z_held_t;\ntypedef struct z_x_options_t {\n#if X\n  z_a_t a; /* z_c_t */\n"
+               "#endif\n  uint8_t *p;\n  z_held_t h;\n} z_x_options_t;\ntypedef struct { z_c_t c; } z_other_t;\n"]
+    if option_values(headers) != {"Z_A_ONE": "z_a_t", "Z_A_TWO": "z_a_t", "Z_B_ONE": "z_b_t", "Z_B_TWO": "z_b_t"}:
+        failures.append(f"the values of the options' enums are read wrong: {option_values(headers)}")
+
+    # The comments: a paragraph that says the two differ is counted unless it names a cell, and a name is a row's.
+    judging = "fn a() {}\n/// Unlike pico, it answers.\n///\n/// A second one.\n"
+    naming = "//! zenoh-pico differs here\n//! (cell \x60zp_tick 0 call\x60).\nfn b() {}\n"
+    if judging_comments(judging) != [(2, "Unlike pico, it answers.")] or judging_comments(naming):
+        failures.append(f"the comments that judge are read wrong: {judging_comments(judging)}, {judging_comments(naming)}")
+    if named_findings("t.rs", naming, base.cells) or not named_findings("t.rs", naming, {}):
+        failures.append("a cell a comment names is not held to the rows")
+    one = {"t.rs": judging_comments(judging)}
+    for what, was, now, needle in (("the count stands", one, one, None), ("the count falls", one, {}, None),
+                                   ("a comment moves to another source", one, {"u.rs": one["t.rs"]}, None),
+                                   ("a comment more", {}, one, "t.rs:2: a comment says")):
+        got = comment_findings(was, now)
+        if (needle is None and got) or (needle is not None and not any(needle in line for line in got)):
+            failures.append(f"--added, {what}: expected {needle or 'no finding'}, got {got}")
     if parameters("z_d", "void z_d(void (*)(void *, void *), void *)") != ["void (*)(void *, void *)", "void *"]:
         failures.append("a function pointer parameter is cut at its own comma")
 
@@ -1263,14 +1572,14 @@ def selftest() -> int:
               "_z_inner": "void _z_inner(void)", "_z_alone": "void _z_alone(void)"}
     drawn = drawn_document(protos, frozenset({"z_put", "_z_inner", "z_gone", "memcpy"}),
                            frozenset({"z_put", "_z_inner", "_z_alone", "mbedtls_x"}), frozenset({"z_put"}),
-                           "p", "release", "t")
+                           dict(_FIXTURE_VALUES), "p", "release", "t")
     want = {"functions": {"z_put": "void z_put(int)", "_z_inner": "void _z_inner(void)"}, "wz_lacks": ["_z_inner"],
             "header_bodies": ["z_inline"], "unlinkable": ["z_gone"], "unreached": ["_z_alone", "mbedtls_x"]}
     if {key: drawn[key] for key in want} != want or reference_findings(drawn):
         failures.append(f"the drawing: a body an inlined header calls is bound, the rest told apart: {drawn}")
     try:
         drawn_document(protos, frozenset({"z_put", "mbedtls_y"}), frozenset({"z_put", "mbedtls_y"}), frozenset(),
-                       "p", "release", "t")
+                       dict(_FIXTURE_VALUES), "p", "release", "t")
     except ValueError:
         pass
     else:
@@ -1283,10 +1592,14 @@ def selftest() -> int:
         ("another format", {**drawn, "format": "other"}, "format 'other'"),
         ("no functions", {**drawn, "functions": {}}, "no map of names"),
         ("an unsorted list", {**drawn, "unreached": ["b", "a"]}, "its unreached is no sorted list"),
+        ("no values", {k: v for k, v in drawn.items() if k != "option_values"}, "its keys are not"),
         ("a lacked function it does not hold", {**drawn, "wz_lacks": ["z_other"]}, "wz_lacks names z_other"),
     ):
         if not any(needle in line for line in reference_findings(broken)):
             failures.append(f"the reference's form, {what}: expected {needle!r}, got {reference_findings(broken)}")
+    before = {**{k: v for k, v in drawn.items() if k != "option_values"}, "version": REFERENCE_BEFORE}
+    if reference_findings(before, REFERENCE_BEFORE) or not reference_findings(before):
+        failures.append("the version a base may hold is read as this one, or not at all")
     import wz_config
 
     decl = {"switches": [{"switch": "Z_FEATURE_X", "original": "zenoh-pico", "class": "maps",
@@ -1332,10 +1645,10 @@ def selftest() -> int:
         before, not_compared = check(real, read)
         if not_compared != len(real.not_compared) and not before:
             failures.append("the tree's number differs from its list while the check is clean")
-        if real.not_compared:
-            gone = sorted(real.not_compared)[0]
+        for gone in [sorted(set(real.not_compared) & set(drawn))[0] for drawn in (real.inventory, real.values)
+                     if set(real.not_compared) & set(drawn)]:
             after, _ = check(_with(real, not_compared=_drop(real.not_compared, gone)), read)
-            if f"NEW: {gone} is exported" not in "\n".join(after) or len(after) <= len(before):
+            if f"NEW: {gone} is " not in "\n".join(after) or len(after) <= len(before):
                 failures.append(f"a line taken out of {NOT_COMPARED} ({gone}) did not turn the check red")
         added, _ = check(_with(real, inventory={**real.inventory, "z_selftest_export": "void z_selftest_export(void)"}), read)
         if "NEW: z_selftest_export" not in "\n".join(added):
@@ -1348,7 +1661,7 @@ def selftest() -> int:
         # drawn list lacked the function too.
         if real.not_compared:
             gone = sorted(real.not_compared)[0]
-            base_list, drawn_now = _drop(real.not_compared, gone), set(real.inventory)
+            base_list, drawn_now = _drop(real.not_compared, gone), {*real.inventory, *real.values}
             if not added_findings(base_list, real.not_compared, drawn_now, drawn_now, set()):
                 failures.append(f"a line ({gone}) the base's drawn list already had did not turn --added red")
             if added_findings(base_list, real.not_compared, drawn_now - {gone}, drawn_now, set()):
@@ -1370,7 +1683,8 @@ def selftest() -> int:
 #: aliases another, and one that returns a pointer that is no loan.
 _RUNNER_FUNCTIONS = ("z_keyexpr_is_canon", "z_reply_err_loan", "z_bytes_get_contiguous_view",
                      "z_entity_global_id_new", "z_string_copy_from_str", "z_slice_copy_from_buf",
-                     "z_reply_err_take_from_loaned", "z_string_data")
+                     "z_reply_err_take_from_loaned", "z_string_data", "zp_config_insert", "zp_config_get",
+                     "z_put_options_default", "z_config_drop", "z_config_loan_mut", "z_config_move")
 
 
 def _runner_selftest() -> list[str]:
@@ -1448,11 +1762,26 @@ def _runner_selftest() -> list[str]:
          "an aliased argument is the loan of the object the other argument of its type holds"),
         ('"z_entity_global_id_new 1 valid", "a1.untouched"', "an out value is read for being untouched"),
         ('"z_string_copy_from_str 1 gravestone", "a1.check"', "an owned target's check is recorded"),
+        ('zp_config_insert(z_config_loan_mut(&o1), (uint8_t)(Z_CONFIG_LISTEN_KEY), "demo/example/a")',
+         "a config's key is typically one a config has"),
+        ('_config("zp_config_insert 3 typical", "a1", z_config_loan(&o1))', "a loaned value a call may write is read after it"),
+        ('"zp_config_get 2 typical", "ret", ' + _P + '_p == NULL ? "null" : ' + _P + '_p', "a returned text is read"),
+        ("memset(&a1, 0xff, sizeof a1);", "an options struct of members out of their range"),
+        ("z_put_options_default(&a1);\n    z_put_options_default(&a1);", "an options struct holding its defaults"),
+        ("__builtin_clear_padding(&a1);", "the padding of an options struct is not compared"),
+        ('z_config_drop(NULL);\n    ' + _P + '_say("z_config_drop 1 null", "ret", "void");',
+         "a call that returns nothing says it returned"),
         ("pid_t child = fork();", "each cell runs in a child"),
         (f'"{_P}\\tcells=%zu\\n"', "the program counts its cells"),
     ):
         if needle not in text:
             failures.append(f"--program: {what}: {needle!r} is not in the program")
+    for needle, what in (
+        ('_config("z_config_loan_mut 1 junk"', "the loan of an uninitialised value is read"),
+        ('"z_config_move 1 junk", "a1.check"', "an uninitialised value a function only points into is read"),
+    ):
+        if needle in text:
+            failures.append(f"--program: {what}: {needle!r} is in the program")
     first = keys[0]
     skipped = program(_with(real, cells={**real.cells, first: "exempt a reason of words"}), list(_RUNNER_FUNCTIONS))
     if f'{_P}_say("{first}", "skipped", "exempt");' not in skipped:

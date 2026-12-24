@@ -188,6 +188,7 @@ capabilities! {
     188 "group-answer-resume"
     189 "zenoh-session-rules"
     190 "listen-set"
+    191 "app-transport-lend"
 }
 
 retired_capabilities! {

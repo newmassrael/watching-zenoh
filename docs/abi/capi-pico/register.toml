@@ -2482,6 +2482,25 @@ A break, approved by the owner's delegate, 2026-12-23: Its `off` held the step t
 any more, and an `on` that answered `Z_OK` would choose nothing.
 '''
 
+[[revision]]
+revision = 137
+major = 1
+records = ["push-runs-in-one-thread"]
+summary = '''
+The single-threaded profiles that turn every extension on (host-peer-all-st, host-peer-ext-admin-st)
+carry `push-runs` too, as their multi-threaded ones do: in the program's own reads, a subscriber is
+handed the same samples in the same order as before, for less time per message. No function, type or
+value a program uses changes.
+'''
+
+[[revision]]
+revision = 138
+major = 1
+records = ["app-transport-lend"]
+summary = '''
+A program whose stack receives into a buffer given ahead receives a stream's bytes where the session reads them: zext_transport_receive_lend lends the place (zext_receive_place_t) and zext_transport_receive_commit ends the loan, says how many bytes came and hands back the next place, or none, when the program's drained follows once one is free. A place holds a reference of the transport, so it outlives the link, the session and the program's own reference, and a commit of no bytes answers Z_OK on a link that is gone. Neither function calls the program's open, send, close or drained; the commit that lets go of the last reference calls its drop. zext_transport_received is as it was, and is refused while a place of the link is lent. In builds with the app-transport-lend capability (ZEXT_FEATURE_APP_TRANSPORT_LEND), off unless named
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -4175,3 +4194,8 @@ since = 129
 id = 190
 name = "listen-set"
 since = 133
+
+[[capability]]
+id = 191
+name = "app-transport-lend"
+since = 138

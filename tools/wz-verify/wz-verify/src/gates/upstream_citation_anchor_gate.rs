@@ -164,10 +164,13 @@ pub const SELFTEST_READS: Reads = Reads {
 
 /// Tracked subtrees and the one file that are not this tree's prose (the script's docstring of
 /// `SKIP_PREFIXES` says why each).
-pub const SKIP_PREFIXES: [&str; 7] = [
+pub const SKIP_PREFIXES: [&str; 8] = [
     "vendor/",
     "out/",
     "docs/.atomic/",
+    // A round not filed yet: the filing asks its citations by `--prose`, moves the text into the
+    // ledger above and deletes the file, so no budget of the tree ever holds it.
+    "docs/rounds/pending/",
     // The registers of the C ABI revisions are frozen rows a landing files; the pending record a
     // row is filed from, `docs/abi/pending/`, is prose of the tree and is read.
     "docs/abi/capi-c/",
@@ -1069,6 +1072,8 @@ impl PicoCounts {
 pub struct Finding {
     pub where_: String,
     pub detail: String,
+    /// The line the citation begins on, where the scan that found it reads lines.
+    pub line: Option<usize>,
 }
 
 impl Finding {
@@ -1076,6 +1081,14 @@ impl Finding {
         Finding {
             where_: where_.to_string(),
             detail,
+            line: None,
+        }
+    }
+
+    fn at(where_: &str, line: usize, detail: String) -> Finding {
+        Finding {
+            line: Some(line),
+            ..Finding::new(where_, detail)
         }
     }
 
@@ -1113,11 +1126,26 @@ pub fn scan(
     });
     let mut counts = Counts::default();
     let mut findings = Vec::new();
-    for (c, f) in per_file {
-        counts.add(&c);
-        findings.extend(f);
+    for scanned in per_file {
+        counts.add(&scanned.counts);
+        findings.extend(scanned.findings);
     }
     (counts, findings)
+}
+
+/// What `scan_file` reads of one file.
+struct Scanned {
+    counts: Counts,
+    findings: Vec<Finding>,
+    /// Each citation with no anchor, as it is written, and the line it begins on.
+    unanchored: Vec<(usize, String)>,
+}
+
+/// The line of `text` that the byte `at` of `blanked` is on: `blanked` is `text` with spans
+/// blanked (`blank_spans`), which keeps the number of its characters and not of its bytes or lines.
+fn line_at(text: &str, blanked: &str, at: usize) -> usize {
+    let before = blanked[..at].chars().count();
+    1 + text.chars().take(before).filter(|c| *c == '\n').count()
 }
 
 fn scan_file(
@@ -1125,21 +1153,25 @@ fn scan_file(
     text: &str,
     pin: Option<&Pin>,
     rootless_loc: Option<&RootlessLoc>,
-) -> (Counts, Vec<Finding>) {
+) -> Scanned {
+    let whole = text;
     let mut counts = Counts::default();
     let mut findings = Vec::new();
+    let mut unanchored = Vec::new();
     let resolving = pin.zip(rootless_loc);
 
     let gone = GONE_CITE.finditer(text);
     for m in &gone {
+        let line = || line_at(whole, text, m.start);
         counts.gone += 1;
         let path = m.g(1);
         let Some((pin, _)) = resolving else {
             continue;
         };
         if let Some(hit) = pin.glob(path).first() {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!(
                     "`{path}` is marked @ REMOVED, but the pin HAS it at `{hit}`. The sentence \
                      asserts an absence that is no longer true -- upstream brought the path back, \
@@ -1152,14 +1184,16 @@ fn scan_file(
 
     let absent = ABSENT_CITE.finditer(&text);
     for m in &absent {
+        let line = || line_at(whole, &text, m.start);
         counts.absent += 1;
         let (path, needle) = (m.g(1), m.g(2));
         let Some((pin, _)) = resolving else {
             continue;
         };
         if !pin.is_file(path) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!(
                     "`{path}` is marked @ ABSENT, but the pin has no such file at all. That claim \
                      is about a path which is GONE, and the marker for it is @ REMOVED -- this one \
@@ -1167,8 +1201,9 @@ fn scan_file(
                 ),
             ));
         } else if pin.text(path).contains(needle) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!(
                     "`{needle}` is BACK in `{path}` at the pin, so the sentence asserting its \
                      absence has stopped being true. A residual withdrawn because upstream dropped \
@@ -1181,19 +1216,22 @@ fn scan_file(
 
     let anchored = ANCHOR_CITE.finditer(&text);
     for m in &anchored {
+        let line = || line_at(whole, &text, m.start);
         counts.anchored += 1;
         let (path, needle) = (m.g(1), m.g(2));
         let Some(pin) = pin else {
             continue;
         };
         if !pin.is_file(path) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!("anchor cites `{path}`, which does not exist at the pin"),
             ));
         } else if !pin.text(path).contains(needle) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line(),
                 format!("anchor `{needle}` does not occur in `{path}` at the pin"),
             ));
         }
@@ -1201,19 +1239,23 @@ fn scan_file(
     let rest = blank_spans(&text, &anchored);
 
     for m in LINE_CITE.finditer(&rest) {
+        let line = line_at(whole, &rest, m.start);
         counts.line += 1;
         let (path, n) = (m.g(1), PyInt::parse(m.g(2)));
+        unanchored.push((line, format!("{path}:{n}")));
         let Some(pin) = pin else {
             continue;
         };
         if !pin.is_file(path) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line,
                 format!("`{path}:{n}` names a file that is gone at the pin"),
             ));
         } else if n.exceeds(pin.nlines(path)) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line,
                 format!(
                     "`{path}:{n}` is past the end of that file ({} lines) at the pin",
                     pin.nlines(path)
@@ -1222,35 +1264,47 @@ fn scan_file(
         }
     }
     for m in ROOTLESS_LINE_CITE.finditer(&rest) {
+        let line = line_at(whole, &rest, m.start);
         counts.rootless_line += 1;
         let n = PyInt::parse(m.g(2));
-        let (got, stale) = rootless_finding(rel, m.g(1), Some(&n), resolving);
+        unanchored.push((line, format!("{}:{n}", m.g(1))));
+        let (got, stale) = rootless_finding(rel, line, m.g(1), Some(&n), resolving);
         findings.extend(got);
         counts.rootless_stale_line += stale;
     }
     let without_lines = ROOTLESS_LINE_CITE.blank(&LINE_CITE.blank(&rest));
     for m in BARE_CITE.finditer(&without_lines) {
+        let line = line_at(whole, &without_lines, m.start);
         counts.bare += 1;
         let path = m.g(1);
+        unanchored.push((line, path.to_string()));
         if pin.is_some_and(|pin| !pin.is_file(path)) {
-            findings.push(Finding::new(
+            findings.push(Finding::at(
                 rel,
+                line,
                 format!("`{path}` names a file that is gone at the pin"),
             ));
         }
     }
     for m in ROOTLESS_BARE_CITE.finditer(&without_lines) {
+        let line = line_at(whole, &without_lines, m.start);
         counts.rootless_bare += 1;
-        let (got, _) = rootless_finding(rel, m.g(1), None, resolving);
+        unanchored.push((line, m.g(1).to_string()));
+        let (got, _) = rootless_finding(rel, line, m.g(1), None, resolving);
         findings.extend(got);
     }
-    (counts, findings)
+    Scanned {
+        counts,
+        findings,
+        unanchored,
+    }
 }
 
 /// `_rootless_finding`: resolve one root-less citation; its findings and whether its line is
 /// stale (1) or not (0).
 fn rootless_finding(
     rel: &str,
+    line: usize,
     path: &str,
     n: Option<&PyInt>,
     resolving: Option<(&Pin, &RootlessLoc)>,
@@ -1271,8 +1325,9 @@ fn rootless_finding(
     if hits.len() > 1 {
         let where_: Vec<String> = hits.iter().map(|h| format!("`{}`", posix(h))).collect();
         return (
-            vec![Finding::new(
+            vec![Finding::at(
                 rel,
+                line,
                 format!(
                     "{shown} is root-less and the pin carries that file under {} of `{seg}/`'s \
                      directories ({}), so this citation does not say which one it means. Write it \
@@ -1287,8 +1342,9 @@ fn rootless_finding(
     let Some(hit) = hits.first() else {
         if bases.is_empty() {
             return (
-                vec![Finding::new(
+                vec![Finding::at(
                     rel,
+                    line,
                     format!(
                         "{shown} is root-less under declared segment `{seg}/`, which is not a \
                          directory at the pin at all -- the declaration has no subject there and \
@@ -1300,8 +1356,9 @@ fn rootless_finding(
         }
         let tried: Vec<String> = bases.iter().map(|b| format!("`{}`", posix(b))).collect();
         return (
-            vec![Finding::new(
+            vec![Finding::at(
                 rel,
+                line,
                 format!(
                     "{shown} is root-less and exists under none of `{seg}/`'s {} director{} at \
                      the pin ({})",
@@ -2073,9 +2130,9 @@ impl Budgets {
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
             rootless_total: 429,
-            pico_line: 274,
+            pico_line: 273,
             pico_bare: 116,
-            basename_line: 963,
+            basename_line: 959,
         }
     }
 
@@ -3082,17 +3139,12 @@ pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
         report.code = 1;
         return report;
     }
-    let mut rels = Vec::new();
+    let mut files = Vec::new();
     let mut missing = Vec::new();
     let prose = cx.tracer().outside(PROSE);
     for given in paths {
         match prose.canonicalize(given) {
-            Ok(resolved) if prose.is_file(&resolved) => rels.push(
-                resolved
-                    .to_string_lossy()
-                    .trim_start_matches('/')
-                    .to_string(),
-            ),
+            Ok(resolved) if prose.is_file(&resolved) => files.push((given, resolved)),
             _ => missing.push(given),
         }
     }
@@ -3114,20 +3166,42 @@ pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
         }
         Err(message) => return Report::refused(message),
     };
-    let cited: Vec<Cited> = rels
+    let cited: Vec<Cited> = files
         .iter()
-        .filter_map(|rel| {
-            let bytes = prose.read(Path::new("/").join(rel)).ok()?;
-            Cited::of_bytes(rel, &bytes)
-        })
+        .filter_map(|(given, path)| Cited::of_bytes(given, &prose.read(path).ok()?))
         .collect();
-    let loc = rootless_locations(&pin);
-    let (counts, findings) = scan(&cited, Some(&pin), Some(&loc));
-    let unanchored = counts.bare + counts.line + counts.rootless_bare + counts.rootless_line;
+    graded_prose(files.len(), &cited, &pin)
+}
+
+/// The report of the prose files `cited`, `named` of them given: each citation it refuses is one
+/// line, `<file as it was given>:<line>: <why>`.
+fn graded_prose(named: usize, cited: &[Cited], pin: &Pin) -> Report {
+    let mut report = Report::default();
+    let loc = rootless_locations(pin);
+    let mut counts = Counts::default();
+    let mut refused = Vec::new();
+    for file in cited {
+        let scanned = scan_file(&file.rel, &file.text, Some(pin), Some(&loc));
+        counts.add(&scanned.counts);
+        let unanchored = scanned
+            .unanchored
+            .into_iter()
+            .map(|(line, cite)| (line, format!("`{cite}` is not anchored")));
+        let resolved = scanned
+            .findings
+            .into_iter()
+            .map(|f| (f.line.unwrap_or(1), f.detail));
+        let mut of_file: Vec<(usize, String)> = unanchored.chain(resolved).collect();
+        of_file.sort();
+        refused.extend(
+            of_file
+                .into_iter()
+                .map(|(line, why)| format!("{}:{line}: {why}", file.rel)),
+        );
+    }
     report.out(format!(
-        "ledger-citation: {} prose file(s), {} anchored, {} bare, {} line-form, {}/{} root-less \
+        "ledger-citation: {named} prose file(s), {} anchored, {} bare, {} line-form, {}/{} root-less \
          bare/line, {} @ REMOVED, {} @ ABSENT",
-        rels.len(),
         counts.anchored,
         counts.bare,
         counts.line,
@@ -3136,22 +3210,22 @@ pub fn check_prose(cx: &Context, paths: &[String]) -> Report {
         counts.gone,
         counts.absent
     ));
-    if unanchored > 0 {
-        report.err(format!(
-            "ledger-citation: FAIL -- {unanchored} upstream citation(s) in this round's prose are \
-             not anchored, and a changelog entry FREEZES on append."
-        ));
-        report.err(
-            "  Write it as `path` @ `needle`, BOTH halves backticked and on ONE line. The \
-             anchor's leader set is // /// //! # #! * and a markdown '- ' bullet is not in it, so \
-             a citation wrapped across two bullets is silently demoted to bare.",
-        );
-        report.code = 1;
+    if refused.is_empty() {
+        return report;
     }
-    for finding in &findings {
-        report.err(format!("ledger-citation: FAIL -- {}", finding.repr()));
-        report.code = 1;
+    report.err(
+        "ledger-citation: FAIL -- upstream citation(s) of this prose do not hold, and a changelog \
+         entry FREEZES on append:",
+    );
+    for line in &refused {
+        report.err(format!("  - {line}"));
     }
+    report.err(
+        "  Write each as `path` @ `needle`, BOTH halves backticked and on ONE line. The \
+         anchor's leader set is // /// //! # #! * and a markdown '- ' bullet is not in it, so \
+         a citation wrapped across two bullets is silently demoted to bare.",
+    );
+    report.code = 1;
     report
 }
 
@@ -5578,6 +5652,56 @@ mod tests {
         assert!(report.stdout.ends_with(&format!("{PASSED}\n")));
         assert!(!report.stderr.contains("SELFTEST FAIL"));
         assert_eq!(CASES.len(), 22);
+    }
+
+    #[test]
+    fn a_rounds_prose_is_refused_by_the_file_and_line_of_each_citation() {
+        let fx = Fx::new(&Tracer::default()).expect("the fixtures");
+        let n = &fx.n;
+        // The anchor holds more bytes than characters before it and runs over a line end, so a line
+        // read off the blanked text, or off its bytes, is another line.
+        let held = format!(
+            "\u{d55c}\u{ae00} `{}` @\n/// `fn keeper()` holds.\n",
+            n.unicast
+        );
+        let wrong = Cited::new(
+            "round/decision.txt",
+            &format!(
+                "{held}Then {} alone.\n\nAnd {}:99, and `{}` @ `fn vanished()`.\n{}\n",
+                n.unicast, n.unicast, n.unicast, n.rl
+            ),
+        );
+        let clean = Cited::new("round/carry.txt", &held);
+        let report = graded_prose(4, &[clean.clone(), wrong], &fx.pin);
+        assert_eq!(report.code, 1);
+        let refused: Vec<&str> = report
+            .stderr
+            .lines()
+            .filter_map(|l| l.strip_prefix("  - "))
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                format!("round/decision.txt:3: `{}` is not anchored", n.unicast),
+                format!("round/decision.txt:5: `{}:99` is not anchored", n.unicast),
+                format!(
+                    "round/decision.txt:5: `{}:99` is past the end of that file (2 lines) at the \
+                     pin",
+                    n.unicast
+                ),
+                format!(
+                    "round/decision.txt:5: anchor `fn vanished()` does not occur in `{}` at the \
+                     pin",
+                    n.unicast
+                ),
+                format!("round/decision.txt:6: `{}` is not anchored", n.rl),
+            ]
+        );
+        assert!(report.stdout.starts_with(
+            "ledger-citation: 4 prose file(s), 3 anchored, 1 bare, 1 line-form, 1/0 "
+        ));
+        let report = graded_prose(1, &[clean], &fx.pin);
+        assert_eq!((report.code, report.stderr.as_str()), (0, ""));
     }
 
     /// The forms a token search is used for find what the whole-text search finds.

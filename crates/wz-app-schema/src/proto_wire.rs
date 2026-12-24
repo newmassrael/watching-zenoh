@@ -238,6 +238,28 @@ pub fn tag(bytes: &[u8], at: &mut usize, base: usize) -> Result<(u64, u64), Wire
     Ok((number, tag & 0x07))
 }
 
+/// The length before a length-delimited value, at `*at`, advancing it to the value's first byte.
+/// The message goes on for `beyond` bytes past `bytes`, for a reader that holds its first ones.
+///
+/// # Errors
+///
+/// It is no varint, or the message ends before the value does.
+#[inline]
+pub fn length(
+    bytes: &[u8],
+    at: &mut usize,
+    base: usize,
+    beyond: usize,
+) -> Result<usize, WireError> {
+    let length_at = *at;
+    let len = varint(bytes, at, base, "a length")?;
+    let left = bytes.len().saturating_sub(*at).saturating_add(beyond);
+    match usize::try_from(len) {
+        Ok(len) if len <= left => Ok(len),
+        _ => Err(refuse(base + length_at, Fault::Past(len, left))),
+    }
+}
+
 /// The value after a tag of wire type `wire`, at `*at`, advancing it.
 ///
 /// # Errors
@@ -255,17 +277,10 @@ pub fn value<'b>(
         WIRE_I64 => fixed(bytes, at, 8, base).map(Raw::Fixed64),
         WIRE_I32 => fixed(bytes, at, 4, base).map(|v| Raw::Fixed32(v as u32)),
         WIRE_LEN => {
-            let length_at = *at;
-            let len = varint(bytes, at, base, "a length")?;
+            let len = length(bytes, at, base, 0)?;
             let start = *at;
-            let rest = bytes.get(start..).unwrap_or_default();
-            match usize::try_from(len).ok().and_then(|len| rest.get(..len)) {
-                Some(run) => {
-                    *at = start + run.len();
-                    Ok(Raw::Len(start, run))
-                }
-                None => Err(refuse(base + length_at, Fault::Past(len, rest.len()))),
-            }
+            *at = start + len;
+            Ok(Raw::Len(start, bytes.get(start..*at).unwrap_or_default()))
         }
         _ => Err(refuse(base + *at, Fault::Wire(wire))),
     }

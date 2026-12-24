@@ -1818,8 +1818,8 @@ impl ThroughputTable {
         // R311y641 (§1.1n) — paired with the bytes each record came from, so
         // this plane can say WHERE a record was and not only that it was.
         let envelope = crate::field_path::envelope_for(filter, frame, ctx);
-        for (message, span) in batch.records() {
-            let at = crate::field_path::RecordAt::new(span, envelope.as_ref());
+        for (record, (message, span)) in batch.records().enumerate() {
+            let at = crate::field_path::RecordAt::new(frame, record, span, envelope.as_ref());
             self.observe_message(spaces, frame, message, at, filter, ctx);
         }
     }
@@ -1877,7 +1877,7 @@ impl ThroughputTable {
             return;
         }
 
-        let Some((keyexpr_body, counts, kind)) = classify(message) else {
+        let Some((keyexpr_body, counts, kind)) = classify(message, at.unread) else {
             // R311y622 (§1.4h) — the SECOND DENOMINATOR. `classify` answers
             // `None` for every record that is not traffic under a keyexpr — a
             // `ResponseFinal` closing a query, an `Oam`, an `Interest`, and
@@ -1929,7 +1929,7 @@ impl ThroughputTable {
             keyexpr: resolved.as_ref().ok().map(|k| k.as_str()),
             kind: crate::filter::Record::Is(kind),
             payload_bytes: sized_payload(&counts),
-            value: payload_content(frame, message),
+            value: payload_content(frame, message, at.unread),
             unit_offset: record_unit_offset(frame, span),
             source_delay_ms: delay,
             // R2757 (open debt 790) — the node plane's answer for THIS
@@ -2442,11 +2442,11 @@ pub(crate) fn put_payload_is_elsewhere(put: &wz_session_core::wire::parts::MsgPu
 /// What one `Put`'s payload slot is worth to the totals: the inline bytes
 /// measured, or the shared-memory answer ([`PayloadSize::Elsewhere`]).
 #[cfg(feature = "network-codecs")]
-fn measured_put(put: &wz_session_core::wire::parts::MsgPutOwned) -> PayloadSize {
+fn measured_put(put: &wz_session_core::wire::parts::MsgPutOwned, unread: usize) -> PayloadSize {
     if put_payload_is_elsewhere(put) {
         PayloadSize::Elsewhere
     } else {
-        PayloadSize::Measured(put_bytes(put).len() as u64)
+        PayloadSize::Measured((put_bytes(put).len() + unread) as u64)
     }
 }
 
@@ -2458,6 +2458,7 @@ fn measured_put(put: &wz_session_core::wire::parts::MsgPutOwned) -> PayloadSize 
 #[cfg(feature = "network-codecs")]
 fn measured_payload(
     payload: &[u8],
+    unread: usize,
     extensions: Option<&[wz_session_core::wire::parts::ExtEntryOwned]>,
 ) -> PayloadSize {
     if carries_shm_marker(extensions) {
@@ -2467,7 +2468,7 @@ fn measured_payload(
         // ceiling would be the R311y639 defect in a politer form.
         PayloadSize::Elsewhere
     } else {
-        PayloadSize::Measured(payload.len() as u64)
+        PayloadSize::Measured((payload.len() + unread) as u64)
     }
 }
 
@@ -2541,13 +2542,18 @@ fn query_value_payload(payload: &[u8]) -> Result<&[u8], PayloadSize> {
 /// keyexpr has none to speak of.
 ///
 /// `frame` is the row `message` was read from: a payload it let go of is
-/// [`Content::Retired`], whose size `bytes` still knows.
+/// [`Content::Retired`], whose size `bytes` still knows. One the row was read
+/// without the last `unread` bytes of is no content to judge: a walk whose
+/// selector reads content reads every payload whole
+/// ([`crate::filter::Filter::reads_content`]).
 #[cfg(feature = "network-codecs")]
 pub(crate) fn payload_content<'m>(
     frame: &wz_session_core::passive::PassiveFrame,
     message: &'m NetworkMessage,
+    unread: usize,
 ) -> Content<'m> {
     match carried_content(message) {
+        Content::Whole(_) if unread > 0 => Content::Unavailable,
         Content::Whole(bytes) if frame.payload_let_go(bytes.len()) => Content::Retired,
         content => content,
     }
@@ -2605,6 +2611,7 @@ fn carried_content(message: &NetworkMessage) -> Content<'_> {
 pub(crate) fn payload_content<'m>(
     _frame: &wz_session_core::passive::PassiveFrame,
     _message: &'m NetworkMessage,
+    _unread: usize,
 ) -> Content<'m> {
     Content::Unavailable
 }
@@ -2693,8 +2700,11 @@ pub(crate) fn source_timestamp(
     }
 }
 
+/// `unread` is how many bytes of the record's payload its row was read without
+/// ([`crate::field_path::RecordAt::unread`]), which its size counts.
 pub(crate) fn classify(
     message: &NetworkMessage,
+    unread: usize,
 ) -> Option<(&WireKeyexpr, KeyexprCounts, RecordKind)> {
     // With `network-codecs` off there is no arm left that can name a record, and
     // the function correctly answers `None` for every one: a decoder that cannot
@@ -2702,7 +2712,7 @@ pub(crate) fn classify(
     // a wrong one.
     #[cfg(feature = "network-codecs")]
     {
-        let read = read_record(message)?;
+        let read = read_record(message, unread)?;
         let mut counts = KeyexprCounts::default();
         match read.kind {
             RecordKind::Put => counts.puts = 1,
@@ -2718,7 +2728,7 @@ pub(crate) fn classify(
     }
     #[cfg(not(feature = "network-codecs"))]
     {
-        let _ = message;
+        let _ = (message, unread);
         None
     }
 }
@@ -2747,14 +2757,14 @@ struct ReadRecord<'a> {
 ///
 /// Gated with the field document, which is its one reader.
 #[cfg(all(feature = "network-codecs", feature = "dissect"))]
-pub(crate) fn payload_size(message: &NetworkMessage) -> Option<PayloadSize> {
-    read_record(message)?.payload
+pub(crate) fn payload_size(message: &NetworkMessage, unread: usize) -> Option<PayloadSize> {
+    read_record(message, unread)?.payload
 }
 
 /// The one match over the record carriers, which [`classify`] counts and
 /// [`payload_size`] reports.
 #[cfg(feature = "network-codecs")]
-fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
+fn read_record(message: &NetworkMessage, unread: usize) -> Option<ReadRecord<'_>> {
     use wz_codecs::push::PushOwnedVariant;
     use wz_codecs::request::RequestOwnedVariant;
     use wz_codecs::response::ResponseOwnedVariant;
@@ -2764,7 +2774,7 @@ fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
             let (kind, payload) = match &p.body {
                 PushOwnedVariant::CodecZenohMsgPut(put)
                 | PushOwnedVariant::Default { body: put, .. } => {
-                    (RecordKind::Put, Some(measured_put(put)))
+                    (RecordKind::Put, Some(measured_put(put, unread)))
                 }
                 PushOwnedVariant::CodecZenohMsgDel(_) => (RecordKind::Del, None),
             };
@@ -2777,7 +2787,7 @@ fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
         NetworkMessage::Request(r) => {
             let (kind, payload) = match &r.body {
                 RequestOwnedVariant::CodecZenohMsgPut(put) => {
-                    (RecordKind::Put, Some(measured_put(put)))
+                    (RecordKind::Put, Some(measured_put(put, unread)))
                 }
                 RequestOwnedVariant::CodecZenohMsgDel(_) => (RecordKind::Del, None),
                 // R311y637 (§1.1w) — a query's VALUE is not a field of the
@@ -2829,7 +2839,7 @@ fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
                     // ask is the one this arm already holds.
                     ReplyOwnedVariant::CodecZenohMsgPut(put)
                     | ReplyOwnedVariant::Default { body: put, .. } => {
-                        (RecordKind::Reply, Some(measured_put(put)))
+                        (RecordKind::Reply, Some(measured_put(put, unread)))
                     }
                     ReplyOwnedVariant::CodecZenohMsgDel(_) => (RecordKind::Reply, None),
                 },
@@ -2840,6 +2850,7 @@ fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
                     RecordKind::Err,
                     Some(measured_payload(
                         err.payload.as_slice(),
+                        unread,
                         err.extensions.entries(),
                     )),
                 ),
@@ -2989,6 +3000,11 @@ impl crate::ordered_fold::OrderedFold for AggFold {
 
     fn reads_tree(&self) -> bool {
         self.filter.reads_tree()
+    }
+
+    /// A payload's length is counted, and its bytes are the selector's to read.
+    fn payload_bytes_read(&self) -> usize {
+        self.filter.payload_bytes_read()
     }
 
     fn relist(&mut self, moves: &ListMoves) {

@@ -225,20 +225,20 @@ pub(super) trait MemberIds {
 
 /// What one send of a write's leg on a face or a group came to: `took` where the link or the
 /// group took it; otherwise what the send answered the write, a link that was down passed over as
-/// no failure (`leg_outcome`), a refusal of its size the link's refusal of a message too large, a
+/// no failure (`leg_failure`), a refusal of its size the link's refusal of a message too large, a
 /// chain no retry begins (`FanoutError::RetriedChain`, of a list alone, whose retry is reported)
 /// one it cannot carry out as stated, and every other failure a send that did not leave for want
 /// of room or time.
 #[cfg(wz_write_reports)]
-pub(super) fn of_leg(took: bool, sent: &Result<usize, wz_capi_port::FanoutError>) -> LinkOutcome {
+pub(super) fn of_leg(took: bool, failed: Option<wz_capi_port::FanoutError>) -> LinkOutcome {
     use wz_capi_port::FanoutError;
-    match (took, sent) {
+    match (took, failed) {
         (true, _) => LinkOutcome::Sent,
-        (false, Ok(_)) => LinkOutcome::NoRoute,
-        (false, Err(FanoutError::ExceedsCapacity)) => LinkOutcome::Refused(LinkRefusal::TooLarge),
+        (false, None) => LinkOutcome::NoRoute,
+        (false, Some(FanoutError::ExceedsCapacity)) => LinkOutcome::Refused(LinkRefusal::TooLarge),
         #[cfg(feature = "publish-reached-targets")]
-        (false, Err(FanoutError::RetriedChain)) => LinkOutcome::Refused(LinkRefusal::Unsupported),
-        (false, Err(_)) => LinkOutcome::Dropped,
+        (false, Some(FanoutError::RetriedChain)) => LinkOutcome::Refused(LinkRefusal::Unsupported),
+        (false, Some(_)) => LinkOutcome::Dropped,
     }
 }
 
@@ -639,28 +639,28 @@ mod tests {
     #[test]
     fn a_writes_leg_reads_as_what_its_link_made_of_it() {
         use wz_capi_port::FanoutError;
-        assert_eq!(of_leg(true, &Ok(0)), LinkOutcome::Sent);
+        assert_eq!(of_leg(true, None), LinkOutcome::Sent);
         assert_eq!(
-            of_leg(true, &Err(FanoutError::HeldConduit)),
+            of_leg(true, Some(FanoutError::HeldConduit)),
             LinkOutcome::Sent,
             "a link that took it"
         );
-        assert_eq!(of_leg(false, &Ok(0)), LinkOutcome::NoRoute);
+        assert_eq!(of_leg(false, None), LinkOutcome::NoRoute);
         assert_eq!(
-            of_leg(false, &Err(FanoutError::HeldConduit)),
+            of_leg(false, Some(FanoutError::HeldConduit)),
             LinkOutcome::Dropped
         );
         assert_eq!(
-            of_leg(false, &Err(FanoutError::Expired)),
+            of_leg(false, Some(FanoutError::Expired)),
             LinkOutcome::Dropped
         );
         assert_eq!(
-            of_leg(false, &Err(FanoutError::ExceedsCapacity)),
+            of_leg(false, Some(FanoutError::ExceedsCapacity)),
             LinkOutcome::Refused(LinkRefusal::TooLarge)
         );
         #[cfg(feature = "publish-reached-targets")]
         assert_eq!(
-            of_leg(false, &Err(FanoutError::RetriedChain)),
+            of_leg(false, Some(FanoutError::RetriedChain)),
             LinkOutcome::Refused(LinkRefusal::Unsupported)
         );
     }
