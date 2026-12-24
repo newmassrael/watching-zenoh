@@ -299,6 +299,21 @@ impl OwnLevels {
         Self { levels }
     }
 
+    /// A write that rides by `levels` whatever its entity's come to be, `None` in a build whose
+    /// writes state none (`publish-statements`): its caller sends the write with options.
+    #[inline(always)]
+    pub const fn by(levels: QosLevels) -> Option<Self> {
+        #[cfg(feature = "publish-statements")]
+        {
+            Some(Self::of(Some(levels)))
+        }
+        #[cfg(not(feature = "publish-statements"))]
+        {
+            let _ = levels;
+            None
+        }
+    }
+
     /// The levels the write states, `None` for one that rides by its entity's.
     #[inline(always)]
     pub const fn get(self) -> Option<QosLevels> {
@@ -373,6 +388,26 @@ mod tests {
         assert_eq!(reported_priorities(false, Some((6, 7))), None);
         assert_eq!(reported_priorities(true, Some((6, 7))), Some((6, 7)));
         assert_eq!(reported_priorities(true, None), Some((0, 7)));
+    }
+
+    /// A write is told to ride by levels of its own where the build's writes state any, and its
+    /// caller is told it cannot be where they state none. Turned red by a build that drops the
+    /// levels and says it holds them.
+    #[test]
+    fn a_write_rides_by_levels_only_where_a_build_states_them() {
+        let levels = QosLevels {
+            priority: Priority::RealTime,
+            congestion_control: CongestionControl::Block,
+            is_express: true,
+            reliability: crate::reliability::Reliability::BestEffort,
+            destination: crate::locality::Locality::Remote,
+        };
+        let stated = OwnLevels::by(levels).map(OwnLevels::get);
+        assert_eq!(
+            stated,
+            cfg!(feature = "publish-statements").then_some(Some(levels))
+        );
+        assert_eq!(OwnLevels::NONE.get(), None);
     }
 
     /// R121j-1h — Priority::wire_byte and CongestionControl::wire_bit

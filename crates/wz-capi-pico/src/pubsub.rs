@@ -2458,7 +2458,8 @@ impl WriteFilter {
     /// `stated`: all the write carries, what the publisher sends each with laid under what the call
     /// brings ([`Self::fill`]), riding by the levels the write states over the publisher's.
     /// `facts` is its filter's row's. `None`, with `send` not asked, for a publisher that retries
-    /// its writes, which only options state; the code where the session has no time to give.
+    /// its writes, or whose levels may change in a build whose writes state none
+    /// ([`OwnLevels::by`]), which only options state; the code where the session has no time to give.
     #[inline(always)]
     fn bare_write<'a, R>(
         &'a self,
@@ -2481,9 +2482,12 @@ impl WriteFilter {
         };
         let mut own = stated.map_or(OwnLevels::NONE, |stated| stated.own_levels(levels));
         // A change of its settings may store new levels before the write is sent, which then rides
-        // by those its body was read with.
+        // by those its body was read with. A build whose writes state none sends it with options.
         if own.get().is_none() && bits.says_more() {
-            own = OwnLevels::of(Some(levels));
+            let Some(read) = OwnLevels::by(levels) else {
+                return Ok(None);
+            };
+            own = read;
         }
         Ok(Some(send(&WriteOwn { levels: own, body })))
     }
