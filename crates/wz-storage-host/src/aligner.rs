@@ -22,6 +22,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use zenoh::bytes::ZBytes;
+use zenoh::handlers::FifoChannelHandler;
 use zenoh::query::{Query, Queryable, Reply};
 use zenoh::sample::{Locality, SampleKind};
 use zenoh::{Session, Wait};
@@ -115,8 +116,17 @@ where
     let session = session.clone();
     let storage = Arc::downgrade(&state);
     drop(state);
-    PULL.builder()
-        .spawn(move || pull(&session, &storage, &config, peer_aligner_ke, first, || true))
+    PULL.builder().spawn(move || {
+        pull(
+            &session,
+            &storage,
+            &config,
+            peer_aligner_ke,
+            first,
+            next_reply,
+            || true,
+        );
+    })
 }
 
 /// The pulls a storage's diverging peers start: a [`DigestSubscriber`] whose divergences a
@@ -148,13 +158,13 @@ impl DigestAligner {
             let config = config.clone();
             Puller::spawn(Arc::clone(&pending), move || {
                 while let Some((peer_zid_hex, diff)) = pending.next() {
-                    let peer_aligner_ke = aligner_keyexpr_for_hex(&config, &peer_zid_hex);
                     pull(
                         &session,
                         &storage,
                         &config,
-                        peer_aligner_ke,
+                        aligner_keyexpr_for_hex(&config, &peer_zid_hex),
                         AlignmentQuery::Diff(diff),
+                        next_reply,
                         || !pending.stopped(),
                     );
                 }
@@ -254,14 +264,24 @@ impl<T> Pending<T> {
     }
 }
 
+/// The replies to one alignment query, as the session hands them.
+type Replies = FifoChannelHandler<Reply>;
+
+/// The next of `replies`, waited for; `None` once the session ended the query, at its last reply
+/// or at its timeout.
+fn next_reply(replies: &Replies) -> Option<Reply> {
+    replies.recv().ok()
+}
+
 /// One pull: the queries of an [`AlignmentPass`] asked on `session` one after another, while
-/// `go_on` holds and the storage lives.
+/// `go_on` holds and the storage lives, the replies of each read by `next_reply` to their end.
 fn pull<B: StorageBackend>(
     session: &Session,
     storage: &Weak<Lock<StorageState<B>>>,
     config: &ReplicationConfig,
     peer_aligner_ke: String,
     first: AlignmentQuery,
+    next_reply: impl Fn(&Replies) -> Option<Reply>,
     go_on: impl Fn() -> bool,
 ) {
     let mut pass = AlignmentPass::new(peer_aligner_ke, first);
@@ -269,7 +289,7 @@ fn pull<B: StorageBackend>(
         let Some(ask) = pass.next_ask() else {
             return;
         };
-        let replies = ask_aligner(session, &ask);
+        let replies = ask_aligner(session, &ask, &next_reply);
         let Some(state) = storage.upgrade() else {
             return;
         };
@@ -277,9 +297,13 @@ fn pull<B: StorageBackend>(
     }
 }
 
-/// The replies to `ask`, read until the session ends the query at its last reply or at its
-/// timeout. A query the session refuses has none.
-fn ask_aligner(session: &Session, ask: &AlignmentAsk) -> Vec<DecodedReply> {
+/// The replies to `ask`, read by `next_reply` until it has no more. A query the session refuses has
+/// none.
+fn ask_aligner(
+    session: &Session,
+    ask: &AlignmentAsk,
+    next_reply: impl Fn(&Replies) -> Option<Reply>,
+) -> Vec<DecodedReply> {
     let Ok(replies) = session
         .get(ask.keyexpr.as_str())
         .attachment(ask.attachment.clone())
@@ -290,7 +314,7 @@ fn ask_aligner(session: &Session, ask: &AlignmentAsk) -> Vec<DecodedReply> {
         return Vec::new();
     };
     let mut decoded = Vec::new();
-    while let Ok(reply) = replies.recv() {
+    while let Some(reply) = next_reply(&replies) {
         decoded.extend(decode_reply(&reply));
     }
     decoded

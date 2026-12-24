@@ -84,8 +84,10 @@ HOME = "wz-queue-forms"
 VERDICTS, LOG, RUNNING, WAITING, TOLD = "verdicts.json", "log", "running.lock", "waiting.lock", "told"
 #: Where the clone keeps main as this reads it, and the tip it compiled last.
 MAIN_REF, TIP_REF = "refs/wz/queue-forms/main", "refs/wz/queue-forms/tip"
-#: The band of the fleet a judgment that holds no landing asks for (bx RFC 0114).
-BAND = "background"
+#: The band a judgment that holds no landing asks for: the lowest of the fleet's registry, which waits for every other
+#: and which any caller may ask for (bx RFC 0114). A word the registry does not name is run at its default band, beside
+#: the landings' own derives, and only a line of the run's output says so.
+BAND = "measurement"
 #: The seconds the merges of a whole queue are given: a merge that derives a file takes 11 to 14 s.
 MERGE_SECS = 600.0
 #: How long the verdict of an item no longer open is kept, for who waits late.

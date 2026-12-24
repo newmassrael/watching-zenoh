@@ -2729,7 +2729,10 @@ impl HeldTable<'_> {
         let mut effects = Effects {
             due: link.drained_due,
         };
-        effects.absorb(self.free_if_done(handle));
+        // Asked of the link found, so the row is looked for again only where it goes.
+        if link.is_done() {
+            effects.absorb(self.free_if_done(handle));
+        }
         effects
     }
 

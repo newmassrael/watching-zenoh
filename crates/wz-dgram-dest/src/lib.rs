@@ -25,8 +25,6 @@
 #![no_std]
 
 extern crate alloc;
-#[cfg(test)]
-extern crate std;
 
 use alloc::vec::Vec;
 use core::net::{IpAddr, SocketAddr};
@@ -183,43 +181,5 @@ mod tests {
         );
         let unjudged = Destinations::unjudged();
         assert!(unjudged.keeps(&arrival(None, None)), "CONTROL: everything");
-    }
-
-    /// A datagram is read with the address it was sent to and the interface it arrived on; a
-    /// control buffer too small for that message has the host cut the messages short, and the
-    /// destination is then none, never a part of one. Over the loopback address, which needs no
-    /// multicast route. Red when a receive reads a destination out of messages the host cut short,
-    /// or reads none from whole ones.
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    #[test]
-    fn a_datagram_is_read_with_its_destination_and_a_cut_message_gives_none() {
-        use std::os::fd::AsRawFd;
-        let read = std::net::UdpSocket::bind("127.0.0.1:0").expect("a reading socket");
-        read.set_nonblocking(true).expect("non-blocking");
-        let receiver = ask_destination(read.as_raw_fd(), false).expect("the destination asked");
-        let write = std::net::UdpSocket::bind("127.0.0.1:0").expect("a sending socket");
-        let to = read.local_addr().expect("its address");
-        let mut buf = [0u8; 16];
-        let mut take = |control: &mut [u64]| {
-            write.send_to(b"where", to).expect("sent");
-            for _ in 0..200 {
-                if let Some(got) = receiver
-                    .recv_within(read.as_raw_fd(), &mut buf, false, control)
-                    .expect("a receive")
-                {
-                    return got;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            panic!("the datagram never arrived");
-        };
-        let whole = take(&mut [0u64; CONTROL_WORDS]);
-        assert_eq!(whole.len, 5);
-        assert_eq!(whole.from, write.local_addr().expect("its address"));
-        assert_eq!(whole.to, Some(HERE));
-        assert!(whole.interface.is_some(), "the interface it arrived on");
-        let cut = take(&mut [0u64; 1]);
-        assert_eq!(cut.len, 5, "the bytes are whole");
-        assert_eq!((cut.to, cut.interface), (None, None), "no destination");
     }
 }

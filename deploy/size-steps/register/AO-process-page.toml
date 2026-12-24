@@ -1,0 +1,15 @@
+title = "what a process makes once for its sessions, on one page"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.9"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# The first session's private memory is to be 64 KiB bare and 72 with a subscriber; the form before
+# this step reads 120 and 128, of which 52 are made once for the process. The object pools' region
+# writes 600 B on three pages, and the first engine's row lies in a mapping of its own, so four
+# pages hold what one can: 12 KiB. Estimates, but for the 600 B and the pages of the region. The
+# other 36 KiB (the heap, a malloc arena, the library's data) are read by place first.
+estimate = [-256, 256]
+deletes = ["the pages the object pools' region writes past its head as it is reserved", "the mapping an engine's first row is taken in"]
+after = ["AO-link-page"]

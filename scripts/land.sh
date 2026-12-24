@@ -83,7 +83,7 @@
 # item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
 # what is known of every item.
 #
-# The forms of main itself are compiled a few at a time by the same call, also apart from it
+# The forms of main itself are compiled by the same call in the fleet's lowest band, also apart from it
 # (`scripts/lib/postsubmit_forms.py`). What it knows is printed here and in `--status`, and a main whose
 # forms got no answer is printed there as red.
 #

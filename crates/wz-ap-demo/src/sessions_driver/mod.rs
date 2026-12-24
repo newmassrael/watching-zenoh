@@ -90,6 +90,7 @@ use wz_workload::arrivals::Decimal;
 use wz_workload::payload::parse_hex;
 
 use crate::sessions::{as_str, field, has, key_set, positive_int, Refusal};
+use crate::sessions_run::SessionLines;
 
 #[cfg(feature = "engine-coop")]
 pub(crate) use port::CoopSession;
@@ -787,7 +788,7 @@ pub(crate) fn roles_of(session: &[(String, Json5Value)]) -> Vec<DriverEntry> {
 /// last clone: a role holds a clone, and the writer's last-sender invariant
 /// (`crate::teardown`) is that the session outlives nothing that sends on it.
 pub(crate) fn start<S: DriverSession>(
-    name: &str,
+    lines: &SessionLines,
     session: &S,
     roles: &[DriverEntry],
 ) -> Vec<tokio::task::JoinHandle<()>> {
@@ -795,26 +796,23 @@ pub(crate) fn start<S: DriverSession>(
         .iter()
         .cloned()
         .map(|entry| {
-            let (name, session) = (name.to_string(), session.clone());
-            tokio::task::spawn_local(async move { play(name, session, entry).await })
+            let (lines, session) = (lines.clone(), session.clone());
+            tokio::task::spawn_local(async move { play(lines, session, entry).await })
         })
         .collect()
 }
 
 /// A role's way to say a line, cloneable into a callback.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Say {
-    name: String,
+    lines: SessionLines,
     word: &'static str,
 }
 
 impl Say {
     /// One line of the role, in the shape a harness waits on.
     pub(crate) fn line(&self, what: &str) {
-        eprintln!(
-            "wz-ap-demo session {}: DRIVER {} {what}",
-            self.name, self.word
-        );
+        self.lines.say(&format!("DRIVER {} {what}", self.word));
     }
 }
 
@@ -885,7 +883,7 @@ async fn established<S: DriverSession>(say: &Say, session: &S) -> bool {
 
 /// Play one role to its end. A role that holds something (a subscriber, a
 /// queryable) holds it until the task is aborted at the session's end.
-async fn play<S: DriverSession>(name: String, session: S, entry: DriverEntry) {
+async fn play<S: DriverSession>(lines: SessionLines, session: S, entry: DriverEntry) {
     let Some(def) = find(entry.word) else {
         return;
     };
@@ -894,7 +892,7 @@ async fn play<S: DriverSession>(name: String, session: S, entry: DriverEntry) {
         return;
     };
     let say = Say {
-        name,
+        lines,
         word: def.word,
     };
     if !established(&say, &session).await {
@@ -911,6 +909,9 @@ async fn play<S: DriverSession>(name: String, session: S, entry: DriverEntry) {
     })
     .await;
 }
+
+#[cfg(test)]
+mod meeting_tests;
 
 #[cfg(test)]
 mod tests {
