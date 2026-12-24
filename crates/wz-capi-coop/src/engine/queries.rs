@@ -223,17 +223,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         records: &ReadRecords<'_, L, C, Abi>,
         request: &wz_session_core::wire::RequestOwned,
     ) {
-        let mut room = QueryRoom::default();
+        let (mut room, mut asked) = (QueryRoom::default(), None);
         let mut hand = held.0.hand();
         let mut arriving = Arriving::of(&self.plane, records);
-        let mut pinned = hand.pin_owned_query(records.face, request, &mut room, &mut arriving);
+        let mut pinned =
+            hand.pin_owned_query(records.face, request, &mut room, &mut asked, &mut arriving);
         let Some(query) = &mut pinned else {
             self.answer_refused(records, &arriving);
             return;
         };
         // SAFETY: what the query borrows outlives the walk, which holds it no longer than this
-        // call: `request` is the caller's, `room` and `pinned` stay in this frame, untouched, and
-        // the face's peer and its buffer are neither written nor let go of while it runs (see the
+        // call: `request` is the caller's, `room`, `asked` and `pinned` stay in this frame, untouched,
+        // and the face's peer and its buffer are neither written nor let go of while it runs (see the
         // module's docs).
         let query = unsafe { super::past_the_lock(query, request) };
         self.hand_query(held, records, query);
@@ -369,10 +370,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let shared = view.as_ref();
         #[cfg(not(feature = "transport-shm"))]
         let shared = None;
-        let mut joined = alloc::vec::Vec::new();
+        let (mut joined, mut asked) = (alloc::vec::Vec::new(), None);
         // A get whose Query the wire refuses is one no link could carry either: it asks no
         // queryable, and its Final is owed as one that matched none.
-        let mut get = query.own_query(rid, keyexpr, shared, &mut joined).ok();
+        let mut get = query
+            .own_query(rid, keyexpr, shared, &mut joined, &mut asked)
+            .ok();
         let accept = self.accepts(get.as_ref().and_then(|get| get.record().parameters));
         let mut held = self.live()?;
         if registry::own_get_of(tables(&held.0.app), rid).is_none() {

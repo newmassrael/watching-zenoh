@@ -3195,7 +3195,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// The query of `request`, the owned projection of a Request of face `face` the lent form
     /// does not represent, read for a walk that hands it to each
     /// queryable it reaches with the session let go of (`queries`), what the Request does not
-    /// hold kept in `room` (`QueryPeer::pin_request`): it borrows the face's peer, as long as
+    /// hold kept in `room` and what a queryable is shown of it in `asked` (`QueryPeer::pin_request`): it borrows the face's peer, as long as
     /// the session is held, the Request arriving at `finals`. `None`, with what the Request owes
     /// told to `finals`, for one no queryable is handed, and for a face the face table no longer
     /// holds.
@@ -3205,6 +3205,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         face: HeldFace,
         request: &'q wz_session_core::wire::RequestOwned,
         room: &'q mut wz_session_core::query::pinned::QueryRoom,
+        asked: &'q mut Option<wz_session_core::query::pinned::AskedQuery<'q>>,
         finals: &mut impl RequestFinals,
     ) -> Option<wz_session_core::query::pinned::PinnedQuery<'q>> {
         let set = face_set(
@@ -3221,7 +3222,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             ..
         } = set.peer.views_mut();
         let spaces = subscribers.into_shared().mapping_spaces_over(own);
-        queries.pin_request(request, spaces, room, finals)
+        queries.pin_request(request, spaces, room, asked, finals)
     }
 
     /// A member's Interest of the group whose face is `face`, lent where its frame lies

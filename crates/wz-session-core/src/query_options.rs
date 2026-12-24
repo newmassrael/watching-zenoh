@@ -1945,7 +1945,7 @@ mod tests {
         let opts = QueryOptions::get().with_ts_stack(Some(local.clone()), Some(wire.clone()));
         let (ask, mut joined) = (opts.ask(), Vec::new());
         let own = ask
-            .own_query(7, "demo/a", None, &mut joined)
+            .own_query(7, "demo/a", None, &mut joined, &mut None)
             .expect("the options carry it");
         assert_eq!(own.record().ts_stack, Some(&local));
         assert_eq!(
@@ -1956,7 +1956,7 @@ mod tests {
         let plain = QueryOptions::get();
         let (ask, mut joined) = (plain.ask(), Vec::new());
         let own = ask
-            .own_query(7, "demo/a", None, &mut joined)
+            .own_query(7, "demo/a", None, &mut joined, &mut None)
             .expect("the options carry it");
         assert_eq!(own.record().ts_stack, None);
     }

@@ -44,7 +44,7 @@ use wz_codecs::query_ext_entry::QueryExtEntryViewVariant;
 use wz_codecs::request::{RequestView, RequestViewVariant};
 
 #[cfg(feature = "request-query")]
-use super::pinned::PinnedQuery;
+use super::pinned::{AskedQuery, PinnedQuery};
 use super::{DispatchOutcome, LocalQueryables, QueryDelivered, QueryPeer};
 #[cfg(feature = "request-query")]
 use super::{QueryEnvelope, QueryProjection};
@@ -161,28 +161,6 @@ pub(crate) struct RequestAsk<'f> {
     query: Option<AskedQuery<'f>>,
 }
 
-/// The Query of a [`RequestAsk`]: what a queryable is shown of it, each field under the gate the
-/// owned projection reads it under, and none of the shareable forms, whose bytes are the link's,
-/// lent for the call. Read off the entries the Query's view keeps of its chain, each the last of its
-/// identity, the bytes stay in the frame: it borrows the frame and nothing of the view, so it
-/// outlives it.
-#[cfg(feature = "request-query")]
-struct AskedQuery<'f> {
-    parameters: Option<&'f [u8]>,
-    attachment: Option<&'f [u8]>,
-    source_info: Option<crate::sample::SourceInfo>,
-    /// None in a build with no heap, which projects no query's value (its encoding is an owned
-    /// hint).
-    #[cfg(all(feature = "alloc", feature = "query-value"))]
-    plain_value: Option<crate::encoding::ValueParts<'f>>,
-    /// Whether the value is a list of slices, which the lent form does not represent.
-    sliced: bool,
-    /// The stack the nodes recorded on the Request, decoded off the entry its reader kept into a
-    /// value of its own, as the owned path decodes it.
-    #[cfg(feature = "pubsub-ts-stack")]
-    ts_stack: Option<crate::ts_stack::TsStack>,
-}
-
 impl core::fmt::Debug for RequestAsk<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("RequestAsk")
@@ -222,6 +200,8 @@ impl<'f> AskedQuery<'f> {
                 .value
                 .as_option()
                 .and_then(ExtEntryBytes::value_parts_in),
+            #[cfg(all(feature = "alloc", not(feature = "query-value")))]
+            plain_value: None,
             sliced: has_sliced_value(query),
             #[cfg(feature = "pubsub-ts-stack")]
             ts_stack: crate::ts_stack::read_ts_stack(request.ts_stack.as_option()),
@@ -234,10 +214,8 @@ impl<'f> AskedQuery<'f> {
             parameters: self.parameters,
             attachment: self.attachment,
             source_info: self.source_info.clone(),
-            #[cfg(all(feature = "alloc", feature = "query-value"))]
+            #[cfg(feature = "alloc")]
             plain_value: self.plain_value,
-            #[cfg(all(feature = "alloc", not(feature = "query-value")))]
-            plain_value: None,
             #[cfg(feature = "alloc")]
             shared_value: None,
             #[cfg(feature = "alloc")]
@@ -572,8 +550,8 @@ impl QueryPeer {
     /// rules of `Self::dispatch_request_in_place`:
     /// the key resolved through `peer_keyexpr_table` and borrowed where it lies, the frame or the
     /// peer's literal, and composed into `room`, an empty buffer, only where an alias and a suffix
-    /// join; every other part read where the frame lies. The query borrows the frame and nothing of
-    /// `record` or its view. It so borrows the peer's space: a caller that walks with the session's lock let go of keeps the peer's tables unwritten while
+    /// join; every other part read where the frame lies. The query borrows the frame and what
+    /// `record` asks, and nothing of its view. It so borrows the peer's space: a caller that walks with the session's lock let go of keeps the peer's tables unwritten while
     /// it holds the query. `None`, with what the Request owes staged in `pending_final_rids` as its
     /// dispatch stages it, for a record that is no Query (a publication's Final staged where its
     /// key resolves), one the table has no room to owe a Final for, one whose key does not resolve and one past the bounds the face holds queries to. The
@@ -583,7 +561,7 @@ impl QueryPeer {
     #[cfg(feature = "request-query")]
     pub fn pin_request_in_place<'q, 'f: 'q, PS, OS, S>(
         &mut self,
-        record: &InPlaceRecord<'_, 'f>,
+        record: &InPlaceRecord<'q, 'f>,
         peer_keyexpr_table: impl Into<MappingSpaces<'q, PS, OS>>,
         room: &'q mut KeyexprBuf,
         pending_final_rids: &mut S,
@@ -647,7 +625,6 @@ impl QueryPeer {
                 return Ok(None);
             }
         };
-        // A pinned query is handed its value and attachment borrowed, never as ranges.
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if super::request_past_bounds(
             query.parameters,
@@ -659,17 +636,6 @@ impl QueryPeer {
             arrival.owe_final(qos);
             return Ok(None);
         }
-        #[cfg(all(feature = "alloc", feature = "query-value"))]
-        let plain = query.plain_value;
-        #[cfg(all(feature = "alloc", feature = "query-value"))]
-        let (payload, encoding) = match plain {
-            Some(parts) => (Some(parts.payload), Some((parts.packed_id, parts.schema))),
-            None => (None, None),
-        };
-        #[cfg(all(feature = "alloc", not(feature = "query-value")))]
-        let (payload, encoding) = (None, None);
-        #[cfg(not(feature = "alloc"))]
-        let encoding = None;
         // The walk of the query owes its Final once it is over.
         arrival.hand_on();
         Ok(Some(PinnedQuery {
@@ -679,18 +645,12 @@ impl QueryPeer {
             requester: self.requester(),
             keyexpr,
             facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
-            parameters: query.parameters,
-            attachment: query.attachment,
-            source_info: query.source_info.clone(),
-            #[cfg(feature = "alloc")]
-            payload,
-            encoding,
+            asked: query,
+            // Handed its value and attachment borrowed, never as ranges.
             #[cfg(feature = "alloc")]
             value: None,
             #[cfg(feature = "alloc")]
             attachment_shared: None,
-            #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
-            ts_stack: query.ts_stack.clone(),
             face: self.face,
             #[cfg(feature = "carries-local-queryable")]
             own: false,
@@ -1543,7 +1503,6 @@ mod tests {
             let mut pinned_finals =
                 crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             let pinned = {
-                let ask = RequestAsk::of(&read_of(&wire), None);
                 let record = InPlaceRecord::of_frame(
                     crate::driver_loop::RecordView::Asked(&ask, None),
                     true,
@@ -1634,6 +1593,7 @@ mod tests {
                 request,
                 &peer,
                 &mut room,
+                &mut None,
                 &mut finals.of_link(1, 0),
             );
             let staged: Vec<_> = owed(&mut finals);
@@ -1766,6 +1726,7 @@ mod tests {
                 &request,
                 &peer,
                 &mut room,
+                &mut None,
                 &mut finals.of_link(1, 0),
             );
             assert!(pinned.is_none(), "rid {rid}: nor by the owned pin");
