@@ -372,21 +372,6 @@ impl WriteFilter {
         engine.write_filter_holds_back(self.id())
     }
 
-    /// State again how a write of this filter's entity that brings nothing of its own goes the
-    /// plain way, which the entity's declaration stated first: the filter's row in the engine
-    /// keeps it, `None` the general way.
-    #[cfg(feature = "publisher-metadata")]
-    pub(crate) fn keep_plain(
-        &self,
-        engine: &EngineHold,
-        plain: Option<(
-            wz_session_core::publish_options::QosLevels,
-            wz_session_core::session_tables::KeyexprRef,
-        )>,
-    ) {
-        engine.keep_write_filter_plain(self.id(), plain);
-    }
-
     /// Change what this filter's entity sends with under one hold of its session: `change` is lent
     /// the filter's row and answers, beside what it makes, the destination it moved the entity's
     /// to, which the row then counts by and its listeners are told of

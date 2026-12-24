@@ -155,6 +155,10 @@ held-sessions = ["alloc", "session-unicast"]
 # without it carries none of a posted read's table entries or paths, and refuses such a socket
 # where its table is made.
 posted-reads = []
+# Input a stream holds in places of its own, which its link reads where it lies and lets go of
+# (`StreamSocket::HOLDS_INPUT`), its buffer taking only a batch cut between two places: what a stack
+# whose streams say so names. A build without it carries none of it.
+placed-reads = []
 # Writes a stream leaves standing on its stack once the stack has no room for them, posted from the
 # record of the link's ring they lie in and taken from there after the call, as a socket on a
 # completion port does (`StreamSocket::COMPLETES_FROM_BUFFER`): what a stack whose streams say so
@@ -654,6 +658,9 @@ switchboard = ["dep:wz-session-core", "wz-session-core/switchboard"]
 # profile's, so it takes `alloc` and the unicast session. What the program does not take of a
 # frame stays in the link's send ring (`keeps-rest`), the one place it is kept.
 app-link = ["session-unicast", "alloc", "keeps-rest", "wz-session-core/app-link"]
+# `app-link-lend`: a place of a stream's storage lent to the program's stack to receive into, which
+# the session's link reads where it lies (`placed-reads`).
+app-link-lend = ["app-link", "placed-reads", "wz-session-core/app-link-lend"]
 # The program's time base (`wz-node-time`'s `time_base`) as the clock the bounded waits of the links
 # over the program's transport count on (`app_link::LinkClock`): a copy that holds none of it. Off,
 # no program moves the clock, the links' waits count on the wall clock and the type has no value.
@@ -836,7 +843,9 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 listen-set = "use: An address whose handshakes are as many as it admits takes no further link while the other addresses of the node go on taking theirs."
+placed-reads = "use: A stream that holds what it received in memory of its own has its link read it there, and only a batch split between two pieces is copied."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made

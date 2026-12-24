@@ -111,7 +111,6 @@ default = [
     "tx-fragment-credit",
     "tx-held-wait",
     "tx-kept-chain",
-    "tx-conduit-lock",
     "multicast-locator-keys",
     "link-wire-reports",
     "tcp-mss-batch",
@@ -1374,6 +1373,11 @@ transfer-endpoint = ["dep:sce-rust-runtime"]
 # table is held under the platform's lock (`wz-platform`), whichever ABI makes the transport.
 app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-platform"]
 
+# app-link-lend (a stream's bytes received where the session reads them) — the storage of a stream
+# link is two places instead of a queue: one is lent to the program's stack to receive into while
+# the session parses the other where it lies.
+app-link-lend = ["app-link"]
+
 # resource-snapshot (the observation plane's sampled record of a node's resources) — the session
 # counts the spacing of the transport messages it receives (`SessionCore::rx_intervals`,
 # `message_reading`), fed at the receive path's one counting seam on the session's microsecond
@@ -1990,12 +1994,6 @@ tx-held-wait = []
 # build of that form leaves it out: a named sender is then held by no place and keeps nothing, and
 # a sender that may not wait has a chain its link cannot take whole sent as one that waits.
 tx-kept-chain = ["alloc"]
-# `tx-conduit-lock`: a transmit conduit keeps a lock of its own (`transport_tx::HeldConduit`), for a
-# session whose read writes on its link without waiting for the send that holds it. Without it the
-# session makes every send, its read's own among them, under one transmit lock, as zenoh-pico does,
-# and the conduit is a value of that lock's; a debug build of the cooperative engine checks it.
-# Named by the pico ABI's capability `reader-never-waits`.
-tx-conduit-lock = []
 # `query-replies-with-final`: the replies a queryable's callbacks make wait in their conduits'
 # open frames while the face's read holds them (`SessionLinkActions::hold_replies`), and leave
 # with the query's Final in one send. A behaviour of the query plane that zenoh-pico does not have,
@@ -2452,6 +2450,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+app-link-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."
 liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."

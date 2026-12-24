@@ -89,6 +89,19 @@
 # fleet run, the action. A placed binary that does not run here (a C library older than the one it
 # was linked against) is refused by name and never kept; nothing falls back to a build here, which
 # is the cost WZ_TOOL_BUILD=local takes on knowingly. A checkout with no store builds here.
+#
+# A run bx placed takes the binary bx laid in its copy at products/wz-verify, where the run's action
+# names that product among its inputs (`[actions.file-round]`): the landing makes it once, beside its
+# other derives, and no derive compiles. It is of the sources asked for or it is not taken.
+#
+# WZ_VERIFY_AS_OF names a commit whose binary may answer in place of a missing one: where this
+# checkout's is not kept and that commit's is, here or at the site, that one judges this tree, and its
+# pass is this call's. A submission asks so (scripts/land.sh), whose question the landing asks again
+# with the binary of the candidate's own sources. Only a pass is taken: rules of another tree's say
+# nothing certain against this one, so after a refusal the checkout's own is made and asked.
+#
+# A missing entry is made apart from this shell (`alone`): in a process group that ends with this
+# call, and without the lock of the key.
 #   --product <path>  the action's own run: build here, with no store, and write the binary at
 #                     <path>
 
@@ -324,24 +337,85 @@ keep_entry() {
 }
 
 # Make <entry> when the store lacks it, or holds there a binary of other sources: one caller of a key makes it (`make_binary`, which leaves
-# what it made at $binary) and the others wait. The build runs without the lock's descriptor, so a
-# process it leaves behind does not hold the key.
+# what it made at $binary) and the others wait.
 make_entry() {
-    local to="$1"
+    local to="$1" rc=0
     if command -v flock >/dev/null 2>&1; then
         exec 9>"$to.lock"
         flock 9
     fi
     # Another caller of the key may have kept it while this one waited.
     if ! of_sources "$to"; then
-        make_binary 9>&- || return 1
-        keep_entry "$binary" "$to" || return 1
-        prune_store "${to%/*}"
+        if make_binary && keep_entry "$binary" "$to"; then prune_store "${to%/*}"; else rc=1; fi
     fi
     exec 9>&-
+    return "$rc"
+}
+
+# End this call with <status>, and the group `alone` started last.
+end_group() {
+    kill -TERM -- "-${!:-}" 2>/dev/null || true
+    exit "$1"
+}
+
+# Run <command> in a process group of its own, which a signal that ends this call ends too, without
+# the lock of the key. A redirection at the call (`9>&-`) would not do: bash keeps the descriptor under
+# another number until the command returns, and each subshell of it holds that one, so a call that
+# was killed left the key locked until its build ended.
+alone() {
+    local rc=0
+    # Set before there is a group: a signal that comes as it starts ends it too. Until then `$!` leads none.
+    trap 'end_group 143' TERM
+    trap 'end_group 130' INT
+    trap 'end_group 129' HUP
+    set -m
+    (
+        exec 9>&-
+        "$@"
+    ) </dev/null &
+    set +m
+    wait "$!" || rc=$?
+    trap - TERM INT HUP
+    return "$rc"
+}
+
+# Whether bx laid a binary of $sources in the tree, which $binary then names.
+laid_binary() {
+    of_sources "$tree/products/$package" || return 1
+    binary="$tree/products/$package"
+}
+
+# Whether the gate <args> passes as the binary of commit <rev> judges it on this tree. No binary is
+# built for it: one that is kept nowhere passes nothing.
+passes_as_of() {
+    local rev="$1" commit input from sources entry binary
+    shift
+    local -a held=()
+    commit="$(git -C "$tree" rev-parse --verify --quiet "$rev^{commit}")" || return 1
+    from="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-sources.XXXXXX")" || return 1
+    made+=("$from")
+    for input in "${build_reads[@]}"; do
+        ! git -C "$tree" cat-file -e "$commit:$input" 2>/dev/null || held+=("$input")
+    done
+    ((${#held[@]} > 0)) || return 1
+    git -C "$tree" archive "$commit" -- "${held[@]}" | tar -C "$from" -xf - || return 1
+    sources="$(sources_digest "$from")" || return 1
+    entry="$(store_entry "$sources")" || return 1
+    [[ -n "$entry" ]] || return 1
+    touch -c -- "$entry"
+    if ! of_sources "$entry"; then
+        [[ "$(tool_build)" == bx ]] || return 1
+        make_binary() { place_by_bx "$commit" --if-kept; }
+        make_entry "$entry" || return 1
+    fi
+    echo "wz-verify.sh: this checkout's gates are not kept here, so those of $rev are asked \`$1\`" >&2
+    ! "$entry" --root "$tree" "$@" || return 0
+    echo "wz-verify.sh: they do not pass it, so this checkout's own are made and asked" >&2
+    return 1
 }
 
 # The store's key, its writers and its pruning, on a repository made for it: no build, no gate.
+# shellcheck disable=SC2329  # `expect` and `alone` call the function whose name they are given
 store_selftest() {
     local fixture failed=0 a b c d e p q names whole other
     fixture="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-selftest.XXXXXX")"
@@ -405,11 +479,12 @@ store_selftest() {
     expect "CONTROL: the committed content keys as it did" test "$(entry_now)" = "$a"
 
     # The sources taken, and then the checkout moved to others before anything is built.
-    local taken="$fixture/taken" committed edited plain
+    local taken="$fixture/taken" committed edited plain head_sources
     mkdir "$taken" "$taken.edited" "$fixture/copy"
     take_sources "$taken"
     sources="$(sources_digest "$taken")"
     committed="$(git -C "$tree" rev-parse HEAD)"
+    head_sources="$sources"
     whole="$(git -C "$tree" count-objects)"
     expect "the commit of sources that are HEAD's is HEAD" test "$(commit_of "$taken")" = "$committed"
     expect "and names no new object" test "$(git -C "$tree" count-objects)" = "$whole"
@@ -479,8 +554,72 @@ store_selftest() {
     expect "a binary made of other sources is refused" test "$(made_of "$store/$(printf '%064x' 4)")" = refused
     expect "and is not in the store" test ! -e "$store/$(printf '%064x' 4)"
     make_binary() { binary="$fixture/other"; }
+    of_kept() { local sources="$2"; of_sources "$1"; }
     expect "an entry that is of other sources is made again" test "$(made_of "$store/$(printf '%064x' 3)")" = kept
     expect "and is then of the ones asked for" of_sources "$store/$(printf '%064x' 3)"
+
+    not() { ! "$@"; }
+    # What bx lays in a run's copy, of these sources and then of others.
+    mkdir -p "$tree/products"
+    cp -- "$fixture/other" "$tree/products/wz-verify"
+    chmod 755 "$tree/products/wz-verify"
+    # Red when a run compiles the gates beside the binary its action was given.
+    expect "a binary bx laid of these sources is taken" laid_binary
+    expect "at its place" test "$binary" = "$tree/products/wz-verify"
+    cp -- "$fixture/stranger" "$tree/products/wz-verify"
+    expect "and one of other sources is not" not laid_binary
+    rm -rf -- "$tree/products"
+
+    # A call ended while its build runs. The build holds a lock of its own for as long as any process
+    # of it lives.
+    hold() {
+        exec 6>"$fixture/alive"
+        flock 6
+        echo "$BASHPID" >"$fixture/held"
+        sleep 60
+    }
+    # Its words go nowhere, so what a failed arm leaves behind keeps no reader of this selftest waiting.
+    make_binary() { alone hold >/dev/null 2>&1; }
+    ended_by() { # <signal> <entry>: a call that makes the entry, sent the signal once its build runs
+        rm -f -- "$fixture/held"
+        (make_entry "$2") >/dev/null 2>&1 &
+        local call=$! tries=500
+        until [[ -s "$fixture/held" ]] || ((--tries == 0)); do sleep 0.02; done
+        expect "a build runs, whose call is sent $1" test -s "$fixture/held"
+        kill "-$1" "$call" 2>/dev/null || true
+        wait "$call" 2>/dev/null || true
+    }
+    ended_by TERM "$store/$(printf '%064x' 5)"
+    # Red when a build outlives the call it was for.
+    expect "a call that is ended ends its build" flock -w 10 "$fixture/alive" true
+    ended_by KILL "$store/$(printf '%064x' 6)"
+    expect "CONTROL: a call that is killed cannot" not flock -n "$fixture/alive" true
+    # Red when the build is left the lock, by the call's own descriptor or by one bash kept of it.
+    expect "and its key is free all the same" flock -n "$store/$(printf '%064x' 6).lock" true
+    kill -TERM -- "-$(cat "$fixture/held")" 2>/dev/null || true
+
+    # The gates of a commit asked in place of the checkout's own, which are not kept.
+    local older asked="$fixture/asked"
+    export WZ_VERIFY_STORE="$store"
+    older="$(store_entry "$head_sources")"
+    tool_build() { echo local; }
+    place_by_bx() {
+        echo "$*" >"$fixture/placed"
+        binary="$fixture/older"
+    }
+    expect "the gates of a commit that are kept nowhere pass nothing" not passes_as_of HEAD a_gate pass
+    expect "and are not built" test ! -e "$fixture/placed"
+    # shellcheck disable=SC2016  # the words are the made script's
+    printf '#!/bin/sh\n[ "$1" != sources ] || { echo %s; exit; }\necho "$*" >%s\n[ "$4" = pass ]\n' \
+        "$head_sources" "$asked" >"$fixture/older"
+    tool_build() { echo bx; }
+    expect "those the site keeps judge the tree" passes_as_of HEAD a_gate pass
+    expect "asked of bx only as kept" test "$(cat "$fixture/placed")" = "$committed --if-kept"
+    expect "with the call's words" test "$(cat "$asked")" = "--root $tree a_gate pass"
+    expect "and are kept under their own key" of_kept "$older" "$head_sources"
+    # Red when a refusal by another tree's rules is this call's.
+    expect "what they refuse is not passed" not passes_as_of HEAD a_gate refuse
+    expect "a name of no commit passes nothing" not passes_as_of no-such-commit a_gate pass
 
     # Two writers of one key at once, as on a host with no flock: both are this shell's, so a name
     # made of the process number would be one name. Red when one writes into the other's copy.
@@ -528,6 +667,7 @@ store_selftest() {
     expect "past the count only what was used within the hour stays: $names" \
         test "$names" = "5 8.lock another-file "
     rm -rf -- "$fixture"
+    drop_made
     echo "wz-verify.sh selftest: $failed failure(s)"
     ((failed == 0))
 }
@@ -628,8 +768,7 @@ build_sources() {
         exec 7>"$target/sources.lock"
         flock 7
     fi
-    rm -rf -- "$at"
-    cp -R -- "$from" "$at"
+    rm -rf -- "$at" && cp -R -- "$from" "$at" || return 1
     (cd "$at" && WZ_VERIFY_SOURCES="$sources" build_here "$at" 7>&-)
 }
 bx_bin() {
@@ -652,22 +791,34 @@ tool_build() {
         ;;
     esac
 }
-# Make the binary of $from through bx and point `binary` at it.
-build_by_bx() {
-    local bx commit into
+# The same, with the binary left at <to> while the lock is held: another caller's build may take its
+# place in the target directory once it is not.
+build_to() {
+    build_sources && cp -- "$target/release/$package" "$1"
+}
+ask_bx() {
+    local bx="$1"
+    shift
+    cd "$root" && exec "$bx" --product wz-verify "$@" >&2
+}
+# Have bx place the binary of <commit>, made where it is not kept (or, with --if-kept, not), and point
+# `binary` at it.
+place_by_bx() {
+    local commit="$1" bx into rc=0
+    shift
     bx="$(bx_bin)" || {
         echo "wz-verify.sh: WZ_TOOL_BUILD=bx and no bx on PATH or at ~/.local/bin/bx" >&2
         return 1
     }
-    commit="$(commit_of "$from")" || return 1
     into="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-placed.XXXXXX")" || return 1
     made+=("$into")
-    if ! (cd "$root" && "$bx" --product wz-verify --at "$commit" --into "$into" >&2); then
+    alone ask_bx "$bx" --at "$commit" --into "$into" "$@" || rc=$?
+    binary="$into/products/wz-verify"
+    ((rc != 0)) || return 0
+    [[ "${1:-}" == --if-kept ]] ||
         echo "wz-verify.sh: bx --product wz-verify --at $commit did not make the binary (the lines above say" \
             "why); WZ_TOOL_BUILD=local builds it on this machine" >&2
-        return 1
-    fi
-    binary="$into/products/wz-verify"
+    return 1
 }
 if [[ "$mode" == product ]]; then
     build_sources
@@ -677,18 +828,28 @@ if [[ "$mode" == product ]]; then
 fi
 # Marked as used before it is looked for, so no pruning takes it between the look and the start.
 [[ -z "$entry" ]] || touch -c -- "$entry"
+if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode $package" == "gate wz-verify" && -n "$entry" ]] &&
+    ! of_sources "$entry" && passes_as_of "$WZ_VERIFY_AS_OF" "$@"; then
+    exit 0
+fi
 if [[ -z "$entry" ]]; then
-    build_here "$root"
+    laid_binary || build_here "$root"
 elif ! of_sources "$entry"; then
     how=local
     # The push hook's binary is built in seconds, sooner than bx could place it.
     [[ "$package" != wz-verify ]] || how="$(tool_build)"
     make_binary() {
+        local commit into
+        ! laid_binary || return 0
         if [[ "$how" == bx ]]; then
-            build_by_bx
-        else
-            build_sources
+            commit="$(commit_of "$from")" || return 1
+            place_by_bx "$commit"
+            return
         fi
+        into="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-made.XXXXXX")" || return 1
+        made+=("$into")
+        binary="$into/$package"
+        alone build_to "$binary"
     }
     make_entry "$entry"
 fi

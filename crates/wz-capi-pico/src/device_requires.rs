@@ -479,8 +479,9 @@ mod tests {
                       connect: &'static str,
                       policy: &wz_session_core::policy::SessionPolicy| {
             let cfg = config(&[(Z_CONFIG_CONNECT_KEY, connect)]);
-            crate::session::opened_group(listen, cfg.values(Z_CONFIG_CONNECT_KEY), policy)
-                .map(String::from)
+            let listened = listen.is_some_and(crate::session::is_group_endpoint);
+            let connect = cfg.values(Z_CONFIG_CONNECT_KEY);
+            crate::session::group_opened(listen, listened, connect, policy).map(String::from)
         };
         let udp = "udp/224.0.0.224:7447#iface=lo";
         let tcp = "tcp/127.0.0.1:7447";
