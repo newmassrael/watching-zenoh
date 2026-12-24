@@ -60,9 +60,24 @@ pub(crate) fn block_parts(reserved: usize) -> [usize; 4] {
     [head, arena_at, arena_at + reserved, block]
 }
 
-/// Print the parts of one level, which starts `start` bytes into the image and is `bytes` long,
-/// each at its offset into the level, in the order they lie.
-fn print_level(level: &str, start: usize, bytes: usize, mut parts: Vec<(&'static str, usize)>) {
+/// A part of a session's image: the level it is a field of, its name, and where it starts and ends
+/// from the block's first byte.
+pub(crate) struct ImagePart {
+    pub(crate) level: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+}
+
+/// Add to `laid` the parts of one level, which starts `start` bytes into the image and is `bytes`
+/// long, each at its offset into the level, in the order they lie.
+fn lay_level(
+    laid: &mut Vec<ImagePart>,
+    level: &'static str,
+    start: usize,
+    bytes: usize,
+    mut parts: Vec<(&'static str, usize)>,
+) {
     parts.sort_by_key(|(_, at)| *at);
     for (index, (name, at)) in parts.iter().enumerate() {
         let end = parts.get(index + 1).map_or(bytes, |(_, next)| *next);
@@ -70,18 +85,12 @@ fn print_level(level: &str, start: usize, bytes: usize, mut parts: Vec<(&'static
             *at <= end && end <= bytes,
             "{level}.{name} lies inside its level"
         );
-        let (from, to) = (start + at, start + end);
-        let only = if TEST_ONLY.contains(name) {
-            " (test build only)"
-        } else {
-            ""
-        };
-        std::println!(
-            "image-part: {level}.{name} at {from} bytes {} pages {}-{}{only}",
-            end - at,
-            from / PAGE,
-            to.saturating_sub(1) / PAGE,
-        );
+        laid.push(ImagePart {
+            level,
+            name,
+            from: start + at,
+            to: start + end,
+        });
     }
 }
 
@@ -96,7 +105,31 @@ fn print_the_parts_of_a_sessions_image() {
         size_of::<Own>(),
         size_of::<Engine>(),
     );
-    print_level(
+    for part in parts_of_the_image() {
+        let only = if TEST_ONLY.contains(&part.name) {
+            " (test build only)"
+        } else {
+            ""
+        };
+        std::println!(
+            "image-part: {}.{} at {} bytes {} pages {}-{}{only}",
+            part.level,
+            part.name,
+            part.from,
+            part.to - part.from,
+            part.from / PAGE,
+            part.to.saturating_sub(1) / PAGE,
+        );
+    }
+}
+
+/// The parts of a session's image over the host's links, level by level. A level that is a field of
+/// another is both: its own parts follow it.
+pub(crate) fn parts_of_the_image() -> Vec<ImagePart> {
+    let (state_at, engine_at, bytes) = crate::image::parts_of::<Own, Engine>();
+    let mut laid = Vec::new();
+    lay_level(
+        &mut laid,
         "image",
         0,
         bytes,
@@ -290,7 +323,7 @@ fn print_the_parts_of_a_sessions_image() {
     engine.push(("close_call", offset_of!(Engine, close_call)));
     #[cfg(feature = "held-close")]
     engine.push(("close_until_ms", offset_of!(Engine, close_until_ms)));
-    print_level("engine", engine_at, size_of::<Engine>(), engine);
+    lay_level(&mut laid, "engine", engine_at, size_of::<Engine>(), engine);
     let mut place = std::boxed::Box::<Engine>::new_uninit();
     let at = NonNull::from(&mut *place).cast::<Engine>();
     // SAFETY: the box is the place of an engine, aligned for one; nothing is read or written.
@@ -313,7 +346,13 @@ fn print_the_parts_of_a_sessions_image() {
     parts.push(("plane", offset_of!(State, plane)));
     parts.push(("gets", offset_of!(State, gets)));
     parts.push(("holds", offset_of!(State, holds)));
-    print_level("engine.state", state_start, size_of::<State>(), parts);
+    lay_level(
+        &mut laid,
+        "engine.state",
+        state_start,
+        size_of::<State>(),
+        parts,
+    );
     let half_start = state_start + offset_of!(State, engine);
     let mut half = Vec::new();
     half.push(("clock", offset_of!(Half, clock)));
@@ -418,8 +457,15 @@ fn print_the_parts_of_a_sessions_image() {
     half.push(("replays_under_way", offset_of!(Half, replays_under_way)));
     half.push(("lives", offset_of!(Half, lives)));
     half.push(("standing", offset_of!(Half, standing)));
-    print_level("engine.state.engine", half_start, size_of::<Half>(), half);
-    print_level(
+    lay_level(
+        &mut laid,
+        "engine.state.engine",
+        half_start,
+        size_of::<Half>(),
+        half,
+    );
+    lay_level(
+        &mut laid,
         "engine.state.engine.transport",
         half_start + offset_of!(Half, transport),
         size_of::<Transport>(),
@@ -430,6 +476,7 @@ fn print_the_parts_of_a_sessions_image() {
             ("router", offset_of!(Transport, router)),
         ],
     );
+    laid
 }
 
 /// The engine's own tables keep their heads alone among the fields an open writes, whatever their
