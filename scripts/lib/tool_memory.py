@@ -24,8 +24,8 @@ flag has no table of its own:
     where = "bx"
 
 `mem_mb` is the most MB the run may hold: the proportional anonymous memory and swap of the tool's
-own process and of every process it forks, each page once. `where` is "local" or "bx"; a run the
-table sends to bx is refused on a session's own machine by the session's guard, which reads this
+own process and of every process it forks that holds memory of its own (`_one_memory`), each page
+once. `where` is "local" or "bx"; a run the table sends to bx is refused on a session's own machine by the session's guard, which reads this
 table. The tables are sorted by name, each its two keys in that order, each but the first after a
 blank line, comment lines above a table its own (`render` writes the one text of a table). The
 floor interpreter has no tomllib, so `parse` reads this shape and no other.
@@ -97,6 +97,9 @@ HELD_ENV = "WZ_TOOL_MEMORY_HELD"
 SITES_ENV = "WZ_TOOL_MEMORY_SITES"
 #: How long a tool waiting for the machine's share sleeps between looks.
 WAIT_SECONDS = 0.25
+#: The number of the kcmp system call by machine, and what it compares two processes by: their memory.
+_KCMP = {"x86_64": 312, "aarch64": 272}
+_KCMP_VM = 1
 #: prctl's option that names the signal a process gets when the thread that forked it ends.
 PR_SET_PDEATHSIG = 1
 PR_GET_PDEATHSIG = 2
@@ -256,26 +259,47 @@ def _children(pid: int) -> list[int]:
     return out
 
 
-def _descendants(pid: int) -> list[int]:
+def _begun_by(pid: int) -> list[tuple[int, int]]:
+    """Each descendant of `pid` with the process that started it, that one first."""
     out, todo = [], [pid]
     while todo:
-        for child in _children(todo.pop()):
-            out.append(child)
+        parent = todo.pop()
+        for child in _children(parent):
+            out.append((child, parent))
             todo.append(child)
     return out
 
 
+def _descendants(pid: int) -> list[int]:
+    return [child for child, _ in _begun_by(pid)]
+
+
+def _one_memory(pid: int, other: int) -> bool:
+    """Whether two processes run in one address space: a child between its vfork and its exec, which is how
+    `subprocess` starts a program, is its parent's memory and not a copy of it. Each reads as holding the
+    whole, so a tool of N MB whose threads start two programs at once read as 3N. False where the kernel
+    does not say (`kcmp` refused, or no number for this machine)."""
+    libc, number = _libc(), _KCMP.get(os.uname().machine)
+    return libc is not None and number is not None and libc.syscall(number, pid, other, _KCMP_VM, 0, 0) == 0
+
+
+def _forks(owner: int) -> list[int]:
+    """The forks of a tool that hold memory of their own: they run its command line, not a program's."""
+    line = _read(f"/proc/{owner}/cmdline")
+    return [pid for pid, parent in _begun_by(owner)
+            if _read(f"/proc/{pid}/cmdline") == line and not _one_memory(pid, parent)]
+
+
 def _group_parts(root: int, forks_only: bool) -> list[tuple[int, int, bytes]]:
-    """(KB, pid, command line) of `root` and each descendant: its proportional anonymous memory and
-    swap; with `forks_only`, of those that still run `root`'s command line (its forks, not the
-    programs it runs)."""
+    """(KB, pid, command line) of `root` and each descendant that holds memory of its own
+    (`_one_memory`): its proportional anonymous memory and swap; with `forks_only`, of `root` and its
+    forks (`_forks`), not the programs it runs."""
+    pids = _forks(root) if forks_only else [p for p, parent in _begun_by(root) if not _one_memory(p, parent)]
     line = _read(f"/proc/{root}/cmdline")
-    out = []
-    for pid in [root, *_descendants(root)]:
-        argv = _read(f"/proc/{pid}/cmdline")
-        if pid == root or not forks_only or argv == line:
-            out.append((_pss_kb(pid), pid, argv))
-    return out
+    # The command line is read after the memory: a child that ran its program between the two is no fork,
+    # and what was read is the program's.
+    parts = [(_pss_kb(pid), pid, _read(f"/proc/{pid}/cmdline")) for pid in [root, *pids]]
+    return [(kb, pid, argv) for kb, pid, argv in parts if pid == root or not forks_only or argv == line]
 
 
 def _group_kb(root: int) -> int:
@@ -487,12 +511,11 @@ def _watch(ended: int, owner: int, mb: int, name: str) -> None:
     took = 0.0
     while not select.select([ended], [], [], max(HOLD_SECONDS, min(took, 1.0)))[0]:
         start = time.monotonic()
-        line = _read(f"/proc/{owner}/cmdline")
-        pids = [owner, *(p for p in _descendants(owner) if p not in killed and _read(f"/proc/{p}/cmdline") == line)]
+        pids = [owner, *(p for p in _forks(owner) if p not in killed)]
         held = sum(_status_kb(p)[1] for p in pids)
         if held > line_kb and len(pids) > 1:
             # Forks share pages, which that sum counts once each.
-            held = sum(_pss_kb(p) for p in pids)
+            held = sum(kb for kb, pid, _ in _group_parts(owner, True) if pid not in killed)
         took = time.monotonic() - start
         if told:
             # A signal that comes as the tool enters a sleep or a wait is not seen before that ends.
@@ -526,22 +549,26 @@ def _watch(ended: int, owner: int, mb: int, name: str) -> None:
         told = True
 
 
-_PRCTL: list = []
+_LIBC: list = []
 
 
-def _prctl():  # noqa: ANN202 -- a ctypes function, or None
-    """libc's prctl, loaded once (before a fork, by `hold`), or None off Linux."""
-    if not _PRCTL:
+def _libc():  # noqa: ANN202 -- a ctypes library, or None
+    """libc, loaded once (before a fork, by `hold`), or None off Linux."""
+    if not _LIBC:
         found = None
         if sys.platform.startswith("linux"):
             try:
                 import ctypes  # noqa: PLC0415 -- held tools on Linux only
 
-                found = ctypes.CDLL(None, use_errno=True).prctl
-            except (OSError, AttributeError):
+                found = ctypes.CDLL(None, use_errno=True)
+            except OSError:
                 found = None
-        _PRCTL.append(found)
-    return _PRCTL[0]
+        _LIBC.append(found)
+    return _LIBC[0]
+
+
+def _prctl():  # noqa: ANN202 -- a ctypes function, or None
+    return getattr(_libc(), "prctl", None)
 
 
 def die_with_parent(parent: int) -> None:

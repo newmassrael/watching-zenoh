@@ -1153,6 +1153,26 @@ def run_verdict(row: dict) -> tuple[str, int | None, str | None]:
     return ("pass" if exit_status == 0 else "fail"), exit_status, None
 
 
+def rows_of(results: Path) -> dict[str, dict]:
+    """The lines of a bx results file, by the unit each is of; none of a file that is not there."""
+    rows: dict[str, dict] = {}
+    if results.is_file():
+        for line in results.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                rows[str(row.get("name"))] = row
+    return rows
+
+
+def ran_at(root: Path, head_sha: str, rows: dict[str, dict]) -> bool:
+    """Whether the lines say what the commit's own bytes did: bx wrote the commit out itself and names it on
+    each (`bx --checks --at`, bx RFC 0004, 20), or it was sent this checkout, which still is the commit."""
+    said = {row.get("commit") for row in rows.values()}
+    if said - {None}:
+        return said == {head_sha}
+    return resolve(root, "HEAD") == head_sha and tree_is_clean(root)
+
+
 def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[str],
            reason: str | None, started: str, *, log: dict | None = None,
            today: datetime.date | None = None,
@@ -1169,17 +1189,12 @@ def record(root: Path, provider, mode: str, head: str, results: Path, ids: list[
     (lane id -> the unit's digest at the merge base and the filters it ran, `narrowed_from`) marks
     the receipts of a narrowed run, whose pass stands only on a pass at that digest (`stood`)."""
     head_sha = resolve(root, head)
-    if resolve(root, "HEAD") != head_sha or not tree_is_clean(root):
+    rows = rows_of(results)
+    if not ran_at(root, head_sha, rows):
         print("verify-once: the checkout changed while the lanes ran (dirty, untracked or HEAD "
-              "moved); no receipt is written for bytes that were not the ones judged",
-              file=sys.stderr)
+              "moved), or the run judged another commit; no receipt is written for bytes that were "
+              "not the ones judged", file=sys.stderr)
         return 1
-    rows: dict[str, dict] = {}
-    if results.is_file():
-        for line in results.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                row = json.loads(line)
-                rows[str(row.get("name"))] = row
     lanes = lane_table(provider, head_sha)
     entries = quarantine_at(root, head_sha)
     today = today or today_utc()
@@ -1594,6 +1609,21 @@ def selftest() -> int:
         expect("the narrowings say each unit's filters or that it runs whole",
                {k: v[0] for k, v in quiet(lambda: narrowings(root, lanes, base, fresh, ["B", "A"])).items()}
                == {"B": (("core", "mods", "files::t::"), ("core", "it", "")), "A": None})
+        # Red when a run at a commit bx wrote out is refused for this checkout's sake, or one of another
+        # commit, or of two, is recorded as this one's.
+        at_file = Path(scratch) / "at.jsonl"
+
+        def judged_at(*commits: str | None) -> int:
+            at_file.write_text("".join(json.dumps({"name": n, "exit": 0, **({"commit": c} if c else {})}) + "\n"
+                                       for n, c in zip("AB", commits)), encoding="utf-8")
+            return quiet(lambda: record(root, lanes, "changed", base, at_file, ["A", "B"][:len(commits)], None, now(),
+                                        log=log_of_at))
+
+        log_of_at = keep_log(root, at_file) if at_file.write_text("x\n", encoding="utf-8") else None
+        expect("a run of a commit bx wrote out is that commit's, whatever is checked out",
+               resolve(root, "HEAD") != base and judged_at(base) == 0 and judged_at(base, base) == 0)
+        expect("a run that names another commit, or none of its own, is not",
+               [judged_at(fresh), judged_at(base, fresh), judged_at(base, None), judged_at(None)] == [1, 1, 1, 1])
         # Red when a narrowed pass stands without a pass at the digest it was narrowed from, when it
         # stops standing on one, when a chain that comes back to its own digest stands, or when a
         # narrowed failure is read as anything but a failure.

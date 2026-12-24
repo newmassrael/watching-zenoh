@@ -1690,6 +1690,7 @@
 # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
 # above scout without them, so the one-count arm runs there.
 "wz-capi-coop:scout::tests:::9cdf9a9d" = "wz-capi-coop|hook|scout::tests::|"
+"wz-capi-coop:scout::tests:::9cdf9a9d open-plan" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout-group-socket" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout-rx-verdicts" = ""
@@ -1980,6 +1981,16 @@
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 connectivity" = ""
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 listen" = ""
+
+# The peer a query is asked of beside a group (`multicast-beside-unicast` with `group`, `push`,
+# `listen`, `query` and `queryable`), which no build of every test has on together.
+"wz-capi-coop:tests::best_matching:::757ebee7" = "wz-capi-coop|hook|tests::best_matching::|"
+"wz-capi-coop:tests::best_matching:::757ebee7 group" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 listen" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 push" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 query" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 queryable" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
@@ -2975,6 +2986,13 @@
 # to every address listed at the host's addresses but loopback, and a closed session's none.
 "wz-capi-coop:tests::listen_locators:::7142bed0" = "wz-capi-coop|hook|tests::listen_locators::|"
 "wz-capi-coop:tests::listen_locators:::7142bed0 host-locators" = ""
+
+# A port or an endpoint to dial whose host the network names (`listen-host-names`), over the
+# simulated world's resolver: bound at the first address that takes it, asked for again under the
+# open's retry, and behind the open (`listen-in-background`) (`tests::listen_names::`).
+"wz-capi-coop:tests::listen_names:::8a695cb7" = "wz-capi-coop|hook|tests::listen_names::|"
+"wz-capi-coop:tests::listen_names:::8a695cb7 listen-host-names" = ""
+"wz-capi-coop:tests::listen_names:::8a695cb7 listen-in-background" = ""
 
 # A session's own delivery on a build of one thread and no key-matching listener (`-default`,
 # `local-subscriber`, `std`): the tests of the session's own subscribers, and the whole crate's
@@ -6742,7 +6760,7 @@
 # interceptions of a timestamp stack with, and its four tests (the identity of the stamp, a peer
 # that stamps no data, the `trusted-only` policy not refusing one, a node with no identity).
 # `event-ring` joins: the node's event log and its seven tests (a record's fields, a clock that
-# stamps and one that does not, the two full-ring policies, producers on four threads).
+# stamps and one that does not, the two full-ring policies, a producer that waits for the one that writes).
 # `time-base` joins: the time base a program supplies and its tests (among them a reading held
 # monotonic, a wait woken on the program's word, a wait already due, a dropped wait, the read
 # let go with the last hold, a thread let go by the word, a reference of an earlier lease, a
@@ -7133,10 +7151,12 @@
 "wz-runtime-coop:dtls_link:::1b1236a8 udp-listen" = ""
 
 # Either stack and both at once (`link-settings`: the program's transport beside the system's
-# sockets), each link opened over the stack its endpoint states (`either_links::`).
+# sockets), each link opened over the stack its endpoint states, which resolves the host of a port
+# it listens on too (`listen-host-names`) (`either_links::`).
 "wz-runtime-coop:either_links:::f463bb56" = "wz-runtime-coop|hook|either_links::|"
 "wz-runtime-coop:either_links:::f463bb56 alloc" = ""
 "wz-runtime-coop:either_links:::f463bb56 link-settings" = ""
+"wz-runtime-coop:either_links:::f463bb56 listen-host-names" = ""
 "wz-runtime-coop:either_links:::f463bb56 session-unicast" = ""
 
 # The same build, where a dial over one of two stacks is planned by the chosen stack's network:
@@ -7582,7 +7602,7 @@
 # The host's ttys as serial lines (`serial`): a pseudo-terminal set as zenoh-pico sets a tty,
 # bytes both ways without a blocking read, the queues discarded, and each refusal's kind. With
 # `ws`, whose stream links keep the rest of a frame their stream took in part: the host's wait for
-# a stream's room wakes the owner of one (`stream::tests::`).
+# a stream's room wakes the owner of one (the `stream` of its `tests/system`).
 "wz-runtime-posix:*:a964664f" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:a964664f serial" = ""
 "wz-runtime-posix:*:a964664f ws" = ""
@@ -7599,6 +7619,21 @@
 # scouting window's sockets asking, reading and waiting.
 "wz-runtime-posix:*:d866f4e4" = "wz-runtime-posix|hook||"
 "wz-runtime-posix:*:d866f4e4 host-multicast" = ""
+
+# The kernel dropping what a member's own socket sent and keeping another member's
+# (`group-own-source-filter`), in the build of the row of `net::tests::`.
+"wz-runtime-posix:--test=datagram:dad002a1" = "wz-runtime-posix|hook|--test=datagram|"
+"wz-runtime-posix:--test=datagram:dad002a1 group-own-source-filter" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 host-multicast" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 interface-by-address" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 interface-list-no-heap" = ""
+"wz-runtime-posix:--test=datagram:dad002a1 multicast-locator-keys" = ""
+
+# The host's TCP dial and listener size each socket as its endpoint states, and a dial of a link
+# kind's layer with it beneath the endpoint's own (`stream-socket-buffers`), read back from the
+# kernel against a socket set directly.
+"wz-runtime-posix:--test=stream:601e6680" = "wz-runtime-posix|hook|--test=stream|"
+"wz-runtime-posix:--test=stream:601e6680 stream-socket-buffers" = ""
 
 # The host's interfaces read off netlink into a buffer of the caller (`interface-list-no-heap`).
 "wz-runtime-posix:interfaces::netlink::tests:::dad002a1" = "wz-runtime-posix|hook|interfaces::netlink::tests::|"
@@ -7650,24 +7685,14 @@
 "wz-runtime-posix:net::tests:::dad002a1 interface-list-no-heap" = ""
 "wz-runtime-posix:net::tests:::dad002a1 multicast-locator-keys" = ""
 
-# The host's TCP dial and listener size each socket as its endpoint states
-# (`stream-socket-buffers`), read back from the kernel against a socket set directly.
-"wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680" = "wz-runtime-posix|hook|stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states|"
-"wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680 stream-socket-buffers" = ""
-
-# A dial of a link kind's layer (`stream-socket-buffers`) sizes each socket it opens with it
-# beneath the endpoint's own, read back from the kernel.
-"wz-runtime-posix:stream::tests::a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own:601e6680" = "wz-runtime-posix|hook|stream::tests::a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own|"
-"wz-runtime-posix:stream::tests::a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own:601e6680 stream-socket-buffers" = ""
-
 # The host's Unix-domain stream sockets (`unixsock-stream`): one listener holding a path by its
 # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
 # refused, the name drawn.
 "wz-runtime-posix:unixsock:::91e4a3fd" = "wz-runtime-posix|hook|unixsock::|"
 "wz-runtime-posix:unixsock:::91e4a3fd unixsock-stream" = ""
 
-# The host's TCP as the cooperative engine's WebSocket links (`ws`): a dial and a listener
-# upgrade one loopback connection and carry a batch.
+# The host's TCP as the cooperative engine's WebSocket links (`ws`): the opener's dial is the one
+# it was given, and a dial and a listener upgrade one loopback connection and carry a batch.
 "wz-runtime-posix:ws:::a09d64fe" = "wz-runtime-posix|hook|ws::|"
 "wz-runtime-posix:ws:::a09d64fe ws" = ""
 
@@ -9133,6 +9158,11 @@
 "wz-session-core:reply::in_place:::794a5576 rx-lent-only" = ""
 "wz-session-core:reply::in_place:::794a5576 rx-push" = ""
 "wz-session-core:reply::in_place:::794a5576 rx-response" = ""
+
+# A monotonic get's reply with no timestamp, under both rules of `consolidation-tie`: `last` runs
+# in this leg alone, as in the next. Scope `lane`, as that leg.
+"wz-session-core:reply_hold::tests::a_monotonic_reply_with_no_timestamp_leaves_the_time_held:c412d79b" = "wz-session-core|lane|reply_hold::tests::a_monotonic_reply_with_no_timestamp_leaves_the_time_held|"
+"wz-session-core:reply_hold::tests::a_monotonic_reply_with_no_timestamp_leaves_the_time_held:c412d79b @env:WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on" = ""
 
 # The hold of a consolidating get keeps of a tie the reply its get's `consolidation-tie` names,
 # in a build whose domain allows `last` (`WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on`): the

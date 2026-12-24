@@ -82,6 +82,10 @@
 # item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
 # what is known of every item.
 #
+# The forms of main itself are compiled by the same call in the fleet's lowest band, also apart from it
+# (`scripts/lib/postsubmit_forms.py`). What it knows is printed here and in `--status`, and a main whose
+# forms got no answer is printed there as red.
+#
 # It never pushes `main`, and it passes nothing that turns a hook off.
 #
 # It runs no verification lane, and neither does the queue: admission is the
@@ -210,7 +214,10 @@ if [[ -z "$bx_bin" ]]; then
 fi
 if [[ $status -eq 1 ]]; then
     "$bx_bin" --land-queue
-    exec python3 -I -B scripts/lib/queue_forms.py --show
+    status_rc=0
+    python3 -I -B scripts/lib/queue_forms.py --show || status_rc=$?
+    python3 -I -B scripts/lib/postsubmit_forms.py --show || status_rc=$?
+    exit "$status_rc"
 fi
 if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 || -n "$commit_arg" || $ledger_only -eq 1 ) ]]; then
     echo "land: --wait waits for an item already submitted; it takes no --commit, --ledger-only, --land-after or round" >&2
@@ -598,3 +605,7 @@ echo "LAND_ITEM=$id"
 echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
 python3 -I -B scripts/lib/queue_forms.py --start \
     || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2
+python3 -I -B scripts/lib/postsubmit_forms.py --show \
+    || echo "land: what is known of main's forms could not be read (above); the item is submitted all the same" >&2
+python3 -I -B scripts/lib/postsubmit_forms.py --start \
+    || echo "land: the compile of main's forms was not started (above); the item is submitted all the same" >&2

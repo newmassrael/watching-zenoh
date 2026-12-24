@@ -45,6 +45,7 @@
 "wz-capi-coop scout::autoconnect::tests::a_stop_ends_the_wait_for_a_dial_at_its_look" = "listed: asks scout, scout-autoconnect"
 "wz-capi-coop scout::autoconnect::tests::each_dial_is_made_for_the_node_that_answered" = "listed: asks scout, scout-autoconnect"
 "wz-capi-coop scout::survey_tests::a_survey_for_a_sessions_life_rests_no_longer_than_its_look" = "listed: asks scout, scout-survey"
+"wz-capi-coop scout::survey_tests::a_survey_lends_nothing_after_its_hand_off_declines" = "filed by the landing: asks scout, scout-survey"
 "wz-capi-coop scout::survey_tests::a_survey_reads_each_hello_when_its_host_hands_it" = "listed: asks scout, scout-survey"
 "wz-capi-coop scout::survey_tests::a_survey_rests_between_windows_on_its_host" = "listed: asks scout, scout-survey"
 "wz-capi-coop scout::survey_tests::a_survey_times_its_windows_and_its_end_on_its_hosts_clock" = "listed: asks scout, scout-survey"

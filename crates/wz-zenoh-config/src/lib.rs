@@ -2088,7 +2088,7 @@ mod tests {
     // What the TOML test alone uses is gated with it, so a build without `unstable` has no
     // unused import.
     #[cfg(feature = "unstable")]
-    use std::{env, fs::File, io::Write, str::FromStr, time::SystemTime};
+    use std::{env, fs::File, io::Write, str::FromStr};
 
     #[cfg(feature = "unstable")]
     use zenoh_protocol::core::{EndPoint, WhatAmI};
@@ -2139,8 +2139,8 @@ mod tests {
     #[test]
     #[cfg_attr(
         miri,
-        ignore = "the test names a file in the host's temporary directory by the host's \
-                  date (CLOCK_REALTIME), both of which the interpreter keeps from its run"
+        ignore = "the test writes a file in the host's temporary directory, which the \
+                  interpreter keeps from its run"
     )]
     fn test_toml_config_format() {
         const FILE_CONTENTS: &str = r#"
@@ -2154,12 +2154,8 @@ mod tests {
             enabled = true
         "#;
 
-        let timestamp = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-
-        let path = env::temp_dir().join(format!("{timestamp}.test.config.toml"));
+        // The process's number: two runs at once write two files.
+        let path = env::temp_dir().join(format!("{}.test.config.toml", std::process::id()));
 
         {
             let mut tmp = File::create(&path).unwrap();
@@ -2181,10 +2177,9 @@ mod tests {
             c
         };
 
-        assert_eq!(
-            Config::from_file(&path).unwrap().to_string(),
-            expected_config.to_string()
-        );
+        let read = Config::from_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read.unwrap().to_string(), expected_config.to_string());
     }
 
     #[test]

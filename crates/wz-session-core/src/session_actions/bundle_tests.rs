@@ -113,13 +113,21 @@ impl<const ENDS_IN_CALL: bool> Runtime for PlainRuntime<ENDS_IN_CALL> {
         f(&mut *locks::take(mutex))
     }
 
-    // Tried, not waited for: a lock this thread holds already is refused as one another sender
-    // holds, so a test can send from inside a send's body.
-    fn try_with_mutex_mut<T, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
+    // Where it is tried, a lock this thread holds already is refused as one another sender holds,
+    // so a test can send from inside a send's body.
+    fn take_mutex_mut<T, U>(
+        mutex: &Self::Mutex<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>
     where
         T: Send + 'static,
     {
-        let mut guard = locks::try_take(mutex)?;
+        let mut guard = if wait {
+            locks::take(mutex)
+        } else {
+            locks::try_take(mutex)?
+        };
         HOLDS.with(|holds| holds.set(holds.get().wrapping_add(1)));
         Some(f(&mut *guard))
     }
@@ -2225,6 +2233,37 @@ fn an_established_link_is_told_the_receive_pool_to_keep() {
     );
 }
 
+/// Whether the build writes a link's own messages, its Close and its KeepAlive, in its ring's
+/// record, as every frame of it is (`TxRoute::send_unframed`), and not as bytes the link takes.
+#[cfg(any(feature = "codec-close", feature = "transport-keepalive"))]
+const OWN_IN_RECORD: bool = cfg!(all(
+    wz_ring_place,
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(
+        feature = "session-unicast-open",
+        feature = "session-unicast-accept"
+    ),
+    not(feature = "fragment-pacing"),
+    not(feature = "carries-close-tells-peers")
+));
+
+/// `link` lends its record where its build writes the link's own messages in one.
+#[cfg(any(feature = "codec-close", feature = "transport-keepalive"))]
+fn lend_for_own_messages(link: &CountingLink) {
+    link.lends.store(OWN_IN_RECORD, Ordering::SeqCst);
+}
+
+/// Asserts that the `messages` of its own `link` was handed left by the door of its build
+/// ([`OWN_IN_RECORD`]): each written in a record it lent, or none.
+#[cfg(any(feature = "codec-close", feature = "transport-keepalive"))]
+fn assert_own_door(link: &CountingLink, messages: usize) {
+    assert_eq!(
+        link.slots.lock().expect("no lend panicked").len(),
+        if OWN_IN_RECORD { messages } else { 0 },
+        "records lent for {messages} of the link's own messages"
+    );
+}
+
 /// The Close frames `link` was handed.
 #[cfg(feature = "codec-close")]
 fn closes_written(link: &CountingLink) -> usize {
@@ -2249,6 +2288,7 @@ fn closes_written(link: &CountingLink) -> usize {
 #[test]
 fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
     let (actions, link) = bundle();
+    lend_for_own_messages(&link);
     actions.tell_link_end(crate::close_reason::CloseReason::Generic);
     assert_eq!(
         closes_written(&link),
@@ -2274,6 +2314,7 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
         1,
         "a told link is told nothing again"
     );
+    assert_own_door(&link, 1);
     assert_eq!(
         link.closed.load(Ordering::SeqCst),
         1,
@@ -2291,6 +2332,7 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
 fn only_a_link_ended_alone_waits_for_its_peers_end() {
     for (beside, lingered) in [(false, 1), (true, 0)] {
         let (actions, link) = bundle();
+        lend_for_own_messages(&link);
         actions.enter_established();
         if beside {
             actions.end_link_beside_others(crate::close_reason::CloseReason::Generic);
@@ -2298,6 +2340,7 @@ fn only_a_link_ended_alone_waits_for_its_peers_end() {
             actions.end_link(crate::close_reason::CloseReason::Generic);
         }
         assert_eq!(closes_written(&link), 1, "beside {beside}: told once");
+        assert_own_door(&link, 1);
         assert_eq!(
             (
                 link.closed.load(Ordering::SeqCst),
@@ -2355,6 +2398,7 @@ fn a_link_its_lease_lost_is_told_its_peer_is_gone() {
 #[test]
 fn a_link_set_to_say_nothing_at_its_end_is_handed_no_close() {
     let (told, told_link) = bundle();
+    lend_for_own_messages(&told_link);
     told.enter_established();
     told.tell_link_end(crate::close_reason::CloseReason::Generic);
     assert_eq!(
@@ -2362,8 +2406,10 @@ fn a_link_set_to_say_nothing_at_its_end_is_handed_no_close() {
         1,
         "CONTROL: a link as it starts is told with a Close"
     );
+    assert_own_door(&told_link, 1);
 
     let (untold, link) = bundle_telling_its_end(false);
+    lend_for_own_messages(&link);
     untold.enter_established();
     untold.tell_link_end(crate::close_reason::CloseReason::Generic);
     assert_eq!(closes_written(&link), 0, "an untold end hands no Close");
@@ -2373,6 +2419,7 @@ fn a_link_set_to_say_nothing_at_its_end_is_handed_no_close() {
     );
     untold.end_link(crate::close_reason::CloseReason::Generic);
     assert_eq!(closes_written(&link), 0, "nor does the end that drains it");
+    assert_own_door(&link, 0);
     assert_eq!(
         link.closed.load(Ordering::SeqCst),
         1,
@@ -3523,7 +3570,7 @@ mod egress_gate {
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_asked_of_the_gate() {
-        use crate::session_actions::{Probed, PushAsk, PushParts};
+        use crate::session_actions::{KeptPut, Probed, PushAsk, PushParts};
         let (actions, link) = established_bundle();
         let asked = Asked::default();
         actions.set_egress_gate(Some(gate(&asked)));
@@ -3541,13 +3588,9 @@ mod egress_gate {
             let kept = parts.kept_head(key).expect("the key's own head");
             let before = written(&link);
             assert_eq!(
-                actions.send_kept(
-                    key,
-                    &kept,
-                    crate::byte_run::RunRef::of(b"v"),
-                    SEND,
-                    PushAsk::Send(EgressAsk::Admission)
-                ),
+                KeptPut::lend(key, kept, crate::byte_run::RunRef::of(b"v"), SEND, |put| {
+                    actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
+                }),
                 Some(Ok(Probed::Sent)),
                 "{text}"
             );
@@ -5193,14 +5236,88 @@ mod lent_frame_refusal {
         );
     }
 
-    /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
-    /// that rides and the one that does not, and its parts' writer does not run but for a put
-    /// shorter than the head's word. Turned red by a kept send whose tail writes another byte than
-    /// the one send of its parts, or one that writes the parts.
+    /// A Put sent from the head its link kept leaves as the frame its parts make, for every QoS
+    /// byte, for a key's id of each length it is written in and for a payload of none, of one byte
+    /// and past what a length of one byte counts; its parts' writer runs only for a Put its head's
+    /// word does not lay. Turned red by a kept put whose message rides, sizes or writes otherwise
+    /// than the one send of its parts (`KeptPut::lend`), or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
-        use crate::session_actions::{EgressAsk, PushAsk};
+        use crate::session_actions::{EgressAsk, KeptPut, PushAsk};
+        let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
+        let long = [0x5a_u8; 200];
+        let ids = [1, 0x7f, 0x80, crate::wire_id::ExprId::MAX];
+        let values: [&[u8]; 3] = [b"", b"v", &long];
+        // Every byte once, each beside another id, payload and way of riding than the one before.
+        for raw in 0..=u8::MAX {
+            let at = usize::from(raw);
+            let qos = crate::sample::QosLevel::from_raw(raw);
+            let (id, value) = (ids[at % ids.len()], values[at % values.len()]);
+            let send = super::super::SendAs {
+                reliable: raw & 1 == 0,
+                express: raw & 2 != 0,
+                priority: qos.priority(),
+            };
+            let mapped = crate::wire_key::MappedId::new(id).expect("not zero");
+            let key = crate::named_key::NamedKey::under(
+                "home/head",
+                crate::named_key::Prefix::of(mapped, "home/head"),
+            )
+            .expect("a key under its declaration");
+            let meta = crate::metadata::PushMetadata {
+                qos: Some(qos),
+                ..Default::default()
+            };
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(value),
+                meta: &meta,
+                head: crate::lent_push::PutHead::new(id, qos),
+            };
+            // A QoS byte that rides no extension is not the head's, which then writes no such Put.
+            let Some(kept) = parts.kept_head(key) else {
+                assert_ne!(
+                    parts.head.expect("a declared id").qos(),
+                    super::super::push_qos(Some(qos)),
+                    "the head of the key and its QoS is kept, qos {raw:#04x}"
+                );
+                continue;
+            };
+            let plain =
+                one_frame(&|actions| actions.send_plain_put_qos(key, value, Some(qos), send));
+            let before = runs();
+            assert_eq!(
+                one_frame(&|actions| {
+                    KeptPut::lend(key, kept, parts.value, send, |put| {
+                        actions.send_kept(put, PushAsk::Send(EgressAsk::Admission))
+                    })
+                    .map(|sent| sent.map(|_| ()))
+                }),
+                plain,
+                "qos {raw:#04x}, id {id}, {} bytes",
+                value.len()
+            );
+            // A head and a payload's length past a word, or a Put short of one, are the parts' to
+            // write (`PutHead::write`).
+            let laid = kept.0.len_with(&parts.value);
+            let word = core::mem::size_of::<u64>();
+            assert_eq!(
+                runs() - before,
+                usize::from(laid < word || laid - value.len() > word),
+                "the parts' writer, qos {raw:#04x}, id {id}, {} bytes",
+                value.len()
+            );
+        }
+    }
+
+    /// One kept Put sent on two links leaves on each as the frame its parts make: the message lent
+    /// is every link's, and a send of it changes nothing of it. Turned red by a send that takes a
+    /// fact of the message for its own link alone (`SessionLinkActions::send_kept`).
+    #[cfg(feature = "storage-profile")]
+    #[test]
+    fn a_kept_put_is_sent_on_every_link_as_it_was_made() {
+        use crate::session_actions::{EgressAsk, KeptPut, PushAsk};
         let send = super::super::SendAs {
             reliable: true,
             express: false,
@@ -5212,54 +5329,27 @@ mod lent_frame_refusal {
             crate::named_key::Prefix::of(id, "home/head"),
         )
         .expect("a key under its declaration");
-        // A put shorter than its head's word is the direct writer's, and a longer one its head's
-        // one run: each payload with how often that writer runs.
-        const PAYLOADS: [(&[u8], usize); 2] = [(b"v", 1), (b"a payload", 0)];
-        let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
-        for (qos, (payload, direct)) in [
-            crate::sample::QosLevel::DEFAULT,
-            crate::sample::QosLevel::from_raw(0x1a),
-        ]
-        .into_iter()
-        .flat_map(|qos| PAYLOADS.map(|of| (qos, of)))
-        {
-            let meta = crate::metadata::PushMetadata {
-                qos: Some(qos),
-                ..Default::default()
-            };
-            let parts = super::super::PushParts {
-                kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(payload),
-                meta: &meta,
-                head: crate::lent_push::PutHead::new(7, qos),
-            };
-            let plain =
-                one_frame(&|actions| actions.send_plain_put_qos(key, payload, Some(qos), send));
-            let before = runs();
-            assert_eq!(
-                one_frame(&|actions| {
-                    let kept = parts.kept_head(key).expect("the key's own head");
-                    actions
-                        .send_kept(
-                            key,
-                            &kept,
-                            crate::byte_run::RunRef::of(payload),
-                            send,
-                            PushAsk::Send(EgressAsk::Admission),
-                        )
-                        .map(|sent| sent.map(|_| ()))
-                }),
-                plain,
-                "qos {:#04x}",
-                qos.raw
-            );
-            assert_eq!(
-                runs() - before,
-                direct,
-                "the head's writer, {} payload bytes",
-                payload.len()
-            );
-        }
+        let qos = crate::sample::QosLevel::DEFAULT;
+        let meta = crate::metadata::PushMetadata::default();
+        let parts = super::super::PushParts {
+            kind: crate::sample::SampleKind::Put,
+            value: crate::byte_run::RunRef::of(b"v"),
+            meta: &meta,
+            head: crate::lent_push::PutHead::new(7, qos),
+        };
+        let kept = parts.kept_head(key).expect("the key's own head");
+        let plain = one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+        KeptPut::lend(key, kept, parts.value, send, |put| {
+            for link in ["the first link", "the second link"] {
+                assert_eq!(
+                    one_frame(&|actions| actions
+                        .send_kept(put, PushAsk::Send(EgressAsk::Admission))
+                        .map(|sent| sent.map(|_| ()))),
+                    plain,
+                    "{link}"
+                );
+            }
+        });
     }
 
     /// Puts written from their publisher's head, into the frame they open and into the frame a
@@ -10881,6 +10971,7 @@ mod link_stamps {
     fn the_first_keepalive_tick_ends_at_the_establishment() {
         use crate::lease::KeepAliveCheckOutcome as K;
         let (actions, link) = bundle();
+        super::lend_for_own_messages(&link);
         actions.enter_established();
         actions.link.arm_keepalive();
         let interval = actions.keepalive_interval_ms();
@@ -10906,6 +10997,7 @@ mod link_stamps {
         );
         assert_eq!(check(interval), K::Emitted);
         assert_eq!(written(), before + 2);
+        super::assert_own_door(&link, 2);
     }
 
     /// The ticks end at whole intervals from the establishment however late each is judged, as the
@@ -11027,6 +11119,7 @@ mod link_stamps {
     fn a_frame_sent_at_the_establishment_holds_back_the_opening_keepalive() {
         use crate::lease::KeepAliveCheckOutcome as K;
         let (actions, link) = bundle();
+        super::lend_for_own_messages(&link);
         actions.enter_established();
         actions.link.arm_keepalive();
         actions.link.tx.transmitted.mark();
@@ -11037,6 +11130,7 @@ mod link_stamps {
         assert_eq!(written(), before, "no keepalive");
         let interval = actions.keepalive_interval_ms();
         assert_eq!(check(interval), K::Emitted, "the next tick was silent");
+        super::assert_own_door(&link, 1);
     }
 
     /// A tick the line was silent in ends in one keepalive, at its end and not before, and that
@@ -11412,7 +11506,8 @@ mod link_stamps {
     #[test]
     fn what_the_link_sent_before_its_worker_is_no_speech_in_the_first_tick() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        let (actions, _link) = bundle();
+        let (actions, link) = bundle();
+        super::lend_for_own_messages(&link);
         actions.enter_established();
         let _ = actions.send_keep_alive(&mut crate::driver_loop::Unread);
         assert!(
@@ -11425,6 +11520,7 @@ mod link_stamps {
             crate::drive::check_keepalive_deadline(&*actions, interval),
             K::Emitted
         );
+        super::assert_own_door(&link, 2);
     }
 
     /// A link that writes inline speaks at every hand-over: a frame of either class, at any
@@ -13104,6 +13200,124 @@ mod unicast_transport {
             holds, 0,
             "where the receive stands is its own, under no lock"
         );
+    }
+
+    /// A Query of a datagram its link keeps is left for a host that takes it later, and the walk ends
+    /// there, whether a record, a message or nothing follows it: the link is to keep the datagram,
+    /// the host is handed the Query from its place, and the next lend reads what follows, telling
+    /// of no record twice and of no empty frame. The CONTROL is a datagram its link does not keep,
+    /// whose Query is handed by its walk. Turned red by a walk that goes on past a Query left
+    /// (`driver_loop::left_ask` in `walk_lending_requests` or in `unit_walk::walk_units`), and by
+    /// a Query left off a datagram that is not kept (`driver_loop::lend_request`).
+    #[cfg(all(
+        wz_asked_requests,
+        feature = "rx-in-place",
+        feature = "alloc",
+        feature = "codec-keep-alive",
+        feature = "session-unicast"
+    ))]
+    #[test]
+    fn a_query_of_a_kept_datagram_is_left_and_the_walk_ends_there() {
+        use crate::driver_loop::{AskPlace, EventSink, InPlaceRecord};
+        use alloc::vec::Vec;
+
+        struct Later {
+            place: Option<AskPlace>,
+            /// The id of each Query handed, and whether the lend was over by then.
+            handed: Vec<(crate::wire_id::RequestId, bool)>,
+            events: usize,
+            lent: bool,
+        }
+
+        impl EventSink for Later {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {
+                self.events += 1;
+            }
+
+            fn record(&mut self, record: InPlaceRecord<'_, '_>) {
+                let (id, _) = record.request_key().expect("a Request");
+                self.handed.push((id, !self.lent));
+            }
+
+            fn takes_asks(&self) -> bool {
+                true
+            }
+
+            fn ask_place(&mut self) -> Option<&mut AskPlace> {
+                self.place.as_mut()
+            }
+
+            fn hand_asked(&mut self) {
+                if let Some(mut place) = self.place.take() {
+                    place.hand(self);
+                    self.place = Some(place);
+                }
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let query = |id: u8| crate::request_build::laid_out::literal(id, "demo/a");
+        let frame = |records: &[&[u8]]| {
+            use wz_codecs::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
+            let mut unit = alloc::vec![T_MID_FRAME | FLAG_T_FRAME_R, 0x01];
+            for record in records {
+                unit.extend_from_slice(record);
+            }
+            unit
+        };
+        let keep_alive = [wz_codecs::wire_const::T_MID_KEEP_ALIVE];
+        let two = frame(&[&query(1), &query(2)]);
+        let mut followed = frame(&[&query(3)]);
+        followed.extend_from_slice(&keep_alive);
+        let alone = frame(&[&query(4)]);
+        // Each datagram, the ids its lends hand, one a lend, and the events the last lend tells.
+        for (kept, datagram, ids, lends, events) in [
+            (true, &two, &[1, 2][..], 3, 0),
+            (true, &followed, &[3], 2, 1),
+            (true, &alone, &[4], 2, 0),
+            (false, &two, &[1, 2], 1, 0),
+        ] {
+            let (actions, _link) = bundle();
+            let mut engine = engine(&actions, OPEN);
+            let mut at = MaybeUninit::<UnicastTransport<()>>::uninit();
+            let transport =
+                UnicastTransport::init_in(&mut at, SessionTimeouts::from_build(), |slot| {
+                    slot.write(())
+                })
+                .expect("built");
+            let mut host = Later {
+                // SAFETY: `datagram` outlives the host and is written by nothing, and
+                // `hand_asked` hands what is left.
+                place: Some(unsafe { AskPlace::after_take() }),
+                handed: Vec::new(),
+                events: 0,
+                lent: false,
+            };
+            let mut made = 0;
+            loop {
+                let mut turn = transport.input_at(0);
+                host.lent = true;
+                host.events = 0;
+                turn.datagram(
+                    crate::drive::LentDatagram::bytes(datagram).kept_by_link(kept),
+                    &mut engine,
+                    &*actions,
+                    actions.kernel_peer(),
+                    &mut host,
+                );
+                host.lent = false;
+                made += 1;
+                host.hand_asked();
+                if !turn.resumes_datagram() {
+                    break;
+                }
+                assert_eq!(host.handed.len(), made, "one Query a lend");
+            }
+            let expected: Vec<_> = ids.iter().map(|id| (*id, kept)).collect();
+            assert_eq!(host.handed, expected, "kept {kept}, {datagram:?}");
+            assert_eq!((made, host.events), (lends, events), "kept {kept}");
+        }
     }
 
     /// The read of a datagram asks the session's sink alone whether it takes another record, and
