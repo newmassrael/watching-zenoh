@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session reads a stream's bytes where the program's stack will write them. A link over a program's transport kept its unread bytes in a queue they were copied into and out of. In a build that names app-link-lend the same storage is two places: one can be lent to the stack while the session reads the other, a batch that lies whole in a place is parsed where it lies, and only one cut at a place's end is copied, once. Steps 1 and 2 of the structural replacement app-transport-lend; no function of an ABI reaches the places yet, and no shipped image names the feature.
+'''
+changes = '''
+- crates/wz-session-core/src/app_link_table/places.rs, app_link_table.rs: a stream row's storage as two places under app-link-lend, one lent at a time, ended by its commit alone; a row with a loan out is not done, so its storage outlives the link and the session
+- crates/wz-runtime-coop/src/stream_link.rs: the receive reads a stream that holds its input in places of its own where it lies (placed-reads), its buffer taking only a batch cut between two; a build with no such stream compiles none of it
+- crates/wz-runtime-coop/src/app_link.rs, erased_socket.rs: the program's stream hands its row's places to the receive. Deleted in a build with the feature: a stream's use of RxRing (push, take_into, grow_for) and the copy of every message in AppStreamSocket::try_read
+- crates/wz-capi-pico/src/app_transport.rs, crates/wz-capi-c/src/app_transport.rs: the refusal of a call that would pass a place lent, named by its code
+- docs/size/steps/link-reads-into-the-place.md and rows app-transport-lend, app-transport-lend-1 and app-transport-lend-2 of the size register: the design, its promises, the lengths of the places and what a cut batch costs
+- docs/zenoh-logic-as-sce-kinds, scripts/lib/nondefault_test_legs.toml: the row of the places and the legs of both features
+'''
+verification = '''
+- At c5e339ebf17, cargo test of wz-session-core with app-link-lend, app_ by name: 146 passed; of wz-runtime-coop with app-link-lend and session-unicast-accept, link:: by name: 283 passed
+- At c5e339ebf17, clippy of wz-session-core and of wz-runtime-coop, all targets, warnings denied, each in its default form and with all features: exit 0 each
+- At fbed560b449, before the merge of this main: the engine's app_ tests over lent places 44 passed, the pico doors of the transport 14 passed, clippy of wz-capi-pico in that form and of wz-capi-c with app-transport exit 0
+- At c5e339ebf17 against its merge base with main, a7f89afbc80: nostd, pdef and api +0 bytes of flash and of static RAM, no symbol moved; ship not measured
+- A test counts the copies: 500 batches of 100 bytes through places of 512 copy the 94 that lie over an end
+- Static gates at c5e339ebf17: 18 exit 0. The entity holders were not read again; they were red before for the one-link lane's types
+- Not run: a mutation, the feature's instructions a message, and the stack's writes under an address checker
+'''
+carry = '''
+- Steps 3 to 5 of app-transport-lend: the two functions with their header and capability, the model of a loan, and the ABI record. Until step 3 nothing but tests lends a place.
+- What a build with the capability costs in flash and saves in instructions is not measured; the replacement is judged with the functions in.
+- A session with no bound takes one call of at most 131,074 bytes in a build with the feature, where today's queue grows.
+- A datagram link and a listener lend no place and keep the queue.
+'''
