@@ -2578,8 +2578,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         match read.map(|record| (record, record.interest())) {
             None => {
                 if let Some(under_way) = head.as_mut() {
-                    #[cfg(wz_place_waits)]
-                    under_way.wait_place(sink.is_none());
                     if let Some(sink) = sink {
                         let asked = under_way.asked();
                         let id = asked.id;

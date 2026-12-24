@@ -1434,6 +1434,7 @@ pub struct FacePlace<K: LockKind, X: Send + 'static> {
     feature = "session-unicast",
     any(feature = "alloc", feature = "session-slot")
 ))]
+#[must_use = "a lend that found the face held ran nothing, and its caller waits for the holder"]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lend<U> {
     /// The face's transport was lent, and the call answered this.

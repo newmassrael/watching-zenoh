@@ -1034,6 +1034,7 @@ mod searches {
     use super::super::sim::{every_schedule, IpEngine};
     use super::*;
     use crate::EngineHold;
+    use std::sync::atomic::AtomicU64;
     use wz_host_sync::{model::scope, Parker};
     use wz_runtime_coop::ClockSource;
     use wz_session_core::driver_loop::RecordKind;
@@ -1044,6 +1045,16 @@ mod searches {
     /// A listener that answers its peers' Interests, read by the test, and the client that dialled
     /// it, once the listener holds the client's face and the world rests.
     fn a_listener_and_its_client(sim: &Sim) -> (EngineHold<IpEngine>, StandIn) {
+        a_listener_and(sim, WhatAmI::Client, 10_000)
+    }
+
+    /// [`a_listener_and_its_client`] whose dialler is of the role `role` and whose read sleeps
+    /// for at most `idle_wait_ms`.
+    fn a_listener_and(
+        sim: &Sim,
+        role: WhatAmI,
+        idle_wait_ms: u32,
+    ) -> (EngineHold<IpEngine>, StandIn) {
         let listener = sim
             .open_ip_keyed(
                 SESSION_HOST,
@@ -1052,7 +1063,7 @@ mod searches {
                         whatami: WhatAmI::Peer,
                         zid: config_zid(0xa1),
                         initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                        idle_wait_ms: 10_000,
+                        idle_wait_ms,
                         lease_ms: 60_000,
                         ..config
                     })
@@ -1063,7 +1074,7 @@ mod searches {
             .expect("the listener opens");
         let client = {
             let turned = sim.beside(&listener);
-            let client = sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
+            let client = sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, role);
             sim.turns_until("the listener to hold the client's face", || {
                 listener.faces_up() == 1
             });
@@ -1081,7 +1092,7 @@ mod searches {
     /// the wait to spend the listener's bound of 10 s before the read steps the face again.
     /// CONTROL: a schedule in which the read came to rest with the Interest taken and unanswered,
     /// and one in which the place was let go of before it. Turned red by a let go that wakes no
-    /// read (`FaceSite::tell_reader_or_next` not left by `DirectSink::answer_under_place`, or not
+    /// read (`FaceSite::tell_reader_if_held` not asked by `Session::waits_holder`, or its tell not
     /// carried out by the holder), by a wake lost where it comes before the wait looks, or, as a
     /// deadlock, by a read that waits for the place.
     #[test]
@@ -1161,6 +1172,102 @@ mod searches {
         assert!(
             met_free.load(Ordering::SeqCst) > 0,
             "CONTROL: a schedule in which the place was let go of before the read slept"
+        );
+    }
+
+    /// A declaration the program makes while another send holds the place of a peer's face is left
+    /// owed to the face, whose link has room: the read waits for the holder and not for that room,
+    /// sleeps meanwhile, and is woken by the let go with none of its wait's bound spent; the
+    /// declaration reaches the peer. CONTROL: a schedule in which the read came to rest with the
+    /// declaration owed. Turned red by a debt told as a wait for room alone (`Session::waits_holder` answering
+    /// false): each wait then ends at once on the link's room, and the read turns `READS` times
+    /// without the holder running.
+    #[test]
+    fn a_read_that_owes_a_declaration_sleeps_behind_the_send_that_holds_its_face() {
+        let slept = Arc::new(AtomicUsize::new(0));
+        let seen_slept = slept.clone();
+        every_schedule(move |sim| {
+            // A sleep past the peer's lease would take the link the declaration is owed on.
+            let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100);
+            sim.spend_idle_waits();
+            let before = peer.seen(|s| s.subscribers.len());
+            let (held, let_go, gone) = (Parker::new(), Parker::new(), Arc::new(Parker::new()));
+            let rested = Arc::new(AtomicUsize::new(0));
+            let rested_us = Arc::new(AtomicU64::new(0));
+            let engine: &IpEngine = &listener;
+            scope(|threads| {
+                let holding = threads.spawn(|| {
+                    engine
+                        .holding_the_send_place_of(1, || {
+                            held.unpark();
+                            let_go.park();
+                        })
+                        .expect("the peer's face holds its link past the dial role's place");
+                });
+                held.park();
+                let declaring = threads.spawn(|| {
+                    engine
+                        .declare_entity_on_wire(
+                            "demo/owed",
+                            WireKey::literal(),
+                            None,
+                            wz_capi_port::ListenerAsk::subscriber(
+                                Locality::Remote,
+                                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                            ),
+                        )
+                        .expect("the session declares the subscriber");
+                    gone.unpark();
+                });
+                while !engine.told_owes(1) {
+                    wz_host_sync::yield_now();
+                }
+                // The read's first wait at rest once it was told of the holder lets both sends end:
+                // the holder's, and the declaration's own, which takes the place after it.
+                let owing = listener.clone();
+                let (came, resting) = (gone.clone(), rested.clone());
+                let (clock, rests_at) = (sim.clock(), rested_us.clone());
+                sim.beside_idle_wait(
+                    move || owing.face_waits_for_place(1),
+                    move || {
+                        rests_at.store(clock.now_us(), Ordering::SeqCst);
+                        resting.fetch_add(1, Ordering::SeqCst);
+                        came.park();
+                    },
+                );
+                let_go.unpark();
+                let mut awake = 0;
+                while engine.told_owes(1) {
+                    let from_us = sim.clock().now_us();
+                    let _ = wz_capi_port::SessionDrive::read(engine, false);
+                    if sim.clock().now_us() == from_us {
+                        awake += 1;
+                        assert!(awake < READS, "a read that owes sleeps");
+                    } else {
+                        // The world's sleep moves its clock alone: the other sends run now.
+                        wz_host_sync::yield_now();
+                    }
+                }
+                if rested.load(Ordering::SeqCst) > 0 {
+                    assert_eq!(
+                        sim.clock().now_us(),
+                        rested_us.load(Ordering::SeqCst),
+                        "the read that slept behind the hold spent no bound"
+                    );
+                }
+                holding.join();
+                declaring.join();
+            });
+            assert_eq!(listener.faces_up(), 1, "CONTROL: the peer's link stands");
+            let _turned = sim.beside(&listener);
+            sim.turns_until("the peer to hear the declaration", || {
+                peer.seen(|s| s.subscribers.len()) > before
+            });
+            seen_slept.fetch_add(rested.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        assert!(
+            slept.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read slept behind the held place"
         );
     }
 

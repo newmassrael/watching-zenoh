@@ -1031,6 +1031,23 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         self.leave(NEXT_TELL);
     }
 
+    /// Whether another holder has the place now, a tell then left with it
+    /// ([`Self::tell_reader_or_next`]): what a read asks once it knows it leaves something owed,
+    /// so it waits for that holder ([`ReadFacts::waits_for_place`]) and not for room its link may
+    /// have. A place found free is let go of with nothing told: what is owed waits for room, and
+    /// a wait that finds some brings the read back to a free place.
+    #[must_use = "a read that owes waits for the holder only where its facts say so"]
+    pub fn tell_reader_if_held(&self) -> bool {
+        const { assert!(Self::TELLS) };
+        match self.place.leave(NEXT_TELL) {
+            Some(free) => {
+                self.let_go(free);
+                false
+            }
+            None => true,
+        }
+    }
+
     /// Tell the facts what the read's step of `link`, begun at `mark`, left owed on it
     /// ([`SiteFacts::read_wrote`]), and have `told`, what the read tells of the link next, wait
     /// for the holder of the link's send half where another has it. That holder holds this place
@@ -10675,6 +10692,29 @@ mod tests {
             let _send = site.hold_send().expect("a free place is held");
         }
         assert_eq!(wakes(), 2, "a tell made once is not made again");
+    }
+
+    /// A read that owes something asks whether a holder has the place: one found held keeps a tell,
+    /// which wakes the reader as the holder lets go, and one found free is left free with nobody
+    /// woken, so the read that waits for its link's room is not brought back at once. Turned red by
+    /// a tell carried out where the place is free, a free place kept held, or a held one answered
+    /// as free (`FaceSite::tell_reader_if_held`).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_read_that_owes_leaves_a_tell_only_with_a_holder() {
+        let site = FaceSite::<crate::sync::Shared, ReadParts>::empty();
+        let told = alloc::sync::Arc::new(WakeTally(core::sync::atomic::AtomicU32::new(0)));
+        let wakes = || told.0.load(Ordering::SeqCst);
+        assert!(site.hold(read_parts(&told)).is_none());
+        assert!(!site.tell_reader_if_held(), "a free place has no holder");
+        assert_eq!(wakes(), 0, "nobody woken for a free place");
+        {
+            let send = site.hold_send().expect("the place is free still");
+            assert!(site.tell_reader_if_held(), "a send holds the place");
+            assert_eq!(wakes(), 0, "nothing told while the holder holds the place");
+            drop(send);
+        }
+        assert_eq!(wakes(), 1, "the reader woken as the holder let go");
     }
 
     /// Parts of a link whose reader `told` counts, held together.

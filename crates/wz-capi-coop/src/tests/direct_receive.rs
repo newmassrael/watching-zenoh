@@ -3452,7 +3452,7 @@ fn what_a_peer_sends_while_a_send_writes_its_link_is_read_at_once() {
                         .borrow_mut()
                         .push((heard.load(Ordering::SeqCst), clock.now_us() - sent_us));
                 }
-                held.set(engine.dial_waits_for_place());
+                held.set(engine.face_waits_for_place(0));
                 let quiet_us = clock.now_us();
                 for _ in 0..IDLE {
                     read();

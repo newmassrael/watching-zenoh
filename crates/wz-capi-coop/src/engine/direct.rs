@@ -2207,8 +2207,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// came in, read beside what the face owes; with none, what is left of the answer owed
     /// (`FaceRecords::owed_answer`) goes on from where it stopped. A place another send holds is
     /// not waited for: the answer is kept owed from where it stands, nothing written, and the
-    /// place's holder wakes this read as it lets go (`FaceSite::tell_reader_or_next`), the face
-    /// stepped each pass meanwhile (`DirectFace::tell_facts`). A face whose place holds no link
+    /// walk's end has the holder wake this read (`Session::waits_holder`). A face whose place
+    /// holds no link
     /// has no such writer and is written as it is. A closed session writes nothing and keeps
     /// nothing owed.
     // One body for an Interest and for the rest of an answer: the holds are made in one place.
@@ -2240,15 +2240,6 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             None => *owed = super::replay::OwedAnswers::default(),
         }
         self.tell_answer_owed();
-        #[cfg(wz_place_waits)]
-        {
-            let held_off = leave.is_none();
-            drop(place);
-            // Left once the answer is kept, so the read the holder wakes finds it.
-            if let (true, Some(face)) = (held_off, face) {
-                face.site.tell_reader_or_next();
-            }
-        }
     }
 
     /// A client's Interest of a link whose session answers none, its FUTURE half kept unanswered
@@ -5937,8 +5928,7 @@ trait DirectRowOwn<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
         read: &RowRead<L, C, Abi>,
         #[cfg(wz_runtime_link_owes)] mark: WriteMark,
         took: bool,
-        owes: bool,
-        stopped: bool,
+        left: &DebtsLeft,
         stands: bool,
     ) -> ReadTurn;
 
@@ -6041,10 +6031,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// served alone, saying nothing of what the link holds. What the step
     /// changed of what the facts told before (`ReadTurn`): one that established the link's session,
     /// ended it or staged its Close moved it, an event of the face's life.
-    /// Nothing while no pump is written. `owes`: the link owes answers it had no room for
-    /// (`Session::face_owes`), so it is waited on for its room as well as its input. `stopped`:
-    /// its read stops for room (`Session::reads_stop_for_room`), the input it holds left unread,
-    /// so it is waited on for its room alone. `stands`: the link is established, it owes nothing,
+    /// Nothing while no pump is written. `left`: what the face owes still, and so what its link is
+    /// waited on for beside its input. `stands`: the link is established, it owes nothing,
     /// and nothing moved its session since its facts were last told, as its row's marks say
     /// (`Session::walk`), so where the link leaves nothing to tell either, its session is not read.
     fn tell_facts(
@@ -6052,8 +6040,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         read: &RowRead<L, C, Abi>,
         #[cfg(wz_runtime_link_owes)] mark: WriteMark,
         took: bool,
-        owes: bool,
-        stopped: bool,
+        left: &DebtsLeft,
         stands: bool,
     ) -> ReadTurn {
         let (Some(records), Some(pump)) = (records_of(read), pump_of(read)) else {
@@ -6082,8 +6069,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         self.site.read_wrote(mark, link, &mut told);
         if stands && told == ReadFacts::STANDING && facts.tells_standing() {
             debug_assert!(
-                !owes
-                    && !stopped
+                !left.waits_room
+                    && !left.stopped
                     && actions.handshake_completed()
                     && actions.close_reason_word() == ReadFacts::STANDING.close_word,
                 "a link whose session moved, or that owes, with no mark of it"
@@ -6114,23 +6101,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         told.peer_closed = wz_session_core::link_life::PEER_CLOSE_MAY_BE_FINAL
             && actions.handshake_loss()
                 == wz_session_core::transport_refusal::HandshakeLoss::ClosedByPeer;
-        // An answer that waits for the face's place, which another send holds, waits for that
-        // send: the place's holder wakes the read as it lets go (`FaceSite::tell_reader_or_next`),
-        // and the face is stepped each pass meanwhile, reading what its peer sends. A wait for its
-        // room would end at once where the link has room.
-        #[cfg(all(feature = "interest-answer", wz_place_waits))]
-        if records
-            .owed_answer
-            .head
-            .as_ref()
-            .is_some_and(super::replay::OwedAnswer::waits_place)
-        {
-            told.waits_for_place = true;
-        }
-        if owes {
+        if left.waits_room {
             told.waits_for_room = true;
         }
-        if stopped {
+        #[cfg(wz_place_waits)]
+        if left.waits_holder {
+            told.waits_for_place = true;
+        }
+        if left.stopped {
             told.holds_input = false;
             told.reads_stopped = true;
         }
@@ -7366,6 +7344,11 @@ const ASKS_OUT_OF_BAND: bool = cfg!(any(
 struct DebtsLeft {
     /// Its link is waited on for its room as well as its input.
     waits_room: bool,
+    /// Another send holds what the debt is written under, and wakes the read as it lets go
+    /// (`Session::waits_holder`): the face is stepped each pass meanwhile and its link waited on
+    /// for its input alone, whatever `waits_room` says.
+    #[cfg(wz_place_waits)]
+    waits_holder: bool,
     /// Its read stops for that room, the input it holds left unread.
     stopped: bool,
     /// When its row is due for what it owes, `u64::MAX` where no time is.
@@ -7376,6 +7359,8 @@ impl DebtsLeft {
     /// What a face that owes nothing leaves.
     const NONE: Self = Self {
         waits_room: false,
+        #[cfg(wz_place_waits)]
+        waits_holder: false,
         stopped: false,
         due_us: u64::MAX,
     };
@@ -15585,8 +15570,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_runtime_link_owes)]
             mark,
             taken != 0 || !reads,
-            left.waits_room,
-            left.stopped,
+            &left,
             // A step of the link's machine that moved its session has its due read anew
             // (`wz_session_core::drive::step_session`), and the walk alone steps it: a step that
             // read none of the deadlines and leaves the due as held moved nothing.
@@ -15664,7 +15648,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(wz_told_at_once))]
         if debts.told() {
             #[cfg(wz_plans)]
-            let _ = self.write_told_of(face.words.row, false, None);
+            self.write_told_of(face.words.row, false, None);
             #[cfg(not(wz_plans))]
             self.write_told();
         }
@@ -15715,6 +15699,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 waits_room: true,
                 stopped: self.reads_stop_for_room(debts),
                 due_us: face.mark_owed(pass.now_us, self.owed_wait_on(read)),
+                #[cfg(wz_place_waits)]
+                waits_holder: false,
             }
         } else {
             if debts.waits_room() {
@@ -15748,7 +15734,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             left
         };
+        #[cfg(wz_place_waits)]
+        let left = DebtsLeft {
+            waits_holder: left.waits_room && self.waits_holder(face, debts),
+            ..left
+        };
         left
+    }
+
+    /// Whether what `face` owes still, `debts`, waits for another send and not for its link's
+    /// room: that send holds the face's place now, or the session's send lock an answer is sent
+    /// under, and wakes the read as it lets go. A wait for room would end at once on a link that
+    /// has some, and the read would turn again without sleeping until the holder ran, which under
+    /// a scheduler of fixed priorities it may never do beside a read above it. Asked as the walk
+    /// ends, for every debt at once: a try the walk made before it may have found another holder,
+    /// or none.
+    #[cfg(wz_place_waits)]
+    fn waits_holder(&self, face: &DirectFace<L, C, Abi>, debts: owed::Debts) -> bool {
+        #[cfg(all(wz_send_lock, wz_owes_answers))]
+        if debts.owes() && self.try_send_for_read().is_none() {
+            return true;
+        }
+        #[cfg(not(all(wz_send_lock, wz_owes_answers)))]
+        let _ = debts;
+        face.site.tell_reader_if_held()
     }
 
     /// A face's step gave a chain buffer back: each face whose read told it waits for one is
@@ -15804,7 +15813,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`DirectFace::owes_told`), a get's request waits for none of it (`SendTo::to_face`), and a
     /// build of face places with no plans (no `threads`) has none of them.
     #[cfg(all(not(wz_told_at_once), any(wz_plans, all(test, feature = "std"))))]
-    pub(super) fn told_owes(&self, at: usize) -> bool {
+    pub(crate) fn told_owes(&self, at: usize) -> bool {
         self.direct.get(at).is_some_and(DirectFace::owes_told)
     }
 
@@ -15840,27 +15849,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read waits on a send. A face another send's wait for its room stands on is passed over, as a
     /// leg passes it (`Self::passes_over`): the room the link makes is that send's, and the face's
     /// read, made due when it was left owing, writes it after. A write made for the plan in `slot`
-    /// fails its declaration whole where the link refuses it (`Self::tell_owed_for`). How the place
-    /// was found: lent and written, holding no link, or held and left.
+    /// fails its declaration whole where the link refuses it (`Self::tell_owed_for`), and is told
+    /// where the place holds no link (`Self::wrote_off_link`). What is owed still stands in the
+    /// face's word, which the walk's end reads with whether a holder is to be waited for
+    /// (`Self::waits_holder`), so nothing is answered.
     #[cfg(wz_plans)]
     #[inline(never)]
-    fn write_told_of(&self, at: usize, wait: bool, slot: Option<&PlanSlot<'_>>) -> Lend<()> {
+    fn write_told_of(&self, at: usize, wait: bool, slot: Option<&PlanSlot<'_>>) {
         let Some(face) = self.direct.get(at) else {
-            return Lend::Empty;
+            return;
         };
         let step = |actions: &LinkHandle<C, SinkOf<L>>| {
             self.passes_over(at, None, || false) || self.tell_owed_for(slot, at, actions)
         };
-        if wait {
-            return match face.lend_actions(step) {
-                Some(_) => Lend::Lent(()),
-                None => Lend::Empty,
-            };
-        }
-        match face.try_lend_actions(step) {
-            Lend::Lent(_) => Lend::Lent(()),
-            Lend::Empty => Lend::Empty,
-            Lend::Held => Lend::Held,
+        let off_link = if wait {
+            face.lend_actions(step).is_none()
+        } else {
+            matches!(face.try_lend_actions(step), Lend::Empty)
+        };
+        if off_link && slot.is_some() {
+            self.wrote_off_link();
         }
     }
 
@@ -16045,15 +16053,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn send_owed_places(&self) {
         let mut from = 0;
         while let Some(at) = self.next_owed_place(from) {
-            let _ = self.send_owed_at(at);
+            self.send_owed_at(at);
             from = at.saturating_add(1);
         }
         #[cfg(feature = "replay-cache")]
         self.run_answered(None);
     }
 
-    /// Send what place `at` is owed (`Self::write_owed`) under its face's send place: whether all
-    /// of it left. A place whose link has no room keeps the rest; one whose wait for room is spent
+    /// Send what place `at` is owed (`Self::write_owed`) under its face's send place, what is
+    /// left of it marked on its face. A place whose link has no room keeps the rest; one whose wait for room is spent
     /// (`DirectFace::owed_since_us`) has each sent past its wait, which the session's expiry policy
     /// settles (`RoomAsk::Spent`), counted. What its place holds another session than its query
     /// came on for, or no link, is let go of and counted as dropped (`QueryPlane::note_stale`).
@@ -16062,10 +16070,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's reader as it lets go, and nothing is sent now (`Self::try_place_turn`,
     /// `FaceSite::tell_reader_or_next`).
     #[cfg(wz_owes_answers)]
-    fn send_owed_at(&self, at: usize) -> bool {
+    fn send_owed_at(&self, at: usize) {
         let none = |_: &wz_session_core::query_plane::UnsentFinal| Some(false);
         let Some(face) = self.direct.get(at) else {
-            return true;
+            return;
         };
         let ask = if face.owed_spent() {
             RoomAsk::Spent
@@ -16076,7 +16084,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.takes.owed_place_waits.fetch_add(1, Ordering::Relaxed);
         #[cfg(wz_place_waits)]
         let Some(turn) = self.try_place_turn() else {
-            return false;
+            return;
         };
         #[cfg(not(wz_place_waits))]
         let turn = self.place_turn();
@@ -16087,7 +16095,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Lend::Empty => None,
             Lend::Held => {
                 face.site.tell_reader_or_next();
-                return false;
+                return;
             }
         };
         #[cfg(not(wz_place_waits))]
@@ -16099,7 +16107,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if !all && rows {
                 self.answers_owed.mark_row(&face.words.owes);
             }
-            all
         };
         let Some(RowSend { part }) = send.as_mut().and_then(|send| send.tx()) else {
             return left(self.write_owed(at, None, ask, ask, true, &none));
@@ -17657,9 +17664,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let _ = self.note_owing(core);
         drop(held);
         for at in waits.places() {
-            if matches!(self.write_told_of(at, true, Some(&slot)), Lend::Empty) {
-                self.wrote_off_link();
-            }
+            self.write_told_of(at, true, Some(&slot));
         }
         self.write_plan(PlanWrite::Plan(&slot), own);
         slot.refused_whole()
@@ -19488,17 +19493,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (asked, agreed, past_owes)
     }
 
-    /// Whether the dial role's read left what it writes to the holder of its face's place, as it last
-    /// told its facts (`ReadFacts::waits_for_place`).
+    /// Whether the read of the face at `at` left what it writes to the holder of the face's place,
+    /// as it last told its facts (`ReadFacts::waits_for_place`).
     #[cfg(all(
         test,
         wz_place_waits,
         not(wz_dial_alone),
-        wz_runtime_link_owes,
-        feature = "push"
+        feature = "push",
+        any(
+            wz_runtime_link_owes,
+            all(
+                feature = "interest-answer",
+                feature = "queryable",
+                feature = "model",
+                debug_assertions
+            )
+        )
     ))]
-    pub(crate) fn dial_waits_for_place(&self) -> bool {
-        self.direct.dial().site.facts().read().waits_for_place
+    pub(crate) fn face_waits_for_place(&self, at: usize) -> bool {
+        let face = self.direct.get(at).expect("a row of the face table");
+        face.site.facts().read().waits_for_place
     }
 
     /// Have the dial role's facts say its link waits for another link's receive buffer, as its read
