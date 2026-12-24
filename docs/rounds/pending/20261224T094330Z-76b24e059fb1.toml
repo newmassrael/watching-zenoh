@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two steps of the open's call, landed as one. An open that lays its plan out from its config laid out the rows of the engine's own types at every open, though no number of a config counts them, and counted the session's own rows three times over. Those rows are laid out when the build is compiled, by the walk the open runs, and an open whose session moved none of the limits they are counted by starts past them; the build stops where the two would differ. A config's document was read into a copy of the config's statements that was then moved back; it is read where the config keeps it, and what was held is put back where the document is refused.
+'''
+changes = '''
+- crates/wz-capi-coop/src/arena.rs: rows_under!, rows_of_build and entity_limits, the one list of the limits the session's rows are counted by; ArenaPlan::put asks a row's name when it is compiled and put_row lays it; start_past takes the first rows on
+- crates/wz-capi-coop/src/engine.rs: lay_out_open is lay_first_rows and lay_rows_after, the faces' rows the first of the second; Session::FIRST_ROWS and lay_out_planned
+- crates/wz-capi-pico/src/config_policy.rs: apply_document takes what is held out and puts it back on a refusal; take_document reads in place
+- deleted: the count of the session's own rows at each open, three times over; the walk of the ABI's places at an open that moved no limit they are counted by; the copy of a config's statements a document was read into, and its move back; the defaults DocumentRows::read wrote over rows made empty
+- tests added: a_plan_started_past_the_first_rows_is_the_walks_under_every_moved_limit, a_held_document_outlives_one_whose_values_find_no_room
+'''
+verification = '''
+- size at afc374b68b6 against its merge base 673a74dc849: nostd +0, api +0, pdef +0, RAM +0; the commit after it changes two rows; the DLL was not measured by the author
+- clippy with -D warnings, --all-targets, exit 0: wz-capi-coop default form at c254c6d6d40 and with tables-on-use and listen at afc374b68b6; wz-capi-pico with config-document at c254c6d6d40
+- tests passed: at c254c6d6d40 103 of wz-capi-coop named arena, 48 named plan with runtime-plan and one failed (above), 33 of wz-capi-pico with config-document named document; at afc374b68b6 18 of wz-capi-coop named on_use with tables-on-use and listen
+- the static gates, exit 0; fact_owner_gate --entities lists the names held twice that main holds
+- not run: the full suites, the feature legs, mutations
+'''
+carry = '''
+- the instructions of the two steps are not measured; estimated 2,300 and 1,000 of two sessions' calls less in the package forms
+- an_open_s_plan_lays_out_a_listed_plan_s_sums fails with runtime-plan as it does without these steps, 14,432 against 14,528 bytes: the test counts one of its two plans without the faces' rows
+'''
