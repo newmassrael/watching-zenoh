@@ -134,7 +134,9 @@ impl DriveThread {
     /// program's transport, which a step re-entered there would take the session under.
     #[cfg(feature = "session-step")]
     pub(crate) fn refuses_step(&self) -> Option<ZResult> {
-        if !self.here() {
+        // Read once for the step: the drive thread's word and the transport's are of one reader.
+        let word = wz_capi_coop::calling_thread();
+        if word != self.word {
             return Some(WZ_CAPI_C_E_NOT_DRIVE_THREAD);
         }
         if self.stepping.load(Ordering::Acquire) {
@@ -144,7 +146,7 @@ impl DriveThread {
         if self
             .transport
             .as_ref()
-            .is_some_and(|transport| transport.in_program_call())
+            .is_some_and(|transport| transport.in_program_call(word))
         {
             return Some(WZ_CAPI_C_E_STEP_REENTERED);
         }
