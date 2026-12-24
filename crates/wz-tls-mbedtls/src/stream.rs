@@ -1150,7 +1150,7 @@ mod over_memory {
             let mut got = Vec::with_capacity(len);
             while got.len() < len {
                 let mut buf = [0u8; 128];
-                match stream.try_read(&mut buf).expect("a read") {
+                match stream.try_read_by(own(), &mut buf).expect("a read") {
                     Some(n) => got.extend_from_slice(&buf[..n]),
                     None => stream.wait_readable(10),
                 }
@@ -1171,7 +1171,7 @@ mod over_memory {
                 let (read, written) = model::scope(|scope| {
                     let reader = scope.spawn(|| {
                         let mut buf = [0u8; 64];
-                        ends.client().try_read(&mut buf)
+                        ends.client().try_read_by(own(), &mut buf)
                     });
                     let written = ends.client().write(SENT);
                     (reader.join(), written)

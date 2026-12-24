@@ -86,7 +86,7 @@ pub(super) struct Receiver {
 impl GroupReceive for Receiver {
     fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         let Self { socket, buf } = self;
-        let Some(Ok(Some(got))) = socket.as_ref().map(|socket| socket.try_recv(buf)) else {
+        let Some(Ok(Some(got))) = socket.as_mut().map(|socket| socket.try_recv(buf)) else {
             return false;
         };
         f(&buf[..got.len], got.from);

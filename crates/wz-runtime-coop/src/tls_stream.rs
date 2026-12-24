@@ -1433,7 +1433,11 @@ mod tests {
             (true, timeout_us)
         }
 
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Fault> {
+        fn try_read_by(
+            &self,
+            _right: crate::read_right::ReadRight<'_>,
+            _buf: &mut [u8],
+        ) -> Result<Option<usize>, Fault> {
             Ok(None)
         }
 

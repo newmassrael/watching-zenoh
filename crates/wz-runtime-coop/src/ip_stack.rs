@@ -2907,8 +2907,12 @@ mod tests {
         fn wait_readable(&self, timeout_ms: c_int) {
             self.0.wait_readable(timeout_ms);
         }
-        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, ()> {
-            self.0.try_read(buf)
+        fn try_read_by(
+            &self,
+            right: crate::read_right::ReadRight<'_>,
+            buf: &mut [u8],
+        ) -> Result<Option<usize>, ()> {
+            self.0.try_read_by(right, buf)
         }
         fn connected(&mut self) -> Result<bool, ()> {
             Ok(false)
