@@ -2079,6 +2079,14 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."zenohd_recipe.py"]
+mem_mb = 512
+where = "local"
+
+[tool."zenohd_recipe.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."zephyr_board_table_gate.py"]
 mem_mb = 512
 where = "local"

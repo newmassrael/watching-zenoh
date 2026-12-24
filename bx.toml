@@ -1929,6 +1929,7 @@ inputs = [
     "scripts/lib/z8_expectation_gate.py",
     "scripts/lib/z8_upstream_suite.py",
     "scripts/lib/zenoh_c_archive_arm.py",
+    "scripts/lib/zenohd_recipe.py",
     "scripts/lib/pico_header_arms.toml",
     "scripts/lib/tool_budgets.toml",
     "scripts/requirements-kconfig.txt",
