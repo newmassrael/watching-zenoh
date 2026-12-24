@@ -9540,7 +9540,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             due_us = due_us.min(self.row_waits_until(face, look.established));
         }
         self.settle_pass();
-        let came = own.waits.any(SessionWaits::ASKS_PORTS) || self.session_came(pass.now_us);
+        let came = self.session_came(pass.now_us);
+        #[cfg(feature = "listen")]
+        let came = came || own.waits.any(SessionWaits::ASKS_PORTS);
         #[cfg(all(feature = "threads", feature = "udp-listen"))]
         let came = came || self.direct.dial().words.read.marks.sort_told();
         if read.is_ok() && came {
