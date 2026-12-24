@@ -14723,6 +14723,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// lays it out, so a row that passes them fails the build. A build whose limits admit no such
     /// session opens none.
     #[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "read by the compiler alone, whose refusal of the index states the bytes"
+    )]
     pub(crate) const OPEN_ROWS_HELD: () = {
         let shape = crate::arena::PlanShape::dial_only(
             1,

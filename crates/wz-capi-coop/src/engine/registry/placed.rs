@@ -437,7 +437,7 @@ mod tests {
                 assert_eq!((left, rows), (0, After::BYTES), "off {off}");
             }
         }
-        assert_eq!(After::MEET > 0, ROWS_BESIDE, "the tables have a part");
+        assert_eq!(After::MEET != 0, ROWS_BESIDE, "the tables have a part");
         const { assert!(After::MEET < After::PAGE, "and the keys have the rest") };
     }
 
