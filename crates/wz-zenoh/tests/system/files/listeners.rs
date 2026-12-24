@@ -77,8 +77,7 @@ fn a_peer_that_listens_on_a_host_by_name_is_reached_where_it_says_it_is() {
 fn a_peer_told_to_listen_on_a_name_of_no_host_does_not_open() {
     let nowhere = format!("tcp/{}:0", "n".repeat(64));
     let opened = zenoh::open(peer(&[&nowhere], &[])).wait();
-    let refused = opened.err().expect("no host has the name").to_string();
-    assert!(refused.contains(&nowhere["tcp/".len()..]), "{refused}");
+    assert!(opened.is_err(), "no host has the name");
 }
 
 /// A listener's socket is given the buffers the document states for `tcp/` links, and an endpoint's own

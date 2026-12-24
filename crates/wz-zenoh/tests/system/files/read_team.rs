@@ -53,6 +53,31 @@ fn the_receive_runtime_alone() -> MutexGuard<'static, ()> {
     alone
 }
 
+/// A peer that dials `at`, read by a driver on a thread of its own and not by the receive runtime, as a
+/// peer in another process is: it hears a close made inside the callbacks that hold every worker of that
+/// runtime, and ends its links, which the close waits for.
+#[cfg(all(feature = "program-driver", unix))]
+fn peer_of_its_own(at: &str) -> Session {
+    let (session, driver) = zenoh::open(peer(&[], &[at]))
+        .for_driver()
+        .wait()
+        .expect("the session opens for a driver");
+    thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(driver.drive());
+    });
+    session
+}
+
+/// A peer that dials `at`, in a build with no driver of the program's.
+#[cfg(not(all(feature = "program-driver", unix)))]
+fn peer_of_its_own(at: &str) -> Session {
+    opened(peer(&[], &[at]))
+}
+
 /// The subscriber whose callbacks run, which one of them may take.
 type Held = Mutex<Option<Subscriber<()>>>;
 
@@ -66,7 +91,7 @@ fn called_in_two_callbacks_at_once<A: Send + 'static>(
 ) -> (Session, [A; 2]) {
     let _alone = the_receive_runtime_alone();
     let (listener, at) = listening();
-    let peers = [(); 2].map(|()| opened(peer(&[], &[&at])));
+    let peers = [(); 2].map(|()| peer_of_its_own(&at));
     let held: Arc<Held> = Arc::default();
     let (told, answered) = mpsc::channel::<(A, ThreadId)>();
     let told = Mutex::new(told);
