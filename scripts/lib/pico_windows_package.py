@@ -795,7 +795,7 @@ RELEASE_DOORS = (
 RELEASE_BEHAVIOURS = (
     "accept-cookie", "accept-pending-close", "advanced-node-clock",
     "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
-    "dial-address-reader", "dial-in-flight", "ext-body-rules", "face-send-places",
+    "dial-address-reader", "ext-body-rules", "face-send-places",
     "handshake-regions",
     "handshake-sieve", "interest-answer", "interest-future", "interface-list-no-heap", "link-admission",
     "listen-in-background", "multicast-loopback", "multicast-send-hold",

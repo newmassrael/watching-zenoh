@@ -637,7 +637,8 @@ pub struct LinkWait {
     pub face: u16,
     /// Whether the entry's input is read by the session's own turn and by no face's step or port
     /// (`Self::for_turn`): a wait that finds it ready owes the session that turn, named so with
-    /// no search of what the session waits on. Held in the room the flags leave, as `port` is.
+    /// no search of what the session waits on. Beside a face it is the answer of the dial under
+    /// way in that face's row (`Self::for_dial`). Held in the room the flags leave, as `port` is.
     pub owes_turn: bool,
 }
 
@@ -662,6 +663,22 @@ impl LinkWait {
             owes_turn: true,
             ..Self::input(on)
         }
+    }
+
+    /// This wait as the one for the answer of the dial under way in the face row `row`
+    /// ([`PendingDial::answer_wait`]): a wait that finds it ready owes the dial a look, and the
+    /// face, which has no link yet, no step.
+    #[must_use]
+    pub fn for_dial(self, row: usize) -> Self {
+        Self {
+            owes_turn: true,
+            ..self.of_face(row)
+        }
+    }
+
+    /// Whether the entry waits for the answer of a dial under way ([`Self::for_dial`]).
+    pub const fn answers_dial(&self) -> bool {
+        self.owes_turn && self.face != 0
     }
 
     /// A wait for the input of `on` or for room on it.
@@ -712,8 +729,8 @@ impl LinkWait {
         }
     }
 
-    /// The row of the face whose input the entry waits on (`Self::of_face`), none for an entry
-    /// of a port, a wake or a dial.
+    /// The row of the face the entry is named by, whose input it waits on (`Self::of_face`) or whose
+    /// dial's answer (`Self::for_dial`), none for an entry of a port or a wake.
     pub fn face_row(&self) -> Option<usize> {
         self.face.checked_sub(1).map(usize::from)
     }
@@ -3276,27 +3293,6 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         let _ = cells;
     }
 
-    /// Whether a stream dial the stack begins from now on is left under way, asked at each step
-    /// for its connection ([`Self::begin_initiator`]), or connects and waits for its connection
-    /// in the call that begins it, as zenoh-pico's open does: the `dial-in-flight` policy of the
-    /// session the links serve, told before the session dials. A stack told nothing leaves its
-    /// dials under way. The default ignores it, as a stack whose dials do not wait does.
-    #[cfg(feature = "dial-in-flight")]
-    fn dial_in_flight(&mut self, in_flight: bool) {
-        let _ = in_flight;
-    }
-
-    /// The longest, in milliseconds, a stream dial the stack makes in the call that begins it
-    /// waits for its connection from now on: the time the session the links serve gives one
-    /// endpoint, told before the session dials, so a host that drops the dial holds the call no
-    /// longer than the session would wait for it, in a build without `dial-in-flight` and under
-    /// that policy off alike. A dial left under way is held to the same time by the session that
-    /// asks it. A stack told nothing waits as its dial does. The default ignores it, as a stack
-    /// whose dials do not wait does.
-    fn hold_dials_to(&mut self, wait_ms: u64) {
-        let _ = wait_ms;
-    }
-
     /// Whether every stream link the stack makes from now on, dialled or taken off a port, reads a
     /// handshake message longer than its buffer through, the extensions its session does not run
     /// passed over ([`StreamFlow::read_handshakes_through`]), or ends on it as zenoh-pico's link
@@ -3505,16 +3501,14 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         peer: crate::stream_link::DialPeer<'_>,
         carrier: wz_session_core::link_settings::LinkCarrier,
+        begun: &mut crate::dial::Begun<Self::Dial>,
         place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<
-        crate::dial::Begun<DialBegun<Self::Dial>>,
-        wz_session_core::transport_refusal::Refusal,
-    >
+    ) -> Result<(), wz_session_core::transport_refusal::Refusal>
     where
         Self: Sized,
     {
         let _ = carrier;
-        crate::dial::begin::<N, Self>(peer, self, place)
+        crate::dial::begin::<N, Self>(peer, self, begun, place)
     }
 
     /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
@@ -3904,12 +3898,13 @@ pub trait PendingDial<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::l
         }
     }
 
-    /// What a wait names the dial's answer by: an entry whose room comes once the stack answers
-    /// the dial, made or refused, so a read that waits is ended by the answer itself and asks the
-    /// dial at once. `None`, the default, for a dial the stack gives no word of: its look is
-    /// paced on the session's clock, which a clock the program moves does not move while the
-    /// program waits in its open, so a dial whose word comes only then would be asked never again.
-    fn answer_wait(&self) -> Option<WaitOn> {
+    /// What a wait names the dial's answer by: an entry that ends once the stack has something to
+    /// say of the dial, its connection made or refused or the next records of its handshake there,
+    /// so a session that waits is woken by the answer itself and asks the dial at once. `None`, the
+    /// default, for a dial the stack gives no word of: its look is paced on the session's clock,
+    /// which a clock the program moves does not move while the program waits in its open, so a dial
+    /// whose word comes only then would be asked never again.
+    fn answer_wait(&self) -> Option<LinkWait> {
         None
     }
 

@@ -217,6 +217,7 @@ mod tests {
     use super::*;
     use crate::abi::z_owned_config_t;
     use crate::config::{z_config_default, z_config_drop, z_config_loan_mut};
+    use wz_host_sync::model;
 
     /// The door refuses a NULL config and a value that is neither drive, and takes both drives.
     /// Turned red by an unchecked value.
@@ -243,50 +244,56 @@ mod tests {
 
     /// The close is refused off the drive thread and taken on it; with `session-step` a step is
     /// refused off the drive thread and from inside a step, and taken once the step it was inside
-    /// has ended, an unwound one too. Turned red by a missing thread check or a step mark left
-    /// behind.
+    /// has ended, an unwound one too, in every order of the drive thread and another. Turned red
+    /// by a missing thread check or a step mark left behind.
     #[test]
     fn the_drives_own_calls_are_the_drive_threads() {
-        let drive = DriveThread::bind(
-            #[cfg(feature = "app-transport")]
-            None,
-        )
-        .expect("a session over no transport binds nothing");
-        assert_eq!(
-            drive.refuses_call(),
-            None,
-            "CONTROL: the drive thread closes"
-        );
-        #[cfg(feature = "session-step")]
-        {
-            assert_eq!(
-                drive.refuses_step(),
+        model::check(|| {
+            let drive = DriveThread::bind(
+                #[cfg(feature = "app-transport")]
                 None,
-                "CONTROL: the drive thread steps"
-            );
-            assert_eq!(
-                drive.step(|| drive.refuses_step()),
-                Some(WZ_CAPI_C_E_STEP_REENTERED),
-                "a step inside a step"
-            );
-            assert_eq!(drive.refuses_step(), None, "the mark goes with the step");
-            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                drive.step(|| -> u8 { panic!("a callback of the step unwinds") })
-            }));
-            assert!(unwound.is_err());
-            assert_eq!(drive.refuses_step(), None, "an unwound step leaves no mark");
-        }
-        let elsewhere = std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
+            )
+            .expect("a session over no transport binds nothing");
+            model::scope(|scope| {
+                scope.spawn(|| {
                     #[cfg(feature = "session-step")]
                     assert_eq!(drive.refuses_step(), Some(WZ_CAPI_C_E_NOT_DRIVE_THREAD));
-                    drive.refuses_call()
-                })
-                .join()
-                .expect("the other thread")
+                    assert_eq!(drive.refuses_call(), Some(WZ_CAPI_C_E_NOT_DRIVE_THREAD));
+                });
+                assert_eq!(
+                    drive.refuses_call(),
+                    None,
+                    "CONTROL: the drive thread closes"
+                );
+                #[cfg(feature = "session-step")]
+                steps_and_leaves_no_mark(&drive);
+            });
         });
-        assert_eq!(elsewhere, Some(WZ_CAPI_C_E_NOT_DRIVE_THREAD));
+    }
+
+    /// The drive thread's own steps: one inside another is refused, and neither a step that ended
+    /// nor one that unwound leaves its mark.
+    #[cfg(feature = "session-step")]
+    fn steps_and_leaves_no_mark(drive: &DriveThread) {
+        assert_eq!(
+            drive.refuses_step(),
+            None,
+            "CONTROL: the drive thread steps"
+        );
+        assert_eq!(
+            drive.step(|| {
+                model::switch_point();
+                drive.refuses_step()
+            }),
+            Some(WZ_CAPI_C_E_STEP_REENTERED),
+            "a step inside a step"
+        );
+        assert_eq!(drive.refuses_step(), None, "the mark goes with the step");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drive.step(|| -> u8 { panic!("a callback of the step unwinds") })
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(drive.refuses_step(), None, "an unwound step leaves no mark");
     }
 }
 

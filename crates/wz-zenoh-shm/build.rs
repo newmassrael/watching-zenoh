@@ -16,6 +16,10 @@
 // build.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2).
 
 fn main() {
+    // What this reads: a script that says nothing is run again, with every crate above it built
+    // again, whenever any file of the package is newer. Another target has a build of its own.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_OS");
     // `shm_external_lockfile` is the only cfg alias this crate actually
     // queries (see src/posix_shm/cleanup.rs, src/shm/unix.rs) -- it marks
     // platforms that don't support advisory file locking on tmpfs: the BSD

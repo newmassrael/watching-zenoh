@@ -1072,12 +1072,13 @@ unsafe fn get_counts(
 }
 
 /// The defaults [`zext_channel_options_default`] writes.
-static CHANNEL_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::Defaults::sized::<
-    zext_channel_options_t,
->(crate::option_defaults::image!(&[
-    crate::option_defaults::preset!(zext_channel_options_t, capacity: usize = DEFAULT_CAPACITY),
-    crate::option_defaults::preset!(zext_channel_options_t, full: zext_channel_full_t = ZEXT_CHANNEL_FULL_REFUSE),
-]));
+const CHANNEL_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::defaults!(
+    sized zext_channel_options_t,
+    &[
+        crate::option_defaults::preset!(zext_channel_options_t, capacity: usize = DEFAULT_CAPACITY),
+        crate::option_defaults::preset!(zext_channel_options_t, full: zext_channel_full_t = ZEXT_CHANNEL_FULL_REFUSE),
+    ]
+);
 
 /// The defaults of a channel's options: the places of the largest blocks the build's arena admits
 /// ([`DEFAULT_CAPACITY`]), refusing when full, no bound in bytes.
@@ -1088,7 +1089,7 @@ static CHANNEL_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaul
 pub unsafe extern "C" fn zext_channel_options_default(options: *mut zext_channel_options_t) {
     // SAFETY: the caller's.
     guard_val(|| unsafe {
-        crate::option_defaults::write_defaults(options.cast(), &CHANNEL_DEFAULTS)
+        crate::option_defaults::write_defaults(options.cast(), CHANNEL_DEFAULTS)
     });
 }
 
@@ -1412,7 +1413,7 @@ mod tests {
     fn the_options_default_writes_no_further_than_its_size() {
         let defaults = sized(DEFAULT_CAPACITY, ZEXT_CHANNEL_FULL_REFUSE, 0);
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &CHANNEL_DEFAULTS,
+            CHANNEL_DEFAULTS,
             &defaults,
             |a, b| {
                 a.struct_size == b.struct_size

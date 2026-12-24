@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The options structs of the doors, each sized by the program (`crate::sized_in`): the row of the
-//! defaults a `*_default` door writes into one ([`Defaults::sized`]). A door reads one with
+//! defaults a `*_default` door writes into one ([`Laid::sized`]). A door reads one with
 //! `crate::sized_in::read_in`.
 //!
 //! A `*_default` door writes the library's defaults no further than the program's `struct_size`
@@ -17,15 +17,18 @@ use core::mem::size_of;
 #[cfg(test)]
 use core::ptr;
 
+#[cfg(test)]
 use crate::option_defaults::Defaults;
+use crate::option_defaults::{length, Laid};
 use crate::sized_in::SizedIn;
 
-impl Defaults {
+impl<const N: usize> Laid<N> {
     /// The defaults of `T`, a struct the program sizes: `image`, and zero past it, no further than
     /// the `struct_size` the program declares and nothing below `T::BASE`.
-    pub(crate) const fn sized<T: SizedIn>(image: &'static [u8]) -> Self {
+    pub(crate) const fn sized<T: SizedIn>(image: [u8; N]) -> Self {
+        assert!(T::BASE > 0, "a struct the program sizes holds its size");
         Self {
-            base: Some(T::BASE),
+            base: length(T::BASE),
             ..Self::of::<T>(image)
         }
     }
@@ -38,7 +41,7 @@ impl Defaults {
 /// nothing; a null one is let be.
 #[cfg(test)]
 pub(crate) fn the_default_writes_no_further_than_its_size<T: SizedIn>(
-    row: &'static Defaults,
+    row: Defaults,
     defaults: &T,
     same: impl Fn(&T, &T) -> bool,
     door: impl Fn(*mut T),
@@ -61,7 +64,7 @@ pub(crate) fn the_default_writes_no_further_than_its_size<T: SizedIn>(
     door(whole.as_mut_ptr().cast());
     assert_eq!(
         crate::option_defaults::rows::last(),
-        ptr::from_ref(row),
+        Some(row),
         "the door writes by its own row"
     );
     assert_eq!(size_of_written(&whole), own, "the size is kept");

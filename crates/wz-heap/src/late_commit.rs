@@ -23,7 +23,7 @@
 //! bytes waiting are a count of pages.
 
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicUsize, Ordering};
 
 /// The bytes a commit is counted in: the smallest page of every host whose memory has a door.
 pub const PAGE: usize = 4096;
@@ -65,6 +65,11 @@ pub unsafe fn commit_span(door: CommitDoor, base: NonNull<u8>, from: usize, to: 
 pub struct LateBlock {
     door: CommitDoor,
     waiting: AtomicUsize,
+    /// The end of the block's one column whose rows lie down from it ([`OpenCommit::column_down`]),
+    /// null where it has none, and the bytes under it that are committed: one count for every table
+    /// whose rows that column holds.
+    down: AtomicPtr<u8>,
+    down_till: AtomicU32,
 }
 
 impl LateBlock {
@@ -74,6 +79,8 @@ impl LateBlock {
         Self {
             door,
             waiting: AtomicUsize::new(0),
+            down: AtomicPtr::new(core::ptr::null_mut()),
+            down_till: AtomicU32::new(0),
         }
     }
 
@@ -183,11 +190,7 @@ impl LateRows {
         if needed <= till || waiting == 0 {
             return true;
         }
-        let bytes = needed
-            .saturating_sub(till)
-            .max(CHUNK)
-            .checked_next_multiple_of(PAGE)
-            .map_or(waiting, |bytes| bytes.min(waiting));
+        let bytes = chunk_past(needed.saturating_sub(till), waiting);
         // SAFETY: the caller's contract: the bytes past `till` are the column's, inside its block,
         // from a page to a page, and were counted waiting.
         if !unsafe { block.block().commit(rows.add(till), bytes) } {
@@ -197,6 +200,48 @@ impl LateRows {
         self.till = self.till.saturating_add(bytes as u32);
         true
     }
+
+    /// [`Self::reach`] of a column whose rows lie down from its end, handed back by
+    /// [`OpenCommit::column_down`]: whether the `needed` bytes under that end are committed. Every
+    /// table that keeps a copy of the column's asks by the one count its block holds, so a chunk one
+    /// of them committed is asked for by no other.
+    ///
+    /// # Safety
+    /// The block of the column stands, `needed` bytes lie in the column, and no other column of the
+    /// block grows during the call.
+    pub unsafe fn reach_down(&self, needed: usize) -> bool {
+        let Some(block) = &self.block else {
+            return true;
+        };
+        let account = block.block();
+        let till = account.down_till.load(Ordering::Relaxed) as usize;
+        let waiting = (self.end as usize).saturating_sub(till);
+        if needed <= till || waiting == 0 {
+            return true;
+        }
+        let bytes = chunk_past(needed.saturating_sub(till), waiting);
+        let past = till.saturating_add(bytes);
+        let Some(top) = NonNull::new(account.down.load(Ordering::Relaxed)) else {
+            return true;
+        };
+        // SAFETY: the caller's contract: the bytes past `till` under the end are the column's, inside
+        // its block, from a page to a page, and were counted waiting.
+        if !unsafe { account.commit(top.sub(past), bytes) } {
+            return false;
+        }
+        // At most `end`, a `u32`.
+        account.down_till.store(past as u32, Ordering::Relaxed);
+        true
+    }
+}
+
+/// The bytes a growth commits that needs `needed` of the `waiting` past what is committed: whole
+/// pages, a chunk at the least where so many wait.
+fn chunk_past(needed: usize, waiting: usize) -> usize {
+    needed
+        .max(CHUNK)
+        .checked_next_multiple_of(PAGE)
+        .map_or(waiting, |bytes| bytes.min(waiting))
 }
 
 /// The walk that commits a block as it is laid: what lies between the columns and each column's
@@ -273,6 +318,54 @@ impl OpenCommit {
             block: Some(self.block),
             till,
             end,
+        })
+    }
+
+    /// [`Self::column`] of a column whose rows lie down from its end, `end` bytes into the block:
+    /// its guaranteed rows are those next to the end, and the whole pages below them wait. The one
+    /// such column of its block, whose tables each keep a copy of what is handed back.
+    ///
+    /// # Safety
+    /// The column lies in the block, after every column walked before it, and no table has asked for
+    /// a row of it.
+    pub unsafe fn column_down(
+        &mut self,
+        end: usize,
+        stride: usize,
+        room: usize,
+        kept: usize,
+    ) -> Option<LateRows> {
+        let start = end.saturating_sub(stride.saturating_mul(room));
+        let guaranteed = end.saturating_sub(stride.saturating_mul(kept.min(room)));
+        let last = page_of(guaranteed);
+        let late = start
+            .checked_next_multiple_of(PAGE)
+            .filter(|first| *first < last)
+            .and_then(|first| {
+                Some((
+                    first,
+                    u32::try_from(end.checked_sub(last)?).ok()?,
+                    u32::try_from(end.checked_sub(first)?).ok()?,
+                ))
+            });
+        let Some((first, till, whole)) = late else {
+            return Some(LateRows::WHOLE);
+        };
+        if !self.commit_to(first) {
+            return None;
+        }
+        self.from = last;
+        let account = self.block.block();
+        let waiting = account.waiting().saturating_add(last.wrapping_sub(first));
+        account.waiting.store(waiting, Ordering::Relaxed);
+        // SAFETY: the column's end lies in the block, at most one past it.
+        let top = unsafe { self.base.add(end) };
+        account.down.store(top.as_ptr(), Ordering::Relaxed);
+        account.down_till.store(till, Ordering::Relaxed);
+        Some(LateRows {
+            block: Some(self.block),
+            till,
+            end: whole,
         })
     }
 
@@ -495,6 +588,45 @@ mod tests {
             assert!(walked(&block, &LateBlock::new(door), 10).is_none());
             assert_eq!(taken().len(), refused, "the walk stops at the refusal");
         }
+    }
+
+    /// A column whose rows lie down from its end keeps the rows next to the end, and leaves the whole
+    /// pages below them; two tables whose rows it holds then commit each chunk once between them, down
+    /// to its first whole page, and a chunk refused changes nothing. Turned red by a walk that keeps
+    /// the rows of the other end, by a count each table keeps of its own, or by a chunk taken above
+    /// the committed ones.
+    #[test]
+    fn a_column_that_lies_down_from_its_end_grows_down_for_all_its_tables() {
+        let block = Block::of(100);
+        let account = LateBlock::new(door);
+        let end = 90 * PAGE + 400;
+        // SAFETY: the account and the block outlive the walk and its rows.
+        let rows = unsafe {
+            let account = LateRef::new(NonNull::from(&account));
+            let mut walk = OpenCommit::new(block.0, 100, account);
+            let rows = walk.column_down(end, 1000, 300, 10);
+            assert!(walk.finish(100 * PAGE));
+            rows.expect("the door answers")
+        };
+        // 300 rows start in page 16, whose rest is theirs with what lies before; ten end in page 87.
+        let (first, last) = (17 * PAGE, 87 * PAGE);
+        assert_eq!(taken(), [(0, first), (last, 13 * PAGE)]);
+        assert_eq!(account.waiting(), last - first);
+        let (one, other) = (rows, rows);
+        // SAFETY: the column's rows, in the block, which stands; nothing else grows.
+        let asks = |rows: &LateRows, needed| unsafe { rows.reach_down(needed) };
+        assert!(asks(&one, 10_000) && asks(&other, end - last));
+        assert_eq!(taken(), [], "the guaranteed rows");
+        refuse_after(Some(0));
+        assert!(!asks(&one, end - last + 1));
+        assert_eq!((account.waiting(), taken()), (last - first, std::vec![]));
+        assert!(asks(&one, end - last + 1) && asks(&other, end - last + CHUNK));
+        assert_eq!(taken(), [(last - CHUNK, CHUNK)], "one chunk for the two");
+        for needed in (1..=300).map(|rows| rows * 1000) {
+            assert!(asks(&other, needed) && asks(&one, needed));
+        }
+        let asked: usize = taken().iter().map(|(_, bytes)| bytes).sum();
+        assert_eq!((account.waiting(), asked), (0, last - first - CHUNK));
     }
 
     /// The zero bytes of a column's place are a column committed whole, which asks no door. Turned
