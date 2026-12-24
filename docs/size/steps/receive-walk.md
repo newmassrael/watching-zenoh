@@ -87,9 +87,15 @@ RAM 0: no field is added.
 - **159 instructions, not the 252 it was asked for**, and 148 of them this step's: the sample's write and the
   delivery's begin are 11 of the table's, and belong to the step that hands a sample. What is left is work
   the message needs or that belongs to another row: the call begun and ended on the row, the cell, the delivery and the C call.
-- **No line of the cache is promised.** A message of 8 B passes 292 lines of code here and 284 in the reference (M,
-  the measuring lane, the threaded build), so lines passed are not the gap: 89% of ours are read again and 76% of
-  its. Why its lines stay longer is not known, and until it is no step is counted in lines.
+- **A line of code no longer passed is a miss less.** Read over twenty layouts and against a cache with no
+  conflicts (M, the measuring lane), what a message misses is what does not fit, not what collides. So a line this
+  walk stops reading counts for one: the path touches 45 of them (M) and 26 to 29 after it (E). One layout tells
+  nothing of a step, its spread is 10; a step is judged on instructions, and the lines over twenty.
+- Where the hand of repeats is taken the mark is met with this step and the payload's buffer named beside it, at
+  `4805007fc9c`: 221.5 misses a message of 8 B where the reference has 242.6, 222.9 to 244.4 at 64 B, 237.5 to
+  269.6 at 1,024 B (M); without the two, at `22299b8a538`, all three were lost. What each of them gave was not
+  read apart. With one of the two linkers the room at 8 B is 1.3. Where the hand is not taken a message misses 382 (M), which is the read's path and
+  not this step's.
 - The cell's 33 are a division by a number that is one of a pool's constants, asked once a frame. It is the
   sample's row, not this one.
 - None of it is measured. The figures of the forms after are estimates by the part, off code that exists.
