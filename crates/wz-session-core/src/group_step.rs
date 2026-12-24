@@ -732,10 +732,10 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         }
     }
 
-    /// The keep-alive tick of a group whose preset keeps one, at `now`: `Some((end_ms, ends))`
-    /// where a tick begins, to end at `end_ms` ([`next_due`]), `ends` where the one before ends at it, which
-    /// the holder ends ([`OwnSends::end_tick`]); the first step begins the first tick and ends
-    /// none. A tick is the group's least lease, its own and its members'
+    /// The keep-alive tick of a group whose preset keeps one, at `now`: where the tick that runs
+    /// ends, which the holder ends ([`OwnSends::end_tick`]), when the one after it does
+    /// ([`next_due`]). The first step begins the first tick here and ends none. A tick is the
+    /// group's least lease, its own and its members'
     /// ([`MulticastDispatcher::least_member_lease_ms`]), divided as `params` states, read anew at
     /// each tick as zenoh-pico's keep-alive task reads it at each wake.
     #[cfg(feature = "transport-keepalive")]
@@ -745,7 +745,7 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
         params: &MulticastParams,
         table: &TableRef<'_, MAX_PEERS, G, W2>,
         held: Hold<'_>,
-    ) -> Option<(u64, bool)>
+    ) -> Option<u64>
     where
         G: TableGrowth,
         W2: MemberRow,
@@ -766,11 +766,12 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             .get(held)
             .least_member_lease_ms()
             .map_or(own_ms, |member_ms| member_ms.min(own_ms));
-        let interval_ms = conf.interval_ms(own_ms, least_ms);
-        Some((
-            next_due(self.alive_due_ms, now, interval_ms),
-            self.alive_due_ms != 0,
-        ))
+        let end_ms = next_due(self.alive_due_ms, now, conf.interval_ms(own_ms, least_ms));
+        if self.alive_due_ms == 0 {
+            self.alive_due_ms = end_ms;
+            return None;
+        }
+        Some(end_ms)
     }
 
     /// Whether the session ended before this step, read under the table's lock, `held` since: its
@@ -979,14 +980,14 @@ impl<W: WordCell, P: Copy> GroupStep<W, P> {
             #[cfg(feature = "transport-keepalive")]
             let tick = self.alive_tick(now, params, table, held);
             #[cfg(feature = "transport-keepalive")]
-            let end_tick = tick.is_some_and(|(_, ends)| ends);
+            let end_tick = tick.is_some();
             #[cfg(not(feature = "transport-keepalive"))]
             let end_tick = false;
             let reached = (join.is_some() || end_tick)
                 && host.write_own(link, OwnSends { join, end_tick }, stats);
             // A tick the holder could not end runs on, its end owed at the next step.
             #[cfg(feature = "transport-keepalive")]
-            if let Some((end_ms, _)) = tick.filter(|&(_, ends)| !ends || reached) {
+            if let Some(end_ms) = tick.filter(|_| reached) {
                 self.alive_due_ms = end_ms;
             }
             #[cfg(not(feature = "transport-keepalive"))]
