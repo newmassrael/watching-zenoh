@@ -1,12 +1,12 @@
-title = "from a lent unit to its frame: no second ask of the stream, no head through memory"
+title = "from a lent unit to its frame: the link asked no more whether it holds input, no head through memory"
 design = "docs/size/steps/receive-hand.md"
 section = "4"
 status = "not-started"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "get-1222"
-after = ["rxs-B4-2"]
-# Judged on instructions, estimated: 45 to 50 of a repeated Push by the count of the note's section 4, 20 to 25
+after = ["rxs-B4-1"]
+# Judged on instructions, estimated: 63 to 93 of any Push by the count of the note's section 4, 31 to 46
 # if it gives the half of its count that B4-1 gave. An estimate of lines of code stood here: its ground
 # changed, as a message goes over as many lines as zenoh-pico's (note 1).
-deletes = ["the ask for more behind a unit the link knows is the last", "a frame's head written to memory and read back"]
+deletes = ["the walk's ask for more behind a unit the link knows is the last", "the ask of what the read tells, answered by the walk", "a frame's head written to memory and read back"]
