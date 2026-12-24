@@ -4061,7 +4061,6 @@ fn a_plan_laid_out_when_the_build_is_compiled_is_the_one_an_open_lays_out() {
         } else {
             0
         },
-        accept_pending: caps::MAX_ACCEPT_PENDING,
         ..PlanShape::dial_only(0, 1024, &SessionPolicy::defaults())
     };
     const CLIENT_PLAN: Result<ArenaPlan, ArenaRefused> =
