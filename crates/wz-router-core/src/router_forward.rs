@@ -2449,7 +2449,7 @@ impl<'a, F: FaceIo, L: RouterEngine> Inbound<'a, F, L> {
     }
 
     /// The face `id`, a reserved one among them.
-    #[cfg(any(test, feature = "router-multicast-faces"))]
+    #[cfg(feature = "router-multicast-faces")]
     fn of(faces: &'a FaceTable<F, L>, id: FaceId) -> Self {
         Self {
             id,
