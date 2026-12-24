@@ -785,7 +785,7 @@ mod tests {
 
         let net = MemoryNetwork::new();
         let node_links = Rc::new(MemoryLinks::new(net.clone(), [10, 0, 0, 2]));
-        let host_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]);
+        let far_links = MemoryLinks::new(net.clone(), [10, 0, 0, 1]);
         let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let mut node = AdminNode::new(
@@ -815,7 +815,7 @@ mod tests {
 
         // A host reaches the node and the handshake completes.
         let (host, host_link) = owned_actions::<FrozenClock, MemoryEnd, Shared, _>(
-            host_links
+            far_links
                 .open_initiator(wz_runtime_coop::session_drive::Locator::udp(
                     core::net::SocketAddr::from(([10, 0, 0, 2], 7541)),
                 ))
