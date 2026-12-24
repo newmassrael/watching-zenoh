@@ -31,7 +31,7 @@ use libfuzzer_sys::fuzz_target;
 use wz_capi_coop::arena::{
     admitted_faces, admitted_handshakes, AllocatorMemory, OpenStorage, PlanFrom,
 };
-use wz_capi_coop::open_source::{Counted, OpenInput};
+use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::{CoopConfig, OpenKeyIds, Session};
 use wz_capi_port::{
     ListenerAsk, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
@@ -244,7 +244,12 @@ fuzz_target!(|data: &[u8]| {
         Links(queue.clone()),
         Clock,
         Counting(0),
-        OpenInput::of(config(), &SessionLimits::defaults(), &[FAR_END], &[]),
+        OpenInput::of(
+            config(),
+            &SessionLimits::defaults(),
+            &[RowText::of(FAR_END)],
+            &[],
+        ),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {
