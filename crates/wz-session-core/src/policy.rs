@@ -959,9 +959,11 @@ mod tests {
             QueryForm::of(&defaults).numbering,
             defaults.consolidation_numbering()
         );
-        if !RequestTarget::STATED && !ConsolidationNumbering::STATED {
-            assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
+        assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
+        if option_env!("WZ_POLICY_REQUEST_TARGET").is_none() {
             assert!(QueryForm::DEFAULT.carries_target(), "a peer is told it");
+        }
+        if !ConsolidationNumbering::STATED {
             assert_eq!(
                 QueryForm::DEFAULT.numbering,
                 ConsolidationNumbering::NoneAtZero,
@@ -1598,8 +1600,8 @@ mod tests {
                     UnwritableReply::Refuse
                 );
             }
-            if !RequestTarget::STATED && !RequestTarget::own_allowance_stated(pico) {
-                assert!(RequestTarget::DOMAIN.contains(RequestTarget::Carry));
+            // No original states a value of its own: zenoh-pico's omission is a defect of its body.
+            if option_env!("WZ_POLICY_REQUEST_TARGET").is_none() {
                 assert_eq!(
                     SessionPolicy::of_original(pico).request_target(),
                     RequestTarget::Carry
@@ -1970,7 +1972,6 @@ mod tests {
         pico!(ReplyErrKey, ReplyErrKey::Empty);
         pico!(ReplyErrQos, ReplyErrQos::DataBlock);
         pico!(UnwritableReply, UnwritableReply::Refuse);
-        pico!(RequestTarget, RequestTarget::Carry);
         pico!(ConsolidationNumbering, ConsolidationNumbering::NoneAtZero);
         pico!(LivelinessInterestQos, LivelinessInterestQos::Omit);
         pico!(JoinSnResolution, JoinSnResolution::Own);
