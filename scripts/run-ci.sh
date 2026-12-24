@@ -14487,13 +14487,12 @@ layer_c1co_pico_client_dials_a_listener() {
             "${WZ_TEST_ARGS[@]}"
     done
     # A fifth leg: the cooperative client that scouts. A `z_open` that names no locator looks for
-    # one over the engine's own window, and finds nobody on a group nobody answers
-    # (`crates/wz-capi-pico/tests/open_scouts_for_a_locator.rs`).
-    wz_test_args wz-capi-pico open_scouts_for_a_locator
+    # one and finds nobody on a group nobody answers, on a time base of the test's
+    # (`crates/wz-capi-pico/src/scout_world.rs`).
     _runci_leg scout-os-host -- _runci_guarded_test "C1co scout os-host" \
         cargo test -p wz-capi-pico --no-default-features \
-        --features "os-host,link-udp,link-tcp,scout,object-pool" \
-        "${WZ_TEST_ARGS[@]}"
+        --features "os-host,link-udp,link-tcp,scout,time-base" \
+        --lib scout_world::
     # A sixth: the observation plane's instruments hosted by the cooperative engine with no task
     # (the supervision instrument). The supervisor and the event log are the node's and not a
     # session's (`wz-capi-port`'s `observation`), so the two door tests run here, one test each,
