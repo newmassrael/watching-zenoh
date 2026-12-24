@@ -1672,101 +1672,99 @@ fn a_put_kept_for_the_groups_is_forgotten_by_each_write_it_stands_on() {
 
 /// A put to the groups that states levels of its own is sent as the publisher's bare put was kept,
 /// with its own QoS on the wire, and leaves that put kept: the one after it carries the publisher's.
-/// Turned red by one sent with the QoS that was kept (`Session::put_prepared_group`), or kept with
-/// its own (`Session::keep_group_put`).
+/// Run under each seed of `SEEDS`, every member stepped by the test's turns. Turned red by one sent
+/// with the QoS that was kept (`Session::put_prepared_group`), or kept with its own
+/// (`Session::keep_group_put`).
 #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts", feature = "std"))]
 #[test]
 fn a_bare_put_on_a_group_session_of_its_own_levels_is_sent_as_kept() {
     use wz_capi_port::{FilteredPut, FilteredWrite};
     use wz_session_core::publish_options::QosLevels;
-    use wz_session_core::qos::{CongestionControl, Priority};
+    use wz_session_core::qos::Priority;
     use wz_session_core::sample::QosLevel;
 
-    let network = Arc::new(Network::default());
-    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
-    let heard = Arc::new(Mutex::new(Vec::<QosLevel>::new()));
-    let into = Arc::clone(&heard);
-    second
-        .declare_entity_on_wire(
-            "demo/group/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock()
-                        .unwrap()
-                        .push(sample.qos.unwrap_or(QosLevel::DEFAULT));
-                }),
-            ),
-        )
-        .expect("a session with ids left declares");
-    let filter = first
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            "demo/group/x",
-            &WireKey::literal(),
-            None,
-            Locality::Remote,
-            None,
-        )
-        .expect("a session with ids left declares")
-        .id;
-    eventually("the announcement to open the first's filter", || {
-        !first.write_filter_active(filter)
-    });
-    // Blocking, as the first's read task holds the send lock where it beacons.
-    let params = PublishOptions::put()
-        .with_congestion_control(CongestionControl::Block)
-        .plain_put_params()
-        .expect("a plain put");
-    let levels = QosLevels::of_plain(&params);
-    let own = QosLevels {
-        priority: Priority::from_wire(2),
-        ..levels
-    };
-    let facts = crate::tests::facts_of(levels);
-    let put = |own| {
-        let own = wz_session_core::publish_options::WriteOwn::riding(
-            wz_session_core::qos::OwnLevels::of(own),
-        );
-        assert_eq!(
-            first.put_as_door(filter, b"v", FilteredWrite::Bare(facts, own)),
-            FilteredPut::Sent(Ok(0))
-        );
-    };
-    for made_by in [Some(own), None] {
-        first.keep_write_filter_plain(filter, Some((levels, WireKey::literal().declared())));
-        let before = heard.lock().unwrap().len();
-        put(made_by);
-        assert!(first.prepared_stands(filter), "kept by {made_by:?}");
-        let ready = first.takes.prepared.load(Ordering::SeqCst);
-        for states in [None, Some(own), None] {
-            put(states);
-        }
-        assert_eq!(
-            first.takes.prepared.load(Ordering::SeqCst) - ready,
-            3,
-            "each is sent as kept"
-        );
-        eventually("the second to hear the puts", || {
-            heard.lock().unwrap().len() == before + 4
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let (first, second) =
+            two_world_members(&turns, &network, |number| member_config(number, GROUP));
+        members_know_each_other(&turns, &first, &second);
+        let heard = Arc::new(wz_host_sync::Mutex::new(Vec::<QosLevel>::new()));
+        let into = Arc::clone(&heard);
+        second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        into.lock().push(sample.qos.unwrap_or(QosLevel::DEFAULT));
+                    }),
+                ),
+            )
+            .expect("a session with ids left declares");
+        let filter = first
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/group/x",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        turns.until("the announcement to open the first's filter", || {
+            !first.write_filter_active(filter)
         });
-        let of = |levels: QosLevels| {
-            let params = levels.plain_params().expect("a plain put");
-            params.qos.unwrap_or(QosLevel::DEFAULT)
+        let params = PublishOptions::put()
+            .plain_put_params()
+            .expect("a plain put");
+        let levels = QosLevels::of_plain(&params);
+        let own = QosLevels {
+            priority: Priority::from_wire(2),
+            ..levels
         };
-        assert_eq!(
-            heard.lock().unwrap()[before..],
-            [made_by.unwrap_or(levels), levels, own, levels].map(of)
-        );
-    }
-    SessionDrive::close(&*second);
-    SessionDrive::close(&*first);
+        let facts = crate::tests::facts_of(levels);
+        let put = |own| {
+            let own = wz_session_core::publish_options::WriteOwn::riding(
+                wz_session_core::qos::OwnLevels::of(own),
+            );
+            assert_eq!(
+                first.put_as_door(filter, b"v", FilteredWrite::Bare(facts, own)),
+                FilteredPut::Sent(Ok(0))
+            );
+        };
+        for made_by in [Some(own), None] {
+            first.keep_write_filter_plain(filter, Some((levels, WireKey::literal().declared())));
+            let before = heard.lock().len();
+            put(made_by);
+            assert!(first.prepared_stands(filter), "kept by {made_by:?}");
+            let ready = first.takes.prepared.load(Ordering::SeqCst);
+            for states in [None, Some(own), None] {
+                put(states);
+            }
+            assert_eq!(
+                first.takes.prepared.load(Ordering::SeqCst) - ready,
+                3,
+                "each is sent as kept"
+            );
+            turns.until("the second to hear the puts", || {
+                heard.lock().len() == before + 4
+            });
+            let of = |levels: QosLevels| {
+                let params = levels.plain_params().expect("a plain put");
+                params.qos.unwrap_or(QosLevel::DEFAULT)
+            };
+            assert_eq!(
+                heard.lock()[before..],
+                [made_by.unwrap_or(levels), levels, own, levels].map(of)
+            );
+        }
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    });
 }
 
 /// A batch step reaches each group through the group row's send place, as a put's leg does:
