@@ -99,7 +99,7 @@ use wz_capi_coop::arena::ArenaMemory;
 use wz_heap::chunks::{ChunkClass, ChunkPlan, ChunkTable};
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::{commit_span, CommitDoor, LateBlock, LateRef, OpenCommit};
-use wz_platform::sync::ThreadsLock;
+use wz_platform::sync::Lock;
 use wz_session_core::caps;
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
@@ -1926,10 +1926,8 @@ unsafe impl Send for Reserved {}
 
 /// The library's context of the process: with the lock it is held behind, the one word the process
 /// writes for it. The lock is its once-word: the context is looked for and laid in one hold of it,
-/// so of two threads that make the first object at once one lays it and the other finds it laid. It
-/// keeps threads out in a build of one thread too: a program's thread that lets go of the last
-/// count of a session gives its memory back here (`wz-own`'s `threads-let-go`).
-static RESERVED: ThreadsLock<Reserved> = ThreadsLock::new(Reserved::NONE);
+/// so of two threads that make the first object at once one lays it and the other finds it laid.
+static RESERVED: Lock<Reserved> = Lock::new(Reserved::NONE);
 
 /// A slot for a `T` of `kind`, from that kind's pool, or `None` when it has none free. The
 /// first object reserves the region when none is ([`Reserved::region`]); when it cannot be
@@ -1952,7 +1950,7 @@ trait Holder {
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R;
 }
 
-impl Holder for ThreadsLock<Reserved> {
+impl Holder for Lock<Reserved> {
     #[inline(always)]
     fn hold<R>(&self, f: impl FnOnce(&mut Reserved) -> R) -> R {
         self.with(f)
