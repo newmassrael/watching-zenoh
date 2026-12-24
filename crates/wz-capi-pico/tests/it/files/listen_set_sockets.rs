@@ -182,6 +182,7 @@ unsafe fn two_peers_exchange(document: &str, first: &str, second: &str) {
 /// as a stream's (`Counted::of`).
 #[test]
 fn a_tcp_and_a_udp_address_each_hold_a_peer() {
+    let _program = crate::programs::admit_sessions(3);
     let first = format!("tcp/127.0.0.1:{}", free_port());
     let second = format!("udp/127.0.0.1:{}", free_port());
     unsafe { two_peers_exchange(&two_entries(&first, &second), &first, &second) };
@@ -192,6 +193,7 @@ fn a_tcp_and_a_udp_address_each_hold_a_peer() {
 /// the entry handed no port, or a datagram of the second socket read as the first's.
 #[test]
 fn an_entry_of_two_udp_addresses_holds_a_peer_on_each() {
+    let _program = crate::programs::admit_sessions(3);
     let first = format!("udp/127.0.0.1:{}", free_port());
     let second = format!("udp/127.0.0.1:{}", free_port());
     unsafe { two_peers_exchange(&one_entry(&first, &second), &first, &second) };

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What a put's options state of a sample is read back off the sample: the timestamp and the source
+//! identity. Each is stated on a put a session of the simulated world (`crate::sim_world`) makes to
+//! its own subscriber, which hears it inside the call, so what is read is the option's value and
+//! nothing of a link's.
+
+use super::pair::{alone, on_key, undeclare_subscriber};
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::Mutex;
+
+use crate::abi::{
+    z_loaned_sample_t, z_moved_bytes_t, z_moved_closure_sample_t, z_owned_bytes_t,
+    z_owned_closure_sample_t, z_owned_subscriber_t,
+};
+use crate::put::{z_put_options_default, z_put_options_t};
+
+const KEY: &str = "wz/coop/put/options";
+
+/// What a sample says of itself, read by the subscriber's call that stands for it.
+type Read<T> = unsafe fn(*const z_loaned_sample_t) -> T;
+
+/// How many samples a subscriber was handed, and what the last said, as `read` reads it.
+struct Said<T: 'static> {
+    read: Read<T>,
+    samples: AtomicUsize,
+    last: Mutex<Option<T>>,
+}
+
+unsafe extern "C" fn note<T: 'static>(
+    sample: *const z_loaned_sample_t,
+    context: *mut std::ffi::c_void,
+) {
+    // SAFETY: the context is a leaked `Said` of the test's; the sample is live for the call.
+    unsafe {
+        let said = &*(context as *const Said<T>);
+        let read = (said.read)(sample);
+        *said.last.lock().unwrap() = Some(read);
+        said.samples.fetch_add(1, SeqCst);
+    }
+}
+
+/// A subscriber of [`KEY`] on `session` that notes what `read` reads of each sample.
+fn noting<T: 'static>(
+    session: &z_owned_session_t,
+    read: Read<T>,
+) -> (z_owned_subscriber_t, &'static Said<T>) {
+    let said: &'static Said<T> = Box::leak(Box::new(Said {
+        read,
+        samples: AtomicUsize::new(0),
+        last: Mutex::new(None),
+    }));
+    let subscriber = on_key(KEY, |ke| {
+        // SAFETY: the closure and the subscriber are locals handed on; the context is 'static,
+        // and the session and the key stand for the call.
+        unsafe {
+            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut closure,
+                Some(note::<T>),
+                None,
+                (said as *const Said<T>).cast_mut().cast(),
+            );
+            let mut subscriber: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                crate::sub::z_declare_subscriber(
+                    z_session_loan(session),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            subscriber
+        }
+    });
+    (subscriber, said)
+}
+
+/// A put on [`KEY`] with the options `state` states over the defaults.
+fn put_stating(session: &z_owned_session_t, state: impl FnOnce(&mut z_put_options_t)) {
+    let mut payload = payload_of(3);
+    let put = on_key(KEY, |ke| {
+        // SAFETY: the options are a local the default writes whole; the payload is a local moved
+        // in, and the session and the key stand for the call.
+        unsafe {
+            let mut options: z_put_options_t = std::mem::zeroed();
+            z_put_options_default(&mut options);
+            state(&mut options);
+            crate::put::z_put(
+                z_session_loan(session),
+                ke,
+                (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
+                &mut options,
+            )
+        }
+    });
+    assert_eq!(put, Z_OK);
+}
+
+/// A timestamp minted on a session names that session, and set on a put it comes back on the sample
+/// with both its halves; a put that states none hands a sample that says none, so the timestamp is
+/// the caller's and not one the session gives every put. Turned red by an option that is not read,
+/// a sample whose stamp is not, or a put stamped though its caller stated nothing.
+#[cfg(feature = "timestamping")]
+#[test]
+fn a_timestamp_set_on_a_put_comes_back_on_the_sample() {
+    use crate::timestamp::{
+        z_timestamp_id, z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t,
+    };
+
+    /// The two halves of a timestamp.
+    unsafe fn halves(stamp: *const z_timestamp_t) -> (u64, [u8; 16]) {
+        // SAFETY: the caller's timestamp, live for the call.
+        unsafe { (z_timestamp_ntp64_time(stamp), z_timestamp_id(stamp).id) }
+    }
+    unsafe fn stamp_of(sample: *const z_loaned_sample_t) -> Option<(u64, [u8; 16])> {
+        // SAFETY: the sample is live for the call, and its timestamp with it.
+        unsafe {
+            let stamp = crate::sample::z_sample_timestamp(sample);
+            (!stamp.is_null()).then(|| halves(stamp))
+        }
+    }
+
+    let (world, session) = alone();
+    let (subscriber, said) = noting(&session, stamp_of);
+    // SAFETY: the timestamp is a local the call writes; the session is live.
+    let (stamp, minted, own) = unsafe {
+        let mut stamp: z_timestamp_t = std::mem::zeroed();
+        assert_eq!(z_timestamp_new(&mut stamp, z_session_loan(&*session)), Z_OK);
+        let minted = halves(&stamp);
+        let own = crate::zid::z_info_zid(z_session_loan(&*session)).id;
+        (stamp, minted, own)
+    };
+    assert_eq!(
+        minted.1, own,
+        "a timestamp names the session that minted it"
+    );
+    assert_ne!(own, [0; 16]);
+
+    put_stating(&session, |options| {
+        assert!(options.timestamp.is_null(), "a put is unstamped by default");
+        options.timestamp = std::ptr::from_ref(&stamp).cast();
+    });
+    assert_eq!(*said.last.lock().unwrap(), Some(Some(minted)));
+    put_stating(&session, |_| {});
+    assert_eq!(*said.last.lock().unwrap(), Some(None), "an unstamped put");
+    assert_eq!(said.samples.load(SeqCst), 2);
+    undeclare_subscriber(subscriber);
+    world.end([session]);
+}
+
+/// A source identity set on a put comes back on the sample, whole, and the caller's value stands
+/// after the call, which borrows it; a put that states none hands a sample that says none. The
+/// identity is one no session would mint for itself, so that it arrived and that it was sent are
+/// told apart. Turned red by an option that is not read, one the put takes from its caller, or a
+/// session that names itself where the caller named nobody.
+#[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+#[test]
+fn a_source_identity_set_on_a_put_comes_back_on_the_sample() {
+    use crate::entity::z_entity_global_id_t;
+    use crate::source_info::{
+        z_source_info_id, z_source_info_new, z_source_info_sn, z_source_info_t,
+    };
+    use crate::zid::z_id_t;
+
+    /// What an identity says: the session, the entity and the sequence number.
+    type Identity = ([u8; 16], u32, u32);
+    unsafe fn identity(info: *const z_source_info_t) -> Identity {
+        // SAFETY: the caller's identity, live for the call.
+        unsafe {
+            let id = z_source_info_id(info);
+            (id.zid.id, id.eid, z_source_info_sn(info))
+        }
+    }
+    unsafe fn source_of(sample: *const z_loaned_sample_t) -> Option<Identity> {
+        // SAFETY: the sample is live for the call, and its source identity with it.
+        unsafe {
+            let info = crate::sample::z_sample_source_info(sample);
+            (!info.is_null()).then(|| identity(info))
+        }
+    }
+
+    let zid: [u8; 16] = std::array::from_fn(|at| 0xC1 + at as u8);
+    let stated: Identity = (zid, 0x7070, 4242);
+    let id = z_entity_global_id_t {
+        zid: z_id_t { id: zid },
+        eid: stated.1,
+    };
+    // SAFETY: the identifier is a live local.
+    let info = unsafe { z_source_info_new(&id, stated.2) };
+
+    let (world, session) = alone();
+    let (subscriber, said) = noting(&session, source_of);
+    put_stating(&session, |options| options.source_info = &info);
+    // SAFETY: the identity is the test's own.
+    assert_eq!(unsafe { identity(&info) }, stated, "the put borrowed it");
+    assert_eq!(*said.last.lock().unwrap(), Some(Some(stated)));
+    put_stating(&session, |_| {});
+    assert_eq!(*said.last.lock().unwrap(), Some(None), "a put of no source");
+    assert_eq!(said.samples.load(SeqCst), 2);
+    undeclare_subscriber(subscriber);
+    world.end([session]);
+}

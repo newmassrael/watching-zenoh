@@ -11,7 +11,8 @@
 //!
 //! And the one thing of the process's a run's threads share with the threads outside it, a lock:
 //! one held outside is waited for and shows in no schedule, one the run has is marked by no thread
-//! outside, and a run that fails leaves none taken.
+//! outside, and a run that fails leaves none taken, or, where its thread is in one for good, fails
+//! who comes to take it.
 //!
 //! A build of one thread starts no thread, so it holds none of this.
 
@@ -143,6 +144,58 @@ mod models {
             taken.recv_timeout(HANG).is_ok(),
             "the failed run left the lock taken"
         );
+    }
+
+    /// What the panic `payload` said.
+    fn said(payload: &(dyn std::any::Any + Send)) -> String {
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// A run that deadlocks with a lock of the process's held by a thread that waits for another of
+    /// the run keeps the lock for good, and who takes it later fails with that deadlock and does not
+    /// hang: a thread outside, and a thread of a later search, whose failure says the same. Turned
+    /// red, as the hang this fails on, by a take that naps on without looking at the runs that
+    /// failed (`model::nap`), and by one that sleeps on such a lock instead (`model::mark_lock`).
+    #[test]
+    fn a_lock_a_deadlocked_run_keeps_fails_its_next_taker_with_the_deadlock() {
+        static LOCK: Mutex<u32> = Mutex::new(0);
+
+        let search = model::Search {
+            stuck: Duration::from_millis(100),
+            ..model::Search::default()
+        };
+        let failed = std::panic::catch_unwind(|| {
+            model::check_with(search, || {
+                let hold = LOCK.lock();
+                let waits = spawn_fn(|| *LOCK.lock() += 1).expect("a thread of the model");
+                waits.join();
+                drop(hold);
+            })
+        });
+        let failure = failed.expect_err("CONTROL: the search deadlocks");
+        assert!(said(&*failure).contains("deadlock: every thread"));
+
+        let (ends, ended) = mpsc::channel();
+        let _taker = std::thread::spawn(move || {
+            let outside = std::panic::catch_unwind(|| *LOCK.lock() += 1);
+            ends.send(outside).expect("the test waits for the take");
+            let searched = std::panic::catch_unwind(|| model::check(|| *LOCK.lock() += 1));
+            ends.send(searched).expect("the test waits for the search");
+        });
+        for taker in ["a thread outside", "a later search"] {
+            let took = ended.recv_timeout(HANG).unwrap_or_else(|_| {
+                panic!("{taker} hangs on the lock the deadlocked run keeps");
+            });
+            let failure = said(&*took.expect_err("the lock is kept"));
+            assert!(
+                failure.contains("kept by a thread of an earlier run")
+                    && failure.contains("deadlock: every thread"),
+                "{taker} fails with something else: {failure}"
+            );
+        }
     }
 
     /// A thread outside that comes to a lock a run has marks nothing in it and takes it once the

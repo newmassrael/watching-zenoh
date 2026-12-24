@@ -185,7 +185,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn pin_and_hand(
         &self,
         held: LiveCore<'_, L, C, Abi>,
-        walk: Walk<Abi>,
+        walk: Walk,
         past_close: bool,
     ) -> usize {
         self.pin_and_call(
@@ -207,7 +207,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn pin_and_call(
         &self,
         mut held: LiveCore<'_, L, C, Abi>,
-        mut walk: Walk<Abi>,
+        mut walk: Walk,
         past_close: bool,
         #[cfg(wz_push_runs)] repeats: Option<(
             &mut super::push::repeats::PushRepeats<Abi>,
@@ -221,7 +221,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.note_repeat(repeats, &held, record, sample, &calls, whole);
         }
         drop(held);
-        self.call_pinned(Some(&mut calls), whole, walk, past_close)
+        self.call_pinned(&mut calls, whole, walk, past_close)
     }
 
     /// Pin under `held`, into `calls`, the rows `walk` reaches from where it stands: the
@@ -231,7 +231,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(super) fn pin_walk(
         &self,
         held: &mut LiveCore<'_, L, C, Abi>,
-        walk: &mut Walk<Abi>,
+        walk: &mut Walk,
         calls: &mut PinnedSubscribers<CoopRows<Abi>>,
     ) -> bool {
         let reach = match walk {
@@ -249,11 +249,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 now: matching,
                 taken: false,
             },
-            // A get's walk carries its call and pins no row.
-            #[cfg(feature = "query")]
-            Walk::Reply(..) | Walk::Ended(_) => return true,
-            #[cfg(not(feature = "query"))]
-            Walk::Unbuilt(..) => return true,
         };
         // One pin for every record, so the one body begins every kind's call. A query's takes no
         // hold of its Final: the query arrived, or it would not be walked, and its arrival holds the
@@ -278,27 +273,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where it stopped, by `walk` ([`Self::pin_walk`]).
     ///
     /// A call stays in the room while it is made, so a panic that unwinds out of one leaves every
-    /// call begun and not ended where `CallsLeft` ends it; a get's is left to `GetLeft`.
+    /// call begun and not ended where `CallsLeft` ends it.
     ///
-    /// The one hand-out of the engine's subscribers, queryables and gets, whatever the source (a
+    /// The one hand-out of the engine's subscribers and queryables, whatever the source (a
     /// Push read where its frame lies or under a group's hold, its owned projection, a put of the
-    /// session's own, a peer's token, a history's replay, a peer's query, a reply a get admitted,
-    /// a get's end), as zenoh-pico's `_z_trigger_subscriptions_impl` is its one: out of line, so
-    /// each source's frame holds its own read and no copy of the calls. A get's walk carries the
-    /// call it makes ([`Walk::Reply`], [`Walk::Ended`]) and takes no room (`calls` `None`): a
-    /// reply admitted inside another walk's call, whose room is full, reaches its get all the same.
+    /// session's own, a peer's token, a history's replay, a peer's query), as zenoh-pico's
+    /// `_z_trigger_subscriptions_impl` is its one: out of line, so each source's frame holds its
+    /// own read and no copy of the calls. A get pins no row, and its call is made by
+    /// `Self::call_get`.
     #[inline(never)]
     pub(super) fn call_pinned(
         &self,
         // Borrowed where its pinner made it: the room is never moved, so no copy of the build's
         // length of calls is made on the way (R4800).
-        calls: Option<&mut PinnedSubscribers<CoopRows<Abi>>>,
+        calls: &mut PinnedSubscribers<CoopRows<Abi>>,
         mut whole: bool,
-        walk: Walk<Abi>,
+        mut walk: Walk,
         past_close: bool,
     ) -> usize {
-        // The room keeps a call as its row's one pointer, and a get's walk adds no word to a walk a
-        // sample's arm sizes: the get's call rides in it beside the reply it hands.
+        // The room keeps a call as its row's one pointer.
         const {
             assert!(
                 core::mem::size_of::<
@@ -309,64 +302,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 "a pinned call is its row's one pointer"
             );
         }
-        #[cfg(all(feature = "query", wz_hands_samples))]
-        const {
-            assert!(
-                core::mem::size_of::<(&ReplyRef<'static>, GetCall<Abi>)>()
-                    <= core::mem::size_of::<(
-                        &SampleRef<'static>,
-                        &mut wz_session_core::session_tables::PinnedFanOut<'static>,
-                    )>(),
-                "a get's walk is no larger than a sample's"
-            );
-        }
         // Only a lost link's token retractions are handed past the session's end, so a build
         // without liveliness walks no row past it and keeps no such path.
         let past_close = cfg!(feature = "liveliness") && past_close;
         #[cfg(test)]
         self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
-        // A get's walk ends the call it made at one place below, so the end of a get's call, the
-        // let-go of its row under the lock among it, is one body here whatever walk made it.
-        #[cfg(feature = "query")]
-        let walk = match walk {
-            Walk::Reply(reply, call) => {
-                let left = GetLeft::new(self, Some(call));
-                self.deliveries.hand(|| {
-                    if let Some(call) = &left.call {
-                        call.hand(reply);
-                    }
-                });
-                Ok(left.made())
-            }
-            Walk::Ended(taken) => {
-                let left = GetLeft::new(self, taken.call.take().map(GetCall::<Abi>::new));
-                if get::hands_ended::<Abi>(taken, left.call.as_ref()) {
-                    self.deliveries
-                        .hand(|| get::hand_ended::<Abi>(taken, left.call.as_ref()));
-                }
-                // The callback its row left is dropped here, with no lock held.
-                drop(taken.callback.take());
-                Ok(left.made())
-            }
-            walk => Err(walk),
-        };
-        #[cfg(feature = "query")]
-        let mut walk = match walk {
-            Ok(call) => {
-                // A get retired while this call ran is let go of as its last call ends.
-                if let Some(call) = call {
-                    self.get_call_ended(call.end());
-                }
-                return 0;
-            }
-            Err(walk) => walk,
-        };
-        #[cfg(not(feature = "query"))]
-        let mut walk = walk;
-        // Every walk but a get's is handed its pinner's room.
-        let Some(calls) = calls else {
-            return 0;
-        };
         #[cfg(wz_hands_samples)]
         let mut reached: usize = 0;
         #[cfg(not(wz_hands_samples))]
@@ -473,6 +413,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .pinned_calls
             .fetch_add(reached, Ordering::Relaxed);
         reached
+    }
+
+    /// Make the call of a get's row `hand` carries, begun on it as the reply was admitted or the get
+    /// left the tables, with no lock held, and end it: a get retired while the call ran is let go of
+    /// as its last call ends. The one body of every get's call, whatever the source (a peer's reply,
+    /// the session's own answer, a token told to a snapshot, a get's end). It pins no row, so a reply
+    /// admitted inside another walk's call, whose room is full, reaches its get all the same. A
+    /// panic that unwinds out of the call leaves its end to `GetLeft`.
+    // Out of line, as `Self::call_pinned`: each source's frame holds its own read and no room of the
+    // call, and a subscriber's or a queryable's callback runs over none of it.
+    #[cfg(feature = "query")]
+    #[inline(never)]
+    pub(super) fn call_get(&self, hand: GetHand<'_, '_, Abi>) {
+        #[cfg(test)]
+        self.takes.hand_outs.fetch_add(1, Ordering::Relaxed);
+        // The call is ended at one place, so the let-go of its row under the lock is one body here
+        // whatever hand made it.
+        let made = match hand {
+            GetHand::Reply(reply, call) => {
+                let left = GetLeft::new(self, Some(call));
+                self.deliveries.hand(|| {
+                    if let Some(call) = &left.call {
+                        call.hand(reply);
+                    }
+                });
+                left.made()
+            }
+            GetHand::Ended(taken) => {
+                let left = GetLeft::new(self, taken.call.take().map(GetCall::<Abi>::new));
+                if get::hands_ended::<Abi>(taken, left.call.as_ref()) {
+                    self.deliveries
+                        .hand(|| get::hand_ended::<Abi>(taken, left.call.as_ref()));
+                }
+                // The callback its row left is dropped here, with no lock held.
+                drop(taken.callback.take());
+                left.made()
+            }
+        };
+        if let Some(call) = made {
+            self.get_call_ended(call.end());
+        }
     }
 
     /// Hand `sample` to the subscriber `row`, the record of the row `entity` a call was begun on,
@@ -601,11 +582,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 }
 
 /// One walk of the one hand-out: what it hands each call it makes, and what it pins the rows of the
-/// one table of entities after a full room by (`Session::pin_walk`), or, a get's, the call it
-/// carries itself and pins no row by. The record and the walk are the caller's, borrowed for as
-/// long as the hand-out runs.
-pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r, Abi: EngineCallbacks>
-{
+/// one table of entities after a full room by (`Session::pin_walk`). The record and the walk are
+/// the caller's, borrowed for as long as the hand-out runs.
+pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r> {
     /// A sample, for the subscribers `fan` reaches.
     #[cfg(wz_hands_samples)]
     Sample(
@@ -631,20 +610,15 @@ pub(super) enum Walk<#[cfg(wz_walks_records)] 'w, #[cfg(wz_walks_records)] 'r, A
     /// The verdict a matching listener is owed, for the one listener each pin finds owed one: the
     /// pin writes the verdict here as it begins the listener's call.
     Verdict(bool),
-    /// A reply its get's row admitted, for the call the admission began on that row.
-    #[cfg(feature = "query")]
+}
+
+/// What a get's row is handed by the call it carries (`Session::call_get`).
+#[cfg(feature = "query")]
+pub(super) enum GetHand<'w, 'r, Abi: EngineCallbacks> {
+    /// A reply the row admitted, for the call the admission began on it.
     Reply(&'w ReplyRef<'r>, GetCall<Abi>),
     /// A get an end of gets took out of the tables, handed what it held, then its timeout.
-    #[cfg(feature = "query")]
     Ended(&'w mut TakenGet<Abi>),
-    /// No get's walk in a build without gets: the ABI names no call of one, and no value of it is
-    /// ever made.
-    #[cfg(not(feature = "query"))]
-    #[expect(
-        dead_code,
-        reason = "names the ABI a get's walk carries, in a build of no get"
-    )]
-    Unbuilt(core::convert::Infallible, core::marker::PhantomData<Abi>),
 }
 
 /// What a history's walk ([`Walk::History`]) carries from one pin to the next: the subscriber it
