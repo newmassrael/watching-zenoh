@@ -6239,9 +6239,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 self.published.written(handle.place(), row);
             }
         }
-        if kind.judges_writes() {
-            self.declared_epoch = self.declared_epoch.wrapping_add(1);
-        }
+        self.declared_epoch = self
+            .declared_epoch
+            .wrapping_add(u64::from(kind.judges_writes()));
         Ok(Declared { handle, id, loan })
     }
 
@@ -6756,12 +6756,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         if let Some(retracted) = retracted.filter(|_| !keeps) {
             self.give_back_retracted(retracted);
         }
-        if kind == ListenerKind::Samples {
-            self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
-        }
-        if kind.judges_writes() {
-            self.declared_epoch = self.declared_epoch.wrapping_add(1);
-        }
+        self.subscriber_epoch = self
+            .subscriber_epoch
+            .wrapping_add(u64::from(kind == ListenerKind::Samples));
+        self.declared_epoch = self
+            .declared_epoch
+            .wrapping_add(u64::from(kind.judges_writes()));
         move_plans::<P>(&mut self.plan_epoch);
         // A listener is counted on its filter's row.
         if let Some(row) = listens.and_then(|(filter, _)| self.kept_write_filter_mut(filter)) {

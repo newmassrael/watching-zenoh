@@ -14295,7 +14295,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         beside: Option<KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
         #[cfg(wz_key_beside)]
-        if let Some(key) = beside {
+        if let Some(key) = Self::handed_beside(beside) {
             let (what, interest) = key.declaration();
             let written = what.written_as(self.declare_form()).in_interest(interest);
             let both = |out: &mut crate::tx_buf::Layout<'_>| {
@@ -14325,6 +14325,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let _ = beside;
         self.dispatch_network_message_at(DispatchStage::Fresh, message)
             .map(|_| ())
+    }
+
+    /// `beside` as a send reads it: none where the profile hands none
+    /// ([`SessionRuntime::KEYS_GO_BESIDE`]), so its senders compile no pair.
+    #[cfg(wz_key_beside)]
+    #[inline(always)]
+    fn handed_beside(beside: Option<KeyBeside<'_>>) -> Option<KeyBeside<'_>> {
+        debug_assert!(
+            R::KEYS_GO_BESIDE || beside.is_none(),
+            "a profile that hands none"
+        );
+        beside.filter(|_| R::KEYS_GO_BESIDE)
     }
 
     /// `key`'s message was sent: what the sends of a key expression's declaration and
@@ -14617,6 +14629,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         qos: crate::sample::QosLevel,
         beside: Option<KeyBeside<'_>>,
     ) -> Result<(), SendWireError> {
+        #[cfg(wz_key_beside)]
+        let beside = Self::handed_beside(beside);
         // A frame that carries a declaration is no more dropped than the declaration is.
         let qos = match beside {
             Some(_) => crate::declare_ext_qos::QOS_DECLARE,
@@ -17621,7 +17635,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             if !self.carries_interest(ask.sent()) {
                 // The key expression is the link's to be told whatever is asked on it.
                 #[cfg(wz_key_beside)]
-                if let Some(key) = beside {
+                if let Some(key) = Self::handed_beside(beside) {
                     self.send_key_alone(key)?;
                 }
                 return unsent(SendWireError::NotCarried);
