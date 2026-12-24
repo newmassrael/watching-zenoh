@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wz_capi_port::SessionDrive;
+use wz_session_core::driver_loop::RecordKind;
 use wz_session_core::WhatAmI;
 
 use super::peer_interests::{answering, answers_to, counted_subscriber, fenced};
@@ -208,7 +209,8 @@ fn a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed() {
     let quota = wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS;
     let filled = FILLED_FROM..FILLED_FROM + u64::try_from(quota).expect("a quota a u64 counts");
     each_seed(|seed| {
-        for (overtaken, handed) in [(0_usize, 0), (1, 0), (2, 1)] {
+        for (overtaken, read, handed) in [(0_usize, quota + 1, 0), (1, quota + 1, 0), (2, quota, 1)]
+        {
             let sim = Sim::new(seed);
             let (peer, engine, received) = answering_session(&sim);
             sent(&sim, &peer, current_only(HEAD, "demo/**"));
@@ -218,10 +220,14 @@ fn a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed() {
             sent(&sim, &peer, Command::AskSubscribers(LATE, "demo/late/**"));
             sim.overtake(STAND_IN_AT, overtaken);
             sent(&sim, &peer, Command::Push("demo/data", b"after"));
+            let entries = || {
+                engine.takes.record_entries[RecordKind::Interest as usize].load(Ordering::SeqCst)
+            };
+            let before = entries();
             read_while_its_place_is_held(&engine, quota + 3, || {
                 assert_eq!(
-                    received.load(Ordering::SeqCst),
-                    handed,
+                    (entries() - before, received.load(Ordering::SeqCst)),
+                    (read, handed),
                     "seed {seed:#x}, {overtaken} overtaken: the read stops where the rows hold \
                      their quota and an answer is owed, and only there"
                 );
