@@ -319,10 +319,10 @@ pub(crate) fn emit_none() -> String {
     [
         "// No file of profiles was named (`WZ_SESSION_PROFILES_FILE`): the build declares none.",
         "",
-        "use crate::policy_document::Profile;",
+        "use crate::profile_table::DeclaredProfile;",
         "",
         "/// Every profile the build declares: none.",
-        "pub const BUILD_PROFILES: [Profile; 0] = [];",
+        "pub const BUILD_PROFILES: [DeclaredProfile; 0] = [];",
         "",
     ]
     .join("\n")
@@ -373,7 +373,7 @@ pub(crate) fn emit(files: &[File], most: u64) -> Result<String, String> {
     } else if with_policies {
         out.push("use crate::policy::POLICIES;".to_string());
     }
-    let mut document = std::vec!["PolicySet", "Profile"];
+    let mut document = std::vec!["PolicySet"];
     if with_limits {
         document.insert(0, "LimitAt");
     }
@@ -384,7 +384,7 @@ pub(crate) fn emit(files: &[File], most: u64) -> Result<String, String> {
         "use crate::policy_document::{{{}}};",
         document.join(", ")
     ));
-    let mut table = std::vec!["names_a_core_profile"];
+    let mut table = std::vec!["names_a_core_profile", "DeclaredProfile"];
     if with_policies {
         table.extend(["check_statement", "StatementCheck"]);
     }
@@ -407,14 +407,14 @@ pub(crate) fn emit(files: &[File], most: u64) -> Result<String, String> {
     out.push(String::new());
     out.push("/// Every profile the build declares, in the order of its file.".to_string());
     out.push(format!(
-        "pub const BUILD_PROFILES: [Profile; {}] = [",
+        "pub const BUILD_PROFILES: [DeclaredProfile; {}] = [",
         rows.len()
     ));
     for row in rows {
         for line in row.help.trim().lines() {
             out.push(format!("    // {}", line.trim_end()).trim_end().to_string());
         }
-        out.push("    Profile {".to_string());
+        out.push("    DeclaredProfile {".to_string());
         out.push(format!("        id: {:?},", row.id));
         if row.policies.is_empty() && row.when_built.is_empty() {
             out.push("        statements: PolicySet::new(),".to_string());
@@ -873,7 +873,7 @@ reply-err-key = \"empty\"
     fn each_row_is_written_with_a_constant_check_of_each_statement_naming_the_row() {
         let rows = read(TWO).expect("the rows");
         let text = emit(&one("/tmp/profiles.toml", &rows), u64::from(u32::MAX)).expect("written");
-        assert!(text.contains("pub const BUILD_PROFILES: [Profile; 2] = ["));
+        assert!(text.contains("pub const BUILD_PROFILES: [DeclaredProfile; 2] = ["));
         assert!(text.contains(
             "        id: \"quiet-lantern\",\n        statements: PolicySet::declared(&[\n"
         ));
@@ -913,7 +913,7 @@ reply-err-key = \"empty\"
                 .expect("the rows");
         let text = emit(&one("f", &policies_only), u64::MAX).expect("written");
         assert!(!text.contains("LimitValue") && !text.contains("BUILD_PROFILE_LIMITS"));
-        assert!(emit_none().contains("pub const BUILD_PROFILES: [Profile; 0] = [];"));
+        assert!(emit_none().contains("pub const BUILD_PROFILES: [DeclaredProfile; 0] = [];"));
     }
 
     /// `[profile.when-built]` is read beside `[profile.policies]`, in the same form, and a row
@@ -1027,8 +1027,8 @@ reply-err-key = \"empty\"
         ));
         assert!(text.contains("use crate::policy::{POLICIES, STATABLE_POLICY_NAMES};\n"));
         assert!(text.contains(
-            "use crate::profile_table::{StatementCheck, WhenBuiltCheck, check_statement, \
-             check_when_built, names_a_core_profile, not_built, not_built_count};\n"
+            "use crate::profile_table::{DeclaredProfile, StatementCheck, WhenBuiltCheck, \
+             check_statement, check_when_built, names_a_core_profile, not_built, not_built_count};\n"
         ));
         let plain = emit(&one("f", &read(TWO).expect("the rows")), u64::MAX).expect("written");
         assert!(!plain.contains("STATABLE_POLICY_NAMES"));

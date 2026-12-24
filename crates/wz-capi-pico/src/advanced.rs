@@ -71,7 +71,7 @@ use crate::advanced_block::{AdvPubKept, Block, BlockOptions};
 use crate::door_links::DoorRetry;
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::{declared_of, keyexpr_str, DeclaredKeyexpr};
-use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::pubsub::{
     z_closure_drop_callback_t, z_moved_closure_sample_t, z_owned_closure_sample_t,
     z_owned_subscriber_t, CClosure, WriteOf, WriteSource,
@@ -176,8 +176,7 @@ const CACHE_SET: &[Preset] = &[
 ];
 
 /// The defaults [`ze_advanced_publisher_cache_options_default`] writes.
-static CACHE_DEFAULTS: Defaults =
-    Defaults::of::<ze_advanced_publisher_cache_options_t>(image!(CACHE_SET));
+const CACHE_DEFAULTS: Defaults = defaults!(ze_advanced_publisher_cache_options_t, CACHE_SET);
 
 /// Fill default cache options (pico `ze_advanced_publisher_cache_options_default`,
 /// `src/api/advanced_publisher.c:101-108`). Note `is_enabled = true` HERE and
@@ -189,7 +188,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_cache_options_default(
     options: *mut ze_advanced_publisher_cache_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &CACHE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), CACHE_DEFAULTS) };
 }
 
 /// What `ze_advanced_publisher_sample_miss_detection_options_t` holds at its default beside zeroes: enabled, no heartbeat.
@@ -199,8 +198,10 @@ const SAMPLE_MISS_SET: &[Preset] = &[
 ];
 
 /// The defaults [`ze_advanced_publisher_sample_miss_detection_options_default`] writes.
-static SAMPLE_MISS_DEFAULTS: Defaults =
-    Defaults::of::<ze_advanced_publisher_sample_miss_detection_options_t>(image!(SAMPLE_MISS_SET));
+const SAMPLE_MISS_DEFAULTS: Defaults = defaults!(
+    ze_advanced_publisher_sample_miss_detection_options_t,
+    SAMPLE_MISS_SET
+);
 
 /// Fill default sample-miss-detection options
 /// (pico `..._sample_miss_detection_options_default`, `advanced_publisher.c:110-115`).
@@ -209,12 +210,13 @@ pub unsafe extern "C" fn ze_advanced_publisher_sample_miss_detection_options_def
     options: *mut ze_advanced_publisher_sample_miss_detection_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &SAMPLE_MISS_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), SAMPLE_MISS_DEFAULTS) };
 }
 
 /// The defaults [`ze_advanced_publisher_options_default`] writes: each embedded block as its own
 /// default writes it, then both sub-option blocks disabled.
-static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<ze_advanced_publisher_options_t>(image!(
+const PUBLISHER_DEFAULTS: Defaults = defaults!(
+    ze_advanced_publisher_options_t,
     within [
         (
             core::mem::offset_of!(ze_advanced_publisher_options_t, publisher_options),
@@ -233,7 +235,7 @@ static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<ze_advanced_publisher_optio
         preset!(ze_advanced_publisher_options_t, cache.is_enabled: bool = false),
         preset!(ze_advanced_publisher_options_t, sample_miss_detection.is_enabled: bool = false),
     ]
-));
+);
 
 /// Fill default advanced-publisher options
 /// (pico `ze_advanced_publisher_options_default`, `advanced_publisher.c:117-125`).
@@ -246,18 +248,19 @@ pub unsafe extern "C" fn ze_advanced_publisher_options_default(
     options: *mut ze_advanced_publisher_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_DEFAULTS) };
 }
 
 /// The defaults [`ze_advanced_publisher_put_options_default`] writes: its put options as their
 /// own default writes them.
-static PUT_DEFAULTS: Defaults = Defaults::of::<ze_advanced_publisher_put_options_t>(image!(
+const PUT_DEFAULTS: Defaults = defaults!(
+    ze_advanced_publisher_put_options_t,
     within[(
         core::mem::offset_of!(ze_advanced_publisher_put_options_t, put_options),
         crate::pubsub::PUBLISHER_PUT_SET,
     )],
     &[]
-));
+);
 
 /// Fill default advanced-publisher put options.
 #[no_mangle]
@@ -265,11 +268,11 @@ pub unsafe extern "C" fn ze_advanced_publisher_put_options_default(
     options: *mut ze_advanced_publisher_put_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUT_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUT_DEFAULTS) };
 }
 
 /// The defaults [`ze_advanced_publisher_delete_options_default`] writes: null stamps.
-static DELETE_DEFAULTS: Defaults = Defaults::of::<ze_advanced_publisher_delete_options_t>(&[]);
+const DELETE_DEFAULTS: Defaults = defaults!(ze_advanced_publisher_delete_options_t);
 
 /// Fill default advanced-publisher delete options.
 #[no_mangle]
@@ -277,7 +280,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_delete_options_default(
     options: *mut ze_advanced_publisher_delete_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &DELETE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), DELETE_DEFAULTS) };
 }
 
 /// The bytes of an advanced publisher's or subscriber's owned block whose 64-bit measurement is
@@ -861,8 +864,7 @@ const HISTORY_SET: &[Preset] =
     &[preset!(ze_advanced_subscriber_history_options_t, is_enabled: bool = true)];
 
 /// The defaults [`ze_advanced_subscriber_history_options_default`] writes.
-static HISTORY_DEFAULTS: Defaults =
-    Defaults::of::<ze_advanced_subscriber_history_options_t>(image!(HISTORY_SET));
+const HISTORY_DEFAULTS: Defaults = defaults!(ze_advanced_subscriber_history_options_t, HISTORY_SET);
 
 /// Fill default history options (pico
 /// `ze_advanced_subscriber_history_options_default`, `advanced_subscriber.c:1956`).
@@ -871,7 +873,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_history_options_default(
     options: *mut ze_advanced_subscriber_history_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &HISTORY_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), HISTORY_DEFAULTS) };
 }
 
 /// What `ze_advanced_subscriber_last_sample_miss_detection_options_t` holds at its default beside zeroes: enabled.
@@ -880,9 +882,10 @@ const LAST_SAMPLE_MISS_SET: &[Preset] = &[
 ];
 
 /// The defaults [`ze_advanced_subscriber_last_sample_miss_detection_options_default`] writes.
-static LAST_SAMPLE_MISS_DEFAULTS: Defaults = Defaults::of::<
+const LAST_SAMPLE_MISS_DEFAULTS: Defaults = defaults!(
     ze_advanced_subscriber_last_sample_miss_detection_options_t,
->(image!(LAST_SAMPLE_MISS_SET));
+    LAST_SAMPLE_MISS_SET
+);
 
 /// Fill default last-sample-miss-detection options
 /// (`advanced_subscriber.c:1963-1966`).
@@ -891,7 +894,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_last_sample_miss_detection_optio
     options: *mut ze_advanced_subscriber_last_sample_miss_detection_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &LAST_SAMPLE_MISS_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), LAST_SAMPLE_MISS_DEFAULTS) };
 }
 
 /// What `ze_advanced_subscriber_recovery_options_t` holds at its default over its last-sample block's own default: enabled, and
@@ -902,17 +905,17 @@ const RECOVERY_SET: &[Preset] = &[
 ];
 
 /// The defaults [`ze_advanced_subscriber_recovery_options_default`] writes.
-static RECOVERY_DEFAULTS: Defaults =
-    Defaults::of::<ze_advanced_subscriber_recovery_options_t>(image!(
-        within[(
-            core::mem::offset_of!(
-                ze_advanced_subscriber_recovery_options_t,
-                last_sample_miss_detection
-            ),
-            LAST_SAMPLE_MISS_SET,
-        )],
-        RECOVERY_SET
-    ));
+const RECOVERY_DEFAULTS: Defaults = defaults!(
+    ze_advanced_subscriber_recovery_options_t,
+    within[(
+        core::mem::offset_of!(
+            ze_advanced_subscriber_recovery_options_t,
+            last_sample_miss_detection
+        ),
+        LAST_SAMPLE_MISS_SET,
+    )],
+    RECOVERY_SET
+);
 
 /// Fill default recovery options (`advanced_subscriber.c:1968-1972`). Note the
 /// same fill-then-clear shape the publisher options use: the nested
@@ -922,12 +925,13 @@ pub unsafe extern "C" fn ze_advanced_subscriber_recovery_options_default(
     options: *mut ze_advanced_subscriber_recovery_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &RECOVERY_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), RECOVERY_DEFAULTS) };
 }
 
 /// The defaults [`ze_advanced_subscriber_options_default`] writes: each embedded block as its own
 /// default writes it, then the history and the recovery disabled.
-static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<ze_advanced_subscriber_options_t>(image!(
+const SUBSCRIBER_DEFAULTS: Defaults = defaults!(
+    ze_advanced_subscriber_options_t,
     within [
         (
             core::mem::offset_of!(ze_advanced_subscriber_options_t, history),
@@ -949,7 +953,7 @@ static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<ze_advanced_subscriber_opt
         preset!(ze_advanced_subscriber_options_t, history.is_enabled: bool = false),
         preset!(ze_advanced_subscriber_options_t, recovery.is_enabled: bool = false),
     ]
-));
+);
 
 /// Fill default advanced-subscriber options (`advanced_subscriber.c:1975-1987`).
 #[no_mangle]
@@ -957,7 +961,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_options_default(
     options: *mut ze_advanced_subscriber_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &SUBSCRIBER_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), SUBSCRIBER_DEFAULTS) };
 }
 
 #[cfg(test)]
@@ -995,12 +999,12 @@ mod option_default_tests {
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            let got = defaulted(&CACHE_DEFAULTS, |at| {
+            let got = defaulted(CACHE_DEFAULTS, |at| {
                 ze_advanced_publisher_cache_options_default(at.cast());
             });
             assert_eq!(got, zeroed_with(cache), "an enabled cache of one sample");
 
-            let got = defaulted(&SAMPLE_MISS_DEFAULTS, |at| {
+            let got = defaulted(SAMPLE_MISS_DEFAULTS, |at| {
                 ze_advanced_publisher_sample_miss_detection_options_default(at.cast());
             });
             assert_eq!(
@@ -1025,30 +1029,30 @@ mod option_default_tests {
                 miss(&mut want.sample_miss_detection);
                 want.sample_miss_detection.is_enabled = false;
             });
-            let got = defaulted(&PUBLISHER_DEFAULTS, |at| {
+            let got = defaulted(PUBLISHER_DEFAULTS, |at| {
                 ze_advanced_publisher_options_default(at.cast());
             });
             assert_eq!(got, want, "the blocks as their defaults, disabled");
 
             let zero = |bytes: std::vec::Vec<u8>| bytes.iter().all(|byte| *byte == 0);
-            assert!(zero(defaulted(&PUT_DEFAULTS, |at| {
+            assert!(zero(defaulted(PUT_DEFAULTS, |at| {
                 ze_advanced_publisher_put_options_default(at.cast());
             })));
-            assert!(zero(defaulted(&DELETE_DEFAULTS, |at| {
+            assert!(zero(defaulted(DELETE_DEFAULTS, |at| {
                 ze_advanced_publisher_delete_options_default(at.cast());
             })));
 
-            let got = defaulted(&HISTORY_DEFAULTS, |at| {
+            let got = defaulted(HISTORY_DEFAULTS, |at| {
                 ze_advanced_subscriber_history_options_default(at.cast());
             });
             assert_eq!(got, zeroed_with(history), "an enabled history");
 
-            let got = defaulted(&LAST_SAMPLE_MISS_DEFAULTS, |at| {
+            let got = defaulted(LAST_SAMPLE_MISS_DEFAULTS, |at| {
                 ze_advanced_subscriber_last_sample_miss_detection_options_default(at.cast());
             });
             assert_eq!(got, zeroed_with(last), "an enabled last-sample detection");
 
-            let got = defaulted(&RECOVERY_DEFAULTS, |at| {
+            let got = defaulted(RECOVERY_DEFAULTS, |at| {
                 ze_advanced_subscriber_recovery_options_default(at.cast());
             });
             assert_eq!(
@@ -1063,7 +1067,7 @@ mod option_default_tests {
                 recovery(&mut want.recovery);
                 want.recovery.is_enabled = false;
             });
-            let got = defaulted(&SUBSCRIBER_DEFAULTS, |at| {
+            let got = defaulted(SUBSCRIBER_DEFAULTS, |at| {
                 ze_advanced_subscriber_options_default(at.cast());
             });
             assert_eq!(got, want, "every block disabled");

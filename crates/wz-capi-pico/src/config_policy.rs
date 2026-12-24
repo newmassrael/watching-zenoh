@@ -1974,7 +1974,7 @@ mod tests {
                 continue;
             }
             let mut config = Config::new();
-            assert_eq!(config.profile(profile.id), Z_OK, "{}", profile.id);
+            assert_eq!(config.profile(profile.id()), Z_OK, "{}", profile.id());
             let (policy, limits) = opened(&mut config);
             let expected = |limit: &str| {
                 row.iter()
@@ -1992,7 +1992,7 @@ mod tests {
                     Some(entry.value_in(&limits)),
                     expected(entry.id()),
                     "{}: {}",
-                    profile.id,
+                    profile.id(),
                     entry.id()
                 );
             }
@@ -2001,14 +2001,14 @@ mod tests {
                 pace.is_some(),
                 policy.declaration_sync_pacing(),
                 "{}",
-                profile.id
+                profile.id()
             );
             if let Some(pace) = pace {
                 assert_eq!(
                     Some(LimitValue::Integer(pace.burst())),
                     expected("DECLARATION_SYNC_BURST_MESSAGES"),
                     "{}",
-                    profile.id
+                    profile.id()
                 );
                 assert_eq!(
                     usize::try_from(pace.interval_ms())
@@ -2016,7 +2016,7 @@ mod tests {
                         .map(LimitValue::Integer),
                     expected("DECLARATION_SYNC_INTERVAL_MS"),
                     "{}",
-                    profile.id
+                    profile.id()
                 );
             }
         }
@@ -2274,7 +2274,7 @@ mod tests {
                 .collect();
             format!(
                 "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} e2e {}",
-                rows.profile.map(|profile| profile.id),
+                rows.profile.map(|profile| profile.id()),
                 statements,
                 limits,
                 rows.transport,
@@ -3444,7 +3444,7 @@ mod tests {
             .chain(
                 wz_session_core::policy::PROFILES
                     .iter()
-                    .map(|profile| profile.id),
+                    .map(wz_session_core::policy_document::Profile::id),
             )
             .chain(policies)
             .chain(SESSION_LIMITS.iter().map(|entry| entry.id()))
