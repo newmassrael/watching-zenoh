@@ -2040,12 +2040,14 @@ fn a_listener_that_dials_nothing_reads_its_clients_face_alone() {
 #[cfg(wz_on_use)]
 #[test]
 fn an_on_use_listener_makes_its_first_row_at_its_first_client() {
-    let sim = Sim::new(SEEDS[0]);
-    let (listener, endpoint) = world_listening(&sim, |_| {});
-    assert_eq!(listener.faces_made(), 0, "no row at the open");
-    let _client = world_client(&sim, &endpoint, 3, 0xc1);
-    sim.turns_until("the client's face", || listener.faces_up() == 1);
-    assert_eq!(listener.faces_made(), 1, "CONTROL: the client's row");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = world_listening(&sim, |_| {});
+        assert_eq!(listener.faces_made(), 0, "no row at the open");
+        let _client = world_client(&sim, &endpoint, 3, 0xc1);
+        sim.turns_until("the client's face", || listener.faces_up() == 1);
+        assert_eq!(listener.faces_made(), 1, "CONTROL: the client's row");
+    });
 }
 
 /// A listener's reads of a client's puts, each found by the read's wait and read by the face's
