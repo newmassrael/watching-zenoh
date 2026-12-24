@@ -756,13 +756,11 @@ class Built:
 class Verdict(NamedTuple):
     #: each filter that names nothing, and each whose every test is out of its leg's build
     findings: list[str]
-    #: the leg and the filter of each finding, in their order
-    stale: list[tuple[Leg, str]]
     #: the number of filters read
     read: int
     #: the number of filters the shell computes
     computed: int
-    #: the number of legs whose tests all ask for a feature, and whose build's features are not read
+    #: the number of legs read without the features of their build
     unbuilt: int
     #: (package, test, the least it asks) of each test only a feature build compiles that no leg selects
     unclaimed: list[tuple[str, str, str]]
@@ -925,13 +923,9 @@ def moved_packages(base, tip) -> frozenset[str] | None:
 def findings(tree, only: frozenset[str] | None = None, run: Run = in_turn) -> Verdict:
     """The verdict of `tree`, of the packages `only` names where it names any, its parts read by `run`."""
     dirs = package_dirs(tree)
-    legs, unread = every_leg(tree, dirs)
-    return judge(tree, dirs, Built(tree), legs, unread)
-
-
-def judge(tree, dirs: dict[str, list[str]], built: Built, legs: Iterable[Leg], unread: int) -> Verdict:
+    guarded, unread = guarded_legs(tree)
+    built = Built(tree)
     out: list[str] = []
-    stale: list[tuple[Leg, str]] = []
     read = unbuilt = 0
     names: dict[tuple[str, frozenset[str] | None], Names] = {}
     texts = Texts()
@@ -946,7 +940,6 @@ def judge(tree, dirs: dict[str, list[str]], built: Built, legs: Iterable[Leg], u
             continue
         if leg.package not in dirs:
             out.append(f"{leg.where}: its package {leg.package} is no package of the tree")
-            stale.append((leg, ""))
             continue
         key = (leg.package, leg.targets)
         if key not in names:
@@ -958,7 +951,6 @@ def judge(tree, dirs: dict[str, list[str]], built: Built, legs: Iterable[Leg], u
             selected = set(names[key].selected(filt, leg.exact))
             if any(features is None or lane_graph._needs_met(_asked(asks), features) for asks in selected):
                 continue
-            stale.append((leg, filt))
             how = "exactly " if leg.exact else ""
             of = "every target" if leg.targets is None else ", ".join(sorted(leg.targets))
             if not selected:
