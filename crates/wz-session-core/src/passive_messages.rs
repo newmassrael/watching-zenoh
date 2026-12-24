@@ -1955,10 +1955,10 @@ impl MessageList {
     /// [`Self::body_bytes`] is lower after every other call. The answer is zeroes
     /// also where what went was no row's own: the copy of a message whose pieces
     /// are counted at their rows, or a unit with no body in it.
-    pub fn let_go_oldest_body(&mut self, source: &dyn UnitBytes) -> LetGo {
+    pub fn let_go_oldest_body(&mut self, source: &dyn UnitBytes) -> LetGoBodies {
         let first_produced = self.first_produced();
         match self.find_oldest_body() {
-            None => LetGo::default(),
+            None => LetGoBodies::default(),
             Some((_, OldestBody::Whole(row))) => self.let_go_whole(row),
             Some((_, oldest)) => {
                 if let OldestBody::Unit(unit) = oldest {
@@ -1966,7 +1966,7 @@ impl MessageList {
                     self.detach_chains(rows, true, source);
                 }
                 match &mut self.rows {
-                    Store::Held(_) => LetGo::default(),
+                    Store::Held(_) => LetGoBodies::default(),
                     Store::Indexed(index) => index.let_go(first_produced, oldest, source),
                 }
             }
@@ -1990,7 +1990,7 @@ impl MessageList {
 
     /// Let go of the body of `row`, kept as a decoded frame, and of the bytes of
     /// the unit it was read from where the list keeps those.
-    fn let_go_whole(&mut self, row: u64) -> LetGo {
+    fn let_go_whole(&mut self, row: u64) -> LetGoBodies {
         let mut went = self.whole_bodies.remove(&row).map_or(0, |body| body.bytes);
         let unit = self
             .whole_units
@@ -2010,7 +2010,7 @@ impl MessageList {
                 .get_mut(&row)
                 .map_or(0, PassiveFrame::let_go_of_body)
         });
-        LetGo::one(content)
+        LetGoBodies::one(content)
     }
 
     /// The list as a reader reads it, with `source` the bytes of the messages
@@ -2044,7 +2044,7 @@ pub struct StreamedUnit {
 /// What letting go of a body took ([`MessageList::let_go_oldest_body`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[must_use = "a body let go must be counted, or its reader is told less than was lost"]
-pub struct LetGo {
+pub struct LetGoBodies {
     /// Rows whose content went.
     pub bodies: u64,
     /// Bytes of content that went. The pieces of a message joined out of several
@@ -2053,7 +2053,7 @@ pub struct LetGo {
     pub bytes: u64,
 }
 
-impl LetGo {
+impl LetGoBodies {
     /// One body of `bytes`, or none at all.
     fn one(bytes: u64) -> Self {
         Self {
@@ -3696,27 +3696,37 @@ impl Index {
     /// Let go of `oldest`, which [`Self::oldest_body`] named: see
     /// [`MessageList::let_go_oldest_body`]. The messages read from the unit's
     /// fragments were detached from it.
-    fn let_go(&mut self, first_produced: u64, oldest: OldestBody, source: &dyn UnitBytes) -> LetGo {
+    fn let_go(
+        &mut self,
+        first_produced: u64,
+        oldest: OldestBody,
+        source: &dyn UnitBytes,
+    ) -> LetGoBodies {
         match oldest {
-            OldestBody::Whole(_) => LetGo::default(),
+            OldestBody::Whole(_) => LetGoBodies::default(),
             OldestBody::Unit(unit) => self.let_go_unit(first_produced, unit, source),
             #[cfg(feature = "reassembly")]
             OldestBody::Joined(row) => {
                 self.detach(row, first_produced, true, source);
-                LetGo::default()
+                LetGoBodies::default()
             }
         }
     }
 
     /// Let go of the bodies of the unit at `unit` ([`UnitRow::unit_key`]), whose
     /// bytes the index holds, and keep the rest of it.
-    fn let_go_unit(&mut self, first_produced: u64, unit: u64, source: &dyn UnitBytes) -> LetGo {
+    fn let_go_unit(
+        &mut self,
+        first_produced: u64,
+        unit: u64,
+        source: &dyn UnitBytes,
+    ) -> LetGoBodies {
         // A discard can have taken the first of the unit's rows.
         let from = unit.max(first_produced);
         let Some(Entry::Unit(row)) = self.entry_at(from, first_produced) else {
             // No row reads it.
             self.release_unit_bytes(None, unit);
-            return LetGo::default();
+            return LetGoBodies::default();
         };
         let position = usize::try_from(from.saturating_sub(first_produced)).unwrap_or(usize::MAX);
         let read = self.read_unit(row, position, first_produced, source, Reading::Whole);
@@ -3731,7 +3741,7 @@ impl Index {
         }
         let Ok(mut read) = read else {
             // The unit never read again: its rows are refused, as they were.
-            return LetGo::one(u64::from(row.wire_len));
+            return LetGoBodies::one(u64::from(row.wire_len));
         };
         if let Some(skeleton) = skeleton {
             self.skeletons.insert(unit, skeleton);
@@ -3753,7 +3763,7 @@ impl Index {
                 });
             if let Some(again) = again {
                 return again.frames.iter().skip(again.cut).fold(
-                    LetGo::default(),
+                    LetGoBodies::default(),
                     |mut went, frame| {
                         // Not the frame's own [`Body`]: a joined message's bytes
                         // are its pieces'.
@@ -3762,7 +3772,7 @@ impl Index {
                             .frames
                             .get(frame.batch_index.saturating_add(1))
                             .map_or(usize::MAX, |next| next.unit_offset);
-                        went.absorb(LetGo::one(
+                        went.absorb(LetGoBodies::one(
                             self.skeletons
                                 .get(&unit)
                                 .map_or(0, |skeleton| skeleton.let_go_in(start..end)),
@@ -3776,13 +3786,13 @@ impl Index {
         // What is left without its bodies does not read as it did (a message no
         // walk names, bytes a codec refused for what they said): the rows stay as
         // the frames they read as, less what they carried.
-        let mut went = LetGo::default();
+        let mut went = LetGoBodies::default();
         for at in rows {
             let Some(mut frame) = read.take(at) else {
                 break;
             };
             let key = first_produced.saturating_add(at as u64);
-            went.absorb(LetGo::one(frame.let_go_of_body()));
+            went.absorb(LetGoBodies::one(frame.let_go_of_body()));
             self.entries.hold(at);
             self.sparse.remove(&key);
             #[cfg(feature = "reassembly")]
@@ -6759,7 +6769,7 @@ mod tests {
                     "{door:?}: each unit's bytes once, and no joined message"
                 );
                 assert_rows(&list, &kept, &Gone(0));
-                let mut went = LetGo::default();
+                let mut went = LetGoBodies::default();
                 let mut packets = Vec::new();
                 while let Some(packet) = list.oldest_body() {
                     let before = list.body_bytes();

@@ -37,8 +37,8 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 408
-bytes = 239770
+items = 411
+bytes = 242656
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -3481,20 +3481,6 @@ register = []
 why = "one compound name in 2 crates, 0 member(s) in common"
 
 [[type_twin]]
-key = "name:StartWindow"
-count = 2
-bytes = 268
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-coop/src/start_window.rs:24",
-  "crates/wz-capi-core/src/drive.rs:3013",
-]
-source = ""
-register = []
-why = "one compound name in 2 crates, 0 member(s) in common"
-
-[[type_twin]]
 key = "name:StorageManagerError"
 count = 2
 bytes = 593
@@ -6100,6 +6086,55 @@ source = ""
 register = []
 why = "6 members, the same set, in 2 crates"
 
+[[type_twin]]
+key = "name:ClosedWatch"
+count = 2
+bytes = 163
+sites = [
+  "crates/wz-capi-c/src/transfer_endpoint.rs:150",
+  "crates/wz-capi-pico/src/transfer_endpoint.rs:178",
+]
+source = ""
+register = []
+why = "the doors of zenoh-pico's library may be built apart and watch through its listener; zenoh-c's watch the engine, its listener being unstable API"
+
+[[type_twin]]
+key = "name:z_loaned_subscriber_t"
+count = 2
+bytes = 176
+sites = [
+  "crates/wz-capi-pico-ext/src/core_view.rs:437",
+  "crates/wz-capi-pico/src/pubsub.rs:3069",
+]
+source = "crates/wz-capi-pico/src/pubsub.rs"
+register = []
+why = "one compound name in 2 crates, 0 member(s) in common"
+
+[[type_twin]]
+key = "name:zext_after_answer_t"
+count = 2
+bytes = 392
+sites = [
+  "crates/wz-capi-pico-ext/src/core_view.rs:258",
+  "crates/wz-capi-pico/src/ext_interface.rs:423",
+]
+source = "crates/wz-capi-pico/src/ext_interface.rs"
+register = []
+why = "one compound name in 2 crates, 5 member(s) in common"
+
+[[type_twin]]
+key = "name:StartWindow"
+count = 3
+bytes = 616
+sites = [
+  "crates/wz-ap-demo/src/runner.rs:757",
+  "crates/wz-capi-coop/src/start_window.rs:23",
+  "crates/wz-capi-core/src/drive.rs:2992",
+]
+source = ""
+register = []
+why = "one compound name in 3 crates, 0 member(s) in common: the window as each engine waits it"
+
 # ---- second_form ----
 #
 # Red and kept, with the commits that made them (255 to 256 accepted on them):
@@ -6109,8 +6144,8 @@ why = "6 members, the same set, in 2 crates"
 #   go: the struct is the ABI, the levels are the core's.
 
 [totals.second_form]
-items = 239
-bytes = 340374
+items = 238
+bytes = 339908
 
 [[second_form]]
 key = "form:wz-ext-pubsub::advanced_subscriber::state::Outlet~wz-ext-pubsub::advanced_subscriber::state::State"
@@ -6181,20 +6216,6 @@ sites = [
 source = "crates/wz-session-core/src/slot_map.rs"
 register = []
 why = "3 field(s) copied by into_raw, into_vacant, raw"
-
-[[second_form]]
-key = "form:wz-session-core::slot_map::SlotsAt~wz-session-core::slot_map::SpanCols"
-count = 2
-bytes = 307
-linked = { api = 284, client = 284, peer = 284 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-session-core/src/slot_map.rs:1582",
-  "crates/wz-session-core/src/slot_map.rs:1809",
-]
-source = "crates/wz-session-core/src/slot_map.rs"
-register = []
-why = "3 field(s) copied by place"
 
 [[second_form]]
 key = "form:wz-runtime-coop::once_rows::BlockRows~wz-runtime-coop::once_rows::UnmadeBlockRows"
@@ -7139,20 +7160,6 @@ sites = [
 source = "crates/wz-capi-pico/src/config_plan.rs"
 register = []
 why = "3 field(s) copied by violated"
-
-[[second_form]]
-key = "form:wz-capi-pico::config_policy::DocumentRows~wz-session-core::policy_document::DocumentLayers"
-count = 2
-bytes = 674
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-pico/src/config_policy.rs:463",
-  "crates/wz-session-core/src/policy_document.rs:1834",
-]
-source = "crates/wz-capi-pico/src/config_policy.rs"
-register = []
-why = "3 field(s) copied by layers"
 
 [[second_form]]
 key = "form:wz-capi-pico::entropy::ProgramEntropy~wz-capi-pico::entropy::zext_entropy_t"
@@ -9053,18 +9060,6 @@ register = ["LO-2", "WW-E"]
 why = "3 field(s) copied by row"
 
 [[second_form]]
-key = "form:wz-session-core::session_tables::GetSlot~wz-session-core::session_tables::get_row::GetRow"
-count = 2
-bytes = 2149
-sites = [
-  "crates/wz-session-core/src/session_tables.rs:4389",
-  "crates/wz-session-core/src/session_tables/get_row.rs:145",
-]
-source = "crates/wz-session-core/src/session_tables.rs"
-register = ["ONE-query-end-1"]
-why = "7 field(s) copied by fill"
-
-[[second_form]]
 key = "form:wz-session-core::session_tables::KeyexprFacts~wz-session-core::session_tables::KeyexprHead"
 count = 2
 bytes = 1001
@@ -9602,11 +9597,35 @@ source = "crates/wz-zenoh/src/api/session.rs"
 register = ["GO-1", "OL-3a", "ONE-query-answer-1", "ONE-query-own-1", "one-read"]
 why = "4 field(s) copied by asked_of"
 
+[[second_form]]
+key = "form:wz-capi-pico::get::Moved~wz-capi-pico::get::MovedAt"
+count = 2
+bytes = 469
+sites = [
+  "crates/wz-capi-pico/src/get.rs:1053",
+  "crates/wz-capi-pico/src/get.rs:1311",
+]
+source = "crates/wz-capi-pico/src/get.rs"
+register = []
+why = "4 field(s) copied by taken: where the options hold each value, and the value taken out of them"
+
+[[second_form]]
+key = "form:wz-session-core::reply_stage::ReplyParts~wz-session-core::reply_stage::WireReply"
+count = 2
+bytes = 691
+sites = [
+  "crates/wz-session-core/src/reply_stage.rs:228",
+  "crates/wz-session-core/src/reply_stage.rs:293",
+]
+source = "crates/wz-session-core/src/reply_stage.rs"
+register = []
+why = "3 field(s) copied by whole: a reply's parts, and the three the wire's form may state otherwise"
+
 # ---- value_table ----
 
 [totals.value_table]
-items = 121
-bytes = 16105
+items = 117
+bytes = 15097
 
 [[value_table]]
 key = "table:wz-session-core::ext_chain_role::ExtChainRole"
@@ -10204,21 +10223,6 @@ register = []
 why = "one name and one value in 2 files"
 
 [[value_table]]
-key = "const:OPEN_WAIT_US=10000000"
-count = 3
-bytes = 62
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-runtime-coop/src/serial_link/links.rs:53",
-  "crates/wz-runtime-coop/src/unixpipe_link.rs:62",
-  "crates/wz-runtime-coop/src/ws_link/handshake.rs:24",
-]
-source = ""
-register = []
-why = "one name and one value in 3 files"
-
-[[value_table]]
 key = "const:OPT_G=16"
 count = 2
 bytes = 17
@@ -10457,20 +10461,6 @@ register = []
 why = "one name and one value in 2 files"
 
 [[value_table]]
-key = "const:TIMESTAMP_ZID_MAX=16"
-count = 2
-bytes = 30
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-session-core/src/lent_push.rs:510",
-  "crates/wz-session-core/src/lent_response.rs:375",
-]
-source = ""
-register = []
-why = "one name and one value in 2 files"
-
-[[value_table]]
 key = "const:T_MID_FRAGMENT=6"
 count = 2
 bytes = 26
@@ -10555,7 +10545,7 @@ register = []
 why = "one name and one value in 2 files"
 
 [[value_table]]
-key = "const:ZEXT_INTERFACE_MINOR=9"
+key = "const:ZEXT_INTERFACE_MINOR=11"
 count = 2
 bytes = 30
 linked = { api = 0, client = 0, peer = 0 }
@@ -10785,20 +10775,6 @@ register = []
 why = "one list of literals in 2 files"
 
 [[value_table]]
-key = "list:MODES=MODE_TABLE_FIELDS"
-count = 2
-bytes = 48
-linked = { api = 0, client = 0, peer = 0 }
-images = []
-sites = [
-  "crates/wz-capi-pico/src/config_members.rs:59",
-  "crates/wz-open-plan/src/zenoh_config.rs:5504",
-]
-source = "crates/wz-open-plan/src/zenoh_config.rs"
-register = []
-why = "one list of literals in 2 files"
-
-[[value_table]]
 key = "list:PIPE_INVITATION"
 count = 2
 bytes = 52
@@ -10825,21 +10801,6 @@ sites = [
 source = "crates/wz-session-core/src/dissect.rs"
 register = []
 why = "one list of literals in 2 files"
-
-[[value_table]]
-key = "table:crates/wz-capi-c/src/app_transport.rs#WZ_CAPI_C_LINK_CAUSE"
-count = 3
-bytes = 869
-linked = { api = 0, client = 0, peer = 0 }
-images = ["api", "client", "peer"]
-sites = [
-  "crates/wz-capi-c/src/app_transport.rs:174",
-  "crates/wz-capi-pico/src/link_cause.rs:58",
-  "crates/wz-link-cause/src/lib.rs:28",
-]
-source = "crates/wz-link-cause/src/lib.rs"
-register = []
-why = "one list of codes, 7 or more of one name and value, in 3 places"
 
 [[value_table]]
 key = "table:crates/wz-capi-c/src/config_surface.rs#WZ_CAPI_C_CONFIG"
