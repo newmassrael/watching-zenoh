@@ -24,7 +24,9 @@ before submission: nothing of them has to wait for the integrator.
      no conflict: the integrator takes main's copy and derives it again. A row table of the notes
      (`doc_rows.CLOSED`) whose merged copy carries an id finding (`doc_rows.made_findings`) its
      first parent does not, a name each side gave a row of its own at two places above all, is a
-     conflict too: git merges those rows cleanly, and doc_rows leaves them to the merged tree;
+     conflict too: git merges those rows cleanly, and doc_rows leaves them to the merged tree. So is a
+     cargo manifest the merge leaves unread where its first parent's was read (`_manifests_made`): a
+     dependency each side added at a place of its own is there twice, and cargo builds nothing of the tree;
   2. the queue: the open items ahead that change a path the item changes, in the queue's order, are
      merged one by one onto the tip the ones before them made (an item that conflicts there would be
      returned, and is left out and named), and the item is merged onto the tip the last one made. An
@@ -110,6 +112,8 @@ judges the same before it submits.
                                     [--ledger-only] [--base <rev>]
       the commit (HEAD) against origin/main (or `<rev>`: land.sh names main's tip it fetched, since
       its fetch moves no remote-tracking ref) and the queue's open items
+  python3 scripts/lib/land_preflight.py --ahead [--bx <path>]
+      the commits of the queue's open items, one a line: what lands before an item submitted now
   python3 scripts/lib/land_preflight.py --selftest
 
 Exit codes: 0 the queue would take the item as far as this says; 1 it would return it (a conflict
@@ -431,7 +435,8 @@ class Report:
     #: the paths the generator of out/** reads that the item changes, where nothing shows it takes them
     ungenerated: list[str] = field(default_factory=list)
     #: what doc_rows finds of the row ids of each path a merge made here that its first parent does
-    #: not hold (_rows_made): a conflict git's merge cannot show
+    #: not hold (_rows_made), and why a manifest a merge made is not read (_manifests_made): conflicts
+    #: git's merge cannot show
     rows: dict[str, list[str]] = field(default_factory=dict)
     #: the tip the item is merged onto last (main's, or the queue's), and the tree of that merge
     onto: str = ""
@@ -471,7 +476,11 @@ class Report:
                            "conflicts and land again; or now: git fetch origin "
                            f"{ref} && git merge FETCH_HEAD, resolve only the conflicts, and land with "
                            f"--land-after {item.id}")
-        if any(c.path in self.rows for c in [*self.main, *self.queue]):
+        shown = [c.path for c in [*self.main, *self.queue] if c.path in self.rows]
+        if any(_is_manifest(p) for p in shown):
+            out.append("  to land it: git merges the manifest without a conflict, and cargo reads no key or table "
+                       "twice: merge the other side, keep one of the two in the merge, and land again")
+        if any(not _is_manifest(p) for p in shown):
             out.append("  to land it: git merges those rows without a conflict, and the merged tree carries "
                        "their id twice or one taken past the file's closed ids: give the item's row a name "
                        "no other row of the file carries (scripts/lib/doc_rows.py), move its citations in "
@@ -616,7 +625,7 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
 
     def merge(p1: str, p2: str) -> tuple[str, set[str]]:
         tree, conflicted = _merge(root, land, p1, p2, max(0.0, ends - stages.clock()))
-        rows = _rows_made(root, p1, tree, conflicted)
+        rows = {**_rows_made(root, p1, tree, conflicted), **_manifests_made(root, p1, tree, conflicted)}
         report.rows.update(rows)
         return tree, {p for p in conflicted | set(rows) if not landing_writes(derives, p)}
 
@@ -791,6 +800,35 @@ def _rows_made(root: Path, before: str, tree: str, conflicted: set[str]) -> dict
         made = made_findings(path, _file_at(root, before, path) or "", after, closed_ids(ROW_FILES[path]))
         if made:
             out[path] = made
+    return out
+
+
+def _is_manifest(path: str) -> bool:
+    return path.rpartition("/")[2] == "Cargo.toml"
+
+
+def _manifests_made(root: Path, before: str, tree: str, conflicted: set[str]) -> dict[str, list[str]]:
+    """The cargo manifests that `tree`, a merge onto `before`, leaves unread where `before` did not,
+    each path with why; a path git left in conflict is git's to tell. Two sides that add one key at two
+    places of a file merge cleanly, and every build of that workspace then ends before it starts."""
+    import lane_graph  # noqa: PLC0415 -- its reader, for a merge that changes a manifest alone
+
+    changed = _text(root, "diff-tree", "-r", "-z", "--no-renames", "--name-only", f"{before}^{{tree}}", tree,
+                    "--", ":(glob)**/Cargo.toml")
+
+    def unread(text: str) -> str:
+        try:
+            lane_graph.read_toml(text)
+        except lane_graph.TomlError as err:
+            return str(err)
+        return ""
+
+    out: dict[str, list[str]] = {}
+    for path in (p for p in changed.split("\0") if p and p not in conflicted):
+        after = _file_at(root, tree, path)
+        why = "" if after is None else unread(after)
+        if why and not unread(_file_at(root, before, path) or ""):
+            out[path] = [f"cargo does not read it: {why}"]
     return out
 
 
@@ -1102,6 +1140,22 @@ def ungenerated(root: Path, base: str, head: str, fleet: str | None, bx: str | N
     return ([] if kept else read), ""
 
 
+def cmd_ahead(root: Path, bx: str | None) -> int:
+    """`--ahead`: the commits of the open items, fetched, one a line in the queue's order. An item landed now
+    lands after every one of them; one whose commit cannot be fetched is said and left out."""
+    queue, why = read_queue(root, bx) if bx is not None else (None, "no bx on PATH or at ~/.local/bin/bx")
+    if queue is None:
+        print(f"land preflight: the queue was not read: {why}", file=sys.stderr)
+        return EXIT_USAGE
+    fetch_items(root, queue)
+    for item in queue:
+        if _has_commit(root, item.commit):
+            print(item.commit)
+        else:
+            print(f"land preflight: {item.name()} is left out: its commit is not in this clone", file=sys.stderr)
+    return EXIT_OK
+
+
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
               reader: str | None = None, clock: Callable[[], float] = still) -> int:
@@ -1236,7 +1290,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "descriptor", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "descriptor", "round", "ahead", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
@@ -1284,6 +1338,10 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         cli.write_text(f'#!/bin/sh\necho failed >>"{ran}"\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
         ran.unlink()
         rc, said, took, after = land(own, "--commit", own, *told)
+        # Red when a refused commit leaves what it staged: the folder's next landings were each refused for it.
+        expect("land.sh: a commit its hook refuses leaves the folder as it was",
+               after == own and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip()
+               and "is taken back" in said, (_text(root, "status", "--porcelain"), said))
         # Red when a validation that failed beside the preflight is not made again by the hook.
         expect("land.sh: a state that does not validate is refused by the hook, and not submitted",
                rc == 1 and took == [] and "a new orphan" in said
@@ -1341,8 +1399,36 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         names = _text(root, "ls-tree", "-r", "--name-only", after, "--", "deploy/test-sets/pending").split()
         expect("land.sh: the same commit carries the tests main's runs ran that its records lack",
                names == [f"deploy/test-sets/pending/{test_sets.pending_name('C1z', ran_there['C1z'])}"], (names, said))
+        # Red when a landing carries again what an open item does: two files of one test met in a merge, and
+        # the count the filing derives from both was refused of each author.
+        (tools / "queue.json").write_text(json.dumps({"order": [7, 8], "items": [
+            {"seq": 7, "id": "id7", "commit": queued, "branch": "b7", "state": "open"},
+            {"seq": 8, "id": "id8", "commit": after, "branch": "b8", "state": "open"}]}), encoding="utf-8")
+        git(root, "reset", "-q", "--hard", theirs)
+        beside = fx.commit({"c.txt": "another item's\n"})
+        rc, said, took, after = land(beside, "--commit", beside, *told)
+        expect("land.sh: what an open item carries of main's runs is not carried again",
+               rc == 0 and took == [after] and receipts_in(after) == []
+               and not _text(root, "ls-tree", "-r", "--name-only", after, "--", "deploy/test-sets/pending").split(),
+               (rc, said))
+        (tools / "queue.json").write_text(json.dumps({"order": [7], "items": [
+            {"seq": 7, "id": "id7", "commit": queued, "branch": "b7", "state": "open"}]}), encoding="utf-8")
         rc, said, took, after = land(theirs, "--commit", theirs)
         expect("land.sh: a landing with no round is submitted as it was named", rc == 0 and took == [theirs], (rc, said))
+        # Beside a round, the files of main's runs. Red when the hook's refusal leaves one of them.
+        cli.write_text('#!/bin/sh\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
+        hook.write_text("#!/bin/sh\nexec python3 -I scripts/lib/validate_once.py\n", encoding="utf-8")
+        for program in (cli, hook):
+            program.chmod(0o755)
+        git(root, "config", "core.hooksPath", str(tools))
+        rc, said, took, after = land(theirs, "--commit", theirs, *told)
+        git(root, "config", "core.hooksPath", "/dev/null")
+        cli.unlink()
+        hook.unlink()
+        expect("land.sh: nor does it leave the files of main's runs the round carried",
+               rc == 1 and took == [] and after == theirs
+               and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip(),
+               (rc, _text(root, "status", "--porcelain"), said))
         hub.write_text("#!/bin/sh\necho 'no network' >&2\nexit 1\n", encoding="utf-8")
         rc, said, took, after = land(theirs, "--commit", theirs, *told)
         # Red when a landing waits on a reading it could not make.
@@ -1562,6 +1648,33 @@ def selftest() -> int:
                r.lines())
         r = preflight(root, row_a, row_c, [], {})
         expect("CONTROL: a row of another name lands after it", not r.refused(), r.lines())
+        # A dependency two items add to one manifest at two places (2026-12-24, a dev-dependency each
+        # lane wrote beside its own neighbours): git merges them cleanly. Red when the merged manifest, which
+        # cargo does not read, is not returned as a conflict of the second.
+        manifest = "crates/one/Cargo.toml"
+
+        def crate(first: str = "", last: str = "") -> str:
+            return ('[package]\nname = "one"\nversion = "0.1.0"\n\n[dev-dependencies]\n' + first
+                    + "".join(f'd{i} = "1"\n' for i in range(8)) + last)
+
+        at(main)
+        dep0 = fx.commit({manifest: crate()})
+        dep_a = fx.commit({manifest: crate(first='support = { path = "../support" }\n')})
+        at(dep0)
+        dep_b = fx.commit({manifest: crate(last='support = { path = "../support" }\n')})
+        at(dep0)
+        dep_c = fx.commit({manifest: crate(last='other = "1"\n')})
+        r = preflight(root, dep_a, dep_b, [], {})
+        expect("a dependency the merge leaves twice in a manifest is a conflict, and is said",
+               r.refused() and [(c.path, c.item) for c in r.main] == [(manifest, None)]
+               and any("cargo does not read it: line 15: key 'support' given twice" in ln for ln in r.lines())
+               and any("keep one of the two" in ln for ln in r.lines())
+               and not any("give the item's row a name" in ln for ln in r.lines()), r.lines())
+        r = preflight(root, dep0, dep_b, [item(22, dep_a)], {})
+        expect("behind the first in the queue, it conflicts with that item too",
+               r.refused() and [(c.path, c.item.seq if c.item else None) for c in r.queue] == [(manifest, 22)], r.lines())
+        r = preflight(root, dep_a, dep_c, [], {})
+        expect("CONTROL: another dependency at that place lands", not r.refused(), r.lines())
         # Red when what main carries already is charged to an item beside it.
         at(rows0)
         taken = fx.commit({census_slice: census(first="| 233 | x |\n", second="| 233 | y |\n")})
@@ -2093,10 +2206,12 @@ def main(argv: list[str]) -> int:
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
                              clock=time.monotonic)
+    if argv[:1] == ["--ahead"] and (len(argv) == 1 or (len(argv) == 3 and argv[1] == "--bx")):
+        return cmd_ahead(Path.cwd(), argv[2] if len(argv) == 3 else find_bx())
     if argv[:1] == ["--declaration"] and len(argv) == 2:
         return check_declaration(Path.cwd(), argv[1], find_bx("bx-fleet"), os.environ.get("GIT_INDEX_FILE"))
     print("usage: land_preflight.py --declaration <rev>|: | --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
-          "[--base <rev>] | --selftest", file=sys.stderr)
+          "[--base <rev>] | --ahead [--bx <path>] | --selftest", file=sys.stderr)
     return EXIT_USAGE
 
 
