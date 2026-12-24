@@ -9407,6 +9407,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
     fn program_wait_us(&self, most_us: u64) -> u64 {
+        // The wait of a program's own step of no bound: the config leaves nothing less.
+        if most_us == 0 {
+            return 0;
+        }
         #[cfg(feature = "group")]
         if self.joins_groups {
             return most_us;
