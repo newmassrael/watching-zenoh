@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A build script that prints no rerun-if line is taken by cargo to have read every file of its package, so an edit of a test or a note builds the crate and all that depends on it again, and a build kept by the files it opened is kept by the whole package. The scripts that did so were repaired one by one, and nothing held the next one. A gate now reads the main of each package's build script and refuses a way through it that prints none: an arm of an if or a match, an early return, a loop that may not run. What a script's helper prints counts, read in the helper's own source, so a script that hands its lines to a crate of the tree needs no line of its own.
+'''
+changes = '''
+- tools/wz-verify/wz-verify/src/gates/build_script_rerun_gate.rs: the gate, its selftest and its tests
+- scripts/run-ci.sh: Layer C0 runs both
+'''
+verification = '''
+- wz-verify, by name with the ignored ones: 6 passed, the gate over this repository among them (exit 0).
+- clippy of wz-verify with every target, warnings refused: exit 0. The static gates: rc 0.
+'''
+carry = '''
+- The packages under third-party keep their upstream's scripts and are not read; one of them (quinn-udp) prints no rerun-if.
+'''
