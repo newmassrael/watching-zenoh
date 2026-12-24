@@ -49,8 +49,10 @@
 //! build is. There the host's lock ([`HostLock`], which the typed forms take) is the [`Flag`]: read
 //! and written with loads and stores, a take of it while it is held waits on its own thread for
 //! good, as a host lock's take on its holder does, and a debug build fails there at once;
-//! [`RawCondvar`] has no other thread to notify it, so a notification does nothing and a timed wait
-//! sleeps out its deadline; and [`spawn_fn`] refuses every thread.
+//! [`RawCondvar`] over that lock has no other thread to notify it, so a notification does nothing and
+//! a timed wait sleeps out its deadline; and [`spawn_fn`] refuses every thread. A place the
+//! program's own threads reach beside the library's calls names the lock of threads
+//! ([`RawLock`]), which it stays there, as a condition variable over it does.
 //!
 //! A build for a target with no host (an image's, neither POSIX nor Windows) holds the raw lock's
 //! trait ([`RawMutex`]), the flag and the typed lock over a raw lock ([`in_place::Mutex`]) alone,
@@ -96,6 +98,12 @@ pub mod atomic;
 /// has no other thread to keep out, the flag ([`Flag`]).
 pub type HostLock = host_lock::Body;
 
+/// Whether this is a build of one thread (the `one-thread` feature): every call of the library
+/// comes from one thread at a time, so a word of it that only its own calls touch is read and
+/// written apart, with no read-modify-write and no fence between threads. A place the program's own
+/// threads reach beside those calls keeps both.
+pub const ONE_THREAD: bool = cfg!(feature = "one-thread");
+
 // The build picks the host lock's body here, so that its public name is one item in every build and
 // `one-thread` swaps what it is rather than whether a caller can name it.
 mod host_lock {
@@ -114,6 +122,8 @@ mod host_lock {
 use core::cell::UnsafeCell;
 #[cfg(any(unix, windows))]
 use core::ffi::c_void;
+#[cfg(any(unix, windows))]
+use core::marker::PhantomData;
 #[cfg(any(unix, windows))]
 use core::mem::MaybeUninit;
 #[cfg(any(unix, windows))]
@@ -842,7 +852,8 @@ unsafe impl NotedRawMutex for RawLock {
 #[cfg(any(unix, windows))]
 const WAITERS: u32 = 1;
 
-/// A condition variable of one word, waited on with a [`HostLock`] held.
+/// A condition variable of one word, waited on with a lock of the kind `L` held (the build's
+/// [`HostLock`] unless named).
 ///
 /// The word counts the notifications that found a thread waiting, and its low bit says whether
 /// one waits. A waiter sets the bit with the lock held and sleeps while the word reads what it
@@ -850,17 +861,32 @@ const WAITERS: u32 = 1;
 /// count, clears the bit and wakes every waiter, each of which sets the bit again if it waits
 /// again. A notifier changes the condition with the lock held before it notifies, so it reads a
 /// bit a waiter set before that waiter let the lock go.
+///
+/// Where every take of the lock comes from one thread at a time ([`RawMutex::WAITS`] false), no
+/// other thread is left to notify a waiter: a notification does nothing, a wait sleeps for good, as
+/// the host's wait would, and a timed one lets the lock go, sleeps out its deadline and answers
+/// that none came.
 #[cfg(any(unix, windows))]
-pub struct RawCondvar {
+pub struct RawCondvar<L: RawMutex = HostLock> {
     epoch: AtomicU32,
+    lock: PhantomData<fn() -> L>,
 }
 
 #[cfg(any(unix, windows))]
 impl RawCondvar {
-    /// A condition variable no thread waits on.
+    /// A condition variable no thread waits on, over the build's lock, as [`Mutex::new`] is.
     pub const fn new() -> Self {
+        Self::over()
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl<L: RawMutex> RawCondvar<L> {
+    /// A condition variable no thread waits on, over the lock the caller names.
+    pub const fn over() -> Self {
         Self {
             epoch: AtomicU32::new(0),
+            lock: PhantomData,
         }
     }
 
@@ -876,19 +902,18 @@ impl RawCondvar {
     /// Out of line: the wait sleeps, and a caller that inlined it would carry its release, its
     /// sleep and its take again.
     ///
-    /// In a build of one thread no other thread is left to notify it, so the wait sleeps for good,
-    /// as the host's wait would.
-    ///
     /// # Safety
     /// The calling thread holds `lock`.
     #[inline(never)]
-    pub unsafe fn wait(&self, lock: &HostLock) {
-        if cfg!(feature = "one-thread") {
-            self.wait_until(lock, u64::MAX);
+    pub unsafe fn wait(&self, lock: &L) {
+        if !L::WAITS {
+            // SAFETY: the caller's.
+            unsafe { self.wait_until(lock, u64::MAX) };
             return;
         }
         let seen = self.waiting();
-        lock.unlock();
+        // SAFETY: the calling thread holds it, by the caller's contract.
+        unsafe { lock.unlock() };
         sys::wait(&self.epoch, seen, None);
         lock.lock();
     }
@@ -897,15 +922,13 @@ impl RawCondvar {
     /// `deadline_ns`: whether a notification came (false: the deadline came first). Out of line,
     /// as [`Self::wait`] is.
     ///
-    /// In a build of one thread no notification can come while the one thread waits: the lock is
-    /// let go, the thread sleeps until the deadline, and the answer is false.
-    ///
     /// # Safety
     /// The calling thread holds `lock`.
     #[inline(never)]
-    pub unsafe fn wait_until(&self, lock: &HostLock, deadline_ns: u64) -> bool {
-        if cfg!(feature = "one-thread") {
-            lock.unlock();
+    pub unsafe fn wait_until(&self, lock: &L, deadline_ns: u64) -> bool {
+        if !L::WAITS {
+            // SAFETY: the calling thread holds it, by the caller's contract.
+            unsafe { lock.unlock() };
             loop {
                 let now = monotonic_ns();
                 if now >= deadline_ns {
@@ -917,7 +940,8 @@ impl RawCondvar {
             return false;
         }
         let seen = self.waiting();
-        lock.unlock();
+        // SAFETY: the calling thread holds it, by the caller's contract.
+        unsafe { lock.unlock() };
         let notified = loop {
             if self.epoch.load(Ordering::Relaxed) != seen {
                 break true;
@@ -939,11 +963,10 @@ impl RawCondvar {
     }
 
     /// Wake every waiting thread. Nothing is called when none waits: a notification reads the
-    /// word in line, and only one that finds the mark goes to the body that wakes. In a build of
-    /// one thread no thread can wait while another notifies, and it does nothing.
+    /// word in line, and only one that finds the mark goes to the body that wakes.
     #[inline]
     pub fn notify_all(&self) {
-        if cfg!(feature = "one-thread") {
+        if !L::WAITS {
             return;
         }
         preempt();
@@ -976,9 +999,9 @@ impl RawCondvar {
 }
 
 #[cfg(any(unix, windows))]
-impl Default for RawCondvar {
+impl<L: RawMutex> Default for RawCondvar<L> {
     fn default() -> Self {
-        Self::new()
+        Self::over()
     }
 }
 
@@ -2315,6 +2338,58 @@ mod tests {
                 "the refused body was dropped here"
             );
         }
+    }
+}
+
+/// The locks a build of one thread keeps for the threads of the program that uses the library, under
+/// every schedule of two of them the model checker searches.
+#[cfg(all(test, any(unix, windows), feature = "model", feature = "one-thread"))]
+mod one_thread_models {
+    use super::{in_place, RawLock};
+    use crate::model::{check, scope};
+
+    /// A flag two threads take, which keeps neither out, is a fault the search finds: the lock a
+    /// place the program's threads reach must not be. Turned red by a take of the flag that lets no
+    /// other thread run while it is held, on which every search of such a place passes.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a lock of a build of one thread is taken while it is held")]
+    fn a_flag_two_threads_take_is_refused() {
+        check(|| {
+            let count = in_place::Mutex::new(0_u32);
+            scope(|threads| {
+                threads.spawn(|| *count.lock() += 1);
+                *count.lock() += 1;
+            });
+        });
+    }
+
+    /// A condition variable over the lock of threads is notified in a build of one thread: a wait
+    /// answers what another thread told it. Turned red by a wait that keys on the build in place of
+    /// the lock it is over, which sleeps the model's clock on in place of being told.
+    #[test]
+    fn a_condvar_over_the_threads_lock_is_notified() {
+        check(|| {
+            let told: in_place::Mutex<bool, RawLock> =
+                in_place::Mutex::const_new(RawLock::new(), false);
+            let changed: in_place::Condvar<RawLock> = in_place::Condvar::over();
+            scope(|threads| {
+                threads.spawn(|| {
+                    *told.lock() = true;
+                    changed.notify_all();
+                });
+                let asked_ns = crate::model::now_ns();
+                let mut heard = told.lock();
+                while !*heard {
+                    heard = changed.wait(heard);
+                }
+                assert_eq!(
+                    crate::model::now_ns(),
+                    asked_ns,
+                    "a notification ends the wait, no time does"
+                );
+            });
+        });
     }
 }
 
