@@ -853,7 +853,6 @@ mod tests {
         carried!(ScoutingExtReadPast, "carries-scouting-ext-read-past");
         carried!(TxFragmentCredit, "carries-tx-fragment-credit");
         carried!(TxHeldWait, "carries-tx-held-wait");
-        carried!(DialInFlight, "carries-dial-in-flight");
         carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(HandshakeSieve, "carries-handshake-sieve");
         carried!(ClientConnectHoldsEndpoint, "carries-connect-holds-endpoint");

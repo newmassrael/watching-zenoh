@@ -1917,6 +1917,15 @@ pub trait BoxedLinkDriver {
     /// leaves none kept. The default holds nothing back.
     fn tx_kept_none(&self) {}
 
+    /// Whether a frame the session handed back waits behind a slot it still holds: the link writes
+    /// its frames in the order it lent their slots, so what is behind a batch a window keeps open
+    /// leaves only once that batch does. A sender whose frame may not wait for another conduit's
+    /// window asks, and sends that batch. The default has no such order.
+    #[cfg(wz_bands_share_ring)]
+    fn tx_held_back(&self) -> bool {
+        false
+    }
+
     /// Give a granted slot back unsent: the frame did not fit, or the session
     /// is unwinding. The slot returns to the pool as it is.
     fn tx_slot_abort(&self, slot: TxSlot) {

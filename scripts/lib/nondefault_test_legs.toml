@@ -256,9 +256,12 @@
 "wz-capi-c:*:262a6fb0 time-base" = ""
 
 # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
-# a build made as the reference is compiles none of.
+# a build made as the reference is compiles none of. The program's transport, clock, drive and step
+# make the simulated world the switch doors' tests open their sessions in.
 "wz-capi-c:*:ad9df26f" = "wz-capi-c|hook||"
+"wz-capi-c:*:ad9df26f app-transport" = ""
 "wz-capi-c:*:ad9df26f clock-source" = ""
+"wz-capi-c:*:ad9df26f config-drive" = ""
 "wz-capi-c:*:ad9df26f config-surface" = ""
 "wz-capi-c:*:ad9df26f event-ring" = ""
 "wz-capi-c:*:ad9df26f identity-make" = ""
@@ -267,8 +270,10 @@
 "wz-capi-c:*:ad9df26f resource-snapshot" = ""
 "wz-capi-c:*:ad9df26f rx-callback-offload" = ""
 "wz-capi-c:*:ad9df26f segment-sender" = ""
+"wz-capi-c:*:ad9df26f session-step" = ""
 "wz-capi-c:*:ad9df26f supervision" = ""
 "wz-capi-c:*:ad9df26f switch-doors" = ""
+"wz-capi-c:*:ad9df26f time-base" = ""
 "wz-capi-c:*:ad9df26f transfer-endpoint" = ""
 
 # The node a `z_open` holds behind a session handle (`router-node`): the roles file's one test
@@ -299,9 +304,15 @@
 "wz-capi-c:app_transport::tests:::46149011 session-step" = ""
 
 # The config's `zext/key-ids` through this ABI's doors, read into what the open hands its
-# session (`config::tests::wz_member`, its key-id tests built with `shared-key-ids`).
+# session (`config::tests::wz_member`, its key-id tests built with `shared-key-ids`). The other
+# four are the simulated world's, which the leg of `tests::key_ids` below is built with, so that one
+# build runs both.
 "wz-capi-c:config::tests::wz_member:::821ad718" = "wz-capi-c|hook|config::tests::wz_member::|"
+"wz-capi-c:config::tests::wz_member:::821ad718 app-transport" = ""
+"wz-capi-c:config::tests::wz_member:::821ad718 config-drive" = ""
+"wz-capi-c:config::tests::wz_member:::821ad718 session-step" = ""
 "wz-capi-c:config::tests::wz_member:::821ad718 shared-key-ids" = ""
+"wz-capi-c:config::tests::wz_member:::821ad718 time-base" = ""
 
 # The application's drive (`config-drive`) and, with `session-step`, the step's refusals: a
 # close or a step off the drive thread, a step inside a step. The filter is the module.
@@ -311,11 +322,6 @@
 "wz-capi-c:drive_mode::tests:::46149011 config-drive" = ""
 "wz-capi-c:drive_mode::tests:::46149011 os-host" = ""
 "wz-capi-c:drive_mode::tests:::46149011 session-step" = ""
-
-# A put over a link that shares key ids and over one that does not (`tests/it/files/key_ids_put.rs`,
-# `shared-key-ids` beside the default `peer`).
-"wz-capi-c:files::key_ids_put:::821ad718" = "wz-capi-c|hook|files::key_ids_put::|"
-"wz-capi-c:files::key_ids_put:::821ad718 shared-key-ids" = ""
 
 # The router on the cooperative engine: a router asked to aggregate its session's declarations
 # opens through the C ABI and keeps them, as a peer does.
@@ -497,13 +503,7 @@
 "wz-capi-c:session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing:19adef5c queryable" = ""
 "wz-capi-c:session::coop_engine::tests::a_publication_cache_is_refused_a_session_that_stamps_nothing:19adef5c timestamping" = ""
 
-# The traffic policy on the cooperative engine: a config's access control is the session's
-# through `z_open` (`interceptors`), and a build without it refuses the config by its key.
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1" = "wz-capi-c|hook|session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber|"
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1 -default" = ""
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1 interceptors" = ""
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1 os-host" = ""
-"wz-capi-c:session::coop_engine::tests::a_put_the_configs_access_control_denies_is_handed_to_no_subscriber:0294e4d1 peer" = ""
+# A querying subscriber on the cooperative engine: a peer's cached history, then its puts.
 "wz-capi-c:session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts:508b9fe8" = "wz-capi-c|hook|session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts|"
 "wz-capi-c:session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts:508b9fe8 -default" = ""
 "wz-capi-c:session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts:508b9fe8 local-subscriber" = ""
@@ -564,6 +564,24 @@
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa -default" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
+
+# A get whose value is a chunk of shared memory (`zenoh-c-shared-memory`), answered by the
+# session's own queryable, in the simulated world. The filter is the module.
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f" = "wz-capi-c|hook|session::coop_engine::tests::get_shm_value::|"
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f session-step" = ""
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f time-base" = ""
+"wz-capi-c:session::coop_engine::tests::get_shm_value:::b4862d8f zenoh-c-shared-memory" = ""
+
+# A put over a link that shares key ids and over one that does not (`shared-key-ids`), between two
+# sessions of the simulated world.
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33" = "wz-capi-c|hook|session::coop_engine::tests::key_ids::|"
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 app-transport" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 config-drive" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 session-step" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 shared-key-ids" = ""
+"wz-capi-c:session::coop_engine::tests::key_ids:::c8b58c33 time-base" = ""
 
 # A peer's expired lease on the cooperative engine with `lease-expiry-close` named: the session
 # tells the peer with a Close carrying the expiry, as zenoh-pico's lease task does, where the
@@ -762,7 +780,6 @@
 "wz-capi-coop:*:329fc648 close-scope-link" = ""
 "wz-capi-coop:*:329fc648 connectivity" = ""
 "wz-capi-coop:*:329fc648 declaration-sync-lose-link" = ""
-"wz-capi-coop:*:329fc648 dial-in-flight" = ""
 "wz-capi-coop:*:329fc648 group-answer-resume" = ""
 "wz-capi-coop:*:329fc648 group-shared-port" = ""
 "wz-capi-coop:*:329fc648 grow-with-peers" = ""
@@ -1660,6 +1677,7 @@
 "wz-capi-coop:searches:::ef0eca03 model" = ""
 "wz-capi-coop:searches:::ef0eca03 query" = ""
 "wz-capi-coop:searches:::ef0eca03 queryable" = ""
+"wz-capi-coop:searches:::ef0eca03 replay-cache" = ""
 "wz-capi-coop:searches:::ef0eca03 ticker" = ""
 
 # The read task's threads started with what the program stated of them (`task-attributes`):
@@ -2427,7 +2445,6 @@
 "wz-capi-coop:tests::group_congested:::44fe9c7e accept-cookie" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e app-transport" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e dial-address-reader" = ""
-"wz-capi-coop:tests::group_congested:::44fe9c7e dial-in-flight" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e engine-rows" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e face-send-places" = ""
 "wz-capi-coop:tests::group_congested:::44fe9c7e group" = ""
@@ -2501,7 +2518,6 @@
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb accept-cookie" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb app-transport" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb dial-address-reader" = ""
-"wz-capi-coop:tests::group_congested::owed:::0a42eddb dial-in-flight" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb engine-rows" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb face-send-places" = ""
 "wz-capi-coop:tests::group_congested::owed:::0a42eddb group" = ""
@@ -2835,7 +2851,6 @@
 "wz-capi-coop:tests::listen_host:::c7670c96 -default" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 accept-cookie" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 dial-address-reader" = ""
-"wz-capi-coop:tests::listen_host:::c7670c96 dial-in-flight" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 engine-rows" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 ext-body-rules" = ""
 "wz-capi-coop:tests::listen_host:::c7670c96 face-send-places" = ""
@@ -3306,6 +3321,15 @@
 "wz-capi-coop:tests::queryable:::e71b3f34 replay-cache" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 std" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 threads" = ""
+
+# A look that reads a face beside a group's member without a wait (`tests/quiet_read.rs`), which only
+# a build of a group with `multicast-beside-unicast` holds.
+"wz-capi-coop:tests::quiet_read:::57031d1d" = "wz-capi-coop|hook|tests::quiet_read::|"
+"wz-capi-coop:tests::quiet_read:::57031d1d group" = ""
+"wz-capi-coop:tests::quiet_read:::57031d1d listen" = ""
+"wz-capi-coop:tests::quiet_read:::57031d1d multicast-beside-unicast" = ""
+"wz-capi-coop:tests::quiet_read:::57031d1d query" = ""
+"wz-capi-coop:tests::quiet_read:::57031d1d queryable" = ""
 
 # What a callback's change of the declarations comes to on a link with no room, in the form of one
 # face and one thread that keeps nothing of what its peer was told (`wz_told_at_once`: neither
@@ -4058,7 +4082,6 @@
 "wz-capi-pico:*:24b1f6a5 declaration-repeats-once" = ""
 "wz-capi-pico:*:24b1f6a5 device-requires" = ""
 "wz-capi-pico:*:24b1f6a5 dial-address-reader" = ""
-"wz-capi-pico:*:24b1f6a5 dial-in-flight" = ""
 "wz-capi-pico:*:24b1f6a5 ext-body-rules" = ""
 "wz-capi-pico:*:24b1f6a5 face-send-places" = ""
 "wz-capi-pico:*:24b1f6a5 get-legs-by-face" = ""
@@ -4257,7 +4280,6 @@
 "wz-capi-pico:--test-target=it:80ccec16 declaration-repeats-once" = ""
 "wz-capi-pico:--test-target=it:80ccec16 device-requires" = ""
 "wz-capi-pico:--test-target=it:80ccec16 dial-address-reader" = ""
-"wz-capi-pico:--test-target=it:80ccec16 dial-in-flight" = ""
 "wz-capi-pico:--test-target=it:80ccec16 ext-body-rules" = ""
 "wz-capi-pico:--test-target=it:80ccec16 face-send-places" = ""
 "wz-capi-pico:--test-target=it:80ccec16 get-legs-by-face" = ""
@@ -7020,41 +7042,6 @@
 "wz-runtime-coop:faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept:8cd72ffe alloc" = ""
 "wz-runtime-coop:faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept:8cd72ffe link-admission" = ""
 "wz-runtime-coop:faces::tests::a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept:8cd72ffe session-unicast" = ""
-
-# A dial made in the call that begins it (`dial-in-flight`, a default of the crate, left out,
-# as the zenoh-pico preset builds the cooperative engine): the IP stack's
-# stream dial connects and waits where it begins and places its link there, a dial past the
-# cells is refused as it begins, and a face's dial keeps no address of its host to pass to once
-# under way (the two tests gated `not(feature = "dial-in-flight")`). The row above, on each of
-# those tests. NOT YET MEASURED.
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b" = "wz-runtime-coop|hook|faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to|"
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b -default" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b alloc" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b codec-close" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b codec-frame" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b codec-init-body" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b codec-keep-alive" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b codec-open-body" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b keyexpr-dollar-star" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b keyexpr-includes" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b keyexpr-wildcard-double" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b keyexpr-wildcard-single" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b listen" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b reassembly" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b reassembly-slots" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b resource-snapshot" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b scouting-static" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b serial" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b session-unicast" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b session-unicast-accept" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b session-unicast-open" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b switchboard" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b transport-batching" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b transport-keepalive" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b transport-qos" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b udp-listen" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b unixpipe" = ""
-"wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b ws" = ""
 "wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0" = "wz-runtime-coop|hook|faces::tests::a_link_s_own_timer_bounds_the_read_s_wait|"
 "wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0 quic" = ""
 
@@ -7093,34 +7080,6 @@
 "wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1" = "wz-runtime-coop|hook|ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer|"
 "wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 alloc" = ""
 "wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 stream-socket-buffers" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b" = "wz-runtime-coop|hook|ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun|"
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b -default" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b alloc" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b codec-close" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b codec-frame" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b codec-init-body" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b codec-keep-alive" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b codec-open-body" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b keyexpr-dollar-star" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b keyexpr-includes" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b keyexpr-wildcard-double" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b keyexpr-wildcard-single" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b listen" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b reassembly" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b reassembly-slots" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b resource-snapshot" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b scouting-static" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b serial" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b session-unicast" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b session-unicast-accept" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b session-unicast-open" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b switchboard" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b transport-batching" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b transport-keepalive" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b transport-qos" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b udp-listen" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b unixpipe" = ""
-"wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b ws" = ""
 
 # A stream link's promise of room on its ring (`room-promises`), which a publish that reaches all
 # of its faces or none asks of each face, answered through the link's body: a stream's held, a
@@ -7322,6 +7281,16 @@
 "wz-runtime-coop:stream_link::tests::paced_window:::193715cc held-sessions" = ""
 "wz-runtime-coop:stream_link::tests::paced_window:::193715cc paced-window" = ""
 "wz-runtime-coop:stream_link::tests::paced_window:::193715cc switchboard" = ""
+
+# A stream link's ring that carries batches of several priorities, the one form in which a window's
+# open batch stands in front of a more urgent frame.
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f" = "wz-runtime-coop|hook|stream_link::tests::session_room::|"
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f switchboard" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f transport-batching" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f transport-keepalive" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f transport-qos" = ""
+"wz-runtime-coop:stream_link::tests::session_room:::7b6de42f wz-session-core/transport-tx-lend" = ""
 
 # A session over a stream link whose KeepAlive is lent none of the room a promise holds
 # (`room-promises`, with the session's KeepAlive, `transport-keepalive`). The one test by name:
@@ -8734,7 +8703,6 @@
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-holds-endpoint" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-connect-joins-group" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-address-reader" = ""
-"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-dial-in-flight" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-ext-body-rules" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-group-tx-coalesce" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-handshake-regions" = ""
@@ -9065,6 +9033,15 @@
 "wz-session-core:session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept:c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::an_acceptor_without_the_stateless_cookie_holds_its_accept:c2f259c3 tx-lend-only" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4" = "wz-session-core|hook|session_actions::bundle_tests::chain_behind_a_window::|"
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 model" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-qos" = ""
+"wz-session-core:session_actions::bundle_tests::chain_behind_a_window:::41837bf4 transport-tx-lend" = ""
 
 # The send's behaviours beyond zenoh-pico's transport left out (`tx-expiry-run`,
 # `tx-fragment-credit`, `tx-held-wait`, each a default of the crate), as the zenoh-pico preset
@@ -9100,6 +9077,15 @@
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::chain_cut_without_a_stop_fragment:::c2f259c3 tx-lend-only" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4" = "wz-session-core|hook|session_actions::bundle_tests::drain_at_close::|"
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 model" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 transport-qos" = ""
+"wz-session-core:session_actions::bundle_tests::drain_at_close:::41837bf4 transport-tx-lend" = ""
 
 # The same egress gate in a build that cuts a message too long for a frame into a chain
 # (`transport-fragmentation`): the leg below has none, so the put promised room for a chain and
@@ -10259,10 +10245,16 @@
 
 # The establishment's challenge and the handoff counters of the process's shared memory
 # (`wz-shm-host`'s `shm_auth_segment`, `session-extshm`): a segment reopened by its id, a chunk
-# valid until its peer acknowledges it, a band of counters leased and given back; and the
-# protocols a storage offers in the establishment (`shm_reader`).
+# kept until its peer acknowledges it, a band of counters leased and given back.
 "wz-shm-host:shm_auth_segment:::64318d31" = "wz-shm-host|hook|shm_auth_segment::|"
 "wz-shm-host:shm_auth_segment:::64318d31 session-extshm" = ""
+
+# The thread of its reactor beside the holds that keep it, under each schedule the model checker
+# searches (`model`).
+"wz-shm-host:shm_buffer::reactor_searches:::e3927ecf" = "wz-shm-host|hook|shm_buffer::reactor_searches::|"
+"wz-shm-host:shm_buffer::reactor_searches:::e3927ecf model" = ""
+
+# The protocols a storage offers in the establishment (`shm_reader`).
 "wz-shm-host:shm_reader::tests:::64318d31" = "wz-shm-host|hook|shm_reader::tests::|"
 "wz-shm-host:shm_reader::tests:::64318d31 session-extshm" = ""
 
@@ -10347,6 +10339,12 @@
 "wz-tls-mbedtls:quic:8d8d19a5 host-lock" = ""
 "wz-tls-mbedtls:quic:8d8d19a5 quic" = ""
 "wz-tls-mbedtls:quic:8d8d19a5 vendored" = ""
+
+# Two threads on one stream of the channel, a write beside a read and a write that waits for room
+# beside the read that makes it, under every schedule up to the model checker's bound (`model`).
+"wz-tls-mbedtls:stream::over_memory::searches:::a1a5ccfd" = "wz-tls-mbedtls|hook|stream::over_memory::searches::|"
+"wz-tls-mbedtls:stream::over_memory::searches:::a1a5ccfd model" = ""
+"wz-tls-mbedtls:stream::over_memory::searches:::a1a5ccfd vendored" = ""
 
 # Datagram sessions of a pre-shared key (`dtls`): DTLS 1.2 after one cookie exchange, a hello
 # without the cookie of its address answered with a cookie request alone, a lost flight sent again

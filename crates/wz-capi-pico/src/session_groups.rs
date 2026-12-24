@@ -241,8 +241,8 @@ impl StatedGroups {
 }
 
 /// The defaults [`zext_group_options_default`] writes: every member's zero.
-static GROUP_OPTIONS_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_group_options_t>(&[]);
+const GROUP_OPTIONS_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::defaults!(sized zext_group_options_t);
 
 /// Fill in the default options: the session's loopback, member cap and multicast batch; no
 /// further than the program's `struct_size` (`crate::option_defaults::write_defaults`).
@@ -252,7 +252,7 @@ static GROUP_OPTIONS_DEFAULTS: crate::option_defaults::Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn zext_group_options_default(options: *mut zext_group_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &GROUP_OPTIONS_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), GROUP_OPTIONS_DEFAULTS) };
 }
 
 /// Join the group `locator` names, beside what the config's keys open: one group row of the
@@ -551,7 +551,7 @@ mod tests {
     #[test]
     fn the_options_are_read_and_defaulted_no_further_than_their_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &GROUP_OPTIONS_DEFAULTS,
+            GROUP_OPTIONS_DEFAULTS,
             &zext_group_options_t::DEFAULT,
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.

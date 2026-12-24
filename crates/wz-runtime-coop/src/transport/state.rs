@@ -44,7 +44,7 @@ use wz_session_core::transport_mode::SessionOffer;
 use super::LinkCalls;
 #[cfg(feature = "group")]
 use super::{GroupHalves, GroupRecord};
-use crate::dial::BegunDial;
+use crate::dial::DialOver;
 #[cfg(feature = "listen")]
 use crate::faces::Accepted;
 #[cfg(feature = "listen")]
@@ -65,7 +65,6 @@ use crate::session_drive::{
     SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump, WaitOn,
 };
 use crate::session_runtime::{CoopActions, EntropyCount, SessionEntropy, SessionHandle};
-use crate::stream_link::DialPeer;
 use crate::sync::LockKind;
 use crate::{ClockSource, CoopLocalSet, CoopRuntime, CoopTime};
 use wz_runtime_core::error::SpawnRefusal;
@@ -259,9 +258,8 @@ impl TransportRouter for () {
 #[cfg(feature = "group")]
 pub type GroupOf<T> = <T as TransportFaces>::Group;
 
-/// A dial begun over the network of `T`: its link made at once, owned as the face's record owns
-/// it, or the dial under way.
-type BegunOf<T> = BegunDial<<T as TransportFaces>::Links, MadeOf<T>, CountOf<T>>;
+/// A face's dial over the network of `T`.
+pub type DialOf<T> = Dial<<<T as TransportFaces>::Links as SessionLinks<CountOf<T>>>::Dial>;
 
 /// What owns a link a face's dial over the network of `T` made, as the face's record holds it
 /// (`PeerLink::MadeBy`).
@@ -501,7 +499,7 @@ pub struct RowLend<'g, T: TransportFaces> {
 }
 
 /// The place of the parameters of the kernel of the session a row lends at `session`
-/// ([`RowLend::session`]), zeroed: the making of the row's link writes them there, as its one
+/// ([`RowLend::session`]), the rest of the kernel zeroed: the making of the row's link writes them there, as its one
 /// value of them, and its statements over them where they lie; the kernel is made around them
 /// ([`TransportState::place_actions`]).
 ///
@@ -724,29 +722,43 @@ impl<T: TransportFaces> TransportState<T> {
             .find_map(|group| group.answer_sink(generation))
     }
 
-    /// Begin a dial of `peer`'s endpoint, which the network answers later: of the address it names,
-    /// or of a host it names at the addresses the network resolves it to, the one dial of every
-    /// endpoint ([`LinkSupervisor::begin_dial`]). Refused with why when the endpoint does not
-    /// parse, names a host no dial of a name reaches over these links, or the network refuses the
-    /// dial at once; the caller, which knows which endpoint it handed, names it.
-    // Always inlined: the dial role and a face added by the program each begin a dial, in the one
-    // cold body of the faces' dial, which writes each refusal into its answer once.
-    #[inline(always)]
+    /// Dial the endpoint the life of the face at `at` dials, for the face, begun in its row and asked
+    /// there once ([`LinkSupervisor::dial`]): the input its life takes.
+    pub fn dial_endpoint<
+        P: FacePlaces<T::Face, CountOf<T>>,
+        H: MadeHold<BodyOf<T>, CountOf<T>, Made = MadeOf<T>>,
+    >(
+        &mut self,
+        faces: &mut P,
+        at: usize,
+        row: usize,
+        hold: &mut H,
+    ) -> wz_session_core::link_life::LinkInput {
+        let over = self.dial_over(self.endpoints.dial_text(row));
+        self.links.dial(faces, at, over, &self.endpoints, hold)
+    }
+
+    /// Begin `dial`, of the endpoint it names apart, `endpoint`, before its face is made
+    /// ([`LinkSupervisor::begin_dial`]): the link made in the call, or why none is begun; the caller
+    /// names the endpoint in the refusal.
     pub fn begin_dial<H: MadeHold<BodyOf<T>, CountOf<T>, Made = MadeOf<T>>>(
         &self,
-        peer: DialPeer<'_>,
+        dial: &mut DialOf<T>,
+        endpoint: &str,
         hold: &mut H,
-    ) -> Result<BegunOf<T>, Refusal> {
-        // Over the stack its endpoint states, where the links hold more than one
-        // (`link-settings`).
-        #[cfg(feature = "link-settings")]
-        {
-            self.links
-                .begin_dial_on(peer, self.carrier_of(peer.endpoint()), hold)
-        }
+    ) -> Result<Option<MadeOf<T>>, Refusal> {
+        let over = self.dial_over(endpoint);
+        self.links.begin_dial(dial, over, &self.endpoints, hold)
+    }
+
+    /// The stack a dial of `endpoint` is begun on: the one its statement names, where the links
+    /// hold more than one (`link-settings`).
+    fn dial_over(&self, endpoint: &str) -> DialOver {
         #[cfg(not(feature = "link-settings"))]
-        {
-            self.links.begin_dial(peer, hold)
+        let _ = endpoint;
+        DialOver {
+            #[cfg(feature = "link-settings")]
+            carrier: self.carrier_of(endpoint),
         }
     }
 

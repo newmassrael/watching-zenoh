@@ -147,12 +147,12 @@ impl wz_capi_c_query_ext_t {
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_entity_ext_default(this_: *mut wz_capi_c_entity_ext_t) {
     // SAFETY: the caller's contract.
-    unsafe { crate::option_defaults::write_defaults(this_.cast(), &ENTITY_EXT_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(this_.cast(), ENTITY_EXT_DEFAULTS) };
 }
 
 /// The defaults [`wz_capi_c_entity_ext_default`] writes, the statement of nothing: no link restriction.
-static ENTITY_EXT_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::of::<wz_capi_c_entity_ext_t>(&[]);
+const ENTITY_EXT_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::defaults!(wz_capi_c_entity_ext_t);
 
 /// Write the statement of nothing into `this_`: no link restriction, no retry, no all-or-none
 /// form.
@@ -162,12 +162,12 @@ static ENTITY_EXT_DEFAULTS: crate::option_defaults::Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_publish_ext_default(this_: *mut wz_capi_c_publish_ext_t) {
     // SAFETY: the caller's contract.
-    unsafe { crate::option_defaults::write_defaults(this_.cast(), &PUBLISH_EXT_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(this_.cast(), PUBLISH_EXT_DEFAULTS) };
 }
 
 /// The defaults [`wz_capi_c_publish_ext_default`] writes, the statement of nothing: no link restriction, no retry, no all-or-none form.
-static PUBLISH_EXT_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::of::<wz_capi_c_publish_ext_t>(&[]);
+const PUBLISH_EXT_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::defaults!(wz_capi_c_publish_ext_t);
 
 /// Write the statement of nothing into `this_`: no link restriction and no target node.
 ///
@@ -176,12 +176,12 @@ static PUBLISH_EXT_DEFAULTS: crate::option_defaults::Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_query_ext_default(this_: *mut wz_capi_c_query_ext_t) {
     // SAFETY: the caller's contract.
-    unsafe { crate::option_defaults::write_defaults(this_.cast(), &QUERY_EXT_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(this_.cast(), QUERY_EXT_DEFAULTS) };
 }
 
 /// The defaults [`wz_capi_c_query_ext_default`] writes, the statement of nothing: no link restriction and no target node.
-static QUERY_EXT_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::of::<wz_capi_c_query_ext_t>(&[]);
+const QUERY_EXT_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::defaults!(wz_capi_c_query_ext_t);
 
 /// The restriction a mask states: no bit is no restriction, and a set bit allows its slot.
 fn restriction_of(mask: u64) -> Result<LinkRestriction, LinkRestrictionError> {
