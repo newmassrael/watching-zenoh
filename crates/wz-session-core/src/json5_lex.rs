@@ -191,7 +191,7 @@ impl<'a> Json5Str<'a> {
             rest: self.raw,
             end: self.at.saturating_add(self.raw.len()),
         };
-        lex.walk_string_body(None, Some(out)).map(|_| ())
+        lex.walk_string_body(None, Some(out))
     }
 }
 
@@ -469,27 +469,47 @@ impl<'a> Lexer<'a> {
         self.advance(1);
         let at = self.pos();
         let body = self.rest;
-        let escaped = self.walk_string_body(Some(quote), None)?;
-        // walk_string_body stops just past the closing quote.
-        let read = body.len().saturating_sub(self.rest.len());
+        let run = self.run_to(quote);
+        let escaped = self.peek_at(run) != Some(quote);
+        let raw = if escaped {
+            self.walk_string_body(Some(quote), None)?;
+            // The walk stops just past the closing quote.
+            let read = body.len().saturating_sub(self.rest.len());
+            body.get(..read.saturating_sub(1)).unwrap_or_default()
+        } else {
+            let raw = self.take(run);
+            self.advance(1);
+            raw
+        };
         Ok(Json5Str {
-            raw: body.get(..read.saturating_sub(1)).unwrap_or_default(),
+            raw,
             at,
             quoted: true,
             escaped,
         })
     }
 
-    /// The one implementation of a string body. With `quote` it scans to and
-    /// past the closing quote; without it (a decode over an already-scanned
-    /// body) it runs to the end of the text. Pieces go to `out` if given: each
-    /// run between two escapes whole, and each escape's value. Answers whether
-    /// it met an escape.
+    /// How many bytes ahead the next escape or `stop` is, or the end of the text: both are ASCII
+    /// and so no part of another character.
+    #[inline]
+    fn run_to(&self, stop: u8) -> usize {
+        let bytes = self.rest.as_bytes();
+        bytes
+            .iter()
+            .position(|&c| c == b'\\' || c == stop)
+            .unwrap_or(bytes.len())
+    }
+
+    /// The one implementation of a string body with an escape in it, or with no
+    /// closing quote. With `quote` it scans to and past the closing quote;
+    /// without it (a decode over an already-scanned body) it runs to the end
+    /// of the text. Pieces go to `out` if given: each run between two escapes
+    /// whole, and each escape's value.
     fn walk_string_body(
         &mut self,
         quote: Option<u8>,
         mut out: Option<&mut dyn core::fmt::Write>,
-    ) -> Result<bool, Json5Error> {
+    ) -> Result<(), Json5Error> {
         let mut emit = |lex: &Self, s: &str| -> Result<(), Json5Error> {
             match out.as_deref_mut() {
                 Some(w) => w.write_str(s).map_err(|_| lex.err(Json5Error::NO_ROOM)),
@@ -497,15 +517,8 @@ impl<'a> Lexer<'a> {
             }
         };
         let stop = quote.unwrap_or(b'\\');
-        let mut escaped = false;
         loop {
-            // The text up to the next escape or the closing quote, both ASCII and so no part of
-            // another character.
-            let bytes = self.rest.as_bytes();
-            let run = bytes
-                .iter()
-                .position(|&c| c == b'\\' || c == stop)
-                .unwrap_or(bytes.len());
+            let run = self.run_to(stop);
             if run != 0 {
                 emit(self, self.rest.get(..run).unwrap_or_default())?;
                 self.advance(run);
@@ -513,13 +526,12 @@ impl<'a> Lexer<'a> {
             let Some(c) = self.peek() else {
                 return match quote {
                     Some(_) => Err(self.err("a closing quote")),
-                    None => Ok(escaped),
+                    None => Ok(()),
                 };
             };
             self.advance(1);
             match c {
                 b'\\' => {
-                    escaped = true;
                     let Some(esc) = self.peek() else {
                         return Err(self.err("an escape after backslash"));
                     };
@@ -556,7 +568,7 @@ impl<'a> Lexer<'a> {
                     self.advance(1);
                     emit(self, piece)?;
                 }
-                _ => return Ok(escaped),
+                _ => return Ok(()),
             }
         }
     }
