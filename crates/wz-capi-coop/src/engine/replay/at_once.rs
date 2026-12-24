@@ -46,7 +46,7 @@ use super::super::{link_sets, tables, CoopLinks, CoopTables, EngineState};
 use super::super::{LinkSessionOf, SinkOf, Timing};
 #[cfg(not(wz_in_place))]
 use super::SendTo;
-use super::{Delta, Legs, OwedSend, PushId, TurnEnd};
+use super::{Delta, Legs, OwedSend, PushId, Said, TurnEnd};
 
 /// What the link made of a change.
 enum Sent {
@@ -145,8 +145,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         return Sent::Refused;
     }
     let asked = OwedSend {
-        delta: change,
-        push_id,
+        said: Said::Change(change, push_id),
         no_room: Cell::new(false),
         ended: Cell::new(false),
     };
@@ -184,8 +183,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         return Sent::Took;
     };
     let asked = OwedSend {
-        delta: change,
-        push_id,
+        said: Said::Change(change, push_id),
         no_room: Cell::new(false),
         ended: Cell::new(false),
     };

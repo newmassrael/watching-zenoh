@@ -150,6 +150,7 @@ fn the_writes_of_an_admission_measured_against_the_faces_already_up() {
     #[cfg(feature = "routing-token-tables")]
     cost_line("future_tokens", copy_cost(&*tables.future_tokens));
     cost_line("mesh_ids", copy_cost(&*tables.mesh_ids));
+    cost_line("keys", copy_cost(&*tables.keys));
     for hat in tables.hats.values() {
         match hat {
             Hat::Broker(hat) => {
@@ -201,6 +202,7 @@ fn nanos_line(samples: &mut [Duration]) -> String {
 fn route_every_key(
     memo: &ClientRoutes<FaceId, TestLocks>,
     store: &ClientSubStore,
+    keys: &KeyTree,
     names: &[String],
 ) -> Duration {
     let declared = |_: &str| true;
@@ -208,6 +210,7 @@ fn route_every_key(
     for name in names {
         std::hint::black_box(client_route(
             store,
+            keys,
             Cached {
                 routes: memo,
                 names_a_resource: &declared,
@@ -279,9 +282,10 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
     );
     for keys in steps {
         let names: Vec<String> = (0..keys).map(|k| format!("mesh/dev_{k}")).collect();
-        let mut store = ClientSubStore::new(TEST_KEYS);
+        let mut tree = KeyTree::new(TEST_KEYS);
+        let mut store = ClientSubStore::new(&mut tree);
         for (k, name) in (0..keys).zip(&names) {
-            store.insert(FaceId(k % ADMITTED), 1 + k / ADMITTED, name, ());
+            store.insert(&mut tree, FaceId(k % ADMITTED), 1 + k / ADMITTED, name, ());
         }
         let mut memos = [
             ClientRoutes::new(TEST_KEYS).retiring_by_route(),
@@ -308,14 +312,14 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
         for turn in 0..MEMO_WIDE_ROUNDS {
             for (step, change) in [true, false].into_iter().enumerate() {
                 for f in order(turn) {
-                    misses[f].push(route_every_key(&memos[f], &store, &names));
-                    hits[f].push(route_every_key(&memos[f], &store, &names));
+                    misses[f].push(route_every_key(&memos[f], &store, &tree, &names));
+                    hits[f].push(route_every_key(&memos[f], &store, &tree, &names));
                 }
                 kept(&memos, keys as usize, "routing every key");
                 if change {
-                    store.insert(FaceId(0), MEMO_WRITE_ID, wide, ());
+                    store.insert(&mut tree, FaceId(0), MEMO_WRITE_ID, wide, ());
                 } else {
-                    store.remove_id(FaceId(0), MEMO_WRITE_ID);
+                    store.remove_id(&mut tree, FaceId(0), MEMO_WRITE_ID);
                 }
                 for f in order(turn + step as u64) {
                     writes[2][f].push(bring_timed(&mut memos[f], &store));
@@ -324,15 +328,21 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
             }
         }
         for f in order(0) {
-            misses[f].push(route_every_key(&memos[f], &store, &names));
+            misses[f].push(route_every_key(&memos[f], &store, &tree, &names));
         }
         for turn in 0..MEMO_WRITES {
             let face = FaceId(turn % ADMITTED);
-            store.insert(face, MEMO_WRITE_ID, &format!("mesh/fresh_{turn}"), ());
+            store.insert(
+                &mut tree,
+                face,
+                MEMO_WRITE_ID,
+                &format!("mesh/fresh_{turn}"),
+                (),
+            );
             for f in order(turn) {
                 writes[0][f].push(bring_timed(&mut memos[f], &store));
             }
-            store.remove_id(face, MEMO_WRITE_ID);
+            store.remove_id(&mut tree, face, MEMO_WRITE_ID);
             for f in order(turn + 1) {
                 writes[0][f].push(bring_timed(&mut memos[f], &store));
             }
@@ -341,7 +351,7 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
             let reached = (turn * 7_919 % keys) as usize;
             let other = FaceId((reached as u64 + 1) % ADMITTED);
             let one = std::slice::from_ref(&names[reached]);
-            store.insert(other, MEMO_WRITE_ID, &names[reached], ());
+            store.insert(&mut tree, other, MEMO_WRITE_ID, &names[reached], ());
             for f in order(turn) {
                 writes[1][f].push(bring_timed(&mut memos[f], &store));
             }
@@ -351,15 +361,15 @@ fn the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan() {
                 "a change of a key one route meets",
             );
             for memo in &memos {
-                route_every_key(memo, &store, one);
+                route_every_key(memo, &store, &tree, one);
             }
-            store.remove_id(other, MEMO_WRITE_ID);
+            store.remove_id(&mut tree, other, MEMO_WRITE_ID);
             for f in order(turn + 1) {
                 writes[1][f].push(bring_timed(&mut memos[f], &store));
             }
             kept(&memos, keys as usize - 1, "its withdrawal");
             for memo in &memos {
-                route_every_key(memo, &store, one);
+                route_every_key(memo, &store, &tree, one);
             }
         }
         for (f, form) in FORMS.into_iter().enumerate() {

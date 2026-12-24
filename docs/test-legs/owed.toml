@@ -5,7 +5,6 @@
 # `listed` is a test the night's census lists, and `unlisted` one it does not, as no build with every
 # feature on has it.
 
-"wz-capi-c session::coop_engine::tests::a_chunk_put_through_an_advanced_publisher_reaches_a_peer_as_shared_memory" = "unlisted: asks !zenoh-c-no-unstable-api, advanced, os-host, peer, zenoh-c-shared-memory"
 "wz-capi-c session::coop_engine::tests::a_client_reaches_a_peer_over_vsock" = "listed: asks os-host, peer, transport_vsock"
 "wz-capi-c session::coop_engine::tests::a_session_counts_what_its_links_sent_and_received" = "listed: asks os-host, peer, stats"
 "wz-capi-c session::coop_engine::tests::a_session_that_asks_for_compression_writes_a_repeated_payload_in_fewer_bytes" = "listed: asks os-host, peer, stats, transport_compression"
