@@ -12,9 +12,9 @@
 //!
 //! * the config reader's tests prove it PARSES and round-trips;
 //! * the demo's tests prove it reaches `--scout-addr`;
-//! * `scouting_multicast_loopback.rs` proves a wz SCOUTER joins the moved
-//!   group — but the thing that answers it there is a hand-rolled
-//!   `UdpSocket::send_to`, not a wz node.
+//! * `files::scouting` of `wz-runtime-posix`'s `tests/system` proves a scouting
+//!   socket hears the group it is told and no other — but the thing that answers
+//!   it there is a plain `UdpSocket::send_to`, not a wz node.
 //!
 //! So the ANSWERING half on a moved socket was never driven, and the two-node
 //! question an operator actually asks — *"I moved the group on both boxes; do

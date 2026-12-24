@@ -13591,8 +13591,7 @@ layer_c1sb_switchboard_crates() {
 # policy compiles with no dead-code/unused tolerance. The socket-bound
 # multicast e2e is the separate opt-in Layer M (multicast routing is
 # environment-dependent). `--lib` scopes the run to the in-crate unit
-# tests; the `scouting_multicast_loopback` integration test is `#[ignore]`
-# and only runs under Layer M.
+# tests.
 #
 # This lane is the only one that enables `scouting-active` on a `--lib` run,
 # and the module is `#[cfg(feature = "scouting-active")]`, so nothing else
@@ -23123,12 +23122,10 @@ layer_msr_measurements() {
     _runci_legs_close
 }
 
-# ─── Layer M — active-scouting multicast loopback e2e ──────────────
+# ─── Layer M — multicast loopback e2e ──────────────
 #
-# R311ep: opt-in via `--layer M` or `WZ_RUN_LAYER_M=1`. Runs the
-# `scouting_multicast_loopback` integration test, which binds a real
-# UDP multicast scouting link (UdpDriver::bind_multicast), emits a
-# Scout, and resolves a peer locator from a Hello sent on the group.
+# R311ep: opt-in via `--layer M` or `WZ_RUN_LAYER_M=1`. Runs the tests
+# that need a multicast group carried by a real host.
 # Opt-in (not a default gate) because multicast routing is
 # environment-dependent: a CI container without a multicast route on
 # the default interface drops the IGMP join, which would make the test
@@ -23212,25 +23209,8 @@ except OSError as exc:
     print("  -> the lane's tests cannot pass here; this is the environment,")
     print("     not the code.")
 PY
-    # R311od — `transport-link-tls` is added so the `round3_tls` module
-    # (active scouting -> `tls/...` open over the R311oc config-threaded seam)
-    # compiles and its `#[ignore]` test runs here. Without it that module is
-    # empty and the scouted-side TLS dial path is unexercised (gate-skew). The
-    # default features already carry tcp+udp+unicast, so round2 (tcp) and the
-    # discovery-only test are unaffected — tls is purely additive.
-    # The argument is the one the responder leg below already makes and this leg
-    # was missing: the selection is a whole binary and the binary is
-    # `#![cfg(feature = "scouting-active")]`-gated, so a build that lost the
-    # feature compiles an EMPTY target and `cargo test` exits 0 having run
-    # nothing — the shape that reports green for a lane that did not run.
-    wz_test_args wz-runtime-tokio scouting_multicast_loopback
-    _runci_leg scouting-multicast-loopback -- _runci_guarded_test "M scouting multicast loopback" \
-        cargo test -p wz-runtime-tokio --features scouting-active,transport-link-tls \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet
-    # R311of — clippy-gate the scouting-active + transport-link-tls combo so the
-    # round3_tls module (and round2) get clippy coverage, not only the rustc-deny
-    # the test build above already applies (mirrors the C1u/C1v all-targets
-    # clippy shape). This is the one lane that builds this feature combination.
+    # R311of — clippy-gate the scouting-active + transport-link-tls combo, which
+    # no other lane builds (mirrors the C1u/C1v all-targets clippy shape).
     _runci_leg clippy.scouting-active -- _m_in_crates cargo clippy -p wz-runtime-tokio --all-targets \
         --features scouting-active,transport-link-tls --quiet -- -D warnings
     # R311y846 — the ANSWERING half's own loopback e2e: a foreign scouter's

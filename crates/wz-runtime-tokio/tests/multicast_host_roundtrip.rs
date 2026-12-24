@@ -5,11 +5,10 @@
 //! nothing else: a datagram that `UdpDriver::bind_multicast_tx` sends to a group
 //! reaches a `UdpDriver::bind_multicast` member on the same host.
 //!
-//! The fuller multicast tests (`scouting_multicast_loopback`,
-//! `multicast_pubsub_loopback`) exercise wz's scouting and session logic over a
-//! group and say nothing OS-specific that this does not; they also build raw
-//! sockets of their own, so they cannot be pointed at another interface without
-//! editing each one. This is the narrow witness of what DOES differ per host,
+//! The fuller multicast tests (`multicast_pubsub_loopback`) exercise wz's session
+//! logic over a group and say nothing OS-specific that this does not; they also
+//! build raw sockets of their own, so they cannot be pointed at another interface
+//! without editing each one. This is the narrow witness of what DOES differ per host,
 //! the part of the multicast plane that is a conversation with the kernel: the
 //! bind with port reuse, the membership, the loopback, the egress pin, the send.
 //!
