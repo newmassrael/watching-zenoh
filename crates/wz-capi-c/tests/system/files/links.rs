@@ -7,7 +7,7 @@
 use wz_capi_c::result::{Z_ENETWORK, Z_OK};
 use wz_capi_c::session::z_internal_session_check;
 
-use crate::session::{a_put_crosses, dialled, dialling, listening, open, port_of};
+use crate::session::{a_put_crosses, dialled, dialling, listening, port_of};
 
 /// A peer that listens on `endpoint`, whose port the host chooses, is reached by a client that dials
 /// it there, whose put arrives whole.
@@ -150,6 +150,7 @@ fn a_peers_listener_takes_the_configs_buffers_under_its_endpoints() {
 #[cfg(feature = "config-verdict")]
 #[test]
 fn the_scheme_door_lists_what_the_sessions_links_open() {
+    use crate::session::open;
     use wz_capi_c::config_verdict::{
         wz_capi_c_config_link_scheme, wz_capi_c_config_link_scheme_count,
     };
