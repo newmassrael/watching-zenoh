@@ -39,12 +39,16 @@ use wz_capi_pico::{z_session_loan, zp_batch_start, zp_batch_stop, Z_OK};
 
 use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, Heard, PUTS};
 
-/// The most locked instructions one put in an open window may cost: the count of the session's
-/// holders the put takes of its publisher's, and gives back.
-const MOST_PER_MESSAGE: usize = 2;
+/// The most locked instructions `PUTS` puts of one open window may run: two takes of a count of the
+/// session's holders a put and their two let-goes, and the hold of the link's send half as the
+/// window's batch finds its room.
+const MOST_IN_A_BATCH: usize = 4 * PUTS + 1;
+
+/// The most the same puts may run sent alone, each with the pass that follows it.
+const MOST_SENT_ALONE: usize = 4 * PUTS;
 
 /// The most a run keeps the places of.
-const MOST_KEPT: usize = 256;
+const MOST_KEPT: usize = 1024;
 
 /// The trap flag of the processor's flags: a trap after every instruction.
 const TRAP: u64 = 0x100;
@@ -223,20 +227,51 @@ fn a_window_counts_its_locked_instructions_alone() {
     assert_eq!(locked.len(), 0, "{}", places(&locked));
 }
 
-/// One put into an open batch window, of a publisher whose sample a subscriber hears, costs the
-/// thread that makes it no more locked instructions than [`MOST_PER_MESSAGE`]. CONTROL: every put
-/// is heard once, and the window's instructions are counted. Turned red by a lock of threads, a
-/// read-modify-write or a full fence on the path of a message; the message names each place.
+/// The locked instructions of `run`, a window of the pair's sender, without those a debug build
+/// adds: it takes a flag with an exchange, to refuse a second thread, where a build without its
+/// checks takes it with a store (`wz_host_sync::Flag`).
+fn sender_locks(run: impl FnOnce()) -> (usize, Vec<(usize, Option<Backtrace>)>) {
+    let (steps, mut locked) = stepped(run);
+    if cfg!(debug_assertions) {
+        locked.retain(|one| !place(one).contains("wz_host_sync::raw::Flag"));
+    }
+    (steps, locked)
+}
+
+/// Fail, naming each place, when `puts` puts ran more than `most` locked instructions in all.
+fn at_most(what: &str, most: usize, (steps, locked): &(usize, Vec<(usize, Option<Backtrace>)>)) {
+    let per_put = places(locked);
+    println!(
+        "{what}: {:.2} locked instructions a put, of {}\n{per_put}",
+        locked.len() as f64 / PUTS as f64,
+        steps / PUTS
+    );
+    assert!(
+        *steps > PUTS,
+        "CONTROL: the window's instructions trap ({what})"
+    );
+    assert!(
+        locked.len() <= most,
+        "{what}: {} locked instructions in {PUTS} puts, past {most}:\n{per_put}",
+        locked.len()
+    );
+}
+
+/// What a put costs the thread that makes it in locked instructions, in an open batch window
+/// ([`MOST_IN_A_BATCH`]) and alone, sent to its transport with the pass that follows it
+/// ([`MOST_SENT_ALONE`]). CONTROL: every put is heard once, and the windows' instructions are
+/// counted. Turned red by a lock of threads, a read-modify-write or a full fence on the path of a
+/// put; the message names each place.
 #[test]
-fn a_put_locks_no_word_but_its_publishers_count() {
+fn a_put_locks_no_word_but_the_counts_of_its_session() {
     let _program = crate::programs::admit();
-    let (steps, locked) = on_a_heard_publisher(|pair| {
-        let mut run = (0, Vec::new());
+    let (batched, alone) = on_a_heard_publisher(|pair| {
+        let mut batched = (0, Vec::new());
         let puts = || {
             // SAFETY: the pair's session and publisher are live, on this thread.
             unsafe {
                 assert_eq!(zp_batch_start(z_session_loan(&**pair.sender)), Z_OK);
-                run = stepped(|| {
+                batched = sender_locks(|| {
                     for _ in 0..PUTS {
                         put(pair.publisher);
                     }
@@ -245,18 +280,16 @@ fn a_put_locks_no_word_but_its_publishers_count() {
             }
         };
         pair.until_heard(PUTS, puts, Heard::sender_pass);
-        run
+        let alone = sender_locks(|| {
+            for _ in 0..PUTS {
+                // SAFETY: as above.
+                unsafe { put(pair.publisher) };
+                pair.sender_pass();
+            }
+        });
+        pair.until_heard(PUTS, || (), Heard::sender_pass);
+        (batched, alone)
     });
-    let per_message = places(&locked);
-    println!(
-        "locked instructions a put: {:.2} of {}\n{per_message}",
-        locked.len() as f64 / PUTS as f64,
-        steps / PUTS
-    );
-    assert!(steps > PUTS, "CONTROL: the puts' instructions trap");
-    assert!(
-        locked.len() <= MOST_PER_MESSAGE * PUTS,
-        "a put ran {:.2} locked instructions, past {MOST_PER_MESSAGE}:\n{per_message}",
-        locked.len() as f64 / PUTS as f64
-    );
+    at_most("in an open window", MOST_IN_A_BATCH, &batched);
+    at_most("sent alone", MOST_SENT_ALONE, &alone);
 }
