@@ -1182,9 +1182,9 @@ prepared-group-puts = []
 # and payload, to that one's subscriber with no
 # key read, no row matched and no lock of the session's taken. Without it each Push is read and
 # matched, as zenoh-pico reads each, and the links' reads keep none. Named by the pico ABI's
-# capability of the same name, which the zenoh-pico preset leaves off. Only a build with a read
-# task beside the program's calls hands runs, so it asks for `threads`.
-push-runs = ["threads"]
+# capability of the same name, which the zenoh-pico preset leaves off. A build of one thread hands
+# them too, each link's read keeping one Push where a build with a read task keeps four.
+push-runs = []
 # A transport the program supplies: the session shell's links over the program's own network
 # stack (`wz_runtime_coop::app_link`), re-exported for the ABI that opens the engine over them,
 # and the port a C program's calls are made into (`program_port`), over the session core's

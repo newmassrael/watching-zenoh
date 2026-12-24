@@ -177,13 +177,31 @@ fn each_stamped_push_after_the_first_is_handed_as_a_repeat_with_its_time() {
             )
             .expect("the session declares the subscriber");
         let time = Some(super::router_stamp(0).time);
-        let course: [(Command, Option<u64>, &[u8], usize); 6] = [
+        // A build of one thread keeps one Push, so each of the other form puts the last out.
+        let kept = usize::from(cfg!(feature = "threads"));
+        let course: [(Command, Option<u64>, &[u8], usize); 7] = [
             (Command::PushStamped("demo/x", b"one"), time, b"one", 0),
             (Command::PushStamped("demo/x", b"two"), time, b"two", 1),
             (Command::Push("demo/x", b"bare"), None, b"bare", 1),
-            (Command::PushStamped("demo/x", b"three"), time, b"three", 2),
-            (Command::Push("demo/x", b"again"), None, b"again", 3),
-            (Command::PushStamped("demo/x", b"four"), time, b"four", 4),
+            (Command::Push("demo/x", b"more"), None, b"more", 2),
+            (
+                Command::PushStamped("demo/x", b"three"),
+                time,
+                b"three",
+                2 + kept,
+            ),
+            (
+                Command::Push("demo/x", b"again"),
+                None,
+                b"again",
+                2 + 2 * kept,
+            ),
+            (
+                Command::PushStamped("demo/x", b"four"),
+                time,
+                b"four",
+                2 + 3 * kept,
+            ),
         ];
         let mut told = Times::new();
         for (command, time, payload, handed) in course {

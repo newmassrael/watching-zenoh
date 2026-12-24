@@ -3983,12 +3983,12 @@ default = "off"
 # the build, which buys time per message at a cost in code and in what each link keeps: no image
 # that holds its size against zenoh-pico's carries it. A behaviour of the cooperative engine
 # (wz-capi-coop's feature of the same name), which hands the same subscriber the same samples in
-# the same order with it or without it. It implies the read task that hands the runs, which a
-# single-threaded build does not start.
+# the same order with it or without it, on the read task of a multi-threaded build and in the
+# program's own reads of a single-threaded one.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = ["multi-thread"]
+implies = []
 help = "The Pushes of one publisher on one link handed as a run: a message that begins with the bytes of one of the last its link handed is handed to the same subscriber with its own payload, its key not read and no subscriber matched, until a subscriber comes or goes or the peer sends anything but a put (wz-own). Off, as zenoh-pico reads each message and matches each subscription against its key, the library keeps none and reads each, which hands the same subscribers the same samples in the same order."
 
 [[capability]]

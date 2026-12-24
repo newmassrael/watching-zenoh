@@ -1580,9 +1580,9 @@ rx-key-plans = ["wz-capi-coop?/rx-key-plans"]
 # the session's taken, until a subscriber comes or goes or the peer sends anything but a Push. Off,
 # as zenoh-pico reads each Push and matches each subscription against its key
 # (`vendor/zenoh-pico/src/session/subscription.c` @
-# `static z_result_t _z_subscription_get_infos(`), the library keeps no Push. Only the
-# multi-threaded library has a read task to hand them, so it implies `multi-thread`.
-push-runs = ["multi-thread", "wz-capi-coop?/push-runs"]
+# `static z_result_t _z_subscription_get_infos(`), the library keeps no Push. The library of one
+# thread keeps one a link where the multi-threaded one keeps four.
+push-runs = ["wz-capi-coop?/push-runs"]
 # `concurrent-reads`: reads of one session from several threads at once (`wz-capi-coop`'s
 # `concurrent-reads`): a `zp_read` beside the read task, or beside another thread's, waits for the
 # reader's seat and leads the next read, while the read before it steps the faces it claimed, so

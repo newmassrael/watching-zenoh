@@ -45,8 +45,9 @@ use wz_session_core::pubsub::{FrameRepeat, Repeat, RepeatedPush};
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
 
-/// How many Pushes a link's read keeps: the publishers on one link it hands runs of at once.
-const KEPT: usize = 4;
+/// How many Pushes a link's read keeps: the publishers on one link it hands runs of at once. One in
+/// a build of one thread, whose sessions are sized for the least memory.
+const KEPT: usize = if cfg!(feature = "threads") { 4 } else { 1 };
 
 /// How many Pushes of one frame are read alone to be kept: past them its records are read through,
 /// so a frame of more publishers than are kept costs these reads and no more.
@@ -101,7 +102,10 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     #[inline(always)]
     pub(in crate::engine) fn new() -> Self {
         Self {
+            #[cfg(feature = "threads")]
             kept: [Kept::none(), Kept::none(), Kept::none(), Kept::none()],
+            #[cfg(not(feature = "threads"))]
+            kept: [Kept::none()],
             reached_at: 0,
             next: 0,
             noted: None,

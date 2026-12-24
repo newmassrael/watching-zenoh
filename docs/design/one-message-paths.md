@@ -73,8 +73,9 @@ answers in is asked by the walk, before the first of them and after the last, as
 Push a run keeps is pinned and called by the one body every Push's hand goes through
 (`Session::pin_and_call`).
 Built where the build names `push-runs`
-and a read task beside the program's calls reads a host's faces with the session's lock let go of,
-each with a send place of its own or all under the session's send lock. A read team's build is one:
+and a step hands a link's records with nothing of the session held: a read task's beside the
+program's calls, whose faces each keep a send place of their own or share the session's send lock,
+and every step of a build of one thread, whose links each keep one Push where the others keep four. A read team's build is one:
 it hands every Push with nothing of the session held, over the left-right lists of the rows
 (`PublishedRows`), so the count its runs stand on is of the changes written to those lists, and a
 run's call is begun in a list the read holds in place of the session.
@@ -98,7 +99,8 @@ node's clock has a say in each sample. What a Push kept stands on, and what forg
 The runs stand beside the plans below, neither in the other's place: a run answers a Push by the
 bytes up to its Put's header and reads no record, and a plan answers one whose key a run does not know.
 
-A frame whose records hit none of the four learns at most four of them and reads the rest through.
+A frame whose records hit none of the Pushes kept learns at most as many of them as are kept and
+reads the rest through.
 
 ### 3.1 The delivery plan of a key a peer declared
 
