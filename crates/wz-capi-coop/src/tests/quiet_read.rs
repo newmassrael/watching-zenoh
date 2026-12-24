@@ -561,7 +561,8 @@ fn ended_under_steady_traffic<E: Fn() -> bool + 'static>(
 
 /// A get nobody answers ends at its deadline though its session is never without a message to read:
 /// a peer that sends one each millisecond keeps every wait of the read task from running to the
-/// deadline it was given. Turned red by a read that ends a due get only where its wait ran out.
+/// deadline it was given. Turned red by a get whose leg does not lower the due the read's passes look
+/// at (`Ledger::owe_leg_due`).
 #[test]
 fn a_get_under_steady_traffic_ends_at_its_deadline() {
     each_seed(|seed| {
@@ -581,7 +582,7 @@ fn a_get_under_steady_traffic_ends_at_its_deadline() {
 }
 
 /// The liveliness get under the same traffic, its Interest answered by nobody, ends at its deadline
-/// too. Turned red by a read that ends a due get only where its wait ran out.
+/// too. Turned red as the get above it.
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_liveliness_get_under_steady_traffic_ends_at_its_deadline() {
