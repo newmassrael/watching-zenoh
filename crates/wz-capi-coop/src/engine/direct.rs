@@ -12754,7 +12754,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let quiet = {
             #[cfg(feature = "listen")]
-            let owes = owes || own.asks;
+            let owes = owes || own.waits.any(SessionWaits::ASKS_PORTS);
             undue && !(owes || faces_look || session_look)
         };
         #[cfg(all(feature = "group", not(feature = "listen")))]
