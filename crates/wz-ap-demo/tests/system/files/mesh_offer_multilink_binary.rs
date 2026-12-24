@@ -46,24 +46,10 @@
 //! the configuration R2095 already made work, so an arm that fails there is
 //! failing for a reason that has nothing to do with aggregation.
 //!
-//! ## Why `tcp/192.0.2.1:9` is the listen address
-//!
-//! `192.0.2.1` is RFC 5737 TEST-NET-1: assigned to no interface anywhere, so
-//! `bind` returns immediately and does so on every machine. A port number would
-//! not give that — an ephemeral port succeeds and a privileged one depends on
-//! who is running the test.
+//! The listen address is one a listener of the test holds, so the host refuses
+//! the bind at once and with the words it gives the test for the same bind.
 
-use std::process::{Command, Output};
-
-fn run(args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wz-ap-demo"));
-    cmd.args(args);
-    cmd.output().expect("the demo binary runs")
-}
-
-/// RFC 5737 TEST-NET-1 — assigned to no interface, so a bind here fails fast
-/// and identically everywhere. See the module doc.
-const UNBINDABLE: &str = "tcp/192.0.2.1:9";
+use crate::program::{run, Ran, Taken};
 
 /// The R2095 refusal, which must no longer be produced by anything.
 ///
@@ -72,12 +58,6 @@ const UNBINDABLE: &str = "tcp/192.0.2.1:9";
 /// and a round that reinstates the refusal reds here instead of silently
 /// narrowing what an aggregating peer accepts.
 const DROPPED: &str = "cannot be offered with --max-links > 1";
-
-/// What an arm that got PAST argv parsing says: the bind of [`UNBINDABLE`]
-/// failing. Asserting it is what separates "the flag was accepted" from "the
-/// run stopped earlier for some other reason" — two states an absent refusal
-/// reports identically.
-const REACHED_THE_BIND: &str = "Cannot assign requested address";
 
 /// Every capability an operator can put on a mesh peer, paired with the
 /// `--max-links` values the two dial paths sit behind.
@@ -117,11 +97,16 @@ fn an_aggregating_peer_accepts_every_capability_a_single_link_peer_accepts() {
     // for): an arm that dies where it is measured leaves every later arm
     // UNMEASURED, and unmeasured must not be reported as passed.
     let mut failures: Vec<String> = Vec::new();
+    // What an arm that got PAST argv parsing says: the bind of the taken address
+    // failing. Asserting it is what separates "the flag was accepted" from "the
+    // run stopped earlier for some other reason" — two states an absent refusal
+    // reports identically.
+    let taken = Taken::new();
+    let reached_the_bind = taken.refusal();
 
     for (flag, _, link_counts) in ARMS.iter().filter(|(_, built, _)| *built) {
         for links in *link_counts {
-            let out = run(&["--peer", UNBINDABLE, "--max-links", links, flag]);
-            let stderr = String::from_utf8_lossy(&out.stderr);
+            let Ran { stderr, .. } = run(&["--peer", &taken.locator(), "--max-links", links, flag]);
             if stderr.contains(DROPPED) {
                 failures.push(format!(
                     "--max-links {links} {flag}: refused as un-offerable, but \
@@ -129,7 +114,7 @@ fn an_aggregating_peer_accepts_every_capability_a_single_link_peer_accepts() {
                      SessionOffer.\n--- stderr ---\n{stderr}"
                 ));
             }
-            if !stderr.contains(REACHED_THE_BIND) {
+            if !stderr.contains(&reached_the_bind) {
                 failures.push(format!(
                     "--max-links {links} {flag}: the run never reached the BIND, \
                      so nothing here says the flag was accepted — it stopped \

@@ -47,9 +47,10 @@
 //! "the node runs, dials, reconnects, and paces itself by a cadence the
 //! operator did not ask for and no log line contradicts".
 //!
-//! Nothing listens on the port, deliberately: providing a listener would need a
-//! second node and would prove nothing more, since the announce precedes the
-//! dial either way.
+//! The port is one the test holds refusing, deliberately: providing a listener
+//! would need a second node and would prove nothing more, since the announce
+//! precedes the dial either way, and a client whose first dial is refused ends
+//! by itself, so the whole transcript is read after its end.
 //!
 //! ## The residue, stated rather than hidden
 //!
@@ -60,15 +61,11 @@
 //! no instrument here rules that out, and a newtype for a demo's own concern
 //! would be a library signature bent to a test.
 
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use wz_runtime_tokio_test_support::refusing_port;
 
-/// How long a node gets to announce its schedule. Generous against a loaded
-/// build machine; the wait returns as soon as the line arrives, so only a
-/// FAILING arm pays it.
-const DEADLINE: Duration = Duration::from_secs(20);
+#[cfg(feature = "zenoh-config")]
+use crate::program::Dir;
+use crate::program::{run, Ran};
 
 /// The three numbers every configured arm asks for. Deliberately unlike each
 /// other and unlike BOTH defaults: with `init == max`, or a factor of 2 against
@@ -83,127 +80,25 @@ const CONFIGURED: &str = "RECONNECT SCHEDULE init=250ms max=9000ms factor=1.5 so
 /// which SHARES its first wait with this — hence the whole line, not the init.
 const PICO_DEFAULT: &str = "RECONNECT SCHEDULE init=1000ms max=0ms factor=1 source=pico-default";
 
-/// A TCP port that refuses, and the held socket that keeps it refusing.
-///
-/// R2778 (open-debt item 806) — this used to bind, read the number and release
-/// it, with a note that a dial which unexpectedly SUCCEEDED would still have
-/// announced the schedule first. That holds for these arms, and the sibling
-/// file's copy carried the same kind of argument and was red for it: a
-/// released number reached the node's own listener and its exit arm never
-/// fired. The shared `refusing_port` holds the number, so no arm in either
-/// file needs an argument about what a stolen port would do. The module note
-/// above calls a REFUSED dial the right shape; this makes the dial refused.
-fn dead_port() -> wz_runtime_tokio_test_support::RefusingPort {
-    wz_runtime_tokio_test_support::refusing_port()
-}
-
-/// A directory of this test's own, removed on the way out.
-///
-/// `cfg`-ed on the set of its consumers — the two `--config` arms — rather than
-/// `allow(dead_code)`d, which is this crate's rule for exactly this shape: an
-/// allow would keep compiling after the last caller went away.
-#[cfg(feature = "zenoh-config")]
-struct Fixture {
-    dir: std::path::PathBuf,
-}
-
-#[cfg(feature = "zenoh-config")]
-impl Fixture {
-    fn new(case: &str) -> Fixture {
-        let dir =
-            std::env::temp_dir().join(format!("wz-reconnect-retry-{}-{case}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a temp directory for this case");
-        Fixture { dir }
-    }
-
-    fn write(&self, name: &str, source: &str) -> std::path::PathBuf {
-        let path = self.dir.join(name);
-        std::fs::write(&path, source).expect("the fixture file");
-        path
-    }
-}
-
-#[cfg(feature = "zenoh-config")]
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// Run the demo with `args`, and return the schedule line it announced together
-/// with the whole transcript.
-///
-/// The stderr reader runs on its own thread: a node that announces nothing
-/// writes nothing, and a blocking read on this thread would HANG the suite
-/// rather than fail it. The child is killed if the deadline passes, so a
-/// regression that never reaches the announce cannot leave a process behind.
-fn announced_schedule(args: &[String]) -> (Option<String>, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_wz-ap-demo"))
-        .args(args)
-        // Pinned rather than inherited: the demo's logger defaults to `info`
-        // only when RUST_LOG is unset, and a developer running the suite with
-        // `RUST_LOG=warn` would otherwise see this leg fail for their shell's
-        // reason rather than the code's.
-        .env("RUST_LOG", "info")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the demo binary runs");
-    let stderr = child.stderr.take().expect("stderr was piped");
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                return;
-            }
-        }
-    });
-
-    // EVERY line is retained, not only the matching one: a failure message that
-    // shows the whole transcript is what separates "the node never announced"
-    // from "the node refused the argv".
-    let mut seen: Vec<String> = Vec::new();
-    let mut found: Option<String> = None;
-    let deadline = Instant::now() + DEADLINE;
-    while found.is_none() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
-        }
-        match rx.recv_timeout(left) {
-            Ok(line) => {
-                if line.contains("RECONNECT SCHEDULE") {
-                    found = Some(line.clone());
-                }
-                seen.push(line);
-            }
-            // The node exited. Everything it wrote is already in `seen`, and an
-            // absent announce is the failure the caller reports.
-            Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => break,
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    (found, seen.join("\n"))
-}
-
-/// Assert the demo announced exactly `want`, quoting the transcript otherwise.
+/// Assert the demo announced exactly `want`, quoting the transcript otherwise. The run ends by
+/// itself: the first dial is refused, and a client opens once.
 fn assert_announced(case: &str, args: &[String], want: &str) {
-    let (line, transcript) = announced_schedule(args);
-    let line = line.unwrap_or_else(|| {
-        panic!(
-            "{case}: the node announced no schedule at all.\nargv = {args:?}\n\
-             --- transcript ---\n{transcript}"
-        )
-    });
+    let Ran { stderr, .. } = run(args);
+    let line = stderr
+        .lines()
+        .find(|line| line.contains("RECONNECT SCHEDULE"))
+        .unwrap_or_else(|| {
+            panic!(
+                "{case}: the node announced no schedule at all.\nargv = {args:?}\n\
+                 --- transcript ---\n{stderr}"
+            )
+        });
     assert!(
         line.ends_with(want),
         "{case}: the supervisor was handed a schedule nobody asked for.\n\
          argv     = {args:?}\n\
          expected = {want}\n\
-         announced= {line}\n--- transcript ---\n{transcript}"
+         announced= {line}\n--- transcript ---\n{stderr}"
     );
 }
 
@@ -229,7 +124,7 @@ fn argv(items: &[&str]) -> Vec<String> {
 /// only by a hosted lane.
 #[test]
 fn a_typed_schedule_reaches_the_reconnect_supervisor() {
-    let dead = dead_port();
+    let dead = refusing_port();
     let target = format!("tcp/{}", dead.addr());
     assert_announced(
         "typed --connect-retry",
@@ -244,7 +139,7 @@ fn a_typed_schedule_reaches_the_reconnect_supervisor() {
 /// would break first.
 #[test]
 fn an_untyped_schedule_leaves_the_supervisor_on_picos_constant() {
-    let dead = dead_port();
+    let dead = refusing_port();
     let target = format!("tcp/{}", dead.addr());
     assert_announced(
         "no --connect-retry",
@@ -263,9 +158,9 @@ fn an_untyped_schedule_leaves_the_supervisor_on_picos_constant() {
 #[cfg(feature = "zenoh-config")]
 #[test]
 fn a_config_file_schedule_reaches_the_reconnect_supervisor() {
-    let fixture = Fixture::new("configured");
-    let dead = dead_port();
-    let path = fixture.write(
+    let dir = Dir::new();
+    let dead = refusing_port();
+    let path = dir.write(
         "z.json5",
         &format!(
             r#"{{ mode: "client",
@@ -277,7 +172,7 @@ fn a_config_file_schedule_reaches_the_reconnect_supervisor() {
     );
     assert_announced(
         "--config with connect/retry",
-        &argv(&["--config", &path.display().to_string(), "--reconnect"]),
+        &argv(&["--config", &path, "--reconnect"]),
         CONFIGURED,
     );
 }
@@ -292,9 +187,9 @@ fn a_config_file_schedule_reaches_the_reconnect_supervisor() {
 #[cfg(feature = "zenoh-config")]
 #[test]
 fn a_config_file_without_the_block_leaves_picos_constant() {
-    let fixture = Fixture::new("default");
-    let dead = dead_port();
-    let path = fixture.write(
+    let dir = Dir::new();
+    let dead = refusing_port();
+    let path = dir.write(
         "z.json5",
         &format!(
             r#"{{ mode: "client",
@@ -304,7 +199,7 @@ fn a_config_file_without_the_block_leaves_picos_constant() {
     );
     assert_announced(
         "--config without connect/retry",
-        &argv(&["--config", &path.display().to_string(), "--reconnect"]),
+        &argv(&["--config", &path, "--reconnect"]),
         PICO_DEFAULT,
     );
 }

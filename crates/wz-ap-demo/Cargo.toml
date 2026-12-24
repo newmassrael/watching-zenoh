@@ -1060,3 +1060,9 @@ features = ["routing-peer", "adminspace-read"]
 [[test]]
 name = "wz_ap_demo_it"
 path = "tests/it/main.rs"
+
+# The tests whose subject is the host itself, the demo run as a process of its own and read once it
+# has ended, as one executable named after the crate.
+[[test]]
+name = "wz_ap_demo_system"
+path = "tests/system/main.rs"

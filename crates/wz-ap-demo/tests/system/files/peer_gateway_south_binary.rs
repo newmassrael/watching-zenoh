@@ -20,18 +20,13 @@
 // far as the value, so the second arm separates "accepted" from "refused by the
 // mode".
 //
-// Deterministic: the first arm names no role and the second is refused while
-// the arguments are read, so no socket is opened and nothing is dialled.
+// Deterministic: both arms are refused while the arguments are read, so no
+// socket is opened and nothing is dialled. The address they name is one the test
+// holds, so a run that got further ends at its bind.
 
 #![cfg(all(feature = "routing-peer", feature = "zenoh-config"))]
 
-use std::process::{Command, Output};
-
-fn run(args: &[&str]) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wz-ap-demo"));
-    cmd.args(args);
-    cmd.output().expect("the demo binary runs")
-}
+use crate::program::{run, Ran, Taken};
 
 /// The mode rule's diagnostic: the flag is held by the router hat, the peer, the client node and
 /// a one-shot client's session.
@@ -41,15 +36,11 @@ const MODE_REFUSED: &str =
 /// A run mode that holds no partition refuses the flag, and says why.
 #[test]
 fn a_run_mode_without_a_partition_refuses_the_flag_by_name() {
-    let out = run(&[
-        "--listen",
-        "tcp/127.0.0.1:0",
-        "--gateway-south",
-        r#""auto""#,
-    ]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let taken = Taken::new();
+    let Ran { code, stderr, .. } =
+        run(&["--listen", &taken.locator(), "--gateway-south", r#""auto""#]);
     assert_eq!(
-        out.status.code(),
+        code,
         Some(2),
         "a node that cannot hold the partition must not run on `auto` while the operator asked \
          for another.\n--- stderr ---\n{stderr}"
@@ -64,15 +55,15 @@ fn a_run_mode_without_a_partition_refuses_the_flag_by_name() {
 /// partition that is no `gateway/south` document.
 #[test]
 fn a_peer_reaches_the_flags_own_parse() {
-    let out = run(&[
+    let taken = Taken::new();
+    let Ran { code, stderr, .. } = run(&[
         "--peer",
-        "tcp/127.0.0.1:0",
+        &taken.locator(),
         "--gateway-south",
         r#"{ "not": "a partition" }"#,
     ]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
-        out.status.code(),
+        code,
         Some(2),
         "a malformed partition is a usage error, not a node that runs on `auto`.\n--- stderr \
          ---\n{stderr}"
