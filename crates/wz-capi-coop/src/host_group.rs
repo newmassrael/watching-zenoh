@@ -27,8 +27,6 @@ use wz_runtime_coop::group_transport::{
 };
 use wz_runtime_coop::udp_link::UDP_RX_CAPACITY;
 use wz_runtime_posix::group::MulticastSocket;
-#[cfg(feature = "multicast-locator-keys")]
-use wz_runtime_posix::multicast::mark_traffic_class;
 use wz_runtime_posix::multicast::{
     bind_link, HostGroupTransport, IfaceRule, Loopback, MulticastError, SocketConfig,
 };
@@ -171,27 +169,9 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
     (rx, slots): (GroupRx<Vec<u8>, L>, usize),
     #[cfg(feature = "group-port-kept")] keeps: Option<&JoinedGroup<'_>>,
 ) -> Result<GroupHalves<HostGroupTransport<S, L>>, LinkOpenError> {
-    let config = SocketConfig {
-        iface: group.iface(),
-        #[cfg(feature = "multicast-locator-keys")]
-        ttl: group.ttl(),
-        extra_joins: group.joins(),
-        #[cfg(feature = "multicast-locator-keys")]
-        bind: group.bind(),
-        loopback,
-        link_requires_iface: groups.link_requires_iface || !UNPINNED_LINKS,
-        // No door hands a host group a rule yet, so every word of `#iface=` is a name.
-        iface_rule: IfaceRule::NONE,
-    };
+    let config = config_of(group, groups.link_requires_iface, loopback);
     let link =
         bind_link::<S>(group.group().ip(), port, &config).map_err(|e| refused::<S>(group, e))?;
-    // `#dscp=` marks what this member sends, on the send half, which is the half upstream marks.
-    // A build without the key refuses it when the locator is read, so it has none to mark.
-    #[cfg(feature = "multicast-locator-keys")]
-    if let Some(dscp) = group.dscp() {
-        mark_traffic_class(&link.write, dscp)
-            .map_err(|e| refused::<S>(group, MulticastError::Socket(e)))?;
-    }
     // Kept here, before the halves are made, so they are made in the result the joiner answers
     // and not moved out of one and into another.
     #[cfg(feature = "group-port-kept")]
@@ -206,6 +186,25 @@ fn join<S: MulticastSocket + 'static, L: RxBytes>(
         slots,
         link.destinations,
     ))
+}
+
+/// What the two sockets of `group`'s link are made by: every key its endpoint states, the loopback
+/// `loopback`, and whether a link whose endpoint chose no interface is refused.
+fn config_of(group: &UdpGroup, link_requires_iface: bool, loopback: Loopback) -> SocketConfig<'_> {
+    SocketConfig {
+        iface: group.iface(),
+        #[cfg(feature = "multicast-locator-keys")]
+        ttl: group.ttl(),
+        extra_joins: group.joins(),
+        #[cfg(feature = "multicast-locator-keys")]
+        bind: group.bind(),
+        #[cfg(feature = "multicast-locator-keys")]
+        dscp: group.dscp(),
+        loopback,
+        link_requires_iface: link_requires_iface || !UNPINNED_LINKS,
+        // No door hands a host group a rule yet, so every word of `#iface=` is a name.
+        iface_rule: IfaceRule::NONE,
+    }
 }
 
 /// The refusal of a join of `group` the host answered with `e`, told.
@@ -452,6 +451,38 @@ mod tests {
             ),
             Err(LinkOpenError::Refused)
         ));
+    }
+
+    /// Every key a group's endpoint states is one its two sockets are made by, and an endpoint
+    /// that states none asks for none of them. A link that chose no interface is refused where the
+    /// session says so. Turned red by a key read off the endpoint that no socket is given.
+    #[cfg(feature = "multicast-locator-keys")]
+    #[test]
+    fn a_group_endpoints_keys_are_what_its_sockets_are_made_by() {
+        let keyed =
+            read("udp/239.1.2.3:0#iface=eth0;ttl=4;join=239.1.2.4;bind=10.0.0.1:0;dscp=0x28");
+        let config = config_of(keyed.udp().expect("a UDP group"), true, Loopback::OsDefault);
+        assert_eq!(config.iface, Some("eth0"));
+        assert_eq!(config.ttl, Some(4));
+        assert_eq!(
+            config.extra_joins,
+            [core::net::IpAddr::from([239, 1, 2, 4])]
+        );
+        assert_eq!(
+            config.bind,
+            Some(core::net::SocketAddr::from(([10, 0, 0, 1], 0)))
+        );
+        assert_eq!(config.dscp, Some(0x28));
+        assert!(config.link_requires_iface);
+
+        let bare = read("udp/239.1.2.3:0");
+        let config = config_of(bare.udp().expect("a UDP group"), false, Loopback::OsDefault);
+        assert_eq!(
+            (config.iface, config.ttl, config.bind, config.dscp),
+            (None, None, None, None)
+        );
+        assert!(config.extra_joins.is_empty());
+        assert_eq!(config.link_requires_iface, !UNPINNED_LINKS);
     }
 
     /// The session's `multicast-loopback` reaches the sockets it joins with, each value the
