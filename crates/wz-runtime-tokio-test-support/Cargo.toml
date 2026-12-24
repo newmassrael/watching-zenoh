@@ -78,7 +78,7 @@ tokio = { version = "1", default-features = false, features = [
 ], optional = true }
 
 # A current-thread runtime + the #[tokio::test] macro for THIS crate's own
-# unit tests (the ChaosReadDriver decorator self-test). Dev-only: NOT
+# unit tests (the in-memory group's). Dev-only: NOT
 # propagated to the crates that dev-dep this one, so it leaks no feature into
 # any crate-under-test (the R311fr default-features=false contract is intact).
 [dev-dependencies]

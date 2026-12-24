@@ -82,17 +82,18 @@ _runci_guarded_python() {
 # scripts/lib/netns-topology.sh (`lo` alone, no route off it): cargo runs each test binary through
 # that script as its runner, so a test that opens a group or reaches past the loopback without
 # entering a network by its door fails at the call, whatever host the leg runs on. A test that
-# enters one leaves the base stack for a fresh stack of that network. Linux has the stacks; on
-# another system the leg runs as it is. Prints the `NAME=VALUE` cargo reads the runner from, or
-# nothing.
+# enters one leaves the base stack for a fresh stack of that network. Each test binary also ends
+# with every process it started (scripts/lib/leg_tree.py), one that aborted too, whose own guards
+# never ran. Linux has the stacks and hands the orphans over; on another system the leg runs as
+# it is. Prints the `NAME=VALUE` cargo reads the runner from, or nothing.
 _runci_isolated_runner() {
     local host
     [[ "$(uname -s)" == Linux ]] || return 0
     host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
     [[ -n "$host" ]] || return 0
     host="$(printf '%s' "$host" | tr 'abcdefghijklmnopqrstuvwxyz.-' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ__')"
-    printf 'CARGO_TARGET_%s_RUNNER=bash %s/scripts/lib/netns-topology.sh --fixture-exec isolated --' \
-        "$host" "$_wz_gt_root"
+    printf 'CARGO_TARGET_%s_RUNNER=%s bash %s/scripts/lib/netns-topology.sh --fixture-exec isolated --' \
+        "$host" "python3 $_wz_gt_root/scripts/lib/leg_tree.py --" "$_wz_gt_root"
 }
 
 _runci_guarded_test() {

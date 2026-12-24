@@ -20,6 +20,7 @@ use std::time::Duration;
 ))]
 use wz_capi_port::DrivenTurn;
 use wz_session_core::link_settings::LinkStatements;
+use wz_session_core::policy::Original;
 
 #[cfg(all(
     wz_owners,
@@ -32,6 +33,7 @@ use wz_session_core::link_settings::LinkStatements;
 use super::sim::counting_subscriber;
 use super::sim::{each_seed, DialEngine, DialPlan, Dials, SetClock, Sim};
 use super::CatchAll;
+use crate::open_plan::CoopBuild;
 use crate::start_window::StartWindow;
 use crate::{ClockSource, CoopConfig, CoopLinks, EngineHold, OpenPersistence, OpenRetry, Session};
 
@@ -74,23 +76,38 @@ fn a_sessions_scouting_reads_the_clock_the_session_was_opened_on() {
     });
 }
 
-/// A router's open is held for its whole window of the session's clock, whatever it found. The hold
-/// of a session nobody reads yet steps it, and the world's waits spend that clock, so the window
-/// passes with no wall time. Turned red by a hold measured on another clock, or one that ends at
-/// the link that is up already.
+/// A router's open is held for the whole `scouting/delay` its document states, on the session's
+/// clock, whatever it found, and not at all where that is zero (the CONTROL of an open slow for
+/// another reason). The hold of a session nobody reads yet steps it, and the world's waits spend that
+/// clock, so the window passes with no wall time. Turned red by a window that does not take the plan's
+/// delay, a hold measured on another clock, or one that ends at the link that is up already.
 #[test]
 fn a_routers_open_is_held_until_the_sessions_clock_passes_its_window() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let _router = sim.stand_in(CatchAll::None);
-        let engine = sim.open(sim.config());
-        assert_eq!(engine.faces_up(), 1, "CONTROL: the link is up");
-        sim.spend_idle_waits();
-        assert_eq!(
-            held_ms(&sim, &engine, &StartWindow::router_held_for(WINDOW)),
-            WINDOW_MS
+    use wz_open_plan::open_plan::{dial_role, OpenPlan, StatedEndpoints};
+
+    for delay_ms in [0, WINDOW_MS] {
+        let document = format!(
+            r#"{{ mode: "router", listen: {{ endpoints: ["tcp/127.0.0.1:7447"] }},
+                  timestamping: {{ enabled: false }},
+                  scouting: {{ delay: {delay_ms}, multicast: {{ enabled: false }} }} }}"#
         );
-    });
+        let plan = OpenPlan::resolve::<CoopBuild>(
+            dial_role::<CoopBuild>(Some("router")),
+            StatedEndpoints::default(),
+            Some(&document),
+            Original::ZenohC,
+        )
+        .expect("a document this engine reads");
+        let window = StartWindow::of(&plan);
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config());
+            assert_eq!(engine.faces_up(), 1, "CONTROL: the link is up");
+            sim.spend_idle_waits();
+            assert_eq!(held_ms(&sim, &engine, &window), delay_ms);
+        });
+    }
 }
 
 /// A session that dialled behind its open and that nobody reads yet, as one its open leaves to a

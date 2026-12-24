@@ -338,6 +338,43 @@ def left_running(home: Path) -> str:
         gate.open("w").close()
 
 
+def tree_scan_cases(expect) -> None:
+    """`wz_home_path_scan` over a tree of its own, whose home is named by nothing outside it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root, home = Path(tmp) / "r", "/fixture-home/someone"
+        (root / "docs/.atomic/ledger").mkdir(parents=True)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") and k not in ("BASH_ENV", "ENV")}
+        env.update(HOME=home, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def scan(**files: str) -> tuple[int, str]:
+            for name, text in files.items():
+                (root / name.replace("__", "/")).write_text(text, encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
+            done = subprocess.run(["bash", "-c", 'set -euo pipefail\nsource "$1"\nwz_home_path_scan "$2"', "scan",
+                                   str(ROOT / "scripts/lib/home-path-scan.sh"), str(root)],
+                                  capture_output=True, text=True, env=env, check=False)
+            return done.returncode, done.stdout + done.stderr
+
+        subprocess.run(["git", "init", "-q", str(root)], env=env, check=True)
+        expect("a tree that tracks no file is not judged", scan()[0] == 2)
+        got = scan(a="plain\n", docs__x="/fixture-home/other\n")
+        expect("a tree that names no home of this machine passes", got[0] == 0 and "0 outside" in got[1], got)
+        store = "docs__.atomic__workspace.atomic.json"
+        got = scan(**{store: f"{home}/a {home}/b\n" * 60, "docs__.atomic__ledger__1.json": f"{home}\n" * 9})
+        expect("the ledger's lines are counted over its files, each once, up to its ceiling",
+               got[0] == 0 and "69 line(s) inside it" in got[1], got)
+        got = scan(docs__x=f"one\n\0 {home}/x\n")
+        # Red when a file is read as binary and its line not counted, or the line is not said.
+        expect("a line of any other file is refused, and named", got[0] == 1 and "docs/x:2" in got[1], got)
+        got = scan(**{"docs__x": "", "docs__.atomic__ledger__1.json": f"{home}\n" * 10})
+        expect("the ledger past its ceiling is refused", got[0] == 1 and "70 line(s), ceiling 69" in got[1], got)
+        (root / ".git/index").write_bytes(b"no index")
+        done = subprocess.run(["bash", "-c", 'source "$1"; wz_home_path_scan "$2"', "scan",
+                               str(ROOT / "scripts/lib/home-path-scan.sh"), str(root)],
+                              capture_output=True, text=True, env=env, check=False)
+        expect("a tree git cannot read is not judged", done.returncode == 2, done.stderr)
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -402,6 +439,7 @@ def selftest() -> int:
         why = left_running(Path(tmp))
         expect("a process a gate leaves running does not hold the hook's pipe", why == "", why)
     hook_cases(expect)
+    tree_scan_cases(expect)
     print(f"push-verdict selftest: {f'FAIL ({len(failures)})' if failures else 'OK'}")
     return EXIT_FAIL if failures else EXIT_OK
 
