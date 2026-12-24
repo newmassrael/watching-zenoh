@@ -23,8 +23,8 @@ receipts.
   bytes by crate (the crate of the body's source file; the bytes of no source file as NO_SOURCE)
   and zenoh-pico's by part of its source (src/<part>); the reports themselves are blobs of the
   store, which the receipt names.
-- entities: `scripts/wz-verify.sh fact_owner_gate --entities`: each entity GREEN or RED with its
-  holders, and how many of all are GREEN.
+- entities: `scripts/wz-verify.sh fact_owner_gate --check`: each entity GREEN or RED with how many
+  hold it, and how many of all are GREEN.
 - image: `entity_image_gate.py --check` over those reports: its red rows, its refusals and each
   case's axis rows.
 - verdict (`run --verdict`): scripts/size-verdict.sh, which computes the merge base and refuses a
@@ -100,7 +100,7 @@ LINES_NAME = "explain-lines.txt"
 #: What the image gate judges by that the code tree leaves out: its table and the size register,
 #: whose pending steps name the bodies a step deletes.
 IMAGE_TABLES = ("deploy/entity_image.toml", "deploy/size_register.toml", "deploy/size-steps")
-ENTITIES_ARGV = ["bash", "scripts/wz-verify.sh", "fact_owner_gate", "--entities"]
+ENTITIES_ARGV = ["bash", "scripts/wz-verify.sh", "fact_owner_gate", "--check"]
 IMAGE_ARGV = ["python3", "scripts/lib/entity_image_gate.py", "--check"]
 VERDICT_ARGV = ["bash", "scripts/size-verdict.sh"]
 KINDS = ("explain", "entities", "image", "verdict")
@@ -174,14 +174,14 @@ def case_summary(report: dict) -> dict:
 
 
 def entities_reading(text: str) -> dict:
-    """The verdict of fact_owner_gate --entities as its output says it."""
+    """The verdict of each entity as fact_owner_gate --check says it."""
     head = _ENTITIES.search(text)
     if head is None:
-        raise Unmeasured("fact_owner_gate --entities printed no verdict line")
+        raise Unmeasured("fact_owner_gate --check printed no verdict of the entities")
     rows = {m.group(1): {"verdict": m.group(2), "holders": int(m.group(3)), "of": m.group(4)}
             for m in _ENTITY.finditer(text)}
     if len(rows) != int(head.group(3)):
-        raise Unmeasured(f"fact_owner_gate --entities named {len(rows)} entities and counted {head.group(3)}")
+        raise Unmeasured(f"fact_owner_gate --check named {len(rows)} entities and counted {head.group(3)}")
     return {"verdict": head.group(1), "green": int(head.group(2)), "entities": int(head.group(3)),
             "duplicates": int(head.group(4)), "rows": rows}
 
@@ -338,7 +338,7 @@ def measure_entities(root: Path, commit: str, code: str, run: Call) -> dict:
     rc, out = run(ENTITIES_ARGV, None)
     if rc not in (0, 1):
         print(out)
-        raise Unmeasured(f"fact_owner_gate --entities ended {rc} (above)")
+        raise Unmeasured(f"fact_owner_gate --check ended {rc} (above)")
     return receipt(root, "entities", code, commit, code,
                    {"exit": rc, **entities_reading(out), "log": keep_blob(root, out.encode())})
 
@@ -561,6 +561,8 @@ def check(root: Path) -> list[str]:
 # -- the selftest ---------------------------------------------------------------------------------
 
 _ENTITY_OUT = (
+    "fact-owner: OK -- 3 holder(s) of rows in 1 crate(s) above L3: 2 in the layer that owns their fact\n"
+    "  wz-capi-demo (L4): 2 owned, 1 held for another layer\n"
     "fact-owner entities: RED -- 1 of 2 entities kept in one place, their owner's; 0 group(s) of types"
     " that keep one state twice\n"
     "  link: RED -- 4 holder(s); placed at a | b; owner x; lane ONE-link (y); pico z\n"

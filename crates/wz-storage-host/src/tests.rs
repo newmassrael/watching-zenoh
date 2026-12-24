@@ -1,47 +1,29 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-use std::time::{Duration, Instant};
+use std::cell::RefCell;
+use std::sync::Arc;
 
+use wz_host_test_support::seeds::{each_seed, SEEDS};
 use wz_storage::storage_config::StorageConfig;
-use zenoh::Config;
+use zenoh::handlers::FifoChannelHandler;
+use zenoh::query::Reply;
+use zenoh::test_support::{Node, World};
 
 use super::*;
-use wz_host_test_support::free_port;
 
-/// A peer of this process that listens on the loopback and scouts nothing.
-pub(crate) fn open_peer() -> Session {
-    open_peer_on(free_port(), None)
+/// The world of a test of one session, which no schedule of its turns changes.
+pub(crate) fn world() -> Arc<World> {
+    World::seeded(SEEDS[0])
 }
 
-/// Two peers of this process, the second connected to the first.
-#[cfg(feature = "storage-replication")]
-pub(crate) fn open_peer_pair() -> (Session, Session) {
-    let first_port = free_port();
-    let first = open_peer_on(first_port, None);
-    let second = open_peer_on(free_port(), Some(first_port));
-    (first, second)
-}
-
-/// A peer that listens on the loopback's `port`, connects to the loopback's `connect` if one is
-/// named, and scouts nothing.
-fn open_peer_on(port: u16, connect: Option<u16>) -> Session {
-    let mut config = Config::default();
-    let mut keys = vec![
-        ("mode", "\"peer\"".to_string()),
-        ("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
-        ("scouting/multicast/enabled", "false".to_string()),
-    ];
-    if let Some(connect) = connect {
-        keys.push((
-            "connect/endpoints",
-            format!("[\"tcp/127.0.0.1:{connect}\"]"),
-        ));
-    }
-    for (key, value) in keys {
-        config.insert_json5(key, &value).expect("a peer's key");
-    }
-    zenoh::open(config).wait().expect("the peer opens")
+/// A peer of `world` that listens on its first locator.
+pub(crate) fn open_peer(world: &Arc<World>) -> Node {
+    let at = World::locator(0);
+    world.opened(
+        &format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }} }}"#),
+        "the peer opens",
+    )
 }
 
 /// A storage of `key_expr` hosted on `session`.
@@ -63,15 +45,27 @@ pub(crate) struct Answer {
     timestamp: Option<Timestamp>,
 }
 
-/// Every reply `session`'s get of `selector` is given, sorted by key.
-pub(crate) fn answers(session: &Session, selector: &str) -> Vec<Answer> {
-    let replies = session
-        .get(selector)
-        .timeout(Duration::from_secs(2))
-        .wait()
-        .expect("asks");
+/// The next of a query's `replies`, or `None` once the query ended, `world` turned until either.
+pub(crate) fn next_reply(world: &World, replies: &FifoChannelHandler<Reply>) -> Option<Reply> {
+    let came = RefCell::new(None);
+    world.turns_until("a query's next reply, or its end", || {
+        match replies.try_recv() {
+            Ok(None) => return false,
+            Ok(reply) => *came.borrow_mut() = reply,
+            Err(_ended) => {}
+        }
+        true
+    });
+    came.into_inner()
+}
+
+/// Every reply `session`'s get of `selector` is given once `world` carried what was asked of it
+/// before, sorted by key.
+pub(crate) fn answers(world: &World, session: &Session, selector: &str) -> Vec<Answer> {
+    world.turns_to_rest();
+    let replies = session.get(selector).wait().expect("asks");
     let mut answers = Vec::new();
-    while let Ok(reply) = replies.recv() {
+    while let Some(reply) = next_reply(world, &replies) {
         let sample = reply.result().expect("a sample, not an error");
         answers.push(Answer {
             key: sample.key_expr().as_str().to_string(),
@@ -84,88 +78,66 @@ pub(crate) fn answers(session: &Session, selector: &str) -> Vec<Answer> {
     answers
 }
 
-/// What `session`'s get of `selector` is answered once `settled` holds of it: a sample reaches
-/// the storage's subscriber after the put returns.
-pub(crate) fn answers_once(
-    session: &Session,
-    selector: &str,
-    settled: impl Fn(&[Answer]) -> bool,
-) -> Vec<Answer> {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let got = answers(session, selector);
-        if settled(&got) {
-            return got;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{selector} was never answered as expected; last answered {got:?}"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// Turned red by a capture that does not hand the sample to the storage, or an answer that does
 /// not reply what it holds under the key it holds it.
 #[test]
 fn a_hosted_storage_answers_what_was_put_under_its_key() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let _storage = host(&session, "demo/**");
     session.put("demo/a", "one").wait().expect("puts");
     session.put("demo/b", "two").wait().expect("puts");
 
-    let got = answers_once(&session, "demo/**", |got| got.len() == 2);
+    let got = answers(&world, &session, "demo/**");
+    assert_eq!(got.len(), 2, "{got:?}");
     assert_eq!(got[0].key, "demo/a");
     assert_eq!(got[0].payload, b"one");
     assert_eq!(got[1].key, "demo/b");
     assert_eq!(got[1].payload, b"two");
 }
 
-/// A client of the loopback's `port` that scouts nothing.
-fn open_client_of(port: u16) -> Session {
-    let mut config = Config::default();
-    for (key, value) in [
-        ("mode", "\"client\"".to_string()),
-        ("connect/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
-        ("scouting/multicast/enabled", "false".to_string()),
-    ] {
-        config.insert_json5(key, &value).expect("a client's key");
-    }
-    zenoh::open(config).wait().expect("the client opens")
-}
-
 /// A put of a client that dialled the storage's peer, unstamped as a client's put is, is stored
-/// and versioned by the peer's clock though the client closes right after it, as zenoh-pico's
+/// and versioned by the peer's clock though the client goes right after it, as zenoh-pico's
 /// `z_put` example does. Turned red by a capture of a remote sample that does not reach the
 /// storage, or by a fallback stamp that cannot be read from within the capture.
 #[test]
-fn a_clients_unstamped_put_is_stored_though_the_client_closes_at_once() {
-    let port = free_port();
-    let session = open_peer_on(port, None);
-    let _storage = host(&session, "demo/**");
-    let client = open_client_of(port);
-    client.put("demo/client", "v").wait().expect("puts");
-    client.close().wait().expect("closes");
+fn a_clients_unstamped_put_is_stored_though_the_client_goes_at_once() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let session = open_peer(&world);
+        let _storage = host(&session, "demo/**");
+        let at = World::locator(0);
+        let client = world.opened(
+            &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{at}"] }} }}"#),
+            "the client opens",
+        );
+        world.turns_to_rest();
+        client.put("demo/client", "v").wait().expect("puts");
+        drop(client);
 
-    let got = answers_once(&session, "demo/client", |got| got.len() == 1);
-    assert_eq!(got[0].payload, b"v");
-    assert_eq!(
-        got[0].timestamp.map(|stamp| *stamp.get_id()),
-        Some(session.new_timestamp().get_id().to_owned()),
-        "the peer's clock versions the unstamped put"
-    );
+        let got = answers(&world, &session, "demo/client");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].payload, b"v");
+        assert_eq!(
+            got[0].timestamp.map(|stamp| *stamp.get_id()),
+            Some(session.new_timestamp().get_id().to_owned()),
+            "the peer's clock versions the unstamped put"
+        );
+    });
 }
 
 /// Turned red by a fallback stamp that is not the session's clock (`fallback_stamp`), or a reply
 /// that drops the stored timestamp (`send`).
 #[test]
 fn an_unstamped_put_is_versioned_by_the_sessions_clock() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let _storage = host(&session, "demo/**");
     let before = session.new_timestamp();
     session.put("demo/stamped", "v").wait().expect("puts");
 
-    let got = answers_once(&session, "demo/stamped", |got| got.len() == 1);
+    let got = answers(&world, &session, "demo/stamped");
+    assert_eq!(got.len(), 1, "{got:?}");
     let stamp = got[0]
         .timestamp
         .expect("the stored value is answered with its version");
@@ -184,7 +156,8 @@ fn an_unstamped_put_is_versioned_by_the_sessions_clock() {
 /// writes it (`encoding_of_parts`) wrong.
 #[test]
 fn a_stored_value_is_answered_with_its_encoding() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let _storage = host(&session, "demo/**");
     session
         .put("demo/typed", "text")
@@ -192,33 +165,36 @@ fn a_stored_value_is_answered_with_its_encoding() {
         .wait()
         .expect("puts");
 
-    let got = answers_once(&session, "demo/typed", |got| got.len() == 1);
+    let got = answers(&world, &session, "demo/typed");
+    assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].encoding, Encoding::TEXT_PLAIN);
 }
 
 /// Turned red by a capture that hands a delete to the storage as a put of nothing.
 #[test]
 fn a_delete_removes_what_the_storage_held() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let _storage = host(&session, "demo/**");
     session.put("demo/gone", "v").wait().expect("puts");
-    answers_once(&session, "demo/gone", |got| got.len() == 1);
+    assert_eq!(answers(&world, &session, "demo/gone").len(), 1);
 
     session.delete("demo/gone").wait().expect("deletes");
-    answers_once(&session, "demo/gone", <[Answer]>::is_empty);
+    assert_eq!(answers(&world, &session, "demo/gone"), []);
 }
 
 /// Turned red by a host whose declarations outlive the storage that holds them.
 #[test]
 fn dropping_the_storage_undeclares_it() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let storage = host(&session, "demo/**");
     session.put("demo/held", "v").wait().expect("puts");
-    answers_once(&session, "demo/held", |got| got.len() == 1);
+    assert_eq!(answers(&world, &session, "demo/held").len(), 1);
 
     drop(storage);
     assert!(
-        answers(&session, "demo/held").is_empty(),
+        answers(&world, &session, "demo/held").is_empty(),
         "nothing answers for a storage that is dropped"
     );
 }

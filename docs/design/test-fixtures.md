@@ -238,7 +238,6 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | cooperative-groups-on-the-host-s-sockets(-one-thread, -pipeline) | `host_group::` unit tests of the library and of its test module (wz-capi-coop) | multicast-loopback |
 | group-links-on-one-port-read-their-own-groups, a-member-s-datagram-reaches-another-from-its-own-port | `multicast::tests::` and `group::tests::` unit tests (wz-runtime-posix) | multicast-loopback |
 | a-pico-c-abi-session-joins-the-group-its-connect-names | connect_group_roundtrip (wz-capi-pico) | multicast-loopback |
-| sessions-scout-role | sessions_driver_scout_binary (wz-ap-demo) | multicast-loopback |
 | quic_e2e (Layer C1bd) | a_listen_iface_bind_decides_whether_a_loopback_quic_dial_connects (wz-runtime-tokio) | device-beside-loopback |
 | Layer Z: pico-zscout-source-on-wz-capi-matches-the-real-pico-against-a-zenohd, pico-zscout-source-on-wz-capi-reports-every-zenohd-on-the-group | the two zscout legs of pico_c_examples_on_wz_capi_dropin; the no-default-route witness re-runs them in its own stack of the same network | multicast-loopback |
 | Layer Z: pico-upstream-api-tests-on-wz, pico-local-delivery-upstream-tests-on-wz | the routed upstream pico programs, which open a default-config client that scouts (all but connectivity, which dials the locator it is handed), and the source-info and admin-space programs under the control (`WZ_PICO_API_ORACLE`) | multicast-loopback |

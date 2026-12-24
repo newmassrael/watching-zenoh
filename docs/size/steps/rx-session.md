@@ -1334,7 +1334,7 @@ read. The next reading that parts code lines from data lines says which.
 stretch takes any part, and an encoding with no time before it is of the front; V3, the Push read whole reads its body by the
 tail, and the bodies above go. V2 goes first: d9's cells of rxs-F1 lose on an attachment, all options and a batch of deletions.
 
-**V2, as it is built** (`rxs-V2`), not measured yet:
+**V2, as it is built** (`rxs-V2`), its cells in one thread measured and won (the row says them):
 
 | part | what it is |
 |---|---|
@@ -1347,6 +1347,10 @@ tail, and the bodies above go. V2 goes first: d9's cells of rxs-F1 lose on an at
 - It deletes the front found by counting back (`bytes_of`, `bytes_after_header`, `read_parts`), the refusal to keep a deletion
   or a Put of no payload, and the run's call in `DirectSink` with its three ends.
 - What a link holds is the same by the compiler: 496 B with threads and 136 B in one thread.
+- A length of two bytes, a payload's or an attachment's of 128 B to 16,383 B, is read where it lies (`rxs-N`), and a
+  longer one by the reader of any length. Estimated at 40 a message, not measured. The same step writes each part
+  straight to the sample and checks the body's header once, as the Push is kept: V2 checked it at each repeat and
+  copied the parts by a value of their own, 21 a message with a time and 19 with an encoding by its cells.
 - Left: a message that is no Push on a link that does keep one is still asked, and forgets it. Sixteen in one batch that
   each say a part are still handed in a delivery each, which is V1's.
 

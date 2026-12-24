@@ -16,7 +16,8 @@
 //! each with the arguments `scripts/run-ci.sh` gives it, which reads, lexes and parses each file
 //! once for all of them. `parity` runs a gate and its script on the same arguments and compares
 //! the bytes (`parity.rs`). Every run of a gate is held to what its port declares it reads
-//! (`gate::held_main`). `trace` runs a gate and prints what the run read, one read a line, and
+//! (`gate::held_main`), and a pass is kept by the content it read (`kept.rs`), so the same content
+//! is not judged twice. `trace` runs a gate and prints what the run read, one read a line, and
 //! exits with the gate's exit code. `change` asks the gates that answer one what a change puts
 //! into the tree that no parent of it had (`change.rs`). `list` names every gate and the script it ports, and what a
 //! run of it reads where its port declares that (`gate::Reads`). The tree is the git
@@ -29,6 +30,7 @@ mod change;
 mod decl;
 mod gate;
 mod gates;
+mod kept;
 mod parity;
 mod pylib;
 mod ssot;
@@ -39,7 +41,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
-use gate::{held_main, traced_main, Context, Gate, Origin, Report};
+use gate::{traced_main, Context, Gate, Origin, Report};
+use kept::KeptReports;
 use wz_corpus::Read;
 
 const USAGE: &str = "usage: wz-verify [--root DIR] <gate> [ARGS...]
@@ -101,7 +104,7 @@ fn cli(args: Vec<String>) -> u8 {
     if command == "change" {
         return emit(change::command(&root, gates::ALL, &rest));
     }
-    let cx = Context::new(root);
+    let cx = Context::new(root).keeping();
     if command == "run" {
         return run(&cx, &rest);
     }
@@ -112,7 +115,12 @@ fn cli(args: Vec<String>) -> u8 {
         return trace(&cx, &rest);
     }
     match gate(&command) {
-        Some(gate) => emit(held_main(gate, &cx, &rest)),
+        Some(gate) => {
+            let mut reports = KeptReports::of_this_machine(&cx, SOURCES);
+            let code = emit(reports.main(gate, &rest));
+            reports.keep();
+            code
+        }
         None => usage_error("wz-verify", &format!("no gate is called {command}")),
     }
 }
@@ -176,10 +184,13 @@ fn run(cx: &Context, names: &[String]) -> u8 {
             None => return usage_error("wz-verify run", &format!("no gate is called {name}")),
         }
     }
-    gates
+    let mut reports = KeptReports::of_this_machine(cx, SOURCES);
+    let code = gates
         .into_iter()
-        .map(|gate| emit(held_main(gate, cx, &default_args(gate))))
-        .fold(0, u8::max)
+        .map(|gate| emit(reports.main(gate, &default_args(gate))))
+        .fold(0, u8::max);
+    reports.keep();
+    code
 }
 
 /// One gate over its arguments, printing what the run read in place of what the gate printed:

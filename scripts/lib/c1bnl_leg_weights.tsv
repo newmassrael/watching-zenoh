@@ -409,7 +409,6 @@ wz-capi-core:drive::router_node:::896e84c3 1  # wz-capi-core --features <2> driv
 wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 1  # WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on wz-capi-core --features <2> drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says
 wz-capi-core:faces::declared_key_put_tests:::ae7c9025 0  # wz-capi-core --features <2> faces::declared_key_put_tests::
 wz-capi-core:faces::face_reception_tests:::e5734ccf 0  # wz-capi-core --features <3> faces::face_reception_tests::
-wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51 0  # wz-capi-core --features <1> faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them
 wz-capi-core:open_plan:::6a211afb 0  # wz-capi-core --features <3> open_plan::
 wz-capi-core:open_plan:::bbc7d74d 0  # wz-capi-core --features <2> open_plan::
 wz-capi-core:open_plan:::e5734ccf 0  # wz-capi-core --features <3> open_plan::
@@ -1022,6 +1021,7 @@ zenoh-keyexpr:*:43253f51 0  # zenoh-keyexpr --features <1> <whole crate>
 zenoh-keyexpr:*:9baf38c1 1  # zenoh-keyexpr --features <2> <whole crate>
 zenoh-protocol:*:ffffffff 0  # zenoh-protocol --features <0> <whole crate>
 zenoh-protocol:core::endpoint::empty_:a4c83025 0  # zenoh-protocol --features <1> core::endpoint::empty_
+zenoh-shm:*:0b7f5cf9 0  # zenoh-shm --features <1> <whole crate>
 zenoh:*:9baf38c1 59  # zenoh --features <2> <whole crate>
 zenoh:*:b8944e48 0  # zenoh --features <2> <whole crate>
 zenoh:*:bd4b4d4f 23  # zenoh --features <5> <whole crate>
@@ -1035,21 +1035,13 @@ zenoh:api::session::advanced_host:::949961f5 1  # zenoh --features <1> api::sess
 zenoh:api::session::coop_engine:::72f83dc3 9  # zenoh --features <11> api::session::coop_engine::
 zenoh:api::session::coop_engine:::c7d90385 7  # WZ_POLICY_ENTITY_LINK_RESTRICTION=on WZ_POLICY_MULTI_ROUTE_ATOMIC_TX=on WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on WZ_POLICY_TARGETED_QUERY=on zenoh --features <12> api::session::coop_engine::
 zenoh:api::session::coop_engine::group::tests:::9aa07ca0 0  # zenoh --features <3> api::session::coop_engine::group::tests::
-zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff 3  # zenoh --features <5> api::session::coop_engine::group::tests::transports::
 zenoh:api::session::coop_engine::links:::17453042 6  # zenoh --features <7> api::session::coop_engine::links::
 zenoh:api::session::coop_engine::links:::323764d9 0  # zenoh --features <7> api::session::coop_engine::links::
 zenoh:api::session::coop_engine::links::family_tests:::c507bb3f 0  # zenoh --features <4> api::session::coop_engine::links::family_tests::
-zenoh:api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session:d7d4e010 0  # zenoh --features <4> api::session::coop_engine::tests::a_close_inside_a_read_teams_callback_returns_and_closes_the_session
-zenoh:api::session::coop_engine::tests::a_face_:be04c196 0  # zenoh --features <4> api::session::coop_engine::tests::a_face_
-zenoh:api::session::coop_engine::tests::a_get_inside_a_read_teams_callback_is_refused_by_name:d7d4e010 0  # zenoh --features <4> api::session::coop_engine::tests::a_get_inside_a_read_teams_callback_is_refused_by_name
-zenoh:api::session::coop_engine::tests::a_port_:be04c196 0  # zenoh --features <4> api::session::coop_engine::tests::a_port_
-zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 0  # zenoh --features <6> api::session::coop_engine::tests::a_started_plugin_
-zenoh:api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once:d7d4e010 0  # zenoh --features <4> api::session::coop_engine::tests::an_undeclaration_inside_a_read_teams_callback_returns_at_once
 zenoh:api::session::coop_engine::tests::gossip:::3057e504 0  # zenoh --features <6> api::session::coop_engine::tests::gossip::
 zenoh:api::session::coop_engine::tests::handshake:::908a7560 0  # zenoh --features <8> api::session::coop_engine::tests::handshake::
-zenoh:api::session::coop_engine::tests::links_host:::be04c196 1  # zenoh --features <4> api::session::coop_engine::tests::links_host::
+zenoh:api::session::coop_engine::tests::plugins:::9739ad13 0  # zenoh --features <9> api::session::coop_engine::tests::plugins::
 zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 0  # zenoh --features <5> api::session::coop_engine::tests::shared_memory::
-zenoh:api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners:d7d4e010 2  # zenoh --features <4> api::session::coop_engine::tests::two_peers_callbacks_run_at_once_on_the_read_teams_owners
 zenoh:api::session::span_witness:::95a1ff24 0  # zenoh --features <1> api::session::span_witness::
 zenoh:api::session::span_witness:::be04c196 0  # zenoh --features <4> api::session::span_witness::
 zenoh:api::session::span_witness:::e90a09c9 0  # zenoh --features <5> api::session::span_witness::
@@ -1062,3 +1054,4 @@ zenoh:api::session::tests::the_members_:821ad718 0  # zenoh --features <1> api::
 zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02 0  # zenoh --features <3> api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries
 zenoh:api::sim_world:::3057e504 1  # zenoh --features <6> api::sim_world::
 zenoh:api::time_base::tests:::0a17fd74 0  # zenoh --features <1> api::time_base::tests::
+zenoh:files:::9c18b97a 5  # zenoh --features <6> files::

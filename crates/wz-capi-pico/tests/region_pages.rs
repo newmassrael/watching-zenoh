@@ -764,14 +764,14 @@ fn a_listening_sessions_resident_pages_measured() {
     );
     report("second-session-peer", 1, reservation, written_before);
     beside.report("second-session");
-    // The same session with a subscriber of its own: what the first declaration adds to it.
+    // The same session with a subscriber of its own: what the first declaration has written by the
+    // time its call returns.
     unsafe {
         subscribe(
             wz_capi_pico::z_session_loan(&second.session),
             &view(c"probe/one"),
         );
     }
-    std::thread::sleep(SETTLE);
     report(
         "second-session-subscriber",
         1,
