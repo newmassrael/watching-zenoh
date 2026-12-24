@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tokio engine's fifteen tests of a configured dial and listen leave. Tests of the cooperative engine, of its open plan, of the pico library's endpoint reading and of the session core prove what they proved, and each of those was seen to fail with a defect put in.
+'''
+changes = '''
+- static_scout_open goes, with the leg that ran it; its fifteen names are recorded as gone, each with the test that proves its fact.
+- The one that refused a listener beside endpoints to dial held a rule of the one-link open; the session that listens and dials at once is held by the pico library's listen_and_connect.
+- The notes that named the module follow, and the head of layer C1k says the one leg of tests it still has.
+- Three budgets of line-form citations fall by the six the deleted tests held.
+'''
+verification = '''
+- The tests that take their place pass as they stand.
+- Each fails with a defect in: a retry never made, one that outlives its bound, a walk that stops at the first endpoint, a budget read as endless, endpoints that may fail waited for, a blank listen taken, a listener left a client, a text of no scheme taken, an empty list named in other words.
+- With the main of the merge in, clippy is clean for wz-runtime-tokio in its plain build, with router-connect-reconcile, session-close-ingress and transport-link-tls, and with both scouting modes, and for wz-capi-coop with listen and open-plan.
+- The static gates pass.
+'''
+carry = '''
+- The multicast scouting tests of the tokio engine stay: hosted macOS and Windows runs and the opt-in multicast layer run them by name, so a test of the cooperative engine takes that place first.
+- An endpoint that states no first wait beside one that waits is still tried again with it.
+'''
