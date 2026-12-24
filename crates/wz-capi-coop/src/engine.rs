@@ -8070,8 +8070,8 @@ impl BlockedOwner {
 }
 
 /// What the write filters' verdicts are read off, as one hold leaves it (`Declarations::publish_verdicts`):
-/// what their plans stand on ([`PlanInputs`]); the count of the session's own declarations, which
-/// moves at every entity and every filter declared or undeclared; whether the session holds a
+/// what their plans stand on ([`PlanInputs`]); the count of the session's own declarations a verdict
+/// reads, which moves at every subscriber, queryable and filter declared or undeclared; whether the session holds a
 /// group the filters do not ask; and whether the session speaks for itself on its faces, where a
 /// router may come to speak for it. The policy that scopes them is fixed at the open. Equal at two
 /// holds, the verdicts published at the first are the verdicts at the second.
