@@ -8208,6 +8208,9 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// How many let-goes wrote the verdicts and the due, which the tests count.
     #[cfg(all(test, feature = "std"))]
     let_go_runs: core::cell::Cell<usize>,
+    /// How often the write filters' verdicts were judged and written, which the tests count.
+    #[cfg(all(test, feature = "std"))]
+    verdict_writes: core::cell::Cell<usize>,
     /// Where the endpoints the session dials besides its dial role's settled one stand
     /// ([`DialSet::Every`]).
     #[cfg(feature = "listen")]
@@ -13108,6 +13111,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
 
     #[inline(never)]
     fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
+        #[cfg(all(test, feature = "std"))]
+        self.engine
+            .verdict_writes
+            .set(self.engine.verdict_writes.get() + 1);
         self.engine.verdicts_at.set(Some(inputs));
         // Published under a hold, the verdicts stand at what this reads, which the let-go after it
         // may read otherwise: it reads its inputs anew and publishes again where they differ.
@@ -15851,6 +15858,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.let_go_at).write(core::cell::Cell::new(None));
             #[cfg(all(test, feature = "std"))]
             left_empty(addr_of_mut!((*at).engine.let_go_runs));
+            #[cfg(all(test, feature = "std"))]
+            left_empty(addr_of_mut!((*at).engine.verdict_writes));
             #[cfg(all(test, any(feature = "listen", feature = "group")))]
             left_empty(addr_of_mut!((*at).engine.due_readings));
             #[cfg(test)]
@@ -15998,6 +16007,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let_go_at: _,
                         #[cfg(all(test, feature = "std"))]
                             let_go_runs: _,
+                        #[cfg(all(test, feature = "std"))]
+                            verdict_writes: _,
                         #[cfg(feature = "listen")]
                             besides: _,
                         #[cfg(feature = "lease-beside-read")]
@@ -17546,6 +17557,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(test, feature = "std"))]
     pub(crate) fn faces_written(&self) -> u64 {
         self.lock().0.matching.written()
+    }
+
+    /// How often the write filters' verdicts were judged and written since the open
+    /// (`Declarations::write_verdicts_at`). Read under the lock, uncounted as a take.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn verdict_writes(&self) -> usize {
+        self.lock().0.engine.verdict_writes.get()
     }
 
     /// How often the session's own due was read since the open (`Timing::quiet_due_us`): what a test

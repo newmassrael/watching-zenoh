@@ -2196,7 +2196,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             crate::driver_loop::RecordKind::Declare => {
                 #[cfg(feature = "codec-declare")]
                 if let Some(declare) = record.lent_declare() {
-                    let _ = self.take_declare(keys, subs, declare, out);
+                    let _ = self.take_declare(keys, subs, declare, || out);
                 }
                 0
             }
@@ -2212,19 +2212,20 @@ impl<Q: Storage> SubscriberPeer<Q> {
     /// `DeclKexpr` / `UndeclKexpr` bind and unbind the peer's keyexpr aliases, the owned form's
     /// rule over the borrowed view (`SubscriberPeer::absorb_declare_view`), which the planes after
     /// it resolve through. Any other declaration binds nothing here, and the session's own key
-    /// space is lent for a key declared under an id alone. Whether the Declare was a key's, which no plane after it reads.
+    /// space is lent for a key declared under an id alone. The buffer a key is composed in is asked of
+    /// `out` for a key's record alone. Whether the Declare was a key's, which no plane after it reads.
     #[cfg(all(
         feature = "codec-declare",
         feature = "storage-profile",
         wz_lent_records
     ))]
     #[inline(always)]
-    pub(crate) fn take_declare<L: LocalSubscribers>(
+    pub(crate) fn take_declare<'o, L: LocalSubscribers>(
         &mut self,
         keys: &Q::Keys,
         subs: &mut L,
         declare: crate::driver_loop::LentDeclare<'_, '_, '_>,
-        out: crate::wireexpr_resolve::KeyexprOut<'_>,
+        out: impl FnOnce() -> crate::wireexpr_resolve::KeyexprOut<'o>,
     ) -> bool {
         use wz_codecs::declare::DeclareViewVariant as V;
         let body = &declare.view().body;
@@ -2238,7 +2239,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             } else {
                 None
             };
-            self.absorb_declare_view(keys, body, own.as_ref(), declare.sender(), out);
+            self.absorb_declare_view(keys, body, own.as_ref(), declare.sender(), out());
         }
         of_key
     }

@@ -1545,6 +1545,11 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteDeclTable<
             (DeclKind::Queryable, DeclareVariant::CodecZenohUndeclQueryable(undecl)) => {
                 return Told::of(self.apply_undeclared(kind, peer, keys, undecl.id, reads));
             }
+            // The rows hold no token, and its own hand tells what reads the tokens.
+            (
+                _,
+                DeclareVariant::CodecZenohDeclToken(_) | DeclareVariant::CodecZenohUndeclToken(_),
+            ) => return Told::Unmoved,
             _ => return Told::Elsewhere,
         };
         let peer_keyexpr_table: MappingSpaces<'a, PS, OS> = peer_keyexpr_table.into();
@@ -1925,10 +1930,11 @@ impl Met {
 /// only for [`Self::Met`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Told {
-    /// No declaration or undeclaration of the table's kind: another table's, or no Declare.
+    /// No declaration or undeclaration of the table's kind: another table's, or a Final.
     Elsewhere,
     /// One of the table's kind that moved no row whose key the session watches: refused, not
-    /// resolved, an id the table does not hold, or a key `meets` answers no for.
+    /// resolved, an id the table does not hold, or a key `meets` answers no for. A token too, which
+    /// no table of this kind holds and no filter counts.
     Unmoved,
     /// One that moved a row whose key the session watches.
     Met,
@@ -1947,8 +1953,8 @@ impl Told {
     }
 
     /// Whether the record, its plane having told what it did, moved what the session watches: one
-    /// the plane took as no declaration of its kind (a Final, a token) is read as moving it, since
-    /// what reads it is not known here.
+    /// the plane took as no declaration of its kind (a Final) is read as moving it, since what reads
+    /// it is not known here.
     pub fn moves(self) -> bool {
         self != Self::Unmoved
     }
@@ -2125,9 +2131,11 @@ mod tests {
     /// What a lent declaration did to the table, read against the keys the session watches
     /// (`Told`): a declaration and an undeclaration of a row whose key `meets` answers yes for
     /// are `Met`, one it answers no for and an undeclaration of an id the table does not hold are
-    /// `Unmoved`, and one of another table's kind is `Elsewhere`. The CONTROL is the table's
+    /// `Unmoved`, and one of another table's kind is `Elsewhere`, but for a token, which is `Unmoved`
+    /// to both tables whatever its key. The CONTROL is the table's
     /// rows, both gone at the end. Turned red by a dispatch that answers `Met` whatever `meets`
-    /// says (`Told::of`), or that reads `meets` off another key than the row's.
+    /// says (`Told::of`), that reads `meets` off another key than the row's, or that takes a token
+    /// for one of no kind it knows.
     #[test]
     fn a_lent_declaration_tells_whether_it_met_a_watched_key() {
         use wz_codecs::undecl_subscriber::UndeclSubscriberView;
@@ -2181,6 +2189,31 @@ mod tests {
             Told::Unmoved,
             "an id the table does not hold"
         );
+        let token = DeclareVariant::CodecZenohDeclToken(wz_codecs::decl_token::DeclTokenView {
+            id: 4,
+            keyexpr: WireexprView {
+                body: WireexprViewVariant::WireexprNonlocal(WireexprNonlocalView {
+                    id: 7,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
+                }),
+            },
+            ..Default::default()
+        });
+        let untoken =
+            DeclareVariant::CodecZenohUndeclToken(wz_codecs::undecl_token::UndeclTokenView {
+                id: 4,
+                ..Default::default()
+            });
+        for kind in [sub, DeclKind::Queryable] {
+            for body in [&token, &untoken] {
+                assert_eq!(
+                    told(kind, body, &watched),
+                    Told::Unmoved,
+                    "a token on the watched key, to {kind:?}"
+                );
+            }
+        }
         assert_eq!(told(sub, &undeclare(1), &unwatched), Told::Unmoved);
         assert_eq!(told(sub, &undeclare(2), &watched), Told::Met);
         let keys = <Profile as Storage>::Keys::default();
@@ -2273,7 +2306,7 @@ mod tests {
     }
 
     /// A record moves what the session watches where its plane met a watched key, or where the
-    /// plane took it as no declaration of its kind (a Final, a token), and not where the plane moved
+    /// plane took it as no declaration of its kind (a Final), and not where the plane moved
     /// nothing watched. Turned red by `Told::moves` reading a record no plane
     /// took as moving nothing, or a plane that moved nothing watched as moving it.
     #[test]
