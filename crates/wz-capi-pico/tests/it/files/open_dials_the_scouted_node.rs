@@ -119,7 +119,7 @@ unsafe extern "C" fn keep_zid(id: *const z_id_t, context: *mut c_void) {
 }
 
 /// The zids of the nodes `session` holds a link to: the peers and the routers it lists
-/// (`z_info_peers_zid`, `z_info_routers_zid`), a client's links being its routers.
+/// (`z_info_peers_zid`, `z_info_routers_zid`).
 unsafe fn peers_of(session: &z_owned_session_t) -> Vec<[u8; 16]> {
     let seen = Mutex::new(Vec::new());
     for list in [z_info_peers_zid, z_info_routers_zid] {
