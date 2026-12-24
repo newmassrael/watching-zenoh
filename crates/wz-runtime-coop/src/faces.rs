@@ -3636,21 +3636,24 @@ pub type OwingWaits = BoundedVec<
 >;
 
 /// The faces of a session by their places, as the session core's table of its faces holds them:
-/// each place a face's row ([`PeerLocked`]), the dial role's face at the first place, never taken
-/// out, and each face taken beside it at a place it keeps until it is taken out. The supervisor is
-/// behaviour over this table and holds no face of its own: each of its methods that reads or
-/// changes a face is handed the table.
+/// each place a face's row ([`PeerLocked`]), the dial role's face, of a session that dials, at the
+/// first place, never taken out, and each other face at a place it keeps until it is taken out. The
+/// supervisor is behaviour over this table and holds no face of its own: each of its methods that
+/// reads or changes a face is handed the table.
 pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
     /// Whether the table holds faces beside the dial role's. One that does not holds that face
     /// alone; what differs by it is said by the provided methods below, each known when compiled.
     const TAKES: bool;
 
-    /// The role the face at place `at` is read in: the dial role's at the first place and at
-    /// every place of a table that takes no face beside it, taken at the others. A build that
-    /// opens no port reads every face in the dial role's (`LinkSupervisor::read_face`).
+    /// The role the face at place `at` is read in: the dial role's where the place holds its face
+    /// and at every place of a table that takes no face beside it, taken at the others. A build
+    /// that opens no port reads every face in the dial role's (`LinkSupervisor::read_face`).
     #[inline(always)]
-    fn role_at(at: usize) -> LinkRole {
-        if cfg!(feature = "listen") && Self::TAKES && at != 0 {
+    fn role_at(&self, at: usize) -> LinkRole {
+        if cfg!(feature = "listen")
+            && Self::TAKES
+            && self.kind(at) != Some(face_table::FaceKind::Dial)
+        {
             LinkRole::Taken
         } else {
             LinkRole::Dial
@@ -3715,7 +3718,7 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
         K: 'a;
 
     /// The row at place `at`, held by the session and free of a face, to make a face in where it
-    /// lies; `None` at the dial role's place, at a place a face holds, at a group's place, at a
+    /// lies; `None` at a place a face holds, the dial role's among them, at a group's place, at a
     /// place the session holds no row at, and past the table.
     fn vacant(&mut self, at: usize) -> Option<&mut PeerLocked<K>>;
 
@@ -3870,14 +3873,14 @@ where
 
     fn vacant(&mut self, at: usize) -> Option<&mut PeerLocked<K>> {
         // A group's row holds no face, and no face is made where a group lies.
-        if at == 0 || FaceTable::kind(self, at) == Some(face_table::FaceKind::Group) {
+        if FaceTable::kind(self, at) == Some(face_table::FaceKind::Group) {
             return None;
         }
         FaceTable::get_mut(self, at).filter(|row| !row.held)
     }
 
     fn free(&mut self, at: usize) -> bool {
-        if at == 0 {
+        if FaceTable::kind(self, at) == Some(face_table::FaceKind::Dial) {
             return false;
         }
         FaceTable::get_mut(self, at).is_some_and(clear::<K, N>)
@@ -3910,8 +3913,8 @@ where
 }
 
 /// A session's faces, dials and ports over the network `L`, each face kept as a row of the parts
-/// `K` at a place of its own in the table `P`. The first place is the dial role's face's,
-/// which is never taken out.
+/// `K` at a place of its own in the table `P`. The first place is the dial role's face's in a
+/// session that dials, which is never taken out.
 pub struct LinkSupervisor<L: SessionLinks<N>, K, N: CountKind = OneTask, S: Storage = OnUse> {
     links: L,
     /// The ports the session listens on, one row for each endpoint the configuration lists, of
@@ -4296,8 +4299,8 @@ impl<
     }
 
     /// Drop the face at `at` of `faces` where it lies, its place free of a face from then, its row
-    /// the session's to let go of after: the number it was known by. The dial role's, at the
-    /// first, is never dropped. No other face moves.
+    /// the session's to let go of after: the number it was known by. The dial role's is
+    /// never dropped. No other face moves.
     pub fn drop_face<P: FacePlaces<K, N>>(&mut self, faces: &mut P, at: usize) -> Option<FaceId> {
         self.moved();
         self.regenerated();
@@ -4961,7 +4964,7 @@ impl<
     /// (`Self::answer_dial`). A handshake that
     /// completed is read as established even when its link ended after. A face past the table
     /// reads as one taken besides the dial role's whose link moved nothing. The role is the
-    /// place's: the first is the dial role's, placed by [`Self::new`] and never dropped
+    /// place's ([`FacePlaces::role_at`]): the dial role's face is never dropped
     /// ([`Self::drop_face`]). A table of the dial role's face alone reads every place in that role,
     /// and holds no other face to hold a node. `texts` are the session's endpoints, as
     /// [`Dial::answer_on`] reads them. This is the one reading of a face's link for its life: every
@@ -4977,7 +4980,7 @@ impl<
         texts: &EndpointTexts<Q>,
         hold: &mut H,
     ) -> FaceRead {
-        let role = P::role_at(at);
+        let role = faces.role_at(at);
         let Some(place) = faces.face_mut(at) else {
             return FaceRead {
                 role,
@@ -5290,7 +5293,7 @@ impl<
                         // This link is the one kept: the other goes, and the dial role's face, if
                         // it held the other, stands by for the node once its link has ended.
                         Some(SecondLink::Replace) => {
-                            if rival_at == 0 {
+                            if faces.role_at(rival_at) == LinkRole::Dial {
                                 self.stood_by = Some(node);
                                 self.unreached = false;
                             }
@@ -5897,6 +5900,17 @@ mod tests {
     /// A table of `places` places, the session holding each, the dial role's at the first holding
     /// `dial` and every other free of a face.
     fn table<F: Seed, const NP: usize>(dial: F, places: usize) -> TestTable<F, NP> {
+        rows(Some(dial), places)
+    }
+
+    /// [`table`] of a session that dials nothing: every place free of a face, none a dial role's.
+    fn taking<F: Seed, const NP: usize>(places: usize) -> TestTable<F, NP> {
+        rows(None, places)
+    }
+
+    /// A table of `places` places, the session holding each: the first the dial role's, holding
+    /// `dial`, where there is one, and every other free of a face.
+    fn rows<F: Seed, const NP: usize>(dial: Option<F>, places: usize) -> TestTable<F, NP> {
         let leaked: &'static mut [MaybeUninit<PeerLocked<F>>] =
             Vec::leak((0..places).map(|_| MaybeUninit::uninit()).collect());
         // SAFETY: the places are a leaked array, each aligned for a row and a row's size apart,
@@ -5909,9 +5923,10 @@ mod tests {
             )
         };
         let mut table = FaceTable::over(store);
-        let mut dial = Some(dial);
+        let dials = dial.is_some();
+        let mut dial = dial;
         for at in 0..places {
-            let kind = if at == 0 {
+            let kind = if at == 0 && dials {
                 face_table::FaceKind::Dial
             } else {
                 face_table::FaceKind::Taken
@@ -5923,6 +5938,48 @@ mod tests {
             assert!(made.is_some(), "the table has the place");
         }
         table
+    }
+
+    /// A table whose first place no dial role's face holds, as a session's that dials nothing,
+    /// gives that place as any other: free of a face it takes one, which is read as taken where a
+    /// session opens ports, and is let go of once the face went. CONTROL: a table of a dial role
+    /// gives its first place to no face and keeps the one it holds, read in the dial role's. Turned
+    /// red by a place's number read for its face's role (`FacePlaces::role_at`, `vacant` or `free`
+    /// asking `at == 0`).
+    #[test]
+    fn a_first_place_no_dial_role_holds_is_taken_and_let_go_of() {
+        let face = |id| TestFace {
+            life: idle_life(),
+            id,
+            link: Link::Idle,
+        };
+        let mut dials: TestTable<TestFace> = table(face(100), 2);
+        assert!(FacePlaces::<TestFace>::vacant(&mut dials, 0).is_none());
+        assert!(!FacePlaces::<TestFace>::free(&mut dials, 0));
+        assert_eq!(
+            FacePlaces::<TestFace>::role_at(&dials, 0),
+            LinkRole::Dial,
+            "CONTROL: the dial role's"
+        );
+
+        let mut takes: TestTable<TestFace> = taking(2);
+        let row = FacePlaces::<TestFace>::vacant(&mut takes, 0).expect("the place is free");
+        face(1).seed_into(row);
+        row.held = true;
+        assert_eq!(
+            FacePlaces::<TestFace>::role_at(&takes, 0),
+            if cfg!(feature = "listen") {
+                LinkRole::Taken
+            } else {
+                LinkRole::Dial
+            }
+        );
+        assert!(
+            FacePlaces::<TestFace>::vacant(&mut takes, 0).is_none(),
+            "a face holds it"
+        );
+        assert!(FacePlaces::<TestFace>::free(&mut takes, 0), "the face goes");
+        assert!(FacePlaces::<TestFace>::vacant(&mut takes, 0).is_some());
     }
 
     /// Rows hold the waits they were reserved for with no growth, and a count no block can hold is
@@ -6215,7 +6272,7 @@ mod tests {
             input: LinkInput,
             over: bool,
         ) -> LinkInput {
-            let role = <TestTable<F, NP> as FacePlaces<F>>::role_at(at);
+            let role = FacePlaces::<F>::role_at(&self.table, at);
             self.links
                 .read_node(&self.table, at, id, role, phase, LinkRead { input, over })
         }

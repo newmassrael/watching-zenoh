@@ -251,10 +251,10 @@ fn the_dial_roles_place_is_kept_until_the_table_goes() {
     );
 }
 
-/// The first free place past the dial role's is where a face taken beside it goes: the dial role's
-/// place is never handed out, even free, a held place is passed over, a place let go is handed out
+/// The first free place is where the next face taken goes: the first of a table no dial role's face
+/// holds, and past it where one does; a held place is passed over, a place let go is handed out
 /// again, and a table every place of which is held hands out none. Turned red by a search that
-/// starts at the dial role's place or hands out a held one (`FaceTable::first_free_place`).
+/// starts past the first place or hands out a held one (`FaceTable::first_free_place`).
 #[test]
 fn the_first_free_place_past_the_dial_roles_is_handed_out() {
     let dropped = Rc::new(Cell::new(0));
@@ -263,12 +263,17 @@ fn the_first_free_place_past_the_dial_roles_is_handed_out() {
     let mut table = FaceTable::<Place, _, 3>::over(store);
     assert_eq!(
         table.first_free_place(),
-        Some(1),
-        "the dial role's place is not handed out, even free"
+        Some(0),
+        "a table that dials nothing hands out its first place"
     );
     assert_eq!(
         put(&mut table, 0, FaceKind::Dial, 10, &dropped),
         (true, true)
+    );
+    assert_eq!(
+        table.first_free_place(),
+        Some(1),
+        "the dial role's place is not handed out"
     );
     assert_eq!(
         put(&mut table, 1, FaceKind::Taken, 11, &dropped),

@@ -1931,15 +1931,16 @@ fn the_dial_roles_link_and_face_are_laid_out_only_for_a_session_that_dials() {
     assert_eq!(link_receive_buffers(&plan(&nothing)), 1);
 }
 
-/// The plan reads the sets of its faces' tables once, as it lays its peers out: the count the open
-/// reads at each of its sites is the peers' own, one for each face's tables and one more for the
-/// dial role's face of a session that dials nothing. Turned red by a plan that does not keep the
-/// count as it lays the peers out (a vacant plan's one set) or keeps another.
+/// The plan lays out a place for each face the session admits, the dial role's among them only
+/// where it dials: a listener that dials nothing admits its clients from the first place on, and
+/// lays out none beside theirs. CONTROL: the same listener with an endpoint to dial lays out one
+/// more. Turned red by a place laid out for a dial role that dials nothing (`arena::places_of` read
+/// of anything but the faces and the groups).
 #[cfg(feature = "listen")]
 #[test]
-fn the_plans_face_sets_are_its_peers_sets_read_once() {
+fn a_plan_lays_out_a_place_for_the_dial_role_only_where_it_dials() {
     let handshakes = caps::MAX_ACCEPT_PENDING.min(2);
-    let listener = |endpoints: Vec<String>| {
+    let places = |endpoints: Vec<String>| {
         client_config()
             .with(|config| CoopConfig {
                 max_faces: 3,
@@ -1948,31 +1949,29 @@ fn the_plans_face_sets_are_its_peers_sets_read_once() {
             })
             .dial(endpoints)
             .listen(vec!["tcp/127.0.0.1:0".to_owned()])
-    };
-    let plan = |config: &super::Stated| {
-        config
             .plan(&SessionLimits::defaults())
             .expect("lays an arena out")
+            .face_sets()
     };
-    let only = plan(&listener(Vec::new()));
-    let dialling = plan(&listener(vec!["tcp/127.0.0.1:7447".to_owned()]));
+    assert_eq!(places(Vec::new()), 3, "a place for each client");
     assert_eq!(
-        (only.peers().tables, only.peers().dial),
-        (3, false),
-        "CONTROL: a listener that dials nothing counts three faces' tables"
-    );
-    assert_eq!(
-        only.face_sets(),
-        3 + 1,
-        "and a set for the dial role's face"
-    );
-    assert_eq!(
-        dialling.face_sets(),
+        places(vec!["tcp/127.0.0.1:7447".to_owned()]),
         1 + 3,
-        "the dial role's face is the first table's"
+        "CONTROL: and the dial role's of a session that dials"
     );
-    assert_eq!(only.face_sets(), only.peers().sets());
-    assert_eq!(dialling.face_sets(), dialling.peers().sets());
+}
+
+/// A session's groups lie past the first place whatever else it holds, so a session of groups alone
+/// lays out one place more than its groups, which no face takes; one that admits more faces than
+/// its groups lays out a place for each face and no more. Turned red by a count that leaves a
+/// group no place (`arena::places_of` answering the faces alone).
+#[test]
+fn a_session_of_groups_alone_lays_out_the_first_place_beside_them() {
+    use crate::arena::places_of;
+    assert_eq!(places_of(1, 0), 1, "CONTROL: a session of one face");
+    assert_eq!(places_of(1, 1), 2, "one group alone");
+    assert_eq!(places_of(2, 2), 3, "two groups alone");
+    assert_eq!(places_of(3, 1), 3, "a group among three faces");
 }
 
 /// Each face's peer tables are lent no stage: the answers to its peer's Interests and the
@@ -2812,7 +2811,7 @@ fn a_session_that_only_dials_is_refused_a_face_beside_its_dial() {
         })
         .plan(&SessionLimits::defaults())
         .expect("CONTROL: the dial role's face alone lays an arena out");
-    assert_eq!((plan.peers().tables, plan.peers().sets()), (1, 1));
+    assert_eq!(plan.face_sets(), 1);
     assert!(plan.peers().dial, "the one face is the dial role's");
 }
 
@@ -5084,10 +5083,9 @@ fn each_face_read_where_it_lies_claims_its_chains_from_the_sessions_one_pool() {
         ..config
     });
     let plan = sim_plan(&config).expect("lays an arena out");
-    let sets = plan.peers().sets();
     if crate::arena::TAKES_FACES {
         assert!(
-            sets > 1,
+            plan.face_sets() > 1,
             "CONTROL: the face table has places past the dial role's"
         );
     }
@@ -5114,7 +5112,7 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
         ..config
     });
     let plan = sim_plan(&config).expect("lays an arena out");
-    let sets = plan.peers().sets();
+    let sets = plan.face_sets();
     let places = row(&plan, "face rows");
     assert_eq!(places.count, sets, "a row for each place");
     let span = |bytes| wz_session_core::bounded::Arena::span(bytes).expect("within the space");

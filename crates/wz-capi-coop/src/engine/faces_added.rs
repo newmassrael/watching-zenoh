@@ -659,14 +659,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // A place whose face went keeps it, its departure untold, until the watchers are told: no
     // place is kept for those beside `max_faces`, so a slow watcher of the faces turns faces away.
     fn faces_full(&self) -> bool {
-        self.faces.faces().count() > self.engine.config.max_faces
+        // The dial role's face is the one held beside those `max_faces` counts.
+        let dials = usize::from(self.faces.kind(0) == Some(FaceKind::Dial));
+        self.faces.faces().count() >= self.engine.config.max_faces.saturating_add(dials)
     }
 
     fn place_for(
         &self,
         mut row: impl FnMut(&Self, usize) -> RowFor<BodyRoom<L>>,
     ) -> Option<(HeldFace, BodyRoom<L>)> {
-        let mut rows = (1..self.faces.places())
+        let mut rows = (0..self.faces.places())
             .filter(|&at| self.faces.kind(at).is_none())
             .map(|at| (at, row(self, at)));
         // Where no send on another thread holds a row's last parts, the first free place decides.
@@ -760,7 +762,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "liveliness")]
     fn let_go_retracted(&mut self) {
-        for at in 1..self.faces.places() {
+        for at in 0..self.faces.places() {
             self.let_go_if_spent(at);
         }
     }

@@ -1336,8 +1336,8 @@ fn a_joined_link_lost_under_its_faces_held_place_owes_its_parts_and_its_row_plac
             );
             assert_eq!(
                 listener.walked_rows(),
-                2,
-                "seed {seed:#x}: the row's face went, the dial role's and the face's walked"
+                1,
+                "seed {seed:#x}: the row's face went, the face's alone walked"
             );
             let passed = listener.takes.rows_passed_over.load(Ordering::SeqCst);
             client
@@ -1351,7 +1351,7 @@ fn a_joined_link_lost_under_its_faces_held_place_owes_its_parts_and_its_row_plac
             }
             assert_eq!(
                 listener.walked_rows(),
-                2,
+                1,
                 "seed {seed:#x}: no row is given the third link while the parts are owed"
             );
             assert_eq!(

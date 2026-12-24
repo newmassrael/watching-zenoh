@@ -14,8 +14,7 @@
 //!   the session's key arena, whose directory names the session's pools what its peer writes by
 //!   its own choice lies in: a set holds no row of its own beside its place.
 //! - On use (`wz_on_use`): each table of a set counted from the rows the open counted for a face,
-//!   taking its memory at its first row, every key counted against the session's key budget. The
-//!   dial role's face of a session that dials nothing never has a peer: its set is counted no rows.
+//!   taking its memory at its first row, every key counted against the session's key budget.
 
 use core::mem::MaybeUninit;
 #[cfg(wz_face_spans)]
@@ -60,9 +59,6 @@ pub(in crate::engine) struct SetSource {
     /// The rows of each set's peer tables.
     #[cfg(wz_on_use)]
     peer: PeerRows,
-    /// Whether the dial role's face has a peer: `false` for a session that dials nothing.
-    #[cfg(wz_on_use)]
-    dial: bool,
     /// How many places the session's faces take: one for each set the plan counts. Read by the
     /// tests that build a face table of their own; the session's table counts its own places.
     #[cfg(all(test, any(wz_face_spans, all(wz_on_use, feature = "std"))))]
@@ -70,8 +66,8 @@ pub(in crate::engine) struct SetSource {
 }
 
 impl SetSource {
-    /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
-    /// first the dial role's: every place, of `header` bytes, lent from `arena` as one run now and
+    /// What builds the sets of the faces `peers` counts, one for each of their
+    /// places: every place, of `header` bytes, lent from `arena` as one run now and
     /// written by none of this; each set's keys kept in `keys`, whose directory names the session's
     /// pools what its peer writes lies in. Refused when the arena has not the run, which one reserved by the plan that counts the places
     /// (`ArenaPlan::lay_face_rows`) always has. The tests' form; an open lends the places as its
@@ -84,7 +80,7 @@ impl SetSource {
         header: usize,
     ) -> Result<Self, LendRefused> {
         let stride = Arena::span(header);
-        let count = peers.sets();
+        let count = peers.tables;
         let first = arena.lend_span(stride.and_then(|stride| stride.checked_mul(count)))?;
         Ok(Self {
             first,
@@ -119,17 +115,16 @@ impl SetSource {
         (self.first, self.stride, self.count)
     }
 
-    /// What builds the sets of the faces `peers` counts, one for each of its sets' places, the
-    /// first the dial role's: each table of a set counted from `peers`' rows of its peer's tables
+    /// What builds the sets of the faces `peers` counts, one for each of their
+    /// places: each table of a set counted from `peers`' rows of its peer's tables
     /// and taking its memory at its first row, every key counted against `keys`. Takes nothing.
     #[cfg(wz_on_use)]
     pub(super) fn counted(keys: BudgetKeys, peers: &FacePeers) -> Self {
         Self {
             keys,
             peer: peers.rows,
-            dial: peers.dial,
             #[cfg(all(test, feature = "std"))]
-            places: peers.sets(),
+            places: peers.tables,
         }
     }
 
@@ -154,51 +149,33 @@ impl SetSource {
         wz_session_core::peer_tables::peer_pool_counts(self.keys)
     }
 
-    /// Whether the face at place `at` has a peer: every face but the dial role's of a session that
-    /// dials nothing.
-    #[cfg(wz_on_use)]
-    fn peered(&self, at: usize) -> bool {
-        at != 0 || self.dial
-    }
-
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
-    /// the row of the face that takes place `at`: tables counted and taking their memory at their
+    /// a face's row: tables counted and taking their memory at their
     /// first row, held to the session's `limits`, every key counted against the session's key
-    /// budget; tables counted to no row for a face with no peer. The record that holds the row
-    /// writes the face's number and life into it.
+    /// budget. The record that holds the row writes the face's number and life into it.
     #[cfg(wz_on_use)]
     #[inline(never)]
-    pub(super) fn build(
-        &mut self,
-        at: usize,
-        place: &mut MaybeUninit<RowHold>,
-        limits: &SessionLimits,
-    ) {
-        let peer = if self.peered(at) {
-            self.peer
-        } else {
-            PeerRows::default()
-        };
+    pub(super) fn build(&mut self, place: &mut MaybeUninit<RowHold>, limits: &SessionLimits) {
         // SAFETY: a `RowHold` of this form is its row, so this is the place of a row, reached by
         // nothing else, whose set columns `count_set_at` writes whole.
         unsafe {
-            FaceRow::count_set_at(RowHold::row_at(place.as_mut_ptr()), self.keys, peer, limits);
+            FaceRow::count_set_at(
+                RowHold::row_at(place.as_mut_ptr()),
+                self.keys,
+                self.peer,
+                limits,
+            );
         }
     }
 
     /// Build in `place`, which is overwritten without dropping what it held, the set columns of
-    /// the row of the face that takes place `at`: its peer's tables written over zero bytes, held
+    /// a face's row: its peer's tables written over zero bytes, held
     /// to the session's `limits` and handed the session's key arena, whose directory names the
     /// session's pools where the arena lent them. The record that holds the row writes the face's
     /// number and life into it.
     #[cfg(not(wz_on_use))]
     #[inline(never)]
-    pub(super) fn build(
-        &mut self,
-        _at: usize,
-        place: &mut MaybeUninit<RowHold>,
-        limits: &SessionLimits,
-    ) {
+    pub(super) fn build(&mut self, place: &mut MaybeUninit<RowHold>, limits: &SessionLimits) {
         // SAFETY: a `RowHold` is its row, so this is the place of a row, reached by
         // nothing else. Its peer's tables are written zero and its other set columns by
         // `write_set_over_zero`, whose peer's tables are those bytes (`ZeroEmpty`); the row's

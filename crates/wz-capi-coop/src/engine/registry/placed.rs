@@ -778,7 +778,7 @@ mod tests {
 
         /// The row of the dial role's place, its set made there by the region's source.
         fn make_dial_set(&mut self) -> *mut FaceRow {
-            self.sets.make_set(0, &mut self.dial, &self.limits);
+            self.sets.make_set(&mut self.dial, &self.limits);
             // A `RowHold` is its row.
             self.dial.as_mut_ptr().cast::<FaceRow>()
         }

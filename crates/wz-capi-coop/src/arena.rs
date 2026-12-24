@@ -1747,37 +1747,13 @@ pub struct EntityRows {
 pub struct FacePeers {
     /// The rows of each table of one face's.
     pub rows: PeerRows,
-    /// How many faces' tables.
+    /// How many faces' tables: one for each place of the session's table of faces.
     pub tables: usize,
     /// Whether the first of the tables is the dial role's face's: `false` for a session that
-    /// dials nothing (`dials`), whose dial face never has a peer, so every table is for the
-    /// faces to come.
+    /// dials nothing (`dials`), which has no such face, so every table is for the faces to come.
     pub dial: bool,
     /// The rows of each pool of what the faces' peers write, which the faces share.
     pub pools: PeerPoolRows,
-}
-
-impl FacePeers {
-    /// The sets of face tables the session's arena lends: one for each face counted, and one of
-    /// no rows for the dial face of a session that dials nothing, which holds the first place of
-    /// the faces as every session's dial face does (`engine::registry::make_place`, at the open).
-    pub const fn sets(&self) -> usize {
-        Self::sets_of(self.tables, self.dial)
-    }
-
-    /// [`Self::sets`] of `tables` faces' tables, the first the dial role's face's when `dial`.
-    pub(crate) const fn sets_of(tables: usize, dial: bool) -> usize {
-        let sets = if dial {
-            tables
-        } else {
-            tables.saturating_add(1)
-        };
-        if sets == 0 {
-            1
-        } else {
-            sets
-        }
-    }
 }
 
 impl EntityRows {
@@ -2490,9 +2466,6 @@ impl TransportRows {
 pub struct SessionRows {
     /// The tables of what each face's peer writes and is owed, and the rows of each.
     peers: FacePeers,
-    /// [`FacePeers::sets`] of `peers`, read once as they are laid out: the open and the lays
-    /// read the count at each of their sites, and reckon it again at none.
-    face_sets: usize,
     /// The bytes of the Requests the session's reader keeps while links owe answers, none for a
     /// session of datagram links alone, which keeps none.
     #[cfg(wz_owes_answers)]
@@ -2524,11 +2497,10 @@ impl SessionRows {
     const NONE: Self = Self {
         peers: FacePeers {
             rows: NO_PEER_ROWS,
-            tables: 0,
+            tables: 1,
             dial: false,
             pools: NO_POOL_ROWS,
         },
-        face_sets: FacePeers::sets_of(0, false),
         #[cfg(wz_owes_answers)]
         kept_bytes: 0,
         #[cfg(wz_gossip_rows)]
@@ -3242,11 +3214,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         };
         let peers = FacePeers {
             rows,
-            tables: faces,
+            tables: places_of(faces, shape.groups),
             pools,
             dial: shape.dial_role(),
         };
-        self.session.face_sets = peers.sets();
         self.session.peers = peers;
         // Each kind one area: a pool every face shares (`pool_rows`); none in a build whose faces
         // keep those rows inline, as a region of the dial role's face alone does.
@@ -3390,10 +3361,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         &self.session.peers
     }
 
-    /// The sets of face tables the arena lends ([`FacePeers::sets`] of [`Self::peers`]), read
-    /// once as the plan laid the peers out.
+    /// The sets of face tables the arena lends ([`FacePeers::tables`] of [`Self::peers`]).
     pub fn face_sets(&self) -> usize {
-        self.session.face_sets
+        self.session.peers.tables
     }
 
     /// The length of each buffer a link stages a fragmented message's chain in, and how many
@@ -3842,7 +3812,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// column and the engine's record of the face, whose bytes the engine names, so the open lays
     /// the places out with its holds. Where faces come and go the open lends the places as one
     /// run, a set holding no row of its own beside its place. Laid out once, at the open, the plan
-    /// not settled, for the `sets` of the shape's faces ([`FacePeers::sets_of`]), before the rows
+    /// not settled, for the `sets` of the shape's faces ([`places_of`]), before the rows
     /// the limits size: the open writes the first face's row, so it lies ahead of theirs.
     #[cfg(wz_face_spans)]
     pub(crate) const fn lay_face_rows(&mut self, sets: usize, bytes: usize) {
@@ -4982,15 +4952,28 @@ pub(crate) const fn dials_of(endpoints: usize, listens: usize, groups: usize) ->
 /// its arena lends: the dial role's, each face the build admits besides it (`MAX_FACES`, none in a
 /// build that takes no face beside its dial role's, [`TAKES_FACES`], as [`admitted_faces`]
 /// admits none there), and in a build that joins groups one for each group it counts
-/// (`GROUP_FACES`). A session that dials nothing counts no dial face but is lent a set of no rows
-/// for it ([`FacePeers::sets`]), so the bound is the same. Every set of faces a session keeps is
-/// as wide as this bound ([`FACE_SLOT_WORDS`]), so a build that holds its dial role's face alone
+/// (`GROUP_FACES`). A session of groups alone counts no dial face but is lent the set of the place
+/// before its groups' ([`places_of`]), so the bound is the same. Every set of faces a session keeps
+/// is as wide as this bound ([`FACE_SLOT_WORDS`]), so a build that holds its dial role's face alone
 /// keeps one word a set whatever its `MAX_FACES`.
 pub(crate) const MAX_FACE_SETS: usize =
     1 + if TAKES_FACES { caps::MAX_FACES } else { 0 } + GROUP_FACES;
 
-/// The places of the faces' claims for a plan of `face_sets` sets: one at least, for a session
-/// that dials nothing, and at most the build's [`MAX_FACE_SETS`].
+/// The places a session's table of faces has for `faces` faces ([`PlanShape::faces`]), `groups` of
+/// them its groups': one for each. The groups lie past the first place
+/// (`engine::group::FIRST_GROUP_PLACE`), so a session of groups alone has one more, which no face
+/// takes.
+pub(crate) const fn places_of(faces: usize, groups: usize) -> usize {
+    let groups = group_rows(groups);
+    if faces > groups {
+        faces
+    } else {
+        groups + 1
+    }
+}
+
+/// The places of the faces' claims for a plan of `face_sets` sets: one at least, and at most the
+/// build's [`MAX_FACE_SETS`].
 #[cfg(wz_leaders)]
 pub(crate) const fn claim_rows(face_sets: usize) -> usize {
     let rows = if face_sets == 0 { 1 } else { face_sets };

@@ -164,25 +164,24 @@ mod tests {
         let table = unsafe {
             sets.write_face_table(
                 NonNull::from(&mut table).cast::<FaceTable<super::super::LinklessParts>>(),
-                super::super::test_faces::no_link_rows(plan.peers().sets()),
+                super::super::test_faces::no_link_rows(plan.face_sets()),
             );
             table.assume_init()
         };
-        assert_eq!(table.places(), plan.peers().sets());
+        assert_eq!(table.places(), plan.face_sets());
         assert_eq!(table.taken().count(), 0, "no place is held");
         drop(table);
     }
 
     /// The application's half, what the faces' departures count and what builds each face's set of a
     /// session that adds faces beside its dial role's, its faces' sets counted for
-    /// `faces` faces, the first the dial face's when `dial`, every table of one row, and a row for
+    /// `faces` faces, every table of one row, and a row for
     /// a liveliness subscriber, which the tests of retractions declare.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn many(
         limits: &SessionLimits,
         keys: BudgetKeys,
         faces: usize,
-        dial: bool,
     ) -> (
         AppHold<wz_capi_port::PortCallbacks>,
         super::super::Departed,
@@ -192,7 +191,7 @@ mod tests {
             rows: PeerRows { finals: 1 },
             tables: faces,
             pools: wz_session_core::peer_tables::PeerPoolRows::default(),
-            dial,
+            dial: true,
         };
         let app = AppHold::counted(
             keys,
@@ -244,7 +243,7 @@ mod tests {
         // SAFETY: the budget outlives the session's parts, which are dropped first, and every
         // key of them.
         let keys = unsafe { budget.keys() };
-        let (mut app, mut departed, mut sets) = many(&limits, keys, 3, true);
+        let (mut app, mut departed, mut sets) = many(&limits, keys, 3);
         assert_eq!(sets.face_places(), 3);
         let mut faces = TestFaces::with_dial(&mut sets, &limits);
         let face = faces.add(&mut sets, 5).expect("a place is free");
@@ -291,7 +290,7 @@ mod tests {
         // SAFETY: the budget outlives the session's parts, which are dropped first, and every
         // key of them.
         let keys = unsafe { budget.keys() };
-        let (app, mut departed, mut sets) = many(&limits, keys, 2, true);
+        let (app, mut departed, mut sets) = many(&limits, keys, 2);
         let mut faces = TestFaces::with_dial(&mut sets, &limits);
         let face = faces.add(&mut sets, 5).expect("a place is free");
         let peer_rows = faces.of(5).peer.subscribers().alias_rows();
@@ -312,41 +311,6 @@ mod tests {
             faces.of(6).peer.subscribers().alias_rows(),
             peer_rows,
             "the place's next face is counted as a peer's"
-        );
-        drop(faces);
-        drop(app);
-    }
-
-    /// An on-use session that dials nothing builds its dial face a set of no rows, and the first
-    /// face that comes a counted one at the next place. Turned red by a dial face's set counted
-    /// rows in a session that dials nothing, or by a place count that leaves the face that comes
-    /// no place.
-    #[cfg(any(feature = "listen", feature = "group"))]
-    #[test]
-    fn an_on_use_session_that_dials_nothing_builds_a_rowless_set_for_its_dial_face() {
-        let limits = SessionLimits::defaults();
-        let budget = KeyBudget::new(4096, limits.max_keyexpr_bytes_held());
-        // SAFETY: the budget outlives the session's parts, which are dropped first, and every
-        // key of them.
-        let keys = unsafe { budget.keys() };
-        let (mut app, _departed, mut sets) = many(&limits, keys, 1, false);
-        assert_eq!(
-            sets.face_places(),
-            2,
-            "the dial face's place and the face to come"
-        );
-        let mut faces = TestFaces::with_dial(&mut sets, &limits);
-        assert!(
-            !faces.of(DIAL_FACE).peer.finals.has_room(),
-            "the dial face's set has no rows"
-        );
-        let face = faces
-            .add(&mut sets, 5)
-            .expect("the place kept for the face that comes");
-        assert_eq!(face.at(), 1);
-        assert!(
-            declares_on(&mut app, faces.of(5), "demo/declared/one"),
-            "the face that comes takes a counted set"
         );
         drop(faces);
         drop(app);
@@ -380,7 +344,7 @@ mod tests {
         // SAFETY: the budget outlives the session's parts, which are dropped first, and every
         // key of them.
         let keys = unsafe { budget.keys() };
-        let (app, departed, sets) = many(&limits, keys, 3, true);
+        let (app, departed, sets) = many(&limits, keys, 3);
         // The session's gets' part, by value as the open writes it: a get's legs are its row's.
         let gets = Default::default();
         let mut state = super::super::test_faces::state_of(

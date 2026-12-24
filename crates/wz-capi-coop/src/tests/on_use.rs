@@ -151,12 +151,12 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
     });
 }
 
-/// A session whose tables take their memory on use makes the read slot of a face past its dial
-/// role's at the place's first face: none at the open, one once a face is attached, which then
-/// comes up. Turned red by an open that makes every place's slot (`direct::count_face_rows` making
-/// the faces of its rows past the dial role's), or by an attach that makes none (`direct::make_face_row` left out of
-/// `Session::attach_face`): the attached face then has no slot a read turns and never comes
-/// up.
+/// A session whose tables take their memory on use makes the read slot of each place at the
+/// place's first face: the dial role's alone at the open, one more once a face is attached, which
+/// then comes up. Turned red by an open that makes every place's slot (`direct::count_face_rows`
+/// making the faces of its rows past the dial role's), or by an attach that makes none
+/// (`direct::make_face_row` left out of `Session::attach_face`): the attached face then has no slot
+/// a read turns and never comes up.
 #[cfg(feature = "listen")]
 #[test]
 fn an_on_use_face_takes_its_read_slot_at_its_places_first_face() {
@@ -168,13 +168,13 @@ fn an_on_use_face_takes_its_read_slot_at_its_places_first_face() {
     let _second = sim.stand_in_as(SECOND_AT, 0xc5, CatchAll::None);
     assert_eq!(
         engine.faces_made(),
-        0,
-        "no face past the dial role's holds a read slot at the open"
+        1,
+        "the dial role's face alone holds a read slot at the open"
     );
     engine
         .attach_face(&format!("udp/{SECOND_AT}"))
         .expect("the second stand-in is dialled");
-    assert_eq!(engine.faces_made(), 1, "the attached face's slot is made");
+    assert_eq!(engine.faces_made(), 2, "the attached face's slot is made");
     sim.steps_until(&engine, 0, "both faces to be up", || engine.faces_up() == 2);
 }
 

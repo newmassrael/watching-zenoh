@@ -1252,7 +1252,7 @@ fn a_short_step_ends_at_a_life_made_due_beside_the_seat() {
     let _heard = world.subscribed();
     let _ = world.subject.step();
     assert_eq!(short(&world.subject, 2), [2, 0], "CONTROL: nothing moved");
-    world.subject.engine.look_at_the_dial_role_next();
+    world.subject.engine.look_at_the_first_face_next();
     let (came, _) = counted(&world.subject, 1);
     assert!(came[2] > 0, "the step walks the rows");
 }

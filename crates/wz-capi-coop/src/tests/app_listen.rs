@@ -3016,8 +3016,7 @@ mod under_way {
         /// A session an application drives takes no lock of the session and walks no row at a
         /// step at which nothing was handed in, whether it listens or dials, as zenoh-pico's read
         /// of a link with nothing on it returns at once: the step's wait reads the session's
-        /// entries where the last wait kept them, and its faces' marks with nothing held. So the
-        /// listener's dial role, which dials nothing, names no dial's answer to put anew. CONTROL:
+        /// entries where the last wait kept them, and its faces' marks with nothing held. CONTROL:
         /// a put after the steps is heard. Turned red by a face with no link read as one whose dial
         /// may be under way though it rests (`dials` in `Session::face_entries`), under which
         /// every wait of the listener takes the session's lock.

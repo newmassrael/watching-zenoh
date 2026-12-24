@@ -463,7 +463,7 @@ mod tests {
             &SessionLimits::BUILD,
         )
         .expect("the build's client");
-        let sets = plan.peers().sets();
+        let sets = plan.face_sets();
         assert!(
             sets <= FACE_SETS,
             "the region holds every set the plan counts"

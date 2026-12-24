@@ -23,7 +23,6 @@ use wz_session_core::link::SessionRuntime;
 use wz_session_core::link_admission::PlacedAdmission;
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
-use wz_session_core::peer_row::PeerLocked;
 use wz_session_core::placed::PlacedRef;
 #[cfg(all(feature = "queryable", feature = "group"))]
 use wz_session_core::response_sink::ResponseSink;
@@ -706,12 +705,6 @@ impl<B: LinkBody<N>, N: CountKind, W: WordCell> Drop for RowLink<B, N, W> {
 }
 
 impl<T: TransportFaces> TransportState<T> {
-    /// The dial role's face, which the session holds for its whole life: the first of the faces,
-    /// placed by the open, so `None` is a session no open made.
-    pub fn dial<'a>(&self, faces: &'a FaceRowsOf<T>) -> Option<&'a PeerLocked<T::Face>> {
-        faces.face(0)
-    }
-
     /// The sink an answer to a query that came in on a group under `generation` goes through,
     /// while the group's session runs. A query that came in on a link is answered over that link,
     /// which the session finds by its own record of the face.

@@ -665,10 +665,10 @@ fn a_droppable_put_to_a_set_one_place_of_which_is_held_is_dropped_on_every_face(
         let world = TwoClients::up(&sim);
         let dropped = world
             .listener
-            .holding_the_send_place_of(1, || {
+            .holding_the_send_place_of(0, || {
                 world.put_to_both("demo/set/held", CongestionControl::Drop)
             })
-            .expect("a client's face holds its link at the first place past the dial role's");
+            .expect("a client's face holds its link at the first place");
         assert_eq!(
             dropped,
             Err(FanoutError::HeldConduit),

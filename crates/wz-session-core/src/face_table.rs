@@ -35,7 +35,7 @@ use crate::WhatAmI;
 /// joined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FaceKind {
-    /// The dial role's face, at the first place.
+    /// The dial role's face, at the first place of a session that dials.
     Dial,
     /// A face whose link the session took from one of its listeners.
     Taken,
@@ -297,10 +297,11 @@ impl<Pl, S: PlaceStore<Pl>, const N: usize, M, GPl, G: PlaceStore<GPl>>
         self.kinds.get(at).copied().flatten()
     }
 
-    /// The first place past the dial role's that no face holds, where the next face taken beside
-    /// it goes: `None` where every place is held, and in a table of the dial role's place alone.
+    /// The first place no face holds, where the next face taken goes: `None` where every place is
+    /// held. The dial role's face holds the first of a session that dials from its open on, so no
+    /// other face is given it there.
     pub fn first_free_place(&self) -> Option<usize> {
-        (1..self.places()).find(|&at| self.kind(at).is_none())
+        (0..self.places()).find(|&at| self.kind(at).is_none())
     }
 
     /// Take the free place `at` for a face of `kind`, its value written there by `make`, handed
