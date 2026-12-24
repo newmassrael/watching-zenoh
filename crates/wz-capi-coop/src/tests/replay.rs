@@ -1564,8 +1564,9 @@ fn a_paced_replays_next_turn_is_read_while_a_replay_is_under_way() {
 
 /// A turn of a paced replay is counted as a reach of its face, which the bookkeeping settles its due
 /// by, and a declaration told once the replay is done is not. CONTROL: the peer is told each.
-/// Turned red by a write of what a face is owed that counts no turn, or counts every write
-/// (`Replays::tell_owing`).
+/// Turned red by a write of what a face is owed that counts each change it tells
+/// (`Replays::tell_owing`). A turn the reader takes is counted by its look as well, so it stays
+/// counted where the write alone counts none.
 #[cfg(all(feature = "std", not(wz_told_at_once)))]
 #[test]
 fn a_replays_turn_is_counted_as_a_reach_of_its_face_and_a_change_told_after_it_is_not() {
