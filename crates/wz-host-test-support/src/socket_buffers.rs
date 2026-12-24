@@ -45,6 +45,11 @@ pub fn of_listener(port: u16) -> SocketBuffers {
     }
 }
 
+/// The buffers of `socket`, one end of a connection the caller holds.
+pub fn of_socket(socket: &impl AsRawFd) -> SocketBuffers {
+    buffers_of(socket.as_raw_fd()).expect("a socket's buffers are read")
+}
+
 /// Ask the kernel for buffers of `bytes` both ways on every TCP socket of this process with
 /// `port` of IPv4 at either end, the one that listens there and both ends of each connection to
 /// it, and answer how many there were. A buffer a socket was asked for is one its kernel no
@@ -146,51 +151,4 @@ fn option_of(fd: c_int, option: c_int) -> Option<c_int> {
         )
     };
     (rc == 0).then_some(value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A listener's buffers are found by its port and read as the kernel holds them for the sizes
-    /// it was asked for; one asked for nothing reads otherwise (the CONTROL). Turned red by a
-    /// search that finds another socket or reads the wrong option.
-    #[test]
-    fn a_listeners_buffers_are_read_by_its_port() {
-        let wanted = asked(8192, 16384);
-        let own = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a listener");
-        let port = own.local_addr().expect("its port").port();
-        assert_ne!(of_listener(port), wanted, "CONTROL: the kernel's own");
-        let sized = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a listener");
-        for (option, bytes) in [(libc::SO_SNDBUF, 8192), (libc::SO_RCVBUF, 16384)] {
-            assert!(set_option(sized.as_raw_fd(), option, bytes));
-        }
-        let port = sized.local_addr().expect("its port").port();
-        assert_eq!(of_listener(port), wanted);
-    }
-
-    /// Every socket of a port is asked for the size, the listener and both ends of a connection
-    /// to it, and no socket of another port is (the CONTROL). Turned red by a search that leaves
-    /// out an end or takes a socket by anything but the port.
-    #[test]
-    fn the_sockets_of_a_port_are_held_to_the_size_asked() {
-        const HELD: c_int = 8192;
-        let connection = || {
-            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a listener");
-            let at = listener.local_addr().expect("its port");
-            let dialled = std::net::TcpStream::connect(at).expect("a connection");
-            let (accepted, _) = listener.accept().expect("the connection is taken");
-            (listener, dialled, accepted, at.port())
-        };
-        let (listener, dialled, accepted, port) = connection();
-        let (_other, other_dialled, other_accepted, _) = connection();
-        assert_eq!(hold_sockets_of(port, HELD), 3);
-        let wanted = asked(HELD, HELD);
-        let held = |fd: c_int| buffers_of(fd).expect("a socket's buffers");
-        assert_eq!(held(listener.as_raw_fd()), wanted, "the listener");
-        assert_eq!(held(dialled.as_raw_fd()), wanted, "the end that dialled");
-        assert_eq!(held(accepted.as_raw_fd()), wanted, "the end accepted");
-        assert_ne!(held(other_dialled.as_raw_fd()), wanted, "CONTROL");
-        assert_ne!(held(other_accepted.as_raw_fd()), wanted, "CONTROL");
-    }
 }

@@ -80,8 +80,9 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = [
 ] }
 wz-host-test-support = { path = "../wz-host-test-support" }
 
-# Named after the crate: another package of the workspace has a test target of the file's name, and a
-# run of several packages prints a test by its executable's name alone (`scripts/lib/test_sets.py`).
+# The tests whose subject is the host itself, a program run as a process of its own, as one
+# executable named after the crate: a run of several packages prints a test by its executable's name
+# alone (`scripts/lib/test_sets.py`).
 [[test]]
-name = "wz_replay_binary"
-path = "tests/binary.rs"
+name = "wz_replay_system"
+path = "tests/system/main.rs"

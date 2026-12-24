@@ -1,0 +1,12 @@
+title = "a read told no marks carries none of their turn, and one that ends at its wait marks nothing"
+design = "docs/size/steps/rx-session.md"
+section = "2.15"
+status = "branch"
+branch = "rxs-leg-1224"
+change = "I0d9353cef5e8440e546b776ad381e282b265a485"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on instructions and stack (note 2.15). Not measured yet.
+deletes = ["the marks let go of by a read that ends at its wait"]
+after = ["rxs-M"]

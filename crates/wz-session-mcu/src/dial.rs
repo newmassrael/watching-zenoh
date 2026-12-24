@@ -679,6 +679,74 @@ mod tests {
         ));
     }
 
+    /// A session reads its peer's KeepAlive in every build, one that names neither the sender of
+    /// KeepAlives nor their reader among them, and its link lives on, on the dialling side and on
+    /// the accepting one. The CONTROL is a message of an id no transport message has, which ends
+    /// the link it comes in on. Turned red by a `session-unicast` that does not bring
+    /// `codec-keep-alive`: the KeepAlive is then such a message.
+    #[test]
+    fn a_link_outlives_its_peers_keep_alive_in_every_build() {
+        use core::net::SocketAddr;
+        use wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+        use wz_session_core::link::LinkEnd;
+        const NO_MESSAGE: u8 = 0x1F;
+
+        let net = MemoryNetwork::new();
+        let far = MemoryLinks::new(net.clone(), FAR);
+        let near = Rc::new(MemoryLinks::new(net.clone(), NODE));
+        let runtime = CoopRuntime::try_new(FrozenClock).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let (acceptor, _acceptor_task) = accepting(&local, &far, 7494, 0xa1);
+        let mut dialer = UdpDialer::new(
+            &local,
+            near,
+            SessionTimeouts::from_build(),
+            || params(0xb1),
+            quiet,
+            SessionEntropy::try_new(Counting(2)).expect("the heap has room"),
+        );
+        let session = dialer.dial("udp/10.0.0.1:7494").expect("dialable");
+        let turns = || {
+            for _ in 0..64 {
+                local.run_until_idle();
+            }
+        };
+        // A session whose task has ended holds no actions, and is not open.
+        let open = || {
+            [session.key(), acceptor].map(|key| {
+                runtime
+                    .held(key)
+                    .with(|actions| actions.is_established())
+                    .unwrap_or(false)
+            })
+        };
+        turns();
+        std::assert_eq!(open(), [true, true], "both ends are open");
+
+        let listening = SocketAddr::from((FAR, 7494));
+        let dialled = read(&runtime, session.key(), |actions| {
+            actions.with_link_ends(
+                |ends| match ends.expect("an open link names its ends").src {
+                    LinkEnd::Ip(at) => at,
+                    _ => unreachable!("the network's ends are addresses"),
+                },
+            )
+        });
+        for (from, to) in [(listening, dialled), (dialled, listening)] {
+            net.put_at(from, to, &[T_MID_KEEP_ALIVE]);
+            turns();
+            std::assert_eq!(net.waiting_at(to), 0, "the KeepAlive was read");
+            std::assert_eq!(open(), [true, true], "and the link lives on");
+        }
+
+        net.put_at(listening, dialled, &[NO_MESSAGE]);
+        turns();
+        std::assert!(
+            !open()[0],
+            "CONTROL: a message of no known id ends the link"
+        );
+    }
+
     /// Decision D4 on the heap dialer: a dial made FOR a node holds the session to that node.
     /// The acceptor on the net is node `0xa1`; a dial for it establishes, a dial for another
     /// zid fails its establishment at the InitAck, before any OpenSyn, and a dial that names no
@@ -850,9 +918,10 @@ mod tests {
             dialer.dial("udp/10.0.0.1:7494"),
             Err(DialFailed::Exhausted)
         ));
-        // And what is refused is refused before the stack is asked.
+        // And what is refused is refused before the stack is asked: a scheme no build of this
+        // reader dials, as any other may be one the build carries.
         std::assert!(matches!(
-            dialer.dial("quic/10.0.0.1:7494"),
+            dialer.dial("wss/10.0.0.1:7494"),
             Err(DialFailed::Refused(DialRefused::Unsupported))
         ));
     }
