@@ -371,6 +371,51 @@ def read_tracked(rel: str) -> str | None:
     return path.read_text(encoding="utf-8")
 
 
+def committed(rev: str, paths: list[str]) -> dict[str, str]:
+    """The text of each of `paths` the commit `rev` holds."""
+    asked = "".join(f"{rev}:{rel}\n" for rel in paths)
+    done = subprocess.run(["git", "cat-file", "--batch"], cwd=REPO_ROOT, input=asked.encode(), capture_output=True, check=False)
+    if done.returncode != 0:
+        raise SystemExit(f"changed-gate-selftests: git cat-file failed (rc={done.returncode}): "
+                         f"{done.stderr.decode('utf-8', 'replace').strip()}")
+    return batch_texts(paths, done.stdout)
+
+
+def batch_texts(paths: list[str], said: bytes) -> dict[str, str]:
+    """`git cat-file --batch`'s answer for `paths`, in their order: a line `<id> blob <size>` and the content,
+    or a line that ends in `missing`."""
+    out: dict[str, str] = {}
+    at = 0
+    for rel in paths:
+        end = said.index(b"\n", at)
+        head = said[at:end].split()
+        at = end + 1
+        if head[-1] == b"missing":
+            continue
+        size = int(head[-1])
+        if head[-2] == b"blob":
+            out[rel] = said[at:at + size].decode("utf-8", "replace")
+        at += size + 1
+    return out
+
+
+def selected(diff_range: str) -> int:
+    """Print the arms `run` would run of `diff_range`, a line each and none where there is none, by what its
+    last commit holds and not by the checkout; run nothing."""
+    changed = changed_paths(diff_range)
+    rev = diff_range.rpartition("..")[2] or "HEAD"
+    modules = sorted(rel for rel in git_lines("ls-tree", "--name-only", rev, "--", LIB_PREFIX) if is_lib_module(rel))
+    texts = committed(rev, sorted({*modules, *(rel for rel in changed if rel.startswith(SHELL_PREFIX))}))
+    try:
+        arms = selection(changed, texts.get, modules)
+    except ValueError as err:
+        print(f"changed-gate-selftests: FAIL -- a declaration cannot be read: {err}", file=sys.stderr)
+        return 1
+    for arm in arms:
+        print(f"{arm.module} {arm.arm}")
+    return 0
+
+
 def run_arms(arms: list[Arm], run: Callable[[Arm], tuple[int, str, float]]) -> list[tuple[Arm, int, str, float]]:
     """Each arm run by `run` (its status, its output and its seconds), side by side, in order."""
     width = max(1, min(len(arms), os.cpu_count() or 1))
@@ -771,6 +816,12 @@ def selftest() -> int:
            undeclared({"deploy/a.toml", "scripts/lib/helper.py", "configs/p.conf"}, {"scripts/lib/helper.py"},
                       ("deploy/*.toml",)) == ["configs/p.conf"])
 
+    # What the commit holds of the asked paths: a file with a newline at its end and one without, a path it
+    # lacks, and a directory. Red when one answer's end is read as the next one's start.
+    said = b"a1 blob 4\nx\ny\n\nrev:gone missing\na2 tree 3\n\x00\n\xff\na3 blob 0\n\na4 blob 2\nzz\n"
+    got = batch_texts(["a", "gone", "dir", "empty", "z"], said)
+    expect("the texts of a commit are read each to its own path", got == {"a": "x\ny\n", "empty": "", "z": "zz"}, got)
+
     # What a landing's run of a declared arm refuses it for. Red while an arm that passes and reads past
     # its table is taken for good, or a failed arm's words are lost to what it read.
     table = ("crates/**/Cargo.toml",)
@@ -806,6 +857,8 @@ def main() -> int:
     parser.add_argument("--selftest", action="store_true", help="drive the membership rule")
     parser.add_argument("--check", action="store_true", help="hold every declaration of what an arm reads")
     parser.add_argument("--range", dest="diff_range", help="the change's diff range, A..B")
+    parser.add_argument("--selected", action="store_true",
+                        help="with --range: print the arms it would run, by the commits alone, and run none")
     args = parser.parse_args()
     if args.selftest:
         return selftest()
@@ -813,7 +866,7 @@ def main() -> int:
         return check()
     if not args.diff_range:
         parser.error("--range A..B is required unless --selftest or --check")
-    return run(args.diff_range)
+    return selected(args.diff_range) if args.selected else run(args.diff_range)
 
 
 if __name__ == "__main__":

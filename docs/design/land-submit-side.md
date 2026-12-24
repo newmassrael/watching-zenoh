@@ -245,7 +245,8 @@ and refuses nothing, since the integrator asks it again.
 Gate `arms`, the selftests of the gate modules and shell scripts an item changes, is no gate of the hook, so
 nothing asks it again before the landing. An item it did not judge is therefore refused, with why
 (`TipGate.must`), it is waited for to its end, and what it ran is said with its seconds. It reads the
-whole checkout, so it asks that the folder be the commit's; `land.sh` names the files it wrote itself
+whole checkout, so it asks that the folder be the commit's; where it is not, the item is refused only for an
+arm the commits alone select (`changed_gate_selftests.py --range R --selected`). `land.sh` names the files it wrote itself
 (`--wrote`), which are its next commit's. Until 2026-12-24 it did not, and a submission with a round never ran
 an arm: 317 of 357 said so in a line beside a pass.
 

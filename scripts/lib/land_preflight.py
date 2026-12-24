@@ -145,7 +145,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, Callable, Iterator
 
@@ -241,7 +241,9 @@ class TipGate:
     name of it, the script of the commit it runs, and its command, in which `{range}` is what the
     item adds to main, `{start}` the commit of main that starts at, `{base}` main's tip, `{head}`
     the commit. `must` says the item is refused where the gate was not asked of it, or could not judge
-    it, and that what it ran is said where it passes.
+    it, and that what it ran is said where it passes. `asks` is the command that prints, by the commit alone,
+    what the gate would run of the item, a line each: where the checkout is another's and it prints none,
+    nothing of the item was left unjudged.
     `clean`, where the gate reads the checkout, names the paths that must be the commit's. `reads`, where the gate does not itself read only what the
     item moves, names what it judges by: an item that moves none of it is not judged again. `binary`
     says it runs the binary of tools/wz-verify, which is not built to judge an item. `judge` names
@@ -260,10 +262,11 @@ class TipGate:
     waited: bool = False
     merges: bool = False
     must: bool = False
+    asks: tuple[str, ...] = ()
 
-    def argv(self, base: str, range_: str, head: str) -> list[str]:
+    def argv(self, base: str, range_: str, head: str, command: tuple[str, ...] = ()) -> list[str]:
         start = range_.partition("..")[0]
-        return [word.format(base=base, start=start, range=range_, head=head) for word in self.command]
+        return [word.format(base=base, start=start, range=range_, head=head) for word in command or self.command]
 
 
 #: What gate `lanes` is asked over: every workspace's manifest and lock, which say what package a name is, and
@@ -320,7 +323,8 @@ TIP_GATES = (
     # They read the checkout, so it must be the commit's.
     TipGate("arms", "scripts/lib/changed_gate_selftests.py",
             ("python3", "-I", "-B", "scripts/lib/changed_gate_selftests.py", "--range", "{range}"),
-            clean=(".",), judge="the lanes judge it after the landing", waited=True, must=True),
+            clean=(".",), judge="the lanes judge it after the landing", waited=True, must=True,
+            asks=("python3", "-I", "-B", "scripts/lib/changed_gate_selftests.py", "--range", "{range}", "--selected")),
     # No gate of the hook: the memory budget of each tool of scripts/lib the item changes, and the hold
     # its `__main__` opens with. A tool added with neither is main's finding in Layer C0 until someone
     # adds them. It reads the checkout, so its modules must be the commit's.
@@ -1059,7 +1063,16 @@ class Gates:
                 continue
             others = not_the_commits(root, gate.clean, wrote) if gate.clean and at_head else []
             if others or gate.clean and not at_head:
-                self.unjudged(gate, f"was not run: {' and '.join(gate.clean)} here are not {head[:12]}'s "
+                what = ""
+                if gate.asks:
+                    asked = subprocess.run(gate.argv(base, range_, head, gate.asks), cwd=root, stdin=subprocess.DEVNULL,
+                                           capture_output=True, text=True, check=False)
+                    runs = asked.stdout.split("\n") if asked.returncode == 0 else [f"what it runs is unknown, rc {asked.returncode}"]
+                    runs = [line for line in runs if line.strip()]
+                    if not runs:
+                        continue
+                    what = f" ({_some(runs)})"
+                self.unjudged(gate, f"was not run{what}: {' and '.join(gate.clean)} here are not {head[:12]}'s "
                                     f"({_some(others) if others else 'the checkout is at another commit'})")
                 continue
             why = no_binary(root) if gate.binary else ""
@@ -1445,6 +1458,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         real = arms.read_text(encoding="utf-8")
         git(root, "reset", "-q", "--hard", own)
         arms.write_text('import pathlib, sys\nassert sys.argv[1] == "--range"\n'
+                        'if sys.argv[3:] == ["--selected"]:\n    sys.exit(print("scripts/x.sh --selftest"))\n'
                         'print("  ok         scripts/x.sh --selftest (0.1 s; its source changed)")\n'
                         'sys.exit("red" in pathlib.Path("b.txt").read_text())\n', encoding="utf-8")
         git(root, "add", "-f", "--", "scripts/lib/changed_gate_selftests.py")
@@ -2193,6 +2207,13 @@ def selftest() -> int:
         got, said = tip_gates(root, start, judged, whole, wrote=(round_file,))
         expect("and not beside one it does not name, which is said by its name", [g.name for g, _ in got] == ["whole"]
                and f". here are not {judged[:12]}'s ({reading})" in got[0][1], (got, said))
+        # What the item leaves unjudged there. Red when a file in the way refuses an item with nothing to judge,
+        # or a gate that cannot say what it would run is taken for one with nothing to run.
+        for prints, named in (("echo a.py --selftest", "(a.py --selftest)"), ("true", None), ("echo x; exit 2", "(what it runs is unknown, rc 2)")):
+            asking = replace(whole[0], asks=("bash", "-c", prints))
+            got, said = tip_gates(root, start, judged, (asking,), wrote=(round_file,))
+            expect(f"beside a file in the way the item is refused for what the gate would run of it: {prints}",
+                   said == [] and [f"was not run {named}: " in text for _, text in got] == ([True] if named else []), (got, said))
         (root / "b.txt").write_text("not the commit's\n", encoding="utf-8")
         got, said = tip_gates(root, start, judged, whole, wrote=(round_file, reading, "b.txt"))
         expect("nor beside a file of the commit's that was changed, though it is named",
