@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The zenohd build takes its lock on every host. scripts/build-zenohd.sh held "one build per version at a time" with util-linux's flock program, which only Linux has: Git Bash and macOS have none, and the script stopped there.
+The lock is now held by a process of the oracle store, which takes it with what the host has: a BSD lock, or on Windows msvcrt's lock of the file's first byte. The script runs itself inside that process and asks the store again before it builds, so two checkouts that want one router still build it once. On a host with flock the build is handed the lock's descriptor, as before, and goes on holding it when the holder is killed.
+The body was the fixture store's (fixtures.py); it is oracle_store.py's now and the fixture store calls it, so there is one.
+'''
+changes = '''
+- oracle_store.py: locked, lock_held and native_argv, moved from fixtures.py; the new command with-lock runs a command inside the version's lock and answers with its status; paths no longer prints the lock
+- build-zenohd.sh: runs itself with --under-lock inside oracle_store.py with-lock; any other argument is refused
+- fixtures.py: calls oracle_store.locked and native_argv; its selftest's lock and program arms moved with them
+'''
+verification = '''
+- fixtures.py --selftest: 80 properties, over the moved lock
+- 14 static gates and the four wz-verify gates: 0
+- Not run by the author, whose guard refuses them: oracle_store.py selftest and check, and one run of build-zenohd.sh
+- Not run on Windows or macOS
+'''
+carry = '''
+- The rest of build-zenohd.sh still finishes on Linux alone: it names the plugins .so and the router without a suffix, and the C ABI jobs install no toolchain of zenoh's channel. The tests that ask for a zenohd stay off other hosts until it does
+- Four shell scripts still build without a lock where flock is absent, and say so: build-sce.sh, build-codec-gen.sh, wz-verify.sh and the pruning of sce-codegen-oracle.sh. Their stores are written by renames, so what a host without flock loses there is a second build and not a wrong one
+- The digest of build-zenohd.sh names the store's products and the hosted caches, so every machine and each hosted variant builds its zenohd once more
+'''
