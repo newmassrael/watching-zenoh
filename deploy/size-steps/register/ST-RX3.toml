@@ -17,6 +17,11 @@ owner = "st-rx"
 # placing left as bits of the word, and the debts of section 8.
 # Images of ST-RX3-1 to ST-RX3-3 together, 9ed9ef4d6d0 against main fa6266b094f: nostd +80, pdef -688, api -640, ship -768,
 # RAM +0. nostd's 80 is owed by the note's ST-RX3-5.
+# At 9bcc1bda5d0, joined with the held-place read and the repeats read by their bytes, against main 4023e06d37b: nostd +80,
+# RAM +0. The other three images are not measured there.
+# Read at aafb05f6a10 by the measuring lane: about 105 instructions less a receive with threads; a gathered receive in the
+# one-thread form 182.5 L1 misses, 198.3 before, against 188.1; the stack of a received put 3,720 to 3,640.
+# Open besides: the note's ST-RX3-6 to ST-RX3-8 (section 9), what the turn's bodies read twice, 11 to 13 lines estimated.
 estimate = [-400, 200]
 deletes = [
     "the row's gated flag and the placing left, each a word of its own",

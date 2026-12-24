@@ -1180,7 +1180,11 @@ The steps rxs-K to rxs-M grew the wait and nothing took it back. From main `9abb
 | `wait_rows` | +53 | +53 |
 | `placed_wait` | 0 | +84 |
 
-**Target**: these bodies together, in pdef and in api, at or below what they were at `9abbb284680`.
+The fix that keeps a row in its reader's wait while the holder of its place writes (`134852079a0`) added to it: nostd +16,
+pdef +144, api +144, ship +64, RAM +0, of which `seat_wait` is +158 in pdef. It is a defect fix, right by itself, and its
+bytes are owed here.
+
+**Target**: these bodies together, in pdef and in api, at or below what they were at `9abbb284680`, and nostd's 16 repaid.
 
 The way: a wait is made one way, and the one that puts its entries anew at each wait goes (2.7). It stays today for the
 links whose stacks move an entry by their own timer and tell no row of it, QUIC's and DTLS's. **The design answers
