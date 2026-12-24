@@ -810,7 +810,6 @@ crates/wz-tls-mbedtls/src/stream.rs::over_memory	pending	clock,thread	owed a mov
 crates/wz-tls-mbedtls/src/tests.rs	system	thread	two threads filling one identity slot at once, started together at a barrier: one fill made across threads is its subject; the other tests run on the test's thread over an in-memory pipe
 crates/wz-tls-mbedtls/tests/engine_tls.rs	pending	clock,socket,random	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/tests/rsa_key_forms.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-zenoh-macros/src/runtime_derive.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-zenoh-sync/src/condition.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-zenoh-sync/src/event.rs::tests	system	clock	a wait until a deadline is given an Instant, which the clock alone makes: read once, for a deadline reached already, and nothing waits for it
 crates/wz-zenoh-sync/src/fifo_queue.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
