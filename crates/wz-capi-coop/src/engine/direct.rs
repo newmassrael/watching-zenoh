@@ -14284,7 +14284,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.group_looks.fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(all(test, feature = "std", wz_face_places))]
-        if face.words.end.over() {
+        if face.words.owes.word().link_over() {
             self.takes.before_ended_look();
         }
         // The row's send place holds the link of a group's join: taken before the session's lock,
