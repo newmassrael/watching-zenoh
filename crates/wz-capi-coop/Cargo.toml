@@ -1966,6 +1966,9 @@ stamp-received = ["node-clock", "wz-node-time/codec-push"]
 model = ["std", "wz-host-sync/model", "wz-runtime-coop/model"]
 
 [dev-dependencies]
+# The clock, the far end's handshake and the allocation count of the fuzz target of the engine's
+# read, whose body `tests/fuzz_coop_read.rs` runs on the inputs that once failed.
+wz-fuzz-ingress-common = { path = "../wz-fuzz/ingress-common" }
 # The spans a session opens under `tracing-spans`, read by a test's own subscriber.
 tracing = "0.1.41"
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
