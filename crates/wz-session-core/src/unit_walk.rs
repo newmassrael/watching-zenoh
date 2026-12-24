@@ -127,13 +127,25 @@ pub(crate) fn walk_units<F: EventSink + ?Sized, P: Copy>(
         let (read_by, used, stopped) = read(rest, next_record.take(), &mut *on_event);
         first.get_or_insert(read_by);
         if stopped {
-            return (first, Some((at, Some(used), Some(read_by))));
+            // A walk that left a Query for its host after a `Frame`'s last record goes on at what
+            // follows the `Frame`: read again from there, it would tell of an empty one.
+            let over = used != 0
+                && rest
+                    .get(used..)
+                    .and_then(|left| left.first())
+                    .is_none_or(|header| crate::network_message::is_transport_mid(header & 0x1F));
+            let stop = if over {
+                (at.saturating_add(used), None, None)
+            } else {
+                (at, Some(used), Some(read_by))
+            };
+            return (first, Some(stop));
         }
         if used == 0 {
             break;
         }
         at = at.saturating_add(used);
-        if at < datagram.len() && may_stop && !on_event.takes_another() {
+        if may_stop && at < datagram.len() && !on_event.takes_another() {
             return (first, Some((at, None, None)));
         }
     }

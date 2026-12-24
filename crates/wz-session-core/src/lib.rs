@@ -342,6 +342,10 @@ mod joined_names;
 // sees. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
 pub mod policy_binding;
 
+// The order a table's ids are found by, made when the build is compiled, and the walk that halves
+// it. Unconditional, no_std and no_alloc, like `policy_binding`.
+mod id_order;
+
 // The value of a limit (a quota, or a parameter's integer), the values of it a build allows, and
 // the types that carry it to the stage that selects it. Unconditional, no_std and no_alloc, like
 // `policy_binding`. Documented from inside.
@@ -523,6 +527,9 @@ pub mod frame_verdict;
 // The callbacks an ABI hands its session, typed by the ABI: what a row of the session's tables
 // holds of the program.
 pub mod callbacks;
+
+// The two rules a due is counted by: a deadline's, and a tick's that repeats.
+pub mod dues;
 
 // The periodic jobs of a session as its state holds them: the rows an engine with no task of its
 // own runs as the session is stepped.

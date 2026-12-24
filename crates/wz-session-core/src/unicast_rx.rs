@@ -538,6 +538,13 @@ impl<Router> UnicastRx<Router> {
         self.reader.resumes()
     }
 
+    /// Whether that stop was at the end of the datagram, `len` bytes long, which is then not
+    /// resumed ([`DatagramReader::ends`]).
+    #[cfg(feature = "rx-in-place")]
+    pub fn ends_datagram(&mut self, len: usize) -> bool {
+        self.reader.ends(len)
+    }
+
     /// Whether that stop was at a reliable fragment that waits for a chain buffer
     /// ([`DatagramReader::waits_for_buffer`]): the datagram is kept, and is input to read again
     /// once the Router's staging has a buffer to give, not at once.

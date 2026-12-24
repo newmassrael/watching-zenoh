@@ -1,0 +1,27 @@
+title = "the limits and the engine's config read where the session keeps them"
+design = "docs/size/steps/open-in-place.md"
+section = "4.3"
+status = "branch"
+branch = "open-place-1224"
+change = "Ie015ed5fc95266fbbba18b22301f6ce58b80c3e0"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "one-owner"
+# The second of ST-8j. The open held the limits and the engine's config, 1,168 B, in its own frame
+# under everything it calls, and the assembly moved both into the session. A memory of the host's
+# pages now gives the session's block before the config is read, of the size of the region of the
+# kind the locators seem to open, and both are read into it. The assembly judges the guess by its
+# own count; where they differ the block goes back, and the open reads its config again apart.
+# By the frames of the pdef image: the open's body 1,128 B to 896, the assembly 496 to 504, the
+# reading 376 to 424. It lowers the path that places a session, session 1's deepest: session 2's is
+# its dial, which no frame of this step stands on. This step grows the images: the guess reads the locators a second time, and its code is
+# beside the reading's. The step after it hands that reading on.
+# The measurement is of this step with AO-const-plan, which it stands on, against main at
+# a3c5f5a8c1c: no commit holds this step apart from it.
+estimate = [-1800, -500]
+measured = ["nostd=+2106", "api=+1200", "pdef=+1416"]
+deletes = [
+    "the open's own copy of the limits and of the engine's config where its memory is the host's pages",
+    "SessionLimits held whole by a session's handle for the two numbers its facts door tells",
+]
+after = ["ST-8c", "ST-8j1"]

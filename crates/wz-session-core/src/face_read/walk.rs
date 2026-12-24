@@ -63,6 +63,11 @@ const RUN_UNITS: usize = 32;
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {
+    /// Whether a take may leave a Query with the walk's hand for the walk to have it handed once
+    /// the take returned ([`AskPlace::after_take`](crate::driver_loop::AskPlace::after_take)):
+    /// not one whose own walk of a datagram hands each Query it reads.
+    const LEAVES_QUERIES: bool = true;
+
     /// What the face sends of its own where its time came, before anything of its input is
     /// taken and handed out (`ReadInput::Due`): a group's beacon and keep-alive, which leave
     /// through a send path the walk's records may take in turn, so they are made and the path let
@@ -334,6 +339,14 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.takes_asks()
     }
 
+    fn ask_place(&mut self) -> Option<&mut crate::driver_loop::AskPlace> {
+        self.0.ask_place()
+    }
+
+    fn hand_asked(&mut self) {
+        self.0.hand_asked();
+    }
+
     fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
         self.0.fragment(fragment);
     }
@@ -416,7 +429,7 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
     fn lend_request(
         &mut self,
         walk: &mut crate::driver_loop::LentWalk<'_>,
-    ) -> Result<(), crate::parse_error::InboundParseError> {
+    ) -> Result<bool, crate::parse_error::InboundParseError> {
         self.0.lend_request(walk)
     }
 }
@@ -476,8 +489,9 @@ fn run_rx<R: FaceRx, H: EventSink>(
 ) -> Walked {
     // Read before the walk: a link the walk establishes is brought up by the next look at its
     // life, before which nothing behind its handshake is read.
-    let settled = rx.established();
-    let stood = settled && rx.stands();
+    // A link whose session stands completed its handshake, and is asked nothing more.
+    let stood = rx.stands();
+    let settled = stood || rx.established();
     let due = matches!(input, ReadInput::Due);
     if due {
         rx.begin(now_ms, hand);
@@ -507,21 +521,36 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // handshake's deadline goes and the lease's and keep-alive's are read from the establishment,
     // which the session stamped by its own reading as it took the unit; a deadline that reading
     // has not reached yet stands in the link's due for the next walk.
-    let mut run = rx.take_held(now_ms, RUN_UNITS, hand);
+    //
+    // A Query a take left the hand is handed here, on none of the take's frames, before what
+    // followed it is read (`EventSink::ask_place`).
+    let first = if due { 1 } else { RUN_UNITS };
+    let mut run = rx.take_held(now_ms, first, hand);
+    hand_left::<R, H>(hand);
     let took = run != 0;
     *taken = taken.wrapping_add(run);
-    let opened = took && !settled && rx.established();
     // A unit that took the session out of its establishment (the peer's Close) is served after
     // it as well, so the walk that took it finds the session ended and ends the link, as
     // zenoh-pico's read ends its transport on the Close it processed: a walk that left the end to
     // the next one would leave the link's due at once, for a wait that ends at once only to have
     // the next pass end it.
-    let left = took && stood && !rx.stands();
-    if (due || !took || opened || left) && rx.serve(now_ms, hand) {
-        return Walked::Ended;
+    //
+    // A session that stood and stands yet, of a link that held input, is asked nothing more.
+    let stands = stood && rx.stands();
+    if due | !took | !stands {
+        // Joined with no branch: a way of its own to each cause would call the serve in two places,
+        // and its body would no longer be the walk's.
+        let turned = (stood != stands) | (!settled & rx.established());
+        if (due | !took | turned) && rx.serve(now_ms, hand) {
+            return Walked::Ended;
+        }
+        if !took | !settled | turned {
+            return Walked::Done;
+        }
     }
-    while took && settled && !left && rx.takes_on(run) && hand.reads_on() {
+    while rx.takes_on(run) && hand.reads_on() {
         let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
+        hand_left::<R, H>(hand);
         if units == 0 {
             break;
         }
@@ -531,9 +560,24 @@ fn run_rx<R: FaceRx, H: EventSink>(
     Walked::Done
 }
 
+/// Hand `hand` the Query a take of `R` left it, where one may (`FaceRx::LEAVES_QUERIES`).
+#[inline(always)]
+fn hand_left<R: FaceRx, H: EventSink>(hand: &mut H) {
+    let left = hand.ask_place().is_some_and(|place| place.holds());
+    if !R::LEAVES_QUERIES {
+        debug_assert!(!left, "a Query is left that no walk hands");
+        return;
+    }
+    if left {
+        hand.hand_asked();
+    }
+}
+
 /// A receive the read borrows is walked as the receive itself: a walk over a receive owned
 /// elsewhere.
 impl<R: FaceRx + ?Sized> FaceRx for &mut R {
+    const LEAVES_QUERIES: bool = R::LEAVES_QUERIES;
+
     fn begin<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) {
         (**self).begin(now_ms, sink);
     }
@@ -1256,11 +1300,16 @@ mod tests {
     /// `per_read` whole units and the part of one more, so the buffer it fills holds input whose
     /// rest is still in the stack until the stack's `left` units are read. A take brings every unit
     /// held whole, up to the most it is asked.
+    #[derive(Default)]
     struct Streamed {
         per_read: usize,
         left: usize,
         whole: usize,
         reads: usize,
+        /// The units taken, and how many of them the last of the serves came after.
+        took: usize,
+        serves: usize,
+        served_after: usize,
     }
 
     impl FaceRx for Streamed {
@@ -1276,6 +1325,7 @@ mod tests {
             }
             let units = self.whole.min(most);
             self.whole -= units;
+            self.took += units;
             for _ in 0..units {
                 sink.event(IterationEvent::AppWake);
             }
@@ -1283,6 +1333,8 @@ mod tests {
         }
 
         fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+            self.serves += 1;
+            self.served_after = self.took;
             false
         }
 
@@ -1308,8 +1360,7 @@ mod tests {
         let mut rx = Streamed {
             per_read: 3,
             left: 1_000,
-            whole: 0,
-            reads: 0,
+            ..Streamed::default()
         };
         let mut hand = Hand::default();
         let mut read = FaceRead::over(&mut rx);
@@ -1333,14 +1384,35 @@ mod tests {
         let mut dry = Streamed {
             per_read: 3,
             left: 5,
-            whole: 0,
-            reads: 0,
+            ..Streamed::default()
         };
         let mut read = FaceRead::over(&mut dry);
         assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Done);
         assert_eq!(read.taken(), 5, "CONTROL: a stack run dry ends the run");
         assert_eq!(dry.reads, 2);
         assert!(!dry.holds_input());
+    }
+
+    /// Where the face's time came, its bookkeeping is served after the first unit of the walk,
+    /// though a take would bring every unit one read of the stack left, and the run goes on to its
+    /// bound after it: a keep-alive due waits for one unit's callback and not for a buffer of them.
+    /// Turned red by a due walk whose first take is the run's (served after 32).
+    #[test]
+    fn a_due_walk_serves_after_one_unit_of_what_a_read_brought() {
+        let mut rx = Streamed {
+            per_read: 50,
+            left: 1_000,
+            ..Streamed::default()
+        };
+        let mut hand = Hand::default();
+        let mut read = FaceRead::over(&mut rx);
+        assert_eq!(read.walk(ReadInput::Due, 0, &mut hand), Walked::Done);
+        assert_eq!(read.taken(), RUN_UNITS, "the run goes on to its bound");
+        assert_eq!((rx.serves, rx.served_after), (1, 1));
+        let mut read = FaceRead::over(&mut rx);
+        assert_eq!(read.walk(ReadInput::Resume, 0, &mut hand), Walked::Done);
+        assert_eq!(rx.serves, 1, "CONTROL: a walk not due serves none");
+        assert_eq!(hand.handed, 2 * RUN_UNITS, "each unit handed once");
     }
 
     /// A walk ends its receive once, after its last unit, whatever it took and however it ended,

@@ -44,12 +44,12 @@
 //! hold the [`LimitEntry`] a reader that names a limit by its id dispatches on. The types here
 //! are written by hand, so the generator emits only one row per limit.
 
-use core::cmp::Ordering;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ptr;
 
 use crate::bounded::Storage;
+use crate::id_order::{halve, order_of};
 use crate::policy_binding::{Driven, LimitKind};
 
 /// The quota of a bound: the most the running code admits, or no bound at all.
@@ -84,6 +84,12 @@ impl Quota {
     /// Whether there is no bound.
     pub const fn is_unbounded(self) -> bool {
         self.0 == usize::MAX
+    }
+
+    /// Whether `self` admits what `other` admits and no more: the two hold one word. The
+    /// comparison `==` makes, where a `const fn` asks it.
+    pub const fn is(self, other: Self) -> bool {
+        self.0 == other.0
     }
 
     /// The bound, or `None` where there is none.
@@ -970,48 +976,6 @@ pub const fn id_text<const LEN: usize>(ids: &[&str]) -> [u8; LEN] {
     text
 }
 
-/// The places of `table`'s rows in the order of their ids, the shorter first and those of one
-/// length by their bytes: what [`LimitEntry::place_by`] finds a limit by, made when the build is
-/// compiled. Each place is that of the least id past the one before it, so the order holds as it is
-/// made; a table past the places a byte holds, or two of whose rows bear one id, fails to compile.
-pub const fn order_by_id<S: LimitIds, const N: usize>(table: &[LimitEntry<S>; N]) -> [u8; N] {
-    assert!(
-        N <= 1 << u8::BITS,
-        "a row's place is past what a byte holds"
-    );
-    let mut order = [0u8; N];
-    let mut room: &mut [u8] = &mut order;
-    let mut last: Option<&LimitEntry<S>> = None;
-    while let [slot, after @ ..] = room {
-        let mut least: Option<(usize, &LimitEntry<S>)> = None;
-        let mut at = 0usize;
-        let mut rest: &[LimitEntry<S>] = table;
-        while let [entry, tail @ ..] = rest {
-            let is_past = match last {
-                Some(last) => last.comes_before(entry),
-                None => true,
-            };
-            let is_least = match least {
-                Some((_, least)) => entry.comes_before(least),
-                None => true,
-            };
-            if is_past && is_least {
-                least = Some((at, entry));
-            }
-            at = at.saturating_add(1);
-            rest = tail;
-        }
-        assert!(least.is_some(), "two limits of a table bear one id");
-        if let Some((at, entry)) = least {
-            // Under the count of rows, which the assertion above bounds.
-            *slot = at as u8;
-            last = Some(entry);
-        }
-        room = after;
-    }
-    order
-}
-
 /// `text` as the text of a table's ids; a build whose text is not UTF-8 fails to compile.
 pub const fn id_str(text: &'static [u8]) -> &'static str {
     let read = core::str::from_utf8(text);
@@ -1221,43 +1185,33 @@ impl<S: LimitIds> LimitEntry<S> {
         }
     }
 
-    /// Whether the limit's id comes before `other`'s in the order [`order_by_id`] makes.
-    const fn comes_before(&self, other: &Self) -> bool {
-        if self.row.id_len != other.row.id_len {
-            return self.row.id_len < other.row.id_len;
+    /// The places of `table`'s rows in the order of their ids ([`order_of`]).
+    pub(crate) const fn order_by_id<const N: usize>(table: &[Self; N]) -> [u8; N] {
+        let mut ids: [&[u8]; N] = [&[]; N];
+        let mut room: &mut [&[u8]] = &mut ids;
+        let mut rest: &[Self] = table;
+        while let ([slot, after @ ..], [entry, tail @ ..]) = (room, rest) {
+            *slot = entry.id_bytes();
+            room = after;
+            rest = tail;
         }
-        let (mut own, mut others) = (self.id_bytes(), other.id_bytes());
-        while let ([byte, own_rest @ ..], [other, others_rest @ ..]) = (own, others) {
-            if *byte != *other {
-                return *byte < *other;
-            }
-            own = own_rest;
-            others = others_rest;
-        }
-        false
+        order_of(&ids)
     }
 
-    /// The place in `table` of the limit whose id is `id`, found by the `order` [`order_by_id`]
-    /// made of it: each step halves what is left, and reads an id's bytes only where the length
-    /// its row holds is the one asked for.
+    /// The place in `table` of the limit whose id is `id`, found by the `order`
+    /// [`Self::order_by_id`] made of it: an id's bytes are read only where the length its row holds
+    /// is the one asked for.
     // One body for every reader, rather than the walk copied into each.
     #[inline(never)]
-    pub fn place_by(order: &[u8], table: &[Self], id: &str) -> Option<usize> {
-        // Not the slice's own search, which goes on to the end past the row it has found.
-        let mut rest = order;
-        while let (before, [place, after @ ..]) = rest.split_at_checked(rest.len() / 2)? {
-            let place = usize::from(*place);
+    pub(crate) fn place_by(order: &[u8], table: &[Self], id: &str) -> Option<usize> {
+        halve(order, |place| {
             let entry = table.get(place)?;
-            let row = usize::from(entry.row.id_len)
-                .cmp(&id.len())
-                .then_with(|| entry.id_bytes().cmp(id.as_bytes()));
-            match row {
-                Ordering::Equal => return Some(place),
-                Ordering::Greater => rest = before,
-                Ordering::Less => rest = after,
-            }
-        }
-        None
+            Some(
+                usize::from(entry.row.id_len)
+                    .cmp(&id.len())
+                    .then_with(|| entry.id_bytes().cmp(id.as_bytes())),
+            )
+        })
     }
 
     /// The place in `table` of the limit whose id is `id`, for a table of few rows, which no order
@@ -1940,6 +1894,8 @@ mod tests {
     #[test]
     fn the_tighter_of_two_quotas_is_the_smaller_and_no_bound_is_the_widest() {
         let unbounded = Quota::UNBOUNDED;
+        assert!(unbounded.is(Quota::UNBOUNDED) && Quota::at_most(4).is(Quota::at_most(4)));
+        assert!(!unbounded.is(Quota::at_most(4)) && !Quota::at_most(4).is(Quota::at_most(3)));
         assert_eq!(unbounded.tighter(unbounded), unbounded, "neither bounds");
         assert_eq!(unbounded.tighter(Quota::at_most(4)), Quota::at_most(4));
         assert_eq!(Quota::at_most(4).tighter(unbounded), Quota::at_most(4));

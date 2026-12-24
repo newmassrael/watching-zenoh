@@ -86,9 +86,9 @@ use wz_capi_pico::{
     z_sample_payload, z_subscriber_loan, z_undeclare_publisher, z_view_keyexpr_from_str,
     z_view_keyexpr_from_substr, z_view_keyexpr_loan, z_view_keyexpr_t,
 };
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::far_end::{far_zid, FarEnd};
 use wz_fuzz_pico_ext::{stated, Reader};
+use wz_host_test_support::fed_input::units;
 
 /// The keys the session declares on as it opens.
 const EVERY: &CStr = c"**";

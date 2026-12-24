@@ -24,8 +24,13 @@ A store per machine holds what was built, keyed by what determines it:
     <store>/zenohd/<version>/build/<oracle>           cargo's target dir, per oracle
     <store>/zenohd/<version>/products/<oracle>-<recipe>  the installed oracle
 
-`<recipe>` is the digest of `build-zenohd.sh`, which alone decides what an
-oracle directory contains. `<store>` is `$WZ_ORACLE_STORE`, else
+`<recipe>` is the digest of what decides the content of an oracle directory
+besides the version and the name: the toolchain the release declares, and the
+steps of `zenohd_recipe.json` that make this oracle, the commands with their
+features and the files each leaves. `build` runs those steps and no other
+command, so a command that is not in the key makes nothing, and the text of
+`build-zenohd.sh`, which picks the source and takes the lock, is in no key.
+`<store>` is `$WZ_ORACLE_STORE`, else
 `$XDG_CACHE_HOME/watching-zenoh/oracles`, else `~/.cache/...`: a path of the
 machine and never of the tree (the CLAUDE.md rule on absolute paths).
 
@@ -59,7 +64,7 @@ under the same rule.
 * The population is `ensure_zenohd_at_pin.resolve`'s, which is itself asserted
   equal to `oracle_pin_gate.population`: one set of oracles in all three.
 
-Building stays in `build-zenohd.sh`, under a lock per version
+A build is `build-zenohd.sh`'s, under a lock per version
 (`<store>/zenohd/<version>/.lock`), because the build is what has to be
 serialized: two slots asking for the same oracle at once build it once. The
 script runs itself inside the lock through `with-lock`, because no program of
@@ -71,9 +76,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import os
 import pathlib
+import re
 import shlex
 import shutil
 import subprocess
@@ -84,11 +89,19 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ensure_zenohd_at_pin as ensure  # noqa: E402
 import oracle_pin_gate as g  # noqa: E402
+import zenohd_recipe  # noqa: E402
 
 try:
     import fcntl
 except ImportError:  # Windows, whose lock is msvcrt's (`_msvcrt_lock`)
     fcntl = None  # type: ignore[assignment]
+
+#: What each arm that builds nothing reads of the tree (changed_gate_selftests.py), so a landing that
+#: moves one of them runs it first.
+ARM_READS = {
+    "--selftest": ("scripts/build-zenohd.sh", "scripts/lib/zenohd_recipe.json", "scripts/lib/upstream_releases.json"),
+    "--check": ("scripts/build-zenohd.sh", "scripts/lib/zenohd_recipe.json", "scripts/lib/upstream_releases.json"),
+}
 
 #: Written into every product and every materialized directory, last.
 KEY_FILE = ".oracle-key"
@@ -103,6 +116,20 @@ ORPHAN_STAGING_SECONDS = 24 * 3600
 
 #: Exit code of `materialize` for a named oracle the store does not hold.
 NOT_IN_STORE = 3
+
+#: The digests of `build-zenohd.sh` that keyed a product while the whole script was the key, newest
+#: first, and the recipe each oracle of theirs was made by. A store that holds one gives it under that
+#: recipe's key and builds nothing (`adopt`). A recipe that moved is not in this table, so its oracle is
+#: built. Gone when no machine has materialized one for `STALE_PRODUCT_DAYS`.
+FORMERLY = ("ea99f28839aa0c50", "355d951fbcdadcbe", "c8b310f18d69ff52", "bbeab157b492d20c",
+            "04beb70361011f73", "531c4e7ece3e7918", "99fa0394883585b0", "43b0975b32b6bb29")
+FORMER_RECIPES = {
+    "zenohd": "945c8a336dc62b52",
+    "zenohd-unixpipe": "b09a45c2eb209050",
+    "zenohd-vsock": "f4a3ac9a66c6964e",
+    "zenohd-shm": "947ed96c8f27f8f3",
+    "zenohd-stats": "f9aa47f2e8233fab",
+}
 
 #: How long a Windows waiter sleeps between two tries of a lock another process holds, whose
 #: own waiting call gives up after ten.
@@ -200,17 +227,17 @@ def store_root(env: dict[str, str] | None = None) -> pathlib.Path:
     return pathlib.Path(cache).expanduser() / "watching-zenoh" / "oracles"
 
 
-def recipe(script_text: str) -> str:
-    return hashlib.sha256(script_text.encode("utf-8")).hexdigest()[:16]
-
-
 class Layout:
-    """Every path of one version's store, derived in one place."""
+    """Every path of one version's store, derived in one place. `recipes` is each oracle's digest, by
+    the oracle's name."""
 
-    def __init__(self, store: pathlib.Path, version: str, recipe_id: str):
+    def __init__(self, store: pathlib.Path, version: str, recipes: dict[str, str]):
         self.version = version
-        self.recipe = recipe_id
+        self.recipes = recipes
         self.base = store / "zenohd" / version
+
+    def recipe(self, oracle: str) -> str:
+        return self.recipes[pathlib.PurePosixPath(oracle).name]
 
     @property
     def lock(self) -> pathlib.Path:
@@ -228,10 +255,10 @@ class Layout:
         return self.base / "products"
 
     def product(self, oracle: str) -> pathlib.Path:
-        return self.products / f"{pathlib.PurePosixPath(oracle).name}-{self.recipe}"
+        return self.products / f"{pathlib.PurePosixPath(oracle).name}-{self.recipe(oracle)}"
 
     def key(self, oracle: str) -> str:
-        return f"{self.version} {pathlib.PurePosixPath(oracle).name} {self.recipe}\n"
+        return f"{self.version} {pathlib.PurePosixPath(oracle).name} {self.recipe(oracle)}\n"
 
     def source_key(self) -> str:
         return f"{self.version} src\n"
@@ -243,7 +270,9 @@ def layout_of_tree(env: dict[str, str] | None = None) -> tuple[Layout, list[str]
     script_text = g.BUILD_SCRIPT.read_text(encoding="utf-8")
     oracles = list(ensure.resolve(script_text))
     version = env.get("ZENOHD_VERSION") or g.pin(script_text)
-    return Layout(store_root(env), version, recipe(script_text)), oracles
+    table, toolchain = zenohd_recipe.load(), zenohd_recipe.recorded_toolchain(version)
+    recipes = {pathlib.PurePosixPath(o).name: zenohd_recipe.digest(table, o, toolchain) for o in oracles}
+    return Layout(store_root(env), version, recipes), oracles
 
 
 def source_dir(version: str, env: dict[str, str] | None = None) -> pathlib.Path:
@@ -356,6 +385,46 @@ def publish(layout: Layout, oracle: str, staging: pathlib.Path) -> str:
     return ""
 
 
+def adopt(layout: Layout, oracle: str, files: list[str], toolchain: str) -> str | None:
+    """Give the store's product of a former key the key of today, when it is what today's recipe makes:
+    the recipe is the one those keys' products were made by, the files are its `files`, and the router says
+    this version and this toolchain, which the former keys did not name. Returns the former key, or None
+    when there is nothing to take or the store has the product. The files are linked, so a checkout of an
+    older commit keeps its product and nothing is held twice. It needs no lock: the product appears whole,
+    by a rename, or another caller's did."""
+    name = pathlib.PurePosixPath(oracle).name
+    product = layout.product(oracle)
+    if product.exists() or FORMER_RECIPES.get(name) != layout.recipe(oracle):
+        return None
+    for digest in FORMERLY:
+        former = layout.products / f"{name}-{digest}"
+        if (
+            _read(former / KEY_FILE) != f"{layout.version} {name} {digest}\n"
+            or _files(former) != files
+            or g.inspect(layout.products, former.name, layout.version).verdict != g.MATCH
+            or built_with(former / "zenohd") != toolchain
+        ):
+            continue
+        staging = staging_dir(layout, oracle)
+        try:
+            for file in _files(former):
+                os.link(former / file, staging / file)
+            _write_key(staging, layout.key(oracle))
+            os.replace(staging, product)
+        except OSError:
+            shutil.rmtree(staging, ignore_errors=True)
+            return None
+        return digest
+    return None
+
+
+def built_with(binary: pathlib.Path) -> str | None:
+    """The compiler `binary` says it was built with."""
+    said = subprocess.run([str(binary), "--version"], capture_output=True, text=True, check=False)
+    found = re.search(r"built with rustc (\S+)", said.stdout + said.stderr)
+    return found.group(1) if found else None
+
+
 def prune(layout: Layout, oracle: str, now: float | None = None) -> list[str]:
     """Remove the products of other recipes nobody materialized lately, and dead staging."""
     now = time.time() if now is None else now
@@ -389,6 +458,50 @@ def staging_dir(layout: Layout, oracle: str) -> pathlib.Path:
     return pathlib.Path(tempfile.mkdtemp(prefix=f".staging.{name}.", dir=layout.products))
 
 
+def adopt_cases(expect, base: pathlib.Path, names: list[str]) -> None:
+    """What a product of a former key is taken for."""
+    table = zenohd_recipe.load()
+    files = zenohd_recipe.installed(table, "zenohd")
+    # Red if a product a former key holds is built again, or if one that is not today's is taken.
+    toolchain = "1.97.1"
+    today = dict(FORMER_RECIPES)
+    expect(sorted(today) == sorted(names), f"the former recipes are not the script's oracles: {names}")
+
+    def former_store(at: str, says: str, held_files: list[str]) -> Layout:
+        held = Layout(base / at, "9.9.9", today)
+        product = held.products / f"zenohd-{FORMERLY[1]}"
+        product.mkdir(parents=True)
+        for file in held_files:
+            (product / file).write_text("made")
+        (product / "zenohd").write_text(f'#!/bin/sh\necho "{says}"\n')
+        (product / "zenohd").chmod(0o755)
+        (product / "zenoh-cargo-metadata.json").write_text(
+            '{"packages": [{"name": "zenoh", "version": "9.9.9"}]}')
+        _write_key(product, f"9.9.9 zenohd {FORMERLY[1]}\n")
+        return held
+
+    answer = "zenohd v9.9.9 built with rustc 1.97.1"
+    held = former_store("former", answer, files)
+    expect(adopt(held, "target/zenohd", files, toolchain) == FORMERLY[1], "a former key's product was not taken")
+    expect(materialize_oracle(base / "adopting", held, "target/zenohd") == "COPIED"
+           and _files(base / "adopting" / "target/zenohd") == files,
+           "the product taken from a former key is not one a tree is given")
+    expect((held.products / f"zenohd-{FORMERLY[1]}" / KEY_FILE).read_text() == f"9.9.9 zenohd {FORMERLY[1]}\n",
+           "taking a product took it from the checkouts of its own key")
+    expect(adopt(held, "target/zenohd", files, toolchain) is None, "a product the store has was taken again")
+    for at, says, others, why in (
+        ("other-rustc", "zenohd v9.9.9 built with rustc 1.90.0", files, "another toolchain's"),
+        ("other-version", "zenohd v9.9.8 built with rustc 1.97.1", files, "another version's"),
+        ("fewer", answer, files[1:], "a product that lacks a file"),
+    ):
+        expect(adopt(former_store(at, says, others), "target/zenohd", files, toolchain) is None,
+               f"{why} was taken from a former key")
+    changed = former_store("changed", answer, files)
+    changed.recipes = {**today, "zenohd": "0" * 16}
+    expect(adopt(changed, "target/zenohd", files, toolchain) is None,
+           "a former product was taken for a recipe that is not its own")
+
+
 def selftest() -> int:
     failures: list[str] = []
     checks = 0
@@ -403,7 +516,12 @@ def selftest() -> int:
         base = pathlib.Path(td)
         store = base / "store"
         root = base / "tree"
-        layout = Layout(store, "9.9.9", "0123456789abcdef")
+        target = "target/zenohd"
+
+        def keyed(at: pathlib.Path, digest: str) -> Layout:
+            return Layout(at, "9.9.9", {"zenohd": digest, "zenohd-shm": digest})
+
+        layout = keyed(store, "0123456789abcdef")
 
         # The store root is the environment's, in order, and never the tree's.
         expect(
@@ -428,7 +546,6 @@ def selftest() -> int:
             (s / "plugin.so").write_text("so")
             return s
 
-        target = "target/zenohd"
         # Nothing is materialized from an empty store.
         expect(
             materialize_oracle(root, layout, target) == "ABSENT",
@@ -483,7 +600,7 @@ def selftest() -> int:
         expect(damaged.read_text() == "so", "a damaged file was not restored")
 
         # Another recipe is another key: the materialized copy is not current for it.
-        other = Layout(store, "9.9.9", "fedcba9876543210")
+        other = keyed(store, "fedcba9876543210")
         expect(
             materialize_oracle(root, other, target) == "ABSENT",
             "a product of another recipe was taken for this one",
@@ -494,11 +611,11 @@ def selftest() -> int:
         restored = base / "restored"
         shutil.copytree(root / target, restored / target)
         empty = base / "empty-store"
-        bare = Layout(empty, "9.9.9", layout.recipe)
+        bare = keyed(empty, layout.recipe(target))
         expect(materialize_oracle(restored, bare, target) == "KEPT",
                "a restored copy at the key and the pin was not kept")
         expect(not empty.exists(), "keeping the tree's copy wrote into the store")
-        expect(materialize_oracle(restored, Layout(empty, "9.9.9", other.recipe), target) == "ABSENT",
+        expect(materialize_oracle(restored, keyed(empty, other.recipe(target)), target) == "ABSENT",
                "a restored copy of another recipe was kept")
         (restored / target / "zenohd").write_text('#!/bin/sh\necho "zenohd v1211779c built with rustc 1.97.1"\n')
         expect(materialize_oracle(restored, bare, target) == "ABSENT", "a restored copy off the pin was kept")
@@ -522,6 +639,8 @@ def selftest() -> int:
             layout.product(target).exists() and sibling.exists(),
             "prune removed the current product or a sibling oracle's",
         )
+
+        adopt_cases(expect, base, [pathlib.PurePosixPath(o).name for o in layout_of_tree({})[1]])
 
         # The source view: absent until sealed, copied once, then current.
         layout.source.mkdir(parents=True)
@@ -643,13 +762,18 @@ def main() -> int:
         prog="oracle_store.py",
         description="The machine's store of built zenohd oracles (see the module docstring).",
     )
+    ap.add_argument("--selftest", action="store_true", help="drive the store against a temporary one")
+    ap.add_argument("--check", action="store_true", help="derive the layout of this tree and print it; reads no binary")
     sub = ap.add_subparsers(dest="command")
-    sub.add_parser("selftest", help="drive the store against a temporary one")
-    sub.add_parser("check", help="derive the layout of this tree and print it; reads no binary")
     p_paths = sub.add_parser("paths", help="shell assignments of one oracle's store paths")
     p_paths.add_argument("oracle")
     p_stage = sub.add_parser("stage", help="create and print a staging directory for one oracle")
     p_stage.add_argument("oracle")
+    p_build = sub.add_parser("build", help="make one oracle in a staging directory by the recipe's steps")
+    p_build.add_argument("oracle")
+    p_build.add_argument("staging")
+    p_build.add_argument("--source", required=True, help="the tree of the pinned release")
+    p_build.add_argument("--toolchain", required=True, help="the channel that tree declares")
     p_pub = sub.add_parser("publish", help="publish a staging directory (under the build's lock)")
     p_pub.add_argument("oracle")
     p_pub.add_argument("staging")
@@ -665,7 +789,7 @@ def main() -> int:
     p_lock.add_argument("argv", nargs=argparse.REMAINDER, metavar="command")
     args = ap.parse_args()
 
-    if args.command == "selftest":
+    if args.selftest:
         return selftest()
 
     layout, oracles = layout_of_tree()
@@ -676,10 +800,9 @@ def main() -> int:
         return with_lock(layout.lock, args.argv, lambda line: print(line, file=sys.stderr, flush=True),
                          time.sleep, subprocess.run)
 
-    if args.command == "check":
+    if args.check:
         print(
-            f"  oracle-store: pin {layout.version}, recipe {layout.recipe}, "
-            f"{len(oracles)} oracle(s); store {store_root()}"
+            f"  oracle-store: pin {layout.version}, {len(oracles)} oracle(s); store {store_root()}"
         )
         for oracle in oracles:
             print(f"    {oracle:<24} -> products/{layout.product(oracle).name}")
@@ -695,12 +818,18 @@ def main() -> int:
 
     if args.command == "paths":
         oracle = known(args.oracle)
-        for name, value in (
-            ("STORE_SRC", layout.source),
-            ("STORE_BUILD", layout.build(oracle)),
-            ("STORE_PRODUCT", layout.product(oracle)),
-        ):
-            print(f"{name}={shlex.quote(str(value))}")
+        print(f"STORE_SRC={shlex.quote(str(layout.source))}")
+        return 0
+
+    if args.command == "build":
+        oracle = known(args.oracle)
+        places = {"toolchain": args.toolchain, "source": args.source, "build": str(layout.build(oracle))}
+        try:
+            zenohd_recipe.build(zenohd_recipe.load(), oracle, places, pathlib.Path(args.staging), dict(os.environ),
+                                lambda line: print(line, file=sys.stderr, flush=True), subprocess.run)
+        except zenohd_recipe.Unbuilt as why:
+            print(f"oracle-store: FAIL -- {oracle} was not built: {why}", file=sys.stderr)
+            return 1
         return 0
 
     if args.command == "stage":
@@ -729,8 +858,12 @@ def main() -> int:
         # the artifact root puts products (scripts/lib/artifact-root.sh): the
         # checkout itself unless WZ_ARTIFACT_ROOT is set.
         products = g.artifact_root()
+        table, toolchain = zenohd_recipe.load(), zenohd_recipe.recorded_toolchain(layout.version)
         rc = 0
         for oracle in named or oracles:
+            former = adopt(layout, oracle, zenohd_recipe.installed(table, oracle), toolchain)
+            if former is not None:
+                print(f"  oracle-store: TAKEN    {oracle} from the former key {former}")
             state = materialize_oracle(products, layout, oracle)
             print(f"  oracle-store: {state:<8} {oracle}")
             if named and state == "ABSENT":

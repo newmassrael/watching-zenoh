@@ -5,8 +5,16 @@
 //! world (`crate::sim_world`): each get is asked once the world rests, so the queryable it asks has
 //! been heard of, and carried through to its end with no wait on the host's clock.
 
+#[cfg(feature = "query")]
+use super::pair::{across, on_key, querier_of, undeclare_querier, undeclare_queryable};
 use super::*;
 use crate::sim_world::World;
+#[cfg(feature = "query")]
+use std::sync::atomic::Ordering::SeqCst;
+
+/// The key the gets here ask.
+#[cfg(feature = "query")]
+const ON: &str = "wz/coop/asking";
 
 /// A queryable is declared on a session of the cooperative engine through the port: the
 /// declaration answers `Z_OK` with a queryable that names its key, and its undeclaration
@@ -147,140 +155,297 @@ fn a_queryables_key_past_the_close_is_lent_until_its_undeclaration() {
     }
 }
 
-/// Two sessions of the cooperative engine, a peer that listens and a client that dials it,
-/// carry a query each way through the doors: the client's `z_get` reaches the peer's
-/// queryable, and a querier the peer declares reaches the client's, each answered with its
-/// payload whole and each get ended by its closure's `drop`. Each way asks its own key, so a
-/// session's own queryable answers none of its gets. Turned red by a door that asks or answers
-/// beside the port (a get that reaches no face, a reply that is not sent back).
+/// Two sessions that meet carry a query each way through the doors: the `z_get` of one, and a
+/// querier it declares, reach the other's queryable, each answered with its payload whole and each
+/// get ended by its closure's `drop`; the querier names its key and its session. Turned red by a
+/// door that asks or answers beside the port (a get that reaches no face, a reply that is not sent
+/// back).
 #[cfg(feature = "query")]
 #[test]
 fn a_query_crosses_two_sessions_of_the_engine_each_way() {
-    use crate::abi::{
-        z_moved_closure_reply_t, z_moved_querier_t, z_moved_queryable_t, z_owned_closure_reply_t,
-        z_owned_querier_t, z_owned_queryable_t, z_view_keyexpr_t,
-    };
-    use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-    use crate::querier::{
-        z_declare_querier, z_querier_get, z_querier_loan, z_querier_options_default,
-        z_querier_options_t, z_undeclare_querier,
-    };
-    use std::sync::atomic::Ordering::SeqCst;
+    use crate::querier::{z_querier_keyexpr, z_querier_loan};
 
-    static PEER_ANSWERS: usize = 6;
-    static CLIENT_ANSWERS: usize = 11;
-    let world = World::new();
-    let endpoint = format!("[\"{}\"]", World::locator(0));
-    let to_client: &'static Answered = Box::leak(Box::default());
-    let to_peer: &'static Answered = Box::leak(Box::default());
-    // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-    unsafe {
-        let peer = world.opened(
-            &[
-                ("mode", "\"peer\"".to_owned()),
-                ("listen/endpoints", endpoint.clone()),
-            ],
-            "the peer listens",
-        );
-        let client = world.opened(
-            &[
-                ("mode", "\"client\"".to_owned()),
-                ("connect/endpoints", endpoint),
-            ],
-            "the client reaches the peer",
-        );
+    static LEN: usize = 6;
+    across(|world, asking, answering| {
+        let queryable = on_key(ON, |ke| {
+            // SAFETY: the session and the key stand for the call, and the length is 'static.
+            unsafe { answer_on(answering, ke, &LEN) }
+        });
+        let querier = querier_of(asking, ON);
         world.turns_to_rest();
-
-        let peer_key = CString::new("wz/coop/asking/peer").unwrap();
-        let mut peer_view: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(
-            z_view_keyexpr_from_str(&mut peer_view, peer_key.as_ptr()),
-            Z_OK
-        );
-        let client_key = CString::new("wz/coop/asking/client").unwrap();
-        let mut client_view: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(
-            z_view_keyexpr_from_str(&mut client_view, client_key.as_ptr()),
-            Z_OK
-        );
-
-        let mut at_peer = answer_on(&peer, z_view_keyexpr_loan(&peer_view), &PEER_ANSWERS);
-        world.turns_to_rest();
-        assert_eq!(
-            {
-                let mut closure = reply_closure(to_client);
-                let mut options: crate::get::z_get_options_t = std::mem::zeroed();
-                crate::get::z_get_options_default(&mut options);
-                options.timeout_ms = GET_TIMEOUT_MS;
-                crate::get::z_get(
-                    z_session_loan(&*client),
-                    z_view_keyexpr_loan(&peer_view),
-                    std::ptr::null(),
-                    (&mut closure as *mut z_owned_closure_reply_t)
-                        .cast::<z_moved_closure_reply_t>(),
-                    &mut options,
-                )
-            },
-            Z_OK
-        );
-        world.turns_until("the get ends", || to_client.ended.load(SeqCst) == 1);
-        assert_eq!(
-            to_client.replies.load(SeqCst),
-            1,
-            "the client's get reached the peer's queryable"
-        );
-        assert_eq!(to_client.bytes.load(SeqCst), PEER_ANSWERS);
-
-        let mut at_client = answer_on(&client, z_view_keyexpr_loan(&client_view), &CLIENT_ANSWERS);
-        let mut options: z_querier_options_t = std::mem::zeroed();
-        z_querier_options_default(&mut options);
-        options.timeout_ms = GET_TIMEOUT_MS;
-        let mut querier: z_owned_querier_t = std::mem::zeroed();
-        assert_eq!(
-            z_declare_querier(
-                z_session_loan(&*peer),
-                &mut querier,
-                z_view_keyexpr_loan(&client_view),
-                &mut options,
-            ),
-            Z_OK
-        );
-        world.turns_to_rest();
-        assert_eq!(
-            {
-                let mut closure = reply_closure(to_peer);
-                z_querier_get(
-                    z_querier_loan(&querier),
-                    std::ptr::null(),
-                    (&mut closure as *mut z_owned_closure_reply_t)
-                        .cast::<z_moved_closure_reply_t>(),
-                    std::ptr::null_mut(),
-                )
-            },
-            Z_OK
-        );
-        world.turns_until("the get ends", || to_peer.ended.load(SeqCst) == 1);
-        assert_eq!(
-            to_peer.replies.load(SeqCst),
-            1,
-            "the peer's querier reached the client's queryable"
-        );
-        assert_eq!(to_peer.bytes.load(SeqCst), CLIENT_ANSWERS);
-
-        assert_eq!(
-            z_undeclare_querier(
-                (&mut querier as *mut z_owned_querier_t).cast::<z_moved_querier_t>()
-            ),
-            Z_OK
-        );
-        for queryable in [&mut at_client, &mut at_peer] {
+        assert!(on_key(ON, |ke| {
+            // SAFETY: the querier is live, and the key stands for the call.
+            unsafe {
+                crate::keyexpr::z_keyexpr_equals(z_querier_keyexpr(z_querier_loan(&querier)), ke)
+            }
+        }));
+        #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+        // SAFETY: the querier and its session are live.
+        unsafe {
             assert_eq!(
-                crate::query::z_undeclare_queryable(
-                    (queryable as *mut z_owned_queryable_t).cast::<z_moved_queryable_t>()
-                ),
-                Z_OK
+                crate::querier::z_querier_id(z_querier_loan(&querier))
+                    .zid
+                    .id,
+                crate::zid::z_info_zid(z_session_loan(asking)).id
             );
         }
-        world.end([client, peer]);
+        for by_querier in [false, true] {
+            let answered: &'static Answered = Box::leak(Box::default());
+            let asked = if by_querier {
+                ask(&querier, reply_closure(answered))
+            } else {
+                get(asking, reply_closure(answered), |_| ())
+            };
+            assert_eq!(asked, Z_OK);
+            world.turns_until("the get ends", || answered.ended.load(SeqCst) == 1);
+            assert_eq!(
+                (answered.replies.load(SeqCst), answered.bytes.load(SeqCst)),
+                (1, LEN),
+                "asked by a querier: {by_querier}"
+            );
+        }
+        undeclare_querier(querier);
+        undeclare_queryable(queryable);
+    });
+}
+
+/// A get of [`ON`] on `session` with the options `state` states over the defaults, whose replies and
+/// end `closure` is told.
+#[cfg(feature = "query")]
+fn get(
+    session: &z_owned_session_t,
+    mut closure: crate::abi::z_owned_closure_reply_t,
+    state: impl FnOnce(&mut crate::get::z_get_options_t),
+) -> ZResult {
+    on_key(ON, |ke| {
+        // SAFETY: the options are a local the default writes whole, the closure a local moved in,
+        // and the session and the key stand for the call.
+        unsafe {
+            let mut options: crate::get::z_get_options_t = std::mem::zeroed();
+            crate::get::z_get_options_default(&mut options);
+            options.timeout_ms = GET_TIMEOUT_MS;
+            state(&mut options);
+            crate::get::z_get(
+                z_session_loan(session),
+                ke,
+                std::ptr::null(),
+                (&mut closure as *mut crate::abi::z_owned_closure_reply_t)
+                    .cast::<crate::abi::z_moved_closure_reply_t>(),
+                &mut options,
+            )
+        }
+    })
+}
+
+/// A get of `querier`'s, whose replies and end `closure` is told.
+#[cfg(feature = "query")]
+fn ask(
+    querier: &crate::abi::z_owned_querier_t,
+    mut closure: crate::abi::z_owned_closure_reply_t,
+) -> ZResult {
+    // SAFETY: the querier is live; the closure is a local moved in.
+    unsafe {
+        crate::querier::z_querier_get(
+            crate::querier::z_querier_loan(querier),
+            std::ptr::null(),
+            (&mut closure as *mut crate::abi::z_owned_closure_reply_t)
+                .cast::<crate::abi::z_moved_closure_reply_t>(),
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+/// The queries a queryable keeps, each unanswered and so under way until it is let go of.
+#[cfg(feature = "query")]
+type Kept = wz_host_sync::Mutex<Vec<crate::abi::z_owned_query_t>>;
+
+#[cfg(feature = "query")]
+unsafe extern "C" fn keep(
+    query: *mut crate::abi::z_loaned_query_t,
+    context: *mut std::ffi::c_void,
+) {
+    // SAFETY: the context is a leaked `Kept` of the test's; the query is the door's, live for the
+    // call, and its clone a local handed on.
+    unsafe {
+        let mut kept: crate::abi::z_owned_query_t = std::mem::zeroed();
+        crate::query::z_query_clone(&mut kept, query);
+        (*context.cast::<Kept>()).lock().push(kept);
+    }
+}
+
+/// What a get is under way in: `run` is handed the session that asks, its querier of [`ON`], and how
+/// a get it is given is brought to the other session's queryable, which keeps the query.
+#[cfg(feature = "query")]
+fn with_a_query_kept(
+    run: impl Fn(&z_owned_session_t, crate::abi::z_owned_querier_t, &dyn Fn(ZResult)),
+) {
+    across(|world, asking, answering| {
+        let kept: &'static Kept = Box::leak(Box::default());
+        let queryable = on_key(ON, |ke| {
+            // SAFETY: the closure and the queryable are locals handed on; the context is 'static,
+            // and the session and the key stand for the call.
+            unsafe {
+                let mut closure: crate::abi::z_owned_closure_query_t = std::mem::zeroed();
+                crate::query::z_closure_query(
+                    &mut closure,
+                    Some(keep),
+                    None,
+                    (kept as *const Kept).cast_mut().cast(),
+                );
+                let mut queryable: crate::abi::z_owned_queryable_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::query::z_declare_queryable(
+                        z_session_loan(answering),
+                        &mut queryable,
+                        ke,
+                        (&mut closure as *mut crate::abi::z_owned_closure_query_t)
+                            .cast::<crate::abi::z_moved_closure_query_t>(),
+                        std::ptr::null_mut(),
+                    ),
+                    Z_OK
+                );
+                queryable
+            }
+        });
+        let querier = querier_of(asking, ON);
+        world.turns_to_rest();
+        run(asking, querier, &|asked| {
+            assert_eq!(asked, Z_OK);
+            world.turns_until("the query is kept", || kept.lock().len() == 1);
+        });
+        for mut query in kept.lock().drain(..) {
+            // SAFETY: a query the callback kept, let go of once.
+            unsafe {
+                crate::query::z_query_drop(
+                    (&mut query as *mut crate::abi::z_owned_query_t)
+                        .cast::<crate::abi::z_moved_query_t>(),
+                );
+            }
+        }
+        undeclare_queryable(queryable);
+    });
+}
+
+/// The undeclaration of a querier ends the gets it asked that are under way, as upstream's removes
+/// its querier's pending queries: the get's closure is let go of once the call returns, while the
+/// other session still keeps the query, and nothing replied. Turned red by a querier's get not asked
+/// for its querier (`querier::owner_of`), or an undeclaration that ends none of its gets.
+#[cfg(feature = "query")]
+#[test]
+fn a_queriers_undeclaration_ends_the_gets_it_asked() {
+    with_a_query_kept(|_, querier, brought| {
+        let answered: &'static Answered = Box::leak(Box::default());
+        brought(ask(&querier, reply_closure(answered)));
+        assert_eq!(answered.ended.load(SeqCst), 0, "CONTROL: under way");
+        undeclare_querier(querier);
+        assert_eq!(answered.ended.load(SeqCst), 1);
+        assert_eq!(answered.replies.load(SeqCst), 0);
+    });
+}
+
+/// A get is ended by the token it was made with: the cancel lets its closure go before it returns,
+/// while the other session still keeps the query, and nothing replied. Turned red by a get that
+/// takes its token and does not end with it.
+#[cfg(all(feature = "query", not(feature = "zenoh-c-no-unstable-api")))]
+#[test]
+fn a_get_is_ended_by_the_cancel_of_its_token() {
+    use crate::cancellation::*;
+
+    with_a_query_kept(|asking, querier, brought| {
+        let answered: &'static Answered = Box::leak(Box::default());
+        // SAFETY: the tokens are locals the calls overwrite, the first moved into the get, whose
+        // flag the clone shares.
+        unsafe {
+            let mut token: z_owned_cancellation_token_t = std::mem::zeroed();
+            assert_eq!(z_cancellation_token_new(&mut token), Z_OK);
+            let mut kept: z_owned_cancellation_token_t = std::mem::zeroed();
+            z_cancellation_token_clone(&mut kept, z_cancellation_token_loan(&token));
+            brought(get(asking, reply_closure(answered), |options| {
+                options.cancellation_token = (&mut token as *mut z_owned_cancellation_token_t)
+                    .cast::<z_moved_cancellation_token_t>();
+            }));
+            assert_eq!(answered.ended.load(SeqCst), 0, "CONTROL: under way");
+            assert_eq!(
+                z_cancellation_token_cancel(z_cancellation_token_loan_mut(&mut kept)),
+                Z_OK
+            );
+            assert_eq!(answered.ended.load(SeqCst), 1);
+            assert_eq!(answered.replies.load(SeqCst), 0);
+            z_cancellation_token_drop(
+                (&mut kept as *mut z_owned_cancellation_token_t)
+                    .cast::<z_moved_cancellation_token_t>(),
+            );
+        }
+        undeclare_querier(querier);
+    });
+}
+
+/// An undeclaration made on the thread of the simulation from inside what waits for it. Not in a
+/// build with shared memory, whose sessions keep a thread of their own beside that one.
+#[cfg(all(feature = "query", not(feature = "zenoh-c-shared-memory")))]
+mod inside_its_own_reply {
+    use super::*;
+
+    /// A reply's call that undeclares the querier whose get it answers.
+    #[derive(Default)]
+    struct Undeclares {
+        querier: wz_host_sync::Mutex<Option<crate::abi::z_owned_querier_t>>,
+        returned: std::sync::atomic::AtomicUsize,
+        ended: std::sync::atomic::AtomicUsize,
+    }
+
+    unsafe extern "C" fn undeclare_in_reply(
+        _reply: *mut crate::abi::z_loaned_reply_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `Undeclares` of the test's.
+        let own = unsafe { &*context.cast::<Undeclares>() };
+        let querier = own.querier.lock().take();
+        undeclare_querier(querier.expect("the get is answered once"));
+        own.returned.fetch_add(1, SeqCst);
+    }
+
+    unsafe extern "C" fn end_undeclared(context: *mut std::ffi::c_void) {
+        // SAFETY: as `undeclare_in_reply`.
+        unsafe { &*context.cast::<Undeclares>() }
+            .ended
+            .fetch_add(1, SeqCst);
+    }
+
+    /// A querier undeclared from inside a reply of its own get ends that get without waiting for the
+    /// call it is made from, which is the one call that waits for it: the undeclaration returns, and
+    /// the get's closure is let go of once. The threads are the model's, so a wait on itself is told as
+    /// one nothing can end. Turned red by an undeclaration that waits on its own reply's call (the
+    /// engine's `delivers_here` reading another thread's mark, or none).
+    #[test]
+    fn a_querier_undeclared_inside_its_own_gets_reply_does_not_wait_on_itself() {
+        static LEN: usize = 6;
+        wz_host_sync::model::simulate(|| {
+            across(|world, asking, answering| {
+                let own: &'static Undeclares = Box::leak(Box::default());
+                let queryable = on_key(ON, |ke| {
+                    // SAFETY: the session and the key stand for the call; the length is 'static.
+                    unsafe { answer_on(answering, ke, &LEN) }
+                });
+                let querier = querier_of(asking, ON);
+                world.turns_to_rest();
+                // SAFETY: the closure is a local handed on, and its context is 'static.
+                let closure = unsafe {
+                    let mut closure: crate::abi::z_owned_closure_reply_t = std::mem::zeroed();
+                    crate::get::z_closure_reply(
+                        &mut closure,
+                        Some(undeclare_in_reply),
+                        Some(end_undeclared),
+                        (own as *const Undeclares).cast_mut().cast(),
+                    );
+                    closure
+                };
+                assert_eq!(ask(&querier, closure), Z_OK);
+                *own.querier.lock() = Some(querier);
+                world.turns_until("the get ends", || own.ended.load(SeqCst) == 1);
+                assert_eq!(own.returned.load(SeqCst), 1);
+                undeclare_queryable(queryable);
+            });
+        });
     }
 }

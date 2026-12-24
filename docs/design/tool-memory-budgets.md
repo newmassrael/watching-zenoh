@@ -135,6 +135,10 @@ runners and build hosts do not give, and a cgroup holds the programs the tool ru
 * a `--selftest` run of a tool the change touches (of every tool with `--all`, and of
   every tool when the table changes) held more than its table allows, or failed.
 
+The first three are asked with no selftest run of what a landing changes (`--range`, by
+`land_preflight.py`) and of what a commit stages (`--staged`, Check 18 of the commit hook), so a
+tool with no row is refused before anything is built on it.
+
 A run is measured in a child that writes its own peak (`VmHWM`) at exit; the group is read
 from /proc while it runs and judged as `hold` judges it, its largest processes named, and a cap stops the whole group, so a measurement cannot take
 a machine down the way the tool it measures did. A selftest takes seconds, so the check

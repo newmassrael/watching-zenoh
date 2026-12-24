@@ -385,6 +385,15 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// returns. Does nothing on a link whose receive lends one unit.
     fn read_on(&self) {}
 
+    /// Whether the datagram being lent, passed over rather than kept ([`Self::keep`]), lies where
+    /// it was lent, unwritten, until the link is next asked to receive: asked from inside the `f` of
+    /// [`Self::recv_with`]. What a session read to its end but has not handed yet is then handed
+    /// once the receive returned, with no second lend of a datagram nothing is left of. The provided
+    /// form answers `false`, and the session has the link keep the datagram.
+    fn leaves_lent(&self) -> bool {
+        false
+    }
+
     /// The link's session established the lean transport (`transport-lowlatency`, zenoh's
     /// `TransportUnicastLowlatency`): every batch the link writes and reads from now on is framed
     /// as that transport frames it, on a stream behind a length of four bytes
@@ -1121,6 +1130,10 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).read_on()
     }
 
+    fn leaves_lent(&self) -> bool {
+        (**self).leaves_lent()
+    }
+
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {
         (**self).lean_framing()
@@ -1231,6 +1244,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).read_on()
     }
 
+    fn leaves_lent(&self) -> bool {
+        (**self).leaves_lent()
+    }
+
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {
         (**self).lean_framing()
@@ -1339,6 +1356,10 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn read_on(&self) {
         (**self).read_on()
+    }
+
+    fn leaves_lent(&self) -> bool {
+        (**self).leaves_lent()
     }
 
     #[cfg(feature = "transport-lowlatency")]
@@ -2962,38 +2983,66 @@ pub struct LinksShape {
     /// [`SessionLinks::program_queues`].
     #[cfg(feature = "app-link")]
     pub program_queues: bool,
+    /// [`SessionLinks::wake_bytes`].
+    #[cfg(feature = "app-link")]
+    pub wake_bytes: usize,
 }
 
 #[cfg(not(feature = "session-slot"))]
 impl LinksShape {
     /// The shape of every stack of type `L`, a type that chooses no stack at run time.
     pub const fn of_type<L: SessionLinks<N>, N: crate::link_cells::CountKind>() -> Self {
+        #[cfg(feature = "app-link")]
+        const {
+            Self::wake_lies_in_an_arena::<L, N>()
+        };
         Self {
             cell_bytes: L::LINK_CELL_BYTES,
             take_cells: L::LINKS_TAKE_CELLS,
             #[cfg(feature = "app-link")]
             program_queues: L::PROGRAM_QUEUES,
+            #[cfg(feature = "app-link")]
+            wake_bytes: L::WAKE_LAYOUT.size(),
         }
     }
 
     /// The shape `links` answer.
     pub fn of<L: SessionLinks<N>, N: crate::link_cells::CountKind>(links: &L) -> Self {
+        #[cfg(feature = "app-link")]
+        const {
+            Self::wake_lies_in_an_arena::<L, N>()
+        };
         Self {
             cell_bytes: links.link_cell_bytes(),
             take_cells: links.links_take_cells(),
             #[cfg(feature = "app-link")]
             program_queues: links.program_queues(),
+            #[cfg(feature = "app-link")]
+            wake_bytes: links.wake_bytes(),
         }
     }
 
+    /// Refuse to build over a stack whose wake asks a stricter alignment than an arena's, which a
+    /// session lays the wake's bytes on.
+    #[cfg(feature = "app-link")]
+    const fn wake_lies_in_an_arena<L: SessionLinks<N>, N: crate::link_cells::CountKind>() {
+        assert!(
+            L::WAKE_LAYOUT.align() <= wz_session_core::bounded::ARENA_ALIGN,
+            "the links' wake lies on an arena's alignment"
+        );
+    }
+
     /// The shape of two stacks held side by side, each link placed in a cell of either's: cells
-    /// large enough for the larger, and what either claims or keeps.
+    /// large enough for the larger, what either claims or keeps, and a place for the larger wake,
+    /// which the stack that asks it is lent (`EitherLinks`'s `lend_wake`).
     pub const fn beside(self, other: Self) -> Self {
         Self {
             cell_bytes: crate::link_cells::larger_cell(self.cell_bytes, other.cell_bytes),
             take_cells: self.take_cells || other.take_cells,
             #[cfg(feature = "app-link")]
             program_queues: self.program_queues || other.program_queues,
+            #[cfg(feature = "app-link")]
+            wake_bytes: crate::link_cells::larger_cell(self.wake_bytes, other.wake_bytes),
         }
     }
 }
@@ -3217,6 +3266,14 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     /// own.
     #[cfg(feature = "app-link")]
     const WAKE_LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<()>();
+
+    /// The bytes of [`Self::WAKE_LAYOUT`], and for a stack that chooses one of two at run time
+    /// (`crate::either_links::EitherLinks`) the chosen one's: a session of links that make no wake
+    /// lays out no place for one, whatever the stack it did not choose makes.
+    #[cfg(feature = "app-link")]
+    fn wake_bytes(&self) -> usize {
+        Self::WAKE_LAYOUT.size()
+    }
 
     /// Make the stack's wake in `place`, which every link the stack opens from now on and every
     /// waiter on its links waits on: `Err` with the bytes a wake of the heap takes when a stack
@@ -3509,6 +3566,36 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     {
         let _ = carrier;
         crate::dial::begin::<N, Self>(peer, self, begun, place)
+    }
+
+    /// [`Self::resolves`] of the stack a link stated to ride `carrier` rides (`link-settings`),
+    /// which a listener's host is read for, as [`Self::begin_dial_on`] plans a dial by its own.
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "listen-host-names",
+        feature = "alloc"
+    ))]
+    #[inline(always)]
+    fn resolves_on(&self, carrier: wz_session_core::link_settings::LinkCarrier) -> bool {
+        let _ = carrier;
+        self.resolves()
+    }
+
+    /// [`Self::resolve`] by the stack a link stated to ride `carrier` rides (`link-settings`).
+    #[cfg(all(
+        feature = "link-settings",
+        feature = "listen-host-names",
+        feature = "alloc"
+    ))]
+    #[inline(always)]
+    fn resolve_on(
+        &self,
+        carrier: wz_session_core::link_settings::LinkCarrier,
+        name: &crate::locator_text::NamedHost<'_>,
+        found: &mut [core::net::SocketAddr],
+    ) -> usize {
+        let _ = carrier;
+        self.resolve(name, found)
     }
 
     /// [`Self::open_listener_for`] over the stack a link stated to ride `carrier` rides
@@ -5115,7 +5202,11 @@ impl<
             // the datagram, and a later step reads on from there, where the receive noted.
             #[cfg(feature = "alloc")]
             if turn.resumes_datagram() {
-                link.keep();
+                // One read to its end, which left its last Query for the session's sink, needs no
+                // second lend where it lies on until the Query is handed.
+                if !link.leaves_lent() || !turn.ends_datagram(unit.len()) {
+                    link.keep();
+                }
                 return;
             }
             if runs && units < most {
@@ -5783,6 +5874,10 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn read_on(&self) {
         self.0.read_on()
+    }
+
+    fn leaves_lent(&self) -> bool {
+        self.0.leaves_lent()
     }
 
     #[cfg(feature = "transport-lowlatency")]

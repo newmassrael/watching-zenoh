@@ -357,7 +357,9 @@ host-sys = [
 # the host's fresh pages (`wz-host-sync`'s `pages`) in place of the global allocator: a row is
 # never given back, so one of the allocator's would be a block the program still holds once its
 # last session closed, where zenoh-pico's program holds none. A page holds the rows of many opens.
-# A host's: an image maps no pages, and its rows are the heap's or its static table's.
+# A host's: an image maps no pages, and its rows are the heap's or its static table's. The host's
+# pages may also give a session's block before its config is read (`Session::take_ahead`), so the
+# open reads the config into the session and holds no copy of it in a frame.
 host-pages = []
 # Periodic jobs on the session (`SessionApi::start_ticker`): a job run from the call that steps
 # the session once its time has come, which the advanced publisher's heartbeat is. A build that
@@ -908,8 +910,9 @@ dial-address-reader = [
 # leaves the span out of the text it hands over, as its link never reads one.
 endpoint-metadata = ["wz-runtime-coop/endpoint-metadata"]
 # `listen-host-names`: an endpoint to listen on may name its host, bound on the first of the
-# addresses the host's resolver answers that takes the port, as zenoh's listener binds one. The
-# runtime's feature of the same name. Without it a listener's endpoint names an address.
+# addresses the host's resolver answers that takes the port, as zenoh's listener and zenoh-pico's
+# bind one. The runtime's feature of the same name. Without it, and over a network without a
+# resolver, a listener's endpoint names an address.
 listen-host-names = ["listen", "wz-runtime-coop/listen-host-names"]
 # `handshake-regions`: the region extensions of the unicast establishment, the session core's
 # feature of the same name: the peer's region name and bound read, a malformed one refusing the
@@ -1889,7 +1892,9 @@ open-plan = [
 ]
 # The plan of a session's arena laid out at the open from the config it is handed
 # (`arena::PlanFrom::Config`, `Session::open` and the opens beside it), and kept row by row
-# (`ArenaPlan::rows`). Off, every open is by a region the build laid out when it was compiled
+# (`ArenaPlan::rows`). An open handed a region takes it where the config lays out what the build
+# laid the region out from, and lays its own plan out where it does not
+# (`arena::PlanFrom::region_from`). Off, every open is by a region the build laid out when it was compiled
 # (`arena::ArenaRegion`): the image carries neither the walk of the rows nor a table of them, a
 # plan keeping the bytes its rows take and the rows each layer lends from; the session's registry
 # and its key arena are fields of a region the build lays out (`region::StateRegion`), reserved
@@ -1966,12 +1971,16 @@ stamp-received = ["node-clock", "wz-node-time/codec-push"]
 model = ["std", "wz-host-sync/model", "wz-runtime-coop/model"]
 
 [dev-dependencies]
+# The far end's handshake that opens the session `tests/fuzz_coop_read.rs` feeds.
+wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
 # The spans a session opens under `tracing-spans`, read by a test's own subscriber.
 tracing = "0.1.41"
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
 # a face's peer declared it, and what a test's stand-in peer sends.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
-# The seeds the simulated world of the tests runs under (`tests::sim`).
+# The seeds the simulated world of the tests runs under (`tests::sim`), the one wait of a test whose
+# subject is the host (`stall::until`), and the clock and the allocation count of a session a test
+# feeds (`tests/fuzz_coop_read.rs`).
 wz-host-test-support = { path = "../wz-host-test-support" }
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"

@@ -44,6 +44,12 @@ Two causes, and only the first is this repository's to repair.
   submodules, so an action that reads one was never kept: `wz-config-write` ran in all 24 rounds
   that called it on 2026-12-24, though 15 of 25 moved its inputs. This is bx's.
 
+An eighth derive, `test-legs-owed`, joined the seven after that round: it writes the tests no leg
+runs from the sources of the tree the landing made, where the push hook refused the whole batch for
+one. It takes 7 s of 8 CPUs (32 s of one, load 44, 2026-12-24), reads no `deploy/**` and no
+register, and is cached. It stands after `abi-file` and `wz-config-write` only because those two
+write generated sources under `crates/*/src`, so it runs beside every other.
+
 One cause of a long derive is neither. The seven actions are one unit because `abi-file` reads
 `deploy/**`, into which the six others write. A landing with no ABI record needs none of that:
 `abi-file` has no work by its `when`. It ran all the same, at the end of its chain. In one judgment

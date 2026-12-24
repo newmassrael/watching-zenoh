@@ -17,7 +17,8 @@ owner = "ao-tail-1224"
 # Completion: the head the open writes lies in its share of the run, held by an assertion of the
 # build. The share is 4,200 B and the fields come to about 4,340 (section 8.16), so ended_by and the
 # owners' rows leave it too. The nodes that wait for an answer joined the engine since the design:
-# their 32 rows, written at the open, go behind as well.
+# their 32 rows go behind as well. The open writes neither those nor the plans' slots since
+# AO-engine-unwritten.
 estimate = [-128, 128]
-deletes = ["the plans' slots made at the open and again as they are taken", "the rows of the nodes that wait for an answer, written at the open", "the empty heads of the replies held", "the periodic jobs' rows inline in the state", "the memory report's copy of the plan's rows"]
-after = ["AO-block-rows"]
+deletes = ["the empty heads of the replies held", "the periodic jobs' rows inline in the state", "the memory report's copy of the plan's rows"]
+after = ["AO-block-rows", "AO-engine-unwritten"]

@@ -46,6 +46,8 @@ use super::LinkCalls;
 use super::{GroupHalves, GroupRecord};
 use crate::dial::DialOver;
 #[cfg(feature = "listen")]
+use crate::dial::HostWalk;
+#[cfg(feature = "listen")]
 use crate::faces::Accepted;
 #[cfg(feature = "listen")]
 use crate::faces::PortsFound;
@@ -54,7 +56,7 @@ use crate::faces::{
 };
 use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
-use crate::locator_text::parse_listen_locator;
+use crate::locator_text::{read_listen_target, DialTarget};
 use crate::reassembly_rx::{
     ChainStore, SessionReassembly, SESSION_CHAIN_CAP, SESSION_REASSEMBLY_SLOTS,
 };
@@ -74,8 +76,6 @@ use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::runtime_cell::WordCell;
-#[cfg(feature = "listen-host-names")]
-use wz_session_core::transport_refusal::DialRefused;
 #[cfg(any(feature = "group", feature = "listen"))]
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
@@ -584,9 +584,6 @@ pub(super) unsafe fn bind_kernel<T: TransportFaces>(
     }
 }
 
-/// A session's halves reached apart, by the face a second link joins: the link's actions bound to
-/// the face's kernel, and each half dropped when its last holder goes.
-#[cfg(feature = "transport-multilink")]
 impl<R: SessionRuntime, T: TimeSource> RowSession<R, T> {
     /// The actions of the session at `at`.
     ///
@@ -596,7 +593,12 @@ impl<R: SessionRuntime, T: TimeSource> RowSession<R, T> {
         // SAFETY: the caller's contract.
         unsafe { &*core::ptr::addr_of!((*at.as_ptr()).cell.actions) }
     }
+}
 
+/// A session's halves reached apart, by the face a second link joins: the link's actions bound to
+/// the face's kernel, and each half dropped when its last holder goes.
+#[cfg(feature = "transport-multilink")]
+impl<R: SessionRuntime, T: TimeSource> RowSession<R, T> {
     /// Drop the cell of the session at `at`, its actions and the link's state, and leave its
     /// kernel where it lies.
     ///
@@ -1027,50 +1029,57 @@ impl<T: TransportFaces> TransportState<T> {
     /// Listen on the endpoint the config lists in `row`: [`TransportRefusal::Listen`] when it
     /// does not parse, the network opens no listener for it, or its port is taken, nothing of it
     /// bound then.
+    ///
+    /// An endpoint that names its host (`listen-host-names`) is listened on at the first of the
+    /// addresses the network answers for it that takes the port, as zenoh-pico's listener tries
+    /// each (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+    /// `for (struct addrinfo *it = endpoint._iptcp; it != NULL; it = it->ai_next) {`) and zenoh's
+    /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Refused as the last
+    /// address was, as a link not taken where the network answers none, and as a text that names no
+    /// address where it resolves no name.
     #[cfg(feature = "listen")]
     pub fn listen_row(&mut self, row: usize) -> Result<(), TransportRefusal> {
         let refused =
             |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
-        let at = match parse_listen_locator(self.endpoints.listen_text(row)) {
-            Ok(at) => at,
-            #[cfg(feature = "listen-host-names")]
-            Err(DialRefused::BadAddress) => return self.listen_host(row).map_err(refused),
+        let text = self.endpoints.listen_text(row);
+        let links = self.links.links();
+        // The stack the endpoint states resolves its host, where the links hold more than one.
+        #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+        let carrier = self.carrier_of(text);
+        // Asked of the links, so over a stack whose constant says it resolves no name the walk of a
+        // host's addresses is no code.
+        #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+        let resolves = links.resolves_on(carrier);
+        #[cfg(not(all(feature = "link-settings", feature = "listen-host-names")))]
+        let resolves = cfg!(feature = "listen-host-names") && links.resolves();
+        let mut walk = HostWalk::NONE;
+        let mut next = match read_listen_target(text, resolves) {
+            Ok(DialTarget::At(at)) => Some(at),
+            Ok(DialTarget::Named(name)) => walk.begin(name.link(), |found| {
+                #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+                {
+                    links.resolve_on(carrier, &name, found)
+                }
+                #[cfg(not(all(feature = "link-settings", feature = "listen-host-names")))]
+                links.resolve(&name, found)
+            }),
             Err(why) => return Err(refused(Refusal::Locator(why))),
         };
-        self.listen_at(row, at)
-            .map_err(|why| refused(Refusal::Link(why)))
-    }
-
-    /// Listen on the endpoint the config lists in `row`, which names no address, on the first of
-    /// the addresses the network answers its host with that takes the port, as zenoh's listener
-    /// tries each (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Refused
-    /// as the last address was; as a text that names no address where it names no host either, or
-    /// one the network answers no address of; and as [`DialRefused::NoResolver`] over a network
-    /// that answers none.
-    #[cfg(feature = "listen-host-names")]
-    fn listen_host(&mut self, row: usize) -> Result<(), Refusal> {
-        let mut found = [crate::dial::UNRESOLVED; crate::dial::HOST_ADDRESSES];
-        let (link, count) = {
-            let name = crate::locator_text::read_listen_host(self.endpoints.listen_text(row))
-                .ok_or(Refusal::Locator(DialRefused::BadAddress))?;
-            let links = self.links.links();
-            if !links.resolves() {
-                return Err(Refusal::Locator(DialRefused::NoResolver));
-            }
-            (name.link(), links.resolve(&name, &mut found))
-        };
-        let mut refused = Refusal::Locator(DialRefused::BadAddress);
-        for at in found.iter().take(count) {
-            match self.listen_at(row, link.locator(*at)) {
+        // A host its network answers no address of now may be answered later, so the open's retry
+        // follows it, as it follows a dial of one (`crate::dial`).
+        let mut why = Refusal::Link(LinkOpenError::Refused);
+        while let Some(at) = next {
+            match self.listen_at(row, at) {
                 Ok(()) => return Ok(()),
-                Err(why) => refused = Refusal::Link(why),
+                Err(link) => why = Refusal::Link(link),
             }
+            next = if resolves { walk.next_locator() } else { None };
         }
-        Err(refused)
+        Err(refused(why))
     }
 
     /// Listen at `at`, the locator of the endpoint the config lists in `row`.
-    // Always inlined: a build that listens on addresses alone has the one caller.
+    // Always inlined: it has the one caller.
     #[cfg(feature = "listen")]
     #[inline(always)]
     fn listen_at(

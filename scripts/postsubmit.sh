@@ -8,6 +8,7 @@
 #   bash scripts/postsubmit.sh --plan      print what a run would judge at the tip; run nothing
 #   bash scripts/postsubmit.sh --again     judge the tip again although it has a record
 #   bash scripts/postsubmit.sh --only <ids>  judge these units of the newest tip and no other
+#   --outcomes <file>                      with --only: write each unit's outcome there, as JSON
 #   --tip <ref>                            judge this commit instead of origin/main's tip
 #   --depth <n>                            landings walked back for a red lane's last pass (40)
 #
@@ -27,6 +28,8 @@
 # the tip of origin/main it fetched, and no commit but that: it keeps their receipts, which a run
 # of the whole tip then inherits, and writes neither the tip's record nor what the sheriff keeps
 # of one. The parts of one lane are verdicts of their own, so a red part leaves the others theirs.
+# bx writes the commit out itself (`bx --checks --at`), so this runs in any checkout, on a branch or
+# with work in it, and moves nothing: `scripts/lib/postsubmit_forms.py` runs it after each landing.
 #
 # A lane that fails at the tip is confirmed once at the same digest, as bx's landing queue
 # confirms a failure (`bx --checks --unit --confirm`, bx RFC 0083, 4.6): a pass then makes it
@@ -67,11 +70,17 @@
 # the tip's line against the main tip measured before it; a session measures its own tip with
 # `python3 scripts/lib/measure_tier.py run --verdict`, which writes the same receipts.
 #
+# ## The forms of main
+#
+# Every clone then compiles some of main's forms (`scripts/lib/postsubmit_forms.py`): the red, the ones a
+# landing asked for and the longest unanswered. scripts/land.sh starts the same turn after a submission.
+# The sheriff's clone keeps a row of each red form.
+#
 # ## Where it runs
 #
-# In a worktree of its own, with a detached HEAD: it checks out the commit it judges, because a
-# receipt binds to the committed bytes bx was sent. A checkout on a branch is refused, so a
-# session's working branch is never moved under it. Make one once:
+# In a worktree of its own, with a detached HEAD (but for `--only`, above): it checks out the
+# commit it judges, because a receipt binds to the committed bytes bx was sent. A checkout on a
+# branch is refused, so a session's working branch is never moved under it. Make one once:
 #
 #   bx-wt new postsubmit --base origin/main && git -C <it> switch --detach
 #
@@ -100,9 +109,10 @@ plan_only=0
 again=0
 depth=40
 units_only=""
+outcomes=""
 
 usage() {
-    sed -n '5,12p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '5,13p' "$0" | sed 's/^# \{0,1\}//'
 }
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -114,6 +124,11 @@ while [[ $# -gt 0 ]]; do
     --only)
         [[ $# -ge 2 && -n "$2" ]] || { echo "postsubmit: --only needs the ids of units" >&2; exit 2; }
         units_only="$2"
+        shift 2
+        ;;
+    --outcomes)
+        [[ $# -ge 2 && -n "$2" ]] || { echo "postsubmit: --outcomes needs a file" >&2; exit 2; }
+        outcomes="$2"
         shift 2
         ;;
     --plan)
@@ -143,6 +158,10 @@ done
 
 if [[ -n "$units_only" && "$tip_ref" != origin/main ]]; then
     echo "postsubmit: --only judges the newest tip of main; it takes no --tip" >&2
+    exit 2
+fi
+if [[ -n "$outcomes" && -z "$units_only" ]]; then
+    echo "postsubmit: --outcomes says the outcomes of the units --only names; a whole tip has a record" >&2
     exit 2
 fi
 # What plan and close are given beside the tip.
@@ -183,12 +202,13 @@ if [[ $plan_only -eq 1 ]]; then
     esac
 fi
 
-if branch="$(git symbolic-ref -q --short HEAD)"; then
+if [[ -n "$units_only" ]]; then
+    :
+elif branch="$(git symbolic-ref -q --short HEAD)"; then
     echo "postsubmit: HEAD is on branch $branch; run it in a checkout of its own with a detached" >&2
     echo "            HEAD (see the header of scripts/postsubmit.sh): it checks out what it judges" >&2
     exit 2
-fi
-if [[ -n "$(git status --porcelain)" ]]; then
+elif [[ -n "$(git status --porcelain)" ]]; then
     echo "postsubmit: the checkout is dirty or has untracked files; a receipt binds to committed" >&2
     echo "            bytes, and checking out the tip would carry them along" >&2
     git status --short >&2
@@ -223,7 +243,7 @@ bxwt_bin="$(command -v bx-wt || true)"
 if [[ -z "$bxwt_bin" && -x "$HOME/.local/bin/bx-wt" ]]; then
     bxwt_bin="$HOME/.local/bin/bx-wt"
 fi
-if [[ -z "$bxwt_bin" ]]; then
+if [[ -z "$bxwt_bin" && -z "$units_only" ]]; then
     echo "postsubmit: no bx-wt on PATH or at ~/.local/bin/bx-wt; it moves the submodules with each commit" >&2
     exit 2
 fi
@@ -231,8 +251,10 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# The checkout at <commit>, its submodules at the commits it records: bx sends both.
+# The checkout at <commit>, its submodules at the commits it records: bx sends both. Nothing for the
+# units of --only, whose commit bx writes out itself.
 checkout() {
+    [[ -z "$units_only" ]] || return 0
     git checkout -q --detach "$1"
     "$bxwt_bin" submodules --owned "$repo_root" >/dev/null
 }
@@ -246,8 +268,9 @@ checkout() {
 run_units() {
     local commit="$1" ids="$2" mode="$3" label="$4" observed="${5:-}" kind="${6:-unit}" started bx_rc record_rc
     local only=()
+    [[ -z "$units_only" ]] || only=(--at "$commit")
     if [[ "$mode" == confirm && "$kind" != sample ]]; then
-        only=(--unit "$ids")
+        only+=(--unit "$ids")
         [[ -z "$observed" ]] || only+=(--confirm "$observed")
     fi
     started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -354,15 +377,17 @@ keep_ceilings() {
     esac
 }
 
-# keep_rows: the rows of deploy/red-lanes.json the tip's record asks for and the ceilings
-# keep_ceilings lowers, written, committed on the tip in one commit and landed, in the sheriff's
-# clone; nothing in any other (`postsubmit.py rows`, `ceilings`).
+# keep_rows: the rows of deploy/red-lanes.json the tip's record and main's forms ask for and the
+# ceilings keep_ceilings lowers, written, committed on the tip in one commit and landed, in the
+# sheriff's clone; nothing in any other (`postsubmit.py rows`, `ceilings`, `postsubmit_forms.py --rows`).
 keep_rows() {
     local rows_rc=0 file="deploy/red-lanes.json" ledger_file="deploy/size_ledger.json"
     local kept=()
     python3 -I "$tool" rows --head "$tip" --write "$file" || rows_rc=$?
     case "$rows_rc" in
-    0 | 7) ;;
+    0) ;;
+    # Another clone than the sheriff's writes no row.
+    7) return 0 ;;
     10)
         kept+=("$file")
         ;;
@@ -370,6 +395,17 @@ keep_rows() {
         echo "postsubmit: the red rows could not be read or written (exit $rows_rc)" >&2
         git checkout -q -- "$file"
         return 1
+        ;;
+    esac
+    local forms_rc=0
+    python3 -I scripts/lib/postsubmit_forms.py --rows "$file" || forms_rc=$?
+    case "$forms_rc" in
+    0) ;;
+    10)
+        [[ " ${kept[*]} " == *" $file "* ]] || kept+=("$file")
+        ;;
+    *)
+        echo "postsubmit: the rows of main's forms could not be read or written (exit $forms_rc)" >&2
         ;;
     esac
     if keep_ceilings; then
@@ -465,11 +501,13 @@ keep_judged() {
     [[ -z "$units_only" ]] || return 0
     keep_sizes || echo "postsubmit: the images of the landings up to ${tip:0:12} were not all read (above)" >&2
     keep_measures || echo "postsubmit: what the images of ${tip:0:12} measure was not all measured (above)" >&2
+    python3 -I scripts/lib/postsubmit_forms.py --ask || echo "postsubmit: main's forms got no answer (above)" >&2
     keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
     keep_tests || echo "postsubmit: the test records of ${tip:0:12} did not land (above)" >&2
 }
 
 close_rc=0
+[[ -z "$outcomes" ]] || unit_args+=(--outcomes-out "$outcomes")
 python3 -I "$tool" close --head "$tip" "${unit_args[@]}" --red-out "$work/red" || close_rc=$?
 case "$close_rc" in
 0)

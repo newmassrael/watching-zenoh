@@ -386,7 +386,7 @@ impl GroupsSent {
     /// What one group's row's send of the put reads as in the put's report of its sends.
     #[cfg(wz_write_reports)]
     pub(super) fn link_outcome(&self) -> super::link_report::LinkOutcome {
-        super::link_report::of_leg(self.took, &self.outcome)
+        super::link_report::of_leg(self.took, self.outcome.err())
     }
 
     /// A further group's row's send `row`: its failure, where it failed, replaces the one before.
@@ -576,6 +576,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut no_room: DroppedOn,
         mut pass: LaterPass<'_>,
     ) -> PassesEnded {
+        // The faces that hold the send back behind a topology list are written it and asked again,
+        // before a sender that waits for no room is refused.
+        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+        if self.tell_lists(&no_room) {
+            let mut found = DroppedOn::none(mark);
+            pass.call(false, &Again::outside_the_lines(no_room), &mut found);
+            no_room = found;
+            if no_room.is_empty() {
+                return PassesEnded::Done;
+            }
+        }
         if self.waits_for_no_room() {
             #[cfg(feature = "push")]
             if wait.droppable() {
@@ -640,6 +651,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(again) = again else {
                 return PassesEnded::Done;
             };
+            #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+            self.tell_lists(&no_room);
             let mut found = DroppedOn::none(mark);
             pass.call(spent, again, &mut found);
             if apart {
@@ -791,15 +804,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that waits takes the room only once those answers left, since the reader asks the link once
     /// a pass and a send that waits beside it would take each room the link makes.
     ///
-    /// No pass of a build of each face's own place that neither plans its writes nor promises
-    /// room asks it: that build's one walk, a put's, reads what the face owes off the face
-    /// ([`Self::passes_over_owing`]).
-    #[cfg(all(
-        wz_send_waits,
-        not(wz_one_link),
-        any(feature = "push", not(wz_send_lock)),
-        any(not(wz_face_places), wz_plans, wz_promises)
-    ))]
+    /// No pass of a build of each face's own place that plans no write, promises no room and
+    /// writes no get's request after its take asks it: that build's one walk, a put's, reads
+    /// what the face owes off the face ([`Self::passes_over_owing`]).
+    #[cfg(wz_passes_over)]
     #[inline(always)]
     pub(super) fn passes_over(
         &self,
@@ -876,13 +884,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A build that keeps no answer for its link's room sends each as it is made, and one whose
     /// sends drop behind no wait reads none.
-    #[cfg(all(
-        wz_send_waits,
-        not(wz_one_link),
-        any(feature = "push", not(wz_send_lock)),
-        any(not(wz_face_places), wz_plans, wz_promises),
-        not(all(wz_behind_waiters, feature = "queryable"))
-    ))]
+    #[cfg(all(wz_passes_over, not(all(wz_behind_waiters, feature = "queryable"))))]
     fn owed_first(&self, _at: usize) -> bool {
         false
     }

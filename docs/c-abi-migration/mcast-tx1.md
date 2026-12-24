@@ -194,7 +194,7 @@ the forms it can take are a choice this lane cannot make without the measurement
 - one conduit set for both: the group's conduits a `TxConduits<R>` of the group's runtime, the
   JOIN's advertisement read off the conduits as written. One copy and no call added; it changes the
   link's conduits (their locks, windows and sender flags), and where a link's sender takes its
-  conduit's lock (`R::try_with_mutex_mut`, then `R::with_mutex_mut`), the group's stage keeps a
+  conduit's lock (`R::take_mutex_mut`), the group's stage keeps a
   push made while its conduits are held, encoded, and frames it when they are let go
   (`GroupTxStage::push_deferred`). It is the one form that keeps both of S2's conditions, and
   it is a design of the links' transmit lane and this one together, read with
@@ -307,7 +307,7 @@ nothing; on, it holds the refused datagram as above. Either way it is the driver
   for and does not enter twice. So the pico builds, which have no `threads`, never push while
   the conduits are held; the round form does, from the group's own task. On one component that
   push would take the conduit's lock a second time on one task, which no lock kind of the coop
-  runtime allows (`wz-runtime-coop/src/runtime_impl.rs` @ `fn try_with_mutex_mut<T, U>(`:
+  runtime allows (`wz-runtime-coop/src/runtime_impl.rs` @ `fn take_mutex_mut<T, U>(`:
   under a critical section or an owner's lock there is never another holder).
   The group takes the lend-only link's answer and not the heap link's deferral
   (`send_deferral::DeferredSends`, which needs a heap and an owner that defers): there is no
@@ -1131,8 +1131,8 @@ Next: the D2 capability rows, F8b, T3c with the gate widening of 17.1.
   behind it waiting its `wait_before_close`, dropped, the group still joined, and the next put
   offering the held frame before its own (`a_blocking_put_on_a_full_group_waits_its_close_wait_and_closes_nothing`);
   the held session's room and the pico profile's told drop, each behind a held frame. Without the
-  hold: a put on a full socket returns only once the socket took its frame, which another thread
-  frees after 100 ms (`without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it`,
+  hold: a put on a full socket returns only once the socket took its frame, which has room
+  again once the world's clock passed five of the put's own waits (`without_the_hold_a_put_on_a_full_socket_waits_until_the_socket_takes_it`,
   red if the put returns first or its frame is dropped). In both, with `transport-stats`: replies
   are sent at once and each the full socket has no room for is the transport's drop, less the one
   whose frame the driver holds (`replies_the_full_socket_has_no_room_for_are_the_transports_drops`,

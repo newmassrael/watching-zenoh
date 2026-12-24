@@ -509,8 +509,10 @@ fn a_liveliness_subscribers_row_holds_the_declaration_its_interest_names() {
 
 /// A queryable's row holds the declaration its key is named by for as long as it stands, and is
 /// the one holder the queryable has of it, and the declaration outlives the program's hold while
-/// the queryable stands. A queryable the tables refuse holds nothing. Turned red by a row that
-/// holds the declaration nowhere (gone at the program's release), and by a refusal that leaves a
+/// the queryable stands, whose key is lent with it. A queryable the tables refuse, for want of an id
+/// or of a row, holds nothing. Turned red by a row that
+/// holds the declaration nowhere (gone at the program's release), by a key lent with no
+/// declaration, and by a refusal that leaves a
 /// hold in the count (the declaration still listed after the undeclaration).
 #[cfg(feature = "queryable")]
 #[test]
@@ -548,11 +550,25 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
                 )
                 .map(|declared| declared.id)
         };
+        engine.entity_ids_from(None);
+        assert_eq!(declare("/n"), Err(Refusal::NoEntityId));
+        assert_eq!(
+            live_holds(&engine),
+            1,
+            "refused for the id, it held nothing"
+        );
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "its callback let go of");
+        engine.entity_ids_from(Some(7));
         let queryable = declare("/x").expect("declared");
         assert_eq!(
             live_holds(&engine),
             1,
             "the program's hold alone: the row holds the declaration"
+        );
+        assert_eq!(
+            crate::tests::lent_of(engine.entity_key_loan(queryable).expect("the row's words")),
+            ("demo/named/x".to_owned(), id, "demo/named".len()),
+            "the key is lent with the declaration it is named by"
         );
         assert!(declare("/y").is_err(), "CONTROL: the one row is taken");
         assert_eq!(
@@ -574,8 +590,8 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
         assert_eq!(live_holds(&engine), 0, "no hold is live");
         assert_eq!(
             dropped.load(Ordering::SeqCst),
-            2,
-            "the refused callback at once, the other with its row"
+            3,
+            "the refused callbacks at once, the other with its row"
         );
     });
 }

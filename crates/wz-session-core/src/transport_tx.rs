@@ -2921,19 +2921,12 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
             ConduitTake::Try(held_drop) => Some(held_drop),
             _ => None,
         };
-        let mut write = Some(write);
         loop {
             let deadline = &mut emit.deadline;
-            let taken = conduits.take_conduit(on.priority, wait, |batch| {
-                write.take().map(|write| write(batch, deadline))
-            });
-            match taken {
-                Some(Some(pushed)) => return pushed,
-                // The write runs in the one call that takes the lock.
-                Some(None) => {
-                    return Pushed::Written(Ok(crate::tx_deadline::PushOutcome::Congested))
-                }
-                None => {}
+            // The one take and the one call of the write, which is compiled here for it.
+            let taken = conduits.take_conduit(on.priority, wait, |batch| write(batch, deadline));
+            if let Some(pushed) = taken {
+                return pushed;
             }
             // A probe waits for nothing: a held lane has no room for it.
             let Some(held_drop) = held_drop else {
@@ -4509,11 +4502,7 @@ fn take_conduit<R: SessionRuntime, U>(
     wait: bool,
     f: impl FnOnce(&mut BatchTx) -> U,
 ) -> Option<U> {
-    if wait {
-        Some(R::with_mutex_mut(conduit, f))
-    } else {
-        R::try_with_mutex_mut(conduit, f)
-    }
+    R::take_mutex_mut(conduit, wait, f)
 }
 
 /// The entry of `rows`, one per conduit, that `priority` rides: its own under `transport-qos`,

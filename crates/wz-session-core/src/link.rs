@@ -4087,13 +4087,6 @@ mod tests {
         );
     }
 
-    /// A transmit conduit is the value that keeps a lock of its own (`OwnLocked`), whatever
-    /// holds the rest of the session; that no other value is, the trait's sealed list and its
-    /// `compile_fail` example hold. Turned red, at build, by the conduit taken off the list.
-    #[cfg(all(
-        feature = "storage-profile",
-        any(feature = "session-unicast", feature = "session-multicast")
-    ))]
     /// A transport's partition of the stats registry keeps a lock of its own (`OwnLocked`): a
     /// send, the read and the session's calls each count into it under the locks of their own
     /// paths, which hold none in common where several threads drive the faces. Turned red, at

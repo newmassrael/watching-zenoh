@@ -65,14 +65,15 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   Co-Authored-By / "Generated with Claude Code" / emoji).
 - **pre-push** -- by default only the publication gates (0q, 0, 0b, 0b2, 0c),
   main's one writer (0p), the schema pin (1), no pending ABI record on main (1b),
-  no gate header waiting for its landing's round on main (1d), each test module of the commit
-  for main in the layer `docs/deterministic-tests/system-layer.tsv` says (1g, owner 2026-12-10:
-  the table is held to the code before a landing, not after it), the pico ABI crate's
+  no gate header waiting for its landing's round on main (1d), no test module of the commit
+  for main that reaches the host outside its crate's `tests/system` and did not on main (1g), the
+  pico ABI crate's
   `pinning-lock` naming every feature of the crate (1h), each script a ported gate keeps
   as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i), no capability macro
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
   feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
-  the landing's first forms compiled (1l, below) and the SSOT (2)
+  the landing's first forms compiled (1l, below), no crate's tests waiting on the host outside the
+  one guard in more places than main's do (1n), and the SSOT (2)
   (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's
@@ -86,17 +87,30 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   lists the forms a change reaches: the feature sets of the legs that build
   each line it changed, as `cargo clippy --all-targets -- -D warnings` of one
   package each, ranked by how many of the change's conditions each answers
-  (the forms a moved predicate takes a line out of or puts it into first,
-  then the plain build of each changed package). The integrator compiles
+  (the forms a moved predicate takes a line out of or puts it into, and
+  those that hold one side of a name, a call or an arm the change touched
+  and leave the other off, first; then the plain build of each changed
+  package). What no form of the package answers is asked of the packages
+  that depend on it. The integrator compiles
   the first 30 (`leg_forms.LAND_FIRST`) for each item in the fleet, as the
   units of `[checks.land-forms]`, one package a unit, never two packages with
   `--all-features` in one command; a red returns the item with the form, its
   command and the compiler's first error. The hook asks it last, and not at
-  all where another gate refused. The forms past 30 compile right
-  after the landing (`red_life.py --forms --land`, run by the red sheriff's
-  timer before each reading); a red there is a row of `deploy/red-lanes.json`
-  (`source: land`) owned by the landing's item, its Change-Id the culprit,
-  and a later compile at main's tip that passes closes it. Changes of
+  all where another gate refused. The forms past 30 are named in its
+  output and compile after the landing, in the postsubmit tier
+  (`scripts/lib/postsubmit_forms.py`): a turn compiles, at main's
+  tip, the red ones, those main's landings asked for and those of the
+  package that has waited longest, and keeps each answer by the digest of
+  the command and of every file it reads (`leg_forms.key_of`). Its units
+  ask for the fleet's lowest band, so what a landing waits for goes first
+  and bx decides how many run at once. Beside the forms a turn judges the
+  lanes of `postsubmit_forms.LANES` (E19, zenoh on the cooperative engine),
+  each by what it reads. `scripts/land.sh` starts a turn
+  after each submission, one at a time in a clone, and prints what is known,
+  as `--status` does: each red form with the landing it starts failing at,
+  each red lane with the landing that turned it red, how old the oldest
+  answer is, and RED where main got no answer. The postsubmit sheriff's clone keeps a
+  red form as a row of `deploy/red-lanes.json` (`source: land`). Changes of
   2026-12-19 reached 1, 5, 92 and 233 forms, so most items are compiled
   whole before they land. `--first N` and `--after N` print a part of the
   ranking; run the first forms yourself before you submit an item that

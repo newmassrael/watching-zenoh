@@ -158,7 +158,7 @@ mod alignment {
     }
 
     /// The keyexpr an initial alignment asks: `@zid/*/<config-fp>/aligner`, every replica on this
-    /// configuration; the `Monotonic` consolidation keeps the first to answer.
+    /// configuration, of which the asker takes the first to answer.
     pub fn discovery_keyexpr(config: &ReplicationConfig) -> String {
         format!("@zid/*/{}/aligner", config.fingerprint().value())
     }

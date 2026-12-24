@@ -289,12 +289,17 @@ os-host = [
 # a group, the secure and the other links are each a feature of their own.
 # Each shape of session a peer opens (the dial role, a listener that dials and one that does not, a
 # group's member) is a region the build lays out when it is compiled, as a client's dial role is;
-# only a config that may state a policy or a limit lays a session out at the open.
+# only a build whose config may state a limit or group rows lays a session out at the open, and on
+# a host that pages its library in, only one its config lays out otherwise than the build did.
 #
 # It brings no `scout`, as pico's two switches are apart: a peer answers no Scout and connects to
 # no node it was not told of, so a build without `scout` has the same peer, whose open that names
 # no locator is refused as pico's is (`_Z_ERR_SCOUT_NO_RESULTS`).
-peer = ["wz-capi-coop?/listen"]
+#
+# A listener's endpoint names its host or its address, as pico hands every host to `getaddrinfo`
+# (`listen-host-names`); over a platform without a resolver it names an address, and the image
+# links nothing for a name.
+peer = ["wz-capi-coop?/listen", "wz-capi-coop?/listen-host-names"]
 # `multicast-transport` (`Z_FEATURE_MULTICAST_TRANSPORT` with `Z_FEATURE_LINK_UDP_MULTICAST`,
 # open-debt item 913): `z_open` with a `listen` endpoint `udp/<group>:<port>#iface=<if>` joins
 # that group as the session's one transport, as pico's listen of a UDP endpoint with an
@@ -342,8 +347,9 @@ group-shared-port = [
 # document and the group entries of its `listen/endpoints` (`docs/design/pico-session-groups.md`).
 # wz's own, which zenoh-pico has not, so off as the reference build is, and part of the unstable
 # surface: it implies `unstable-api`. A config that states no row opens as it always has. The rows
-# shape the session as a limit does, so its arena is laid out from its config at the open
-# (`runtime-plan`, `build.rs`), not taken from the regions of a session of one group.
+# shape the session as a limit does, so the arena of one that states rows is laid out from its
+# config at the open (`runtime-plan`, `build.rs`), not taken from the region of a session of one
+# group.
 session-groups = [
     "unstable-api",
     "multicast-transport",
@@ -1038,7 +1044,8 @@ unstable-api = ["wz-session-core/pubsub-source-info"]
 # (`wz-session-core/policy-selection`); without them each such policy is its build default alone.
 # A policy states no limit, so the cooperative engine opens every session by the regions the build
 # lays out when it is compiled, laid out under each value of the one policy a session's shape reads;
-# only a config that states a limit is laid out at its open (`config-limits`, `config-document`).
+# only a build whose config may state a limit lays a session out at its open (`config-limits`,
+# `config-document`), one that selects another value of that policy among them.
 config-policy = [
     "wz-session-core/policy-selection",
 ]
@@ -1244,11 +1251,12 @@ unknown-retraction-count = [
 # of the zenoh preset: on in a build that names nothing and off in the zenoh-pico preset, whose
 # config holds the key unread as zenoh-pico's holds a key it does not know, and whose every session
 # opens each table at the preset's bound (`session::opening_limits`). This crate reads the key. A
-# stated limit sizes the session's
-# arena, so the cooperative engine lays out every session's rows from its config at the open
-# (`wz-capi-coop`'s `runtime-plan`) and the library holds no region (`build.rs`,
-# `wz_preset_regions`); without the key no config states one, and every session opens by a
-# region, every limit a constant of the build (`wz-session-core/limit-selection`).
+# stated limit sizes the session's arena, so the cooperative engine lays that session's rows out
+# from its config at the open (`wz-capi-coop`'s `runtime-plan`). A session whose config states
+# none opens by the region the build laid out for its kind where the library is paged in, and an
+# image that loads its whole library holds no region and lays every session out (`build.rs`,
+# `wz_preset_regions`). Without the key no config states one, and every session opens by a region,
+# every limit a constant of the build (`wz-session-core/limit-selection`).
 config-limits = ["wz-capi-coop?/runtime-plan", "wz-session-core/limit-selection"]
 # `multicast-locator-keys`: a group endpoint's `#ttl=`, `#bind=` and `#dscp=`, which zenoh-pico's
 # multicast link does not read, and an `#iface=` that is an address, a scouting locator's among
@@ -1623,7 +1631,7 @@ reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries
 # build that states its policies through `zext_config_set_policy` and `zext_config_set_profile` does
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
 # `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so
-# the cooperative engine lays out every session's rows from its config at the open
+# the cooperative engine lays the rows of a session that states one out from its config at the open
 # (`wz-capi-coop`'s `runtime-plan`), as `config-limits` does. `zext_runtime_limits_apply_document`
 # states the process's runtime limits, so the process holds a snapshot of them (`process-runtime`).
 config-document = [
