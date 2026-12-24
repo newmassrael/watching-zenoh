@@ -1058,6 +1058,68 @@ it: the run's three pages and the two `AO-block-rows` leaves come to four where 
 writes are at most 5,604 B (16,384 less 10,780). They are 3,232 B for a dialler in pdef's form; the
 twin's are not read yet, and decide it.
 
-Which arrays of the region stand past byte 6,670 is not read yet, and is the step's first task. The head's length sets where in a page the arena starts, and so which pages a
+Which arrays of the region stand past byte 6,670 is read in section 8.16. The head's length sets where in a page the arena starts, and so which pages a
 face's row and its link's buffers cross, which `AO-link-page` settles: this step is built after that
 one, and the pages of both are read again then.
+
+### 8.16 The heads of the state and of the engine, against the run's budget
+
+The run a session's open writes is to hold in three pages (`docs/size/steps/tables-at-open.md`, the
+section on one more session in 26 KiB): 1,300 B for the state's head, `AO-image-hot`, and 4,200 for
+the engine's, `AO-engine-tail`, of 12,200 in all. This is what the fields come to at the code of
+`c12bda99f52`. The offsets were printed by a test build of the engine with the comparison library's
+features and limits, its test fields taken off, and set against the bytes a session's open left that
+are not zero, as the pages test of that library prints them. A head's bytes are the sum of the fields
+that stay. Nothing is built, and what aligning a head takes is not counted.
+
+**The state fits, with 36 B to spare.**
+
+| part | bytes | in the head | what goes behind |
+|---|---:|---:|---|
+| the image's count | 48 | 48 | |
+| the queryables' plane and its rows | 184 | 56 | the Finals held, 128 |
+| the faces' rooms | 704 | 0 | all: a face writes its own as it stands |
+| the declaration watches | 1,264 | 120 | the watches' rows, 512, and the room of what was heard, 624 |
+| the faces' plane | 4,040 | 392 | the queue's seats, 2,992, and the listeners' rows, 656 |
+| the key space's state | 48 | 48 | |
+| the handles of the application's other tables | 232 | 232 | |
+| the head and the tail of the entities' tables | 328 | 328 | |
+| what the faces were told (`ToldRows`) | 29,944 | 40 | six columns, 29,696, and the two sets of places, 208, which the first declaration writes |
+| all | 36,792 | 1,264 | |
+
+The listeners' 656 B are not a printed size: they are what the library's places are longer by than
+the test build's, whose program declares no listener. They are read in the library's form before the
+step is built.
+
+**The byte of the first subscriber.** A session's first subscriber writes one byte of the state past
+its head, at 11,984 of the block, and holds a page for it. It is the told set of the first entity
+(`ToldRows::entities`): the told rows start at 6,672 and that column 5,312 into them. The column is
+232 rows of 16 B, so a head that held its first row alone would send the second subscriber back to a
+page of its own. The first rows of its three columns belong with the first rows of the tables, on
+the page the first declaration writes whatever it declares; that page's layout is the open's lane's.
+
+**The engine does not fit, by about 140 B.**
+
+| part | in the head |
+|---|---:|
+| the engine's state, but for the 1,152 B of the periodic jobs' rows | 2,792 |
+| the read slots, the due, the reader's seat, the head of the nodes that wait for an answer | 248 |
+| the plans' head | 112 |
+| the claims, the owners, the paths' tasks | 328 |
+| the head of the answers owed | 72 |
+| the requests kept, the node's clock, the read task, the deliveries | 456 |
+| the head of the lists published | 112 |
+| the planes' handles, the longest key | 64 |
+| the lock, the flags and the zid | 156 |
+| all | 4,340 |
+
+Section 8.15's 4,110 was read before a table joined the engine: the nodes that wait for an answer
+(`Answered`, 416 B), whose 32 rows the open writes. Its rows go behind as the others' do, a sixth
+body of that step, and the 4,340 is without them. The zeros written over the lists published are gone
+already.
+
+The four shares then come to 12,340 B, 52 past the three pages' 12,288. Two fields can leave the
+head besides: why a look ended the session (`ended_by`, 88 B, of which the open needs the mark), and
+the owner of each face (about 48 B), written as a face is owned. With both the run fits, and the
+engine stands about 12 B past its own share where the state has 36 to spare. So the assertion that
+binds is the run's, 12,288 B, and the shares under it are to be set by what each head came to.
