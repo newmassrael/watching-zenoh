@@ -649,11 +649,16 @@ impl<T> PlainRwLock<T> {
     /// ([`crate::liveness`]). Read without taking the lock, so it is never a decision: each
     /// half can be stale by the time the other is read.
     pub fn contention(&self) -> LockContention {
+        self.contention_at(wait_clock)
+    }
+
+    /// [`Self::contention`], with `now` read only where a writer waits.
+    fn contention_at(&self, now: impl FnOnce() -> u64) -> LockContention {
         let since = self
             .oldest_writer_since
             .load(core::sync::atomic::Ordering::Relaxed);
-        let oldest_writer_waiting = (since != 0)
-            .then(|| std::time::Duration::from_nanos(wait_clock().saturating_sub(since)));
+        let oldest_writer_waiting =
+            (since != 0).then(|| std::time::Duration::from_nanos(now().saturating_sub(since)));
         // A writer that waits for readers to leave has already claimed the lock's writer bit, to
         // keep new readers out (`parking_lot`'s `lock_exclusive_slow`), so while one waits the bit
         // no longer says who holds the lock: readers that have not left, or a writer before it.
@@ -902,7 +907,7 @@ mod tests {
     /// from anywhere but its beginning.
     #[test]
     fn contention_reads_the_holder_and_the_writer_that_waits() {
-        const BEGAN: u64 = 1;
+        const BEGAN: u64 = 3_000_000_000;
         let lock = PlainRwLock::new(0u64);
         let seen = |held| LockContention {
             held,
@@ -916,22 +921,18 @@ mod tests {
         assert_eq!(lock.contention(), seen(LockHeld::Shared));
 
         lock.note_waiting(|waiting| waiting.push(BEGAN));
-        let since = || core::time::Duration::from_nanos(wait_clock() - BEGAN);
-        let before = since();
-        let contention = lock.contention();
-        let after = since();
-        assert_eq!(contention.held, LockHeld::HeldWithAWriterWaiting);
-        let waited = contention
-            .oldest_writer_waiting
-            .expect("the writer that waits is counted");
-        assert!(
-            before <= waited && waited <= after,
-            "{before:?} <= {waited:?} <= {after:?}"
+        let contention = lock.contention_at(|| BEGAN + 2_000_000_000);
+        assert_eq!(
+            contention,
+            LockContention {
+                held: LockHeld::HeldWithAWriterWaiting,
+                oldest_writer_waiting: Some(core::time::Duration::from_secs(2)),
+            }
         );
         assert!(
             contention
                 .to_string()
-                .starts_with("held, a writer has waited "),
+                .starts_with("held, a writer has waited 2"),
             "{contention}"
         );
 
