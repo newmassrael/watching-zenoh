@@ -2295,14 +2295,13 @@ impl alloc::task::Wake for Port {
 }
 
 /// The sockets whose posted receive a call reaches now, so a test meets a second reader before it
-/// reaches Winsock: the call beside another on one socket is refused and counted.
+/// reaches Winsock: the call beside another on one socket is refused.
 #[cfg(test)]
 pub(super) mod reads_under_way {
     use super::{ws, AtomicUsize, Ordering};
 
     const FREE: usize = ws::INVALID_SOCKET;
     static PLACES: [AtomicUsize; 64] = [const { AtomicUsize::new(FREE) }; 64];
-    static REFUSED: AtomicUsize = AtomicUsize::new(0);
 
     /// One call's place in the table, given back as the call returns.
     pub(in super::super) struct UnderWay(&'static AtomicUsize);
@@ -2329,18 +2328,7 @@ pub(super) mod reads_under_way {
             .iter()
             .filter(|place| place.load(Ordering::SeqCst) == socket)
             .count();
-        if met > 1 {
-            REFUSED.fetch_add(1, Ordering::SeqCst);
-            return None;
-        }
-        Some(under_way)
-    }
-
-    /// The calls refused in this process.
-    // Read by the test of a close beside its link's reader alone (`super::super::stream`).
-    #[cfg(feature = "ws")]
-    pub(in super::super) fn refused() -> usize {
-        REFUSED.load(Ordering::SeqCst)
+        (met == 1).then_some(under_way)
     }
 }
 
@@ -2361,6 +2349,23 @@ mod tests {
         static COUNTING: Cell<bool> = const { Cell::new(false) };
         /// The thread's allocations counted.
         static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// A call that reaches a socket's receive beside another call on that socket is refused, a call
+    /// on another socket is not, and once the first returned the socket is reached again. Turned red
+    /// by a guard that lets two calls on one socket by, or keeps a place whose call returned.
+    #[test]
+    fn a_second_reach_of_a_sockets_receive_is_refused() {
+        use super::reads_under_way::enter;
+        // Names no socket is made with, which this test alone enters: a handle is a multiple of 4.
+        const ONE: ws::SOCKET = 0x7fff_fff1;
+        const OTHER: ws::SOCKET = 0x7fff_fff3;
+        let first = enter(ONE);
+        assert!(first.is_some());
+        assert!(enter(ONE).is_none(), "beside the first");
+        assert!(enter(OTHER).is_some(), "CONTROL: another socket");
+        drop(first);
+        assert!(enter(ONE).is_some(), "the first returned");
     }
 
     /// The system's allocator, which counts the allocations of a thread that asks it to

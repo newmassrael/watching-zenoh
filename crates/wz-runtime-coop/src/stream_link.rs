@@ -8460,6 +8460,9 @@ mod tests {
         moved_under: Cell<u32>,
         /// The reads in the call.
         in_call: Cell<u32>,
+        /// Whether the peer ended its stream, which a read in the call finds behind all that is
+        /// queued.
+        ended: Cell<bool>,
     }
 
     #[cfg(feature = "posted-reads")]
@@ -8515,7 +8518,7 @@ mod tests {
             buf: &mut [u8],
         ) -> Result<Option<usize>, Broken> {
             self.in_call.set(self.in_call.get() + 1);
-            Ok(Some(self.fill(buf)).filter(|&n| n > 0))
+            Ok(Some(self.fill(buf)).filter(|&n| n > 0 || self.ended.get()))
         }
 
         unsafe fn read_posted_by(
@@ -8633,6 +8636,47 @@ mod tests {
             link.held::<Posting>().moved_under.get(),
             0,
             "every receive handed a posted read its own room"
+        );
+    }
+
+    /// A close beside a read its link posted reads nothing of the stream in any turn of its own,
+    /// before a look of the link's reader and after it: the read stands into the one room, no
+    /// other is posted and none is made in the call, so a stack that writes one structure of the
+    /// socket's for a read has one read of it at a time. The reader's turn then reads the peer to
+    /// its end. The CONTROL is the read standing before the close begins. Turned red by a close's
+    /// turn that reads its stream (`StreamFlow::close_turn`), or a reader's that ends the link with
+    /// the peer's end unread (`StreamFlow::read_out_turn`).
+    #[cfg(feature = "posted-reads")]
+    #[test]
+    fn a_close_leaves_a_posted_read_to_the_links_reader() {
+        use crate::session_drive::CloseTurn;
+        let link = posting();
+        link.stream()
+            .expect("a link of a stream")
+            .keep_waits(&wz_session_core::link::TxPipeline::DEFAULT);
+        let stream = link.held::<Posting>();
+        let reads = || (stream.posts.get(), stream.in_call.get());
+        assert_eq!(posting_received(&link), None);
+        assert_eq!(stream.posted_read(), PostedRead::Pending, "CONTROL");
+        assert_eq!(reads(), (1, 0));
+        for turn in 0..3 {
+            let closing = link.close_turn(turn);
+            assert!(matches!(closing, CloseTurn::Reads { .. }), "{closing:?}");
+            assert_eq!(reads(), (1, 0), "the close's turn {turn} reads nothing");
+            assert_eq!(stream.posted_read(), PostedRead::Pending);
+            assert_eq!(posting_received(&link), None, "the peer sent nothing");
+            assert_eq!(reads(), (1, 0), "the reader's look posts no second read");
+        }
+        stream.ended.set(true);
+        assert!(matches!(link.close_turn(3), CloseTurn::Reads { .. }));
+        assert_eq!(link.lost(), None, "the peer's end is its reader's to read");
+        assert_eq!(link.read_out_turn(3, false), CloseTurn::Ended);
+        assert_eq!(reads(), (1, 1), "the reader read the peer's end");
+        assert_eq!(link.lost(), Some(LostCause::ClosedHere));
+        assert_eq!(
+            stream.moved_under.get(),
+            0,
+            "every look handed its own room"
         );
     }
 

@@ -110,11 +110,11 @@ reader. The path of a receive gains no atomic. The marks' packets are bounded al
 
 ## 7. How it is shown
 
-- With no kernel: the table of section 5 whole; a close beside a receive that makes no read of the
-  socket, a reader's turn and a link's drop that read the peer out, and a reader past its due; every
+- With no kernel: the table of section 5 whole; a close beside a receive, and one beside a read
+  posted into the link's buffer, that make no read of the socket, a reader's turn and a link's drop that read the peer out, and a reader past its due; every
   order of a close and a stand-up, in the model checker beside `engine/seat.rs`; a program that uses a
   right twice, which does not compile.
-- On Windows, one bounded run: 4 closes one after another, each over a listener and a connection's two
-  ends, one port and one thread, at most 200 looks of the reader and one receive standing on the
-  socket. No loop waits for a race, a flag a panic sets too ends the thread, and the run stops at the
-  first second reach of a receive, which is refused before Winsock is called.
+- On Windows, no test sets a close beside a reader on two threads: which of the two comes first would
+  be the host's to say. The turns of both are ordered by the tests above, and a close holds no right to
+  a read. In every Windows test a second reach of a socket's receive beside a first is refused before
+  Winsock is called (`posted::reads_under_way`), and the read or the wait that made it fails.
