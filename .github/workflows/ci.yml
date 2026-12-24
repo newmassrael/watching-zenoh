@@ -4168,16 +4168,11 @@ jobs:
         # R311y760 (carry N65) — the sibling of Layer Ewire against the OTHER
         # reference implementation. Ewire closed the self-authored-fixture hole
         # for zenoh-pico and explicitly not for stock zenoh: the roles swap, so
-        # the foreign half here is what a ROUTER writes. R311y761 corrected the
-        # first run's report: the direction labels were swapped, zenohd sent
-        # [Init, Open], and the three Frames were wz's own.
+        # the foreign half here is what a ROUTER writes. Whole sessions with it are
+        # read from recorded wires, which need no zenohd
+        # (tests/it/files/recorded_zenohd_sessions.rs).
         #
-        # R311y762 added the leg where the router HAS something to route, and
-        # R311y764 (carry N68) opens the Frames it sends there: the lane now
-        # grades the record layer against a real router, not just the transport
-        # envelope. Idle leg `[]`, routing leg `["Push", "Push"]`.
-        #
-        # R311y902 (open-debt item 396) adds a third leg on the same oracles:
+        # R311y902 (open-debt item 396) is a leg on the same oracles:
         # the AUTH chain, captured between a stock `z_get` carrying
         # `transport/auth/usrpwd/{user,password}` and a zenohd holding the
         # matching dictionary. It is a SEPARATE capture from the leg below

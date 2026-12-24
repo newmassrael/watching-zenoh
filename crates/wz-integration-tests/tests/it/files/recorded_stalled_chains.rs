@@ -42,10 +42,7 @@ use wz_integration_tests::fragment_ext::{
     chain_started_after_empty_batch, drop_reader_alive_on, ext_marked_batches, EXT_ID_DROP,
     EXT_ID_FIRST,
 };
-use wz_integration_tests::wire_tap::Side;
-
-/// The port the captures write the router at.
-const ROUTER_PORT: u16 = 7447;
+use wz_integration_tests::wire_tap::{recorded_wire, Side};
 
 /// One recorded wire.
 struct Wire {
@@ -57,26 +54,10 @@ struct Wire {
 
 impl Wire {
     fn read(path: &'static str) -> Self {
-        /// Ethernet, IPv4 and TCP, each without options, as the recorder writes them.
-        const HEADERS: usize = 14 + 20 + 20;
         let bytes = std::fs::read(wz_codegen_build::data(path)).expect("the capture is read");
-        let file = wz_capture::pcap::parse(&bytes).expect("the capture reads as a pcap");
-        let segments = file
-            .packets
-            .iter()
-            .map(|packet| {
-                let from = u16::from_be_bytes([packet.data[34], packet.data[35]]);
-                let side = if from == ROUTER_PORT {
-                    Side::FromListener
-                } else {
-                    Side::FromDialer
-                };
-                (side, packet.data[HEADERS..].to_vec())
-            })
-            .collect();
         let dissection = Dissection::from_pcap(&bytes).expect("the capture dissects");
         Wire {
-            segments,
+            segments: recorded_wire(&bytes),
             census: wz_capture::census_json::census_json(&dissection),
         }
     }

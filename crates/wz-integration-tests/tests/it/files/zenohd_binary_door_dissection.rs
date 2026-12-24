@@ -26,8 +26,8 @@
 //!
 //! ## Why EXISTENCE is not the grade, and this file's sibling says so
 //!
-//! `zenohd_wire_dissection.rs` records its own limit in one line —
-//! "Existence is asserted, never an offset" — and existence is exactly the
+//! `recorded_zenohd_sessions.rs` asserts which messages were read, never at what
+//! offset, and existence is exactly the
 //! grade that cannot fail here. A door that reported a plausible-looking wrong
 //! offset still produces records, and every count still moves with the
 //! handshake. The consuming surface's list stands on `offset`, `length` and
@@ -134,8 +134,8 @@ const PUBLISH_KEYEXPR: &str = "demo/binary-door";
 /// What PICO publishes into the router, and what wz subscribes to. This is what
 /// puts a RECORD layer on the ROUTER's half of the capture: without it a stock
 /// zenohd sends an idle face nothing past `[Init, Open]`, and the genuine half
-/// this leg exists to grade would be the handshake alone (the finding
-/// `zenohd_wire_dissection.rs` records as its own R311y764 correction).
+/// this leg exists to grade would be the handshake alone
+/// (`recorded_zenohd_sessions.rs` holds that silence).
 const PICO_KEYEXPR: &str = "demo/binary-door-from-pico";
 const SUB_KEYEXPR: &str = "demo/**";
 /// The value pico's `z_pub` example publishes, prefixed by its own `"[%4d] "`
@@ -661,7 +661,7 @@ fn the_zenohd_binary_doors_offsets_survive_a_single_byte_damage_sweep() {
 
     for seg in 0..capture.recording.len() {
         // The ROUTER's half: the genuine bytes, and the same half
-        // `zenohd_wire_dissection.rs` sweeps.
+        // `recorded_zenohd_sessions.rs` sweeps.
         if capture.recording[seg].0 != Side::FromListener {
             continue;
         }

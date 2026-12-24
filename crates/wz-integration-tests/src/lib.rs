@@ -10914,6 +10914,47 @@ pub mod wire_tap {
         packets
     }
 
+    /// The second an anonymised capture starts at (`scripts/lib/capture_anonymise.py`,
+    /// `REBASE_EPOCH`).
+    const RECORDED_EPOCH: u32 = 1_767_225_600;
+
+    /// The port a recorded wire is written with for the side that dialled. The real one is
+    /// ephemeral, as is a listener's on a port the kernel chose.
+    pub const RECORDED_DIALER_PORT: u16 = 40_000;
+
+    /// The port a recorded wire is written with for the side that listened.
+    pub const RECORDED_LISTENER_PORT: u16 = 7447;
+
+    /// The capture file of a wire a recorder drove (`captures/upstream/`), one packet a
+    /// segment. The addresses are loopback's, so with the anonymiser's epoch the file is one
+    /// the anonymiser leaves as it is.
+    pub fn recorded_capture(wire: &[(Side, Vec<u8>)]) -> Vec<u8> {
+        let packets = synthesise_packets(wire, RECORDED_DIALER_PORT, RECORDED_LISTENER_PORT);
+        let rows: Vec<(u32, u32, &[u8])> = packets
+            .iter()
+            .map(|(_, at, frame)| (RECORDED_EPOCH, *at, frame.as_slice()))
+            .collect();
+        wz_capture::pcap::write(wz_capture::link::LINKTYPE_ETHERNET, &rows)
+    }
+
+    /// The wire of a file [`recorded_capture`] wrote: what each side sent, in order.
+    pub fn recorded_wire(capture: &[u8]) -> Vec<(Side, Vec<u8>)> {
+        /// Ethernet, IPv4 and TCP, each without options, as [`tcp_packet`] writes them.
+        const HEADERS: usize = 14 + 20 + 20;
+        let file = wz_capture::pcap::parse(capture).expect("the capture reads as a pcap");
+        file.packets
+            .iter()
+            .map(|packet| {
+                let side = match u16::from_be_bytes([packet.data[34], packet.data[35]]) {
+                    RECORDED_DIALER_PORT => Side::FromDialer,
+                    RECORDED_LISTENER_PORT => Side::FromListener,
+                    port => panic!("a recorded wire has two ports, and {port} is neither"),
+                };
+                (side, packet.data[HEADERS..].to_vec())
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -10927,11 +10968,9 @@ pub mod wire_tap {
         /// changed the sweep's INPUT: a flipped byte now breaks a checksum as
         /// well as a field, so a position can move from "the decoder objected"
         /// to "the capture never parsed". Nobody re-measured the split. And the
-        /// only consumer is `zenohd_wire_dissection.rs`, which asserts
-        /// `swept > 0` and `yielded_err > 0` — so a move between the other
-        /// buckets keeps every assertion green — and it is `#[ignore]`d behind
-        /// a real zenohd, so the unmeasured classification sat behind an
-        /// interop lane.
+        /// only consumer is `recorded_zenohd_sessions.rs`, which asserts
+        /// `yielded_err > 0`, so a move between the other buckets keeps every
+        /// assertion there green.
         ///
         /// This test answers both. The recording is CRAFTED rather than
         /// captured, from `wz-session-wire-fixtures`' own Init/Open bytes, so
@@ -11059,6 +11098,20 @@ pub mod wire_tap {
             direction_lost: 3,
             still_clean: 11,
         };
+
+        /// A recorded wire reads back as it was written, both sides and an empty segment
+        /// included. Turned red by a header length or a port that the writer and the reader
+        /// take differently.
+        #[test]
+        fn a_recorded_capture_reads_back_as_the_wire_it_was_written_from() {
+            let wire = vec![
+                (Side::FromDialer, b"from the dialer".to_vec()),
+                (Side::FromListener, vec![0, 0]),
+                (Side::FromListener, Vec::new()),
+                (Side::FromDialer, vec![7; 300]),
+            ];
+            assert_eq!(recorded_wire(&recorded_capture(&wire)), wire);
+        }
 
         /// R311y888 (open-debt item 363) — THE PCAP THIS MODULE SYNTHESISES IS
         /// CHECKSUM-CLEAN, in both directions.

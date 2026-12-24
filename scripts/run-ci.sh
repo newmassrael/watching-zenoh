@@ -20626,34 +20626,16 @@ layer_c1ob_offline_build_entry() {
 # separate encoders and the roles swap, so the pico capture's foreign half is a
 # CLIENT's and this one's is a ROUTER's.
 #
-# R311y761 CORRECTED what this lane's first run was reported to have found. The
-# labels were written down rather than derived from the flow key, and they were
-# swapped: zenohd sent `[Init, Open]` and the three Frames were wz's own.
-#
-# R311y762 (carry N67) adds the leg that DOES reach router-originated messages,
-# and the two are each other's control: they differ in exactly one thing, whether
-# the router has anything to route. Leg 1's wz declares nothing and zenohd sends
-# `[Init, Open]`; leg 2's wz declares a subscription while a SECOND wz publishes
-# straight at zenohd, off the tap, and zenohd sends `[Init, Open, Frame, Frame]`.
-# The publisher's own bytes never touch the recording, so those Frames are the
-# router's. Its first failure was `session open failed: Terminal` -- the demo
-# carries a HARDCODED zid, so the second instance needs `--zid`.
-#
-# R311y764 (carry N68) opens those Frames. Counting containers said a router
-# spoke and nothing about what it said, so both legs now decode the record batch
-# inside every Frame on zenohd's half: the idle leg measures `[]` and the routing
-# leg `["Push", "Push"]`. That pair is the control at the record layer -- the
-# routing leg's Push is only evidence of routing because the idle leg is silent.
-#
 # SEPARATE LANE rather than a leg of Ewire because the prerequisite differs: this
 # needs `zenohd`, that needs the pico CLI, and folding them would make either
 # missing binary skip both.
 #
-# Falsification MEASURED: bypassing the tap (dialling zenohd directly) reds with
-# `the tap never saw both directions` -- the session succeeds either way and only
-# the recording tells them apart.
+# What a whole session with a zenohd reads as needs no zenohd to judge: it is read from
+# recorded wires (tests/it/files/recorded_zenohd_sessions.rs), where Layer C1 runs. The
+# witnesses here are the ones whose capture this lane still takes.
+#
 # R2049 — the wall clock every witness in this layer runs under. Named once so
-# the five legs cannot drift apart, and generous on purpose: these tests finish
+# the legs cannot drift apart, and generous on purpose: these tests finish
 # in well under a second, so this can only fire on a HANG. Overridable for a
 # slow machine; a value this large is not a performance budget and must not be
 # read as one.
@@ -20674,29 +20656,9 @@ layer_ewirez_zenohd_wire_dissection() {
     }
     _runci_legs_open Ewirez || return 1
     _runci_leg demo -- _ewirez_cargo build -p wz-ap-demo --quiet
-    # R2277 (open-debt item 613) — THE VOCABULARY PARTITION, and it runs BEFORE
-    # the zenohd guard because it needs no zenohd. The three witnesses below pin
-    # the exact set of message names each leg puts on the wire; this one asserts
-    # those pins are a subset of `MESSAGE_R5` and that they PARTITION it against
-    # a table of the words this TCP unicast tap cannot carry. A word in neither
-    # half is unclassified, which is not a pass.
-    #
-    # Its own leg, not folded into the `--ignored` one below, where this test
-    # is filtered out: without it no lane would run the test, and on a
-    # developer's box without zenohd the whole lane declines, taking the one
-    # check that did not need it.
-    wz_test_args wz-integration-tests zenohd_wire_dissection the_names_this_witness_reports_are_the_declared_vocabulary
-    _runci_leg vocabulary-partition -- _runci_guarded_test "Ewirez vocabulary partition" \
-        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" \
- --quiet
     if [[ ! -x "$zenohd" ]]; then
         _runci_leg zenohd -- _zenohd_fixture_lacks "zenohd ($zenohd)"
     else
-        # Round 2020 (item 271) — THREE, not two. The third is
-        # `the_interest_plane_reads_a_real_zenohd_session`: the interop lanes
-        # existed and not one of them read a capture with the INTEREST plane, so
-        # every fixture that plane had ever seen was built by this tree's own
-        # encoders.
         # R2049 — every witness in this lane runs under a WALL CLOCK, and the reason
         # was paid for locally rather than reasoned about. A libtest binary has no
         # per-test timeout, and these tests spawn foreign processes and block on
@@ -20707,15 +20669,9 @@ layer_ewirez_zenohd_wire_dissection() {
         # — the same idiom the QEMU runner beside it has used since R311y14. These
         # tests complete in under a second, so the ceiling is ~200x headroom and can
         # only fire on a hang.
-        wz_test_args wz-integration-tests zenohd_wire_dissection
-        _runci_leg stock-zenohd-dissection --after demo -- _ewirez_then_say \
-            "  Ewirez: the analyzer parsed a real zenohd session, idle and routing" \
-            _runci_guarded_test "Ewirez stock-zenohd dissection" \
-            timeout "$EWIREZ_WITNESS_BUDGET" cargo test -p wz-integration-tests \
-            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
 
-        # R311y900 (open-debt item 406) — the EXTENSION BODY leg. The two witnesses
-        # above stop at the message: they establish that every message a real
+        # R311y900 (open-debt item 406) — the EXTENSION BODY leg. The recorded
+        # sessions stop at the message: they establish that every message a real
         # zenohd wrote PARSES, and say nothing about what any FIELD inside one was
         # read as. The Z64 extension-body walkers (`qos`, `target`,
         # `queryable_info`, `node_id`, `patch`, `budget`) had been judged by a

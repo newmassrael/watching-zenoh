@@ -106,3 +106,39 @@ release that writes the marker is only seen by a new recording. The recorder
 writes a capture only if the wire is the one its name says, and writes it as the
 anonymiser leaves a file. How many fragments leave before the hold is taken
 varies, so the counts of the test and of the table above are the new file's.
+
+## `zenoh-1-10-2-session-publishing.pcap`, `-subscribing.pcap` and `-routed.pcap`
+
+Read by `crates/wz-integration-tests/tests/it/files/recorded_zenohd_sessions.rs`.
+
+Three whole sessions between a wz client, which dials, and one stock zenohd 1.10.2.
+
+| | |
+|---|---|
+| link type | 1 (`LINKTYPE_ETHERNET`); the segments are what the relay between the two read, each in a TCP packet of its own from `127.0.0.1:40000` (wz) or `:7447` (the router), 1 us apart, so the times say the order and nothing else |
+| publishing | 7 packets: the handshake, three Puts to `demo/tapped`, which nobody subscribed to, in two Frames, and the router's first KeepAlive |
+| subscribing | 7 packets: the handshake, the prefix `demo` and the subscriber `demo/**` in a Declare each, and the router's first KeepAlive |
+| routed | 10 packets: as subscribing, then the three Puts a second wz client made to `demo/routed`, which the router forwards in two Frames, and a KeepAlive of each side |
+| taken | 2026-12-25 |
+
+The router writes a KeepAlive once it said nothing for a whole keep-alive interval,
+so a capture that ends at its first one holds all it had to say, however fast the
+host was.
+
+### What they hold
+
+A router with nothing to route says no more than its handshake, a subscription is
+the one interest of its session, and what the router routed reads as it was
+published. Between them the three hold every message name a TCP session of these
+kinds carries; the test gives the reason for each name they do not.
+
+### Taking them again
+
+```sh
+cargo run -p wz-integration-tests --example record_zenohd_sessions
+```
+
+on a host with the pinned zenohd (`scripts/build-zenohd.sh`), and when the pin
+moves. The recorder writes a capture only if the wire is the one its name says, and
+writes it as the anonymiser leaves a file. How the Puts are batched into Frames
+varies, so the sequences of the test and of the table above are the new file's.
