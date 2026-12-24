@@ -1,0 +1,12 @@
+title = "a lent Push's sample is written once, where it is read"
+design = "docs/size/steps/rx-session.md"
+section = "2.16"
+status = "branch"
+branch = "rxs-sample-1224"
+change = "Id89eac49d052a21dabd99da284e11f035dd3aa3f"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on instructions (note 2.16). Not measured yet.
+deletes = ["the pair of a sample and its plan, and the two maps that made and unmade it"]
+after = ["rxs-E"]

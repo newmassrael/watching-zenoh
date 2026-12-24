@@ -817,18 +817,20 @@ takes the place of both of 2.13's.
 
 The step was counted at -850 off the bodies and took 516.
 
-**What is left, and who takes it.** The estimates are not results. "Code lines" is the number of lines of 64
-bytes a message no longer touches; a step that takes instructions and leaves its lines is seen by it.
+**What is left, and who takes it.** The estimates are not results.
 
-| step | 8 B | 64 B | 1,024 B | code lines | |
-|---|---:|---:|---:|---|---|
-| rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | not counted | estimate |
-| rxs-R (2.10), on top of rxs-L1 | -29 | -29 | -132 | not counted | estimate |
-| `read_direct`, now 381 with what is folded in it | not read | | | it touches 34 | the largest new body |
-| `step_at`, now 302 | not read | | | not counted | the door's look |
+| step | 8 B | 64 B | 1,024 B | |
+|---|---:|---:|---:|---|
+| rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | estimate |
+| rxs-R (2.10), on top of rxs-L1 | -29 | -29 | -132 | estimate |
+| rxs-S (2.16) | -82 | -82 | -82 | what main's `sample_of` added, measured |
+| `read_direct`, now 381 with what is folded in it | not read | | | the largest new body |
+| `step_at`, now 302 | not read | | | the door's look |
 
-The cell is won when a message takes no more instructions than the target, touches at most 215 code lines, and
-its L1 misses are fewer over twenty layouts and with both linkers.
+The cell is won when a message takes no more instructions than the target and its L1 misses, 215 at most, are fewer
+over twenty layouts and with both linkers. No step is made for the lines it touches alone: d9 counted 292
+code lines a message here and 284 in the target. What differs is how many are read again, 89% against 76%,
+and why is not known.
 
 **The one look.** `stands_quiet` answers one of three: nothing came; input came on marked links and all else
 stands; look. In the second everything a look would read was read, so the step sits, checks that the kept
@@ -877,6 +879,22 @@ Read off the source, not off a listing:
 
 Whether these two give back all of the 27.6 and the 256 bytes is to be measured. A step that finds nothing must
 cost no more than on main before the replacement is done.
+
+### 2.16 A lent sample is written once (rxs-S)
+
+Since main's `4c6f5c796b6` the body that reads a lent Push's sample, `sample_of`, is called apart from
+`hand_lent_push_held`, and a message costs 82 more: its own body 92, the caller 40 less, `memcpy` 30 more.
+The copies are of the whole sample: the body gave it to a map that paired it with the key's plan, and a second map
+took the pair apart into the answer.
+
+| now | the change |
+|---|---|
+| `sample_of` answers an `Option`, wrapped and paired by each of its three callers | it answers the caller's own type, written where the caller's caller reads it |
+| the plan travels beside the sample | it is written to its place before the sample is made |
+| the self-echo is judged on the sample made | it is judged on the source read, before the sample |
+| the range of a shared frame is named by a map in every build | only in a build that shares frames |
+
+Not measured yet.
 
 ## 3. Axis 1: the read of the link
 
