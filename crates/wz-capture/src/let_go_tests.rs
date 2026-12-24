@@ -198,6 +198,20 @@ fn the_oldest_bodies_go_and_are_counted() {
     }
 }
 
+/// One body gone is a loss, with no other beside it.
+#[test]
+fn a_single_body_let_go_of_is_a_drop() {
+    let mut tap = Tap::new(Link::Udp, Some(CEILING));
+    for _ in 0..3 {
+        tap.next();
+    }
+    assert!(!tap.wire.d.drops().any(), "the ceiling holds three");
+    tap.next();
+    let drops = tap.wire.d.drops();
+    assert_eq!((drops.bodies, drops.stream_bytes, drops.frames), (1, 0, 0));
+    assert!(drops.any());
+}
+
 /// A word said while the body was here is the row's word: it is not taken back
 /// when the body goes, not even by planes that have to begin again. The first
 /// selector to ask after it went reads `undecided`, and says why.

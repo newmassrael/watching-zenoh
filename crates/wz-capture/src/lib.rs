@@ -2218,7 +2218,7 @@ std::thread_local! {
 }
 
 /// What `read` finds when every body let go of reads as `filler`.
-#[cfg(test)]
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 pub(crate) fn with_filler<T>(filler: u8, read: impl FnOnce() -> T) -> T {
     let before = FILLER.replace(filler);
     let found = read();

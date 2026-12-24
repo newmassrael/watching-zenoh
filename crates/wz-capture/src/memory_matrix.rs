@@ -1153,7 +1153,8 @@ fn the_byte_ceiling_bounds_every_body_the_rows_can_read() {
             });
             sample(&run, Expect::List(is_stream))
         };
-        drop(read(1));
+        // The first reading allocates what the process keeps for later ones.
+        let _ = read(1);
         let (small, large) = (read(12), read(24));
         assert!(
             large.rows > small.rows && small.populated,
