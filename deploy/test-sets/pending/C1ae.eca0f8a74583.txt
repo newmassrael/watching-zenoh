@@ -1,0 +1,17 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Pended from hosted run 51136218795 (ci.yml, workflow_dispatch) at 7d37a7fe347edb7f820cd631191c40f5ea3f98a8.
+
+"C1ae compression :: wz-session-core|src/lib.rs|compression::tests::a_payload_compression_would_grow_ships_uncompressed" = ""
+"C1ae compression :: wz-session-core|src/lib.rs|compression::tests::compressible_payload_round_trips_with_the_bit_set" = ""
+"C1ae compression :: wz-session-core|src/lib.rs|compression::tests::empty_wire_is_rejected" = ""
+"C1ae compression :: wz-session-core|src/lib.rs|compression::tests::every_batch_written_here_is_the_batch_the_document_reads" = ""
+"C1ae compression :: wz-session-core|src/lib.rs|compression::tests::incompressible_payload_ships_raw_with_the_bit_clear" = ""
+"C1ae compression :: wz-session-core|src/lib.rs|compression::tests::over_bound_decompression_is_rejected" = ""
+"C1ae compression :: wz-session-core|src/lib.rs|extcompression::tests::compression_ext_header_is_unit_id_six" = ""
+"C1ae compression :: wz-session-core|src/lib.rs|extcompression::tests::peer_offer_detected_and_not_confused_with_neighbour" = ""
+"C1ae compression_e2e :: wz-runtime-tokio|tests/it/main.rs|files::compression_e2e::compression_negotiates_and_delivers_put_over_real_tcp" = ""
+"C1ae compression_e2e :: wz-runtime-tokio|tests/it/main.rs|files::compression_e2e::compression_put_rides_a_batch_header_not_a_bare_frame" = ""
+"C1ae compression_e2e :: wz-runtime-tokio|tests/it/main.rs|files::compression_e2e::the_compression_offer_sits_in_upstreams_init_encode_order" = ""

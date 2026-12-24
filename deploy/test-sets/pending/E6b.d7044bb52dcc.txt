@@ -1,0 +1,10 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Pended from hosted run 51136218795 (ci.yml, workflow_dispatch) at 7d37a7fe347edb7f820cd631191c40f5ea3f98a8.
+
+"E6b adminspace-to-pico-zget :: wz-integration-tests|tests/it/main.rs|files::wz_peer_adminspace_to_pico_zget::wz_peer_adminspace_decoded_by_pico_z_get" = ""
+"E6b introspection :: wz-integration-tests|tests/it/main.rs|files::wz_peer_adminspace_introspection::wz_peer_admin_client_declared_subscriber_lands_in_the_clients_bucket" = ""
+"E6b introspection :: wz-integration-tests|tests/it/main.rs|files::wz_peer_adminspace_introspection::wz_peer_admin_subscriber_introspection_over_the_wire" = ""
+"E6b locator-render-to-pico-zget :: wz-integration-tests|tests/it/main.rs|files::wz_peer_locator_render_to_pico_zget::wz_peer_locator_render_decoded_by_pico_z_get" = ""

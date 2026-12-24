@@ -1,0 +1,16 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Pended from hosted run 51136218795 (ci.yml, workflow_dispatch) at 7d37a7fe347edb7f820cd631191c40f5ea3f98a8.
+
+"E8t arm wz_router_hat_absorbs_an_upstream_timestamp_inside_the_drift_bound :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub::wz_router_hat_absorbs_an_upstream_timestamp_inside_the_drift_bound" = ""
+"E8t arm wz_router_hat_replaces_an_upstream_timestamp_beyond_the_drift_bound :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub::wz_router_hat_replaces_an_upstream_timestamp_beyond_the_drift_bound" = ""
+"E8t arm wz_router_hat_told_to_drop_future_timestamps_delivers_nothing :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub::wz_router_hat_told_to_drop_future_timestamps_delivers_nothing" = ""
+"E8t drop-future-timestamp from a config file :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub_from_a_config_file::wz_router_hat_given_a_config_file_stating_drop_false_restamps_a_future_timestamp" = ""
+"E8t drop-future-timestamp from a config file :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub_from_a_config_file::wz_router_hat_given_a_config_file_that_drops_future_timestamps_delivers_nothing" = ""
+"E8t drop-future-timestamp from a config file :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub_from_a_config_file::wz_router_hat_given_a_config_file_without_the_drop_key_restamps_a_future_timestamp" = ""
+"E8t stamps a bare pico put :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub::wz_router_hat_hlc_stamps_a_bare_pico_put_for_pico_zsub_attachment" = ""
+"E8t stamps a bare put :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub::wz_router_hat_hlc_stamps_a_bare_put_for_pico_zsub_attachment" = ""
+"E8t told not to timestamp :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub::wz_router_hat_told_not_to_timestamp_relays_a_bare_put_unstamped" = ""
+"E8t without time-hlc :: wz-integration-tests|tests/it/main.rs|files::wz_router_hlc_stamp_to_pico_zsub::wz_router_hat_without_time_hlc_relays_a_bare_put_unstamped" = ""

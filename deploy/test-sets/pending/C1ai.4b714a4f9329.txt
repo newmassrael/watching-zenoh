@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Pended from hosted run 51136218795 (ci.yml, workflow_dispatch) at 7d37a7fe347edb7f820cd631191c40f5ea3f98a8.
+
+"C1ai effective_history :: wz-runtime-tokio|src/lib.rs|session::liveliness::effective_history_tests::effective_history_honors_the_feature_gate" = ""

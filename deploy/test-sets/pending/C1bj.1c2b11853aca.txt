@@ -1,0 +1,17 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Pended from hosted run 51136218795 (ci.yml, workflow_dispatch) at 7d37a7fe347edb7f820cd631191c40f5ea3f98a8.
+
+"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_attachment_when_feature_off" = ""
+"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_encoding_when_feature_off" = ""
+"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_qos_when_feature_off" = ""
+"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_source_info_when_feature_off" = ""
+"C1bj loopback drops none :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_timestamp_when_feature_off" = ""
+"C1bj loopback drops pubsub-encoding.pubsub-source-info.pubsub-attachment.pubsub-qos :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_timestamp_when_feature_off" = ""
+"C1bj loopback drops pubsub-timestamp.pubsub-encoding.pubsub-attachment.pubsub-qos :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_source_info_when_feature_off" = ""
+"C1bj loopback drops pubsub-timestamp.pubsub-encoding.pubsub-source-info.pubsub-attachment :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_qos_when_feature_off" = ""
+"C1bj loopback drops pubsub-timestamp.pubsub-encoding.pubsub-source-info.pubsub-qos :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_attachment_when_feature_off" = ""
+"C1bj loopback drops pubsub-timestamp.pubsub-source-info.pubsub-attachment.pubsub-qos :: wz-runtime-tokio|src/lib.rs|session::tests::loopback_drops_encoding_when_feature_off" = ""
+"C1bj push metadata drops qos none :: wz-runtime-tokio|src/lib.rs|session::tests::push_metadata_drops_qos_when_feature_off" = ""

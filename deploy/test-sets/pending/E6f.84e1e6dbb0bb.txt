@@ -1,0 +1,10 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Pended from hosted run 51136218795 (ci.yml, workflow_dispatch) at 7d37a7fe347edb7f820cd631191c40f5ea3f98a8.
+
+"E6f wz-peer-adminspace-metrics-to-pico-zget :: wz-integration-tests|tests/it/main.rs|files::wz_peer_adminspace_metrics_to_pico_zget::wz_peer_adminspace_metrics_decoded_by_pico_z_get" = ""
+"Layer E6f (the peer's node registry) :: wz-integration-tests|tests/it/main.rs|files::wz_peer_serves_its_node_stats_registry::wz_peer_serves_its_node_stats_registry_to_a_session_client" = ""
+"Layer E6f (the peer's resource snapshot) :: wz-integration-tests|tests/it/main.rs|files::wz_peer_serves_its_resource_snapshot::wz_peer_answers_no_snapshot_when_admin_read_is_denied" = ""
+"Layer E6f (the peer's resource snapshot) :: wz-integration-tests|tests/it/main.rs|files::wz_peer_serves_its_resource_snapshot::wz_peer_serves_its_resource_snapshot_to_a_session_client" = ""

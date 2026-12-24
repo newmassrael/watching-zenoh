@@ -1,0 +1,11 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Pended from hosted run 51136218795 (ci.yml, workflow_dispatch) at 7d37a7fe347edb7f820cd631191c40f5ea3f98a8.
+
+"E7b2 wz_router_hat_config_key_delete_restores_the_default_over_the_wire :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_connect_reconcile::wz_router_hat_config_key_delete_restores_the_default_over_the_wire" = ""
+"E7b2 wz_router_hat_config_key_write_applies_a_link_weight_over_the_wire :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_connect_reconcile::wz_router_hat_config_key_write_applies_a_link_weight_over_the_wire" = ""
+"E7b2 wz_router_hat_config_key_write_is_denied_without_the_write_permit :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_connect_reconcile::wz_router_hat_config_key_write_is_denied_without_the_write_permit" = ""
+"E7b2 wz_router_hat_connect_add_is_denied_without_the_write_permit :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_connect_reconcile::wz_router_hat_connect_add_is_denied_without_the_write_permit" = ""
+"E7b2 wz_router_hat_connect_add_over_the_wire_dials_the_new_endpoint :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_connect_reconcile::wz_router_hat_connect_add_over_the_wire_dials_the_new_endpoint" = ""

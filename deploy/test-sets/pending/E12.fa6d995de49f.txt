@@ -1,0 +1,12 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Pended from hosted run 51136218795 (ci.yml, workflow_dispatch) at 7d37a7fe347edb7f820cd631191c40f5ea3f98a8.
+
+"E12 adminspace apfull_adminspace_plane_decoded_by_a_real_pico_z_get :: wz-integration-tests|tests/it/main.rs|files::apfull_adminspace_pico_interop::apfull_adminspace_plane_decoded_by_a_real_pico_z_get" = ""
+"E12 adminspace apfull_adminspace_read_gate_denies_every_leg_to_a_real_pico_z_get :: wz-integration-tests|tests/it/main.rs|files::apfull_adminspace_pico_interop::apfull_adminspace_read_gate_denies_every_leg_to_a_real_pico_z_get" = ""
+"E12 adminspace apfull_adminspace_write_applied_and_observed_by_a_real_pico :: wz-integration-tests|tests/it/main.rs|files::apfull_adminspace_pico_interop::apfull_adminspace_write_applied_and_observed_by_a_real_pico" = ""
+"E12 adminspace apfull_adminspace_write_gate_refuses_an_unpermitted_pico_put :: wz-integration-tests|tests/it/main.rs|files::apfull_adminspace_pico_interop::apfull_adminspace_write_gate_refuses_an_unpermitted_pico_put" = ""
+"E12 adminspace apfull_router_hat_linkstate_decoded_by_a_real_pico_z_get :: wz-integration-tests|tests/it/main.rs|files::apfull_adminspace_pico_interop::apfull_router_hat_linkstate_decoded_by_a_real_pico_z_get" = ""
+"E12 adminspace apfull_storage_host_hotreload_state_flip_seen_by_a_real_pico :: wz-integration-tests|tests/it/main.rs|files::apfull_adminspace_pico_interop::apfull_storage_host_hotreload_state_flip_seen_by_a_real_pico" = ""
