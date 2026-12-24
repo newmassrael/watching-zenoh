@@ -287,8 +287,8 @@ not kept by hand.
    (in a sandbox by `unshare`, a mount namespace with it for the stack's `/sys`; otherwise as
    from anywhere). A lane with a guarded leg asks `userns-netns` (`runci_plan.py`).
    Measured, by name in the base stack before it was the default: the 18 files' tests pass there
-   but `open_scouts_for_a_locator` (a scout with no route to its group failed at once, inside its
-   budget), which now enters `multicast-loopback`, and nine of `wz_reads_a_stock_zenohd_config`
+   but the pico ABI's open that scouts (a scout with no route to its group failed at once, inside
+   its budget), which has since moved to a scouting group of the test's, and nine of `wz_reads_a_stock_zenohd_config`
    and `apfull_router_reconcile_pico_interop`, which failed on the ambient `wz-ap-demo` build's
    features before they reached the network, so the base stack has not judged them yet; a group pinned to `lo` (`#iface=lo`, an
    interface address of 127.0.0.1) is carried by the stack's own `lo`, so those tests need no door.
