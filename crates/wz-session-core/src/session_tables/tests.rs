@@ -15612,7 +15612,7 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
     let key = tables.subscribers().get(sub.handle).unwrap().key();
     assert_eq!(tables.wire_of(key).mapping, declared.id);
     // A tell no peer took holds it back again.
-    tables.untell_keyexpr(declared.handle);
+    tables.untell_keyexprs(&[Some(declared.handle), None]);
     assert_eq!(stage_of(&tables, &declared), KeyexprStage::Local);
     assert!(tables.retract_keyexpr(declared.handle).is_none());
     assert_eq!(
@@ -15626,6 +15626,40 @@ fn a_declaration_held_back_names_no_key_until_its_first_entity_tells_it() {
     let told = upstream.declare_keyexpr("demo/k").unwrap();
     assert_eq!(stage_of(&upstream, &told), KeyexprStage::OnWire);
     assert_eq!(upstream.tell_keyexpr(told.handle), None);
+}
+
+/// A key's declaration held back until a later telling is moved to the wire by the next entity on
+/// it, once, whatever `declared-key-announce` says, and by the program's own hold of it where the
+/// session tells a key as it is declared alone. Turned red by a move that takes every declaration
+/// of an `at-declare` session for told (`SessionTables::tell_keyexpr`), or a program's hold that
+/// moves one with no entity on it (`SessionTables::tell_held_keyexpr`).
+#[test]
+fn a_key_held_back_is_moved_by_the_next_that_names_it_under_either_rule() {
+    use crate::policy::{DeclaredKeyAnnounce, DeclaredKeyRetire};
+    for announce in [
+        DeclaredKeyAnnounce::AtDeclare,
+        DeclaredKeyAnnounce::AtFirstEntity,
+    ] {
+        let mut tables = ruled(announce, DeclaredKeyRetire::AtUndeclare);
+        let declared = tables.declare_keyexpr("demo/k").unwrap();
+        tables.untell_keyexprs(&[None, Some(declared.handle)]);
+        assert_eq!(stage_of(&tables, &declared), KeyexprStage::Local);
+        let at_declare = announce == DeclaredKeyAnnounce::AtDeclare;
+        assert_eq!(
+            tables.tell_held_keyexpr(declared.handle),
+            at_declare.then_some(declared.handle),
+            "{announce:?}: the program's hold"
+        );
+        tables.untell_keyexprs(&[Some(declared.handle)]);
+        assert_eq!(
+            tables.tell_keyexpr(declared.handle),
+            Some(declared.handle),
+            "{announce:?}: an entity"
+        );
+        assert_eq!(tables.tell_keyexpr(declared.handle), None, "told once");
+        assert_eq!(tables.tell_held_keyexpr(declared.handle), None);
+        assert_eq!(stage_of(&tables, &declared), KeyexprStage::OnWire);
+    }
 }
 
 /// A declaration no peer was told goes with its last holder with nothing to retract, by every way

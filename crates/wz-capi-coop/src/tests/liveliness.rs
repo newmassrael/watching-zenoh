@@ -263,26 +263,31 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
     });
 }
 
-/// The declarations and interests each frame the host `sim` records wrote carries, by kind, a
-/// frame that carries none of them left out.
+/// The declarations and interests each frame of each stream the host `sim` records wrote carries,
+/// by kind, a frame that carries none of them left out, the streams in the order they were made.
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
-fn told_by_frame(sim: &Sim) -> Vec<Vec<&'static str>> {
+fn told_by_stream(sim: &Sim) -> Vec<Vec<Vec<&'static str>>> {
     use wz_codecs::declare::DeclareVariantIn as V;
     use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
+    use wz_session_core::interest_build::interest_body;
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
     let said = |message: &NetworkMessage| match message {
-        NetworkMessage::Interest(_) => Some("interest"),
+        NetworkMessage::Interest(asks) => match interest_body(&asks.header_c_or_f) {
+            Some(_) => Some("interest"),
+            None => Some("interest-end"),
+        },
         NetworkMessage::Declare(declare) => Some(match &declare.body {
             V::CodecZenohDeclKexpr(_) => "keyexpr",
             V::CodecZenohUndeclKexpr(_) => "undeclare-keyexpr",
+            V::CodecZenohDeclSubscriber(_) => "subscriber",
             V::CodecZenohDeclToken(_) => "token",
             V::CodecZenohUndeclToken(_) => "undeclare-token",
             _ => "other",
         }),
         _ => None,
     };
-    let mut frames = Vec::new();
-    for stream in sim.recorded_writes() {
+    let told_on = |stream: Vec<u8>| {
+        let mut frames = Vec::new();
         let mut rest = stream.as_slice();
         while let Some((len, after)) = rest.split_first_chunk::<2>() {
             let (batch, next) = after.split_at(usize::from(u16::from_le_bytes(*len)));
@@ -295,39 +300,60 @@ fn told_by_frame(sim: &Sim) -> Vec<Vec<&'static str>> {
                 }
             }
         }
+        frames
+    };
+    sim.recorded_writes().into_iter().map(told_on).collect()
+}
+
+/// The frames of the one stream the host `sim` records wrote ([`told_by_stream`]).
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+fn told_by_frame(sim: &Sim) -> Vec<Vec<&'static str>> {
+    told_by_stream(sim).concat()
+}
+
+/// A frame of a build that tells an entity in one with its key's declaration, and two of one that
+/// tells each apart: `first`, then `second`.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+fn frames_of(first: &'static str, second: &'static str) -> Vec<Vec<&'static str>> {
+    if wz_session_core::session_tables::told::KEY_BESIDE {
+        vec![vec![first, second]]
+    } else {
+        vec![vec![first], vec![second]]
     }
-    frames
+}
+
+/// How an entity on a key declaration of its own, the whole key, states that key, as zenoh-pico's
+/// does.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+fn on_its_own_key() -> wz_session_core::session_tables::own_key::KeyStated {
+    wz_session_core::session_tables::own_key::KeyStated {
+        cut: wz_capi_port::OwnPrefix::Whole,
+        held: None,
+        retracts: true,
+        announced: false,
+        gated: true,
+    }
 }
 
 /// An entity made on a key of its own is told in one frame with that key's declaration, and
 /// retracted in one with the key's retraction, in the order a session that sends each apart tells
 /// them; a build that sends each apart tells them in two. A token and a liveliness subscriber,
 /// whose message is an Interest, are told alike, and so is a subscriber that asks for its history
-/// where the session knows no token it hears; one that is handed a token first asks after it, in a
-/// frame of its own. The CONTROL is the peer, which holds the token and lets go of it. Turned red
-/// by an engine that hands its link the two apart (`Beside::on`,
-/// `wz_session_control::owed::write_owed`) or in the other order, and by a history that asks
-/// apart with nothing to hand, or ahead of the token it hands (`Declarations::owes_history`).
+/// whether it is handed a token first or the session knows none it hears. The CONTROL is the peer,
+/// which holds the token and lets go of it. Turned red by an engine that hands its link the two
+/// apart (`Beside::on`, `wz_session_control::owed::write_owed`) or in the other order, and by a key
+/// told ahead of the history its ask waits for (`Session::declare_row`'s `held_back`).
 #[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
 #[test]
 fn an_entity_and_its_own_key_are_told_in_one_frame() {
     use super::sim::{SESSION_HOST, STAND_IN_AT};
     use super::{client_config, config_zid, ROUTER_ZID};
-    use wz_capi_port::OwnPrefix;
     use wz_session_core::link_restriction::EntityLinks;
-    use wz_session_core::session_tables::own_key::{KeyStated, RowAsk};
-    use wz_session_core::session_tables::told::KEY_BESIDE;
+    use wz_session_core::session_tables::own_key::RowAsk;
     use wz_session_core::session_tables::ListenerAsk;
     use wz_session_core::wire_dialect::WireDialect;
     use wz_session_core::WhatAmI;
 
-    let frames_of = |first: &'static str, second: &'static str| {
-        if KEY_BESIDE {
-            vec![vec![first, second]]
-        } else {
-            vec![vec![first], vec![second]]
-        }
-    };
     each_seed(|seed| {
         let sim = Sim::new(seed);
         sim.record_writes_from(SESSION_HOST);
@@ -353,13 +379,7 @@ fn an_entity_and_its_own_key_are_told_in_one_frame() {
             assert_eq!(frames[read..], expected, "{what}");
             read = frames.len();
         };
-        let key = KeyStated {
-            cut: OwnPrefix::Whole,
-            held: None,
-            retracts: true,
-            announced: false,
-            gated: true,
-        };
+        let key = on_its_own_key();
         let declare = |key_text: &str, ask: ListenerAsk<_>| {
             let mut ask = Some(ask);
             session
@@ -396,7 +416,7 @@ fn an_entity_and_its_own_key_are_told_in_one_frame() {
             session.undeclare_entity(watcher);
             told(
                 "a watcher ended",
-                frames_of("interest", "undeclare-keyexpr"),
+                frames_of("interest-end", "undeclare-keyexpr"),
             );
         }
         assert!(heard.lock().unwrap().is_empty(), "CONTROL: no token stands");
@@ -406,8 +426,280 @@ fn an_entity_and_its_own_key_are_told_in_one_frame() {
         assert_eq!(*heard.lock().unwrap(), [put("demo/watched")], "its history");
         told(
             "a watcher handed its history",
-            vec![vec!["keyexpr"], vec!["interest"]],
+            frames_of("keyexpr", "interest"),
         );
+    });
+}
+
+/// The world of a liveliness subscriber with history on `demo/watched`, whose callback is `call`:
+/// a session of role `whatami` that tells a key it declares as `announce` says, open to a peer at
+/// each address of `peers`, the first of which holds a token on that key. `call` is handed the
+/// session and the subscriber's row. What is answered is the session, the peers, and the frames
+/// each peer was told from the subscriber's declaration on.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+fn watched_with_history(
+    sim: &Sim,
+    whatami: wz_session_core::WhatAmI,
+    announce: wz_session_core::policy::DeclaredKeyAnnounce,
+    peers: &[std::net::SocketAddr],
+    call: impl Fn(&IpEngine, EntityRow) + Send + Sync + 'static,
+) -> (
+    super::sim::HandedSession,
+    Vec<super::sim::StandIn>,
+    Vec<Vec<Vec<&'static str>>>,
+) {
+    use super::sim::SESSION_HOST;
+    use super::{client_config, config_zid, ROUTER_ZID};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::session_tables::own_key::RowAsk;
+    use wz_session_core::wire_dialect::WireDialect;
+    use wz_session_core::WhatAmI;
+
+    sim.record_writes_from(SESSION_HOST);
+    let stand_ins: Vec<_> = peers
+        .iter()
+        .zip(ROUTER_ZID..)
+        .map(|(at, zid)| sim.tcp_stand_in_announcing(*at, zid, WhatAmI::Peer, CatchAll::None))
+        .collect();
+    let config = client_config()
+        .with(|config| CoopConfig {
+            whatami,
+            zid: config_zid(0xa7),
+            ..config
+        })
+        .dial(vec![format!("tcp/{}", peers[0])])
+        .spoken_in(WireDialect::Pico);
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_declared_key_announce(announce)
+        .expect("policy-selection keeps every value in the test build's domain");
+    let engine = sim
+        .open_ip_keyed(SESSION_HOST, config, policy, crate::OpenKeyIds::none())
+        .expect("the session opens");
+    let session = sim.hand(engine.clone());
+    for at in &peers[1..] {
+        session
+            .attach_face(&format!("tcp/{at}"))
+            .expect("the peer is dialled");
+    }
+    sim.turns_until("the session to hold a face of each peer", || {
+        session.faces_up() == peers.len()
+    });
+    // The ids are handed out in order, so the subscriber is numbered past the probe; its callback
+    // finds its row by that id, the declaration not having answered it yet.
+    let (probe, _) = subscribe(&engine, "other/probe", false);
+    let me = engine.entity_id_of(probe).expect("the probe stands") + 1;
+    stand_ins[0].send(Command::DeclareToken(9, "demo/watched"));
+    sim.turns_to_rest();
+    let before: Vec<_> = told_by_stream(sim).iter().map(Vec::len).collect();
+    let called = Arc::new(AtomicUsize::new(0));
+    let sink = {
+        let called = called.clone();
+        LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+            called.fetch_add(1, Ordering::SeqCst);
+            let row = engine
+                .liveliness_subscriber_numbered(me)
+                .expect("the subscriber stands while its history is handed");
+            call(&engine, row);
+        })
+    };
+    let mut ask = Some(wz_capi_port::ListenerAsk::liveliness_subscriber(true, sink));
+    session
+        .declare_row(
+            "demo/watched",
+            on_its_own_key(),
+            EntityLinks::ANY,
+            RowAsk::Listener(&mut ask),
+        )
+        .expect("the engine has liveliness");
+    sim.turns_to_rest();
+    assert_eq!(
+        called.load(Ordering::SeqCst),
+        1,
+        "CONTROL: the history handed the callback the token the session knew"
+    );
+    let told = told_by_stream(sim)
+        .into_iter()
+        .zip(before)
+        .map(|(frames, before)| frames[before..].to_vec())
+        .collect();
+    (session, stand_ins, told)
+}
+
+/// Both values of `declared-key-announce`, whose held-back keys go to the wire by one body
+/// (`SessionTables::tell_keyexpr`).
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+const ANNOUNCES: [wz_session_core::policy::DeclaredKeyAnnounce; 2] = [
+    wz_session_core::policy::DeclaredKeyAnnounce::AtDeclare,
+    wz_session_core::policy::DeclaredKeyAnnounce::AtFirstEntity,
+];
+
+/// The callback of a history that declares a subscriber on the key its own subscriber watches: each
+/// of `peers` is told the key, then the subscriber named by it, then the watcher's Interest, each
+/// once, whatever `declared-key-announce` says.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+fn a_history_declares_on_its_own_key(peers: &'static [std::net::SocketAddr]) {
+    use wz_capi_port::SubscriberSink;
+    use wz_session_core::link_restriction::EntityLinks;
+    use wz_session_core::locality::Locality;
+    use wz_session_core::session_tables::own_key::RowAsk;
+    each_seed(move |seed| {
+        for announce in ANNOUNCES {
+            let sim = Sim::new(seed);
+            let (_session, stand_ins, told) = watched_with_history(
+                &sim,
+                wz_session_core::WhatAmI::Peer,
+                announce,
+                peers,
+                |engine, _| {
+                    let sink =
+                        SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {});
+                    let mut ask = Some(wz_capi_port::ListenerAsk::subscriber(Locality::Any, sink));
+                    engine
+                        .declare_row(
+                            "demo/watched",
+                            on_its_own_key(),
+                            EntityLinks::ANY,
+                            RowAsk::Listener(&mut ask),
+                        )
+                        .expect("room for a subscriber");
+                },
+            );
+            let mut expected = frames_of("keyexpr", "subscriber");
+            expected.push(vec!["interest"]);
+            assert_eq!(told.len(), peers.len());
+            for (stand_in, told) in stand_ins.iter().zip(told) {
+                assert_eq!(told, expected, "{announce:?}");
+                stand_in.seen(|seen| {
+                    let key = seen.keyexprs.last().copied().expect("the key was told");
+                    let (named, rest) = seen.subscriber_names.last().expect("the subscriber was");
+                    assert_eq!(
+                        (u64::from(*named), rest.as_deref()),
+                        (key, None),
+                        "{announce:?}: named by the key told ahead of it"
+                    );
+                });
+            }
+        }
+    });
+}
+
+/// A subscriber the history's callback declares on the watched key is told after the key, which it
+/// names. Turned red by a key held back that the declaration takes for told
+/// (`SessionTables::tell_keyexpr` answering `None` where the session tells a key as it is
+/// declared), which leaves the subscriber named by the whole key, and by one told twice.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+#[test]
+fn a_declaration_on_the_key_a_history_waits_with_tells_the_key_first() {
+    const PEER: &[std::net::SocketAddr] = &[super::sim::STAND_IN_AT];
+    a_history_declares_on_its_own_key(PEER);
+}
+
+/// The same with two peers, of which one alone holds the token: the other, which handed the history
+/// nothing, is told the key first too. Turned red by a key held back or moved for one face alone.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+#[test]
+fn a_second_peer_is_told_the_key_first_too() {
+    const PEERS: &[std::net::SocketAddr] = &[
+        super::sim::STAND_IN_AT,
+        std::net::SocketAddr::new(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 3)),
+            7447,
+        ),
+    ];
+    a_history_declares_on_its_own_key(PEERS);
+}
+
+/// A subscriber its own history's callback undeclares asks its peer nothing and names no key to it:
+/// neither the key held back for its ask, nor that key's retraction. Its end alone goes, as
+/// zenoh-pico's undeclaration sends one whatever its declaration asked
+/// (`vendor/zenoh-pico/src/net/liveliness.c` @ `_z_undeclare_liveliness_subscriber`). Turned red by a key told ahead of the
+/// history (`Session::declare_row`'s `held_back`), or told by an ask whose subscriber went
+/// (`Declarations::ask_liveliness_subscriber`).
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+#[test]
+fn a_subscriber_gone_within_its_history_names_no_key() {
+    each_seed(|seed| {
+        for announce in ANNOUNCES {
+            let sim = Sim::new(seed);
+            let (_session, _peer, told) = watched_with_history(
+                &sim,
+                wz_session_core::WhatAmI::Peer,
+                announce,
+                &[super::sim::STAND_IN_AT],
+                |engine, me| {
+                    engine.undeclare_entity(me);
+                },
+            );
+            assert_eq!(told, [vec![vec!["interest-end"]]], "{announce:?}");
+        }
+    });
+}
+
+/// The watched key the history's callback declares for the program is told as any the program
+/// declares is, and stays told past the subscriber that held it back: at once under `at-declare`,
+/// with its retraction once the program lets go of it, and with no entity on it not at all under
+/// `at-first-entity`. Turned red by a program's declaration that takes a key held back for told
+/// (`SessionTables::tell_held_keyexpr`), or that tells it with no entity on it.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+#[test]
+fn a_key_the_program_takes_within_a_history_is_told_as_the_policy_says() {
+    use wz_session_core::policy::DeclaredKeyAnnounce;
+    each_seed(|seed| {
+        for announce in ANNOUNCES {
+            let sim = Sim::new(seed);
+            let kept = Arc::new(Mutex::new(None));
+            let keeps = kept.clone();
+            let (session, peers, told) = watched_with_history(
+                &sim,
+                wz_session_core::WhatAmI::Peer,
+                announce,
+                &[super::sim::STAND_IN_AT],
+                move |engine, me| {
+                    let hold = engine
+                        .acquire_keyexpr("demo/watched")
+                        .expect("room for a holder of the key");
+                    *keeps.lock().unwrap() = Some(hold);
+                    engine.undeclare_entity(me);
+                },
+            );
+            let expected = match announce {
+                DeclaredKeyAnnounce::AtDeclare => vec![vec!["keyexpr"], vec!["interest-end"]],
+                DeclaredKeyAnnounce::AtFirstEntity => vec![vec!["interest-end"]],
+            };
+            let retracted = expected.len() - 1;
+            assert_eq!(told, [expected], "{announce:?}");
+            let gone = peers[0].seen(|seen| seen.undeclared_keyexprs.len());
+            let hold = kept.lock().unwrap().take().expect("the callback kept it");
+            hold.release(&*session);
+            sim.turns_to_rest();
+            assert_eq!(
+                peers[0].seen(|seen| seen.undeclared_keyexprs.len()) - gone,
+                retracted,
+                "{announce:?}: retracted where it was told"
+            );
+        }
+    });
+}
+
+/// A client tells the key as the subscriber is declared, ahead of its history: its one link's
+/// refusal of the key fails the declaration whole, which an ask made after the history could not.
+/// Turned red by a client that holds the key back (`replay::fails_whole` in
+/// `Session::declare_row`), in a build that tells the two in one frame.
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
+#[test]
+fn a_client_tells_the_key_of_a_history_ahead_of_it() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (_session, _peer, told) = watched_with_history(
+            &sim,
+            wz_session_core::WhatAmI::Client,
+            wz_session_core::policy::DeclaredKeyAnnounce::AtDeclare,
+            &[super::sim::STAND_IN_AT],
+            |_, _| {},
+        );
+        assert_eq!(told, [vec![vec!["keyexpr"], vec!["interest"]]]);
     });
 }
 

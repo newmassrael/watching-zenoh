@@ -1886,7 +1886,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// back what it registered and answers the program with the refusal of its one transport
 /// (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_unregister_resource(zn, *out_id, NULL);`). A
 /// peer's and a router's destination refusing is that destination's alone.
-fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
+pub(super) fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
     refused && whatami == WhatAmI::Client
 }
 

@@ -1132,7 +1132,8 @@ pub type KeyexprHolds = u16;
 /// Where a key expression declaration stands toward the peers: the one state of its life on the
 /// wire. A declaration is made `Local` or `OnWire` as the session's `declared-key-announce`
 /// says ([`SessionTables::rule`]); the first entity named on a `Local` one moves it
-/// `OnWire` ([`SessionTables::tell_keyexpr`]); its last holder's going removes it, or keeps an
+/// `OnWire` ([`SessionTables::tell_keyexpr`]), and one moved for a declaration no peer is told yet
+/// is held `Local` again until it is ([`SessionTables::untell_keyexprs`]); its last holder's going removes it, or keeps an
 /// `OnWire` one `Retired` as `declared-key-retire` says, until the next declaration of its
 /// key holds it `OnWire` again. Only a declaration past `Local` names a key on the wire
 /// ([`KeyDeclarationRow::told`]).
@@ -5760,15 +5761,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Move the declaration in row `handle` from `Local` to `OnWire`, as the first entity named on
     /// it does: that row, for the caller to tell the peers before the entity; `None` for one told
-    /// already, and for a row that stands no more.
+    /// already, and for a row that stands no more. Read off the row whatever the session's
+    /// `declared-key-announce` says: a session that tells each as it is declared holds one back
+    /// too ([`Self::untell_keyexprs`]).
     // Out of line: the declaration moves two keys to the wire, and inlined each move laid out the
     // table's lookup of its row again.
     #[inline(never)]
     pub fn tell_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprHandle> {
-        // None is held `Local` where each is told as it is declared.
-        if self.keyexpr_rules.made() == KeyexprStage::OnWire {
-            return None;
-        }
         let row = self.keyexpr(handle)?;
         if row.told() {
             return None;
@@ -5777,17 +5776,30 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         Some(handle)
     }
 
+    /// [`Self::tell_keyexpr`] of a declaration the program holds with no entity named on it: `None`
+    /// too where the session tells one with its first entity alone.
+    pub fn tell_held_keyexpr(&mut self, handle: KeyexprHandle) -> Option<KeyexprHandle> {
+        match self.keyexpr_rules.made() {
+            KeyexprStage::Local => None,
+            _ => self.tell_keyexpr(handle),
+        }
+    }
+
     /// Whether the peers are told a key declared again again (`redeclared-key-announce`).
     pub fn tells_again(&self) -> bool {
         self.keyexpr_rules.again()
     }
 
-    /// Hold the declaration in row `handle` `Local` again, as it was before
-    /// [`Self::tell_keyexpr`] moved it, when no peer could be told it ([`Going::Untold`]).
-    fn untell_keyexpr(&mut self, handle: KeyexprHandle) {
-        if let Some(row) = self.keyexpr(handle) {
-            if row.stage() == KeyexprStage::OnWire {
-                row.stage.set(KeyexprStage::Local);
+    /// Hold the declarations in the rows `handles` `Local` again, as they were before a
+    /// declaration moved them to the wire ([`own_key::Made::told`]) that no peer was told of: one
+    /// taken back ([`Going::Untold`]), and one the peers are told later, before which the next
+    /// entity named on a row moves it, and tells it ahead of itself ([`Self::tell_keyexpr`]).
+    pub fn untell_keyexprs(&mut self, handles: &[Option<KeyexprHandle>]) {
+        for handle in handles.iter().flatten() {
+            if let Some(row) = self.keyexpr(*handle) {
+                if row.stage() == KeyexprStage::OnWire {
+                    row.stage.set(KeyexprStage::Local);
+                }
             }
         }
     }
@@ -6611,9 +6623,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let tell = match going {
             Going::Told => true,
             Going::Untold(untold) => {
-                for handle in untold.iter().flatten() {
-                    self.untell_keyexpr(*handle);
-                }
+                self.untell_keyexprs(untold);
                 false
             }
             #[cfg(feature = "carries-zenoh-session-rules")]

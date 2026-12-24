@@ -27,8 +27,8 @@ use crate::session_zid::SessionZid;
 use super::FilterFacts;
 use super::{
     DeclaredEntity, DeclaredTable, FilterAsk, KeyForm, KeyGoes, KeyIdRule, KeyexprGone,
-    KeyexprHandle, KeyexprRef, ListenerAsk, ListenerCallback, OwnDeclaration, Plane, Retraction,
-    RowCallbacks, SessionTables, TakenRow,
+    KeyexprHandle, KeyexprRef, KeyexprStage, ListenerAsk, ListenerCallback, OwnDeclaration, Plane,
+    Retraction, RowCallbacks, SessionTables, TakenRow,
 };
 use crate::bounded::Storage;
 use crate::policy::{
@@ -684,11 +684,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // The caller's declaration and the entity's own, each moved to the wire with this first
         // entity; one made now goes whatever the session rules of a key declared alone.
         let own_row = own_row.map(|(handle, _)| handle);
-        let own_told = own_row.and_then(|own| self.tell_keyexpr(own).or(made.then_some(own)));
+        // One made on the wire is read no more: it was moved to it by no one.
+        let made_told = made && self.keyexpr_rules.made() == KeyexprStage::OnWire;
+        let own_told = own_row.and_then(|own| match made_told {
+            true => Some(own),
+            false => self.tell_keyexpr(own),
+        });
         let again = own_row
             .filter(|_| taken.is_some())
             .filter(|_| own_told.is_none() && self.tells_again());
-        let given_told = given.and_then(|given| self.tell_keyexpr(given));
+        let given_told = given
+            .filter(|_| given != own_row)
+            .and_then(|given| self.tell_keyexpr(given));
         Ok(Made {
             entity,
             made,
