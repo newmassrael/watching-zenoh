@@ -14759,7 +14759,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             rooms: link_rooms_bytes::<L>(),
             places: Self::PLACE_ROWS,
             #[cfg(wz_links_lent)]
-            arena_at: crate::image::arena_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>(),
+            arena_at: Self::arena_at(),
             #[cfg(not(wz_on_use))]
             runtime,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
@@ -16593,12 +16593,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How far into the session's block its arena starts, past the state and the engine.
-    #[cfg(all(
-        test,
-        feature = "listen",
-        wz_links_lent,
-        any(target_os = "linux", target_os = "android")
-    ))]
+    #[cfg(wz_links_lent)]
     pub(crate) const fn arena_at() -> usize {
         crate::image::arena_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>()
     }

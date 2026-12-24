@@ -4979,7 +4979,7 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
 fn a_dialling_sessions_buffers_start_on_one_page_of_its_block() {
     use crate::arena::LINK_HANDSHAKE_BYTES;
     const PAGE: usize = wz_host_sync::pages::ALIGN;
-    let arena_at = SimEngine::open_holds(0, 0).arena_at;
+    let arena_at = SimEngine::arena_at();
     for dials in [1, 2] {
         let plan = sim_plan(&dialer_client(dials)).expect("lays an arena out");
         let (rx, tx) = plan.link_buffers_at();
