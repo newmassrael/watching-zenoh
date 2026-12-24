@@ -16,7 +16,7 @@ use wz_session_core::ws_link::{
 use super::*;
 use crate::ip_stack::OwnedHeapLink;
 use crate::session_drive::{
-    Dialled, HeapBody, HeldDial, LinkProto, NoWaits, OpenedLink, SessionDatagramLink,
+    Dialled, HeapBody, LinkProto, NoWaits, OpenedLink, SessionDatagramLink,
 };
 use crate::stream_link::StreamEnds;
 
@@ -143,7 +143,8 @@ impl WsSource for Open {
     }
 }
 
-/// A stack with no link of its own.
+/// A stack with no link of its own, whose network knows the host `router.example` at [`SERVER`]'s
+/// address and no other.
 struct NoLinks;
 
 impl SessionLinks for NoLinks {
@@ -172,6 +173,22 @@ impl SessionLinks for NoLinks {
         _: &mut dyn BodyPlace<HeapBody>,
     ) -> Result<(), LinkOpenError> {
         Err(LinkOpenError::AddressInUse)
+    }
+
+    const RESOLVES: bool = true;
+
+    fn resolve(
+        &self,
+        name: &crate::locator_text::NamedHost<'_>,
+        found: &mut [SocketAddr],
+    ) -> usize {
+        match found.first_mut() {
+            Some(first) if name.host() == "router.example" => {
+                *first = SocketAddr::new(SERVER.ip(), name.port());
+                1
+            }
+            _ => 0,
+        }
     }
 }
 
@@ -275,11 +292,13 @@ fn a_dial_upgrades_its_connection_and_keeps_what_followed_the_answer() {
     assert_eq!(received(&link).as_deref(), Some(&b"ok"[..]));
 }
 
-/// A dial of an address a host name resolved to names the host in its request, at the port dialled,
-/// though the endpoint's text went back to its holder before the connection was made; one of an
-/// endpoint that writes an address names the address. Turned red by a request that names the
-/// address a name resolved to, which a server that keeps several hosts on one address reads as
-/// another host's.
+/// A `ws/` host name is resolved by the network its links' dials resolve on, and the request the
+/// server reads names the host written, at the port dialled, though the endpoint's text went back
+/// to its holder before the connection was made; one of an endpoint that writes an address names
+/// the address. A host the network answers no address of is refused before any connection. Turned
+/// red by a `ws/` name refused before the resolver is asked, or by a request that names the address
+/// a name resolved to, which a server that keeps several hosts on one address reads as another
+/// host's.
 #[test]
 fn a_dial_names_the_host_its_endpoint_writes_in_its_request() {
     for (endpoint, host) in [
@@ -288,11 +307,13 @@ fn a_dial_names_the_host_its_endpoint_writes_in_its_request() {
     ] {
         let (links, dial) = stack();
         let written = alloc::string::String::from(endpoint);
-        let mut pending = HeldDial::begin(&links.link_cells(), |place| {
-            links.begin_initiator_for(Locator::ws(SERVER), DialPeer::of(&written), place)
-        })
-        .expect("a dial begun");
+        let Ok((None, begun)) =
+            crate::dial::begin_held::<OneTask, _>(DialPeer::of(&written), &links)
+        else {
+            panic!("{endpoint}: a dial under way");
+        };
         drop(written);
+        let mut pending = begun.pending.expect("under way");
         dial.net.connected.set(true);
         assert!(pending.poll().is_none(), "no answer yet");
         let request = dial.net.outbox.borrow().clone();
@@ -303,6 +324,14 @@ fn a_dial_names_the_host_its_endpoint_writes_in_its_request() {
         );
         request_accept(&dial.net);
     }
+    let (links, dial) = stack();
+    assert!(matches!(
+        crate::dial::begin_held::<OneTask, _>(DialPeer::of("ws/nowhere.example:7447"), &links),
+        Err(wz_session_core::transport_refusal::Refusal::Link(
+            LinkOpenError::Refused
+        ))
+    ));
+    assert_eq!(dial.dials.get(), 0, "no connection is begun");
 }
 
 /// The host name a dial keeps for its request widens no cell of a session's: the cell a dial
