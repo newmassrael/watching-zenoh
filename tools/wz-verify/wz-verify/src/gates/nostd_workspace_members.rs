@@ -87,7 +87,7 @@ const EXCLUSIVE: [(&str, &str); 2] = [(TARGET, FEATURE_NODE), (LENT_TARGET, LENT
 static LINE: LazyLock<Re> = LazyLock::new(|| Re::new(r"^(\d+)(.*)$", pyre::NONE));
 
 /// Whether one member's inverted tree has the feature node `node`.
-fn enables_node(tree: &str, node: &str) -> bool {
+pub(super) fn enables_node(tree: &str, node: &str) -> bool {
     py::splitlines(tree)
         .iter()
         .filter_map(|raw| LINE.match_(raw))
@@ -95,7 +95,7 @@ fn enables_node(tree: &str, node: &str) -> bool {
 }
 
 /// `str(subprocess.CalledProcessError)` of a cargo run that failed.
-fn called_process_error(args: &[&str], code: Option<i32>) -> String {
+pub(super) fn called_process_error(args: &[&str], code: Option<i32>) -> String {
     let words: Vec<String> = args.iter().map(|a| py::py_repr_str(a)).collect();
     let command = format!("[{}]", words.join(", "));
     match code {
@@ -115,7 +115,7 @@ fn missing(key: &str) -> String {
 }
 
 /// The workspace's resolved graph, every member, feature and platform at once.
-fn workspace_graph(corpus: &Corpus) -> Result<Arc<CargoRun>, String> {
+pub(super) fn workspace_graph(corpus: &Corpus) -> Result<Arc<CargoRun>, String> {
     let args = ["--format-version", "1"];
     let run = corpus
         .cargo_metadata(WORKSPACE, &args)
@@ -160,7 +160,7 @@ fn names(meta: &Value) -> Result<HashMap<&str, &str>, String> {
 
 /// The names of the workspace's members, sorted: the packages of the graph whose id is a
 /// member's.
-fn workspace_members(meta: &Value) -> Result<Vec<String>, String> {
+pub(super) fn workspace_members(meta: &Value) -> Result<Vec<String>, String> {
     let ids: BTreeSet<&str> = member_ids(meta)?.into_iter().collect();
     let mut out = Vec::new();
     for p in meta
