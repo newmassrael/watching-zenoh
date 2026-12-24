@@ -1068,6 +1068,30 @@ Estimated at 120 to 160 of the 637 from the door's answer to the read. Not measu
 beside a byte that left room for them. What the turn still holds after it is its frame: `turn_marked`, `row_turn` and
 the link's read each save and restore their own registers.
 
+### 2.19 A kept Push is known by the bytes before what changes (rxs-F1)
+
+In the scene of 2.17 a Put's time and payload are another each time and all before them is the same. A kept Push was
+known by its bytes up to its payload's length, and one with a time was not kept. Now it is known by its bytes up to its
+Put's header, that byte among them, which says which parts follow: the time, the encoding, then the payload's length. A
+repeat reads those by the codecs' own readers; the key, its row and the call come from what was kept.
+
+- One reader: a run is this read repeated, and a Push that says neither part reads its length as before.
+- A Put with an attachment, a source or any other extension is read whole, and keeps its own cell.
+- A kept Push holds no more bytes than it did.
+- A Put whose numbers are not written shortest is not kept: its header is found by counting back from its end.
+- The build of one thread has no kept Push yet. That is the next step.
+
+**Two estimates of it.** 2.17 says 4,100 to 4,460; d9's design says 3,750 to 3,800.
+
+| line | 2.17 | d9 | the difference |
+|---|---:|---:|---|
+| the message it starts from | 5,556, less what goes: 4,001 | 3,666, plus what comes | 335: the scene's plain mean holds one Push of eight that is read whole |
+| `call_pinned` 112 and 213 not named | 0 to 325 go | all go | 0 to 325: a plain repeat pays neither, so d9's holds unless handing the time keeps some |
+| the time read and handed | 105 to 135 | 80 to 130 | none to speak of |
+
+From one starting message the two agree. As the scene is averaged, with the Push read whole in it, the value would be
+about 4,080 to 4,140, which is over the target; without it, 3,750 to 3,800, which is under. Not measured yet.
+
 ## 3. Axis 1: the read of the link
 
 ### 3.1 What the simulator's wz reads through

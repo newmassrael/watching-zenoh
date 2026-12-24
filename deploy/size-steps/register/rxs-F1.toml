@@ -1,0 +1,12 @@
+title = "a kept Push is known by its bytes up to its Put's header, and a repeat reads its own time"
+design = "docs/size/steps/rx-session.md"
+section = "2.19"
+status = "branch"
+branch = "rxs-front-1224"
+change = "I5ce5132948d4e4c3b8b22e624f9764af6ae0f800"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on the receive of a Put with a time (note 2.17): from 5,556 to below 3,952. Not measured yet.
+deletes = ["the front kept up to a payload's length", "the refusal to keep a Put with a time or an encoding"]
+after = ["rxs-O"]
