@@ -3093,7 +3093,10 @@ impl HeldTable<'_> {
                 }
             }
         };
-        effects.absorb(self.free_if_done(handle));
+        // Asked of the link found, so the row is looked for again only where it goes.
+        if link.is_done() {
+            effects.absorb(self.free_if_done(handle));
+        }
         (step, effects)
     }
 
@@ -6115,6 +6118,29 @@ mod tests {
         );
         let (_, effects) = table.send_answered(ticket, 2, ProgramSend::Wrote(2));
         assert_eq!(perform(&mut table, effects).close, [handle]);
+    }
+
+    /// The answer of a send frees the row of a link that ended and was let go while the send was out:
+    /// nothing else is left to. The CONTROL is the row before the answer, which the call out keeps.
+    /// Turned red by an answer that does not ask whether the link it found is done.
+    #[test]
+    fn an_answer_frees_the_row_of_a_link_that_went_while_its_send_was_out() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let handle = open_stream(&mut table);
+        let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+            panic!("an open link takes a send");
+        };
+        let _ = table.event(handle, ProgramEvent::Closed).unwrap();
+        let effects = table.release(handle);
+        assert!(
+            perform(&mut table, effects).close.is_empty(),
+            "the program closed it"
+        );
+        assert!(table.state(handle).is_some(), "CONTROL: the send is out");
+        let (step, _) = table.send_answered(ticket, 2, ProgramSend::Wrote(2));
+        assert_eq!(step, SendStep::Closed);
+        assert_eq!(table.state(handle), None, "forgotten");
     }
 
     /// A link is let go between the program answering its send closed or failed and the table
