@@ -3701,6 +3701,10 @@ pub(crate) struct Takes {
     /// (`Session::issue_order`).
     #[cfg(feature = "query")]
     pub(crate) get_face_walks: core::sync::atomic::AtomicUsize,
+    /// The queries whose issue read what its faces' peers declared to choose whom to ask
+    /// (`narrow_to_target`).
+    #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+    pub(crate) get_choices: core::sync::atomic::AtomicUsize,
     /// The takes that read the faces up off the face table, the kept set being of a generation the
     /// links left (`Session::faces_reached`).
     #[cfg(wz_reached_faces)]
@@ -10779,26 +10783,15 @@ type AskedFaces = DroppedOn;
 ))]
 type AskedFaces = registry::LinkLegs;
 
-/// Whether `asked` names one place alone, of its first word: what the get of a session with one
-/// link up reads of the choice of a peer.
-#[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
-#[inline(always)]
-fn asks_one(asked: &AskedFaces) -> bool {
-    #[cfg(wz_request_after_take)]
-    let words = asked.held();
-    #[cfg(not(wz_request_after_take))]
-    let words = asked.words();
-    matches!(words, [word, rest @ ..] if word.is_power_of_two() && rest.iter().all(|word| *word == 0))
-}
-
-/// Narrow `asked`, the faces a query on `keyexpr` reaches, to those its target asks, by what
-/// their peers told unasked: whether one peer was chosen for it, which is then the only one asked.
+/// Narrow `asked`, the faces a query on `keyexpr` reaches, to those `target` asks, the target it
+/// states, by what their peers told unasked: whether one peer was chosen for it, which is then the
+/// only one asked. A query of all of them is asked of each.
 ///
 /// A query that asks the `complete` ones is asked of every face but those whose peers are known to
 /// have declared no complete queryable whose key includes `keyexpr`, as upstream asks a face whose
 /// declarations it does not hold whole (`zenoh/src/net/routing/dispatcher/queries.rs` @
-/// `.filter(|q| q.info.is_none_or(|info| info.complete) && filter(q))`). Any other states no target
-/// and is asked of the first face whose peer covers the key, the peers of a session lying at one
+/// `.filter(|q| q.info.is_none_or(|info| info.complete) && filter(q))`). One that states no target
+/// is asked of the first face whose peer covers the key, the peers of a session lying at one
 /// distance (the same file @
 /// `.find(|q| q.info.is_some_and(|info| info.complete) && filter(q))`), and of every face where no
 /// peer is known to.
@@ -10807,9 +10800,15 @@ fn asks_one(asked: &AskedFaces) -> bool {
 fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     core: &EngineState<L, C, Abi>,
     keyexpr: &str,
-    complete: bool,
+    target: Option<wz_session_core::query_mode::QueryTarget>,
     asked: &mut AskedFaces,
 ) -> bool {
+    use wz_session_core::query_mode::QueryTarget;
+    let complete = match target {
+        None => false,
+        Some(QueryTarget::AllComplete) => true,
+        Some(QueryTarget::All) => return false,
+    };
     asked.narrow(!complete, |at| {
         core.faces.face(at).is_some_and(|face| {
             let told = face.row.peer.remote_queryables();
@@ -21413,33 +21412,31 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // none goes to the one peer that covers its key, where the session knows of one and
                 // has another to ask, and to nobody more where that peer goes before it answers.
                 #[cfg(any(feature = "listen", feature = "group"))]
-                let chosen = {
+                let mut chosen = false;
+                #[cfg(any(feature = "listen", feature = "group"))]
+                if let Some(query) = query {
+                    let stated = query.parts.target;
                     #[cfg(wz_request_after_take)]
                     let asked = &mut after;
                     #[cfg(not(wz_request_after_take))]
                     let asked = &mut reached;
-                    let one = asks_one(asked);
+                    let another = asked.names_several();
                     #[cfg(feature = "group")]
-                    let one = one && (!beside || reach.addresses_a_node());
-                    let target = query.map(|query| query.parts.target);
-                    let narrows = match target {
-                        Some(None) => !one,
-                        Some(Some(target)) => {
-                            target == wz_session_core::query_mode::QueryTarget::AllComplete
-                        }
-                        None => false,
-                    };
-                    narrows
-                        && narrow_to_target(core, keyexpr, target != Some(None), asked)
-                };
+                    let another = another || (beside && !reach.addresses_a_node());
+                    if another || stated.is_some() {
+                        #[cfg(test)]
+                        self.takes.get_choices.fetch_add(1, Ordering::Relaxed);
+                        chosen = narrow_to_target(core, keyexpr, stated, asked);
+                    }
+                }
                 #[cfg(all(feature = "listen", not(feature = "group")))]
                 let _ = chosen;
+                #[cfg(not(wz_request_after_take))]
+                let mut entry = None;
                 #[cfg(wz_request_after_take)]
                 let next = |from| after.next_from(from);
                 #[cfg(not(wz_request_after_take))]
                 let next = |from| reached.next_owed(from);
-                #[cfg(not(wz_request_after_take))]
-                let mut entry = None;
                 let mut from = 0;
                 while let Some(at) = next(from) {
                     from = at.saturating_add(1);
