@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Two searches of the application transport's links held a control that no longer said what it was written to say. An open the program answers raises the link's mark, and the first read that finds nothing lowers it; the two searches measured a wait before any read, so the wait returned at once and the control was red. Each link is now read once after its open, as a session's step reads it, before a wait is measured. The verdict that an owner's waits do not wait in the loop held vacuously while the marks stood, so those links are read first too. The shipped code is not changed.
+'''
+changes = '''
+- `crates/wz-runtime-coop/src/app_link.rs`: the two searches read each link once after its open, before a wait is measured
+'''
+verification = '''
+- the leg of `wz-runtime-coop` with app-link, held-sessions, link-settings, model and std, its searches by name: 62 passed, 0 failed; the same two searches failed on the tree before the previous landing of the direct calls, so that landing did not bring them
+- clippy of the same features, all targets, -D warnings: rc 0
+- not run: the tree merged with the newest main, and the other legs
+'''
+carry = '''
+- the leg was red on main since the marks were read this way, and no landing ran it: why the choice of legs passed it is owed
+'''
