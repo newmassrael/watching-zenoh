@@ -273,12 +273,13 @@ mod tests {
 #[cfg(all(test, feature = "access-extauth-pubkey"))]
 mod pubkey_tests {
     use super::*;
-    use rand::rngs::OsRng;
+    use rand::{rngs::StdRng, SeedableRng};
     use rsa::pkcs1::{EncodeRsaPrivateKey, EncodeRsaPublicKey, LineEnding};
 
-    /// A fresh identity as the two inline PEM texts the document carries, public first.
-    fn pem_pair() -> (String, String) {
-        let private = rsa::RsaPrivateKey::new(&mut OsRng, 512).expect("a 512-bit test key");
+    /// The identity of `seed` as the two inline PEM texts the document carries, public first.
+    fn pem_pair(seed: u64) -> (String, String) {
+        let private = rsa::RsaPrivateKey::new(&mut StdRng::seed_from_u64(seed), 512)
+            .expect("a 512-bit test key");
         let public = rsa::RsaPublicKey::from(&private)
             .to_pkcs1_pem(LineEnding::LF)
             .expect("public PEM");
@@ -308,7 +309,7 @@ mod pubkey_tests {
 
     #[test]
     fn an_identity_is_held_as_the_key_the_document_names() {
-        let (public, private) = pem_pair();
+        let (public, private) = pem_pair(1);
         let auth = AuthStatement::with_pubkey_config(None, inline(Some(&public), Some(&private)))
             .expect("a loadable pair")
             .expect("an identity asks for authentication");
@@ -326,7 +327,7 @@ mod pubkey_tests {
 
     #[test]
     fn half_a_pair_is_refused_and_not_a_node_without_the_identity() {
-        let (public, private) = pem_pair();
+        let (public, private) = pem_pair(2);
         assert!(matches!(
             AuthStatement::with_pubkey_config(None, inline(Some(&public), None)),
             Err(AuthStatementError::PubKey(_))
@@ -340,7 +341,7 @@ mod pubkey_tests {
     #[cfg(feature = "access-extauth-usrpwd")]
     #[test]
     fn an_identity_joins_the_credential_the_document_already_states() {
-        let (public, private) = pem_pair();
+        let (public, private) = pem_pair(3);
         let usrpwd = AuthStatement::from_usrpwd_config(
             None,
             Some("alice"),
