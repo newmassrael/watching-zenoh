@@ -512,9 +512,13 @@ derived from the declaration and never chosen by hand:
      own behaviours of every session that the profile keeps and the zenoh-pico defconfig turns
      off (`RELEASE_BEHAVIOURS`) is held apart the same way, by
      `pico-api-windows-<width>-with-<behaviour>`, a ratchet (rule 10).
-     `pico_windows_package.py --size-features` builds and grades them in the job that
-     reads rule 8's row, against the reference that step built: it fails a library whose derived
-     zenoh-pico is not that reference (a door that turns a switch of zenoh-pico's on would need a
+     `pico_windows_package.py --size-features` builds and grades them in one run, and the Platform
+     workflow does the same in jobs of their own, since one job does not hold them all:
+     `pico-size-libraries` builds them in parts (`--size-libraries`), `pico-size-recorded` the
+     recorded commits' that rule 4 asks for (`--size-recorded`), and `pico-size-join` grades them
+     from the texts (`--size-join`), refused unless the parts are of one compiler and hold every
+     library between them, each once. Each part builds the same reference itself, and fails a library
+     whose derived zenoh-pico is not that reference (a door that turns a switch of zenoh-pico's on would need a
      reference of its own), and fails when `host-peer-ext-admin`'s features are not `host-peer-admin`'s and
      exactly the doors and behaviours that have rows (`RELEASE_DOORS`, `RELEASE_BEHAVIOURS`), so
      a feature added to the profile has its rows from the commit that adds it. The library with `std` is no package form (the

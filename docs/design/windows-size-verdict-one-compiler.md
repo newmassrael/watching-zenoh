@@ -138,14 +138,42 @@ Decided by the coordinator under the owner's delegation, 2026-12-24:
 
 What differs from the proposal:
 
-- **The commits of the 210 rows, which stated none, are the ones the readings were made at**, and
+- **The commits of the rows, which stated none, are the ones the readings were made at**, and
   not the landings that wrote the rows. The commits that wrote them name a run or a commit: d15c50cbd2
-  (77 rows), f1692ff68a (75), 07d70d2cd9 (4), the Platform runs 47994178989 at 88c2ab6ef5 (52) and
+  (76 rows), f1692ff68a (74), 07d70d2cd9 (4), the Platform runs 47994178989 at 88c2ab6ef5 (52) and
   48194602401 at bdb818ed19 (2). All five stand on `main`.
 - **A recorded commit builds its own reference too.** Its build asks zenoh-pico for other switches
   than today's (`BATCH_UNICAST_SIZE`, and `Z_FEATURE_RX_CACHE` at f1692ff68a), so this run's
   reference is no same build of its libraries.
 - **It is read by its own size lane** (`scripts/lib/pico_windows_recorded.py`), from the libraries its
-  rows need alone: 77 of the 110 its lane builds, at each width.
+  rows need alone: 84 of the 110 its lane builds at d15c50cbd2, 80 at f1692ff68a. It is given this
+  run's Kconfig interpreter, since 88c2ab6ef5 looks for one only in its own checkout, and builds
+  with the Rust toolchain it pins (1.97.0 at 88c2ab6ef5 and bdb818ed19).
+
+### In jobs of their own
+
+One job did not hold the double build. In Platform run 48194602401 (2026-12-09) the package job of x64
+took 99 minutes for 92 libraries, 65 seconds each, and that of x86 had run 108 minutes, 70 seconds
+each, when the job's 120 minutes cut it: the like-for-like rows of x86 had no verdict from that day
+on. A width has 117 libraries now, and a first run by a new compiler needs 117 (x64) and 116 (x86)
+of recorded commits beside them. So the Platform workflow reads them in three jobs beside the package's:
+
+- `pico-size-libraries`, each width in three parts of 39 libraries, 46 minutes at 70 seconds each. A
+  part builds its own zenoh-pico and leaves the texts of its libraries.
+- `pico-size-recorded`, each width in four parts of 29 or 30 libraries, 35 minutes, and for each
+  recorded commit of the part its checkout and its own zenoh-pico. It first reads which rows have no reading by this
+  run's compiler, and builds nothing where each has one.
+- `pico-size-join`, which builds nothing: it grades every row from the texts.
+
+Every library is in one part. The packager's selftest holds the workflow's list of parts to all the
+libraries and to fifty each, and the join refuses parts that leave one out, hold one twice, or differ
+in commit, compiler, linker or zenoh-pico. A part with nothing to build is refused, except where the
+recorded commits ask for fewer libraries than there are parts: the parts past the last library say so
+and end, and the join still holds the others to the whole list. How many builds run at once is read
+from the machine's cores (`build_width`).
+
+One case is left. The parts are different runners, and while the hosted image is being replaced two of
+them can hold two builds of the compiler. The join refuses that, naming the compiler as what
+differs, and the run is asked again.
 
 The run prints the seconds each recorded commit took; the first run's are to be written here.

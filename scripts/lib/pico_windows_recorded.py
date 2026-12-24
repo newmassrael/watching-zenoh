@@ -77,7 +77,7 @@ def own_plan(lane, arch: str, package: pathlib.Path | None) -> dict:
     limits = lane.statement_limits(release["statement"], "the release profile's build statement")
     facts = lane.reference_facts(arch, lane.library_features(release["features"], table), table, decl, limits)
     return {"schema": lane.SIZE_PLAN_SCHEMA, "case": lane.ceiling_case(arch, True), **facts,
-            "reference_pin": lane.pico_pin(lane.git("rev-parse", "HEAD"))}
+            "reference_pin": lane.git("rev-parse", "HEAD:vendor/zenoh-pico")}
 
 
 def cases(lane, out: pathlib.Path, asked: list[str]) -> int:
@@ -148,7 +148,7 @@ def release(lane, reading_dir: pathlib.Path, out: pathlib.Path, package: pathlib
     return 0 if case in points else 1
 
 
-# A lane of another tree as `--read` uses it, for the selftest: the names it takes from a commit's own.
+# A lane of another tree as this program uses it, for the selftest: the names it takes from a commit's own.
 STAND_IN = '''
 import json, types
 import beside
@@ -163,8 +163,7 @@ def library_features(features, table): return features
 def reference_facts(arch, features, table, decl, limits):
     return {"arch": arch, "features": sorted(features), "msvc_compiler": MSVC_COMPILER}
 def ceiling_case(arch, multi): return "release-" + arch
-def git(*args): return "c" * 40
-def pico_pin(commit): return "pin of " + commit[:1]
+def git(*args): return args[-1]
 def riders(decl): return {}
 def case_bases(caps, rides): return {"a": [()], "b": [("a",)], "c": [()]}
 def with_feature(base, feature): return (*base, feature)
@@ -213,7 +212,7 @@ def selftest() -> int:
         expect("a commit's plan is its own release profile's, of the zenoh-pico it pins, told this run's compiler",
                rc == 0 and plan == {"schema": "plan/3", "case": "release-x64", "arch": "x64",
                                     "features": ["f", "release"], "msvc_compiler": "19.52.9",
-                                    "reference_pin": "pin of c"})
+                                    "reference_pin": "HEAD:vendor/zenoh-pico"})
         out = base / "out.json"
         expect("a package's plan is the one its commit makes from it",
                ask("--plan", out, banner, "p.zip", "x64") == (0, {"schema": "plan/3", "package": "p.zip"}))
@@ -222,7 +221,7 @@ def selftest() -> int:
         rc, got = ask("--libraries", out, banner, str(reading), "like+a+b", "like")
         expect("a commit's lane builds the libraries asked alone, each text under its own name, and its table is "
                "not asked", rc == 0 and got == {"texts": {"like": 10, "like+a+b": 12}, "toolchain": banner,
-                                                "date": "2026-12-24", "pin": "pin of c", "pico_text": 4})
+                                                "date": "2026-12-24", "pin": "HEAD:vendor/", "pico_text": 4})
         rc, got = ask("--libraries", out, banner, str(reading), "like+c", "like")
         expect("a library the commit finds at fault has no text and is told, and the others are kept",
                rc == 1 and got is not None and got["texts"] == {"like": 10})

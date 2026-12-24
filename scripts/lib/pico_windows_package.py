@@ -297,9 +297,10 @@ it from there and builds the ones it lacks.
 The same verdict in parts, for a host that gives a job less time than the libraries take: `--size-libraries`
 builds part I of N of them on a Windows host, with zenoh-pico beside them, and leaves their texts in
 `OUT/texts.json` (`TEXTS_FILE`); `--size-wanted` joins the parts, on any host with git, and lists the
-libraries of earlier commits their rows are to be read beside, printing how many; `--size-recorded`
-builds part I of N of those on a Windows host of the same compiler; and `--size-join` grades the rows
-from the texts alone. A library is in one part, and the parts are refused unless they are the whole.
+libraries of earlier commits their rows are to be read beside, or writes none where they ask for none;
+`--size-recorded` builds part I of N of those on a Windows host of the same compiler; and
+`--size-join` grades the rows from the texts alone. A library is in one part, and the parts are refused
+unless they are the whole.
 
 `--pinned-toolchain` holds a Windows host to the MSVC toolset and the CMake every build this lane
 grades is made with (`MSVC_TOOLSET`, `CMAKE_VERSION`): a Visual Studio installation whose default
@@ -6867,9 +6868,16 @@ class CommitTree:
 
     def __init__(self, commit: str, base: pathlib.Path) -> None:
         self.commit, self.base, self.tree = commit, base, base / "w"
-        # What the commit's lane prints for its own job is not this job's summary.
-        self.env = {name: value for name, value in os.environ.items() if name != "GITHUB_STEP_SUMMARY"}
+        # What the commit's lane prints for its own job is not this job's summary,
+        # nor is it asked of the repository a hook runs in.
+        self.env = {name: value for name, value in os.environ.items()
+                    if name != "GITHUB_STEP_SUMMARY" and not name.startswith("GIT_")}
         self.env["CARGO_TARGET_DIR"] = str(base / "t")
+        # An earlier commit may look for the Kconfig interpreter where its own provisioner put it, in a
+        # checkout this one is not, so it is given the one of this run.
+        kconfig = wz_config.kconfiglib_module()
+        if kconfig is not None:
+            self.env["PYTHONPATH"] = str(pathlib.Path(kconfig.__file__).parent)
 
     def step(self, words: list[str], cwd: pathlib.Path | None = None) -> None:
         trace(words)
@@ -6901,19 +6909,31 @@ class CommitTree:
         return build_reference(self.tree, self.base, self.step, lambda cmd: run(cmd, self.tree, self.env))
 
 
+def kconfig_pin(tree: pathlib.Path) -> str:
+    """The version of the Kconfig interpreter the files of `tree` pin."""
+    pinned = (tree / "scripts" / "requirements-kconfig.txt").read_text(encoding="utf-8")
+    return re.search(r"^kconfiglib==(\S+)", pinned, re.MULTILINE).group(1)
+
+
 @contextlib.contextmanager
-def commit_tree(commit: str) -> Iterator[CommitTree]:
-    """The files of `commit` checked out for as long as the block runs."""
-    if not holds_git(ROOT):
+def commit_tree(commit: str, root: pathlib.Path = ROOT) -> Iterator[CommitTree]:
+    """The files of `commit` of the repository `root` checked out for as long as the block runs."""
+    if not holds_git(root):
         raise Refusal("this tree has no git to check the commit out of")
     made = CommitTree(commit, pathlib.Path(tempfile.mkdtemp(prefix=COMMIT_TREE_PREFIX, dir=os.environ.get("RUNNER_TEMP"))))
     try:
-        if subprocess.run(git_command("cat-file", "-e", f"{commit}^{{commit}}"), capture_output=True).returncode != 0:
-            made.step(git_command("fetch", "--no-tags", "--depth", "1", "origin", commit), ROOT)
-        made.step(git_command("worktree", "add", "--detach", str(made.tree), commit), ROOT)
+        at = ("-C", str(root))
+        if subprocess.run(git_command(*at, "cat-file", "-e", f"{commit}^{{commit}}"), env=made.env,
+                          capture_output=True).returncode != 0:
+            made.step(git_command(*at, "fetch", "--no-tags", "--depth", "1", "origin", commit), root)
+        made.step(git_command(*at, "worktree", "add", "--detach", str(made.tree), commit), root)
+        if kconfig_pin(made.tree) != kconfig_pin(root):
+            raise Refusal(f"commit {commit[:12]} pins another Kconfig interpreter than this tree, which would read "
+                          f"its declaration")
         yield made
     finally:
-        subprocess.run(git_command("worktree", "remove", "--force", "--force", str(made.tree)), capture_output=True)
+        subprocess.run(git_command("-C", str(root), "worktree", "remove", "--force", "--force", str(made.tree)),
+                       env=made.env, capture_output=True)
         shutil.rmtree(made.base, ignore_errors=True)
 
 
@@ -7007,14 +7027,14 @@ def case_libraries(cases: Mapping[str, list[list[str]]]) -> list[str]:
 
 
 def part_of(items: list, at: int, of: int) -> list:
-    """The part `at` (from 1) of `items` cut in `of`, each item in one part. A part with none is
-    refused: a job with nothing to build would pass having judged nothing."""
+    """The part `at` (from 1) of `items` cut in `of` runs of their order, each item in one part: names
+    that share what is compiled lie together, and so do the libraries of one commit. More parts than
+    items are refused: a job with nothing to build would pass having judged nothing."""
     if not 1 <= at <= of:
         raise Refusal(f"part {at}/{of} is no part")
-    mine = items[at - 1::of]
-    if not mine:
-        raise Refusal(f"part {at}/{of} of {len(items)} holds none")
-    return mine
+    if of > len(items):
+        raise Refusal(f"{of} parts of {len(items)}: one of them holds none")
+    return items[(at - 1) * len(items) // of:at * len(items) // of]
 
 
 def part_selection(word: str) -> tuple[int, int]:
@@ -7152,17 +7172,19 @@ def own_record(directory: pathlib.Path, arch: str) -> dict:
 
 def size_wanted(arch: str, texts: pathlib.Path, out: pathlib.Path) -> int:
     """Write to `out` the libraries of earlier commits the rows of the texts under `texts` are to be read
-    beside (`--size-wanted`), and print how many: 0 where the table has a reading by this run's
-    compiler for every row that asks for one."""
+    beside (`--size-wanted`). Where the table has a reading by this run's compiler for every row that
+    asks for one, there is none, which is said, and `out` is not written."""
     record = own_record(texts, arch)
     points, _, _ = library_points(record, lambda _: None)
     commits: dict[str, dict] = {}
     for (commit, _), cases in recorded_wanted(points, ceiling.ceiling_rows(ceiling.load_ceiling())).items():
         with commit_tree(commit) as at:
             commits[commit] = at.asked("--cases", "cases.json", *cases)
-    out.write_text(json.dumps({"schema": WANTED_SCHEMA, "arch": arch, "compiler": record["compiler"],
-                               "commits": commits}), encoding="utf-8")
-    print(len(wanted_libraries(commits)))
+    say(f"pico-size-ceiling on Windows {arch}: {len(wanted_libraries(commits))} libraries of {len(commits)} earlier "
+        f"commits are asked for beside this one's, all built by {record['compiler']}")
+    if commits:
+        out.write_text(json.dumps({"schema": WANTED_SCHEMA, "arch": arch, "compiler": record["compiler"],
+                                   "commits": commits}), encoding="utf-8")
     return 0
 
 
@@ -7182,7 +7204,7 @@ def size_recorded(wanted: pathlib.Path, part: str, out: pathlib.Path) -> int:
     arch, compiler, commits = said["arch"], said["compiler"], said["commits"]
     where = f"pico-size-ceiling on Windows {arch}: earlier commits, part {part}"
     here = cl_banner(vs_root(), ARCHES[arch][1])
-    if commits and here != compiler:
+    if here != compiler:
         raise Refusal(f"this host compiles by {here}, and the libraries they are compared with by {compiler}")
     whole, (at, of) = wanted_libraries(commits), part_selection(part)
     mine = [] if at > len(whole) else part_of(whole, at, min(of, len(whole)))
@@ -8784,6 +8806,47 @@ def source_selftest(expect) -> None:
         (bare / "kept").write_text("2\n", encoding="utf-8")
         expect("a change of a tracked file is a changed tree",
                asked("--source")[1] == read[1].replace("clean=yes", "clean=no"))
+
+
+def commit_tree_cases(expect: Callable[[str, bool], None]) -> None:
+    """The checkout of an earlier commit (`commit_tree`), of a repository made here."""
+    import pico_windows_recorded
+
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = pathlib.Path(tmp) / "repo"
+        lib, pins = repo / "scripts" / "lib", repo / "scripts" / "requirements-kconfig.txt"
+        lib.mkdir(parents=True)
+        clean = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+        def fixture(*words: str) -> str:
+            return subprocess.run(["git", "-c", "user.name=wz", "-c", "user.email=wz@invalid",
+                                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *words],
+                                  env=clean, check=True, capture_output=True, encoding="utf-8").stdout.strip()
+
+        def commit(lane: str, pin: str) -> str:
+            (lib / "pico_windows_package.py").write_text(lane, encoding="utf-8")
+            pins.write_text(f"kconfiglib=={pin} \\\n", encoding="utf-8")
+            fixture("add", "scripts")
+            fixture("commit", "-q", "-m", "one")
+            return fixture("rev-parse", "HEAD")
+
+        fixture("init", "-q")
+        (lib / "beside.py").write_text("WORD = 'the commit'\n", encoding="utf-8")
+        other_pin = commit(pico_windows_recorded.STAND_IN, "1.0")
+        earlier = commit(pico_windows_recorded.STAND_IN, "2.0")
+        commit("raise SystemExit('the later commit was asked')\n", "2.0")
+        with commit_tree(earlier, repo) as at:
+            pairs, place = at.asked("--cases", "cases.json", "b"), at.base
+        expect("an earlier commit's own files answer for it, and its checkout is gone afterwards",
+               pairs == {"b": [["like+a", "like+a+b"]]} and not place.exists()
+               and len(fixture("worktree", "list").splitlines()) == 1)
+        try:
+            with commit_tree(other_pin, repo):
+                said = ""
+        except Refusal as err:
+            said = str(err)
+        expect("a commit that pins another Kconfig interpreter is refused, and leaves no checkout",
+               "another Kconfig interpreter" in said and len(fixture("worktree", "list").splitlines()) == 1)
 
 
 def repro_cases(expect: Callable[[str, bool], None]) -> None:
@@ -12267,6 +12330,7 @@ def selftest() -> int:
                and f"link-arg=/OUT:{renamed_scratch / 'link' / 'pinned_more.dll'}" in given[0])
 
     repro_cases(expect)
+    commit_tree_cases(expect)
     if sys.platform == "linux":
         linked_twice_cases(expect)
 
@@ -12603,7 +12667,7 @@ def selftest() -> int:
         return False
 
     expect("a part that holds nothing, or is none of the parts, is refused",
-           refuses(lambda: part_of(every, len(every) + 1, len(every) + 1)) and refuses(lambda: part_of(every, 0, 3))
+           refuses(lambda: part_of(every, 1, len(every) + 1)) and refuses(lambda: part_of(every, 0, 3))
            and refuses(lambda: part_of(every, 4, 3)) and refuses(lambda: part_selection("1of3")))
     twin_row = committed_rows[twin_case]["reading"]
     door_case = f"{twin_case}-with-udp-listen"
