@@ -74,7 +74,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -96,9 +95,11 @@ ENV_PREFIXES = ("MNEMOSYNE", "MN_")
 #: The build of mnemosyne whose source the module docstring's reading was made of.
 READ_AT = "a0811bc15353a2622fa357e4194578f2ce08fbc9"
 #: The tables of the configuration that reading covers, none of which names a file to read.
-TABLES = {"workspace", "schema", "plugins", "tool", "style", "orphan_ledger",
-          "publishable_override_ledger", "commit_ledger", "terminology"}
-SCAN = "set_equality_validator"
+TABLES = {"[workspace]", "[schema]", "[tool]", "[style]", "[[orphan_ledger]]", "[commit_ledger]",
+          "[[publishable_override_ledger]]", "[terminology]"}
+SCAN = "[plugins.set_equality_validator]"
+#: A line of that table: what the scan reads, and what of it answers for no citation.
+SCAN_LINE = re.compile(r'(paths|scan_exclusions) = (\[(?:"[^"\\]*"(?:, "[^"\\]*")*)?\])')
 #: Files that decide what git stages or lists, wherever they lie.
 GIT_RULES = {".gitignore", ".gitattributes"}
 #: How many commits the validator reads the subjects of (its MAX_COMMIT_SCAN), and how it reads one.
@@ -144,29 +145,34 @@ def store_is_narrow(config_text: str | None) -> bool:
 
 def citation_roots(config_text: str | None, env: dict[str, str]) -> tuple[list[str] | None, str]:
     """The directories whose files the validator opens, and "" -- or None and why the module
-    docstring's reading does not say, which keys the whole checkout."""
-    try:
-        config = tomllib.loads(config_text or "")
-    except tomllib.TOMLDecodeError:
-        return None, f"{CONFIG} does not parse"
-    tool = config.get("tool")
-    if not isinstance(tool, dict) or tool.get("pin") != READ_AT:
+    docstring's reading does not say, which keys the whole checkout. The configuration is read by its
+    lines (the oldest Python a runner provides has no TOML reader), and a line this does not know,
+    where one could change what is read, is such a reason."""
+    pin = PIN.search(config_text or "")
+    if pin is None or pin.group(1) != READ_AT:
         return None, f"{CONFIG} pins another build than the one whose reads this key was written from"
     skips = sorted(k for k in env if k.startswith(ENV_PREFIXES) and k != "MN_ROOT")
     if skips:
         return None, f"{skips[0]} is set"
-    unknown = sorted(set(config) - TABLES)
-    if unknown:
-        return None, f"{CONFIG} sets [{unknown[0]}], which this key knows nothing of"
-    plugins = config.get("plugins")
-    scan = plugins.get(SCAN) if isinstance(plugins, dict) and set(plugins) == {SCAN} else None
-    if config.get("workspace") != {} or not isinstance(scan, dict) \
-            or set(scan) != {"paths", "scan_exclusions"}:
-        return None, f"{CONFIG} sets a key this key knows nothing of"
-    roots = [*scan["paths"], *scan["scan_exclusions"]]
-    if not scan["paths"] or not all(
-            isinstance(r, str) and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*", r)
-            for r in roots):
+    table = ""
+    scan: dict[str, list[str]] = {}
+    for line in (line.strip() for line in (config_text or "").splitlines()):
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            table = line
+            if table not in TABLES | {SCAN}:
+                return None, f"{CONFIG} holds `{line}`, which this key knows nothing of"
+        elif table == SCAN:
+            said = SCAN_LINE.fullmatch(line)
+            if said is None:
+                return None, f"{CONFIG} sets the scan by `{line}`, which this key knows nothing of"
+            scan[said.group(1)] = json.loads(said.group(2))
+        elif table in ("", "[workspace]"):
+            return None, f"{CONFIG} sets `{line}`, which this key knows nothing of"
+    roots = [*scan.get("paths", []), *scan.get("scan_exclusions", [])]
+    directory = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*")
+    if not scan.get("paths") or not all(directory.fullmatch(root) for root in roots):
         return None, f"{CONFIG} scans a path this key does not read as one directory"
     return roots, ""
 
@@ -660,7 +666,7 @@ def selftest() -> int:
               and not stored)
 
     declared = (f'[workspace]\n[tool]\npin = "{READ_AT}"\n'
-                f'[plugins.{SCAN}]\npaths = ["crates", "deploy"]\nscan_exclusions = ["vendor"]\n')
+                f'{SCAN}\npaths = ["crates", "deploy"]\nscan_exclusions = ["vendor"]\n')
     check("the scan's paths and exclusions are what is opened",
           citation_roots(declared, {"MN_ROOT": "/m", "HOME": "/h"}) == (["crates", "deploy", "vendor"], ""))
     for name, text, env in (
@@ -670,12 +676,15 @@ def selftest() -> int:
             ("a table the reading does not cover", declared + "[census]\nreport = 'x'\n", {}),
             ("a plugin it does not cover", declared + "[plugins.other]\nx = 1\n", {}),
             ("a key of the scan it does not cover", declared + 'symbols = ["x"]\n', {}),
+            ("a key above every table", 'census.report = "x"\n' + declared, {}),
+            ("a table in another spelling", declared + "[ census ]\nreport = 'x'\n", {}),
+            ("a scan told over lines", declared.replace('"crates", ', '\n  "crates",\n  '), {}),
             ("a workspace key", declared.replace("[workspace]\n", '[workspace]\nroot = ".."\n'), {}),
             ("a pattern", declared.replace('"deploy"', '"deploy/*"'), {}),
             ("a path that climbs out", declared.replace('"deploy"', '"crates/../docs"'), {}),
             ("an absolute path", declared.replace('"deploy"', '"/deploy"'), {}),
             ("a scan of nothing", declared.replace('"crates", "deploy"', ""), {}),
-            ("a configuration that does not parse", declared + "[", {}),
+            ("a table left open", declared + "[", {}),
             ("no configuration", None, {})):
         roots, why = citation_roots(text, env)
         check(f"{name} keys the whole checkout", roots is None and why != "")
