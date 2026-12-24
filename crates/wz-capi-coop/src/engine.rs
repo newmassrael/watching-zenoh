@@ -13263,10 +13263,11 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     ) where
         C: Clone;
 
-    /// Whether the session knows a token the liveliness subscriber `handle` hears of a face its
-    /// links admit: what its history hands it, one at least, before the peers are asked.
+    /// Whether the history of the liveliness subscriber `handle` is walked before the peers are
+    /// asked: a face its links admit holds a token. On which key is the walk's to read, so no key
+    /// is met twice, and a walk that finds none asks where it ends.
     #[cfg(feature = "liveliness")]
-    fn owes_history(&self, handle: LivelinessSubscriberHandle) -> bool;
+    fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool;
 
     /// Hold the liveliness subscriber `row` as told to every face that is up, where the tables keep
     /// what each face was told: one that asks the peers once its history is handed, which no writer
@@ -13632,14 +13633,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
     }
 
     #[cfg(feature = "liveliness")]
-    fn owes_history(&self, handle: LivelinessSubscriberHandle) -> bool {
+    fn walks_history(&self, handle: LivelinessSubscriberHandle) -> bool {
         let subscribers = tables(&self.app).liveliness_subscribers();
-        subscribers.get(handle).is_some_and(|row| {
-            let reads = registry::KnownTokens::of_faces(row.key().as_str(), row.links());
-            let mut before_the_first = registry::HistoryCursor::default();
-            registry::next_known_token(&self.app, &self.faces, reads, &mut before_the_first)
-                .is_some()
-        })
+        subscribers
+            .get(handle)
+            .is_some_and(|row| registry::FaceSets::any_tokens(&self.faces, row.links()))
     }
 
     #[cfg(feature = "liveliness")]
@@ -20378,11 +20376,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest && history) {
                 #[cfg(not(feature = "liveliness-to-self"))]
-                let knows = || core.owes_history(handle);
+                let knows = || core.walks_history(handle);
                 #[cfg(feature = "liveliness-to-self")]
                 let knows = || match &known {
                     Some(known) => known.len() > 0,
-                    None => core.owes_history(handle),
+                    None => core.walks_history(handle),
                 };
                 // A build that tells each change as it is made sends the key and the ask apart either
                 // way, and looks for no token.
@@ -20477,7 +20475,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if interest {
                 self.counts_liveliness_subscriber(row, key, history);
             }
-            // A history with no token to hand asks at once, as no history does.
+            // A history of a session that knows no token asks at once, as no history does.
             #[cfg(feature = "liveliness")]
             if let Some(handle) = row.handle().filter(|_| interest) {
                 if !owes_history {

@@ -884,6 +884,44 @@ fn a_history_is_handed_by_one_walk_of_the_one_hand_out_before_a_live_token() {
     });
 }
 
+/// A subscriber declared with history on a key no token the session knows is on is handed nothing
+/// by its history's one walk, which alone meets the tokens' keys, and has asked the peers as its
+/// declaration returns: it hears a token that comes alive after. The CONTROL is the session that
+/// knows no token, whose history is walked by none. Turned red by a declaration that meets a
+/// token's key ahead of the walk (`Declarations::walks_history`), and by a walk that finds none and
+/// asks nothing.
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn a_history_with_no_token_on_its_key_is_walked_once_and_asks() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        use std::sync::atomic::Ordering;
+
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let walks = || engine.takes.hand_outs.load(Ordering::SeqCst);
+        let before = walks();
+        let (_first, _) = subscribe(&engine, "demo/first", true);
+        assert_eq!(walks(), before, "CONTROL: with no token known, none walks");
+        let (_probe, other) = subscribe(&engine, "other/**", false);
+        router.send(Command::DeclareToken(1, "other/a"));
+        sim.reads_until(&engine, "the probe to hear the router's token", || {
+            *other.lock().unwrap() == [put("other/a")]
+        });
+        let before = walks();
+        let (_, heard) = subscribe(&engine, "demo/a", true);
+        assert_eq!(walks() - before, 1, "the tokens' keys are met by one walk");
+        assert!(heard.lock().unwrap().is_empty(), "none of them on its key");
+        sim.reads_until(&engine, "the router to see the three Interests", || {
+            router.seen(|s| s.interests >= 3)
+        });
+        router.send(Command::DeclareToken(2, "demo/a"));
+        sim.reads_until(&engine, "the live token to be heard", || {
+            *heard.lock().unwrap() == [put("demo/a")]
+        });
+    });
+}
+
 /// A session whose ABI tells its own tokens to itself (`CoopConfig::liveliness_to_self`) tells
 /// its own liveliness subscribers each of its tokens on their key as it is declared and as it is
 /// retracted, on the thread that declares or retracts it, and a subscriber that asks for history

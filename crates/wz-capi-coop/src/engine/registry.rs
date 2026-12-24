@@ -1300,6 +1300,11 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
         next
     }
 
+    #[cfg(feature = "liveliness")]
+    fn any_tokens(&self, links: wz_session_core::link_restriction::RowLinks) -> bool {
+        standing(self).any(|(_, place)| face_holds_tokens(&place.row, links))
+    }
+
     // Out of line: the one walk of every caller that asks.
     #[cfg(feature = "liveliness")]
     #[inline(never)]
@@ -1375,6 +1380,11 @@ pub(super) trait FaceSets {
     /// of its own, as [`Self::any_declares`] is.
     #[cfg(feature = "liveliness")]
     fn next_id(&self, above: Option<FaceId>) -> Option<FaceId>;
+
+    /// Whether the peer of a face `links` admits holds a token, on whatever key: what a history's
+    /// walk ([`next_known_token`]) has to read, which alone meets a token's key.
+    #[cfg(feature = "liveliness")]
+    fn any_tokens(&self, links: wz_session_core::link_restriction::RowLinks) -> bool;
 
     /// Whether a set owes the liveliness subscribers the retraction of a lost link's tokens: a
     /// held face's, or one a departed face's place keeps until every one is handed.
@@ -2300,6 +2310,13 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> 
         #[cfg(not(any(feature = "query", feature = "queryable")))]
         Plane::Queryables { .. } => false,
     }
+}
+
+/// Whether `links` admits the face whose row is `face` and its peer holds a token, as
+/// [`FaceSets::any_tokens`] asks each face.
+#[cfg(feature = "liveliness")]
+fn face_holds_tokens(face: &FaceRow, links: wz_session_core::link_restriction::RowLinks) -> bool {
+    links.admits(super::link_sets::face_link(face)) && face.peer.tokens().count() > 0
 }
 
 /// What the read takes of a face's records itself, ahead of the face's dispatch: every query of
@@ -3970,6 +3987,15 @@ pub(super) mod test_faces {
                 }
             }));
             next
+        }
+
+        #[cfg(feature = "liveliness")]
+        fn any_tokens(&self, links: wz_session_core::link_restriction::RowLinks) -> bool {
+            let mut held = false;
+            self.walk(OnFace::new(&mut |_, face| {
+                held = held || super::face_holds_tokens(face, links);
+            }));
+            held
         }
 
         #[cfg(feature = "liveliness")]
