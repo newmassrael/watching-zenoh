@@ -4030,7 +4030,7 @@ mod sessions {
     /// A publisher's put that brings no more than levels of its own is sent from its publisher's
     /// plan as the put with neither options nor statements is, heard with those levels, reported
     /// and its payload spent; the publisher's next is heard with the publisher's. So is one whose
-    /// options are the defaults. One that states anything else, or states what is refused, is not:
+    /// options are the defaults, or bring an attachment. One that states anything else, or states what is refused, is not:
     /// it goes the write family's way, whose answer it gets. Turned red by a door that sends one
     /// by its publisher's levels, that leaves its report unwritten, or that asks the plan for what
     /// it does not carry (`WriteStatements::states_levels_alone`).
@@ -4106,6 +4106,11 @@ mod sessions {
                 (Z_OK, 1),
                 "the defaults alone"
             );
+            let mut moved = payload();
+            let mut brings = defaults;
+            brings.attachment = z_bytes_move(&mut moved);
+            assert_eq!(put(&brings, &levels), (Z_OK, 1), "beside an attachment");
+            assert!(moved.handle.is_null(), "its attachment spent");
 
             let unnamed = zext_publisher_put_options_t {
                 qos: zext_qos_t {
@@ -4148,7 +4153,7 @@ mod sessions {
             );
 
             world.turns_until("the puts sent", || {
-                heard_on(&heard, "demo/pubopt/levels").len() == before + 5
+                heard_on(&heard, "demo/pubopt/levels").len() == before + 6
             });
             let sent: Vec<(c_int, bool)> = heard_on(&heard, "demo/pubopt/levels")[before..]
                 .iter()
@@ -4161,7 +4166,14 @@ mod sessions {
                 .collect();
             assert_eq!(
                 sent,
-                [(2, false), (5, false), (2, false), (5, false), (2, true)]
+                [
+                    (2, false),
+                    (5, false),
+                    (2, false),
+                    (5, false),
+                    (2, true),
+                    (2, true)
+                ]
             );
             z_publisher_drop(z_publisher_move(&mut publisher));
             z_subscriber_drop(z_subscriber_move(&mut subscriber));

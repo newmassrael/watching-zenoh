@@ -904,9 +904,10 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
 /// A put that states levels of its own rides by them on the plan its publisher's levels made: sent
 /// from it with nothing taken where one is kept, on the wire with its own QoS and on its own
 /// channel, the plan left as it was, so the bare put after it rides by the publisher's. The first
-/// put of a way plans it for the publisher too, whatever levels that put states. Turned red by a
-/// put that rides by its plan's levels (`Session::own_way`), or a plan kept by the levels of the
-/// put that made it (`Session::entity_way`).
+/// put of a way plans it for the publisher too, whatever levels that put states. One that brings an
+/// attachment beside its levels is sent from the plan the same. Turned red by a put that rides by
+/// its plan's levels (`Session::own_way`), or a plan kept by the levels of the put that made it
+/// (`Session::entity_way`).
 #[test]
 fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
     use wz_capi_port::FilteredWrite;
@@ -929,22 +930,36 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
         let way_qos = params.qos.unwrap_or(QosLevel::DEFAULT);
         assert_ne!(own_qos, way_qos, "the premise");
         let facts = crate::tests::facts_of(of_way);
+        let attached = wz_session_core::publish_options::WriteBody {
+            kind: wz_session_core::sample::SampleKind::Put,
+            timestamp: None,
+            encoding: None,
+            source_info: None,
+            attachment: Some(b"a"),
+        };
         // The first put of the way states levels of its own, or none.
         for (key, first) in [("demo/x", Some(own)), ("demo/y", None)] {
             let (_hold, filter) = way_sent_by(&sim, &engine, &router, key, params);
             let sent = router.seen(|s| s.push_qos.len());
             #[cfg(wz_prepared_puts)]
             let (taken, ready) = (takes(&engine), prepared(&engine));
-            for states in [first, None, Some(own), None] {
+            for (states, body) in [
+                (first, None),
+                (None, None),
+                (Some(own), None),
+                (None, None),
+                (Some(own), Some(&attached)),
+            ] {
                 assert_eq!(
                     engine.put_as_door(
                         filter,
                         b"v",
                         FilteredWrite::Bare(
                             facts,
-                            wz_session_core::publish_options::WriteOwn::riding(
-                                wz_session_core::qos::OwnLevels::of(states)
-                            )
+                            wz_session_core::publish_options::WriteOwn {
+                                levels: wz_session_core::qos::OwnLevels::of(states),
+                                body,
+                            }
                         )
                     ),
                     FilteredPut::Sent(Ok(0)),
@@ -954,16 +969,16 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
             #[cfg(wz_prepared_puts)]
             assert_eq!(
                 (takes(&engine) - taken, prepared(&engine) - ready),
-                (1, 3),
+                (1, 4),
                 "{key}: the first alone takes the session"
             );
             sim.reads_until(&engine, "the router to receive the puts", || {
-                router.seen(|s| s.samples.len()) == sent + 4
+                router.seen(|s| s.samples.len()) == sent + 5
             });
             let first_qos = first.map_or(way_qos, |_| own_qos);
             assert_eq!(
                 router.seen(|s| s.push_qos[sent..].to_vec()),
-                [first_qos, way_qos, own_qos, way_qos],
+                [first_qos, way_qos, own_qos, way_qos, own_qos],
                 "{key}"
             );
             let first_rides = first.map_or(Reliability::Reliable, |_| Reliability::BestEffort);
@@ -973,7 +988,8 @@ fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
                     first_rides,
                     Reliability::Reliable,
                     Reliability::BestEffort,
-                    Reliability::Reliable
+                    Reliability::Reliable,
+                    Reliability::BestEffort
                 ],
                 "{key}"
             );

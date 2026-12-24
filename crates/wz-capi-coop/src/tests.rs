@@ -2870,7 +2870,7 @@ pub(crate) fn put_by_door(
 }
 
 /// A write that brings `body` and rides by its entity's levels.
-#[cfg(feature = "push")]
+#[cfg(all(feature = "push", wz_prepared_puts))]
 pub(crate) fn brings<'a>(
     body: &'a wz_session_core::publish_options::WriteBody<'a>,
 ) -> wz_session_core::publish_options::WriteOwn<'a> {
