@@ -4264,6 +4264,13 @@ TEST_SUPPORT_FEATURE = "test-support"
 #: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
 RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",
                          "host-peer-admin-st")
+#: The profiles that carry every extension, each to the profiles of its threading arm it covers:
+#: the claim a lane built from it rests on is that what those turn on is a part of what it builds
+#: (configs/profiles/host-peer-all.conf).
+COVERAGE_PROFILES = {
+    "host-peer-all": ("host-peer-ext-admin", "host-peer-admin", "host-peer-ext", "host-peer"),
+    "host-peer-all-st": ("host-peer-ext-admin-st", "host-peer-admin-st"),
+}
 #: The profile of the host comparison (one job, a client that asks queries, in four implementations)
 #: and the features of the zenoh-c library it is (`comparison_profile_findings`).
 COMPARISON_PROFILE = ("host-client-tcp-query", ("os-host", "query"))
@@ -4322,6 +4329,40 @@ def release_test_door_findings(decl: dict, profiles: dict[str, str]) -> list[str
             if match and match.group(1) in symbols:
                 out.append(f"host profile {name} turns on `{symbols[match.group(1)]}`, which "
                            f"reaches `{TEST_DOORS}`: a test door is in no package")
+    return out
+
+
+def stated_profile_caps(decl: dict, text: str) -> set[str]:
+    """The capabilities of the pico ABI a host profile's `text` turns on over zenoh-pico's own
+    default build, and what they imply, read off its lines with no Kconfig interpreter."""
+    caps = decl["caps"]
+    symbols = {cap["kconfig"]: cid for cid, cap in caps.items()}
+    on = {cid for cid, cap in caps.items()
+          if "pico" in cap["abis"] and upstream_default(cap, "zenoh-pico") is True}
+    for line in text.splitlines():
+        match = re.match(r"^\s*CONFIG_(WZ_CAP_[A-Z0-9_]+)\s*=\s*([yn])\s*$", line)
+        if match and match.group(1) in symbols:
+            (on.add if match.group(2) == "y" else on.discard)(symbols[match.group(1)])
+    return closure(caps, on)
+
+
+def coverage_profile_findings(decl: dict, texts: dict[str, str]) -> list[str]:
+    """What a profile turns on that the profile covering it (`COVERAGE_PROFILES`) does not: a
+    lane built from the covering one would never build it. `texts` is a profile's name to its
+    text; a profile the table names and `texts` lacks is a finding."""
+    out: list[str] = []
+    for covering, covered in COVERAGE_PROFILES.items():
+        missing = [name for name in (covering, *covered) if name not in texts]
+        out += [f"host profile {name}, which the coverage of {covering} names, is missing"
+                for name in missing]
+        if covering in missing:
+            continue
+        have = stated_profile_caps(decl, texts[covering])
+        for name in covered:
+            if name in texts:
+                out += [f"host profile {name} turns on `{cid}` and {covering}, which carries every "
+                        "extension, does not: no lane built from it holds that capability"
+                        for cid in sorted(stated_profile_caps(decl, texts[name]) - have)]
     return out
 
 
@@ -11356,6 +11397,8 @@ def cmd_check() -> int:
     findings += release_test_door_findings(
         decl, {name: path.read_text(encoding="utf-8")
                for name, path in release_profiles.items() if path.is_file()})
+    findings += coverage_profile_findings(
+        decl, {path.stem: path.read_text(encoding="utf-8") for path in PROFILES.glob("*.conf")})
     for abi, path in MANIFESTS.items():
         try:
             feats = manifest_features(path)
@@ -12101,6 +12144,26 @@ def cmd_selftest() -> int:
     expect("a declaration without the test doors is refused",
            "not declared" in " ".join(release_test_door_findings(
                dict(decl, caps={k: v for k, v in decl["caps"].items() if k != TEST_DOORS}), {})))
+    # A profile that carries every extension covers what each profile of its arm turns on: one left
+    # out of it is found by name, as is one its covering profile states off, and a profile gone.
+    covering_text = "CONFIG_WZ_CAP_SESSION_GROUPS=y\n"
+    covered_texts = {name: "" for names in COVERAGE_PROFILES.items() for name in (names[0], *names[1])}
+    expect("a covering profile that has what the covered one turns on passes",
+           coverage_profile_findings(decl, {**covered_texts, "host-peer-all": covering_text,
+                                            "host-peer-ext-admin": covering_text}) == [])
+    expect("a capability a covered profile turns on and the covering one leaves out is found",
+           [("host-peer-ext-admin" in found, "`session-groups`" in found)
+            for found in coverage_profile_findings(
+                decl, {**covered_texts, "host-peer-ext-admin": covering_text})
+            if "session-groups" in found] == [(True, True)])
+    expect("a capability the covering profile states off is found",
+           any("`session-groups`" in found for found in coverage_profile_findings(
+               decl, {**covered_texts, "host-peer-ext-admin": covering_text,
+                      "host-peer-all": covering_text.replace("=y", "=n")})))
+    expect("a profile the coverage names and the tree lacks is found",
+           coverage_profile_findings(
+               decl, {name: text for name, text in covered_texts.items() if name != "host-peer-all"})
+           == ["host profile host-peer-all, which the coverage of host-peer-all names, is missing"])
     # The links whose code links `std` stay out of every package: a host profile that names one,
     # or a feature that reaches one, is refused, as is a guard naming a feature the crate lost.
     std_table = {"default": ["a"], "a": [], "b": ["transport-link-quic"], "host-std": [],

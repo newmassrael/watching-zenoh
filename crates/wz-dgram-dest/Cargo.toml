@@ -33,5 +33,12 @@ libc = { version = "0.2", default-features = false }
 version = "0.61"
 features = ["Win32_Networking_WinSock", "Win32_System_IO"]
 
+# The tests whose subject is the host itself, what it tells of a datagram it received, as one
+# executable named after the crate: a run of several packages prints a test by its executable's name
+# alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_dgram_dest_system"
+path = "tests/system/main.rs"
+
 [lints]
 workspace = true

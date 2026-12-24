@@ -55,8 +55,7 @@ Read by grep of `Instant::now`, `SystemTime::now`, `host::clock()` and `thread::
 left out. Moved onto the session's clock by step 2: `start_window.rs` (the start window and a
 router's hold) and `wz-capi-c`'s scout survey. Left on the wall clock, as wall time and not a
 timer: `wz-capi-c/src/fetching.rs` `ntp64_now` (a timestamp) and `wz-capi-c/src/zenoh_ext.rs`
-(the now of a time range's parameters). `wz-runtime-posix/src/scouting.rs` `group_socket_reads`
-reads the wall clock for a datagram window; only its tests call it.
+(the now of a time range's parameters).
 
 After step 3, with `wz-capi-pico` added to the grep. Moved: pico's open and its scout window. Left,
 each a pause or a clock of another owner, not a session's timer:
@@ -84,4 +83,4 @@ row.
 
 The opener is tested where Miri reads it (`session_time::tests`, `std` and `time-base`): a window
 reads the host's clock with no time base and the program's with one, and a refusal is answered.
-The assembly on a time base is tested end to end by the zenoh-c ABI (`tests/it/files/time_base_open.rs`).
+The assembly on a time base is tested end to end by the zenoh-c ABI (`src/session/coop_engine/tests/program_time.rs`).

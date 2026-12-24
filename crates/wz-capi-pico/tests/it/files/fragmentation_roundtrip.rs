@@ -26,7 +26,7 @@
 //! and cannot know the peer's ceiling. So this file asserts both halves of pico's
 //! behaviour. Chains past the ceiling and up to the slot a wz receiver rejoins are
 //! measured where the receiver rejoins them, the zenoh-c ABI's
-//! `tests/fragmentation_roundtrip.rs`.
+//! `src/session/coop_engine/tests/fragmentation.rs`.
 //!
 //! The 200-byte case rides a single batch and passed before the fix; it stays in
 //! the table as the calibration that the harness itself delivers, so a red on the

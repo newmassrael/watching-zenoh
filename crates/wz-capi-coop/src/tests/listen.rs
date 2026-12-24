@@ -3651,9 +3651,10 @@ fn prepared_lane_of(seed: u64, faces: u8) {
 /// opens the listener under `every-face`, where the same put is dropped on both faces, nothing is
 /// kept and its caller is told. Turned red by a held put dropped on every face under `held-faces`
 /// (the `DropSet::Face` arm of `Session::live_to_publish`), by a kept put no read sends
-/// (`Session::send_handed_owed` in the read's pass), by one kept under `every-face`
-/// (`Session::handed_limits`), or by a kept put told as dropped (`Session::dropped_leg`). Run under each seed of `SEEDS`, every session handed to the
-/// world.
+/// (`Session::send_handed_owed` in the read's pass), by a read that ends before its pass with that
+/// put owed (`Session::session_due_us`) or is not woken for it (`Session::hand_off`), by one kept
+/// under `every-face` (`Session::handed_limits`), or by a kept put told as dropped
+/// (`Session::dropped_leg`). Run under each seed of `SEEDS`, every session handed to the world.
 #[cfg(all(feature = "push", all(feature = "std", wz_one_lock)))]
 #[test]
 fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
@@ -3708,6 +3709,7 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
             );
             let mut dropped = None;
             let session: &IpEngine = &listener;
+            sim.quiet_wakes();
             std::thread::scope(|scope| {
                 session.holding_as_a_send_on(1, || {
                     let put = scope.spawn(move || {
@@ -3731,6 +3733,11 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
                     Err(wz_capi_port::FanoutError::HeldConduit)
                 }),
                 "{value:?}: dropped on the held face, and told only where kept for no other face"
+            );
+            assert_eq!(
+                sim.woken_wakes(),
+                usize::from(kept),
+                "{value:?}: the read in its wait is told of the put kept, and of no other"
             );
             assert_eq!(
                 (listener.handed_owed(), heard_each()),
@@ -6703,8 +6710,8 @@ mod searches {
 
     /// A face whose owner's step found a send of another thread under way on the face's link goes
     /// back to the seat, which steps it at once, whichever of the two ends first: the send's let go
-    /// tells the owner while the owner owns the face, and the seat's wait names nothing of the link
-    /// of a face that waits so (`ReadFacts::waits_for_buffer`). The send is the listener's own put,
+    /// tells the owner while the owner owns the face, and the seat's wait names no room of the link
+    /// of a face that waits so (`ReadFacts::waits_for_place`). The send is the listener's own put,
     /// held in its write until the owner's step hands out the client's put; the callback runs inside
     /// the step, so the send may end before the step looks at the link, and the face then stays the
     /// owner's. CONTROL: the owner read the put in every schedule, and the search met both ends: a

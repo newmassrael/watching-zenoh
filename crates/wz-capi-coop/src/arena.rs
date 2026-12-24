@@ -217,19 +217,97 @@ macro_rules! tried {
     };
 }
 
-/// What `$rows`, a const fn of a session's limits, counts under `$limits`: in a build that fixes
-/// every limit ([`SessionLimits::OF_BUILD`]), whose limits hold no other value, the count it makes
-/// of the build's when it is compiled, and no walk of them in the image.
-macro_rules! of_limits {
-    ($rows:path, $limits:expr) => {
-        if wz_session_core::limits::SessionLimits::OF_BUILD {
-            const { $rows(&wz_session_core::limits::SessionLimits::BUILD) }
-        } else {
-            $rows($limits)
+/// The limits a session's rows are laid out by, as every count of a plan reads them. It hands out
+/// the value of no limit but the ones listed where it is made, and [`Self::are_the_builds`] asks
+/// each of those, so a limit a count comes to read is one a region laid out under the build's
+/// limits is held to: the two are one list.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LaidLimits<'a>(&'a SessionLimits);
+
+impl<'a> LaidLimits<'a> {
+    /// The limits of a session that opens under `limits`.
+    pub(crate) const fn of(limits: &'a SessionLimits) -> Self {
+        Self(limits)
+    }
+}
+
+impl LaidLimits<'static> {
+    /// The build's limits, which a session whose config states none opens under.
+    const BUILD: Self = Self(&SessionLimits::BUILD);
+}
+
+macro_rules! laid_limits {
+    (@same Quota, $one:expr, $other:expr) => {
+        $one.is($other)
+    };
+    (@same usize, $one:expr, $other:expr) => {
+        $one == $other
+    };
+    ($($limit:ident: $value:ident,)*) => {
+        impl LaidLimits<'_> {
+            $(
+                #[allow(
+                    dead_code,
+                    reason = "a build reads the limits of the tables its features lay out"
+                )]
+                const fn $limit(self) -> $value {
+                    self.0.$limit()
+                }
+            )*
+
+            /// Whether each limit a plan is laid out by holds the build's value, so the plan of a
+            /// session of these limits is the one of the build's: a limit no count reads is none
+            /// of them, and a session that states one is laid out as one that states nothing.
+            #[cfg(any(feature = "runtime-plan", test))]
+            pub(crate) const fn are_the_builds(self) -> bool {
+                let mut same = true;
+                $(
+                    same &= laid_limits!(@same $value, self.0.$limit(), SessionLimits::BUILD.$limit());
+                )*
+                same
+            }
         }
     };
 }
-pub(crate) use of_limits;
+
+laid_limits! {
+    app_link_queue_bytes: Quota,
+    handed_leg_bytes: usize,
+    key_arena_bytes: usize,
+    max_accept_pending: Quota,
+    max_advanced_publishers: Quota,
+    max_advanced_subscribers: Quota,
+    max_decl_observers: Quota,
+    max_decl_watches: Quota,
+    max_declared_keyexprs: Quota,
+    max_faces: Quota,
+    max_history_queryables: Quota,
+    max_inbound_sub_interests: Quota,
+    max_link_events_listeners: Quota,
+    max_liveliness_subscriptions: Quota,
+    max_local_tokens: Quota,
+    max_matching_listeners: Quota,
+    max_peer_keyexpr_aliases: Quota,
+    max_pending_finals: Quota,
+    max_pending_liveliness_gets: Quota,
+    max_pending_queries: Quota,
+    max_pending_replies: Quota,
+    max_publishers: Quota,
+    max_queriers: Quota,
+    max_queryables: Quota,
+    max_remote_decls: Quota,
+    max_reply_payload_bytes: Quota,
+    max_subscriptions: Quota,
+    max_transport_events_listeners: Quota,
+    pico_frag_max_bytes: Quota,
+    pico_unicast_batch_bytes: usize,
+    reassembly_chains: Quota,
+    rx_pool_buffers: usize,
+    session_max_inbound_sub_interests: Quota,
+    session_max_peer_keyexpr_aliases: Quota,
+    session_max_remote_decls: Quota,
+    udp_port_slots: usize,
+}
 
 /// The fewer of `a` and `b`, where a const fn reads it.
 const fn least(a: usize, b: usize) -> usize {
@@ -453,6 +531,10 @@ pub enum ArenaPart {
     PeerInterestPool,
     PeerRowDirectory,
     KeptRequests,
+    /// What a plan leaves past the links' buffers of a session of one face, to say where in a page
+    /// they start ([`ArenaPlan::place_link_buffers`]).
+    #[cfg(wz_links_lent)]
+    LinkBufferRoom,
     GossipNodes,
     GossipFaces,
     GossipOwed,
@@ -498,8 +580,9 @@ impl ArenaPart {
     /// Whether the part lies in the arena's body, past its head: what an open does not write, a
     /// table's links and entries, the spans a row of them reaches past its entries' end, the rows
     /// of the peers' pools and of the session's gossip and the program's queues, which lie at the
-    /// arena's end. The body starts with what the open does write of it, the ABI's places and then
-    /// the first face's row, so those lie where the head ends. Every other part lies in the head,
+    /// arena's end. The body starts with what the open does write of it, the ABI's places of the
+    /// session's own, the faces' claims, the links' admission rows and then the first face's row, so
+    /// those lie where the head ends. Every other part lies in the head,
     /// which the open writes: the records, the small rows and the peers' directory.
     pub(crate) const fn in_body(self) -> bool {
         match self {
@@ -526,6 +609,8 @@ impl ArenaPart {
             | Self::PeerAliasPool
             | Self::PeerDeclarationPools
             | Self::PeerInterestPool => true,
+            #[cfg(wz_links_lent)]
+            Self::LinkBufferRoom => true,
             #[cfg(feature = "lookup-walk")]
             Self::Lookup => true,
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
@@ -588,6 +673,8 @@ impl ArenaPart {
             Self::PeerInterestPool => (c"peer interest pool", INTEREST_LIMITS.session.c_name()),
             Self::PeerRowDirectory => (c"peer row directory", c""),
             Self::KeptRequests => (c"kept requests", c""),
+            #[cfg(wz_links_lent)]
+            Self::LinkBufferRoom => (c"places beside link buffers", c""),
             Self::GossipNodes => (c"gossip nodes", c"MAX_GOSSIP_NODES + 1"),
             Self::GossipFaces => (c"gossip faces", c"MAX_FACES + 1"),
             Self::GossipOwed => (c"gossip owed", c"MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
@@ -622,9 +709,10 @@ impl ArenaPart {
 /// the tables take their memory on use, whose texts take their own rows as they are written.
 const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
 /// The links' receive buffers, the heads that count each buffer's holders and their transmit rings,
-/// a table's links and its entries one row here as everywhere below: none where the links take their buffers of the heap (the
+/// a table's links and its entries one row here as everywhere below, and in the build whose block is
+/// the system's pages the room beside them ([`ArenaPart::LinkBufferRoom`]): none where the links take their buffers of the heap (the
 /// tables' memory on use, or the links' pipeline), each link taking its own as it opens.
-const LINK_ROWS: usize = 3 * cfg!(wz_links_lent) as usize;
+const LINK_ROWS: usize = (3 + cfg!(feature = "host-pages") as usize) * cfg!(wz_links_lent) as usize;
 /// The reassembly buffers: none where the tables take their memory on use
 /// or chains grow (`grow-with-peers`), whose chains each take a buffer of their own at their first
 /// fragment.
@@ -883,6 +971,17 @@ const LINKS_WAKE_ROWS: usize = cfg!(all(feature = "app-transport", not(wz_on_use
     )
 )]
 pub(crate) const ROWS_BESIDE: bool = cfg!(all(feature = "host-pages", not(wz_on_use)));
+
+/// The page the links' buffers of a session of one face are placed in: the host's where its block is
+/// the system's pages, and one span, which is no choice, in every other build.
+#[cfg(wz_links_lent)]
+const LINK_PAGE: usize = {
+    #[cfg(feature = "host-pages")]
+    let page = wz_host_sync::pages::ALIGN;
+    #[cfg(not(feature = "host-pages"))]
+    let page = ARENA_ALIGN;
+    page
+};
 use wz_capi_port::{KindRows, PlaceRow, PlacesPer, MOST_PLACE_ROWS};
 
 /// The limits a row of the ABI's places is counted by, as a report names them: none for the
@@ -963,13 +1062,18 @@ pub enum PlanFrom<S: ?Sized + 'static = OpenRegions> {
     /// open counts neither again. What the program alone knows is still asked: the endpoints it
     /// lists against the region's rows of texts (`OpenEndpoints::admit`), and the credentials it
     /// presents against the region's slots (`ShapeRegion::admit_credentials`).
+    ///
+    /// In a build whose config may state what a region is laid out by (`runtime-plan`) the name
+    /// says which region to try: the open takes it where the session is laid out from all the
+    /// region was (`LaidFrom`), and otherwise walks its config as [`Self::Config`] does, whose
+    /// one body laid the region out, so either way the session has the plan of its config.
     Regions {
         /// The build's regions.
         regions: &'static S,
         /// The place of the open's region among them.
         at: usize,
     },
-    /// The config the open is handed, its rows laid out at the open ([`ArenaPlan::count`]) and
+    /// The config the open is handed, its rows laid out at the open ([`ArenaPlan::lay_out`]) and
     /// after them the engine's places and the ABI's: a build with `runtime-plan`, whose image
     /// carries the walk of the rows. Every place is the engine's types', the ABI's
     /// ([`wz_capi_port::AbiPlaces`]) or the config's, so the open is handed none.
@@ -997,6 +1101,22 @@ impl<S: ?Sized + 'static> PlanFrom<S> {
             Self::Regions { regions, at: _ } => Self::Regions { regions, at },
             #[cfg(any(feature = "runtime-plan", test))]
             Self::Config => Self::Config,
+        }
+    }
+}
+
+#[cfg(feature = "runtime-plan")]
+impl<S: RegionSet + ?Sized + 'static> PlanFrom<S> {
+    /// The region an open of a session laid out from `asked` takes: the one it names, where that
+    /// was laid out from the same; none where the open walks its config.
+    #[inline(always)]
+    pub(crate) fn region_from(self, asked: &LaidFrom) -> Option<&'static ShapeRegion> {
+        match self {
+            Self::Regions { regions, at } => regions
+                .region_at(at)
+                .ok()
+                .filter(|region| region.from.is(asked)),
+            Self::Config => None,
         }
     }
 }
@@ -1073,6 +1193,68 @@ impl ArenaRegion {
 pub struct ShapeRegion {
     plan: RegionPlan,
     handles: usize,
+    /// What it was laid out from, which an open that may be of another is held to.
+    #[cfg(any(feature = "runtime-plan", test))]
+    pub(crate) from: LaidFrom,
+}
+
+/// All a session's plan is laid out from that is no constant of its engine's: two sessions of one
+/// engine laid out from the same have one plan. The limits are the build's or not
+/// ([`LaidLimits::are_the_builds`]), so a value of a session that states a limit of its own is no
+/// other's ([`Self::is`]).
+#[cfg(any(feature = "runtime-plan", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LaidFrom {
+    /// The numbers of the session's config.
+    pub(crate) shape: PlanShape,
+    /// What the plan reads of the links.
+    #[cfg(not(wz_on_use))]
+    pub(crate) links: wz_runtime_coop::session_drive::LinksShape,
+    /// The place of the sockets the dial walk looks its node up by.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) lookup: Option<Layout>,
+    /// Whether every limit the plan reads holds the build's value.
+    of_build: bool,
+}
+
+#[cfg(any(feature = "runtime-plan", test))]
+impl LaidFrom {
+    /// What a session of `shape` under `limits` is laid out from, over links of the shape `links`
+    /// and with the place `lookup` for a dial walk that looks its node up.
+    pub(crate) const fn of(
+        shape: PlanShape,
+        #[cfg(not(wz_on_use))] links: wz_runtime_coop::session_drive::LinksShape,
+        #[cfg(feature = "lookup-walk")] lookup: Option<Layout>,
+        limits: &SessionLimits,
+    ) -> Self {
+        Self {
+            shape,
+            #[cfg(not(wz_on_use))]
+            links,
+            #[cfg(feature = "lookup-walk")]
+            lookup,
+            of_build: LaidLimits::of(limits).are_the_builds(),
+        }
+    }
+
+    /// Whether a session laid out from `asked` has the plan laid out from `self`: they are of one
+    /// shape, over links of one, with one place to look up in, both under the build's limits. Asked
+    /// where an open names its region, and by the tests, which are a host's.
+    #[cfg(any(feature = "runtime-plan", all(test, feature = "std")))]
+    pub(crate) fn is(&self, asked: &Self) -> bool {
+        asked.of_build && self == asked
+    }
+}
+
+/// What an open reserves its arena and lends its tables by, laid out or named before the open's
+/// frame is entered.
+pub(crate) struct LaidOpen<'p> {
+    /// The rows of the arena.
+    pub(crate) plan: &'p RegionPlan,
+    /// The handles the session's links hold at once ([`PlanShape::handles`]).
+    pub(crate) handles: usize,
+    /// What the session's limits count of its own declarations.
+    pub(crate) counts: LentCounts<'p>,
 }
 
 impl ShapeRegion {
@@ -1087,8 +1269,21 @@ impl ShapeRegion {
             return Err(ArenaRefused::TooLarge);
         };
         let mut plan = region_plan();
-        match crate::engine::lay_out_open(&mut plan, holds, shape, &limits) {
-            Ok(()) => Ok(Self { plan, handles }),
+        let asked = LaidLimits::of(&limits);
+        match crate::engine::lay_out_open(&mut plan, holds, shape, asked, &CountedRows::of(asked)) {
+            Ok(()) => Ok(Self {
+                plan,
+                handles,
+                #[cfg(any(feature = "runtime-plan", test))]
+                from: LaidFrom::of(
+                    shape,
+                    #[cfg(not(wz_on_use))]
+                    holds.links,
+                    #[cfg(feature = "lookup-walk")]
+                    holds.lookup,
+                    &limits,
+                ),
+            }),
             Err(refused) => Err(refused),
         }
     }
@@ -1097,6 +1292,17 @@ impl ShapeRegion {
     /// `None` past the address space.
     pub const fn reserved_bytes(&self) -> Option<usize> {
         self.plan.reserved_bytes()
+    }
+
+    /// What an open that takes the region reserves and lends by: the session's limits are the
+    /// build's ([`LaidFrom::is`]), and so is what they count.
+    #[cfg(feature = "runtime-plan")]
+    pub(crate) fn rows(&'static self) -> LaidOpen<'static> {
+        LaidOpen {
+            plan: self.plan(),
+            handles: self.handles(),
+            counts: LentCounts::BUILD,
+        }
     }
 
     /// The region's plan, its places among its rows, which an open by the region reads where the
@@ -1112,8 +1318,12 @@ impl ShapeRegion {
 
     /// Whether a transmit slot of the region's links holds the widest handshake message the
     /// credentials of `config` make: their length is the program's and no build knows it, so the
-    /// open asks it, and refuses a config whose message the slot would cut short.
-    #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+    /// open asks it, and refuses a config whose message the slot would cut short. A build that may
+    /// lay the session out itself reads that length with the config's shape and asks nothing here.
+    #[cfg(all(
+        any(feature = "auth-usrpwd", feature = "auth-pubkey"),
+        any(not(feature = "runtime-plan"), test)
+    ))]
     pub(crate) fn admit_credentials(&self, config: &CoopConfig) -> Result<(), ArenaRefused> {
         let room = wz_runtime_coop::link_storage::room_for_message(handshake_of(config));
         if room > self.plan.slot_bytes() {
@@ -1126,7 +1336,7 @@ impl ShapeRegion {
     }
 
     /// The bytes of each link's driver's cell the region laid out, `0` where it holds none.
-    #[cfg(not(wz_on_use))]
+    #[cfg(not(any(wz_on_use, feature = "runtime-plan")))]
     pub(crate) const fn cell_bytes(&self) -> usize {
         self.plan.transport.cell_bytes
     }
@@ -1134,7 +1344,7 @@ impl ShapeRegion {
     /// The bytes of each cell the region would lay out for links of `bytes` a cell, each written
     /// in its holder's place where `links_in_place` says so ([`ArenaPlan::lay_cells`]): `bytes`,
     /// or `0` where it would lay out no table.
-    #[cfg(not(wz_on_use))]
+    #[cfg(not(any(wz_on_use, feature = "runtime-plan")))]
     pub(crate) const fn cells_for(&self, bytes: usize, links_in_place: bool) -> usize {
         let mut transport = self.plan.transport;
         transport.links_in_place = links_in_place;
@@ -2352,6 +2562,10 @@ pub struct PlaceRows {
     /// Where it laid the read's waits out.
     #[cfg(not(wz_on_use))]
     waits_at: At,
+    /// Where it laid out the ABI's places the open does not write, past every row it does
+    /// ([`PlacesPer::with_the_open`]).
+    #[cfg(not(wz_on_use))]
+    kept_places_at: At,
     /// Where it laid the link admission's place out.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     admission_at: At,
@@ -2361,9 +2575,9 @@ pub struct PlaceRows {
     /// Where it laid the places of the faces' claims out, [`claim_rows`] of them.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
     claims_at: At,
-    /// Where it laid the entropy source's cell out, and its bytes.
+    /// Where it laid the entropy source's cell out.
     #[cfg(not(wz_on_use))]
-    entropy: (At, usize),
+    entropy_at: At,
     /// Where it laid the links' wake out, and its bytes: none for links that make no wake.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     links_wake: (At, usize),
@@ -2379,6 +2593,8 @@ impl PlaceRows {
         waits: 0,
         #[cfg(not(wz_on_use))]
         waits_at: At::START,
+        #[cfg(not(wz_on_use))]
+        kept_places_at: At::BODY,
         #[cfg(all(feature = "link-admission", not(wz_on_use)))]
         admission_at: At::START,
         #[cfg(all(feature = "link-admission", not(wz_on_use)))]
@@ -2386,7 +2602,7 @@ impl PlaceRows {
         #[cfg(all(wz_leaders, not(wz_on_use)))]
         claims_at: At::START,
         #[cfg(not(wz_on_use))]
-        entropy: (At::START, 0),
+        entropy_at: At::START,
         #[cfg(all(feature = "app-transport", not(wz_on_use)))]
         links_wake: (At::START, 0),
     };
@@ -2413,6 +2629,13 @@ impl PlaceRows {
         unsafe { wz_runtime_coop::faces::WaitRows::over(rows, self.waits) }
     }
 
+    /// Where the plan laid out the ABI's places the open does not write
+    /// ([`ArenaPlan::lay_kept_places`]).
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn kept_places_at(&self) -> At {
+        self.kept_places_at
+    }
+
     /// Where the plan laid the link admission's place out.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) const fn admission_at(&self) -> At {
@@ -2432,12 +2655,11 @@ impl PlaceRows {
         self.claims_at
     }
 
-    /// The cell of the session's entropy source, in `laid` where the plan laid it out: a place of
-    /// the bytes the plan laid out for it, on an arena's alignment, which the session's image
-    /// holds for the session's life.
+    /// Where the plan laid the cell of the session's entropy source out, of the bytes the engine
+    /// states of it.
     #[cfg(not(wz_on_use))]
-    pub(crate) fn entropy_from(&self, laid: &Laid) -> core::ptr::NonNull<u8> {
-        laid.span(self.entropy.0, self.entropy.1)
+    pub(crate) const fn entropy_at(&self) -> At {
+        self.entropy_at
     }
 
     /// The place of the links' wake, in `laid` where the plan laid it out: the bytes the plan laid
@@ -2464,11 +2686,6 @@ impl PlaceRows {
     }
 }
 
-/// What a session's arena holds, row by row, and the rows each layer lends its tables from
-/// ([`Self::transport`], [`Self::session`], [`Self::places`]). The arena is two sections, the
-/// head the open writes and the body after it the open leaves zero, each the sum of its rows'
-/// spans, each row laid out at the bytes of the rows before it in its section, which the layer
-/// that lays it out keeps as the offset its table is made at ([`At`]).
 /// A sum of a plan's spans past the 32 bits an offset of the arena is counted in: off
 /// [`ARENA_ALIGN`], so no sum of spans is it.
 const PAST: u32 = u32::MAX;
@@ -2477,6 +2694,11 @@ const ROUND_UP: u32 = ARENA_ALIGN as u32 - 1;
 /// The most bytes a section of the arena takes: the last sum of spans below [`PAST`].
 const LAST_SUM: usize = (PAST & !ROUND_UP) as usize;
 
+/// What a session's arena holds, row by row, and the rows each layer lends its tables from
+/// ([`Self::transport`], [`Self::session`], [`Self::places`]). The arena is two sections, the
+/// head the open writes and the body after it the open leaves zero, each the sum of its rows'
+/// spans, each row laid out at the bytes of the rows before it in its section, which the layer
+/// that lays it out keeps as the offset its table is made at ([`At`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
     /// The rows laid out, in order, the first `len` of them: a row is written when it is laid
@@ -2512,7 +2734,7 @@ pub struct ArenaPlan<const ROWS: usize = ARENA_ROWS> {
 impl ArenaPlan {
     /// A plan of no rows that lists every row it lays out (`rows`, where a build keeps a list): the
     /// plan a report and a test read row by row, and the place an open of a build without
-    /// `runtime-plan` lays its plan out in ([`Self::count`]). Out of line, so the plan is made
+    /// `runtime-plan` lays its plan out in ([`Self::lay_out`]). Out of line, so the plan is made
     /// where its caller keeps it.
     #[inline(never)]
     pub const fn vacant() -> Self {
@@ -2530,20 +2752,14 @@ impl ArenaPlan {
         }
     }
 
-    /// The rows of a session `config` opens under `limits` (see the module), as a value: a
-    /// [`Self::vacant`] plan [`Self::count`] lays out past the records of the transport's tables
-    /// (`Self::lay_table_records`), so its tables are lent where it lays them. Refused as `count`
-    /// refuses it.
+    /// The rows of a session `config` opens under `limits` (see the module), as a value: those
+    /// [`Self::planned`] lays out for the numbers of the config ([`PlanShape::of`]).
     pub fn of(
         config: &CoopConfig,
         groups: &[wz_capi_port::group::GroupJoin<&str>],
         limits: &SessionLimits,
     ) -> Result<Self, ArenaRefused> {
-        let mut plan = Self::vacant();
-        #[cfg(not(wz_on_use))]
-        plan.lay_table_records();
-        plan.count(config, groups, limits)?;
-        Ok(plan)
+        Self::planned(PlanShape::of(config, groups), limits)
     }
 
     /// The plan of a session of `shape` under `limits`, laid out as [`Self::lay_out`] lays it out
@@ -2579,7 +2795,7 @@ pub(crate) type OpenPlan = ArenaPlan<
 >;
 
 impl<const ROWS: usize> ArenaPlan<ROWS> {
-    /// A plan of no rows, the place an open lays its plan out in ([`Self::count`]), listing the
+    /// A plan of no rows, the place an open lays its plan out in ([`Self::lay_out`]), listing the
     /// first `ROWS` rows it lays out. An open makes it where it keeps it ([`Self::blank_in`]).
     #[cfg(feature = "runtime-plan")]
     pub(crate) const fn blank() -> Self {
@@ -2602,22 +2818,6 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[inline(never)]
     pub(crate) fn blank_in(place: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         place.write(Self::blank())
-    }
-
-    /// Lay out on this plan, [`ArenaPlan::vacant`] or an open's blank plan as made, the rows of a
-    /// session `config` opens under `limits` (see the module), where the plan lies: an open that
-    /// keeps its plan in its own frame moves no plan out of a returned value. Refused when a limit
-    /// is over the build's value or the arena is past the address space; a refused plan is no plan
-    /// to open by. The numbers of the config are read once ([`PlanShape::of`]) and laid out as
-    /// [`Self::lay_out`] lays out a build's constants.
-    #[inline(never)]
-    pub fn count(
-        &mut self,
-        config: &CoopConfig,
-        groups: &[wz_capi_port::group::GroupJoin<&str>],
-        limits: &SessionLimits,
-    ) -> Result<(), ArenaRefused> {
-        self.lay_out(PlanShape::of(config, groups), limits)
     }
 
     /// Take on the rows `laid` laid out and every sum of them, as this plan would have laid them
@@ -2661,17 +2861,18 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// Lay out on this plan, [`Self::vacant`] as made, the rows of a session of `shape` under
     /// `limits` (see the module). The one walk of the rows: evaluated when a build is compiled
     /// where the shape and the limits are its constants ([`Self::planned`]), and at the open
-    /// otherwise ([`Self::count`]). Refused when a limit is over the build's value or the arena is
-    /// past the address space; a refused plan is no plan to open by. The rows of the session's
-    /// entities are judged here ([`entity_rows`]) and their refusal kept where the walk keeps it
-    /// (`lay_out_judged`).
+    /// otherwise, where the plan lies, so no plan is moved out of a returned value. Refused when a
+    /// limit is over the build's value or the arena is past the address space; a refused plan is no
+    /// plan to open by. The rows of the session's entities are judged here ([`entity_rows`]) and
+    /// their refusal kept where the walk keeps it (`lay_out_judged`).
     #[inline(never)]
     pub const fn lay_out(
         &mut self,
         shape: PlanShape,
         limits: &SessionLimits,
     ) -> Result<(), ArenaRefused> {
-        let entities = match entity_rows(limits) {
+        let limits = LaidLimits::of(limits);
+        let entities = match EntityRows::counted(limits) {
             Ok(_) => None,
             Err(refused) => Some(refused),
         };
@@ -2682,19 +2883,19 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// is the refusal that judgement found ([`entity_rows`]), kept at the walk's point for it,
     /// after the refusals of the links' rows and before those of the held replies and the peers'
     /// rows, so no refusal moves; `None` where it found none, or where the caller refuses the open
-    /// on it first (`lay_out_open`, by [`abi_rows`]), which then judges the rows once. Out of line,
+    /// on it first (`lay_out_open`, by [`CountedRows`]), which then judges the rows once. Out of line,
     /// so no frame of that judgement is on the stack under the walk's.
     #[inline(never)]
     pub(crate) const fn lay_out_judged(
         &mut self,
         shape: PlanShape,
-        limits: &SessionLimits,
+        limits: LaidLimits<'_>,
         entities: Option<ArenaRefused>,
     ) -> Result<(), ArenaRefused> {
         tried!(hold(
             ArenaLimit::MaxFaces,
             shape.max_faces,
-            tried!(admitted_faces(limits)),
+            tried!(faces_admitted(limits)),
         ));
         tried!(hold_under::<{ caps::MAX_STATIC_CONNECT }>(
             ArenaLimit::MaxStaticConnect,
@@ -2709,7 +2910,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             tried!(hold(
                 ArenaLimit::MaxAcceptPending,
                 shape.accept_pending,
-                tried!(admitted_handshakes(limits)),
+                tried!(handshakes_admitted(limits)),
             ));
         }
         let Some(links) = shape.links() else {
@@ -2812,8 +3013,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         if LINKS_SHARE_POOLS {
             self.transport.rx_buffers = least(self.lent_asked(rx_pool_limit(limits)), links);
         }
-        // The counts the limits alone fix are no rows of the plan: each is read of the limits where
-        // it is asked (`of_limits`), and refused here, under its name, where it is past the build's.
+        // The bytes of the keys' blocks are no row of the plan: they are read of the limits where they
+        // are asked, and refused here, under the limit's name, where they are past the build's.
         self.lent_asked(key_bytes_limit(limits));
         let faces = self.sized(shape.faces());
         // The texts of the endpoints the session dials and listens on, a text a row of one table
@@ -2843,6 +3044,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             // Those of a session whose peers' slots meet them lie past its peers' pools, below.
             if !(ROWS_BESIDE && faces > 1) {
                 self.lay_link_buffers(links, link_bytes);
+                if ROWS_BESIDE {
+                    let room = LINK_PAGE.saturating_sub(ARENA_ALIGN);
+                    self.put(ArenaPart::LinkBufferRoom, 1, room);
+                }
             }
         }
         // A receive buffer for each group the session may join, lent after the links' tables
@@ -2956,7 +3161,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let _laid_out_in_the_region = watchers;
         // The replies the gets that consolidate hold to their ends: a row for each reply, in one
         // table of the session's tables shared by every get, each tagged with its get's handle,
-        // laid out with the tables (`table_rows`).
+        // laid out with the tables (`EntityRows::table_rows`).
         #[cfg(feature = "query")]
         self.lent_asked(held_replies_limit(limits));
         // A row of tables, each what one face's peer is owed: a face takes one whole. What the
@@ -3324,7 +3529,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
     }
 
-    /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), counted by `kinds` ([`abi_rows`]): for each row a table of a place of its layout
+    /// Lay out the ABI's places, `rows` ([`wz_capi_port::AbiPlaces::ROWS`]), counted by `kinds` ([`CountedRows::kinds`]): for each row a table of a place of its layout
     /// for the session, of one for each row the session keeps of its kind, or of one for the bytes the session gives its advanced
     /// caches. A row of no bytes, of a kind the session keeps no row of, or for the caches of a
     /// session that gives them no byte takes none, and where the tables take their memory on use none is laid out, the
@@ -3342,12 +3547,15 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             #[cfg(not(wz_on_use))]
             kinds,
         )?;
+        #[cfg(not(wz_on_use))]
+        self.lay_kept_places(rows, kinds);
         self.settled()
     }
 
-    /// The places of `Self::holding_places`, the plan not settled: refused here only for more
-    /// rows than an ABI states or a row past the arena's alignment, and otherwise as the plan
-    /// keeps it.
+    /// The records of the places of `Self::holding_places` and those of them the open writes
+    /// ([`PlacesPer::with_the_open`]), the plan not settled: refused here only for more rows than an
+    /// ABI states or a row past the arena's alignment, and otherwise as the plan keeps it. The
+    /// others are [`Self::lay_kept_places`]'s.
     pub(crate) const fn lay_places(
         &mut self,
         rows: &[PlaceRow],
@@ -3376,18 +3584,35 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         #[cfg(not(wz_on_use))]
         if tables != 0 {
             self.put(ArenaPart::AbiPlaceRecords, tables, RECORD_SLOT);
-            let mut rest = rows;
-            while let Some((row, after)) = rest.split_first() {
-                rest = after;
-                match row.count(kinds) {
-                    0 => {}
-                    count => {
-                        self.put_table(ArenaPart::AbiPlaces(row.per), count, row.bytes(kinds));
-                    }
-                }
-            }
+            self.lay_places_run(rows, kinds, true);
         }
         Ok(())
+    }
+
+    /// Lay out the places of [`Self::holding_places`] their first user writes, once: past every row
+    /// of the body the open writes, so none of theirs lies between two of those. Their records lie
+    /// with the others' ([`Self::lay_places`]). The plan is not settled.
+    #[cfg(not(wz_on_use))]
+    pub(crate) const fn lay_kept_places(&mut self, rows: &[PlaceRow], kinds: &KindRows) {
+        self.places.kept_places_at = match self.body {
+            PAST => At::START,
+            sum => At::after(sum, true),
+        };
+        self.lay_places_run(rows, kinds, false);
+    }
+
+    /// Lay out the tables of the `rows` the open writes, or of the others, one after another
+    /// ([`wz_capi_port::PlacesAt`]).
+    #[cfg(not(wz_on_use))]
+    const fn lay_places_run(&mut self, rows: &[PlaceRow], kinds: &KindRows, opened: bool) {
+        let mut rest = rows;
+        while let Some((row, after)) = rest.split_first() {
+            rest = after;
+            let count = row.count(kinds);
+            if count != 0 && row.per.with_the_open() == opened {
+                self.put_table(ArenaPart::AbiPlaces(row.per), count, row.bytes(kinds));
+            }
+        }
     }
 
     /// Have room for the place of the sockets of a dial walk that looks its node up, of `sockets`
@@ -3567,6 +3792,14 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         self.session.face_rows_at = (at, self.laid_since(at));
     }
 
+    /// The bytes ahead of the first face's row: the head's rows and the body's that the open writes
+    /// with it.
+    #[cfg(all(feature = "host-pages", wz_face_spans))]
+    pub(crate) const fn bytes_before_faces(&self) -> usize {
+        let (faces, _) = self.session.face_rows_at;
+        (self.head as usize).saturating_add(faces.offset())
+    }
+
     /// Lay out the receive buffers of `links` links of `link_bytes` each and the rings they send
     /// from. Laid out once, by [`Self::lay_out`].
     #[cfg(wz_links_lent)]
@@ -3600,31 +3833,73 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         );
     }
 
+    /// Place the links' buffers of a session of one face, whose arena starts `arena_at` bytes into
+    /// its block, once every row of the head is laid out: where they follow the rows the open
+    /// writes, if the front of the first receive buffer and that of the first transmit slot lie on
+    /// one page there, and at the next page's start otherwise, in the room the plan left past them
+    /// ([`ArenaPart::LinkBufferRoom`]). A front is the widest handshake message a link sends or
+    /// reads ([`LINK_HANDSHAKE_BYTES`]), so a session whose messages are no longer writes one page of
+    /// the two. Buffers too long for two fronts to share a page stay where they are.
+    #[cfg(wz_links_lent)]
+    pub(crate) const fn place_link_buffers(&mut self, arena_at: usize) {
+        if !ROWS_BESIDE || self.session.peers.tables > 1 || self.refused.is_some() {
+            return;
+        }
+        let (rx, tx) = (self.transport.rx_at, self.transport.tx_at);
+        let fronts = tx
+            .offset()
+            .saturating_sub(rx.offset())
+            .saturating_add(LentByteCells::links_bytes(self.transport.links))
+            .saturating_add(LINK_HANDSHAKE_BYTES);
+        let into = arena_at
+            .saturating_add(self.head as usize)
+            .saturating_add(rx.offset())
+            & LINK_PAGE.saturating_sub(1);
+        if fronts <= LINK_PAGE && into.saturating_add(fronts) > LINK_PAGE {
+            let left = LINK_PAGE.saturating_sub(into);
+            self.transport.rx_at = rx.past(left);
+            self.transport.tx_at = tx.past(left);
+        }
+    }
+
+    /// How far into the arena the first receive buffer and the first transmit slot lie.
+    #[cfg(all(test, feature = "host-pages", wz_links_lent))]
+    pub(crate) fn link_buffers_at(&self) -> (usize, usize) {
+        let links = LentByteCells::links_bytes(self.transport.links);
+        (
+            self.head as usize + self.transport.rx_at.offset(),
+            self.head as usize + self.transport.tx_at.offset() + links,
+        )
+    }
+
     /// Lay out the place of `bytes` the admission of a session that listens lies in, which the
-    /// session's state owns and its links' leases reach by handles that count nothing, and its
-    /// rows, one for each link the plan holds buffers for: the admission takes nothing of the heap.
+    /// session's state owns and its links' leases reach by handles that count nothing: the
+    /// admission takes nothing of the heap. Its rows are [`Self::lay_admission_rows`]'s.
     /// Laid out once, at the open, the plan not settled: a refusal is kept for `Self::settled`.
     #[cfg(all(feature = "link-admission", not(wz_on_use)))]
     pub(crate) const fn lay_admission(&mut self, bytes: usize) {
         self.places.admission_at = self.put(ArenaPart::LinkAdmissionState, 1, bytes);
+    }
+
+    /// Lay out the rows of the link admission, one for each of the `links` the session may hold at
+    /// once ([`PlanShape::links`]), among the rows of the body the open writes: the first link of a
+    /// session writes its row as it opens. Laid out once, as [`Self::lay_admission`] is.
+    #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+    pub(crate) const fn lay_admission_rows(&mut self, links: usize) {
         self.places.admission_rows_at = self.put(
             ArenaPart::LinkAdmissionRows,
-            self.transport.links,
+            links,
             wz_session_core::link_admission::LinkBook::row_bytes(),
         );
     }
 
-    /// Lay out a place of `bytes`, a face's claim, for each of the plan's sets of face tables
+    /// Lay out a place of `bytes`, a face's claim, for each of the plan's `sets` of face tables
     /// ([`claim_rows`]), where a read that leads a pass holds what it claims: the claims take
     /// nothing of the heap. Laid out once, at the open, the plan not settled: a refusal is kept for
     /// `Self::settled`.
     #[cfg(all(wz_leaders, not(wz_on_use)))]
-    pub(crate) const fn lay_claims(&mut self, bytes: usize) {
-        self.places.claims_at = self.put(
-            ArenaPart::FaceClaims,
-            claim_rows(self.session.face_sets),
-            bytes,
-        );
+    pub(crate) const fn lay_claims(&mut self, sets: usize, bytes: usize) {
+        self.places.claims_at = self.put(ArenaPart::FaceClaims, claim_rows(sets), bytes);
     }
 
     /// Lay out the cell of `bytes` the session's entropy source lies in, which every link of the
@@ -3635,7 +3910,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     #[cfg(not(wz_on_use))]
     pub(crate) const fn lay_entropy(&mut self, bytes: usize) {
         if bytes > 0 {
-            self.places.entropy = (self.put(ArenaPart::EntropyCell, 1, bytes), bytes);
+            self.places.entropy_at = self.put(ArenaPart::EntropyCell, 1, bytes);
         }
     }
 
@@ -3793,6 +4068,7 @@ pub const fn link_buffers(
     streams: bool,
     limits: &SessionLimits,
 ) -> Result<LinkBuffers, ArenaRefused> {
+    let limits = LaidLimits::of(limits);
     let room = tried!(link_capacity(batch, HANDSHAKE_MESSAGE_MAX_BYTES, limits));
     let slot = slot_bytes(room, streams, batch, HANDSHAKE_MESSAGE_MAX_BYTES);
     let receive = tried!(receive_buffers(links, limits));
@@ -3812,7 +4088,7 @@ pub const fn link_buffers(
 /// name and a claim past the address space refused, the table never falling short of it.
 const fn reassembly_pool(
     claimed: Option<usize>,
-    limits: &SessionLimits,
+    limits: LaidLimits<'_>,
 ) -> Result<usize, ArenaRefused> {
     let (limit, value, ceiling) = reassembly_chains_limit(limits);
     let stated = tried!(lent_under(limit, value, ceiling));
@@ -3824,7 +4100,7 @@ const fn reassembly_pool(
 
 /// The limit the session's chains are lent under, the session's value of it and the build's, which
 /// a session lowers and never raises.
-const fn reassembly_chains_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+const fn reassembly_chains_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
     (
         ArenaLimit::ReassemblyChains,
         limits.reassembly_chains(),
@@ -3890,7 +4166,7 @@ pub(crate) const fn chains_claimed(links: usize, groups: usize) -> Option<usize>
 /// asked to keep (`wz_session_core::link::records::RxRegion::pooled`): the pool's limit, and no more
 /// than the links, as a buffer no link can take is memory nothing uses. A build that only dials
 /// holds its dial and the faces it attaches, and lends each link a buffer of its own.
-const fn receive_buffers(links: usize, limits: &SessionLimits) -> Result<usize, ArenaRefused> {
+const fn receive_buffers(links: usize, limits: LaidLimits<'_>) -> Result<usize, ArenaRefused> {
     if LINKS_SHARE_POOLS {
         let (limit, value, ceiling) = rx_pool_limit(limits);
         Ok(least(tried!(lent_under(limit, value, ceiling)), links))
@@ -3901,7 +4177,7 @@ const fn receive_buffers(links: usize, limits: &SessionLimits) -> Result<usize, 
 
 /// The limit the links' shared pool of receive buffers is lent under ([`receive_buffers`]), the
 /// session's value of it and the build's.
-const fn rx_pool_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+const fn rx_pool_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
     (
         ArenaLimit::RxPoolBuffers,
         Quota::at_most(limits.rx_pool_buffers()),
@@ -3931,7 +4207,7 @@ pub const LINK_HANDSHAKE_BYTES: usize =
 const fn link_capacity(
     batch: u16,
     handshake: usize,
-    limits: &SessionLimits,
+    limits: LaidLimits<'_>,
 ) -> Result<usize, ArenaRefused> {
     let ceiling = tried!(lent::<{ caps::PICO_UNICAST_BATCH_BYTES }>(
         ArenaLimit::PicoUnicastBatchBytes,
@@ -4054,12 +4330,12 @@ fn handshake_of(config: &CoopConfig) -> usize {
 /// none of.
 #[cfg(any(all(test, feature = "std"), all(wz_on_use, feature = "memory-rows")))]
 pub(crate) const fn key_bytes(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
-    let (limit, value, ceiling) = key_bytes_limit(limits);
+    let (limit, value, ceiling) = key_bytes_limit(LaidLimits::of(limits));
     lent_under(limit, value, ceiling)
 }
 
-/// The limit [`key_bytes`] lends its blocks under, the session's value of it and the build's.
-const fn key_bytes_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+/// The limit the session's key blocks are lent under, the session's value of it and the build's.
+const fn key_bytes_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
     (
         ArenaLimit::KeyArenaBytes,
         Quota::at_most(limits.key_arena_bytes()),
@@ -4067,18 +4343,11 @@ const fn key_bytes_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
     )
 }
 
-/// How many queries a session of `limits` holds for its queryables' callbacks at once
-/// (`MAX_PENDING_FINALS`): the rows of the Finals held and of the requests a dispatch refused for
-/// want of one. A build without `queryable` holds none.
+/// The limit the queries a session holds for its queryables' callbacks at once are lent under
+/// (`MAX_PENDING_FINALS`), the session's value of it and the build's: the rows of the Finals held
+/// and of the requests a dispatch refused for want of one. A build without `queryable` holds none.
 #[cfg(feature = "queryable")]
-pub(crate) const fn held_queries(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
-    let (limit, value, ceiling) = held_queries_limit(limits);
-    lent_under(limit, value, ceiling)
-}
-
-/// The limit [`held_queries`] lends its rows under, the session's value of it and the build's.
-#[cfg(feature = "queryable")]
-const fn held_queries_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+const fn held_queries_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
     (
         ArenaLimit::MaxPendingFinals,
         limits.max_pending_finals(),
@@ -4086,17 +4355,10 @@ const fn held_queries_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize
     )
 }
 
-/// How many replies the gets that consolidate hold to their Finals at once, of every get of a
-/// session of `limits` (`MAX_PENDING_REPLIES`).
+/// The limit the replies the gets that consolidate hold to their Finals at once, of every get of
+/// the session, are lent under (`MAX_PENDING_REPLIES`), the session's value of it and the build's.
 #[cfg(feature = "query")]
-pub(crate) const fn held_replies(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
-    let (limit, value, ceiling) = held_replies_limit(limits);
-    lent_under(limit, value, ceiling)
-}
-
-/// The limit [`held_replies`] lends its rows under, the session's value of it and the build's.
-#[cfg(feature = "query")]
-const fn held_replies_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+const fn held_replies_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
     (
         ArenaLimit::MaxPendingReplies,
         limits.max_pending_replies(),
@@ -4104,185 +4366,298 @@ const fn held_replies_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize
     )
 }
 
-/// The rows of the one table set of a session of `limits`: those of the kinds moved onto it, none
-/// of the others.
-pub(crate) const fn table_rows(limits: &SessionLimits) -> Result<TableRows, ArenaRefused> {
-    let rows = tried!(entity_rows(limits));
-    // Each get the ABI holds pending, a query's or a liveliness snapshot's, is a row of the
-    // tables' gets, each kind held to its own count there, and the replies the gets hold back
-    // rows of the tables' held replies.
-    let pending_queries = rows.of_kind(EntityKind::PendingGet);
-    let pending_snapshots = rows.of_kind(EntityKind::PendingLivelinessGet);
-    #[cfg(feature = "query")]
-    let held_replies = tried!(held_replies(limits));
-    #[cfg(not(feature = "query"))]
-    let held_replies = 0;
-    Ok(TableRows {
-        keyexprs: rows.keyexprs,
-        subscribers: rows.of_kind(EntityKind::Subscriber),
-        queryables: rows.of_kind(EntityKind::Queryable),
-        history_queryables: rows.history_queryables,
-        tokens: rows.of_kind(EntityKind::Token),
-        liveliness_subscribers: rows.of_kind(EntityKind::LivelinessSubscriber),
-        publishers: rows.of_kind(EntityKind::Publisher),
-        queriers: rows.of_kind(EntityKind::Querier),
-        matching_listeners: rows.of_kind(EntityKind::MatchingListener),
-        key_listeners: rows.key_listeners(),
-        pending_queries,
-        pending_snapshots,
-        held_replies,
-    })
+/// The rows [`lent_under`] gives `asked`, none where it refuses it: for a count made beside the
+/// walk that refuses the open under the same limit where it lays the plan out, so nothing is lent
+/// by the count.
+#[cfg(any(feature = "query", feature = "queryable"))]
+const fn none_where_refused(asked: (ArenaLimit, Quota, usize)) -> usize {
+    let (limit, value, ceiling) = asked;
+    match lent_under(limit, value, ceiling) {
+        Ok(rows) => rows,
+        Err(_) => 0,
+    }
 }
 
-/// What counts the ABI's places of a session of `limits` ([`PlaceRow::count`]): the rows of each
-/// kind of the session's entities, and, in a build with the advanced plane, the bytes of the
-/// arena its advanced publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` in whole
-/// granules) and its advanced subscribers hold samples back in, a share for each it holds at once
-/// (`HOLD_BACK_BYTES`), reserved whole at its declaration so no cache and no other subscriber
-/// takes it.
-pub(crate) const fn abi_rows(limits: &SessionLimits) -> Result<KindRows, ArenaRefused> {
-    let entities = tried!(entity_rows(limits));
-    let rows = KindRows::new(entities.kinds);
-    #[cfg(feature = "advanced")]
-    let rows = rows.holding_cache(wz_session_core::cache_arena::session_bytes(
-        caps::ADVANCED_CACHE_BYTES,
-        entities.of_kind(EntityKind::AdvancedSubscriber),
-    ));
-    Ok(rows)
+/// What a session's limits count of its own declarations: once for the plan that lays the ABI's
+/// places out by it and the lend that makes the tables by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CountedRows {
+    /// The rows of the session's one table set.
+    pub(crate) tables: TableRows,
+    /// What counts the ABI's places ([`PlaceRow::count`]).
+    pub(crate) kinds: KindRows,
+    /// How many queries the session holds for its queryables' callbacks at once.
+    #[cfg(feature = "queryable")]
+    pub(crate) held_queries: usize,
+}
+
+impl CountedRows {
+    /// The rows of a session of the build's limits.
+    pub(crate) const BUILD: Result<Self, ArenaRefused> = Self::of(LaidLimits::BUILD);
+
+    /// The rows `limits` count, refused where a limit of the session's entities is over the
+    /// build's value ([`entity_rows`]).
+    pub(crate) const fn of(limits: LaidLimits<'_>) -> Result<Self, ArenaRefused> {
+        let rows = tried!(EntityRows::counted(limits));
+        #[cfg(feature = "query")]
+        let held_replies = none_where_refused(held_replies_limit(limits));
+        #[cfg(not(feature = "query"))]
+        let held_replies = 0;
+        Ok(Self {
+            tables: rows.table_rows(held_replies),
+            kinds: rows.kind_rows(),
+            #[cfg(feature = "queryable")]
+            held_queries: none_where_refused(held_queries_limit(limits)),
+        })
+    }
+
+    /// The rows of a session that opens by a region under `limits`: the build's, a constant, where
+    /// no session of the build holds other limits ([`SessionLimits::OF_BUILD`]), and counted into
+    /// `place` elsewhere.
+    #[cfg(not(feature = "runtime-plan"))]
+    #[inline(always)]
+    pub(crate) fn by_region<'p>(
+        limits: &SessionLimits,
+        place: &'p mut core::mem::MaybeUninit<Result<Self, ArenaRefused>>,
+    ) -> Result<LentCounts<'p>, ArenaRefused> {
+        if SessionLimits::OF_BUILD {
+            return Ok(LentCounts::BUILD);
+        }
+        Self::lent(place.write(Self::of(LaidLimits::of(limits))))
+    }
+
+    /// What an open lends its tables by of the rows it `counted`, or what they were refused under.
+    pub(crate) fn lent(
+        counted: &Result<Self, ArenaRefused>,
+    ) -> Result<LentCounts<'_>, ArenaRefused> {
+        match counted {
+            Ok(rows) => Ok(LentCounts {
+                tables: &rows.tables,
+                kinds: &rows.kinds,
+                #[cfg(feature = "queryable")]
+                held_queries: rows.held_queries,
+            }),
+            Err(refused) => Err(*refused),
+        }
+    }
+}
+
+/// The [`CountedRows`] an open lends its tables by, each part by itself: of the build's, constants,
+/// an image holds the parts a lend keeps the address of and no other.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LentCounts<'p> {
+    /// [`CountedRows::tables`].
+    pub(crate) tables: &'p TableRows,
+    /// [`CountedRows::kinds`].
+    pub(crate) kinds: &'p KindRows,
+    /// [`CountedRows::held_queries`].
+    #[cfg(feature = "queryable")]
+    pub(crate) held_queries: usize,
+}
+
+impl LentCounts<'static> {
+    /// The rows of a session of the build's limits, which no limit of the build refuses.
+    pub(crate) const BUILD: Self = {
+        const ROWS: CountedRows = match CountedRows::BUILD {
+            Ok(rows) => rows,
+            Err(_) => panic!("the build's limits are under the build's own bounds"),
+        };
+        const TABLES: TableRows = ROWS.tables;
+        const KINDS: KindRows = ROWS.kinds;
+        Self {
+            tables: &TABLES,
+            kinds: &KINDS,
+            #[cfg(feature = "queryable")]
+            held_queries: ROWS.held_queries,
+        }
+    };
+}
+
+/// The rows of the one table set of a session of `limits` ([`CountedRows::tables`]), for the
+/// tests, which are a host's.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn table_rows(limits: &SessionLimits) -> Result<TableRows, ArenaRefused> {
+    CountedRows::of(LaidLimits::of(limits)).map(|rows| rows.tables)
 }
 
 /// The rows of each table of the engine's record of the session's declarations, under `limits`.
 pub const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused> {
-    let subscribers = tried!(lent::<{ caps::MAX_SUBSCRIPTIONS }>(
-        ArenaLimit::MaxSubscriptions,
-        limits.max_subscriptions(),
-    ));
-    let queryables = if build_keeps(EntityKind::Queryable) {
-        tried!(lent::<{ caps::MAX_QUERYABLES }>(
-            ArenaLimit::MaxQueryables,
-            limits.max_queryables()
-        ))
-    } else {
-        0
-    };
-    let history_queryables = if build_keeps(EntityKind::Queryable) {
-        tried!(lent::<{ caps::MAX_HISTORY_QUERYABLES }>(
-            ArenaLimit::MaxHistoryQueryables,
-            limits.max_history_queryables()
-        ))
-    } else {
-        0
-    };
-    let tokens = if build_keeps(EntityKind::Token) {
-        tried!(lent::<{ caps::MAX_LOCAL_TOKENS }>(
-            ArenaLimit::MaxLocalTokens,
-            limits.max_local_tokens()
-        ))
-    } else {
-        0
-    };
-    let liveliness_subscribers = if build_keeps(EntityKind::LivelinessSubscriber) {
-        tried!(lent::<{ caps::MAX_LIVELINESS_SUBSCRIPTIONS }>(
-            ArenaLimit::MaxLivelinessSubscriptions,
-            limits.max_liveliness_subscriptions(),
-        ))
-    } else {
-        0
-    };
-    let keyexprs = tried!(lent::<{ caps::MAX_DECLARED_KEYEXPRS }>(
-        ArenaLimit::MaxDeclaredKeyexprs,
-        limits.max_declared_keyexprs(),
-    ));
-    let publishers = tried!(lent::<{ caps::MAX_PUBLISHERS }>(
-        ArenaLimit::MaxPublishers,
-        limits.max_publishers()
-    ));
-    let queriers = tried!(lent::<{ caps::MAX_QUERIERS }>(
-        ArenaLimit::MaxQueriers,
-        limits.max_queriers()
-    ));
-    let matching_listeners = tried!(lent::<{ caps::MAX_MATCHING_LISTENERS }>(
-        ArenaLimit::MaxMatchingListeners,
-        limits.max_matching_listeners(),
-    ));
-    // As many as the session's table of pending gets holds rows of each: a get the
-    // ABI holds pending takes one row of it, so no more are pending at once.
-    let pending_gets = if build_keeps(EntityKind::PendingGet) {
-        tried!(lent::<{ caps::MAX_PENDING_QUERIES }>(
-            ArenaLimit::MaxPendingQueries,
-            limits.max_pending_queries(),
-        ))
-    } else {
-        0
-    };
-    let pending_liveliness_gets = if build_keeps(EntityKind::PendingLivelinessGet) {
-        tried!(lent::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-            ArenaLimit::MaxPendingLivelinessGets,
-            limits.max_pending_liveliness_gets(),
-        ))
-    } else {
-        0
-    };
-    let decl_watches = if build_keeps(EntityKind::DeclWatch) {
-        tried!(lent::<{ caps::MAX_DECL_WATCHES }>(
-            ArenaLimit::MaxDeclWatches,
-            limits.max_decl_watches()
-        ))
-    } else {
-        0
-    };
-    let transport_events_listeners = if build_keeps(EntityKind::TransportEventsListener) {
-        tried!(lent::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
-            ArenaLimit::MaxTransportEventsListeners,
-            limits.max_transport_events_listeners(),
-        ))
-    } else {
-        0
-    };
-    let advanced_publishers = if build_keeps(EntityKind::AdvancedPublisher) {
-        tried!(lent::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
-            ArenaLimit::MaxAdvancedPublishers,
-            limits.max_advanced_publishers(),
-        ))
-    } else {
-        0
-    };
-    let advanced_subscribers = if build_keeps(EntityKind::AdvancedSubscriber) {
-        tried!(lent::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
-            ArenaLimit::MaxAdvancedSubscribers,
-            limits.max_advanced_subscribers(),
-        ))
-    } else {
-        0
-    };
-    let link_events_listeners = if build_keeps(EntityKind::LinkEventsListener) {
-        tried!(lent::<{ caps::MAX_LINK_EVENTS_LISTENERS }>(
-            ArenaLimit::MaxLinkEventsListeners,
-            limits.max_link_events_listeners(),
-        ))
-    } else {
-        0
-    };
-    Ok(EntityRows {
-        kinds: [
-            publishers,
-            subscribers,
-            queryables,
-            tokens,
-            liveliness_subscribers,
-            queriers,
-            pending_gets,
-            pending_liveliness_gets,
-            matching_listeners,
-            decl_watches,
-            transport_events_listeners,
-            advanced_publishers,
-            advanced_subscribers,
-            link_events_listeners,
-        ],
-        keyexprs,
-        history_queryables,
-    })
+    EntityRows::counted(LaidLimits::of(limits))
+}
+
+impl EntityRows {
+    /// The rows `limits` count of each table, refused at the first limit over the build's value.
+    const fn counted(limits: LaidLimits<'_>) -> Result<Self, ArenaRefused> {
+        let subscribers = tried!(lent::<{ caps::MAX_SUBSCRIPTIONS }>(
+            ArenaLimit::MaxSubscriptions,
+            limits.max_subscriptions(),
+        ));
+        let queryables = if build_keeps(EntityKind::Queryable) {
+            tried!(lent::<{ caps::MAX_QUERYABLES }>(
+                ArenaLimit::MaxQueryables,
+                limits.max_queryables()
+            ))
+        } else {
+            0
+        };
+        let history_queryables = if build_keeps(EntityKind::Queryable) {
+            tried!(lent::<{ caps::MAX_HISTORY_QUERYABLES }>(
+                ArenaLimit::MaxHistoryQueryables,
+                limits.max_history_queryables()
+            ))
+        } else {
+            0
+        };
+        let tokens = if build_keeps(EntityKind::Token) {
+            tried!(lent::<{ caps::MAX_LOCAL_TOKENS }>(
+                ArenaLimit::MaxLocalTokens,
+                limits.max_local_tokens()
+            ))
+        } else {
+            0
+        };
+        let liveliness_subscribers = if build_keeps(EntityKind::LivelinessSubscriber) {
+            tried!(lent::<{ caps::MAX_LIVELINESS_SUBSCRIPTIONS }>(
+                ArenaLimit::MaxLivelinessSubscriptions,
+                limits.max_liveliness_subscriptions(),
+            ))
+        } else {
+            0
+        };
+        let keyexprs = tried!(lent::<{ caps::MAX_DECLARED_KEYEXPRS }>(
+            ArenaLimit::MaxDeclaredKeyexprs,
+            limits.max_declared_keyexprs(),
+        ));
+        let publishers = tried!(lent::<{ caps::MAX_PUBLISHERS }>(
+            ArenaLimit::MaxPublishers,
+            limits.max_publishers()
+        ));
+        let queriers = tried!(lent::<{ caps::MAX_QUERIERS }>(
+            ArenaLimit::MaxQueriers,
+            limits.max_queriers()
+        ));
+        let matching_listeners = tried!(lent::<{ caps::MAX_MATCHING_LISTENERS }>(
+            ArenaLimit::MaxMatchingListeners,
+            limits.max_matching_listeners(),
+        ));
+        // As many as the session's table of pending gets holds rows of each: a get the
+        // ABI holds pending takes one row of it, so no more are pending at once.
+        let pending_gets = if build_keeps(EntityKind::PendingGet) {
+            tried!(lent::<{ caps::MAX_PENDING_QUERIES }>(
+                ArenaLimit::MaxPendingQueries,
+                limits.max_pending_queries(),
+            ))
+        } else {
+            0
+        };
+        let pending_liveliness_gets = if build_keeps(EntityKind::PendingLivelinessGet) {
+            tried!(lent::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
+                ArenaLimit::MaxPendingLivelinessGets,
+                limits.max_pending_liveliness_gets(),
+            ))
+        } else {
+            0
+        };
+        let decl_watches = if build_keeps(EntityKind::DeclWatch) {
+            tried!(lent::<{ caps::MAX_DECL_WATCHES }>(
+                ArenaLimit::MaxDeclWatches,
+                limits.max_decl_watches()
+            ))
+        } else {
+            0
+        };
+        let transport_events_listeners = if build_keeps(EntityKind::TransportEventsListener) {
+            tried!(lent::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
+                ArenaLimit::MaxTransportEventsListeners,
+                limits.max_transport_events_listeners(),
+            ))
+        } else {
+            0
+        };
+        let advanced_publishers = if build_keeps(EntityKind::AdvancedPublisher) {
+            tried!(lent::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
+                ArenaLimit::MaxAdvancedPublishers,
+                limits.max_advanced_publishers(),
+            ))
+        } else {
+            0
+        };
+        let advanced_subscribers = if build_keeps(EntityKind::AdvancedSubscriber) {
+            tried!(lent::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
+                ArenaLimit::MaxAdvancedSubscribers,
+                limits.max_advanced_subscribers(),
+            ))
+        } else {
+            0
+        };
+        let link_events_listeners = if build_keeps(EntityKind::LinkEventsListener) {
+            tried!(lent::<{ caps::MAX_LINK_EVENTS_LISTENERS }>(
+                ArenaLimit::MaxLinkEventsListeners,
+                limits.max_link_events_listeners(),
+            ))
+        } else {
+            0
+        };
+        Ok(EntityRows {
+            kinds: [
+                publishers,
+                subscribers,
+                queryables,
+                tokens,
+                liveliness_subscribers,
+                queriers,
+                pending_gets,
+                pending_liveliness_gets,
+                matching_listeners,
+                decl_watches,
+                transport_events_listeners,
+                advanced_publishers,
+                advanced_subscribers,
+                link_events_listeners,
+            ],
+            keyexprs,
+            history_queryables,
+        })
+    }
+
+    /// The rows of the session's one table set, `held_replies` of them the replies its gets hold
+    /// back: those of the kinds moved onto it, none of the others.
+    const fn table_rows(&self, held_replies: usize) -> TableRows {
+        // Each get the ABI holds pending, a query's or a liveliness snapshot's, is a row of the
+        // tables' gets, each kind held to its own count there, and the replies the gets hold back
+        // rows of the tables' held replies.
+        TableRows {
+            keyexprs: self.keyexprs,
+            subscribers: self.of_kind(EntityKind::Subscriber),
+            queryables: self.of_kind(EntityKind::Queryable),
+            history_queryables: self.history_queryables,
+            tokens: self.of_kind(EntityKind::Token),
+            liveliness_subscribers: self.of_kind(EntityKind::LivelinessSubscriber),
+            publishers: self.of_kind(EntityKind::Publisher),
+            queriers: self.of_kind(EntityKind::Querier),
+            matching_listeners: self.of_kind(EntityKind::MatchingListener),
+            key_listeners: self.key_listeners(),
+            pending_queries: self.of_kind(EntityKind::PendingGet),
+            pending_snapshots: self.of_kind(EntityKind::PendingLivelinessGet),
+            held_replies,
+        }
+    }
+
+    /// What counts the ABI's places ([`PlaceRow::count`]): the rows of each kind of the session's
+    /// entities, and, in a build with the advanced plane, the bytes of the arena its advanced
+    /// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES` in whole granules) and its
+    /// advanced subscribers hold samples back in, a share for each it holds at once
+    /// (`HOLD_BACK_BYTES`), reserved whole at its declaration so no cache and no other subscriber
+    /// takes it.
+    const fn kind_rows(&self) -> KindRows {
+        let rows = KindRows::new(self.kinds);
+        #[cfg(feature = "advanced")]
+        let rows = rows.holding_cache(wz_session_core::cache_arena::session_bytes(
+            caps::ADVANCED_CACHE_BYTES,
+            self.of_kind(EntityKind::AdvancedSubscriber),
+        ));
+        rows
+    }
 }
 
 /// The rows of each kind of what the peers of a session of `faces` faces write, under `limits`.
@@ -4295,7 +4670,7 @@ pub const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefu
 /// A pool names its rows by `u16`, so a count past [`MAX_POOL_ROWS`] refuses the open by the limit
 /// that set it. Refused too when a limit is over the build's value.
 const fn pool_rows(
-    limits: &SessionLimits,
+    limits: LaidLimits<'_>,
     faces: usize,
     groups: usize,
 ) -> Result<PeerPoolRows, ArenaRefused> {
@@ -4444,7 +4819,7 @@ const fn rows_within(
 /// the session's value of it and the build's: no row of a face's, a value over the build's refusing
 /// the open by its name.
 #[cfg(feature = "queryable")]
-const fn reply_payload_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usize) {
+const fn reply_payload_limit(limits: LaidLimits<'_>) -> (ArenaLimit, Quota, usize) {
     (
         ArenaLimit::MaxReplyPayloadBytes,
         limits.max_reply_payload_bytes(),
@@ -4459,6 +4834,11 @@ const fn reply_payload_limit(limits: &SessionLimits) -> (ArenaLimit, Quota, usiz
 /// whatever the session's value: such a session holds its dial role's face alone, so a config that
 /// states one more is refused by the limit's name rather than lent places no face can take.
 pub const fn admitted_faces(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
+    faces_admitted(LaidLimits::of(limits))
+}
+
+/// [`admitted_faces`] as a plan reads the limits.
+const fn faces_admitted(limits: LaidLimits<'_>) -> Result<usize, ArenaRefused> {
     if !TAKES_FACES {
         return Ok(0);
     }
@@ -4487,6 +4867,11 @@ const fn face_chains(pool: usize) -> usize {
 /// [`CoopConfig::accept_pending`], which [`ArenaPlan::of`] holds the config of a session that
 /// listens to. Refused when the session's value is over the build's.
 pub const fn admitted_handshakes(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
+    handshakes_admitted(LaidLimits::of(limits))
+}
+
+/// [`admitted_handshakes`] as a plan reads the limits.
+const fn handshakes_admitted(limits: LaidLimits<'_>) -> Result<usize, ArenaRefused> {
     lent::<{ caps::MAX_ACCEPT_PENDING }>(ArenaLimit::MaxAcceptPending, limits.max_accept_pending())
 }
 
@@ -4740,7 +5125,13 @@ impl PlanShape {
                 .filter(|join| join.declarations.keeps_members_keyexprs())
                 .count(),
             max_faces: config.max_faces,
-            accept_pending: config.accept_pending,
+            // The handshakes of links taken off a port, which a session that listens on none has
+            // none of, whatever its config states: its shape is that of any other such session.
+            accept_pending: if config.listen.count == 0 {
+                0
+            } else {
+                config.accept_pending
+            },
             batch: config.batch_size,
             #[cfg(feature = "group")]
             group_batch: groups
@@ -5142,6 +5533,17 @@ pub trait ArenaMemory: Sync {
         self.reserve(layout).map(|block| (block, None))
     }
 
+    /// Whether an open may ask this memory for its session's block before it knows the block's size
+    /// (`Session::take_ahead`), and for another where that was not it, the first given back as the
+    /// open ends: a memory of pages, of which a block's untouched ones cost nothing. Any other is
+    /// asked once, for the size the session's config came to, so a memory with a bound is never
+    /// asked for more than it was planned for. A memory that says so gives its blocks zero
+    /// ([`Self::reserves_zeroed`]). `false` unless the memory says so.
+    #[cfg(feature = "host-pages")]
+    fn takes_ahead(&self) -> bool {
+        false
+    }
+
     /// The memory each link over a program's transport takes its queues of as it takes its row,
     /// where this memory gives each link its own: the open then reserves the rows of the links'
     /// table and no queue (`ArenaPlan::reserved_over`), and a link refused a block is refused
@@ -5211,6 +5613,11 @@ impl ArenaMemory for HostPages {
     }
 
     fn reserves_zeroed(&self) -> bool {
+        true
+    }
+
+    #[cfg(feature = "host-pages")]
+    fn takes_ahead(&self) -> bool {
         true
     }
 
@@ -5587,6 +5994,7 @@ impl SessionArena {
             bytes,
             #[cfg(wz_rows_late)]
             false,
+            None,
             memory,
         )?;
         Ok(Self::over(tail))
@@ -6057,7 +6465,11 @@ mod tests {
         // SAFETY: the arena was reserved by `plan`, which laid each table out from its places'
         // offset, and is lent through these tables alone.
         let laid = unsafe { arena.laid(plan.head_bytes()) };
-        let mut at = CellsAt::START;
+        let mut at = wz_capi_port::PlacesAt {
+            record: At::START,
+            opened: At::BODY,
+            kept: plan.places().kept_places_at(),
+        };
         let tables: alloc::vec::Vec<LentByteCells> = rows
             .iter()
             .map(|row| row.lend(&laid, &mut at, kinds))
@@ -6065,7 +6477,7 @@ mod tests {
         assert_eq!(
             (
                 at.record.offset(),
-                Some(at.record.offset() + at.cells.offset())
+                Some(at.record.offset() + at.kept.offset())
             ),
             (plan.head_bytes(), plan.reserved_bytes()),
             "the records take the head and the tables every byte the plan reserved"
@@ -6691,6 +7103,63 @@ mod tests {
         None
     }
 
+    /// The links' buffers of a session of one face lie where the plan put them if the fronts of the
+    /// first receive buffer and the first transmit slot share a page there, and at the next page's
+    /// start otherwise, wherever in its page the arena starts: the two keep their distance and stay
+    /// in the room the plan left. Those of many faces, and those too long for a page to hold both
+    /// fronts, stay. Turned red by a start of the arena left out, a room too short, a front counted
+    /// short, or buffers moved apart.
+    #[cfg(all(feature = "host-pages", wz_links_lent))]
+    #[test]
+    fn the_links_buffers_start_on_one_page_wherever_the_arena_does() {
+        let policy = wz_session_core::policy::SessionPolicy::defaults();
+        let limits = SessionLimits::defaults();
+        let plan_of = |max_faces| {
+            let shape = PlanShape {
+                max_faces,
+                ..PlanShape::dial_only(1, 2048, &policy)
+            };
+            ArenaPlan::planned(shape, &limits).expect("the build's limits")
+        };
+        let laid = plan_of(0);
+        let (rx, tx) = (laid.transport.rx_at, laid.transport.tx_at);
+        let front = tx.offset() - rx.offset()
+            + LentByteCells::links_bytes(laid.links())
+            + LINK_HANDSHAKE_BYTES;
+        assert!(front <= LINK_PAGE, "CONTROL: a page holds the two fronts");
+        let (mut stayed, mut moved) = (0, 0);
+        for arena_at in (0..LINK_PAGE).step_by(ARENA_ALIGN) {
+            let mut plan = laid.clone();
+            plan.place_link_buffers(arena_at);
+            let (rx_at, tx_at) = (plan.transport.rx_at, plan.transport.tx_at);
+            let left = rx_at.offset() - rx.offset();
+            assert_eq!(tx_at.offset() - tx.offset(), left, "the two move as one");
+            assert!(rx_at.is_body() && tx_at.is_body());
+            assert!(left < LINK_PAGE, "within the room past them");
+            let start = arena_at + plan.head_bytes() + rx_at.offset();
+            assert_eq!(start / LINK_PAGE, (start + front - 1) / LINK_PAGE);
+            if left == 0 {
+                stayed += 1;
+            } else {
+                assert_eq!(start % LINK_PAGE, 0, "moved to a page's start");
+                assert!((start - left) % LINK_PAGE + front > LINK_PAGE);
+                moved += 1;
+            }
+        }
+        assert!(stayed > 0 && moved > 0, "CONTROL: both are read");
+
+        let mut many = plan_of(3);
+        let before = (many.transport.rx_at, many.transport.tx_at);
+        let mut long = laid.clone();
+        long.transport.tx_at = rx.past(2 * LINK_PAGE);
+        for arena_at in (0..LINK_PAGE).step_by(ARENA_ALIGN) {
+            many.place_link_buffers(arena_at);
+            assert_eq!((many.transport.rx_at, many.transport.tx_at), before);
+            long.place_link_buffers(arena_at);
+            assert_eq!(long.transport.rx_at, rx);
+        }
+    }
+
     /// Each layer of a plan of a session's shape keeps, for each table it lays out, the offset of
     /// that table's first row, which the open makes the table at: the endpoints' texts, the links'
     /// receive cells and transmit rings, their drivers' cells and the reassembly buffers. Turned red by an offset kept for another row than the
@@ -6828,6 +7297,7 @@ mod tests {
             ArenaPlan::planned(shape, &SessionLimits::defaults()).expect("the build's limits");
         assert!(plan.links() > 1, "CONTROL: a plan of more than one link");
         plan.lay_admission(64);
+        plan.lay_admission_rows(plan.links());
         assert_eq!(plan.settled(), Ok(()));
         let rows = plan
             .rows()
@@ -6874,7 +7344,7 @@ mod tests {
             &SessionLimits::defaults(),
         )
         .expect("the build's limits");
-        plan.lay_claims(48);
+        plan.lay_claims(plan.face_sets(), 48);
         assert_eq!(plan.settled(), Ok(()));
         let rows = plan
             .rows()

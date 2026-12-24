@@ -35,10 +35,7 @@ impl OpenOf {
     /// What the open is for.
     pub(crate) fn purpose(&self) -> OpenPurpose {
         match self {
-            Self::Session(_) => OpenPurpose {
-                #[cfg(feature = "config-plan")]
-                measure: None,
-            },
+            Self::Session(_) => OpenPurpose::SESSION,
             #[cfg(feature = "config-plan")]
             Self::Plan { measure, .. } => OpenPurpose {
                 measure: Some(*measure),
@@ -70,6 +67,12 @@ pub(crate) struct OpenPurpose {
 }
 
 impl OpenPurpose {
+    /// An open that opens its session.
+    pub(crate) const SESSION: Self = Self {
+        #[cfg(feature = "config-plan")]
+        measure: None,
+    };
+
     /// Whether the open opens its session: always, but for a plan's.
     #[inline(always)]
     pub(crate) fn opens(self) -> bool {

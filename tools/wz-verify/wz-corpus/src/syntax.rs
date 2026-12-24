@@ -98,6 +98,14 @@ impl Syntax {
         Ok(collector.syntax)
     }
 
+    /// What [`Syntax::parse`] reads of a text whose file is `file`, where the text is read as it is
+    /// written ([`as_written`]).
+    pub(crate) fn of_file(file: &syn::File) -> Syntax {
+        let mut collector = Collector::default();
+        collector.visit_file(file);
+        collector.syntax
+    }
+
     /// Every item, in the order of the text.
     pub fn items(&self) -> &[ItemSpan] {
         &self.items
@@ -147,6 +155,11 @@ fn neutralize_preamble(text: &str) -> std::borrow::Cow<'_, str> {
     } else {
         std::borrow::Cow::Owned(" ".repeat(cut) + &text[cut..])
     }
+}
+
+/// Whether the grammar reads `text` itself: it opens with no byte order mark and no shebang line.
+pub(crate) fn as_written(text: &str) -> bool {
+    matches!(neutralize_preamble(text), std::borrow::Cow::Borrowed(_))
 }
 
 #[derive(Default)]

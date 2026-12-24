@@ -737,6 +737,185 @@ impl ConnectPhaseWatch {
     }
 }
 
+/// Count `event` in `faces_up`, a witness of [`ConnectPhaseWatch::witness`], where it is a face
+/// this node dialled coming up. A face it accepted is no dial of its own: upstream's start
+/// conditions count only those (`start_conditions`, fed by `spawn_peer_connector`).
+#[cfg(any(feature = "routing-peer", feature = "router-hat-router"))]
+fn count_a_dial(
+    faces_up: &std::cell::Cell<usize>,
+    event: &wz::runtime_tokio::accept_loop::AcceptEvent,
+) {
+    use wz::runtime_tokio::accept_loop::AcceptEvent;
+    if matches!(event, AcceptEvent::FaceUp(face) if face.dialed) {
+        faces_up.set(faces_up.get() + 1);
+    }
+}
+
+/// A peer's START WINDOW: its application holds its first act until every peer it dials is up,
+/// or `scouting/delay` has passed, as upstream's `start_peer` holds its open back.
+#[cfg(feature = "routing-peer")]
+struct StartWindow {
+    dial_targets: usize,
+    faces_up: std::rc::Rc<std::cell::Cell<usize>>,
+    passes_at: tokio::time::Instant,
+}
+
+#[cfg(feature = "routing-peer")]
+impl StartWindow {
+    /// The window of a node that dials `dial_targets` peers, each counted in `faces_up` as it
+    /// comes up. None where there is nothing to wait for: no peer dialled, or no `delay`, which
+    /// `open/return_conditions/connect_scouted` false is.
+    fn opening(
+        delay: Option<std::time::Duration>,
+        dial_targets: usize,
+        faces_up: std::rc::Rc<std::cell::Cell<usize>>,
+    ) -> Option<Self> {
+        let delay = delay.filter(|_| dial_targets > 0)?;
+        Some(Self {
+            dial_targets,
+            faces_up,
+            passes_at: tokio::time::Instant::now() + delay,
+        })
+    }
+
+    /// How the window ended, None while it holds the application.
+    fn ended(&self) -> Option<&'static str> {
+        if self.faces_up.get() >= self.dial_targets {
+            return Some("met (every dialled peer up)");
+        }
+        (tokio::time::Instant::now() >= self.passes_at).then_some("passed")
+    }
+}
+
+#[cfg(all(test, any(feature = "routing-peer", feature = "router-hat-router")))]
+mod startup_tests {
+    use super::*;
+    use std::time::Duration;
+    use wz::runtime_tokio::accept_loop::{AcceptEvent, Face, FaceId};
+    use wz::runtime_tokio::session_open::AcceptedPeer;
+
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    fn watch(budget_ms: i64, exit_on_failure: bool, dial_targets: usize) -> ConnectPhaseWatch {
+        let policy = PhasePolicy {
+            budget: PhaseBudget::from_ms(budget_ms),
+            exit_on_failure,
+        };
+        ConnectPhaseWatch::new(policy, RetryPolicy::ZENOH_DEFAULT, dial_targets)
+    }
+
+    /// Whether `watch`'s budget is spent within a day.
+    async fn is_spent(watch: &mut ConnectPhaseWatch) -> bool {
+        tokio::time::timeout(DAY, watch.elapsed()).await.is_ok()
+    }
+
+    /// A budget is spent once, at the time stated, and a phase that gave up under
+    /// `connect/exit_on_failure` ends the node with the error the exit status is read from.
+    /// Turned red by a budget that fires early, twice or never, or an arm that carries on.
+    #[tokio::test(start_paused = true)]
+    async fn a_bounded_connect_phase_that_reached_nobody_ends_the_node_at_its_budget() {
+        let began = tokio::time::Instant::now();
+        let mut watch = watch(800, true, 1);
+        assert!(is_spent(&mut watch).await);
+        assert_eq!(began.elapsed(), Duration::from_millis(800));
+        let gave_up = watch.verdict("peer").expect("the node is to end");
+        assert!(is_startup_phase_give_up(&gave_up), "{gave_up}");
+        assert_eq!(
+            gave_up.to_string(),
+            "connect phase gave up and connect/exit_on_failure is true: no session established \
+             within 800ms"
+        );
+        assert!(!is_spent(&mut watch).await, "a budget is spent once");
+    }
+
+    /// The same phase leaves the node running where a dialled face came up, and where
+    /// `connect/exit_on_failure` is false. Turned red by a verdict that does not read the
+    /// faces, or the policy.
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_phase_that_was_met_or_may_carry_on_leaves_the_node_running() {
+        let mut met = watch(800, true, 1);
+        met.witness().set(1);
+        assert!(is_spent(&mut met).await);
+        assert!(met.verdict("peer").is_none(), "a dialled face is up");
+        let mut carries_on = watch(800, false, 1);
+        assert!(is_spent(&mut carries_on).await);
+        assert!(carries_on.verdict("peer").is_none(), "the policy says so");
+    }
+
+    /// The default of a mesh node bounds nothing, and neither does a budget of a node that dials
+    /// nobody: the phase never asks whether the node is to end. Turned red by a default that
+    /// gives up.
+    #[tokio::test(start_paused = true)]
+    async fn a_connect_phase_with_no_bound_or_no_target_never_gives_up() {
+        let default = PhasePolicy::CONNECT_MESH_DEFAULT;
+        assert_eq!(
+            describe_phase("CONNECT", default, RetryPolicy::ZENOH_DEFAULT)
+                .split_once(" retry=")
+                .map(|(policy, _)| policy),
+            Some("STARTUP PHASE CONNECT timeout_ms=-1 exit_on_failure=false arm=RetryInBackground")
+        );
+        let mut unbounded = ConnectPhaseWatch::new(default, RetryPolicy::ZENOH_DEFAULT, 1);
+        assert!(!is_spent(&mut unbounded).await);
+        assert!(!is_spent(&mut watch(800, true, 0)).await);
+    }
+
+    fn face(dialed: bool) -> Face {
+        Face {
+            id: FaceId(1),
+            peer: AcceptedPeer::Ip("192.0.2.1:7447".parse().expect("an address")),
+            peer_zid: None,
+            peer_whatami: None,
+            dialed,
+            #[cfg(feature = "session-extqos")]
+            qos_link: Default::default(),
+        }
+    }
+
+    /// The faces counted are the node's own dials: one a peer opened here is not among them,
+    /// which upstream's start conditions leave out too. Turned red by a count of every face.
+    #[test]
+    fn a_face_a_peer_opened_here_is_not_counted_among_the_dials() {
+        let faces_up = std::cell::Cell::new(0);
+        count_a_dial(&faces_up, &AcceptEvent::FaceUp(face(false)));
+        assert_eq!(faces_up.get(), 0);
+        count_a_dial(&faces_up, &AcceptEvent::FaceUp(face(true)));
+        assert_eq!(faces_up.get(), 1);
+    }
+
+    /// The window holds the application until every dialled peer is up or its time has passed,
+    /// whichever is first, and says which. Turned red by a window that ends with one peer of two,
+    /// or one that outlasts its time.
+    #[cfg(feature = "routing-peer")]
+    #[tokio::test(start_paused = true)]
+    async fn a_start_window_ends_once_every_dialled_peer_is_up_or_its_time_has_passed() {
+        let faces_up = std::rc::Rc::new(std::cell::Cell::new(0));
+        let delay = Some(Duration::from_millis(500));
+        let met = StartWindow::opening(delay, 2, faces_up.clone()).expect("a window");
+        assert_eq!(met.ended(), None);
+        faces_up.set(1);
+        assert_eq!(met.ended(), None, "one of two is up");
+        faces_up.set(2);
+        assert_eq!(met.ended(), Some("met (every dialled peer up)"));
+
+        faces_up.set(0);
+        let passed = StartWindow::opening(delay, 1, faces_up).expect("a window");
+        tokio::time::advance(Duration::from_millis(499)).await;
+        assert_eq!(passed.ended(), None);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert_eq!(passed.ended(), Some("passed"));
+    }
+
+    /// A peer that dials nobody waits for nobody, and neither does one told not to
+    /// (`connect_scouted` false, which states no delay). Turned red by a window opened for either.
+    #[cfg(feature = "routing-peer")]
+    #[test]
+    fn a_peer_with_nobody_to_wait_for_opens_no_window() {
+        let faces_up = std::rc::Rc::new(std::cell::Cell::new(0));
+        assert!(StartWindow::opening(Some(DAY), 0, faces_up.clone()).is_none());
+        assert!(StartWindow::opening(None, 1, faces_up).is_none());
+    }
+}
+
 /// R311y406 — the four `--<scheme>-cert` / `--<scheme>-key` PEM paths a mesh listen
 /// PRESENTS, as ONE named bundle. Used by [`run_router_hat`] (whose positional arg
 /// list is already long, so a named bundle both keeps it under the argument-count
@@ -5814,10 +5993,7 @@ async fn run_peer_until(
                     buf.clear();
                     buf.extend(forwarder_ev.admin_sessions());
                 }
-                // R2951 — this node's own dials only, as upstream counts them.
-                if matches!(event, AcceptEvent::FaceUp(face) if face.dialed) {
-                    faces_up_ev.set(faces_up_ev.get() + 1);
-                }
+                count_a_dial(&faces_up_ev, event);
                 log_face_event("peer", event)
             }
         },
@@ -5890,16 +6066,11 @@ async fn run_peer_until(
     // shutdown-latched read would miss it — the log line must be written while the
     // client is still attached so it survives in the captured stderr.
     let mut announced_client_qabl = false;
-    // R2950 — the START WINDOW: the application holds its first tick until
-    // every dialled peer is up, or `scouting/delay` has passed, as upstream's
-    // `start_peer` holds its open back. No dial target, or `connect_scouted`
-    // false, is no wait. The face count is `ConnectPhaseWatch`'s witness: this
-    // node's own dials, as upstream's start conditions count (R2951).
-    let start_gate = opts
-        .start_window
-        .filter(|_| dial_target_count > 0)
-        .map(|w| tokio::time::Instant::now() + w);
-    let mut app_started = start_gate.is_none();
+    let mut start_window = StartWindow::opening(
+        opts.start_window,
+        dial_target_count,
+        connect_watch.witness(),
+    );
     let summary = loop {
         tokio::select! {
             done = &mut loop_fut => break done,
@@ -5918,18 +6089,12 @@ async fn run_peer_until(
                 }
             }
             _ = app_tick.tick() => {
-                if !app_started {
-                    let all_up = connect_watch.faces_up.get() >= dial_target_count;
-                    let window_passed =
-                        start_gate.is_some_and(|at| tokio::time::Instant::now() >= at);
-                    if !all_up && !window_passed {
+                if let Some(window) = &start_window {
+                    let Some(how) = window.ended() else {
                         continue;
-                    }
-                    app_started = true;
-                    log::info!(
-                        "wz-ap-demo peer: START WINDOW {}",
-                        if all_up { "met (every dialled peer up)" } else { "passed" }
-                    );
+                    };
+                    start_window = None;
+                    log::info!("wz-ap-demo peer: START WINDOW {how}");
                 }
                 // The graph's growth, logged at each new peak: the in-run twin of the
                 // summary's peak, which a test waits on before it stops a neighbour
@@ -8034,10 +8199,7 @@ async fn run_router_hat_until(
             // event stream the loop already reports through. See the peer twin.
             let faces_up_ev = connect_faces_up;
             move |event: &AcceptEvent| {
-                // R2951 — this node's own dials only, as upstream counts them.
-                if matches!(event, AcceptEvent::FaceUp(face) if face.dialed) {
-                    faces_up_ev.set(faces_up_ev.get() + 1);
-                }
+                count_a_dial(&faces_up_ev, event);
                 log_face_event("router-hat", event)
             }
         },
@@ -10185,112 +10347,108 @@ mod node_zid_tests {
     }
 }
 
-/// Item 751 — a one-shot client's partition reaches its session's Open, as
-/// upstream's client runs its rules on every Open it sends. The partitions are
-/// read by the config reader, which is what hands the client one.
-#[cfg(all(test, feature = "zenoh-config"))]
-mod client_partition_tests {
-    use super::open_initiator_with_offer;
-    use crate::args::{demo_session_init_params, NodeKind, TransportTuning};
-    use wz::runtime_tokio::region_partition::SouthPartition;
-    use wz::runtime_tokio::runtime_impl::TokioTime;
-    use wz::runtime_tokio::session_glue::{MadeIn, SessionTimeouts};
-    use wz::runtime_tokio::session_open::{
-        accept_and_open_session_with_offer, DialedLink, OpenError, OpenedSession, SessionOffer,
-        DEFAULT_OPEN_TICK_MS,
-    };
+/// The connect phase of a one-shot client, whose endpoint here is of a scheme no build has: each
+/// attempt fails before it reaches the host, so what is judged is the phase and its schedule.
+#[cfg(test)]
+mod client_connect_phase_tests {
+    use super::*;
+    use crate::args::{demo_session_init_params, NodeKind, TlsConnectIdentity};
+    use std::time::Duration;
 
-    fn partition(text: &str) -> SouthPartition {
-        let value = wz::runtime_tokio::json5::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"));
-        wz::runtime_tokio::zenoh_config::gateway_south_of(&value)
-            .unwrap_or_else(|e| panic!("{text}: {e}"))
+    const UNKNOWN: &str = "nosuch/192.0.2.1:7447";
+
+    fn dialling(connect: &[&str]) -> Role {
+        Role::Initiator {
+            connect: connect.iter().map(|e| (*e).to_owned()).collect(),
+            reconnect: false,
+            tls_ca: None,
+            tls_connect: TlsConnectIdentity::default(),
+            quic_ca: None,
+            namespace: None,
+            qos: false,
+            lowlatency: false,
+            compression: false,
+            shm: false,
+            rescout: None,
+            south_partition: wz::runtime_tokio::region_partition::SouthPartition::Auto,
+        }
     }
 
-    /// A one-shot client opens to an in-process acceptor of `acceptor` kind with
-    /// `south` staged; the client's open result, and whether the acceptor opened.
-    async fn open_with(
-        acceptor: NodeKind,
-        south: SouthPartition,
-    ) -> (Result<OpenedSession, OpenError>, bool) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a loopback listener");
-        let addr = listener.local_addr().expect("its address");
+    /// Why the phase of `role` failed, and how long it took.
+    async fn failure_of(role: &Role, phase: PhasePolicy) -> (io::Error, Duration) {
         let tuning = TransportTuning::default();
-        let acceptor_params =
-            demo_session_init_params(acceptor, vec![0xa1, 0xb2, 0xc3, 0xd4], &tuning)
-                .expect("acceptor params");
-        let client_params =
-            demo_session_init_params(NodeKind::Initiator, vec![0xc1, 0xb2, 0xc3, 0xd4], &tuning)
-                .expect("client params");
-        let accept = async move {
-            let (stream, _) = listener.accept().await.expect("the client's link");
-            accept_and_open_session_with_offer(
-                DialedLink::Tcp(stream),
-                acceptor_params,
-                SessionOffer::universal(),
-                TokioTime::new(),
-                None,
-                DEFAULT_OPEN_TICK_MS,
-            )
-            .await
-            .is_ok()
+        let params = demo_session_init_params(NodeKind::Initiator, vec![0xc1], &tuning)
+            .expect("client params");
+        let schedule = RetryPolicy {
+            period_init_ms: 10,
+            period_max_ms: 20,
+            period_increase_factor: 2.0,
         };
-        let dial = async move {
-            let stream = tokio::net::TcpStream::connect(addr)
-                .await
-                .expect("a loopback dial");
-            open_initiator_with_offer(
-                SessionOffer::universal(),
-                DialedLink::Tcp(stream),
-                client_params,
-                MadeIn::default(),
-                TokioTime::new(),
-                south,
-                SessionTimeouts::from_build(),
-            )
-            .await
+        let began = tokio::time::Instant::now();
+        let failed = open_initiator_in_connect_phase(
+            role,
+            &tuning,
+            SessionOffer::universal(),
+            (params, MadeIn::default()),
+            TokioTime::new(),
+            phase,
+            schedule,
+        )
+        .await
+        .err()
+        .expect("nothing answers there");
+        (failed, began.elapsed())
+    }
+
+    /// Under a budget of 40 ms the attempts are at 0, 10 and 30 ms, the phase ends at its budget
+    /// and the error says how many there were. Turned red by a budget or a schedule that does not
+    /// reach the phase.
+    #[tokio::test(start_paused = true)]
+    async fn a_budget_is_spent_on_the_schedule_and_the_error_counts_the_attempts() {
+        let phase = PhasePolicy {
+            budget: PhaseBudget::from_ms(40),
+            ..PhasePolicy::CONNECT_CLIENT_DEFAULT
         };
-        let (accepted, opened) = tokio::join!(accept, dial);
-        (opened, accepted)
+        let (failed, took) = failure_of(&dialling(&[UNKNOWN]), phase).await;
+        let said = failed.to_string();
+        assert!(
+            said.ends_with("(the connect phase gave up after 3 attempts)"),
+            "{said}"
+        );
+        assert_eq!(took, Duration::from_millis(40));
     }
 
-    /// The bound the client's Open announced for a peer acceptor, as its wire
-    /// value: `None` is no `RemoteBound` extension, the `auto` preset.
-    async fn announced_for_a_peer(south: SouthPartition) -> Option<u8> {
-        let (opened, accepted) = open_with(NodeKind::Acceptor, south).await;
-        let opened = opened.unwrap_or_else(|e| panic!("the client opens: {e:?}"));
-        assert!(accepted, "the acceptor opens");
-        opened.actions.local_remote_bound().map(|bound| bound as u8)
+    /// A client that states no budget makes one attempt, and its error is that attempt's own.
+    /// Turned red by a client's default that dials again.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_states_no_budget_attempts_once() {
+        let (failed, took) =
+            failure_of(&dialling(&[UNKNOWN]), PhasePolicy::CONNECT_CLIENT_DEFAULT).await;
+        let said = failed.to_string();
+        assert!(said.contains("malformed / unsupported --connect"), "{said}");
+        assert!(!said.contains("the connect phase gave up"), "{said}");
+        assert_eq!(took, Duration::ZERO);
     }
 
-    #[tokio::test]
-    async fn the_auto_preset_announces_no_bound() {
-        assert_eq!(announced_for_a_peer(SouthPartition::Auto).await, None);
-    }
-
-    /// A subregion whose filter matches the peer puts it south (wire value 1).
-    #[tokio::test]
-    async fn a_subregion_that_matches_the_remote_announces_it_south() {
-        let south = partition(r#"[{ filters: [{ modes: ["peer"] }] }]"#);
-        assert_eq!(announced_for_a_peer(south).await, Some(1));
-    }
-
-    /// A partition none of whose subregions matches the peer leaves it north
-    /// (wire value 0), which is still an announcement, unlike the preset.
-    #[tokio::test]
-    async fn a_partition_that_matches_nothing_announces_the_remote_north() {
-        let south = partition(r#"[{ filters: [{ modes: ["router"] }] }]"#);
-        assert_eq!(announced_for_a_peer(south).await, Some(0));
-    }
-
-    /// A router the client's rules would make a subregion fails the open, as
-    /// upstream's client refuses a router region below a non-router one.
-    #[cfg(feature = "router-hat-router")]
-    #[tokio::test]
-    async fn a_router_the_rules_would_place_south_refuses_the_open() {
-        let (opened, _) = open_with(NodeKind::RouterHat, partition("[{}]")).await;
-        assert!(opened.is_err(), "a client does not hold a router south");
+    /// The phase of a run that dials nobody is refused, and so is one that names no endpoint.
+    #[tokio::test(start_paused = true)]
+    async fn a_phase_with_nothing_to_dial_is_refused() {
+        let listening = Role::Acceptor {
+            listen: "tcp/192.0.2.1:7447".to_owned(),
+            tls_cert: None,
+            tls_key: None,
+            quic_cert: None,
+            quic_key: None,
+            shm: false,
+        };
+        for (role, why) in [
+            (listening, "runs for a --connect client only"),
+            (dialling(&[]), "--connect named no endpoint to dial"),
+        ] {
+            let (failed, _) = failure_of(&role, PhasePolicy::CONNECT_CLIENT_DEFAULT).await;
+            assert_eq!(failed.kind(), io::ErrorKind::InvalidInput);
+            assert!(failed.to_string().contains(why), "{failed}");
+        }
     }
 }
 

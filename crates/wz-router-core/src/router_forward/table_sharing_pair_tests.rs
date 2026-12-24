@@ -12,19 +12,13 @@ use super::test_session::TestRouter as RouterForwarder;
 use super::test_session::{recording_actions, RecordingLinkDriver};
 use super::test_session::{SessionLinkActions, TestFace};
 use super::*;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use wz_host_sync::model::{check, scope, switch_point};
 
 /// The key the writer declares and the readers look for.
 const KEY: &str = "demo/pair";
 
-/// How long a test waits for a thread it expects to finish before it fails instead of hanging.
-const FINISHES_WITHIN: Duration = Duration::from_secs(10);
-
-/// How long the `rwlock` test gives a writer that must not finish: long enough for a write that
-/// is not held up to have returned many times over.
-const HELD_FOR: Duration = Duration::from_millis(100);
-
-fn zid(b: u8) -> Zid {
+pub(super) fn zid(b: u8) -> Zid {
     Zid::from_slice(&[b, b, b, b])
 }
 
@@ -35,7 +29,7 @@ fn flip(tables: &mut Tables<TestFace, TestLocks>) {
 }
 
 /// A client face whose remote is `peer`, and what its link was given.
-fn client(peer: Zid) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
+pub(super) fn client(peer: Zid) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
     let (actions, sink) = recording_actions();
     actions.fact_remote_peer_zid(|s| {
         *s = Some(
@@ -48,11 +42,11 @@ fn client(peer: Zid) -> (Arc<SessionLinkActions>, Arc<RecordingLinkDriver>) {
 }
 
 /// `message` brought by `face`, as the face's drive hands a frame to the router.
-fn bring(fwd: &RouterForwarder, face: FaceId, message: NetworkMessage) {
+pub(super) fn bring(fwd: &RouterForwarder, face: FaceId, message: NetworkMessage) {
     super::route_frame_lent(fwd, face, &[message], true, Priority::DEFAULT);
 }
 
-fn declare_sub(keyexpr: &str) -> NetworkMessage {
+pub(super) fn declare_sub(keyexpr: &str) -> NetworkMessage {
     NetworkMessage::Declare(Box::new(
         wz_session_core::lent_control::LentDeclaration::Subscriber {
             id: 0,
@@ -72,118 +66,75 @@ fn holds(tables: &Tables<TestFace, TestLocks>, keyexpr: &str) -> bool {
 
 /// A router sharing its tables as `sharing` says, with one client face, `FaceId(0)`, that has
 /// declared nothing.
-fn router_with_a_client(sharing: RoutingTableSharing) -> Arc<RouterForwarder> {
-    let fwd = Arc::new(RouterForwarder::new(zid(0x01)).with_table_sharing(sharing));
+fn router_with_a_client(sharing: RoutingTableSharing) -> RouterForwarder {
+    let fwd = RouterForwarder::new(zid(0x01)).with_table_sharing(sharing);
     let (actions, _sink) = client(zid(0xC0));
     fwd.register(FaceId(0), &actions);
     fwd
 }
 
-/// A thread that takes a read of the tables, says whether it holds `KEY`, keeps the read until
-/// it is told to let it go, and answers whether that same read holds `KEY` then.
-fn hold_a_read(
-    fwd: &Arc<RouterForwarder>,
-    held: mpsc::Sender<bool>,
-    release: mpsc::Receiver<()>,
-) -> std::thread::JoinHandle<bool> {
-    let fwd = Arc::clone(fwd);
-    std::thread::spawn(move || {
-        let on = fwd.on_tables();
-        held.send(holds(&on.tables, KEY))
-            .expect("the test is waiting");
-        release.recv().expect("the test lets the read go");
-        holds(&on.tables, KEY)
-    })
+/// Another thread declares `KEY` on `FaceId(0)`, through the frame path a face's drive takes, and
+/// returns: a declaration that waits for this thread is a deadlock.
+fn declared_by_another_thread(fwd: &RouterForwarder) {
+    scope(|threads| {
+        threads.spawn(|| bring(fwd, FaceId(0), declare_sub(KEY)));
+    });
 }
 
-/// A thread that declares `KEY` on `FaceId(0)`, through the frame path a face's drive takes, and
-/// says when the declaration has returned.
-fn declare_on_another_thread(
-    fwd: &Arc<RouterForwarder>,
-    returned: mpsc::Sender<()>,
-) -> std::thread::JoinHandle<()> {
-    let fwd = Arc::clone(fwd);
-    std::thread::spawn(move || {
-        bring(&fwd, FaceId(0), declare_sub(KEY));
-        returned.send(()).expect("the test is waiting");
-    })
+/// A thread declares `KEY` beside one read of the tables, which answers the same for as long as it
+/// is held, and a read taken after the declaration returned holds it. Whether, under some schedule,
+/// the declaration was made and returned while the read was held.
+fn a_declaration_returns_inside_a_read(sharing: RoutingTableSharing) -> bool {
+    let inside = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&inside);
+    check(move || {
+        let fwd = router_with_a_client(sharing);
+        let returned = AtomicBool::new(false);
+        scope(|threads| {
+            threads.spawn(|| {
+                bring(&fwd, FaceId(0), declare_sub(KEY));
+                returned.store(true, Ordering::Relaxed);
+            });
+            let on = fwd.on_tables();
+            let held_before = holds(&on.tables, KEY);
+            let returned_before = returned.load(Ordering::Relaxed);
+            switch_point();
+            if !returned_before && returned.load(Ordering::Relaxed) {
+                seen.store(true, Ordering::Relaxed);
+            }
+            assert_eq!(
+                holds(&on.tables, KEY),
+                held_before,
+                "{sharing:?}: the reader's tables changed under it"
+            );
+        });
+        assert!(
+            holds(&fwd.on_tables().tables, KEY),
+            "{sharing:?}: a read taken after the write returned holds the declaration"
+        );
+    });
+    inside.load(Ordering::Relaxed)
 }
 
 /// `snapshot`: a writer completes while a reader holds a version, and that reader still routes by
-/// the version it loaded (`docs/router-table-snapshots.md`, section 5 item 2). The reader on
-/// thread R takes the tables and keeps them; the writer on thread W declares a subscription and
-/// RETURNS while R still holds its read; R's version does not hold the declaration, and a read
-/// taken after the write returned does. Turned red by a writer that waits for the readers (W does
-/// not return within the bound), or by a reader whose held version a write reaches.
+/// the version it loaded (`docs/router-table-snapshots.md`, section 5 item 2). Turned red by a
+/// writer that waits for the readers, or by a reader whose held version a write reaches.
 #[test]
 fn routing_table_sharing_snapshot_lets_a_writer_finish_while_a_reader_routes_by_the_version_it_loaded(
 ) {
-    let fwd = router_with_a_client(RoutingTableSharing::Snapshot);
-    let (held_tx, held) = mpsc::channel();
-    let (release, release_rx) = mpsc::channel();
-    let reader = hold_a_read(&fwd, held_tx, release_rx);
-    let held_before = held
-        .recv_timeout(FINISHES_WITHIN)
-        .expect("the reader took the tables");
-    assert!(!held_before, "nothing has declared {KEY} yet");
-
-    let (returned_tx, returned) = mpsc::channel();
-    let writer = declare_on_another_thread(&fwd, returned_tx);
-    let wrote = returned.recv_timeout(FINISHES_WITHIN);
-    // The reader is let go whatever the writer did, so that a failure ends the test.
-    release.send(()).expect("the reader is waiting");
-    writer.join().expect("the writer finishes");
-    let held_after_the_write = reader.join().expect("the reader finishes");
-
     assert!(
-        wrote.is_ok(),
-        "the writer returned while the reader held its version of the tables"
-    );
-    assert!(
-        !held_after_the_write,
-        "the reader's version did not change under it when the writer published"
-    );
-    assert!(
-        holds(&fwd.on_tables().tables, KEY),
-        "a read taken after the write returned holds the declaration"
+        a_declaration_returns_inside_a_read(RoutingTableSharing::Snapshot),
+        "under no schedule did the writer return while the reader held its version of the tables"
     );
 }
 
-/// `rwlock`, upstream's: the same shape, and the writer waits for the reader. W does not return
-/// while R holds its read (checked for a bound far longer than a write that is not held up
-/// takes), and returns once R lets it go; R's read never saw the declaration, and a fresh read
-/// does. Turned red by a `rwlock` cell whose readers do not exclude a writer.
+/// `rwlock`, upstream's: the same shape, and the writer waits for the reader, under every schedule
+/// of the two. Turned red by a `rwlock` cell whose readers do not exclude a writer.
 #[test]
 fn routing_table_sharing_rwlock_makes_a_writer_wait_for_the_reader() {
-    let fwd = router_with_a_client(RoutingTableSharing::Rwlock);
-    let (held_tx, held) = mpsc::channel();
-    let (release, release_rx) = mpsc::channel();
-    let reader = hold_a_read(&fwd, held_tx, release_rx);
-    let held_before = held
-        .recv_timeout(FINISHES_WITHIN)
-        .expect("the reader took the tables");
-    assert!(!held_before, "nothing has declared {KEY} yet");
-
-    let (returned_tx, returned) = mpsc::channel();
-    let writer = declare_on_another_thread(&fwd, returned_tx);
-    let early = returned.recv_timeout(HELD_FOR);
-    release.send(()).expect("the reader is waiting");
-    let late = returned.recv_timeout(FINISHES_WITHIN);
-    writer.join().expect("the writer finishes");
-    let held_after_the_write = reader.join().expect("the reader finishes");
-
     assert!(
-        early.is_err(),
-        "the writer did not return while the reader held the tables"
-    );
-    assert!(late.is_ok(), "the writer returned once the reader let go");
-    assert!(
-        !held_after_the_write,
-        "no write entered while the reader held the tables"
-    );
-    assert!(
-        holds(&fwd.on_tables().tables, KEY),
-        "a read taken after the write returned holds the declaration"
+        !a_declaration_returns_inside_a_read(RoutingTableSharing::Rwlock),
+        "the writer returned while the reader held the tables"
     );
 }
 
@@ -191,43 +142,39 @@ fn routing_table_sharing_rwlock_makes_a_writer_wait_for_the_reader() {
 /// does not return and a read on a third does; the write returns once the step lets go. Turned
 /// red by a step that keeps no writer out, or that keeps the readers out as well.
 fn between_writes_keeps_the_writer_out_and_lets_the_reader_in(sharing: RoutingTableSharing) {
-    let fwd = router_with_a_client(sharing);
-    let between = fwd.tables.between_writes();
-    let (returned_tx, returned) = mpsc::channel();
-    let writer = declare_on_another_thread(&fwd, returned_tx);
-    let (read_tx, read) = mpsc::channel();
-    let reader = {
-        let fwd = Arc::clone(&fwd);
-        std::thread::spawn(move || {
-            read_tx
-                .send(holds(&fwd.on_tables().tables, KEY))
-                .expect("the test is waiting");
-        })
-    };
-    let read_during = read.recv_timeout(FINISHES_WITHIN);
-    let wrote_during = returned.recv_timeout(HELD_FOR);
-    drop(between);
-    let wrote_after = returned.recv_timeout(FINISHES_WITHIN);
-    writer.join().expect("the writer finishes");
-    reader.join().expect("the reader finishes");
-
-    assert_eq!(
-        read_during,
-        Ok(false),
-        "{sharing:?}: a reader read the tables, without the write, while the writers were kept out"
-    );
-    assert!(
-        wrote_during.is_err(),
-        "{sharing:?}: the writer did not return while the writers were kept out"
-    );
-    assert!(
-        wrote_after.is_ok(),
-        "{sharing:?}: the writer returned once the step let go"
-    );
-    assert!(
-        holds(&fwd.on_tables().tables, KEY),
-        "{sharing:?}: the write was published"
-    );
+    check(move || {
+        let fwd = router_with_a_client(sharing);
+        let (wrote, read) = (AtomicBool::new(false), AtomicBool::new(false));
+        let between = fwd.tables.between_writes();
+        scope(|threads| {
+            threads.spawn(|| {
+                bring(&fwd, FaceId(0), declare_sub(KEY));
+                wrote.store(true, Ordering::Relaxed);
+            });
+            threads.spawn(|| {
+                assert!(
+                    !holds(&fwd.on_tables().tables, KEY),
+                    "{sharing:?}: a reader read the write the step keeps out"
+                );
+                read.store(true, Ordering::Relaxed);
+            });
+            // Until the others wait or end: the clock of a run moves only then.
+            wz_host_sync::sleep_ms(1);
+            assert!(
+                read.load(Ordering::Relaxed),
+                "{sharing:?}: a reader waited for the step that keeps the writers out"
+            );
+            assert!(
+                !wrote.load(Ordering::Relaxed),
+                "{sharing:?}: the writer returned while the writers were kept out"
+            );
+            drop(between);
+        });
+        assert!(
+            holds(&fwd.on_tables().tables, KEY),
+            "{sharing:?}: the write was published"
+        );
+    });
 }
 
 #[test]
@@ -246,42 +193,35 @@ fn routing_table_sharing_snapshot_between_writes_keeps_the_writer_out_and_lets_t
 /// thread). Turned red by a nested read that loads the published version itself.
 #[test]
 fn routing_table_sharing_snapshot_nested_read_sees_the_version_the_outer_read_loaded() {
-    let fwd = router_with_a_client(RoutingTableSharing::Snapshot);
-    let outer = fwd.on_tables();
-    assert!(!holds(&outer.tables, KEY));
+    check(|| {
+        let fwd = router_with_a_client(RoutingTableSharing::Snapshot);
+        let outer = fwd.on_tables();
+        assert!(!holds(&outer.tables, KEY));
 
-    let (returned_tx, returned) = mpsc::channel();
-    let writer = declare_on_another_thread(&fwd, returned_tx);
-    returned
-        .recv_timeout(FINISHES_WITHIN)
-        .expect("the writer returned while this thread held its read");
-    writer.join().expect("the writer finishes");
-    let elsewhere = {
-        let fwd = Arc::clone(&fwd);
-        std::thread::spawn(move || holds(&fwd.on_tables().tables, KEY))
-            .join()
-            .expect("the other reader finishes")
-    };
-    assert!(
-        elsewhere,
-        "a thread that holds no read loads the version the writer published"
-    );
+        declared_by_another_thread(&fwd);
+        let elsewhere =
+            scope(|threads| threads.spawn(|| holds(&fwd.on_tables().tables, KEY)).join());
+        assert!(
+            elsewhere,
+            "a thread that holds no read loads the version the writer published"
+        );
 
-    let inner = fwd.on_tables();
-    assert!(
-        !holds(&inner.tables, KEY),
-        "the nested read routes by the version the outer read loaded"
-    );
-    drop(inner);
-    assert!(
-        !holds(&outer.tables, KEY),
-        "the outer read still routes by its version once the nested one is let go"
-    );
-    drop(outer);
-    assert!(
-        holds(&fwd.on_tables().tables, KEY),
-        "once every read of the thread is let go, the next loads the published version"
-    );
+        let inner = fwd.on_tables();
+        assert!(
+            !holds(&inner.tables, KEY),
+            "the nested read routes by the version the outer read loaded"
+        );
+        drop(inner);
+        assert!(
+            !holds(&outer.tables, KEY),
+            "the outer read still routes by its version once the nested one is let go"
+        );
+        drop(outer);
+        assert!(
+            holds(&fwd.on_tables().tables, KEY),
+            "once every read of the thread is let go, the next loads the published version"
+        );
+    });
 }
 
 /// Under `snapshot` a thread that holds a read and waits for a grace period would wait for its
@@ -350,55 +290,50 @@ fn routing_table_sharing_snapshot_frees_a_retired_version_on_the_writer_not_the_
 /// the older reader then computes a route it cannot keep.
 #[test]
 fn routing_table_sharing_snapshot_serves_a_reader_of_an_older_version_its_versions_routes() {
-    const ROUTED: &str = "demo/data";
-    let fwd = router_with_a_client(RoutingTableSharing::Snapshot);
-    // The subscriber of the routed key is a face of its own: the writer declares on `FaceId(0)`
-    // under the id every declaration here carries, which would replace a declaration of the face.
-    let (subscriber, _subscriber_sink) = client(zid(0xB0));
-    fwd.register(FaceId(2), &subscriber);
-    bring(&fwd, FaceId(2), declare_sub(ROUTED));
-    let (publisher, _publisher_sink) = client(zid(0xA0));
-    fwd.register(FaceId(1), &publisher);
-    let put = |fwd: &RouterForwarder| {
-        let put =
-            wz_session_core::push_build::build_push_literal(ROUTED, b"x").expect("build push");
-        bring(fwd, FaceId(1), NetworkMessage::Push(Box::new(put)));
-    };
-    put(&fwd);
-    assert_eq!(
-        fwd.client_route_computes(),
-        1,
-        "the first Put computes its route"
-    );
+    check(|| {
+        const ROUTED: &str = "demo/data";
+        let fwd = router_with_a_client(RoutingTableSharing::Snapshot);
+        // The subscriber of the routed key is a face of its own: the writer declares on `FaceId(0)`
+        // under the id every declaration here carries, which would replace a declaration of the
+        // face.
+        let (subscriber, _subscriber_sink) = client(zid(0xB0));
+        fwd.register(FaceId(2), &subscriber);
+        bring(&fwd, FaceId(2), declare_sub(ROUTED));
+        let (publisher, _publisher_sink) = client(zid(0xA0));
+        fwd.register(FaceId(1), &publisher);
+        let put = || {
+            let put =
+                wz_session_core::push_build::build_push_literal(ROUTED, b"x").expect("build push");
+            bring(&fwd, FaceId(1), NetworkMessage::Push(Box::new(put)));
+        };
+        put();
+        assert_eq!(
+            fwd.client_route_computes(),
+            1,
+            "the first Put computes its route"
+        );
 
-    let older = fwd.on_tables();
-    let (returned_tx, returned) = mpsc::channel();
-    let writer = declare_on_another_thread(&fwd, returned_tx);
-    returned
-        .recv_timeout(FINISHES_WITHIN)
-        .expect("the writer returned while this thread held its read");
-    writer.join().expect("the writer finishes");
-    {
-        let fwd = Arc::clone(&fwd);
-        std::thread::spawn(move || put(&fwd))
-            .join()
-            .expect("a reader of the newer version routes");
-    }
-    assert_eq!(
-        fwd.client_route_computes(),
-        1,
-        "the newer version's memo carried the route the write did not reach"
-    );
-    put(&fwd);
-    assert!(
-        !holds(&older.tables, KEY),
-        "this thread still routes by the older version"
-    );
-    assert_eq!(
-        fwd.client_route_computes(),
-        1,
-        "the older version's reader was served from its version's memo"
-    );
+        let older = fwd.on_tables();
+        declared_by_another_thread(&fwd);
+        scope(|threads| {
+            threads.spawn(put);
+        });
+        assert_eq!(
+            fwd.client_route_computes(),
+            1,
+            "the newer version's memo carried the route the write did not reach"
+        );
+        put();
+        assert!(
+            !holds(&older.tables, KEY),
+            "this thread still routes by the older version"
+        );
+        assert_eq!(
+            fwd.client_route_computes(),
+            1,
+            "the older version's reader was served from its version's memo"
+        );
+    });
 }
 
 /// Under `snapshot` a write that panics is not published: the version the readers load stays the
@@ -444,46 +379,6 @@ fn routing_table_sharing_is_the_builds_value_until_one_is_named() {
         let fwd = RouterForwarder::new(zid(0x01)).with_table_sharing(sharing);
         assert_eq!(fwd.table_sharing(), sharing);
     }
-}
-
-/// The multicast ingress hands the subscribers of the node's own session what it routes once the
-/// tables are let go, as a face's frame does (`docs/router-table-snapshots.md`, section 1): a
-/// callback there may declare. Under `rwlock` a callback called inside the read guard that
-/// declared waited for the write lock from inside its own read, and never came back. Turned red
-/// by a multicast ingress that opens no delivery scope.
-#[cfg(feature = "router-multicast-faces")]
-#[test]
-fn a_callback_of_the_nodes_own_subscriber_may_declare_while_the_group_ingress_routes_to_it() {
-    use wz_session_core::sink::SampleRef;
-    let fwd =
-        Arc::new(RouterForwarder::new(zid(0x01)).with_table_sharing(RoutingTableSharing::Rwlock));
-    fwd.tick();
-    let (done, finished) = mpsc::channel::<()>();
-    let done = std::sync::Mutex::new(done);
-    let inner = Arc::clone(&fwd);
-    fwd.register_local_subscriber(
-        test_entity_id(),
-        "demo/outer/**",
-        Box::new(move |_sample: &SampleRef<'_>| {
-            inner.register_local_subscriber(
-                test_entity_id(),
-                "demo/inner/**",
-                Box::new(|_: &SampleRef<'_>| {}),
-            );
-            let _ = done.lock().unwrap().send(());
-        }),
-    );
-    let routing = Arc::clone(&fwd);
-    let routed = std::thread::spawn(move || {
-        let push = wz_session_core::push_build::build_push_literal("demo/outer/x", b"1")
-            .expect("build push");
-        routing.route_mcast_ingress(Priority::DEFAULT, true, &push, None);
-    });
-    assert!(
-        finished.recv_timeout(Duration::from_secs(5)).is_ok(),
-        "the callback came back from declaring on the node that called it"
-    );
-    routed.join().expect("the route");
 }
 
 /// A writer that routes the client leg through its own draft, under either value: with the draft
@@ -565,7 +460,7 @@ fn the_holder_through_the_contract_is_the_cell(sharing: RoutingTableSharing) {
     Publish::publish(write);
     assert_eq!(TablesHold::read(&cell).keeps_draft_routes, !before);
     assert_eq!(
-        TablesHold::read_behind_a_writer_waiting(&cell, FINISHES_WITHIN).keeps_draft_routes,
+        TablesHold::read_behind_a_writer_waiting(&cell, Duration::ZERO).keeps_draft_routes,
         !before
     );
     let mut abandoned = TablesHold::write(&cell);

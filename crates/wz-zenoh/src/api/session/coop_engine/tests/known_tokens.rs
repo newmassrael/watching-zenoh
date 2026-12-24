@@ -22,9 +22,10 @@
 
 use std::sync::Arc;
 
+use wz_host_test_support::seeds::each_seed;
 use zenoh_core::Wait;
 
-use super::heard;
+use super::{heard, two_peers::told};
 use crate::api::sim_world::{Node, World};
 
 /// A node of `world` in `mode`, which listens at the first locator and dials the others.
@@ -162,4 +163,94 @@ fn a_key_the_node_and_its_neighbour_hold_is_told_once_and_ends_with_the_last() {
         world.turns_to_rest();
         assert_eq!(since(), ["one/key Delete "], "{case}: none holds it");
     }
+}
+
+/// Two clients of one peer hold a token on one key each: the end of the first is no news and the
+/// end of the second is the key's, as upstream's suite asks of two holders
+/// (`zenoh/tests/liveliness.rs` @ `async fn test_liveliness_regression_2(`). Two sessions opened
+/// alike number their first token alike, so the two reach the peer under one id, each over its own
+/// face. CONTROL: a second client whose first token is of another key, whose token on the key comes
+/// under another id. Turned red by a node that pairs a retraction with the token it was told by the
+/// token's id alone.
+#[test]
+fn a_key_two_clients_hold_goes_with_the_last_of_them() {
+    for alike in [true, false] {
+        each_seed(|seed| {
+            let world = World::seeded(seed);
+            let watcher = opened(&world, "the watcher", "peer", Some(0), &[]);
+            let (told, tokens) = heard();
+            let _subscriber = watcher
+                .liveliness()
+                .declare_subscriber("two/holders")
+                .callback(told)
+                .wait()
+                .expect("the liveliness subscriber stands");
+            let since = || {
+                world.turns_to_rest();
+                tokens.try_iter().collect::<Vec<_>>()
+            };
+            let first = opened(&world, "the first client", "client", None, &[0]);
+            let first_token = first.liveliness().declare_token("two/holders").wait();
+            let first_token = first_token.expect("the first token stands");
+            assert_eq!(since(), ["two/holders Put "], "alike: {alike}");
+
+            let second = opened(&world, "the second client", "client", None, &[0]);
+            let _elsewhere = (!alike).then(|| {
+                let token = second.liveliness().declare_token("two/elsewhere").wait();
+                token.expect("a token of another key stands")
+            });
+            let second_token = second.liveliness().declare_token("two/holders").wait();
+            let second_token = second_token.expect("the second token stands");
+            let none = Vec::<String>::new();
+            assert_eq!(since(), none, "alike: {alike}: a second holder");
+
+            first_token.undeclare().wait().expect("the first goes");
+            assert_eq!(since(), none, "alike: {alike}: the second holds it");
+
+            second_token.undeclare().wait().expect("the second goes");
+            assert_eq!(since(), ["two/holders Delete "], "alike: {alike}");
+        });
+    }
+}
+
+/// Two history subscribers of one client, on the key of a token another client of the same router
+/// holds: the second is declared once the first was told the token, and each is told its `Put` once
+/// and its `Delete`, as upstream's suite asks of a client (`zenoh/tests/liveliness.rs` @
+/// `async fn test_liveliness_subscriber_double_client_history_before`). Turned red by a second
+/// subscriber of a client that is replayed the token but not told it went, or by a replay handed to
+/// the first as well.
+#[test]
+fn a_late_history_subscriber_of_a_client_hears_the_token_go() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let _router = opened(&world, "the router", "router", Some(0), &[]);
+        let holder = opened(&world, "the holder", "client", None, &[0]);
+        let token = holder.liveliness().declare_token("late/history").wait();
+        let token = token.expect("the token stands");
+        world.turns_to_rest();
+        let listener = opened(&world, "the listener", "client", None, &[0]);
+        let with_history = || {
+            let (told, tokens) = heard();
+            let subscriber = listener
+                .liveliness()
+                .declare_subscriber("late/history")
+                .history(true)
+                .callback(told)
+                .wait()
+                .expect("the liveliness subscriber stands");
+            world.turns_to_rest();
+            (subscriber, tokens)
+        };
+        let (_first, of_the_first) = with_history();
+        assert_eq!(told(&of_the_first), ["late/history Put "]);
+        let (_second, of_the_second) = with_history();
+        assert_eq!(told(&of_the_second), ["late/history Put "]);
+        assert_eq!(told(&of_the_first), Vec::<String>::new());
+
+        token.undeclare().wait().expect("the token goes");
+        world.turns_to_rest();
+        for tokens in [&of_the_first, &of_the_second] {
+            assert_eq!(told(tokens), ["late/history Delete "]);
+        }
+    });
 }

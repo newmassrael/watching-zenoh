@@ -32,8 +32,7 @@ use wz_capi_c::result::{Z_ENETWORK, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
 use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
-/// A group of this file's own, apart from the ones `scouting_open.rs` and `session_roles.rs`
-/// use: the receiver must meet only the Scouts of the session the test opens.
+/// A group of this file's own, apart from the one `scouting_open.rs` uses: the receiver must meet only the Scouts of the session the test opens.
 fn group(n: u16) -> (Ipv4Addr, u16, String) {
     (
         Ipv4Addr::new(224, 0, 0, 231),
