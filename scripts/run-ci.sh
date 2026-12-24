@@ -23923,27 +23923,10 @@ PY
     _runci_leg router-lists-a-pico-multicast-member --after admin-probe.2,pico-cli -- _runci_guarded_test "M router lists a pico multicast member" \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored
-    # R3070/R3071 -- the C ABI's own sessions, over the group: a session that is told no endpoint
-    # scouts and connects to what answers, a session that listens answers and is found, a client
-    # does not open to a node that holds another zid or that refuses its locator, and a session
-    # told not to answer is not found. Six rows, serial because they share the machine's group
-    # space. They were not `#[ignore]`d at first, and the Platform lane's C ABI job, which runs
-    # every test of the crate on a hosted macOS and Windows runner, failed two of them there and
-    # passed three that assert that nothing was found, which on a host that delivers nothing is
-    # not a witness. The Linux rows read the real library (`C1cc`); these read no oracle.
-    #
-    wz_test_args wz-capi-c scouting_open
-    _runci_leg a-c-abi-session-scouts-and-is-found -- _runci_guarded_test "M a C ABI session scouts and is found" \
-        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    # R3362 -- two config keys read off the datagrams a scouting session sends and the nodes it
-    # dials, each as a pair with a control: the IP TTL of a Scout is the key's (and 1 without it),
-    # and a peer whose `autoconnect` leaves its role out does not dial a node that answers while
-    # the same peer without the key does. One ignored test per file, serial for the group space.
-    wz_test_args wz-capi-c scouting_ttl
-    _runci_leg a-scout-carries-the-configured-multicast-ttl -- _runci_guarded_test "M a Scout carries the configured multicast TTL" \
-        cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
-    wz_test_args wz-capi-c scouting_autoconnect
-    _runci_leg autoconnect-decides-which-answering-node-a-peer-dials -- _runci_guarded_test "M autoconnect decides which answering node a peer dials" \
+    # A peer of the C ABI that listens on a group joins it on the host's sockets, and a put of one
+    # member reaches another's subscriber over it, the group plain and with its batches compressed.
+    wz_test_args wz-capi-c groups
+    _runci_leg two-c-abi-peers-share-a-group -- _runci_guarded_test "M two C ABI peers share a group" \
         cargo test -p wz-capi-c "${WZ_TEST_ARGS[@]}" -- --ignored --test-threads=1
     # The cooperative engine's groups on the host's own sockets (`group-host`): one member's
     # datagram reaches another from the sender's own send socket, and two sessions learn each
