@@ -37,8 +37,8 @@
 # ---- type_twin ----
 
 [totals.type_twin]
-items = 407
-bytes = 239295
+items = 406
+bytes = 239105
 
 [[type_twin]]
 key = "name:LinkBody"
