@@ -6042,6 +6042,7 @@ mod searches {
 
     use wz_capi_port::{ListenerAsk, SessionDrive, SubscriberSink, WireKey};
     use wz_host_sync::spawn_fn;
+    use wz_runtime_coop::ClockSource as _;
     use wz_session_core::locality::Locality;
 
     use super::super::sim::{drawn_schedules, every_schedule, Sim};
@@ -6049,6 +6050,11 @@ mod searches {
 
     /// The key B puts on for C, which the hub routes on its own read.
     const KEY_TO_C: &str = "demo/to-c";
+
+    /// How long, in microseconds of the world's clock, C's link has no room: twenty turns of the
+    /// close's drain for the other threads to run beside. Each turn is walked in every schedule, so
+    /// a link left without room to the drain's bound costs a search thousands that differ in none.
+    const ROOM_AFTER_US: u64 = 20_000;
 
     /// The hub's close beside a step of B and a read of the hub, each on a thread of its own.
     ///
@@ -6097,10 +6103,10 @@ mod searches {
             .trim_start_matches("tcp/")
             .parse()
             .expect("the hub's endpoint names its address");
-        sim.withhold_room(
-            sim.dialled_from(host(4), hub_addr)
-                .expect("CONTROL: C dialled the hub"),
-        );
+        let to_c = sim
+            .dialled_from(host(4), hub_addr)
+            .expect("CONTROL: C dialled the hub");
+        sim.withhold_room(to_c);
         put_blocking(&hub, KEY, b"to-b");
         put_blocking(&b, KEY_TO_C, b"to-c");
         let started = Rc::new(RefCell::new(Vec::new()));
@@ -6131,6 +6137,7 @@ mod searches {
             }
             start();
         });
+        sim.room_again_at(to_c, sim.clock().now_us().saturating_add(ROOM_AFTER_US));
         sim.held_still(|| SessionDrive::close(&*hub));
         CLOSING.store(0, Ordering::Relaxed);
         let started = started.take();
