@@ -6929,6 +6929,14 @@ mod link_congestion_tests {
     use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
     use wz_session_core::qos::Priority;
 
+    /// How long a message that may not be dropped waits inside its send on these sessions: what
+    /// their lease of 10 s leaves past two of its keep-alive intervals of 3,333 ms, since the
+    /// link's KeepAlive stands behind the wait (`SessionLinkActions::blocking_wait_us`).
+    const BLOCKING_WAIT_US: u64 = 3_334_000;
+    // CONTROL: the lease's bound is the shorter, so a send that waited `wait_before_close` is told.
+    const _: () =
+        assert!(BLOCKING_WAIT_US < wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US);
+
     /// A link whose room is whatever the test says, recording what the session
     /// asked it and the frames it was handed.
     ///
@@ -7299,7 +7307,7 @@ mod link_congestion_tests {
         );
     }
 
-    /// R2926 — a BLOCKING chain shares one `wait_before_close` across its
+    /// R2926 — a BLOCKING chain shares one wait ([`BLOCKING_WAIT_US`]) across its
     /// fragments (upstream's advance adds nothing without a cap), and one that
     /// runs out part-way is abandoned the same way AND closes the session.
     #[cfg(feature = "transport-fragmentation")]
@@ -7330,9 +7338,15 @@ mod link_congestion_tests {
         assert_eq!(
             link.asked(),
             [
-                RoomWait::Block { wait_us: 5_000_000 },
-                RoomWait::Block { wait_us: 4_999_000 },
-                RoomWait::Block { wait_us: 4_997_000 },
+                RoomWait::Block {
+                    wait_us: BLOCKING_WAIT_US
+                },
+                RoomWait::Block {
+                    wait_us: BLOCKING_WAIT_US - 1_000
+                },
+                RoomWait::Block {
+                    wait_us: BLOCKING_WAIT_US - 3_000
+                },
             ]
         );
         assert_eq!(
@@ -7512,7 +7526,7 @@ mod link_congestion_tests {
     }
 
     /// A Declare may not be dropped (its ext_qos says `Block`, upstream's
-    /// `QoSType::DECLARE`). One that finds no room in `wait_before_close`
+    /// `QoSType::DECLARE`). One that finds no room in [`BLOCKING_WAIT_US`]
     /// reaches no link either, and, on a session whose queue closes at the expiry
     /// (upstream's), stages its congestion close for the drive loop to raise — once.
     #[test]
@@ -7526,9 +7540,9 @@ mod link_congestion_tests {
         assert_eq!(
             link.last_asked(),
             Some(RoomWait::Block {
-                wait_us: wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US
+                wait_us: BLOCKING_WAIT_US
             }),
-            "a blocking message waits `wait_before_close`"
+            "a blocking message waits what the lease leaves its KeepAlive"
         );
         assert!(link.frames().is_empty(), "nothing reached the link");
         assert!(
@@ -7614,7 +7628,7 @@ mod link_congestion_tests {
         assert_eq!(
             link.last_asked(),
             Some(RoomWait::Block {
-                wait_us: wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US
+                wait_us: BLOCKING_WAIT_US
             }),
             "and waited for room as a declaration does"
         );

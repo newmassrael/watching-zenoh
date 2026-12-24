@@ -1436,6 +1436,15 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# --ask reads a queue's merges, the forms of their change and, of a red one, a tree a step of the search.
+[tool."queue_forms.py"]
+mem_mb = 1024
+where = "local"
+
+[tool."queue_forms.py --selftest"]
+mem_mb = 192
+where = "local"
+
 [tool."reason_citation_gate.py"]
 mem_mb = 512
 where = "local"

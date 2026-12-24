@@ -768,6 +768,7 @@ pub unsafe extern "C" fn z_fifo_handler_query_drop(this_: *mut z_moved_fifo_hand
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wz_host_sync::model;
 
     /// A stand-in element the channel tests can allocate and free.
     unsafe fn free_usize(h: Handle) {
@@ -897,23 +898,25 @@ mod tests {
 
     /// `recv` BLOCKS until a value arrives, and DISCONNECT wakes it with
     /// `None` — the pair that makes `z_queryable_with_channels.c`'s loop both
-    /// work and terminate. Without the disconnect wake it would hang at exit.
+    /// work and terminate — in every order of the reader and the producer.
+    /// Turned red by a push or a disconnect that wakes no reader, which leaves
+    /// the reader asleep for good.
     #[test]
     fn recv_blocks_until_a_value_arrives_and_disconnect_wakes_it() {
-        let chan = Channel::new(4, Overflow::Grow);
-        let producer = chan.clone();
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            producer.push(boxed(7), free_usize);
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            producer.disconnect();
+        model::check(|| {
+            let chan = Channel::new(4, Overflow::Grow);
+            model::scope(|scope| {
+                scope.spawn(|| {
+                    chan.push(boxed(7), free_usize);
+                    chan.disconnect();
+                });
+                assert_eq!(read(chan.recv().expect("the value the producer pushed")), 7);
+                assert!(
+                    chan.recv().is_none(),
+                    "a disconnected channel must wake its reader, not park it forever"
+                );
+            });
         });
-        assert_eq!(read(chan.recv().expect("the value the producer pushed")), 7);
-        assert!(
-            chan.recv().is_none(),
-            "a disconnected channel must wake its reader, not park it forever"
-        );
-        t.join().expect("producer finishes");
     }
 
     /// Draining a handler frees whatever is still queued rather than leaking
