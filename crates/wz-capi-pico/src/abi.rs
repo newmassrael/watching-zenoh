@@ -794,7 +794,7 @@ pub(crate) unsafe fn closure_drop(obj: *mut u8) -> crate::result::ZResult {
         let taken = core::ptr::replace(obj.cast::<ClosureBlock>(), ClosureBlock::NULL);
         if let Some(free) = taken.drop {
             #[cfg(test)]
-            if crate::owned_rows::counted_instead() {
+            if crate::owned_rows::counted_instead(|| true) {
                 return crate::result::Z_OK;
             }
             free(taken.context);

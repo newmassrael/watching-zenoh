@@ -370,9 +370,19 @@ unsafe extern "C" fn world_entropy_dropped(context: *mut c_void) {
     drop(unsafe { Box::from_raw(context.cast::<WorldEntropy>()) });
 }
 
-/// One whole frame of a stream, the longest batch the build sends and its two-byte length: the
-/// least a link of a program's transport queues of what the program hands in
-/// (`APP_LINK_QUEUE_BYTES`), and a frame of the link's send ring.
+/// The longest batch of a stream whose session states none, the one it opens at
+/// (`PICO_UNICAST_BATCH_BYTES` where nothing is stated, under the build's bound where the build
+/// holds more).
+pub(crate) const OPENED_BATCH: usize =
+    wz_session_core::limits::SessionLimits::BUILD.pico_unicast_batch_bytes();
+
+/// One whole frame of such a stream, its longest batch and its two-byte length: a frame of the
+/// link's send ring.
+pub(crate) const OPENED_FRAME: usize = OPENED_BATCH + 2;
+
+/// One whole frame of the longest batch the build holds and its two-byte length: the least a link
+/// of a program's transport queues of what the program hands in (`APP_LINK_QUEUE_BYTES`).
+#[cfg(feature = "config-limits")]
 pub(crate) const FRAME: usize = {
     let unicast = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
     let multicast = wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES;
