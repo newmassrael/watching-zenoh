@@ -1,0 +1,45 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A key expression's message leaves in the frame of the message made on it. A token, a watcher and a listener were each told in two sends, their key's declaration and their own, and taken back in two; the two now go in one frame, their bytes and their order as they were, and both are settled or neither. A declaration of the session's own also stops doing work nothing read: a token moves no count a verdict is kept by, and a telling moves no count of the links. This is the next step of the replacement DRX, the four cells of a token and those of a watcher.
+
+Three tests hold what a write of a face's owed changes counts as a reach of the face, over DRX-9, which counts it: a replay's turn, the end of a transfer owed again, and a change its link left. A change told as it is made counts nothing.
+'''
+changes = '''
+- crates/wz-session-control/src/owed.rs: the walk of what a face is owed hands its sink a key's message beside the change made on it, and settles both or neither
+- crates/wz-session-core/src/session_actions.rs, build.rs: one send lays out the two; a link that names keys in a form of its own, and a pair no one frame holds, is sent the two apart
+- crates/wz-session-core/src/send_place.rs, transport_tx.rs: a frame that held a pair counts two messages lost
+- crates/wz-session-core/src/session_tables.rs: the declared epoch moves for a subscriber's and a queryable's row and for no other
+- crates/wz-session-core/src/slot_observer.rs: a token's record is not read as a move of the peers' declarations
+- crates/wz-capi-coop/src/engine/replay.rs: the telling counts a move of the links only where a declaration was not told whole
+- crates/wz-capi-coop/src/engine.rs: a watcher with history whose session knows no token asks in its first plan
+- crates/wz-session-core/src/link.rs, crates/wz-runtime-coop: a profile that tells each change as it is made says so and compiles no pair
+- docs/size/steps/decl-receive.md section 10 and deploy/size-steps: DRX-9's table, what is built and what is left
+- wz-capi-coop: tests::replay holds a replay's turn and an end owed again by a face whose replay is done, tests::app_step a change its link had no room for beside one it took
+- no product code: two readers of the engine are built for the tests alone
+- `crates/wz-session-core`, `crates/wz-capi-coop`: where a gossip list finds no room on a link and the rest of the change waits, what the face was told is counted there, so the next read goes on from it.
+'''
+verification = '''
+- cargo test by name on 5c6b4385ba8, none failed: wz-session-core with the feature set of the measured library ran 15; wz-capi-coop in the many-thread lent form ran 138, and 144 with the shared key ids and the loss detail
+- cargo test by name on 268bd1def9b, whose code 5c6b4385ba8 changes in one expression, none failed: wz-session-core in the lent form with the loss detail, the shared key ids and batching ran 47, and with every feature 42; wz-capi-coop in the one-thread form ran 96
+- cargo test by name before those, on code they do not change, none failed: wz-session-control in the lent form ran 9; wz-runtime-coop ran 1
+- cargo clippy --all-targets with warnings denied, exit 0: wz-session-core default, every feature, the lent form with the loss detail, and the measured library's set; wz-capi-coop default, every feature, the one-thread form, and the lent form with the shared key ids and the loss detail; wz-runtime-coop default and every feature; wz-session-control default and every feature
+- Two more forms the change reaches, by nondefault_legs.py forms, exit 0 on b39cd0f0879: wz-capi-coop with the router, and wz-session-core with the policies of the group join and the retraction naming
+- Size on 5c6b4385ba8 over main 4551322e15f: static rows -192, client -80, interface +32 of read-only data; static RAM 0 in each
+- Static gates on 5c6b4385ba8 exit 0, those that read prose and rows again on b39cd0f0879; the holders' verdict exits 1 on entities this branch adds none to
+- the tip is af7f7c03ae3 on b39cd0f0879 (DRX-9)
+- wz-capi-coop with app-transport, listen, std and liveliness: 9 passed by name, 0 failed; clippy of that form, all targets, warnings denied, rc 0
+- with DRX-9's two counts taken away the last two are red, with every write counted the first and the third are red, each on a commit not kept
+- a replay's turn stays counted with the write's count taken away, for the look that takes the turn counts it too; the test's note says so
+- the static gates rc 0; fact_owner_gate --entities rc 1 as before
+'''
+carry = '''
+- No instruction count of this step is measured. By the function tables a declaration sent is not won yet: about 9,790 instructions with threads against the reference's 8,439, both the session's own work.
+- A watcher that begins while a token stands still asks in a second frame, since its history is handed first.
+- A client that is refused whole on its one link still declares in two frames; its retraction goes in one.
+- The three judged images tell each change as it is made and hold no pair, so the pair's bytes in the library's own build are not read.
+- The interface image reads 32 bytes of read-only data more, its text the same.
+- The one page more of memory the many-thread run read before this step is not attributed to code or data.
+- wz-session-control's tests of the lent form need a test stack of 16 MiB: at the default one a test of theirs overflows it.
+- In the lent-send form the test a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds fails on main, by 25aff037eb0 and not by this step.
+- None.
+'''
