@@ -1809,7 +1809,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let reply =
             wz_session_core::declare::liveliness_get::token_reply(u64::from(interest_id), keyexpr);
-        let call = held.0.hand().admit_routed_token(get, &reply);
+        let call = held
+            .0
+            .hand()
+            .admit_token(get, registry::ROUTER_PLACE, &reply);
         drop(held);
         if let Some(call) = call {
             self.call_get(GetHand::Reply(&reply, call));

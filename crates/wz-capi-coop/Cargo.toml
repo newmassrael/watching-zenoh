@@ -1187,6 +1187,14 @@ app-transport = [
     "wz-runtime-coop/app-link",
     "wz-session-core/app-link",
 ]
+# `app-transport-lend`: the program's stack receives a stream's bytes into the places its session
+# reads them in (the runtime's `app-link-lend`), lent and given back at the session core's transport
+# object, which the pico ABI's capability of the same name is a door to.
+app-transport-lend = [
+    "app-transport",
+    "wz-runtime-coop/app-link-lend",
+    "wz-session-core/app-link-lend",
+]
 # The multicast groups a session joins (`CoopConfig::groups`), each a face of the session: the
 # session shell's group session (`wz-session-mcu`'s `group_drive`, the one an MCU
 # image runs) hosted as a task of the session's local set, over the group the stack joins
@@ -2049,6 +2057,7 @@ workspace = true
 
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+app-transport-lend = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
 replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
 

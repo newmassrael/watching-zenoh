@@ -14,7 +14,8 @@ the same work whoever's call it runs in: of the 80,767 of s2's open call **M**, 
 be done by the first steps instead. The call and the `links` phase together are 86,325 **M**
 before, and stay about that. The default open waits, as zenoh-pico's does, so **the default's call
 does not become cheaper**; only a program that states the returning open sees a shorter call. The
-cell is still lost by about 6,000 after every step that is designed (section 7).
+default's promise is won as it stands, 83,668 against 150,576; the returning open's is not won by
+these steps (section 7).
 
 What it is worth beside the count: one body that opens, waits and tells, where there are five
 places today (section 3), and an open that a program with a loop of its own does not block on.
@@ -243,51 +244,92 @@ late is not what the call promised.
 
 ## 7. The numbers it is judged by
 
-s2's open call, single-threaded, reference 27,132 **M**. Each row is **E** but the first.
+s2's open, single-threaded, at main 673a74dc849 **M**; what stands beside an **E** is a count over
+those readings and not a run.
 
-| after | the default open | the returning open |
-|---|---:|---:|
-| today | 80,767 | 80,767 |
-| RL-10w, the dial's re-read and the guard's publishing (steps 1, 2, 4) | 76,500 | - |
-| the document's limit ids and place, the plan's first rows (step 3, RL-10q3, RL-10p) | 72,000 | - |
-| OE complete | 72,000 | 33,100 |
+**Two promises, each set against the same promise.** The reference's open call begins a connection
+that does not block, makes one turn of its link's work (2,983) and returns: nothing is sent to the
+peer in it and nothing is waited for. Its handshake and its first declarations are the four turns
+(14,863) of the phase after it. It has no open that waits.
 
-33,100 = 37,597 less 1,200, 1,000 and 2,300; steps 1, 2 and 4 lie in what moves. **Against 27,132 the
-cell is lost by about 6,000 in the returning form and 45,000 in the default.** What would be left is
-`place_session` 18,303 less 2,300 and the documents 9,552 less 2,200, and no step designed here
-takes them. In the multi-threaded form s2's call is 41,780 **M** against 40,616; without its
-`open_links` it is about 33,800 **E**.
+| promise | ours **M** | the reference **M** | |
+|---|---:|---:|---|
+| the open that waits, the default: from the call until the link stands (`open/up`) | 83,668 | 150,576 | won |
+| the open that returns: its call alone (`open/call`) | not built; 42,825 **E** | 27,042 | read once the switch stands |
 
-### 7.1 The completion proof: what stays in the call
+The cell `open/call` as it is read today sets the default's 76,219 against 27,042, one promise
+against another. **It is counted as lost until the switch stands**, and the steps of this note do
+not win it: they bring it to 42,825 **E**. In the multi-threaded form the call is 40,130 against
+40,615, its opener returning at the dial already.
 
-**Not won yet by any design named here.** The figures below are of the returning open, the 37,597
-that stay at `d2cae01c119`; the default open is another figure (91,606 on main, 80,767 there and
-77,038 with RL-10w, all **M**) and its handshake is a promise the reference's call does not keep, as
-that one returns before it is connected. Both calls open two sessions, and each figure is of both.
+### 7.1 The call by its stages
 
-| what stays | ours **M** | the reference in the same call **M** |
-|---|---:|---|
-| the config read as text: its documents, its keys, `read_open` | 15,417 | about 300: a typed structure checked |
-| memory, tables and the engine's making (the rest of `place_session`) and the rest | 14,744 | about 14,000: its pools, its transport, its executor |
-| the two declarations | 7,436 | about 6,700, a toggle and a key among them |
-| a dial begun | moves | about 4,500, which it does in the call all the same |
+| stage | single-threaded **M** | multi-threaded **M** | the reference **M** | OE-1 | the returning open **E** |
+|---|---:|---:|---:|---:|---:|
+| the config: its document read | 9,511 | 5,600 | 0 | 0 | 9,511 |
+| the config: its defaults and its inserts | 1,461 | 1,474 | 0 | 0 | 1,461 |
+| the pools laid | 17,576 | 18,340 | 9,611 | 0 | 17,576 |
+| the link dialled | 3,912 | 3,350 | 3,356 | 0 | 3,912 |
+| the handshake begun | 3,807 | 0 | 0 | 0 | moves |
+| the handshake's turns | 17,574 | 0 | 0 | 0 | moves |
+| the rest of the open, the reference's starting its worker | 2,798 | 2,550 | 5,790 | 0 | 2,798 |
+| the declarations written in the tables | 6,711 | 7,742 | 6,272 | 0 | 6,711 |
+| the declarations sent in their calls | 12,013 | 0 | 0 | 0 | moves |
+| the rest | 856 | 1,074 | 2,013 | 0 | 856 |
+| **sum** | **76,219** | **40,130** | **27,042** | **0** | **42,825** |
 
-| step | less **E** | owner |
-|---|---:|---|
-| the documents' names, blanks, limits and place, composed once | 2,950 | RL-8's lane, RL-10q3 |
-| the plan's first rows | 2,300 | RL-10p |
-| the clock's bound from no environment | 600 | on `open-clock-1224` |
-| the config's keys in one walk, the zid's text | 700 | RL-8's lane |
-| a table of no place 200, the holds let go 700, a used config's release 50 | 950 | here |
-| **left** | **30,100** | about 3,000 over 27,132 |
+- **OE-1 takes nothing off any stage.** It is the chart in place of the words; no work moves with it.
+  OE-2 to OE-3 move the opening's work under the engine's step, which the waiting open makes in its
+  own call: 0 in that column too. What moves, moves with `Started` (OE-4): 21,381 of the handshake
+  and 12,013 of the declarations.
+- The dial is counted in the call, where the reference has its own. Under `Started` it is begun by
+  the first step instead (4.3), which would read 3,912 less; the cell is not to be won by that, and
+  completion is judged with the dial added back.
+- **The call is read as two values, the config and the rest**, as the scene reads its config inside
+  the open's phase and the reference reads its own table there too: single-threaded 76,219 is 10,972
+  and 65,247, multi-threaded 40,130 is 7,074 and 33,056, the returning open's 42,825 is 10,972 and
+  31,853 **E**. The document is read by a door the program calls, not by `z_open`.
+- **Two rests, never one.** The *whole call's* rest is what the open that waits reads **M**: 65,247 at
+  673a74dc849; 63,471 beside a config of 7,989, together 71,460, with the document's steps on it.
+  The *returning open's* rest is that less the 33,394 which moves out of the call, a count **E**:
+  31,853 of the first, 30,077 of the second if what moves is unchanged. Section 7.2 and the budget
+  under it are of the returning open's rest alone, at 673a74dc849.
+- The document's 9,511 holds one line only the single-threaded profile states, a limit, for 3,911:
+  `LimitEntry::id` is asked 67 times a session, each name compared from its start.
 
-The declaration's doors are no row: their layers pass what the program stated by value and were
-found to give about 150 for a change of every door.
+### 7.2 What has to go for the returning open to win
 
-What is left over is the text of the documents, about 6,600, which the reference is not handed:
-`z_open` itself reads only typed rows, and the text is read where the program hands it, by
-`zext_config_apply_document`, which this scene calls inside the counted open. No step moves it, and
-the scene is not changed for it.
+42,825 less 27,042 is 15,783, and two values hold it, neither of them this lane's:
+
+| value | from **E** | to **E** | less | owner |
+|---|---:|---:|---:|---|
+| the config: its document, defaults and inserts | 10,972 | 3,500, the floor counted by its lane | 7,472 | RL-8's data lane |
+| the rest: of it the pools laid, 17,576 (`read_open` 4,669, `ArenaPlan::put`, `lay_out_judged`) | 31,853 | 23,888, the pools at the reference's 9,611 | 7,965 | the allocation's lane |
+| **the call** | **42,825** | **27,388** | 15,437 | |
+
+**With both at those values the call is still 346 over.** The config at its floor leaves the rest
+23,542 to win, 8,311 less than the 31,853 it is, so the pools have to come below the reference's own by
+about 350, or that much has to go from the 14,277 of the rest that is no pool: the dial 3,912, the
+tables' writes 6,711, the rest of the open 2,798 and 856. Neither value alone wins it. What is
+designed so far is less (the plan's first rows, 2,300; the document's names, blanks, limits and place,
+2,950; the config's keys in one walk, 700, all **E** of the readings at d2cae01c119), so **the
+cell is not proven won by any design yet**.
+
+**The three bodies the 8,311 has to come from, in the order they are built.** The first column is
+read **M** at 673a74dc849; the second is what each has to come to for the sum, a budget and not a
+count of its design:
+
+| body | is **M** | has to be | less | what goes | step, owner |
+|---|---:|---:|---:|---|---|
+| the plan counted at the open: `Session::from_config` 3,731, `table_rows` 378, `abi_rows` 350 | 4,459 | 400 | 4,059 | every offset is the build's; the open compares what the config states with it | the plan laid out when the build is compiled, the allocation's lane; then ST-8a1, ST-8a2 |
+| the config read again: `read_open` 4,669, `state_input` 634, `place_session`'s own 490, a second `LinkStatements::of_node` 116 | 5,909 | 3,700 | 2,209 | the keys found one by one (`ConfigEntries::get`, `open_persistence`), the snapshots composed twice (608), the input built from the reading (634): each value written once in the session's head | ST-8j, this lane |
+| the tables lent: the assembly's own 1,242, `PicoPlaces::laid` 632, `FaceTable::take` 618, `engine_of` 405, `lay_peer_pools` 270, the program's queues 236, `TransportRows::laid` 221, the runtime's 177, the ports' closure 104 | 3,905 | 1,860 | 2,045 | a table's words computed, returned and written again; a head zero bytes state already | ST-8c built, ST-8f, this lane |
+| **sum** | **14,273** | **5,960** | **8,313** | | |
+
+The budget leaves nothing over. ST-8c, the plan's first rows and the document read in place took the
+assembly from 10,447 to 8,391 and the rest of the whole call 2,871 **M** (78e6abb20fb against
+cbb475cae40, other steps between them). A body that stops above its budget has to be paid by the
+declarations' writes in the tables, 6,711, or the dial, 3,912, and this table is then drawn again.
 
 ## 8. The steps
 
@@ -307,8 +349,10 @@ Each is one landing with its tests; the deltas of the images go to the step's fi
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);
 one dial for the first open and the redial; RAM 0; none of the bodies of
 section 3 left beside the new ones; the open of a session, its start, its held links and its driver's
-open through one `start` and one wait; the call of section 7 measured in both forms and written here
-whatever it reads.
+open through one `start` and one wait; the two promises of section 7 measured, each against its own,
+and written here whatever they read, each call as two values, the config and the rest. The cell
+`open/call` is won only where, with the switch on, the two are below 27,042 together: the config at
+its floor of about 3,500 and the rest below 23,542, from 31,853.
 
 ## 10. Decided (2026-12-24)
 

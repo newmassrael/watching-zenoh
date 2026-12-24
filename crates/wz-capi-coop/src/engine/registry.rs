@@ -622,21 +622,20 @@ type FaceAsks = SnapshotAsks;
 #[cfg(not(feature = "liveliness-get"))]
 type FaceAsks = NoRequesters;
 
-/// What a lent Push's sample borrows beside the frame and the face's peer, held by the walk that
-/// hands it out (`push::receive`).
-#[cfg(feature = "push")]
-pub(super) type PeerRoom = wz_session_core::pubsub::LentRoom<crate::FacePolicy>;
-
 /// What [`ControlParts::dispatch_declare_record`] read a peer's Declare as, under the session's
 /// lock, for the read that hands it out with the lock let go of.
 #[cfg(feature = "liveliness")]
 pub(super) enum TokenLent {
     /// No token to hand: a declaration of another kind, or a face the session no longer holds.
     Nothing,
-    /// An alive token answering the pending liveliness get this interest id names, its key
-    /// written into the key of the news the caller lent.
+    /// An alive token answering the pending liveliness get `get`, which the interest id
+    /// `interest_id` it was declared under names, its key written into the key of the news the
+    /// caller lent.
     #[cfg(feature = "liveliness-get")]
-    Token(u64),
+    Token {
+        interest_id: wz_session_core::wire_id::InterestId,
+        get: PendingGetHandle,
+    },
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
     /// are told of it written into the news the caller lent.
     News,
@@ -1864,7 +1863,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 );
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
                 #[cfg(feature = "liveliness-get")]
-                if matches!(token.lent, TokenLent::Token(_)) {
+                if matches!(token.lent, TokenLent::Token { .. }) {
                     return;
                 }
             }
@@ -2027,33 +2026,32 @@ fn lend_token<Abi: EngineCallbacks>(
         .into_shared()
         .mapping_spaces_over(own)
         .from_sender(record.sender());
-    // An alive token answering a pending liveliness get is that get's alone; a token whose
-    // interest a pending get names is left to the get's legs.
+    // An alive token answering a pending liveliness get is that get's alone; any other whose
+    // interest a pending get names is left to the get's legs. The get is looked up once, a snapshot
+    // being the face's while its column holds the face's place.
     #[cfg(feature = "liveliness-get")]
+    if let Some((interest_id, get)) = declare
+        .interest_id
+        .as_option()
+        .and_then(|&id| Some((id, snapshot_asked_of(&app.tables, id, at)?)))
     {
-        // A snapshot is the face's while its column holds the face's place.
-        let pending = |id| snapshot_asked_of(&app.tables, id, at).is_some();
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
         let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
             declare,
-            pending,
+            |_| true,
             spaces,
             room.news.key_room().into(),
             &mut oversize,
         );
-        if let Some(interest_id) = claimed {
-            return TokenLent::Token(interest_id);
+        if claimed.is_some() {
+            return TokenLent::Token {
+                interest_id: wz_session_core::wire_id::interest_id_as_read(interest_id),
+                get,
+            };
         }
-        if let Some(interest_id) = declare
-            .interest_id
-            .as_option()
-            .copied()
-            .filter(|&id| pending(id))
-        {
-            asks.claimed = Some(interest_id);
-            return TokenLent::Nothing;
-        }
+        asks.claimed = Some(interest_id);
+        return TokenLent::Nothing;
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
     let historical = wz_session_core::extbound::answers_current_interest(
@@ -2556,6 +2554,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     ) {
         use super::replay::{answer_link_from, AnswerProgress, OwedAnswers, PutOff};
         use wz_session_core::pubsub::{OnLinkInterest, OnOwedInterest};
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         #[cfg(not(all(wz_plans, wz_face_places)))]
         let held_off = false;
         let SessionState {
@@ -2565,6 +2564,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             delivery,
             ..
         } = &mut *self.state;
+        let app: &mut App<Abi> = app;
         let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
@@ -2623,6 +2623,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                     record.sender(),
                     keeps,
                     made_from,
+                    app.room.buffer(&mut Default::default()),
                 );
             }
             // The answer under way of this Interest's id, if any, is let go of: its end or its
@@ -2646,6 +2647,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                             held_off,
                         )
                     }),
+                    app.room.buffer(&mut Default::default()),
                 );
             }
         }
@@ -2699,6 +2701,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     ) -> bool {
         use super::replay::OwedAnswers;
         use wz_session_core::pubsub::OnceRead;
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         let Some(interest) = record.interest() else {
             return false;
         };
@@ -2709,6 +2712,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             delivery,
             ..
         } = &mut *self.state;
+        let app: &mut App<Abi> = app;
         let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
@@ -2726,6 +2730,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             keeps,
             made_from,
             owed.head.as_ref().map(super::replay::OwedAnswer::asked),
+            app.room.buffer(&mut Default::default()),
         );
         match read {
             OnceRead::NoRoom => return false,
@@ -2758,6 +2763,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
     ) {
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         let Some(interest) = record.interest() else {
             return;
         };
@@ -2768,6 +2774,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             delivery,
             ..
         } = &mut *self.state;
+        let app: &mut App<Abi> = app;
         let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
@@ -2782,6 +2789,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             record.sender(),
             true,
             wz_session_core::pubsub::OnLinkInterest::new(&mut |_, _| false),
+            app.room.buffer(&mut Default::default()),
         );
     }
 
@@ -2802,6 +2810,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         note: &mut dyn FnMut(wz_session_core::shared_key_ids::KeyInterest<'_>),
     ) {
         use wz_session_core::shared_key_ids::KeyInterest;
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         let Some(interest) = record.interest() else {
             return;
         };
@@ -2823,6 +2832,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             delivery,
             ..
         } = &mut *self.state;
+        let app: &mut App<Abi> = app;
         let Some(set) = face_set(
             #[cfg(all(test, feature = "std"))]
             &mut delivery.counts,
@@ -2831,7 +2841,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         ) else {
             return;
         };
-        let mut composed = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+        let mut frame = Default::default();
         let key = match body.keyexpr.as_option() {
             None => None,
             Some(named) => {
@@ -2844,7 +2854,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
                     &named.body,
                     spaces,
-                    (&mut composed).into(),
+                    app.room.buffer(&mut frame),
                 ) {
                     Ok(Some(key)) => Some(key),
                     Ok(None) | Err(_) => return,
@@ -2881,10 +2891,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     }
 
     /// A Push of face `face` lent where its frame lies, read into the sample its subscribers are
-    /// handed, over the frame, `room` and `key`, the key written into `key` wherever it does
-    /// not lie in the frame (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to
-    /// one subscriber at a time with the session let go of (`pinned`): the sample borrows nothing
-    /// of the face's peer, whose row another hold of the session writes meanwhile. A face the face
+    /// handed, over the frame, `source_info` and `key`, the source info written into the one and
+    /// the key into the other wherever it does not lie in the frame
+    /// (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to one subscriber at a
+    /// time with the session let go of (`pinned`): the sample borrows nothing of the face's peer,
+    /// whose row another hold of the session writes meanwhile. A face the face
     /// table no longer holds lends nothing. Where `kept` is named, what the lend read of the
     /// peer's naming is kept there, for the Pushes of the face's link read after it with nothing of
     /// the session held (`KeptNaming::lend`). `came` is written, for the walk of the subscribers
@@ -2897,7 +2908,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
-        room: &'r mut PeerRoom,
+        source_info: &'r mut Option<wz_session_core::sample::SourceInfo>,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
         came: &mut (
             Option<wz_session_core::session_tables::Planned>,
@@ -2931,9 +2942,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 let tables = &self.state.app.tables;
                 #[cfg(wz_pushes_apart)]
                 if let Some(kept) = kept {
-                    return side.lend_in_place_kept(tables, record, room, key, plan, kept);
+                    return side.lend_in_place_kept(tables, record, source_info, key, plan, kept);
                 }
-                side.lend_in_place_apart(tables, record, room, key, plan)
+                side.lend_in_place_apart(tables, record, source_info, key, plan)
             }
             None => Ok(None),
         }
@@ -3169,24 +3180,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         )
     }
 
-    /// Admit `reply`, a token alive the router told the session's liveliness get `get` names of,
-    /// to that get's row on its leg on the router, as [`Self::admit_token`] admits a face's.
-    #[cfg(all(feature = "router", feature = "liveliness-get"))]
-    pub(super) fn admit_routed_token(
-        &mut self,
-        get: PendingGetHandle,
-        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi>> {
-        admit_to(
-            &mut self.state.app.tables,
-            get,
-            Answering::Token,
-            ROUTER_PLACE,
-            None,
-            reply,
-        )
-    }
-
     /// The router owes the liveliness get `get` names no more tokens: its leg there ends, and with
     /// it the get, where that leg was its last.
     #[cfg(all(feature = "router", feature = "liveliness-get"))]
@@ -3255,6 +3248,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         record: &wz_session_core::driver_loop::InPlaceRecord<'_, '_>,
         answer: impl FnOnce(&super::CoopTables<Abi>, &super::replay::MemberAsk<'_>),
     ) {
+        use wz_session_core::wireexpr_resolve::ComposeRoom;
         let Some(interest) = record.interest().filter(|interest| interest.c()) else {
             return;
         };
@@ -3271,8 +3265,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         let Some(set) = looked else {
             return;
         };
-        let tables = &self.state.app.tables;
-        let mut composed = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
+        let app: &mut App<Abi> = &mut self.state.app;
+        let tables = &app.tables;
+        let mut frame = Default::default();
         let mut asked = super::replay::MemberAsk {
             id: interest.interest_id,
             keyexprs: body.ke(),
@@ -3291,7 +3286,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             match wz_session_core::wireexpr_resolve::resolve_wireexpr_viewed(
                 &wire.body,
                 spaces,
-                (&mut composed).into(),
+                app.room.buffer(&mut frame),
             ) {
                 Ok(Some(key)) => asked.key = Some(key),
                 Ok(None) => return,
@@ -3301,28 +3296,25 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         answer(tables, &asked);
     }
 
-    /// Admit `reply`, the alive token claimed for the snapshot `interest_id` names on face `face`
-    /// (`ControlParts::dispatch_declare_record`), to that snapshot's row, as [`ReplyFace::admit`]
-    /// admits a peer's reply: the call begun for it, to make once the session is let go of. Read
-    /// by the face's place alone, with no look at the face: the token was claimed from the face's
-    /// set under the hold this admission is made under. A snapshot no leg of it names begins none.
+    /// Admit `reply`, a token alive, to the row of the snapshot `get` names on its leg at place
+    /// `at`, as [`ReplyFace::admit`] admits a peer's reply: the call begun for it, to make once the
+    /// session is let go of. The place is the face's whose Declare the token was claimed from
+    /// (`ControlParts::dispatch_declare_record`), read with no look at the face and no other at the
+    /// snapshot, both standing under the hold the claim was made under; the session itself's
+    /// ([`LOCAL_PLACE`]) for one of its own tokens; or the router's. A snapshot no longer standing,
+    /// or that the place owes nothing more, begins none.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn admit_token(
         &mut self,
-        face: HeldFace,
-        interest_id: u64,
+        get: PendingGetHandle,
+        at: usize,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
-        let get = self
-            .state
-            .app
-            .tables
-            .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))?;
         admit_to(
             &mut self.state.app.tables,
             get,
             Answering::Token,
-            face.at(),
+            at,
             None,
             reply,
         )
@@ -3345,14 +3337,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
             LOCAL_FACE => LOCAL_PLACE,
             face => self.state.faces.held(face).at(),
         };
-        admit_to(
-            &mut self.state.app.tables,
-            get,
-            Answering::Token,
-            place,
-            None,
-            reply,
-        )
+        self.admit_token(get, place, reply)
     }
 }
 

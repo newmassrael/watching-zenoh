@@ -1158,6 +1158,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             crate::declare::remote::Reads::every(super::remote::LocalMatch::new(&querier_half(
                 local_matching,
             ))),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
 
@@ -1252,6 +1253,7 @@ impl<D: DeclSink, U: UndeclSink, P: Storage, M: MatchingReport> RemoteQueryableT
             declare,
             peer_keyexpr_table,
             crate::declare::remote::Reads { local, watches },
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         )
     }
 }

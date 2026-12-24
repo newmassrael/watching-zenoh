@@ -439,23 +439,29 @@ pub fn stream_chain_sequence_capture(chains: usize) -> Vec<u8> {
 /// batch. Every message completes its chain and decodes, under a chain ceiling
 /// (`DissectionLimits::chain_bytes`) that admits it.
 pub fn large_message_stream_capture(messages: usize, payload: usize) -> Vec<u8> {
-    /// What one fragment carries, inside the 65,535 bytes a unit's length can say.
-    const PIECE: usize = 60_000;
-    let record = push(
-        sender_space(0, Some("large/message")),
-        &alloc::vec![7u8; payload],
-    );
+    message_stream_capture_in_pieces(messages, &alloc::vec![7u8; payload], LARGEST_PIECE)
+}
+
+/// What one fragment of [`large_message_stream_capture`] carries, inside the
+/// 65,535 bytes a unit's length can say.
+pub const LARGEST_PIECE: usize = 60_000;
+
+/// [`large_message_stream_capture`] of a payload the caller made, every fragment
+/// carrying `piece` bytes of the message: two captures of as many rows can so
+/// carry payloads of different sizes.
+pub fn message_stream_capture_in_pieces(messages: usize, payload: &[u8], piece: usize) -> Vec<u8> {
+    let record = push(sender_space(0, Some("large/message")), payload);
     let mut units: Vec<(bool, Vec<u8>)> = full_handshake()
         .into_iter()
         .map(|(from_low, wire)| (from_low, stream_unit(&wire)))
         .collect();
-    let pieces = record.len().div_ceil(PIECE);
+    let pieces = record.len().div_ceil(piece);
     for message in 0..messages {
-        for (at, piece) in record.chunks(PIECE).enumerate() {
+        for (at, carried) in record.chunks(piece).enumerate() {
             let sn = (message * pieces + at) as u64;
             units.push((
                 true,
-                stream_unit(&fragment_wire(sn, at + 1 < pieces, piece)),
+                stream_unit(&fragment_wire(sn, at + 1 < pieces, carried)),
             ));
         }
     }

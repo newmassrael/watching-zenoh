@@ -48,7 +48,7 @@ use crate::arena::HandedTable;
 use crate::arena::OpenPlan;
 use crate::arena::{
     ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, HeldPlaces, OpenRegions, OpenStorage,
-    PlanFrom, PlanShape, RegionSet, ShapeRegion, TransportTables,
+    PlanFrom, PlanShape, RegionSet, ShapeRegion,
 };
 // The arena an open reserves: none where the tables take their memory on use.
 #[cfg(not(wz_on_use))]
@@ -848,7 +848,8 @@ pub struct CoopConfig {
     pub link_rx: LinkRxConf,
     /// The transmit model of the ABI the session stands for.
     pub tx_queue: TxQueueConf,
-    /// The handshake's deadlines.
+    /// The handshake's deadlines but the whole bound of a dialled one, which is
+    /// [`Self::open_timeout_ms`]: its `opening_ms` is not read.
     pub timeouts: SessionTimeouts,
     /// How long one endpoint is given to complete the handshake, in milliseconds.
     pub open_timeout_ms: u64,
@@ -5800,18 +5801,18 @@ impl Drop for SendingOn<'_> {
 }
 
 impl<W: LinkWaits> LinkRooms<W> {
-    /// The rooms of a session over a stack whose waits are `waits`, a place for each row of
-    /// `places`, each free, made in `at` with their lock: none grows after.
+    /// The rooms of a session over a stack whose waits `waits` makes, there and in no frame above, a
+    /// place for each row of `places`, each free, made in `at` with their lock: none grows after.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The rooms are not moved from `at` until they are dropped there.
-    pub(crate) unsafe fn init_at(at: NonNull<Self>, waits: W, places: RoomPlaces) {
+    pub(crate) unsafe fn init_at(at: NonNull<Self>, waits: impl FnOnce() -> W, places: RoomPlaces) {
         let at = at.as_ptr();
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
         // so each field is too, and each is written once.
         unsafe {
-            core::ptr::addr_of_mut!((*at).waits).write(waits);
+            core::ptr::addr_of_mut!((*at).waits).write(waits());
             #[cfg(all(test, feature = "std", wz_behind_waiters))]
             core::ptr::addr_of_mut!((*at).table_reads)
                 .write(core::sync::atomic::AtomicUsize::new(0));
@@ -15601,6 +15602,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 faces: taken,
             #[cfg(feature = "group")]
                 groups: group_rows,
+            #[cfg(feature = "listen")]
+            port_rows,
             #[cfg(wz_leaders)]
             claim_room,
             room,
@@ -15608,7 +15611,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wait_rows,
             #[cfg(feature = "connectivity")]
             watchers,
-            waits,
+            rooms,
         } = lend_session::<L, C, Abi, M>(
             links,
             plan,
@@ -15649,7 +15652,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // from another thread wakes its wait through the ledger, and a clock the program moves
         // wakes it by its word.
         #[cfg(feature = "threads")]
-        let wake = waits.wake();
+        let wake = rooms.waits().wake();
         // SAFETY: the owner is a field of the session's state declared before its wake
         // (`EngineHalf::port_wake`), and a local declared after it until it is written there.
         #[cfg(all(
@@ -15661,7 +15664,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "time-base")]
         let clock_moves = links_word.as_ref().or(config.clock_moves.as_ref());
         #[cfg(all(feature = "time-base", not(feature = "threads")))]
-        let wake = clock_moves.and_then(|_| waits.wake());
+        let wake = clock_moves.and_then(|_| rooms.waits().wake());
         // The session's watch of its time base's word, made of the config's hold, which the config
         // lets go of once it lies where the engine keeps it: from there the watch is the session's
         // hold (`StateHolds::time`). The config is never taken apart here, so it goes from the
@@ -15675,15 +15678,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(all(feature = "threads", feature = "query")))]
         let ledger = Ledger::new();
         let OpenPlaces {
-            rooms_at,
-            #[cfg(feature = "link-admission")]
-            admission_at,
             #[cfg(feature = "link-admission")]
             admission,
             #[cfg(not(wz_on_use))]
             entropy_at,
-            #[cfg(feature = "listen")]
-            port_rows,
             runtime,
             local,
         } = places;
@@ -15695,9 +15693,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // `ConfinedOwner`). That is the contract a host build states for the runtime's cells by
         // selecting its `single-context` (`std`, `host-sys`), so they take no lock of the process.
         let session_time = CoopTime::new(&runtime);
-        // SAFETY: the write leaves the whole admission in the place the lend reserved for it.
-        #[cfg(feature = "link-admission")]
-        let admission = unsafe { admission_at.fill(|at| at.write(admission)) };
         // SAFETY: the plan laid the place out for this cell alone, of the bytes
         // `entropy_cell_bytes` gives for this source held this way, on an arena's alignment, or
         // none for a source held in no cell, whose place is not read. It is the arena's, which the
@@ -15719,14 +15714,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "link-admission")]
         let link_admission = PlacedAdmission::of(unsafe { admission.share() });
         let LentBeside {
-            #[cfg(feature = "group")]
-            groups,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
             ))]
             router,
-            room_places,
             #[cfg(wz_gossip_rows)]
             gossip,
         } = beside;
@@ -15767,8 +15759,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         // A build with none of the rows below has nothing to tell the links.
         let _ = &links;
-        #[cfg(feature = "group")]
-        links.lend_groups(groups);
         // A link keeps no more of the interfaces its stack names than the process's runtime
         // lends, told before the session dials.
         #[cfg(feature = "link-interfaces")]
@@ -15784,11 +15774,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // dials or listens.
         #[cfg(feature = "handshake-sieve")]
         links.read_handshakes_through(policy.handshake_sieve());
-        // SAFETY: the place reserved above, the arena's or the allocation of its own, was lent for
-        // the rooms alone, aligned for them and valid for writes of them, where they stay.
-        let rooms = unsafe {
-            rooms_at.fill(|at| LinkRooms::init_at(NonNull::new_unchecked(at), waits, room_places))
-        };
         // The dial role's face's life, over the endpoints it dials. Its record is built where its
         // place lies, with the face table, inside the engine's state below.
         let dial_life = (

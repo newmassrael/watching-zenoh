@@ -1,7 +1,7 @@
 # A program's transport receives into the session's own place
 
-Status: steps 1 and 2 of section 8 built, no public function yet. A structural replacement: the queue a stream's bytes are copied into
-and out of goes, and the bytes are parsed where the program's stack wrote them.
+Status: steps 1 to 4 of section 8 built. A structural replacement: the queue a stream's bytes are
+copied into and out of goes, and the bytes are parsed where the program's stack wrote them.
 
 E = estimate, M = measured.
 
@@ -58,14 +58,14 @@ its own reference (section 4).
 |---|---|---|
 | a place, the bytes taken | `Z_OK` | `Z_OK`, and the next place |
 | both places of the link hold unread bytes | `ZEXT_ERR_LINK_FULL`; `drained` follows | `Z_OK`, `data` NULL; `drained` follows |
-| `len` 0 | | `Z_OK`, the place given back, `data` NULL and no `drained` |
+| `len` 0, whatever became of the link | | `Z_OK`, the place given back, `data` NULL and no `drained` |
 | `len` over the lent length | | `Z_EINVAL`, nothing taken, the loan ended and the link failed: the stack wrote past the place |
 | `link` is not the one lent on | | `Z_EINVAL`, nothing taken, the loan ended |
 | a loan of the link is out | `Z_EINVAL`, the loan stands | |
 | a place that names no loan (never lent, ended before) | | `Z_EINVAL`; `ZEXT_ERR_NULL` where `data` is NULL |
 | the link not up yet | `ZEXT_ERR_LINK_NOT_OPEN` | |
-| the link closing or closed | `ZEXT_ERR_LINK_CLOSED` | `ZEXT_ERR_LINK_CLOSED`, nothing taken, the loan ended |
-| the close of the link returned | `ZEXT_ERR_LINK_UNKNOWN` | `ZEXT_ERR_LINK_UNKNOWN`, the loan ended |
+| the link closing or closed | `ZEXT_ERR_LINK_CLOSED` | bytes: `ZEXT_ERR_LINK_CLOSED`, none taken, the loan ended |
+| the close of the link returned | `ZEXT_ERR_LINK_UNKNOWN` | bytes: `ZEXT_ERR_LINK_UNKNOWN`, none taken, the loan ended |
 | a listener, a datagram link, a group (section 5) | `ZEXT_ERR_LINK_KIND` | |
 
 Every answer of `commit` to a standing loan ends it. `zext_transport_received` on a link with a
@@ -80,25 +80,21 @@ frees in. So no place goes free between the two unseen. This is the model's firs
 
 ## 3. Header text
 
-    RECEIVING INTO THE SESSION'S PLACE. A program whose stack receives into a
-    buffer it is given (an overlapped receive, a receive posted ahead) may
-    receive a stream's bytes where the session reads them, with no copy:
-    zext_transport_receive_lend lends the place, and
-    zext_transport_receive_commit says how many bytes came. commit hands the
-    next place back in the same call, so a receive costs one call; lend is for
-    the first receive and for the one after drained.
-      A loan lasts until its commit and ends by nothing else: not by the
-    link's close, a CLOSED event, zext_transport_failed or the session's
-    close, none of which waits for it. The stack may write the whole place
-    until then, whichever thread commits. commit with len 0 gives the place
-    back: a receive that was cancelled, or found the stream's end, is ended so,
-    and the end itself is told by zext_transport_event as before.
-      One place of a link is lent at a time. The lent length differs from
-    one place to the next and is at least a quarter of APP_LINK_QUEUE_BYTES;
-    the place has no alignment. What the stack wrote past len is not read.
-      A program holds the transport by each loan out: drop(context) runs after
-    the last commit, within it where it was the last hold, though the program
-    let its own reference go before.
+`crates/wz-capi-core/include/zext/transport.h`, "RECEIVING INTO THE SESSION'S PLACE", which owns what
+a program is promised. What it says beyond the table of section 2:
+
+- a `len` of 0 is `Z_OK` with no next place and no `drained` in every state of the link and the
+  session, since a stack that lets a socket go may never complete its receive, and the program then
+  commits in its place;
+- a program that tells a link's end gives the link's place back itself: no close of a link whose
+  end was told need come;
+- neither function calls `open`, `send`, `close` or `drained`, so a completion of the stack commits
+  from inside any of them, and from any thread;
+- a library built for one thread (`single-thread`) is the exception, for these two as for every call
+  into the transport: a host's lock is a flag there (`wz-host-sync`'s `one-thread`), the transport's
+  table lies behind it, and two threads in the library at once would race on it. The header says so.
+  The table's lock that keeps the program's threads out in that build, and the counts a last commit
+  gives back, are the LC steps'; the header's sentence widens with them.
 
 ## 4. The promises, and a program that breaks them
 
@@ -108,8 +104,10 @@ frees in. So no place goes free between the two unseen. This is the model's firs
    close is called and the session's close returns without it.
 2. **A loan is a hold of the transport.** A program that lets its own reference go with loans out is
    answered nothing at that call, which has no answer to give; the transport lives on by the loans.
-   Each late commit answers `ZEXT_ERR_LINK_UNKNOWN` and ends its loan, and the last runs
-   `drop(context)`. A program that never commits is never called back: `drop(context)` does not
+   Each late commit ends its loan: `Z_OK` for a `len` of 0, `ZEXT_ERR_LINK_UNKNOWN` for bytes. The
+   last one gives back the memory of a session dropped before it, through the program's `release`
+   where the program provided it, and runs `drop(context)` after that, as its last act: a thread
+   to hand either to would be a worker or memory of the library's. A program that never commits is never called back: `drop(context)` does not
    run, and the storage and the session's block stay taken. Nothing waits, and no freed byte is
    written; the cost is that memory, for good, one block for each session with such a loan.
    What this cannot answer is a program that frees its `zext_transport_storage_t` before
@@ -230,8 +228,8 @@ The ring stays for datagrams. A build without the capability is unchanged.
 1. The table: places, loan, commit, the part a cut batch leaves; unit tests.
 2. The link reads its row's place; the deletions of section 6.
 3. The two functions, the header, the capability and its basis line.
-4. The model: a loan as a call of the program's own in `docs/formal/app-transport`, with a part taken
-   out for each promise (a row freed with a loan out; a second loan; a loan ended by a close).
+4. The model: `LentPlaces` in `docs/formal/app-transport`, a module beside the table's, with a part
+   taken out for each promise.
 5. The ABI record.
 
 Tests, the first in the model too: no place goes free with the program told full and owed nothing;
@@ -255,4 +253,12 @@ The receive stays one body: a stream says whether it holds its input in places o
 (`StreamSocket::HOLDS_INPUT`, the feature `placed-reads`), and the loop asks it for the oldest
 (`hold_input`) where it would read into the buffer. A build with no such stream compiles none of it.
 
-To be read still: the block of a session whose memory the program provides: that its give-back waits for the count.
+## 10. What the last commit gives back
+
+The rows of a session's links lie in the session's block, of which each run of rows holds a count
+(`KeptHold`, section 4). A session dropped with a loan out lets its own count go; the run's goes as
+the commit ends the row's loan, out of the table's lock, and the block with it. Then the place's
+reference of the transport goes, after `place` is written. So the order is the block, the answer's
+place, `drop(context)`, and nothing of either is touched after the program has it back
+(`the_last_commit_gives_back_the_sessions_memory_and_then_the_transport`, whose program writes over
+both as it takes them).
