@@ -90,9 +90,8 @@ impl<T, const N: usize> TableRows<T, N> {
     }
 }
 
-/// The rows of every table of the engine's own, each handed to its table's maker once. `Row` is a
-/// subscriber's row of the session's tables, which the lists published name.
-pub(super) struct EngineRows<Row> {
+/// The rows of every table of the engine's own, each handed to its table's maker once.
+pub(super) struct EngineRows<Abi: super::EngineCallbacks> {
     /// The periodic jobs'.
     #[cfg(feature = "ticker")]
     pub(super) jobs: super::TickerRows,
@@ -101,13 +100,13 @@ pub(super) struct EngineRows<Row> {
     pub(super) waited: super::answered::WaitedRows,
     /// The lists' of the subscribers' rows published.
     #[cfg(wz_pushes_apart)]
-    pub(super) published: super::push::published::ListRows<Row>,
+    pub(super) published: super::push::published::ListRows<super::CoopSubscriber<Abi>>,
     /// The operations' plans.
     #[cfg(wz_plans)]
     pub(super) plans: super::plan::PlanRows,
-    /// The subscribers' row, which a build that publishes no list names nowhere else.
+    /// The ABI whose subscribers the lists name, which a build that publishes none names nowhere.
     #[cfg(not(wz_pushes_apart))]
-    pub(super) of: core::marker::PhantomData<fn() -> Row>,
+    pub(super) of: core::marker::PhantomData<fn() -> Abi>,
 }
 
 /// The rows of the next table of a row of the arena laid out for several, where `next` says, which
@@ -121,25 +120,25 @@ fn next_rows<T, const N: usize>(laid: &Laid, next: &mut At) -> TableRows<T, N> {
     }
 }
 
-impl<Row> EngineRows<Row> {
+impl<Abi: super::EngineCallbacks> EngineRows<Abi> {
     /// The bytes of the rows of every table ([`Self::laid`]), which the open's plan lays out as one
     /// row: a constant of the build.
     #[cfg(wz_rows_apart)]
     pub(super) const BYTES: usize = {
-        let spans = [
+        let spans: &[usize] = &[
             #[cfg(feature = "ticker")]
             super::TickerRows::SPAN,
             #[cfg(feature = "replay-cache")]
             super::answered::WaitedRows::SPAN,
             #[cfg(wz_pushes_apart)]
-            (2 * super::push::published::NamedRows::<Row>::SPAN),
+            (2 * super::push::published::NamedRows::<super::CoopSubscriber<Abi>>::SPAN),
             #[cfg(wz_plans)]
             super::plan::PlanRows::SPAN,
         ];
-        let (mut bytes, mut at) = (0, 0);
-        while at < spans.len() {
-            bytes += spans[at];
-            at += 1;
+        let (mut bytes, mut left) = (0, spans);
+        while let Some((span, rest)) = left.split_first() {
+            bytes += *span;
+            left = rest;
         }
         bytes
     };
@@ -183,7 +182,7 @@ impl<Row> EngineRows<Row> {
     }
 }
 
-#[cfg(all(test, feature = "std"))]
+#[cfg(all(test, feature = "std", wz_rows_apart))]
 mod tests {
     use super::*;
 
@@ -191,7 +190,6 @@ mod tests {
     /// table is written in the first of them alone: over rows of other bytes the table reads as
     /// empty. Turned red by a making that writes a row, by a table that counts one it was not
     /// given, or by a push that writes past its row.
-    #[cfg(wz_rows_apart)]
     #[test]
     fn a_table_made_over_other_bytes_is_empty_and_writes_one_row_a_value() {
         const OTHER: u8 = 0xa5;
@@ -212,10 +210,9 @@ mod tests {
     /// The tables' rows lie one after another in the one row the plan lays out for them, each on
     /// the arena's alignment, none over another and all inside its bytes. Turned red by a table
     /// left out of the sum, whose rows lie past it, or by one handed the rows of the one before.
-    #[cfg(wz_rows_apart)]
     #[test]
     fn the_tables_rows_fill_the_row_laid_out_for_them() {
-        type Rows = EngineRows<u32>;
+        type Rows = EngineRows<wz_capi_port::PortCallbacks>;
         let mut places = std::vec![0u128; Rows::BYTES / 16];
         let base = core::ptr::NonNull::from(places.as_mut_slice()).cast::<u8>();
         // SAFETY: the words are the test's, zero, and outlive every table made over them.
@@ -241,7 +238,6 @@ mod tests {
     }
 
     /// Where the rows of a table start, and their bytes.
-    #[cfg(wz_rows_apart)]
     fn span<T, const N: usize>(rows: TableRows<T, N>) -> (usize, usize) {
         let table = rows.table();
         let bytes = table.capacity() * core::mem::size_of::<T>();

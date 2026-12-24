@@ -15125,7 +15125,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_leaders, not(wz_on_use)))]
             claim: direct::ClaimRoom::<L, C, Abi>::CLAIM_BYTES,
             #[cfg(wz_rows_apart)]
-            engine_rows: table_rows::EngineRows::<CoopSubscriber<Abi>>::BYTES,
+            engine_rows: table_rows::EngineRows::<Abi>::BYTES,
             #[cfg(not(wz_on_use))]
             entropy: entropy_cell_bytes::<L>(),
             #[cfg(all(feature = "group", not(wz_on_use)))]
