@@ -12107,7 +12107,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// released the session since: that close may have found the row's slot held by this read. The
     /// fence is paired with the close's, between its release and its tries of the slots
     /// (`Self::let_go_link`).
-    fn let_go_links_released(&self) {
+    pub(crate) fn let_go_links_released(&self) {
         #[cfg(not(feature = "threads"))]
         self.let_go_links();
         #[cfg(feature = "threads")]
@@ -12178,6 +12178,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// callback left the links to, so both let go of the same rows; out of line where a read
     /// reaches it with no slot kept across its wait, as both callers are cold. Where every read
     /// keeps the one face's slot, the close is its one caller.
+    ///
     /// Whether no row was left to a close under way (`Self::close_row`).
     #[cfg_attr(any(feature = "listen", feature = "group", wz_leaders), inline(never))]
     pub(super) fn let_go_links(&self) -> bool {
@@ -19390,7 +19391,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut left_us = None::<u64>;
         let mut owed = |us: u64| left_us = Some(left_us.map_or(us, |left| left.min(us)));
         let seat = self.seat.sit_after_a_mark(self);
-        if seat.is_none() || self.closed.closes(Ordering::Acquire) {
+        if seat.is_none() {
+            // Nothing rings the wake as another reader stands up.
+            owed(look_us);
+        } else if self.closed.closes(Ordering::Acquire) {
             owed(wake.map_or(look_us, |_| NO_STEP_BOUND_US));
         } else {
             #[cfg(any(feature = "listen", feature = "group"))]
