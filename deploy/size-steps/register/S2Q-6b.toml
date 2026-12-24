@@ -8,7 +8,8 @@ families = ["query", "inbound"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "s2stack-1222"
 # The third share of S2Q-6. walk_lending_requests is 458 B in the nostd image at main 9abbb284680. The
-# images are read together with S2Q-7, which is under it on its branch.
+# images were read with S2Q-7 under it, whose row holds them: this step's own share was not read apart,
+# and the estimate stands.
 estimate = [-100, -40]
 deletes = [
     "the count lend_request made of a Request's bytes, with the second slicing of the payload by it",

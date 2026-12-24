@@ -753,6 +753,21 @@ reply held in `reply_query` and again in the ABI's `send_reply`, and the two fra
 `hand` and `call_pinned`, which are one call. The step that calls after the receive names them with the
 bytes of each.
 
+The images of S2Q-7 with S2Q-6b, at `c9d27351b0f` against main `9abbb284680` **M**: nostd +896, pdef
++1,144, api +1,528, ship +1,448, static RAM 0 in each. S2Q-3 and S2Q-6 read -144, -504, -104 and -168 on the
+same main, so S2Q-7, S2Q-6b and the answer's commit under them are +1,040, +1,648, +1,632 and +1,616. The
+symbols that hold them **M**:
+
+| symbol | nostd | pdef | api | ship |
+| --- | ---: | ---: | ---: | ---: |
+| `RequestAsk::of`, inlined in `lend_view` of nostd | in the next row | +986 | +986 | +1,029 |
+| `lend_view` of a Request | +672 | +176 | +176 | +185 |
+| `walk_lending_requests` | +209 | +689 | +689 | +737 |
+| `lent_projection` | 0 | -393 | -393 | -400 |
+
+S2 is judged at 0 or less in the four, so these are owed: the step after the receive writes
+`RequestAsk::of` and `walk_lending_requests` again and takes them back.
+
 Not taken: a reply left where it lies and written once its callback has returned. It takes the six
 frames of the socket, 608 B **E**, off the chain, and changes what the program is told: a reply the
 link does not take is answered as sent, where zenoh-pico answers its failed send in the call. A reply

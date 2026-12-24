@@ -10,8 +10,13 @@ owner = "s2stack-1222"
 # The step called A3b in the design of the answer. The frames it moves, read of the one-thread form on
 # main 9abbb284680, a query answered in its callback, whose judged peak is 7,768 B against 5,272:
 # lend_view 816 to 0, off the chain; what is asked lies in walk_lending_requests, 176, instead.
-# The images and the stack are not read yet.
-estimate = [-100, 150]
+# Read at c9d27351b0f with S2Q-6b, S2Q-6 and S2Q-3 in it, against main 9abbb284680: nostd +896, pdef
+# +1144, api +1528, ship +1448, static RAM 0 in each. Those under it read -144, -504, -104, -168 on the
+# same main, so S2Q-7, S2Q-6b and the answer's read at bd7116ca3f2 are +1040, +1648, +1632, +1616.
+# By the symbols: in nostd RequestAsk::of lies in lend_view, +672 with S2Q-6's -128 in it; in pdef it is a
+# body of 986, with lent_projection's 393 gone. What it reads twice is taken back before S2 is whole.
+# The stack is not read yet.
+estimate = [900, 1650]
 deletes = [
     "the view of a Request under its queryable's callback, in every sink that dispatches one by what it asks: the C libraries' and the slot profile's",
 ]
