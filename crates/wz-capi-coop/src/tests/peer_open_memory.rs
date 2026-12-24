@@ -199,7 +199,13 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
             host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
             host::Clock,
             host::Entropy,
-            OpenInput::of(config, &limits, &[], &listen.map(RowText::of)),
+            OpenInput::of(
+                config,
+                &mut core::mem::MaybeUninit::uninit(),
+                &limits,
+                &[],
+                &listen.map(RowText::of),
+            ),
             policy,
             OpenKeyIds::none(),
             OpenStorage {

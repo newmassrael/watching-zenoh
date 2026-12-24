@@ -51,13 +51,16 @@ const _: () = assert!(
 pub const ZEXT_CONFIG_LIMITS_KEY: u8 = 0xC0;
 
 /// What an open composes from a config: the limits of the session it opens and, where the build
-/// has process pools, the counts of the values a program holds apart from any session.
+/// has process pools, the counts of the values a program holds apart from any session. The value of
+/// a door that composes one and opens nothing: an open keeps the two apart ([`StatedAt`]).
+#[cfg(any(test, feature = "config-limits", feature = "device-requires"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stated {
     pub(crate) limits: SessionLimits,
     pub(crate) held: crate::process_pool::Held,
 }
 
+#[cfg(any(test, feature = "config-limits", feature = "device-requires"))]
 impl Stated {
     /// `limits`, and the build's held values, before the key states any.
     pub(crate) const fn over(limits: SessionLimits) -> Self {
@@ -71,15 +74,43 @@ impl Stated {
     /// before its config states any (`crate::session::opening_limits`) and the build's held
     /// values. A constant, so each door that composes a statement starts from a copy of it.
     pub(crate) const OPENING: Self = Self::over(crate::session::opening_limits());
+
+    /// The two parts where this holds them, for a composition to write over.
+    pub(crate) fn at(&mut self) -> StatedAt<'_> {
+        StatedAt {
+            limits: &mut self.limits,
+            #[cfg(feature = "config-limits")]
+            held: &mut self.held,
+        }
+    }
+}
+
+/// What a composition writes over ([`Stated`]), each part where its caller keeps it: an open's
+/// limits lie in the session it opens (`wz_capi_coop::open_ahead`), its held values in its frame.
+pub(crate) struct StatedAt<'a> {
+    pub(crate) limits: &'a mut SessionLimits,
+    #[cfg(feature = "config-limits")]
+    pub(crate) held: &'a mut crate::process_pool::Held,
+}
+
+impl StatedAt<'_> {
+    /// The same parts for a composition this one's owner reads them after.
+    pub(crate) fn again(&mut self) -> StatedAt<'_> {
+        StatedAt {
+            limits: self.limits,
+            #[cfg(feature = "config-limits")]
+            held: self.held,
+        }
+    }
 }
 
 #[cfg(feature = "config-limits")]
-impl Stated {
+impl StatedAt<'_> {
     /// `self` with the count of the limit `name` at `count`; `false`, and `self` as it was,
     /// for a name that is no limit of a session nor a held value of the process pools, a limit
     /// no machine reads from the snapshot, a count the build's domain leaves out, and a count past
     /// the build's value: the capacity the build sized by it, where it has one, and elsewhere what
-    /// a session opens with ([`Self::OPENING`]), so a statement only lowers but where a session
+    /// a session opens with ([`Stated::OPENING`]), so a statement only lowers but where a session
     /// opens under the capacity.
     fn select(&mut self, name: &[u8], count: usize) -> bool {
         let Some(at) = position_named(statement_id, name) else {
@@ -101,14 +132,14 @@ impl Stated {
             }
         }
         matches!(
-            entry.select(&mut self.limits, LimitValue::Integer(count)),
+            entry.select(self.limits, LimitValue::Integer(count)),
             Some(Ok(()))
         )
     }
 }
 
 /// Select over `stated` each count `text`, the key's value where the config holds one, states
-/// ([`Stated::select`]), left to right; `Z_ERR_CONFIG_INVALID_VALUE` for an item that is not
+/// ([`StatedAt::select`]), left to right; `Z_ERR_CONFIG_INVALID_VALUE` for an item that is not
 /// `NAME=count` or one the build refuses, and then what was written is no statement, which the
 /// caller drops. Written in place: an open composes its config's limits and then these over the
 /// one statement it opens from, which no layer copies out. One body for every door that reads the
@@ -116,7 +147,7 @@ impl Stated {
 /// config holds none composes through it too.
 #[cfg(feature = "config-limits")]
 #[inline(never)]
-pub(crate) fn state_over(text: Option<&str>, stated: &mut Stated) -> Result<(), ZResult> {
+pub(crate) fn state_over(text: Option<&str>, mut stated: StatedAt<'_>) -> Result<(), ZResult> {
     // Read as bytes: the separators are ASCII, and a byte's search is a plain loop where a
     // `char`'s pulls in the string searcher. No value states nothing, as an empty one does.
     // Walked by hand rather than through a splitting iterator, whose end states each reached the
@@ -233,7 +264,7 @@ mod tests {
     /// What an open composes from `text` over what it opens from, as the open writes it.
     fn state(text: Option<&str>) -> Result<Stated, ZResult> {
         let mut stated = Stated::OPENING;
-        state_over(text, &mut stated).map(|()| stated)
+        state_over(text, stated.at()).map(|()| stated)
     }
 
     /// An open composes from the limits a session opens under and the build's held values.
@@ -263,7 +294,7 @@ mod tests {
             return;
         };
         let text = alloc::format!("MAX_SUBSCRIPTIONS={count}");
-        assert_eq!(state_over(Some(text.as_str()), &mut stated), Ok(()));
+        assert_eq!(state_over(Some(text.as_str()), stated.at()), Ok(()));
         assert_eq!(stated.limits.max_publishers(), written);
     }
 

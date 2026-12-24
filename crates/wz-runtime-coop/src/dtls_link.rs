@@ -229,6 +229,11 @@ where
     const WAKE_LAYOUT: core::alloc::Layout = S::WAKE_LAYOUT;
 
     #[cfg(feature = "app-link")]
+    fn wake_bytes(&self) -> usize {
+        self.links.wake_bytes()
+    }
+
+    #[cfg(feature = "app-link")]
     unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
         // SAFETY: the caller's, which is the wrapped stack's.
         unsafe { self.links.lend_wake(place) }

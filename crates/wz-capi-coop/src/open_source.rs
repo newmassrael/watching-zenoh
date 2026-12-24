@@ -484,11 +484,12 @@ fn refused(role: EndpointRole, row: usize, why: Refusal) -> OpenError {
 
 /// What an engine is opened from, a value of no type of the ABI's: the config, which counts the
 /// endpoints and holds none of their texts, and where the texts are kept. The open moves the
-/// config into the session and writes the texts into the rows it lends for them before it dials
+/// config into the session, where the ABI did not write it there itself
+/// (`crate::open_ahead`), and writes the texts into the rows it lends for them before it dials
 /// or binds anything.
 pub struct OpenInput<'a> {
-    /// The session's config.
-    pub config: CoopConfig,
+    /// The session's config, where the ABI wrote it.
+    pub config: ValueWritten<'a, CoopConfig>,
     /// The session limits the ABI resolved for the session, which its tables are held to, where
     /// the ABI holds them: the open writes them once, into the session.
     /// `SessionLimits::defaults()` for an ABI that states none.
@@ -503,15 +504,20 @@ pub struct OpenInput<'a> {
     /// ([`OpenEndpoints::judge`]), judged where the input is built: before the open's frames, so
     /// no reading of a text lies under them.
     pub judged: JudgedTexts,
+    /// The block the config and the limits were read into (`crate::open_ahead`), where the ABI took
+    /// one before it read them: it outlives this input, whose config is dropped in it where the open
+    /// is refused.
+    pub ahead: Option<crate::open_ahead::AheadRef<'a>>,
 }
 
 impl<'a> OpenInput<'a> {
-    /// The input of `config` under `limits` whose endpoints' texts are `dial` and `listen`, held as
-    /// views by the ABI, in the order the session dials and listens on them, and which joins no group and
-    /// states no link apart from the session's. The config counts the lists as they are, so its
-    /// count is never another list's.
+    /// The input of `config`, written at `place`, under `limits` whose endpoints' texts are `dial`
+    /// and `listen`, held as views by the ABI, in the order the session dials and listens on them,
+    /// and which joins no group and states no link apart from the session's. The config counts the
+    /// lists as they are, so its count is never another list's.
     pub fn of(
         config: CoopConfig,
+        place: &'a mut core::mem::MaybeUninit<CoopConfig>,
         limits: &'a SessionLimits,
         dial: &'a [RowText<'a>],
         listen: &'a [RowText<'a>],
@@ -526,17 +532,18 @@ impl<'a> OpenInput<'a> {
             config.batch_size,
         );
         Self {
-            config: CoopConfig {
+            config: ValuePlace::new(place).write(CoopConfig {
                 endpoints: Counted::of(dial.iter().map(RowText::written)),
                 listen: Counted::of(listen.iter().map(RowText::written)),
                 groups: 0,
                 ..config
-            },
+            }),
             limits,
             endpoints,
             #[cfg(feature = "link-settings")]
             link_settings: wz_session_core::link_settings::LinkStatements::new(),
             judged,
+            ahead: None,
         }
     }
 

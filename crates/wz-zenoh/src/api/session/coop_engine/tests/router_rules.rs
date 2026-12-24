@@ -23,15 +23,56 @@
 //! asked, as upstream's demultiplexer ends it (`zenoh/src/net/primitives/demux.rs` @
 //! `request was blocked by an interceptor, we need to send response final to avoid timeout error`).
 //! The sessions meet in the simulated world (`crate::api::sim_world`); the NIC a link of the host
-//! sits on is the host's (`router_rules_host`).
+//! sits on is the host's (`tests/system/files/router_rules.rs`).
 
 use std::sync::Arc;
 
 use zenoh_core::Wait;
 
-use super::access_rules::{client, router, rules, BOTH, PUBSUB};
 use super::heard;
 use crate::api::sim_world::{Node, World};
+
+/// The messages of a put, its deletion and the subscriber that hears them.
+const PUBSUB: &str = r#""put", "delete", "declare_subscriber""#;
+
+/// Both directions of a face.
+const BOTH: &str = r#""ingress", "egress""#;
+
+/// A router that listens on `at` and states `stated` beside it.
+fn router(at: &str, stated: &str) -> String {
+    format!(
+        r#"{{ mode: "router", listen: {{ endpoints: [{at:?}] }},
+              scouting: {{ multicast: {{ enabled: false }} }}, {stated} }}"#
+    )
+}
+
+/// A client that dials `at` and states `stated` beside it.
+fn client(at: &str, stated: &str) -> String {
+    format!(
+        r#"{{ mode: "client", connect: {{ endpoints: [{at:?}] }},
+              scouting: {{ multicast: {{ enabled: false }} }}, {stated} }}"#
+    )
+}
+
+/// Rules that answer `permission` for `messages` on `flows` to the subject `subject` and the other
+/// answer for the rest.
+fn rules(permission: &str, flows: &str, messages: &str, subject: &str) -> String {
+    let rest = if permission == "allow" {
+        "deny"
+    } else {
+        "allow"
+    };
+    format!(
+        r#"access_control: {{
+            enabled: true,
+            default_permission: "{rest}",
+            rules: [{{ id: "rule", permission: "{permission}", flows: [{flows}],
+                      messages: [{messages}], key_exprs: ["**"] }}],
+            subjects: [{{ id: "subject", {subject} }}],
+            policies: [{{ rules: ["rule"], subjects: ["subject"] }}],
+        }}"#
+    )
+}
 
 /// A router and two clients of it, in a world at rest.
 struct Between {
@@ -159,4 +200,15 @@ fn a_router_that_allows_two_users_alone_hands_on_the_put_of_one_to_the_other() {
 #[test]
 fn a_router_that_allows_another_user_alone_hands_on_no_put() {
     assert!(!two_users_meet("other-user", r#"usernames: ["carol"]"#));
+}
+
+/// Rules that allow a NIC neither client's link sits on hand on nothing; rules that name no NIC do
+/// (the CONTROL). The NIC a link of the host does sit on is the host's to name
+/// (`tests/system/files/router_rules.rs`). Turned red by a rule read without its NICs.
+#[test]
+fn a_router_that_allows_another_nic_alone_hands_on_no_put() {
+    let allowing = |subject: &str| rules("allow", BOTH, PUBSUB, subject);
+    assert!(hands_on_a_put(&between(&allowing(""), ["", ""])));
+    let elsewhere = allowing(r#"interfaces: ["wz-no-such-nic"]"#);
+    assert!(!hands_on_a_put(&between(&elsewhere, ["", ""])));
 }

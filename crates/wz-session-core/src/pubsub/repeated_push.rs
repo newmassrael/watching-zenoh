@@ -259,18 +259,6 @@ impl RepeatedPush {
     }
 }
 
-/// What a record that repeats a Push kept says of its own: what follows its body's header.
-struct Repeat<'f> {
-    /// None of a Del.
-    payload: &'f [u8],
-    /// The time and the id of the clock that gave it, where the header says one follows.
-    timestamp: Option<(u64, &'f [u8])>,
-    /// The encoding's packed id and its schema, where a Put's header says one follows.
-    encoding: Option<(u32, Option<&'f [u8]>)>,
-    /// The attachment, where the header says extensions follow: it is the one there.
-    attachment: Option<&'f [u8]>,
-}
-
 /// A Push kept, as the records of a frame it may repeat are known by ([`RepeatedPush::on_frame`]).
 #[derive(Clone, Copy)]
 pub struct FrameRepeat<'k> {
@@ -296,7 +284,7 @@ impl FrameRepeat<'_> {
     /// Write what the record at the front of `rest` says of its own to `sample`, the sample of the
     /// Push kept ([`RepeatedPush::sample`]), which the record [begins](Self::begins) as: the bytes
     /// of `rest` after the record, and `None` where what follows its body's header is no whole read
-    /// of it.
+    /// of it, `sample` then saying nothing to go by.
     #[inline]
     pub fn behind<'s, 'f: 's>(
         &self,
@@ -309,19 +297,7 @@ impl FrameRepeat<'_> {
             sample.payload = payload;
             return Some(behind);
         }
-        let (read, behind) = read_body(self.header, after)?;
-        sample.payload = read.payload;
-        // A part the build hands no sample is read past and not said.
-        if cfg!(feature = "pubsub-timestamp") {
-            sample.timestamp = read.timestamp;
-        }
-        if cfg!(feature = "pubsub-encoding") {
-            sample.encoding = read.encoding;
-        }
-        if cfg!(feature = "pubsub-attachment") {
-            sample.attachment = read.attachment;
-        }
-        Some(behind)
+        read_body(self.header, after, sample)
     }
 
     /// The payload of the record at the front of `rest` and the bytes after the record, where it
@@ -332,11 +308,13 @@ impl FrameRepeat<'_> {
     }
 }
 
-/// The bytes whose length is at the front of `after`, and the bytes after them.
+/// The bytes whose length is at the front of `after`, and the bytes after them. A length of one
+/// byte or of two, below 16,384, is read here, and a longer one by the reader of any.
 #[inline(always)]
 fn payload_at(after: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (len, width) = match *after.first()? {
-        short if short < 0x80 => (usize::from(short), 1),
+    let (len, width) = match *after {
+        [short, ..] if short < 0x80 => (usize::from(short), 1),
+        [low, high, ..] if high < 0x80 => (usize::from(low & 0x7F) | (usize::from(high) << 7), 2),
         _ => {
             let (len, width) = crate::vle::read_vle_u64(after)?;
             (usize::try_from(len).ok()?, width)
@@ -345,29 +323,49 @@ fn payload_at(after: &[u8]) -> Option<(&[u8], &[u8])> {
     after.get(width..)?.split_at_checked(len)
 }
 
-/// What follows the body's header `header`, in the order of the wire: its time and its encoding,
-/// read by the readers the read of a whole body reads them by, its attachment and its payload.
-/// `None` where the header is none a repeat is read after, where its extensions are not one
-/// attachment, whose bytes no reader refuses (`ext_admit::BodyRule`), and where one of these is cut
-/// or refused: the walk reads the record, and refuses what it refuses.
-fn read_body(header: u8, after: &[u8]) -> Option<(Repeat<'_>, &[u8])> {
-    let encoded = header & FLAG_Z_PUT_E != 0;
-    let puts = match header & !(TIME | CHAIN | FLAG_Z_PUT_E) {
+/// Whether a repeat is read after a body's header `header`: a Put's, or a Del's, which has no flag
+/// for an encoding. Asked as a Push is kept, of the header each of its repeats has.
+fn is_repeated(header: u8) -> bool {
+    match header & !(TIME | CHAIN | FLAG_Z_PUT_E) {
         PUT => true,
-        DEL if !encoded => false,
-        _ => return None,
-    };
-    let mut cursor = SceCursor::new(after);
-    let (timestamp, encoding) = cursor
-        .read_frame(|reader| {
-            let timestamp = (header & TIME != 0).then(|| TimestampView::read(reader));
-            let encoding = encoded.then(|| EncodingView::read(reader));
-            (timestamp, encoding)
-        })
-        .ok()?;
-    let read = after.len().checked_sub(cursor.remaining())?;
-    let mut behind = after.get(read..)?;
-    let mut attachment = None;
+        DEL => header & FLAG_Z_PUT_E == 0,
+        _ => false,
+    }
+}
+
+/// Write what follows the body's header `header`, one [`is_repeated`] answers for, to `sample`, in
+/// the order of the wire: its time and its encoding, read by the readers the read of a whole body
+/// reads them by, its attachment and its payload. The bytes after them, or `None` where the body's
+/// extensions are not one attachment, whose bytes no reader refuses (`ext_admit::BodyRule`), and
+/// where a part is cut or refused: the walk then reads the record and refuses what it refuses, and
+/// `sample`, which may say a part by then, is no one's. A part the build hands no sample is read past.
+fn read_body<'s, 'f: 's>(
+    header: u8,
+    after: &'f [u8],
+    sample: &mut SampleRef<'s>,
+) -> Option<&'f [u8]> {
+    let mut behind = after;
+    if header & (TIME | FLAG_Z_PUT_E) != 0 {
+        let mut cursor = SceCursor::new(after);
+        cursor
+            .read_frame(|reader| {
+                if header & TIME != 0 {
+                    let said = TimestampView::read(reader);
+                    if cfg!(feature = "pubsub-timestamp") {
+                        sample.timestamp = Some(time_of(&said));
+                    }
+                }
+                if header & FLAG_Z_PUT_E != 0 {
+                    let said = EncodingView::read(reader);
+                    if cfg!(feature = "pubsub-encoding") {
+                        sample.encoding = Some(encoding_of(&said));
+                    }
+                }
+            })
+            .ok()?;
+        behind = after.get(after.len().checked_sub(cursor.remaining())?..)?;
+    }
+    let puts = header & DEL == 0;
     if header & CHAIN != 0 {
         // The header of the one extension says that none follows it.
         let (entry, body) = behind.split_first()?;
@@ -380,20 +378,15 @@ fn read_body(header: u8, after: &[u8]) -> Option<(Repeat<'_>, &[u8])> {
             return None;
         }
         let (said, after_it) = payload_at(body)?;
-        attachment = Some(said);
+        if cfg!(feature = "pubsub-attachment") {
+            sample.attachment = Some(said);
+        }
         behind = after_it;
     }
-    let mut payload: &[u8] = &[];
     if puts {
-        (payload, behind) = payload_at(behind)?;
+        (sample.payload, behind) = payload_at(behind)?;
     }
-    let read = Repeat {
-        payload,
-        timestamp: timestamp.as_ref().map(time_of),
-        encoding: encoding.as_ref().map(encoding_of),
-        attachment,
-    };
-    Some((read, behind))
+    Some(behind)
 }
 
 /// The time `said` says, and the id of the clock that gave it, as a sample hands them.
@@ -429,12 +422,17 @@ fn front_of(wire: &[u8]) -> Option<&[u8]> {
         })
         .ok()?;
     let (front, after) = wire.split_at_checked(wire.len().checked_sub(cursor.remaining())?)?;
-    let (_, behind) = read_body(header, after)?;
-    behind.is_empty().then_some(front)
+    if !is_repeated(header) {
+        return None;
+    }
+    let mut said = SampleRef::new("", &[], SampleKind::Put, Reliability::BestEffort);
+    read_body(header, after, &mut said)?
+        .is_empty()
+        .then_some(front)
 }
 
 /// Whether `sample`, which `push` is handed as, says nothing beside its key, what a repeat reads
-/// ([`Repeat`]) and what [`RepeatedPush`] keeps of it, where every Push that begins with its bytes
+/// ([`read_body`]) and what [`RepeatedPush`] keeps of it, where every Push that begins with its bytes
 /// says the same. Extensions its sample says nothing of are told here where there is no attachment
 /// among them, and beside one by [`front_of`].
 fn says_no_more(sample: &SampleRef<'_>, push: &crate::network_message::PushRead<'_>) -> bool {
@@ -701,6 +699,18 @@ mod tests {
         let len = u8::try_from(bytes.len()).expect("a length of one byte");
         assert!(len < 0x80);
         [&[entry, len][..], bytes].concat()
+    }
+
+    /// What a record that repeats a Push kept says of its own: what follows its body's header.
+    struct Repeat<'f> {
+        /// None of a Del.
+        payload: &'f [u8],
+        /// The time and the id of the clock that gave it, where the header says one follows.
+        timestamp: Option<(u64, &'f [u8])>,
+        /// The encoding's packed id and its schema, where a Put's header says one follows.
+        encoding: Option<(u32, Option<&'f [u8]>)>,
+        /// The attachment, where the header says extensions follow: it is the one there.
+        attachment: Option<&'f [u8]>,
     }
 
     /// What the read of the whole Push says a repeat of it says of its own.
@@ -982,6 +992,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A repeat is read after a Put's header with any of its three flags and a Del's with a time and
+    /// extensions, and after no other: the Del's bit where a Put says its encoding, and every other
+    /// message's id, are the walk's to judge. Red on a Del with that bit kept, whose repeats would be
+    /// read for an encoding.
+    #[test]
+    fn a_repeat_is_read_after_twelve_headers_alone() {
+        let read: Vec<u8> = (0..=u8::MAX)
+            .filter(|header| is_repeated(*header))
+            .collect();
+        assert_eq!(
+            read,
+            [0x01, 0x02, 0x21, 0x22, 0x41, 0x61, 0x81, 0x82, 0xA1, 0xA2, 0xC1, 0xE1]
+        );
+    }
+
+    /// A length read in place is the one the reader of any length reads, and no byte more or less is
+    /// taken for it: every two bytes a length may begin with, one not written shortest among them,
+    /// one of three bytes, and each cut short. Red on a bit of the second byte lost, on a length of
+    /// three bytes read as one of two, and on a cut one read.
+    #[test]
+    fn a_length_of_two_bytes_is_read_as_any_length_is() {
+        let mut room = alloc::vec![7u8; 16_384 + 3];
+        for low in 0..=u8::MAX {
+            for high in 0..=u8::MAX {
+                room[..3].copy_from_slice(&[low, high, 0x01]);
+                for held in [0, 1, 2, 3, 200, room.len()] {
+                    let wire = &room[..held];
+                    let read = crate::vle::read_vle_u64(wire).and_then(|(len, width)| {
+                        wire.get(width..)?
+                            .split_at_checked(usize::try_from(len).ok()?)
+                    });
+                    let ends = |read: Option<(&[u8], &[u8])>| {
+                        read.map(|(said, behind)| (said.len(), behind.len()))
+                    };
+                    assert_eq!(
+                        ends(payload_at(wire)),
+                        ends(read),
+                        "{low:#x} {high:#x} of {held}"
+                    );
+                }
+            }
+        }
+        let long = [&[0xFF, 0x7F][..], &[7; 16_383], b"next"].concat();
+        let (payload, behind) = payload_at(&long).expect("the longest of two bytes");
+        assert_eq!((payload.len(), behind), (16_383, &b"next"[..]));
     }
 
     /// Neither set of rules a session may judge its chains by refuses an attachment for its bytes, so

@@ -209,6 +209,7 @@ members = [
   "wz-session-core-test-support",
   "wz-runtime-tokio-test-support",
   "wz-host-test-support",
+  "wz-test-panics",
   "wz-packet-fixtures",
   "wz-session-wire-fixtures",
   "wz-integration-tests",
