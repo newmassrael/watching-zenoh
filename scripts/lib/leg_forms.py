@@ -103,6 +103,10 @@ and compiled after the landing with every other form of main, by the postsubmit 
 (`postsubmit_forms.py`), which charges one that does not compile to the landing it starts failing at.
 Both are compile checks, not a run of a lane.
 
+A form is linted, every warning refused, where a lane lints a package of its workspace, which the
+scripts' own clippy calls say (`linted`), and only compiled elsewhere (`cargo check`): a lint no lane
+asks for is no reason to return a landing or to call main red.
+
 Each unit says what it reads (`inputs`), so a form compiled at one commit is not compiled again at
 another whose files for it are the same: a candidate judged again after the queue split its prefix
 compiles the forms the split changed. A file the inputs leave out cannot pass a stale verdict: bx
@@ -112,6 +116,8 @@ and runs the unit once more over the whole tree, keyed by nothing (bx RFC 0020, 
 
 from __future__ import annotations
 
+import base64
+import binascii
 import bisect
 import collections
 import contextlib
@@ -121,6 +127,8 @@ import hashlib
 import io
 import itertools
 import json
+import lzma
+import operator
 import os
 import posixpath
 import re
@@ -137,6 +145,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lane_graph  # noqa: E402 -- after the path insert
 import platform_surface_matrix as surface  # noqa: E402 -- the reader of cfg attributes and modules
 import row_table  # noqa: E402 -- the table of legs
+import shape_runner  # noqa: E402 -- the runner of a form's unit, and how it says a first error
 from git_tree import Entry, Fixture, GitError, GitTree, MemoryTree, git  # noqa: E402 -- the trees of commits
 
 DEFINES = re.compile(r"\b(fn|struct|enum|union|trait|type|const|static|mod|macro_rules!)\s+"
@@ -165,6 +174,15 @@ LAYERS = "deploy/crate_layers.toml"
 LAND_SET = "land-forms"
 #: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
 FORM_UNIT = "form"
+#: The most bytes the units take as arguments before they are packed, and in one argument. Linux refuses a command whose
+#: arguments and environment pass 2 MB (ARG_MAX), half of which is left to the environment and the programs bx hands them
+#: on to, and one argument of 128 KB (MAX_ARG_STRLEN). On 2026-12-25 a landing asked for 210 forms, 3.0 MB of units, and
+#: none was compiled; packed they are 41 KB, and every form of the tree, 16.4 MB, is 118 KB.
+WORDS_MAX, WORD_MAX = 1 << 20, 100_000
+#: What the first word of packed units starts with, as no JSON object does.
+PACKED = "xz:"
+#: The preset that packs them: it holds some 10 MB, where the default holds 94 to pack a third smaller.
+PRESET = 1
 #: A word of a source, and what follows the name of a function where it is called or named with its types.
 #: The characters a path pattern of bx reads as its own, or refuses.
 NOT_SPELLED = frozenset("[]{}\\*?\n")
@@ -205,6 +223,8 @@ class Form:
     package: str
     tokens: tuple[str, ...]
     legs: tuple[str, ...] = ()
+    #: whether a lane lints the form's workspace (`linted`)
+    lint: bool = True
 
     @property
     def default(self) -> bool:
@@ -219,12 +239,16 @@ class Form:
         return tuple(t for t in self.tokens if t != "-default" and not t.startswith("@"))
 
     def cargo(self) -> list[str]:
-        """The words after `cargo` of the form's clippy."""
+        """The words after `cargo` of the form's clippy, or of its check where no lane lints its workspace."""
         manifest = f"{self.root}/Cargo.toml" if self.root else "Cargo.toml"
-        return (["clippy", "--manifest-path", manifest, "-p", self.package]
+        return ([self.verb, "--manifest-path", manifest, "-p", self.package]
                 + ([] if self.default else ["--no-default-features"])
                 + (["--features", ",".join(self.features)] if self.features else [])
-                + ["--all-targets", "--", "-D", "warnings"])
+                + ["--all-targets"] + (["--", "-D", "warnings"] if self.lint else []))
+
+    @property
+    def verb(self) -> str:
+        return "clippy" if self.lint else "check"
 
     def command(self) -> str:
         env = f"env {' '.join(self.env)} " if self.env else ""
@@ -575,6 +599,11 @@ class Sources:
         otherwise ends holding the text of all of them."""
         self._read = {p: s for p, s in self._read.items() if d and not p.startswith(f"{d}/")}
         self._words = {p: s for p, s in self._words.items() if d and not p.startswith(f"{d}/")}
+
+    def drop(self, path: str) -> None:
+        """Let go of one source."""
+        self._read.pop(path, None)
+        self._words.pop(path, None)
 
     def placed(self, d: str) -> list[tuple[str, bool, tuple[tuple, ...]]]:
         """(source, whether a target beside the library loads it, the predicates its modules are
@@ -1066,7 +1095,8 @@ class Scripts:
     def run(self, d: str, build_deps: bool, features: frozenset[str], env: tuple[str, ...],
             stated: tuple[tuple[str, str], ...]) -> tuple[frozenset[str], dict[str, str]]:
         """The cfgs a script sets, and its statements to the packages that depend on it."""
-        key = (d, features, env, stated)
+        # The features by a digest of them: a set of every form's stood here once a form and a script.
+        key = (d, hashlib.sha256("\0".join(sorted(features)).encode()).digest(), env, stated)
         if key not in self._ran:
             try:
                 self._ran[key] = self._run(d, build_deps, features, env, stated)
@@ -1222,25 +1252,33 @@ class Reader:
         return yes, unknown
 
 
-def cover(asked: set[Condition], answers: dict[Form, set[Condition]], first: Iterable[Form],
-          apart: set[Condition] = frozenset()) -> list[tuple[Form, int]]:  # type: ignore[assignment]
-    """The forms taken, each with the conditions it was the first to answer: first whatever they
+def bits(some: Iterable[Condition], at: Mapping[Condition, int]) -> int:
+    """Conditions as a number, each the bit of its place in `at`: a landing asks some thousands of them of a
+    thousand forms, and a set a form of what it answers is as many tables."""
+    row = bytearray(len(at) // 8 + 1)
+    for c in some:
+        row[at[c] >> 3] |= 1 << (at[c] & 7)
+    return int.from_bytes(row, "little")
+
+
+def cover(asked: int, answers: dict[Form, int], first: Iterable[Form], apart: int = 0) -> list[tuple[Form, int]]:
+    """The forms taken, of conditions as `bits` says them, each with the conditions it was the first to answer: first whatever they
     answer, then the one that answers the most of apart still open until none answers one, then the one
     that answers the most still open; the most of all still open, then the fewest tokens, among equals."""
-    left = set(asked)
+    left = asked
     taken: list[tuple[Form, int]] = []
     for form in first:
-        got = answers.get(form, set()) & left
-        left -= got
-        taken.append((form, len(got)))
+        got = answers.get(form, 0) & left
+        left &= ~got
+        taken.append((form, got.bit_count()))
     for part in (apart, asked):
         while left & part:
-            best = min(answers, key=lambda f: (-len(answers[f] & left & part), -len(answers[f] & left), len(f.tokens),
-                                               f.package, f.tokens), default=None)
+            best = min(answers, key=lambda f: (-(answers[f] & left & part).bit_count(), -(answers[f] & left).bit_count(),
+                                               len(f.tokens), f.package, f.tokens), default=None)
             if best is None or not answers[best] & left & part:
                 break
-            taken.append((best, len(answers[best] & left)))
-            left -= answers[best]
+            taken.append((best, (answers[best] & left).bit_count()))
+            left &= ~answers[best]
     return taken
 
 
@@ -1379,10 +1417,9 @@ def reads(form: Form, tree: GitTree) -> Reads:
     of it leaves the run unmeasured. Unread where that listing is the whole tree or cannot be made."""
     import lane_digest  # noqa: PLC0415 -- the reader of a build's inputs, for units alone
     import preflight_shapes  # noqa: PLC0415
-    import shape_runner  # noqa: PLC0415
     import tool_memory  # noqa: PLC0415
 
-    call = lane_digest.Call("clippy", (form.package,), posixpath.join(form.root, "Cargo.toml"), False, None, "",
+    call = lane_digest.Call(form.verb, (form.package,), posixpath.join(form.root, "Cargo.toml"), False, None, "",
                             form.features, form.default)
     try:
         # The toolchain of the machine is bx's to key, by the unit's platform.
@@ -1484,7 +1521,6 @@ def unit(form: Form, tree: GitTree) -> dict:
     the machine's memory and cores to say. One whose inputs cannot be said is keyed by the whole tree, as
     bx keys a unit that declares none."""
     import preflight_shapes  # noqa: PLC0415 -- the planner is read only where units are printed
-    import shape_runner  # noqa: PLC0415
 
     argv = [*preflight_shapes.RUN, "--slot", form.package, "--cwd", "."]
     for word in form.env:
@@ -1528,17 +1564,52 @@ def board_images(tip, host: str) -> dict[str, str]:
     return out
 
 
-def forms_of(spaces, root: str, keys: Iterable[str], listed) -> tuple[dict[str, Form], list[Form]]:
+def linted(tree, spaces) -> frozenset[str]:
+    """The workspaces of which a lane lints a package: those the clippy calls of the scripts build in. A form of
+    another is asked to compile and no more, since its lint is no lane's word and the code is held to none. Every
+    workspace where no call was read: a form is then asked more than a lane asks, and never less."""
+    import lane_digest  # noqa: PLC0415 -- the reader of a script's cargo calls
+
+    def told(text: str) -> str:
+        """The functions of a script that name clippy, under what it assigns outside any."""
+        parts = [p for p in re.split(r"(?m)^\}$", text) if "clippy" in p]
+        return "\n".join([*re.findall(r"(?m)^\w+=.*$", text), *parts])
+
+    def at(path: str) -> str | None:
+        """The workspace `path` is a directory of."""
+        return max((r for r in spaces if not r or path == r or path.startswith(r + "/")), key=len, default=None)
+
+    out: set[str | None] = set()
+    for path in sorted(tree.entries):
+        if not (path.startswith("scripts/") and path.endswith(".sh")) or "clippy" not in (text := tree.text(path) or ""):
+            continue
+        for call in lane_digest.cargo_calls(told(text)):
+            if call.sub != "clippy":
+                continue
+            cwd = lane_digest._clean_path(call.cwd or ".")
+            if call.manifest is not None:
+                manifest = lane_digest._clean_path(call.manifest)
+                # Given from the root, from the directory its line enters, or from the one a helper does.
+                tried = [posixpath.normpath(f"{d}/{manifest}") for d in (cwd, ".", "crates") if d and manifest]
+                out.add(next((at(posixpath.dirname(m)) for m in tried if m in tree.entries), None))
+            elif call.packages:
+                out |= {root for name in call.packages for root, _ in lane_graph.resolve(spaces, name)}
+            elif cwd is not None:
+                out.add(at("" if cwd == "." else cwd))
+    return frozenset(r for r in out if r is not None) or frozenset(spaces)
+
+
+def forms_of(spaces, root: str, keys: Iterable[str], listed, lint: bool) -> tuple[dict[str, Form], list[Form]]:
     """The plain build of each package of `keys` in the workspace `root`, and all its forms: that and one for
-    each feature set its legs name."""
+    each feature set its legs name; `lint` says whether a lane lints that workspace."""
     packages, keys = spaces[root].packages, set(keys)
-    plain = {k: Form(root, k, packages[k].name, ()) for k in sorted(keys)}
+    plain = {k: Form(root, k, packages[k].name, (), (), lint) for k in sorted(keys)}
     legs_of: dict[tuple[str, tuple[str, ...]], list[str]] = {}
     for leg in listed:
         for r, k in lane_graph.resolve(spaces, leg.package):
             if r == root and k in keys and leg.tokens:
                 legs_of.setdefault((k, leg.tokens), []).append(leg.name)
-    return plain, list(plain.values()) + [Form(root, k, packages[k].name, tokens, tuple(legs))
+    return plain, list(plain.values()) + [Form(root, k, packages[k].name, tokens, tuple(legs), lint)
                                           for (k, tokens), legs in legs_of.items()]
 
 
@@ -1548,10 +1619,11 @@ def every_form(tree) -> list[Form]:
     host = next(x[6:] for x in rustc("-vV").splitlines() if x.startswith("host: "))
     images = board_images(tree, host)
     listed = row_table.legs(row_table.parse(tree.text(row_table.LEGS_TABLE) or ""))
+    lints = linted(tree, spaces)
     out: dict[str, Form] = {}
     for root, space in sorted(spaces.items()):
         keys = {k for k, p in space.packages.items() if p.member and len(p.dirs) == 1 and p.dirs[0] not in images}
-        for form in forms_of(spaces, root, keys, listed)[1]:
+        for form in forms_of(spaces, root, keys, listed, root in lints)[1]:
             out.setdefault(form.unit_id(), form)
     return list(out.values())
 
@@ -1585,9 +1657,12 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                     lost.setdefault(home, {}).setdefault(lack, set()).update(found)
                     # A dependent cannot name the feature that took the item away: it is asked as it stands.
                     uses |= {u for u in found if u.dependents}
-                before.forget(home)
         if path in tip.entries:
             touched[path] = change.new | change.beside
+        # Each is read again with its package: held until then, a landing's sources stand in memory together.
+        sources.drop(path)
+        if before is not None:
+            before.drop(path)
     asked_all: dict[Condition, str] = {}
     report = Report([], asked_all, {u.name for u in uses}, [], {}, [], 0)
     reached: set[str] = set()
@@ -1601,6 +1676,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
         host = next(x[6:] for x in rustc("-vV").splitlines() if x.startswith("host: "))
         scripts = Scripts(tip, sources, Path(work), frozenset(rustc("--print", "cfg").split("\n")) - {""}, host)
         images = board_images(tip, host)
+        lints = linted(tip, spaces)
         for root, keys in sorted(at.items()):
             ws = spaces[root]
             boards = {k: ws.packages[k].dirs[0] for k in keys if ws.packages[k].dirs[0] in images}
@@ -1615,36 +1691,41 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             for c in asked:
                 by_dir.setdefault(c.package, set()).add(c)
             held = {k: by_dir[d] for k, d in local.items() if d in by_dir}
-            plain, every = forms_of(spaces, root, set(local) | keys, listed)
+            plain, every = forms_of(spaces, root, set(local) | keys, listed, root in lints)
             reader = Reader(tip, ws, scripts)
-            answers: dict[Form, set[Condition]] = {}
+            place = {c: n for n, c in enumerate(asked)}
+            every_one, moved = bits(asked, place), bits(apart, place)
+            answers: dict[Form, int] = {}
             unknown: set[Condition] = set()
 
-            def ask(some: list[Form], still: set[Condition]) -> None:
+            def ask(some: list[Form], of: dict[str, set[Condition]]) -> list[Condition]:
+                """Asks some forms the conditions of each package; those no form asked so far answers."""
                 for form in some:
-                    answers[form] = set()
-                    for k, conds in held.items():
-                        yes, unsure = reader.answers(form, k, conds & still)
-                        answers[form] |= yes
+                    answers[form] = 0
+                    for k, conds in of.items():
+                        yes, unsure = reader.answers(form, k, conds)
+                        answers[form] |= bits(yes, place)
                         unknown.update(unsure)
+                answered = functools.reduce(operator.or_, answers.values(), 0)
+                return [c for c, n in place.items() if not answered >> n & 1]
 
             tried = [form for form in every if form.key in held or form.key in keys]
-            ask(tried, set(asked))
+            left = ask(tried, held)
             # A package that only depends on a changed one builds it with features no form of its own
             # names together: what none of those answers is asked of the forms of every such package.
-            if still := set(asked) - set().union(*answers.values()):
+            if left:
                 beyond = [form for form in every if form not in answers]
-                ask(beyond, still)
+                still = set(left)
+                left = ask(beyond, {k: conds & still for k, conds in held.items()})
                 tried += beyond
             firsts |= {plain[k] for k in keys}
-            taken = cover(set(asked), answers, [plain[k] for k in sorted(keys)], apart)
+            taken = cover(every_one, answers, [plain[k] for k in sorted(keys)], moved)
             for form, _ in taken:
-                if answers.get(form, set()) & apart:
+                if answers.get(form, 0) & moved:
                     early.add(form)
-                    apart = apart - answers[form]
+                    moved &= ~answers[form]
             report.forms += taken
-            answered = set().union(*answers.values()) if answers else set()
-            report.open += [(c, asked[c], c in unknown) for c in sorted(set(asked) - answered, key=lambda c: asked[c])]
+            report.open += [(c, asked[c], c in unknown) for c in sorted(left, key=lambda c: asked[c])]
             report.unread.update(reader.unread)
             report.tried += len(tried)
     report.unplaced = sorted(p for p in touched if p not in reached
@@ -1716,18 +1797,33 @@ class Ran(NamedTuple):
 FIRST_ERROR = re.compile(r"^(error(?:\[E\d{4}\])?: .*)$", re.M)
 
 
+def unit_words(units: list[dict]) -> list[str]:
+    """The arguments that hand `units` to the set's plan (`plan_units`): a JSON object each, or where those
+    would not fit a command line (`WORDS_MAX`) all of them packed, in words the kernel takes (`WORD_MAX`). Few are
+    not packed: the plan is the judged commit's own, and one from before it could read them packed cannot."""
+    plain = [json.dumps(u, sort_keys=True) for u in units]
+    if sum(len(w.encode()) + 1 for w in plain) <= WORDS_MAX and all(len(w.encode()) < WORD_MAX for w in plain):
+        return plain
+    packed = PACKED + base64.b64encode(lzma.compress(json.dumps(units, sort_keys=True).encode(), preset=PRESET)).decode()
+    return [packed[n:n + WORD_MAX] for n in range(0, len(packed), WORD_MAX)]
+
+
 def plan_units(words: list[str]) -> list[dict]:
-    """The units given to the set's plan as its arguments (`nondefault_legs.py form-units`), each a
-    JSON object a form's `unit` printed. The plan runs confined (bx RFC 0066), so what it plans is
+    """The units given to the set's plan as its arguments (`nondefault_legs.py form-units`), as
+    `unit_words` writes them. The plan runs confined (bx RFC 0066), so what it plans is
     handed to it as arguments, the one way a value reaches it; ValueError for one that is no unit."""
-    out = []
-    for word in words:
-        got = json.loads(word)
+    if words and words[0].startswith(PACKED):
+        try:
+            told = json.loads(lzma.decompress(base64.b64decode("".join(words)[len(PACKED):], validate=True)))
+        except (lzma.LZMAError, binascii.Error) as err:
+            raise ValueError(f"the packed units do not unpack: {err}") from err
+    else:
+        told = [json.loads(word) for word in words]
+    for got in told:
         if not (isinstance(got, dict) and isinstance(got.get("name"), str)
                 and str(got["name"]).startswith(f"{FORM_UNIT}:") and isinstance(got.get("argv"), list)):
-            raise ValueError(f"{word[:80]!r} is no unit of a form")
-        out.append(got)
-    return out
+            raise ValueError(f"{json.dumps(got)[:80]!r} is no unit of a form")
+    return told
 
 
 def first_error(log: str) -> str:
@@ -1750,13 +1846,24 @@ def log_of(name: str, logs: dict[str, str]) -> str:
     return ""
 
 
+def error_of(name: str, ran: Ran) -> str:
+    """The compiler's first error of the unit `name`: what its runner said last, which the unit's results line carries
+    (`tail`), else out of its whole output, which bx keeps in a file only where it cut its report; "" when neither
+    holds one. A unit judged twice, first over its inputs alone, may keep only the file of the first run, whose error
+    is of a file it was not given."""
+    tail = ran.results.get(name, {}).get("tail")
+    said = [str(x) for x in tail] if isinstance(tail, list) else []
+    last = [x.removeprefix(shape_runner.FIRST_SAID) for x in said if x.startswith(shape_runner.FIRST_SAID)]
+    return last[-1] if last else first_error(log_of(name, ran.logs)) or first_error("\n".join(said))
+
+
 def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
     """The units judged by one `bx --checks` call at the commit `tip`, in the fleet."""
     with tempfile.TemporaryDirectory(prefix="wz-land-forms-") as work:
         results, kept = Path(work) / "results.jsonl", Path(work) / "units"
         argv = ["bx", "--checks", LAND_SET, "--at", tip, "--results", str(results), "--",
                 "python3", "-I", "scripts/lib/nondefault_legs.py", "form-units",
-                *(json.dumps(u, sort_keys=True) for u in units)]
+                *unit_words(units)]
         try:
             status = subprocess.run(argv, cwd=root, check=False,
                                     env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)}).returncode
@@ -1791,7 +1898,7 @@ def failed(chosen: list[tuple[int, Form, int]], ran: Ran) -> list[tuple[int, For
         if not isinstance(status, int) or isinstance(status, bool) \
                 or status in (0, *preflight_shapes.UNMEASURED_STATUSES):
             continue
-        out.append((rank, form, first_error(log_of(form.unit_id(), ran.logs))))
+        out.append((rank, form, error_of(form.unit_id(), ran)))
     return out
 
 
@@ -1908,6 +2015,22 @@ def selftest() -> None:
     def taken(report: Report) -> list[tuple[str, tuple[str, ...]]]:
         return [(form.package, form.tokens) for form, _ in report.forms]
 
+    # No source a change names is held where its packages are asked. Red if either tree's is not let go: the
+    # derivation then grows with the landing, and one of ten items passed the tool's memory.
+    held: list[tuple[int, int]] = []
+    ask_all, two = conditions, {path: FIXTURE[path] + "\npub fn more() {}\n" for path in (group, reader)}
+
+    def asking(*given):
+        held.append((len(given[1]._read), len(given[7]._read)))
+        return ask_all(*given)
+
+    globals()["conditions"] = asking
+    try:
+        more = Change(frozenset({1}), frozenset({1}))
+        assert asked(two, {path: more for path in two}).asked and held and set(held) == {(0, 0)}, held
+    finally:
+        globals()["conditions"] = ask_all
+
     # A diff is read as the lines of each side, and as the neighbours of a removal.
     read = changes("diff --git a/a.rs b/a.rs\nindex 1..2\n--- a/a.rs\n+++ b/a.rs\n@@ -4,2 +3,0 @@ fn x\n-a\n-b\n"
                    "@@ -9 +8,2 @@\n-c\n+d\n+e\ndiff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-a\n+b\n"
@@ -1971,6 +2094,38 @@ def selftest() -> None:
     assert words[:6] == ["bx", "--", "env", "ENGINE_LOCKS=off", "cargo", "clippy"] \
         and words[words.index("--features") + 1] == "team", words
     assert " --no-default-features --features lone " in Form("w", "", "engine", ("-default", "lone")).command()
+    # Red if a form no lane lints is held to a lint: a red the lanes do not say.
+    bare = Form("w", "", "engine", ("team",), lint=False)
+    assert bare.cargo() == ["check", "--manifest-path", "w/Cargo.toml", "-p", "engine", "--features", "team",
+                            "--all-targets"], bare.cargo()
+    # Which workspaces a lane lints: by its manifest, one a loop or a variable names, the directory it enters,
+    # or a package's name; a call in a comment, or of another subcommand, lints nothing. Red if one is missed.
+    homes = {r: f'[workspace]\n\n[package]\nname = "{n}"\nversion = "0.1.0"\n' for r, n in
+             (("a", "pa"), ("b", "pb"), ("c", "pc"), ("d", "pd"), ("e", "pe"), ("f", "pf"))}
+    lock = 'version = 3\n\n[[package]]\nname = "{}"\nversion = "0.1.0"\n'
+    trees = {f"{r}/Cargo.toml": text for r, text in homes.items()} | {f"{r}/Cargo.lock": lock.format(f"p{r}") for r in homes}
+    said = ("home=\"$repo_root/b\"\no() {\n    true\n}\nl() {\n    cargo clippy --manifest-path a/Cargo.toml -- -D warnings\n"
+            "    cargo clippy --manifest-path \"$home/Cargo.toml\"\n    (cd c && cargo clippy --workspace)\n"
+            "    cargo clippy -p pd\n    cargo test --manifest-path e/Cargo.toml\n"
+            "    # cargo clippy --manifest-path f/Cargo.toml\n}\n")
+    asked_of = MemoryTree({**trees, "scripts/x.sh": said, "docs/y.sh": "cargo clippy --manifest-path f/Cargo.toml\n"})
+    lints = linted(asked_of, lane_graph.workspaces(asked_of))
+    assert lints == {"a", "b", "c", "d"}, lints
+    trees |= {f"{r}/src/lib.rs": "pub fn f() {}\n" for r in homes}
+    pe = row_table.legs_text(["pe|hook|x||"])
+    built = MemoryTree({**trees, "scripts/x.sh": said, row_table.LEGS_TABLE: pe})
+    for some in (every_form(built), [f for _, f, _ in forms(built, None, {
+            f"{r}/src/lib.rs": Change(frozenset(), frozenset({1})) for r in homes}, pe).part()]):
+        # Red if the forms of the tier, or a landing's, are held to a lint no lane asks for, or spared one.
+        assert {(f.root, f.verb) for f in some} == {(r, "clippy" if r in lints else "check") for r in homes}, some
+    assert ("x",) in {f.tokens for f in every_form(built)}
+    # Red if a tree whose lints were not read asks less than a lane does.
+    unlinted = MemoryTree(trees)
+    assert linted(unlinted, lane_graph.workspaces(unlinted)) == set(homes)
+    ours = GitTree(Path(__file__).resolve().parents[2], "HEAD")
+    # Red if a script of this tree says its lint in a way the reader does not follow.
+    lints = linted(ours, lane_graph.workspaces(ours))
+    assert {"", "crates/wz-fuzz", "deploy/host-slot-node"} <= lints and "conformance/patch-control" not in lints, lints
     with tempfile.TemporaryDirectory(prefix="wz-leg-forms-") as work:
         spaces = lane_graph.workspaces(before)
         key = spaces["w"].find("engine")[0]
@@ -2283,6 +2438,26 @@ def selftest() -> None:
         with contextlib.redirect_stdout(io.StringIO()):
             assert land_judge(repo.root, f"{tip}..{tip}", LAND_FIRST, run_of({}, 9)) == 0
 
+    # More units than a command line takes reach the plan, by a program the kernel starts with the words. Red if they are
+    # handed over as they are, if one is lost, or if few are packed, which a plan of an older commit cannot read.
+    crowd_units = [{"name": f"{FORM_UNIT}:p{n}.0a1b2c3d", "argv": ["x"], "inputs": [f"w/p{n % 90}/src/{f}.rs" for f in range(300)]}
+                   for n in range(500)]
+    plain_bytes = sum(len(json.dumps(u, sort_keys=True)) + 1 for u in crowd_units)
+    for many_units in (crowd_units, crowd_units[:1], [{**crowd_units[0], "inputs": [f"{n}.rs" for n in range(20000)]}]):
+        words = unit_words(many_units)
+        ran = subprocess.run([sys.executable, "-c", "import sys; print(len(sys.argv) - 1)", *words], capture_output=True, text=True,
+                             check=False)
+        assert (ran.returncode, ran.stdout) == (0, f"{len(words)}\n") and plan_units(words) == many_units, (len(words), ran)
+    assert plain_bytes > 2 << 20 and unit_words(crowd_units[:3]) == [json.dumps(u, sort_keys=True) for u in crowd_units[:3]], plain_bytes
+    packed = unit_words(crowd_units)
+    for broken in (packed[0][:-9], PACKED + "?", PACKED + "bm9uZQ==", PACKED + base64.b64encode(lzma.compress(b'[{"name": "x"}]', preset=PRESET)).decode(), '{"name": "x"}'):
+        try:
+            plan_units([broken])
+        except ValueError:
+            continue
+        raise AssertionError(f"{broken[:40]!r} was read as units")
+    del crowd_units, many_units, words, packed
+
     # Ranked: the plain builds of the changed packages first, then by the conditions each was the
     # first to answer, across workspaces; equal counts keep the order they were taken in. Red if a
     # workspace's forms are kept together ahead of another's that answer more.
@@ -2298,7 +2473,8 @@ def selftest() -> None:
     assert x2 in [form for _, form, _ in full.part(first=LAND_FIRST)] and len(full.part(first=LAND_FIRST)) == LAND_FIRST
     many = {Condition("w", False, frozenset({("id", str(n))})) for n in range(3)}
     one = Condition("w", False, frozenset({("id", "one")}))
-    assert cover(many | {one}, {x1: many, x2: {one}}, [], {one}) == [(x2, 1), (x1, 3)]
+    at = {c: n for n, c in enumerate([*many, one])}
+    assert cover(bits(at, at), {x1: bits(many, at), x2: bits({one}, at)}, [], bits({one}, at)) == [(x2, 1), (x1, 3)]
     cut = Report([(p1, 0), (x1, 4), (y1, 3)], {}, set(), [], {}, [], 9)
     assert [r for r, _, _ in cut.part(first=2)] == [1, 2] and [r for r, _, _ in cut.part(after=2)] == [3]
     # A cut holds whatever stands past it, and names the forms of moved places it leaves out. Red if
@@ -2311,7 +2487,6 @@ def selftest() -> None:
     assert not any("# CUT " in x for x in short.lines(first=3) + short.lines()), short.lines(first=3)
     assert cut.part(after=3) == [] and cut.lines(after=3)[0].endswith(", none past the cut"), cut.lines(after=3)
     assert cut.lines(first=2)[0].endswith(", ranks 1 to 2 shown") and cut.lines()[0].endswith("3 of 9 form(s)")
-    import shape_runner  # noqa: PLC0415 -- read only where units are printed
 
     # A form's unit: its id is a row's unit of deploy/red-lanes.json, its argv the runner's around the
     # form's cargo words, and a form's environment words reach the runner.
@@ -2339,6 +2514,15 @@ def selftest() -> None:
             assert SLOT_GB_ENV in str(err)
     assert locked.unit_id() != Form("w", "", "engine", ("team",)).unit_id()
     assert first_error("warning: x\nerror: could not compile `engine`\n") == "error: could not compile `engine`"
+    said_last = f"{shape_runner.FIRST_SAID}error[E0425]: no `x` --> a:1:2"
+    short = Ran(1, {"u": {"exit": 1, "tail": ["error: could not compile `w`", said_last]}, "v": {"exit": 1}}, {})
+    # Red if a unit whose output bx did not cut, and so wrote no file of, says no error: its red would be no verdict.
+    assert error_of("v", short) == "" and error_of("u", short) == "error[E0425]: no `x` --> a:1:2"
+    # Red if the file a first run left, over the unit's inputs alone, speaks for the run that judged it.
+    assert error_of("u", short._replace(logs={"h-u.log": "error: a\n"})) == "error[E0425]: no `x` --> a:1:2"
+    # Red if a unit whose runner said none, as one ended for its memory, has no error where its output holds one.
+    cut = short._replace(results={"u": {"exit": 1, "tail": ["error: b"]}})
+    assert (error_of("u", cut), error_of("u", cut._replace(logs={"h-u.log": "error: a\n"}))) == ("error: b", "error: a")
     assert first_error("PASS\n") == "" and plan_units([json.dumps(locked_unit)]) == [locked_unit]
     # The patterns: the highest directory given whole, a file beside one that is not, the names alone
     # of a directory, a submodule. Red if a directory with a path left out is given whole, if one
@@ -2457,8 +2641,9 @@ def selftest() -> None:
     # The forms that answer more come first, and the fewest tokens among equals.
     a, b, c = (Condition("d", False, frozenset({("id", x)})) for x in "abc")
     one, two, three = (Form("w", "k", "p", t) for t in (("x",), ("x", "y"), ("z",)))
-    assert cover({a, b, c}, {one: {a}, two: {a, b}, three: {c}}, []) == [(two, 2), (three, 1)]
-    assert cover({a}, {two: {a}, one: {a}}, []) == [(one, 1)]
+    at = {c: n for n, c in enumerate((a, b, c))}
+    assert cover(bits(at, at), {one: bits({a}, at), two: bits({a, b}, at), three: bits({c}, at)}, []) == [(two, 2), (three, 1)]
+    assert cover(bits({a}, at), {two: bits({a}, at), one: bits({a}, at)}, []) == [(one, 1)]
     # A predicate an unknown atom decides is unknown, and one it does not is not.
     atoms = {"t": True, "f": False}.get
     assert truth(("any", (("id", "t"), ("id", "u"))), lambda n, v: atoms(n)) is True

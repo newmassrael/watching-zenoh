@@ -9,6 +9,8 @@
 //! with `key-matching-listener`: one without it refuses such a listener, the capability absent
 //! from the build (`tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built`).
 
+#[cfg(feature = "key-matching-listener")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -126,6 +128,163 @@ fn a_put_reaches_the_sessions_own_subscribers_by_destination_and_origin() {
     });
 }
 
+/// A session with no link up still hands its own puts and deletes to its own subscribers inside the
+/// call: each arrives with its key whole, whether the put named it whole or by a declaration, with
+/// its payload, and as the kind it was made. A put for the session alone does whatever
+/// `send-without-link` says, and one for the peers as well where it says `accept`, as zenoh's does
+/// (`zenoh/src/api/session.rs` @ `let has_local_callbacks = !callbacks.is_empty();`); `refuse` is
+/// `tests::step`'s (`a_put_with_no_transport_answers_the_link_lost_under_one_take`). The subscriber
+/// that admits only a peer's put hears none of them. The CONTROL is the put for the peers alone,
+/// which nobody hears. Turned red by a put that asks for a link before its own subscribers, by a
+/// loopback leg that hands a declared key as anything but its text, or by one that hands every
+/// sample as a put.
+#[test]
+fn with_no_link_up_a_put_and_a_delete_reach_the_sessions_own_subscribers() {
+    use wz_capi_port::SessionApi;
+    use wz_session_core::policy::SendWithoutLink;
+
+    let both = [Locality::SessionLocal, Locality::Any];
+    for (without_link, destinations) in [
+        (SendWithoutLink::Accept, &both[..]),
+        (SendWithoutLink::Refuse, &both[..1]),
+    ] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let config = sim.config().with(|config| crate::CoopConfig {
+                redial_ms: core::num::NonZeroU64::new(50),
+                open_timeout_ms: 300,
+                ..config
+            });
+            let mut policy = super::delivering_locally(&config);
+            policy
+                .select_send_without_link(without_link)
+                .expect("the test build's domain holds every value");
+            let engine = sim.open_ip_under(config, policy);
+            router.send(Command::Close);
+            drop(router);
+            sim.reads_until(&engine, "the link to be lost", || engine.faces_up() == 0);
+            let heard = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+            for (origin, name) in [(Locality::Any, "any"), (Locality::Remote, "peers")] {
+                let into = heard.clone();
+                engine
+                    .declare_entity_on_wire(
+                        "demo/alone/**",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            origin,
+                            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                                into.lock().push((
+                                    name,
+                                    sample.keyexpr.to_owned(),
+                                    sample.kind,
+                                    sample.payload.to_vec(),
+                                ));
+                            }),
+                        ),
+                    )
+                    .expect("a session with ids left declares");
+            }
+            let hold = engine
+                .acquire_keyexpr("demo/alone/k")
+                .expect("a session with ids left declares");
+            let named =
+                WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+            for wire in [WireKey::literal(), named] {
+                for (made, payload) in [
+                    (PublishOptions::put(), &b"v"[..]),
+                    (PublishOptions::del(), &b""[..]),
+                ] {
+                    let kind = made.kind;
+                    for destination in destinations {
+                        let opts = made.clone().with_locality(*destination);
+                        let at = format!(
+                            "seed {seed:#x}, {without_link:?}: {kind:?} to {destination:?}"
+                        );
+                        assert!(
+                            engine
+                                .publish_on_wire_all("demo/alone/k", &wire, payload, &opts)
+                                .is_ok(),
+                            "{at}"
+                        );
+                        assert_eq!(
+                            core::mem::take(&mut *heard.lock()),
+                            [("any", "demo/alone/k".to_owned(), kind, payload.to_vec())],
+                            "{at}"
+                        );
+                    }
+                }
+                let _ = engine.publish_on_wire_all(
+                    "demo/alone/k",
+                    &wire,
+                    b"v",
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                );
+                assert!(heard.lock().is_empty(), "CONTROL: for the peers");
+            }
+            hold.release(&*engine);
+        });
+    }
+}
+
+/// A put that still names its key by a declaration its last holder let go of is heard by the key's
+/// text: the session's own subscriber is handed it as before, and the router, which holds that
+/// declaration no more, is sent the key whole, as zenoh's put hands its own subscribers what it
+/// matched by the key's text (`zenoh/src/api/session.rs` @
+/// `let has_local_callbacks = !callbacks.is_empty();`). The CONTROL is the put before the
+/// declaration went. Turned red by a declaration whose row stays once its last holder let go of it
+/// (`give_back_hold`), which a put then names to a router told that it went.
+#[test]
+fn a_put_named_by_a_declaration_let_go_of_is_heard_by_its_text() {
+    use wz_capi_port::SessionApi;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_delivering();
+        let (_, own) = subscribe(&engine, "demo/gone/*", Locality::SessionLocal);
+        let hold = engine
+            .acquire_keyexpr("demo/gone/k")
+            .expect("a session with ids left declares");
+        let id = crate::tests::held_mapping(&hold);
+        let named = WireKey::aliased(id, None).at_row(hold.row());
+        let put = |payload: &[u8]| {
+            engine
+                .publish_on_wire_all("demo/gone/k", &named, payload, &PublishOptions::put())
+                .expect("a put its link takes")
+        };
+        put(b"held");
+        hold.release(&*engine);
+        sim.reads_until(&engine, "the router to be told it went", || {
+            router.seen(|s| s.undeclared_keyexprs.len()) == 1
+        });
+        put(b"gone");
+        assert_eq!(
+            own.load(Ordering::SeqCst),
+            2,
+            "the session's own hears both"
+        );
+        engine
+            .publish_on_wire_all(
+                "demo/gone/end",
+                &WireKey::literal(),
+                b"end",
+                &PublishOptions::put(),
+            )
+            .expect("a put its link takes");
+        sim.reads_until(&engine, "the router to hear the put after the two", || {
+            router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/gone/end"))
+        });
+        let whole = |key: &str| (0, Some(key.to_owned()));
+        assert_eq!(
+            router.seen(|s| s.push_keys.clone()),
+            [(id, None), whole("demo/gone/k"), whole("demo/gone/end")],
+            "CONTROL: named by the declaration while it stood, and whole once it went"
+        );
+    });
+}
+
 /// A put lends the session's own subscribers its key, its payload and its options: the put
 /// allocates nothing whether a subscriber of the session hears it or none does, to the session
 /// alone and to the session and its peers. A subscriber that keeps the sample copies it itself,
@@ -223,59 +382,7 @@ fn with_the_policy_off_a_put_reaches_no_subscriber_of_the_session() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own() {
-    each_seed(|seed| {
-        let sim = Sim::new(seed);
-        let router = sim.stand_in(CatchAll::None);
-        let engine = sim.open_ip(sim.config());
-        let matched = Arc::new(Mutex::new(Vec::new()));
-        let into = matched.clone();
-        engine
-            .declare_matching_listener(
-                FilterPlane::Subscribers,
-                "demo/l/x",
-                wz_capi_port::MatchingSink::shared(move |matching| {
-                    into.lock().unwrap().push(matching)
-                }),
-                true,
-            )
-            .expect("a session with rows left declares");
-        let filter = engine
-            .declare_write_filter(
-                FilterPlane::Subscribers,
-                "demo/l/x",
-                &WireKey::literal(),
-                Some(InterestAsk {
-                    mapping_id: 0,
-                    suffix: Some("demo/l/x"),
-                    aggregate: false,
-                }),
-                Locality::Any,
-                None,
-            )
-            .expect("a session with ids left declares")
-            .id;
-        sim.reads_until(&engine, "the router to see the Interest", || {
-            router.seen(|s| s.interests) >= 1
-        });
-
-        let (_, _) = subscribe(&engine, "demo/l/**", Locality::Any);
-        assert!(
-            matched.lock().unwrap().is_empty(),
-            "a listener counting the session's own is told no match"
-        );
-        assert!(
-            engine.write_filter_active(filter),
-            "a filter counting the session's own is opened by none of them"
-        );
-        let params = PublishOptions::put()
-            .plain_put_params()
-            .expect("a plain put");
-        assert_eq!(
-            engine.put_plain_filtered(filter, b"v", &params),
-            FilteredPut::Suppressed,
-            "a plain put nothing the filter counts wants is held back"
-        );
-    });
+    each_seed(super::plain_put::counts_none_of_the_sessions_own);
 }
 
 /// Each matching listener owed a verdict is told it once, by the one hand-out, one pin at a time:
@@ -333,6 +440,155 @@ fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
             0,
             "the verdicts' walk hands the subscriber nothing"
         );
+    });
+}
+
+/// A verdict that moves while a matching listener's callback runs is told it once that call
+/// returned, never inside it, and as the declarations leave it then: a subscriber of the session's
+/// own that comes inside the call and stays is told after it, and one that comes and goes inside it
+/// is told not at all, as zenoh's listener is called where the status it reads by then differs from
+/// the last it was told (`zenoh/src/api/session.rs` @ `if *current != status_value {`). Turned red
+/// by a hand-out that begins a call on a row whose call runs, one that leaves a verdict owed
+/// inside a call untold, or one that tells every flip.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_verdict_moved_inside_a_matching_listeners_call_is_told_after_it() {
+    for (stays, told) in [(false, &[true, false][..]), (true, &[true, false, true])] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_delivering();
+            let running = Arc::new(AtomicUsize::new(0));
+            let overlaps = Arc::new(AtomicUsize::new(0));
+            let log = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+            let sink = {
+                let (engine, running) = (engine.clone(), running.clone());
+                let (overlaps, log) = (overlaps.clone(), log.clone());
+                wz_capi_port::MatchingSink::shared(move |matching| {
+                    if running.fetch_add(1, Ordering::SeqCst) != 0 {
+                        overlaps.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let nth = {
+                        let mut log = log.lock();
+                        log.push(matching);
+                        log.len()
+                    };
+                    // The first subscriber went: another comes before this call returns.
+                    if nth == 2 {
+                        let (id, _) = subscribe(&engine, "demo/l/m", Locality::Any);
+                        if !stays {
+                            engine.undeclare_entity(id);
+                        }
+                    }
+                    running.fetch_sub(1, Ordering::SeqCst);
+                })
+            };
+            let listener = engine
+                .declare_matching_listener(FilterPlane::Subscribers, "demo/l/m", sink, true)
+                .expect("a session with rows left declares");
+            let (first, _) = subscribe(&engine, "demo/l/m", Locality::Any);
+            engine.undeclare_entity(first);
+            assert_eq!(*log.lock(), told, "seed {seed:#x}, stays: {stays}");
+            assert_eq!(
+                overlaps.load(Ordering::SeqCst),
+                0,
+                "no call was made inside another"
+            );
+            // The sink holds the session, which the listener's going lets go of.
+            engine.undeclare_matching_listener(listener);
+        });
+    }
+}
+
+/// A matching listener is told the one verdict of all the subscribers on its key: a second one's
+/// coming and the first's going while the second stays tell it nothing, and the last's going tells
+/// it the end. Undeclared while its key matches, it is let go of by that call and told nothing of
+/// the subscriber's going after it; a second undeclaration of it lets go of nothing. Turned red by a
+/// listener told of each subscriber, or a row left behind its undeclaration.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_matching_listener_is_told_the_union_and_nothing_once_it_is_undeclared() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let log = Arc::new(wz_host_sync::Mutex::new(Vec::new()));
+        let held = Arc::downgrade(&log);
+        let into = log.clone();
+        let listener = engine
+            .declare_matching_listener(
+                FilterPlane::Subscribers,
+                "demo/l/u",
+                wz_capi_port::MatchingSink::shared(move |matching| into.lock().push(matching)),
+                true,
+            )
+            .expect("a session with rows left declares");
+        let (first, _) = subscribe(&engine, "demo/l/u", Locality::Any);
+        let (second, _) = subscribe(&engine, "demo/l/*", Locality::Any);
+        engine.undeclare_entity(first);
+        assert_eq!(*log.lock(), [true], "the second still matches");
+        engine.undeclare_entity(second);
+        assert_eq!(*log.lock(), [true, false], "the last went");
+
+        let (last, _) = subscribe(&engine, "demo/l/u", Locality::Any);
+        assert_eq!(*log.lock(), [true, false, true]);
+        assert_eq!(held.strong_count(), 2, "CONTROL: its callback is held");
+        engine.undeclare_matching_listener(listener);
+        assert_eq!(held.strong_count(), 1, "let go of by the undeclaration");
+        engine.undeclare_entity(last);
+        assert_eq!(
+            *log.lock(),
+            [true, false, true],
+            "an undeclared listener is told nothing"
+        );
+        engine.undeclare_matching_listener(listener);
+        assert_eq!(held.strong_count(), 1, "nothing is let go of twice");
+    });
+}
+
+/// A matching listener undeclared from inside another listener's call is let go of by that
+/// undeclaration, as no call of its own holds it: only a listener whose call runs is let go of as
+/// the call returns (`tests::closure_drops`). Turned red by an undeclaration made inside a delivery
+/// that leaves every callback to the delivery's end.
+#[cfg(feature = "key-matching-listener")]
+#[test]
+fn a_listener_no_call_holds_is_let_go_of_at_once_inside_anothers_call() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        let listen = |key: &str, sink| {
+            engine
+                .declare_matching_listener(FilterPlane::Subscribers, key, sink, true)
+                .expect("a session with rows left declares")
+        };
+        let token = Arc::new(());
+        let idle_held = Arc::downgrade(&token);
+        let idle = listen(
+            "demo/l/idle",
+            wz_capi_port::MatchingSink::shared(move |_: bool| {
+                let _ = &token;
+            }),
+        );
+        let let_go = Arc::new(AtomicBool::new(false));
+        let caller = {
+            let (engine, idle_held, let_go) = (engine.clone(), idle_held.clone(), let_go.clone());
+            wz_capi_port::MatchingSink::shared(move |matching: bool| {
+                if matching {
+                    engine.undeclare_matching_listener(idle);
+                    let_go.store(idle_held.upgrade().is_none(), Ordering::SeqCst);
+                }
+            })
+        };
+        assert!(idle_held.upgrade().is_some(), "CONTROL: held until then");
+        let calling = listen("demo/l/calls", caller);
+        let (_, _) = subscribe(&engine, "demo/l/calls", Locality::Any);
+        assert!(
+            let_go.load(Ordering::SeqCst),
+            "let go of before the undeclaration returned"
+        );
+        // The sink holds the session, which the listener's going lets go of.
+        engine.undeclare_matching_listener(calling);
     });
 }
 
@@ -1727,9 +1983,12 @@ fn a_filter_is_changed_under_one_hold_of_the_session() {
         );
         // Lifted, the filter holds no write back, so a bare put goes as its row's way says.
         assert!(engine.lift_write_filter(filter), "lifted");
-        let bare = wz_capi_port::FilteredWrite::Bare(crate::tests::facts_of(
-            wz_session_core::publish_options::QosLevels::of_plain(&params),
-        ));
+        let bare = wz_capi_port::FilteredWrite::Bare(
+            crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+                &params,
+            )),
+            wz_session_core::qos::OwnLevels::NONE,
+        );
         assert!(
             matches!(engine.put_as_door(filter, b"v", bare), FilteredPut::Sent(_)),
             "CONTROL: the plain way the row keeps"

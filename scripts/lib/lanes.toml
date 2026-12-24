@@ -165,8 +165,6 @@ fn = "layer_c1det_simulated_world_seeds"
 class = "D"
 tier = "postsubmit"
 cadence = "change"
-# It picks the world's test modules and draws its seeds from the table, which no command names.
-decl = ["docs/deterministic-tests/system-layer.tsv"]
 packages = [".:wz-capi-coop"]
 
 [[lane]]
@@ -1705,6 +1703,14 @@ tier = "postsubmit"
 cadence = "nightly"
 cadence_reason = "its job, ci.yml interop, ran 193 and 114 min in the CI nights 48318019751 and 48433023537 (timeout 240), past the 60 min a change run's job may take"
 reason = "its hosted job (interop) provisions what it runs against on the machine, which the key does not hold"
+
+[[lane]]
+id = "E19"
+fn = "layer_e19_zenoh_on_the_cooperative_engine"
+class = "E"
+tier = "postsubmit"
+cadence = "change"
+reason = "its sessions meet over the host's loopback and a multicast group on it, which the key does not hold"
 
 [[lane]]
 id = "F"

@@ -354,11 +354,13 @@ fn a_key_past_the_bound_is_refused_at_the_key_before_a_set_a_table_or_a_close() 
 /// A publisher's set is kept by its write filter's record and every write of it goes by it: once the
 /// router declares a subscriber, which opens both filters, the publisher limited to a port's slot sends
 /// the dial role's face nothing and the one limited to slot 0, which writes after it, reaches the
-/// router; on a session whose policy is off the request is refused by name and nothing is left
+/// router. The router counts the Pushes it is sent and not the samples it hears: a publisher's key
+/// is declared on its set alone, so a Push that left it names an id the router resolves to no key.
+/// On a session whose policy is off the request is refused by name and nothing is left
 /// declared. Each write states options, which a publisher whose filter keeps no plain way needs to
 /// be sent at all. Turned red by a request whose set is dropped on
 /// the way (`Session::declare_row`), a record that keeps none
-/// (`SessionTables::declare_entity_on`) or a write that does not read it (`link_sets::of_put`).
+/// (`SessionTables::declare_entity_on`) or a write that does not read it (`statements::of_put`).
 #[cfg(all(feature = "push", feature = "link-sets"))]
 #[test]
 fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
@@ -397,8 +399,9 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
             "the publisher on slot 0 to reach the router",
             || router.seen(|s| s.samples.iter().any(|(_, v)| v == b"here")),
         );
-        assert!(
-            router.seen(|s| s.samples.iter().all(|(_, v)| v != b"away")),
+        assert_eq!(
+            router.seen(|s| s.push_keys.len()),
+            1,
             "the publisher on a port's slot sends the dial role's face nothing"
         );
     });
@@ -940,7 +943,7 @@ fn bare_put(
         engine,
         filter,
         payload,
-        wz_capi_port::FilteredWrite::Bare(facts),
+        wz_capi_port::FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::NONE),
     )
 }
 
@@ -2222,10 +2225,10 @@ fn a_limited_liveliness_get_is_refused_by_name() {
                     ..wz_capi_port::GetOrder::plain(
                         "demo/links/**",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Tokens {
-                            timeout_ms: 0,
-                            told: wz_session_core::reply_sink::DeadlineTold::Reply,
-                        },
+                        wz_capi_port::GetOf::tokens(
+                            0,
+                            wz_session_core::reply_sink::DeadlineTold::Reply
+                        ),
                     )
                 },
                 None,

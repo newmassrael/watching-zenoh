@@ -1,0 +1,16 @@
+title = "a repeat's parts are read straight into its sample, and a length of two bytes where it lies"
+design = "docs/size/steps/rx-session.md"
+section = "2.23"
+status = "branch"
+branch = "rxs-len-1224"
+change = "I9a4721292d3c96f15071e8998bbf47efdda5fa7c"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on the two receives still lost by instructions with threads, both of 1,024 B, at c8a180b6e1a: a payload
+# 3,736 where the reference takes 3,715, and with a time 4,087 (3,998). Estimated at 40 a message of 128 B or more. And on what rxs-V2
+# added to a time and an encoding: 21 and 19 a message by its cells (16 of each is 329 and 297, less 7 a
+# receive), which the check of a header known since it was kept and the copy of the parts by a value of their
+# own are read to be. Not measured yet.
+deletes = ["the call of the general reader for a repeat's length of two bytes", "Repeat, the value a repeat's parts were copied by", "the check of a kept header at each repeat"]
+after = ["rxs-V2"]

@@ -292,6 +292,40 @@ pub(super) fn refused_of_query(
     Ok(())
 }
 
+/// What this engine refuses of the node a snapshot of the tokens is addressed to, by name: any
+/// node in a build without `get-to-peer`, or where the session cannot ask one node's link alone
+/// (`asks_one` false).
+#[cfg(feature = "liveliness-get")]
+pub(super) fn refused_of_snapshot(
+    node: Option<&wz_session_core::session_zid::SessionZid>,
+    asks_one: bool,
+) -> Result<(), StatementNotHonoured> {
+    if cfg!(feature = "get-to-peer") && asks_one {
+        return Ok(());
+    }
+    StatementNotHonoured::of_tokens(node)
+}
+
+/// A snapshot's node is refused where the build addresses no get, or the session asks no link
+/// apart, and a snapshot of every link never is. Turned red by a node let through where it would be
+/// dropped (`refused_of_snapshot`), or refused where the build asks it.
+#[cfg(all(test, feature = "liveliness-get"))]
+#[test]
+fn a_snapshots_node_is_refused_where_no_link_is_asked_apart() {
+    let node = wz_session_core::session_zid::SessionZid::from([0xc3, 0x01]);
+    let refused = Err(StatementNotHonoured::TargetPeer);
+    let honoured = if cfg!(feature = "get-to-peer") {
+        Ok(())
+    } else {
+        refused
+    };
+    assert_eq!(refused_of_snapshot(Some(&node), true), honoured);
+    assert_eq!(refused_of_snapshot(Some(&node), false), refused);
+    for asks_one in [false, true] {
+        assert_eq!(refused_of_snapshot(None, asks_one), Ok(()));
+    }
+}
+
 #[cfg(all(test, feature = "link-sets"))]
 mod tests {
     use super::*;

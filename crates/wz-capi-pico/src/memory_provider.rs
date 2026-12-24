@@ -284,6 +284,12 @@ impl ArenaMemory for Area {
         !self.is_provided() && self.own.reserves_zeroed()
     }
 
+    /// What a program provides is asked once for each session, for the bytes its config came to.
+    #[cfg(wz_open_ahead)]
+    fn takes_ahead(&self) -> bool {
+        !self.is_provided() && self.own.takes_ahead()
+    }
+
     /// A program that provides the memory holds every byte of a session in it, so each link's
     /// queues lie in the arena with the rows of its table; else they are the library's own
     /// memory's to give.

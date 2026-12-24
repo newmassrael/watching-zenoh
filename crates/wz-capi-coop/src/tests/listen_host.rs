@@ -33,15 +33,18 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
-use super::host_guard::{until, STALL};
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
 use super::open_with_under;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
+use wz_host_test_support::stall::until;
 #[cfg(wz_leaders)]
 use wz_session_core::policy::ConcurrentReads;
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
 use wz_session_core::policy::SessionPolicy;
+
+/// How long a wait of this file's own may last before the run is called stalled.
+const STALL: Duration = Duration::from_secs(20);
 
 /// A session whose read task is running, closed when it is let go of: a test's session is stepped
 /// by a thread of its own, and one never closed would keep its port and its task.
@@ -1193,7 +1196,7 @@ fn the_one_reader_holds_no_lock_before_the_next_receive() {
 /// whole run, and sits in it once the step the run ended in is done. A callback holds that step
 /// while one thread stops the task and another starts it. CONTROL: the run begun waits for the
 /// seat before the callback returns. The stop returns, and a put made after is heard, on a thread
-/// that is not the first run's. Turned red, as a stall, by a task that reads on past its run
+/// that is not the first run's. Kept waiting for ever by a task that reads on past its run
 /// (`ReaderBody::run`), or by a stand-up that tells no waiting reader (`Seated::drop`).
 #[cfg(all(
     wz_leaders,
@@ -3514,20 +3517,10 @@ fn holding_an_ended_place_beside<'s>(
     until("every face to be told what the session holds", || {
         listener.no_replay_under_way()
     });
-    let (ended, ends) = std::sync::mpsc::channel();
-    let (look, looks) = std::sync::mpsc::channel::<()>();
-    listener.takes.before_ended_look.set(Box::new(move || {
-        let _ = ended.send(());
-        let _ = looks.recv();
-    }));
+    let look = super::ended_look::hold_the_ended_look(&listener.takes);
     end();
-    ends.recv_timeout(STALL)
-        .expect("the read steps the end of the face's link");
-    holding_place_beside(scope, listener, at, || {
-        beside(&|| {
-            let _ = look.send(());
-        });
-    })
+    look.ended();
+    holding_place_beside(scope, listener, at, || beside(&|| look.goes_on()))
 }
 
 /// A declaration's leg to one face is written while another face's send place is held: the

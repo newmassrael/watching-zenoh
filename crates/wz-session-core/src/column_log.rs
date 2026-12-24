@@ -808,6 +808,29 @@ mod tests {
         assert_eq!(log.len(), 1);
     }
 
+    /// A release leaves the bytes of every row still held where they were written, so what it costs
+    /// does not follow how much the log holds. Turned red by a log whose release copies or shifts
+    /// the rows behind the one released.
+    #[test]
+    fn a_release_moves_no_row_still_held() {
+        let mut log = ColumnLog::new(KINDS);
+        for i in 0..(3 * CHUNK_ITEMS as u64) {
+            log.push_back(rising(i));
+        }
+        let places = |log: &ColumnLog<4>| -> Vec<_> {
+            log.chunks
+                .iter()
+                .map(|c| (c.start, c.bytes.as_ptr()))
+                .collect()
+        };
+        let placed = places(&log);
+        assert!(placed.len() > 1, "CONTROL: rows in more than one chunk");
+        while log.pop_front().is_some() {
+            let held = places(&log);
+            assert_eq!(held, placed[placed.len() - held.len()..]);
+        }
+    }
+
     #[test]
     fn partition_point_bisects_on_a_column() {
         let mut log = ColumnLog::new(KINDS);

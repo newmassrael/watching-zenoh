@@ -638,6 +638,14 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         on_flow!(self, flow => flow.read_on())
     }
 
+    fn leave_lent(&self) -> bool {
+        on_flow!(self, flow => flow.leave_lent())
+    }
+
+    fn let_go_lent(&self) {
+        on_flow!(self, flow => flow.let_go_lent())
+    }
+
     #[cfg(feature = "transport-lowlatency")]
     fn lean_framing(&self) {
         on_flow!(self, flow => flow.lean_framing())

@@ -502,6 +502,10 @@ path = "docs/size/steps/declare-walks.md"
 about = "DW: a declaration's two repeated readings, a kind's rows counted under its bound and a checked key's text read three times (diet steps)"
 
 [[document]]
+path = "docs/size/steps/encoding-in-place.md"
+about = "an encoding's name found at its place in the table and a short schema kept in the encoding's own words; structural replacement EN"
+
+[[document]]
 path = "docs/size/steps/codec-one-form.md"
 about = "one form a message: the writer reads the record, the reader hands the record, a reply is a publication"
 
@@ -928,6 +932,10 @@ about = "Replacement RX: the wait of a received message's read against the refer
 [[document]]
 path = "docs/size/steps/tx-sys.md"
 about = "Replacement TX-sys: the sending thread's kernel calls a message against the reference's and zenoh-pico's"
+
+[[document]]
+path = "docs/size/steps/turn-work.md"
+about = "ST-RX3: a turn of the read runs only what has work, told by one word a row (replacement ST-RX3)"
 
 [[document]]
 path = "docs/size/steps/look-by-events.md"

@@ -4205,7 +4205,7 @@ mod arena_key_tests {
 }
 
 // The one test of a key's hold across threads, apart from the unit tests above: a thread of the
-// host is its subject (docs/deterministic-tests/system-layer.tsv).
+// host is its subject.
 #[cfg(all(test, feature = "peer", feature = "multi-thread"))]
 #[cfg(feature = "link-tcp")]
 mod arena_key_thread_tests {

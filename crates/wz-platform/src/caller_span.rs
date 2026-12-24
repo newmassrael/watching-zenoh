@@ -97,33 +97,36 @@ mod tests {
     /// carries nothing, which the facade's tests of an open and a close hold as their control.
     #[test]
     fn a_task_and_a_thread_run_in_the_span_taken_before_they_cross() {
-        let dispatch = tracing::Dispatch::new(tracing_subscriber::registry());
-        tracing::dispatcher::with_default(&dispatch, || {
-            let caller = tracing::info_span!("caller");
-            assert!(caller.id().is_some(), "the subscriber gives spans ids");
-            let taken = caller.in_scope(CallerSpan::current);
-            assert_eq!(
-                tracing::Span::current().id(),
-                None,
-                "the span was left before the crossings"
-            );
-            let polled = poll_once(taken.clone().carry(async { tracing::Span::current().id() }));
-            assert_eq!(
-                polled,
-                Poll::Ready(caller.id()),
-                "the task is polled in the span"
-            );
-            let on_thread = std::thread::scope(|scope| {
-                scope
-                    .spawn(|| {
-                        tracing::dispatcher::with_default(&dispatch, || {
-                            taken.in_scope(|| tracing::Span::current().id())
+        // A run of the checker's holds one thread at a time, so the two are never beside each other.
+        wz_host_sync::model::check(|| {
+            let dispatch = tracing::Dispatch::new(tracing_subscriber::registry());
+            tracing::dispatcher::with_default(&dispatch, || {
+                let caller = tracing::info_span!("caller");
+                assert!(caller.id().is_some(), "the subscriber gives spans ids");
+                let taken = caller.in_scope(CallerSpan::current);
+                assert_eq!(
+                    tracing::Span::current().id(),
+                    None,
+                    "the span was left before the crossings"
+                );
+                let polled =
+                    poll_once(taken.clone().carry(async { tracing::Span::current().id() }));
+                assert_eq!(
+                    polled,
+                    Poll::Ready(caller.id()),
+                    "the task is polled in the span"
+                );
+                let on_thread = wz_host_sync::model::scope(|scope| {
+                    scope
+                        .spawn(|| {
+                            tracing::dispatcher::with_default(&dispatch, || {
+                                taken.in_scope(|| tracing::Span::current().id())
+                            })
                         })
-                    })
-                    .join()
-                    .expect("the thread ends")
+                        .join()
+                });
+                assert_eq!(on_thread, caller.id(), "the thread runs in the span");
             });
-            assert_eq!(on_thread, caller.id(), "the thread runs in the span");
         });
     }
 }

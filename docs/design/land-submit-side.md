@@ -13,7 +13,7 @@ the work; cost is not the measure, the lasting structure is.
 | # | Step | What runs here | Cost | Done again by the integrator |
 |---|---|---|---|---|
 | 1 | dirty tree refused, `git fetch origin main` | git | seconds | no |
-| 2 | `land_preflight.py --check` | `bx --land-queue --json`; git's merges of the item onto main's tip and the open items ahead, in scratch objects; gate 0m's judgment of the item's own merges, each of which a clone makes again once | seconds; 41.6 s for an item of 10 merges, 5 of them with generated files to derive, at its first reading (32 CPUs, load 9 to 20, 2026-12-13); reads git objects, builds nothing | the integrator makes the merge itself and its pre-push hook judges gate 0m: the preflight predicts what the integrator decides |
+| 2 | `land_preflight.py --check` | `bx --land-queue --json`; git's merges of the item onto main's tip and the open items ahead, in scratch objects; the pre-push hook's gates and `TIP_GATES` on the first of them, in a checkout of it (section 8) | seconds; 41.6 s for an item of 10 merges, 5 of them with generated files to derive, at its first reading (32 CPUs, load 9 to 20, 2026-12-13); reads git objects, builds nothing | the integrator makes the merge itself and its pre-push hook judges gate 0m: the preflight predicts what the integrator decides |
 | 3 | `round_descriptor.py write` | reads the four prose files, writes the TOML, reads it back | under a second | the derive `file-round` reads it (`append --first`) |
 | 4 | `file-round.sh --check` | `round_descriptor.py append --check`, which runs `append-round.sh --check-only` once: `mnemosyne-cli query --list-sections` (0.29 s, 77 MB resident, measured on this tree), the home-path scan of the prose, and three gates of tools/wz-verify through `scripts/wz-verify.sh`: `upstream_citation_anchor_gate --prose`, `tree_citation_gate --prose`, `round_prose_shape --bullets` | the first gate builds tools/wz-verify in release into the worktree's own target directory, cold in a new worktree; on 2026-12-10 that rustc was killed for memory and the landing refused. The upstream gate reads the pinned upstream checkout where the machine has one | yes, all of it: the derive `file-round` runs `append-round.sh` on the candidate with the same impact resolution and the same gates before it appends |
 | 5 | `git commit` of the descriptor | pre-commit: schema pin, identity, the home-path delta of the staged blob, removed-module callers, `runci_plan.py --check --tree ':'` (passes untouched with no plan input staged), and `validate_once.py`; commit-msg | the new file changes the checkout, so `validate_once` misses its key and runs `mnemosyne-cli validate-workspace` (19-69 s, its docstring) | the pre-push hook's SSOT gate validates the candidate |
@@ -148,10 +148,8 @@ A call that waits for a binary holds the lock of its key alone. What makes it ru
 with the call and never has the lock: a call that was killed left subshells that held it until their build ended,
 and every other call of the key waited (2026-12-24).
 
-The preflight (section 8) asks the store for the binary of gate 1g and never makes it here: on
-2026-12-11, at load 73, that build held two submissions for forty minutes. A missing binary is said
-and the gate is not run; where bx.toml declares `[actions.wz-verify]` the preflight has bx make it,
-waits for nothing, and the next submission finds it.
+The preflight (section 8) runs the gates of the hook and those the commit hook asks, and waits for a binary they
+lack. Only an item that changes tools/wz-verify, or the first one after such a landing, lacks it.
 
 ## 5. Each local step holds a memory budget
 
@@ -272,40 +270,40 @@ refused (it could not have been submitted either: the same queue takes the item)
 whose commit the clone could not fetch is named and not judged, since an item that landed between
 the two reads is such an item.
 
-**The hook's gates it can ask now** (`tip_gates`). The queue judges one candidate at a time, so a
-candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g, 1h, 1j and 1k read
-the item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
-refuses the item a gate refuses; each is the hook's own command, which the selftest holds. A range
-starts at the merge base with main, not at its tip, where what main gained since would read as what
-the item removes. Gate 1g reads the whole checkout, so it runs only for an item that moves what it
-judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record, a header waiting
-for its round) is what the integrator files on the candidate. A gate that could not judge is said
-and refuses nothing, since the integrator asks it again.
+**The hook's gates are asked of the merge the integrator would make** (`candidate`, `hook_gates`). The queue
+judges one candidate at a time, so a candidate the pre-push hook refuses costs every item behind it. The
+preflight makes git's merge of the item onto main's tip, as the integrator does and by the merge drivers main
+holds, in a checkout of its own that goes with the call, and runs the hook's gates there against main's tip,
+side by side. Which gates is read off the hook of that merge: each `# ─── gate` section is asked by itself, on
+the ref line the landing pushes, unless a line under its `grades:` says why not (`# preflight: no -- <why>`:
+0q and 0p judge the push and not the item, 1b and 1d what the filing writes on the candidate, 1l compiles). So a
+gate added to the hook is asked at the submission with no second list to write it in, and the selftest holds
+that each section is asked, sets up what the others read, or says why it is neither.
 
-Gate `arms`, the selftests of the gate modules and shell scripts an item changes, is no gate of the hook, so
-nothing asks it again before the landing. An item it did not judge is therefore refused, with why
-(`TipGate.must`), it is waited for to its end, and what it ran is said with its seconds. It reads the
-whole checkout, so it asks that the folder be the commit's; where it is not, the item is refused only for an
-arm the commits alone select (`changed_gate_selftests.py --range R --selected`). `land.sh` names the files it wrote itself
-(`--wrote`), which are its next commit's. Until 2026-12-24 it did not, and a submission with a round never ran
-an arm: 317 of 357 said so in a line beside a pass.
+What the item changes is the merge against main's tip, never a range from a commit of its history. An item that
+carries another has more than one merge base with main once that other landed by a merge of its own, and a range
+from either holds what the other side brought: on 2026-12-24 two items were refused for rows they had not
+touched. An item older than main read, the other way, what main gained since as what it removed. The merge has
+one such base, main's tip, whatever way the item came.
 
-**Gate 0m judges by the landing's scripts** (`landing_checkout`). The integrator makes each merge of the
-item again on the candidate, so by main's merge drivers. Run in the item's checkout it used the drivers
-the branch left main with: two merges whose lock an older driver had written without a dependency were
-git's own merge to that driver, passed before the item was submitted, and were refused on the candidate
-nine minutes into its landing (2026-12-24). So the gate runs in a checkout of its own that holds the
-scripts and bx.toml of git's merge of the item onto main, and links to the rest; and a merge the clone
-kept as passed is kept under the drivers' programs too (`merge_keeps_parents_gate.rule_of`).
+Until 2026-12-24 the preflight held a list of eight gates of its own, each run on the item's commit, in the
+folder where the gate read a whole tree. The hook had gained gates since that the list lacked (0, 0b, 0b2, 0c,
+0d, 0t, 0s, 0w, 1, 1i, 1m and 2), and an item was returned for one of them after its wait.
 
-**The preflight has an end** (`GATE_SECS`, `MERGE_SECS`). It predicts what the integrator decides, so
-a prediction that has not come costs an item's return at worst, and waiting for it costs every
-submission. The gates start before the queue is read and are ended, with what they started, a fixed
-time later; the merges likewise, since a merge driver may derive a file. What was ended is said in
-one line and refuses nothing. Three gates end by themselves and are waited for (`TipGate.waited`): 1j, the
-capability macros a profile turns on with no pending record, whose miss was charged to the next item
-that held a record; `model`, the feature models; and 0m, the item's own merges, whose miss is found after
-the candidate is derived and returns every item of it. Only an item ahead that changes a path the item changes is merged: one
+Gate `arms`, the selftests of the gate modules and shell scripts an item changes, and the others of `TIP_GATES`
+are no gates of the hook, so nothing asks them again before the landing. They are asked of the same merge, and
+what the arms ran is said with its seconds.
+
+**No answer is no pass.** A gate that could not judge the item, a merge that was not made or a size register
+that was not read is said as `NOT JUDGED`, and nothing is submitted. Each was a line beside a pass before: two
+items of 2026-12-24 were submitted unasked by the gates of tools/wz-verify, whose binary was not kept, and the
+hook refused both; the size register was given fifteen seconds and spent them in almost every submission, on a
+git call for each of its rows (`size_register_gate.Git.history` reads the history once now). A binary that is not
+kept is made, and its gates wait for it: bx is asked from the submitting clone (`WZ_VERIFY_ASK_IN`), which is given
+the merge's commit for it. The wait has an end, `ENDS_SECS`, which nothing reaches where the machine and the
+fleet answer; past it bx goes on, and the next submission finds the binary.
+
+Only an item ahead that changes a path the item changes is merged: one
 that changes none of them decides neither a conflict nor what is left. What paths do not show, a
 directory one item renames and another adds to, is the integrator's to say. On 2026-12-11, sixteen
 items ahead took 44 of the preflight's 47 seconds; eighteen take one of six.

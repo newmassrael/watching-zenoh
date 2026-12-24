@@ -135,6 +135,11 @@ link-history-gate = []
 # (`SessionApi::tell_entity_ahead`). The cooperative engine's `replay-cache` carries it out, and an engine without it answers that it does not. A
 # build without it holds none of it in the session's table of operations.
 replay-cache = ["wz-session-core/replay-cache"]
+# The one node a get of the liveliness tokens is asked of (`GetOf::Tokens::target_peer`), as a
+# query's record always names its own: turned on by an engine that asks one node's link alone and by
+# an ABI whose door names a node. A build without it holds no room for one in the order, and its
+# engines read none (`GetOf::tokens_node`).
+addressed-tokens = []
 
 [dependencies]
 # The lock, the mutex, the condition variable and the threads the port's state is held under and
@@ -162,6 +167,9 @@ wz-own = { path = "../wz-own" }
 # the kernel's functions, which an image links and a test binary does not: the platform's stand-ins
 # made of the test process's own `std` (`image-stand-in`).
 wz-platform = { path = "../wz-platform", default-features = false, features = ["image-stand-in"] }
+# The model checker (`model`): the cancellation token's lock and condition variable are its in a
+# test, which runs a cancel beside the drop it waits for under every schedule of the two.
+wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The tests state each statement a publish may make (`publish-statements`), its node's fallback to
 # its groups (`publish-fallback`) and a report of its sends (`link-report`), which the refusal of
 # an engine that honours none is read against; the library takes the session core without them. A
@@ -177,6 +185,7 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 
 # What each feature that no upstream has is for (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
+addressed-tokens = "use: A program that knows which node it asks learns what is alive there from that node's link, with no other node asked."
 replay-cache = "use: A publisher that answers a late subscriber with what it last sent has its engine tell it when the answer has gone out, so that its live samples follow."
 
 [lints]

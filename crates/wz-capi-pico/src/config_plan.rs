@@ -334,6 +334,23 @@ mod tests {
         );
     }
 
+    /// A plan asks no memory before it has read its config, whose block an open may take then: what
+    /// it states is all its open asks. Turned red by a plan that takes a session's block, which its
+    /// measure would not count.
+    #[cfg(wz_open_ahead)]
+    #[test]
+    fn a_plan_takes_no_block_before_its_config_is_read() {
+        use crate::session::open_ahead_tests::READS;
+        let mut cfg = ConfigState::default();
+        let dials = (crate::Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
+        assert_eq!(cfg.insert(dials.0, dials.1), Z_OK);
+        READS.take();
+        let (code, out) = asked(&loaned(&cfg));
+        assert_eq!(code, Z_OK);
+        assert!(out.session_bytes > 0, "CONTROL: the plan ran the open");
+        assert_eq!(READS.take(), [false]);
+    }
+
     /// A config `z_open`'s reading refuses is refused a plan with the same code, and nothing is
     /// written. Turned red by a plan of a config no session opens from.
     #[test]
@@ -341,7 +358,7 @@ mod tests {
         let mut cfg = ConfigState::default();
         assert_eq!(cfg.insert(crate::Z_CONFIG_MODE_KEY, "neither"), Z_OK);
         let mut stated = crate::config_limits::Stated::OPENING;
-        let refused = crate::session::read_open(&cfg, &mut stated)
+        let refused = crate::session::read_open(&cfg, stated.at())
             .err()
             .map(crate::session::OpenRefused::code);
         assert!(refused.is_some(), "CONTROL: the open refuses the mode");

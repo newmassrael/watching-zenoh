@@ -298,7 +298,7 @@ impl HandshakeDeadlineTracker {
                         // been entered anywhere in it: counted from the reading itself, the
                         // bound falls up to a millisecond before its window has passed, which
                         // the deadlines compared against later readings cannot make up.
-                        let from = now_ms.saturating_add(1);
+                        let from = crate::dues::reading_end(now_ms);
                         self.armed = Some((hd.arming_key, from));
                         from
                     }
@@ -340,7 +340,7 @@ impl HandshakeDeadlineTracker {
         let phase_ms = match self.phase {
             Some((of, at_ms)) if of == state => at_ms,
             _ => {
-                let at_ms = now_ms.saturating_add(1).saturating_add(bound_ms);
+                let at_ms = crate::dues::deadline_after(now_ms, bound_ms);
                 self.phase = Some((state, at_ms));
                 at_ms
             }
