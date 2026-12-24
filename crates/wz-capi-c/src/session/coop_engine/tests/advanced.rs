@@ -5,9 +5,15 @@
 //! the simulated world (`crate::sim_world`): the cache's answers and the live samples are read once
 //! the world rests, and a period passes in the world's time.
 
-use super::matching::count_matched;
+use super::matching::{listening, undeclare_listener};
+use super::pair::{across, listens, on_key, undeclare_subscriber, LISTENERS};
+#[cfg(feature = "router-node")]
+use super::pair::{two_clients_of, SOUTH_OF_CLIENTS};
 use super::*;
 use crate::sim_world::World;
+
+/// The key the advanced publishers and subscribers here are declared on.
+const ON: &str = "wz/coop/advanced";
 
 /// A query callback that counts the queries it is handed and answers none.
 #[cfg(all(feature = "queryable", feature = "time-base"))]
@@ -182,213 +188,273 @@ fn an_advanced_subscriber_asks_the_source_it_met_each_period() {
     }
 }
 
-/// An advanced publisher and subscriber on two sessions of this engine, a peer that listens
-/// and a client that dials it: the samples the publisher put before the subscriber came are
-/// answered out of its cache by the subscriber's history get, in order, and the one put after
-/// follows them live; the publisher matches the subscriber, by its status and its listener,
-/// read off the write filter of the plain publisher it sends through; the subscriber's
-/// detection of
-/// publishers is told the publisher's token, and the publisher's identity is its session's.
-/// Turned red by a cache that answers nothing on this engine, a sample that is not stamped
-/// and numbered, a matching read off nothing, or a token the publisher did not declare.
-#[test]
-fn an_advanced_publishers_cache_answers_a_late_subscriber_and_live_samples_follow() {
-    use crate::abi::{
-        z_moved_closure_sample_t, z_moved_subscriber_t, z_owned_closure_sample_t,
-        z_owned_subscriber_t, z_view_keyexpr_t,
-    };
+/// An advanced publisher of [`ON`] on `session` with a cache of ten samples, that numbers what it
+/// puts and states its token.
+fn cached_publisher(session: &z_owned_session_t) -> crate::advanced::ze_owned_advanced_publisher_t {
     use crate::advanced::{
-        ze_advanced_publisher_id, ze_advanced_publisher_loan,
         ze_advanced_publisher_options_default, ze_advanced_publisher_options_t,
-        ze_advanced_publisher_put, ze_advanced_subscriber_detect_publishers,
-        ze_advanced_subscriber_loan, ze_advanced_subscriber_options_default,
-        ze_advanced_subscriber_options_t, ze_declare_advanced_publisher,
-        ze_declare_advanced_subscriber, ze_moved_advanced_publisher_t,
-        ze_moved_advanced_subscriber_t, ze_owned_advanced_publisher_t,
-        ze_owned_advanced_subscriber_t, ze_undeclare_advanced_publisher,
-        ze_undeclare_advanced_subscriber,
+        ze_declare_advanced_publisher, ze_owned_advanced_publisher_t,
     };
-    use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+    on_key(ON, |ke| {
+        // SAFETY: the options and the publisher are locals; the session and the key stand for the
+        // call.
+        unsafe {
+            let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
+            ze_advanced_publisher_options_default(&mut options);
+            options.cache.is_enabled = true;
+            options.cache.max_samples = 10;
+            options.sample_miss_detection.is_enabled = true;
+            options.publisher_detection = true;
+            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
+            assert_eq!(
+                ze_declare_advanced_publisher(
+                    z_session_loan(session),
+                    &mut publisher,
+                    ke,
+                    &mut options
+                ),
+                Z_OK,
+                "a cache with miss detection declares on a session that does not stamp"
+            );
+            publisher
+        }
+    })
+}
 
-    let world = World::new();
-    let endpoint = format!("[\"{}\"]", World::locator(0));
-    let history: &'static Lengths = Box::leak(Box::default());
-    let detected: &'static Heard = Box::leak(Box::default());
-    let matched: &'static Heard = Box::leak(Box::default());
-    // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-    unsafe {
-        let peer = world.opened(
-            &[
-                ("mode", "\"peer\"".to_owned()),
-                ("listen/endpoints", endpoint.clone()),
-            ],
-            "the peer listens",
-        );
-        let key = CString::new("wz/coop/advanced").unwrap();
-        let mut view: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
-        let ke = z_view_keyexpr_loan(&view);
+/// A put of `len` bytes by `publisher`.
+fn put(publisher: &crate::advanced::ze_owned_advanced_publisher_t, len: usize) {
+    let mut payload = payload_of(len);
+    // SAFETY: the publisher is live; the payload is a local moved in.
+    let put = unsafe {
+        crate::advanced::ze_advanced_publisher_put(
+            crate::advanced::ze_advanced_publisher_loan(publisher),
+            (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                .cast::<crate::abi::z_moved_bytes_t>(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(put, Z_OK);
+}
 
-        let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
-        ze_advanced_publisher_options_default(&mut options);
-        options.cache.is_enabled = true;
-        options.cache.max_samples = 10;
-        options.sample_miss_detection.is_enabled = true;
-        options.publisher_detection = true;
-        let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
-        assert_eq!(
-            ze_declare_advanced_publisher(z_session_loan(&*peer), &mut publisher, ke, &mut options),
-            Z_OK,
-            "a cache with miss detection declares on a peer that does not stamp"
-        );
-        let loaned = ze_advanced_publisher_loan(&publisher);
-        let id = ze_advanced_publisher_id(loaned);
-        assert_eq!(id.zid.id, crate::zid::z_info_zid(z_session_loan(&*peer)).id);
-        let put = |len: usize| {
-            let mut payload = payload_of(len);
-            ze_advanced_publisher_put(
-                loaned,
-                (&mut payload as *mut crate::abi::z_owned_bytes_t)
-                    .cast::<crate::abi::z_moved_bytes_t>(),
-                std::ptr::null_mut(),
+fn undeclare_advanced(mut publisher: crate::advanced::ze_owned_advanced_publisher_t) {
+    // SAFETY: a publisher the test declared, moved in.
+    let undeclared = unsafe {
+        crate::advanced::ze_undeclare_advanced_publisher(
+            (&mut publisher as *mut crate::advanced::ze_owned_advanced_publisher_t)
+                .cast::<crate::advanced::ze_moved_advanced_publisher_t>(),
+        )
+    };
+    assert_eq!(undeclared, Z_OK);
+}
+
+/// An advanced subscriber of [`ON`] on a session, that asks for the history: the lengths of what
+/// it is handed, and how many publishers it detected.
+struct Late {
+    subscriber: crate::advanced::ze_owned_advanced_subscriber_t,
+    detector: crate::abi::z_owned_subscriber_t,
+    handed: &'static Lengths,
+    detected: &'static Heard,
+}
+
+impl Late {
+    fn on(session: &z_owned_session_t) -> Self {
+        use crate::abi::{
+            z_moved_closure_sample_t, z_owned_closure_sample_t, z_owned_subscriber_t,
+        };
+        use crate::advanced::{
+            ze_advanced_subscriber_detect_publishers, ze_advanced_subscriber_loan,
+            ze_advanced_subscriber_options_default, ze_advanced_subscriber_options_t,
+            ze_declare_advanced_subscriber, ze_owned_advanced_subscriber_t,
+        };
+        let handed: &'static Lengths = Box::leak(Box::default());
+        let detected: &'static Heard = Box::leak(Box::default());
+        // SAFETY: the options, the closures and the handles are locals; the session and the key
+        // stand for the calls, and the closures' contexts are 'static.
+        unsafe {
+            let mut options: ze_advanced_subscriber_options_t = std::mem::zeroed();
+            ze_advanced_subscriber_options_default(&mut options);
+            options.history.is_enabled = true;
+            let mut closure = length_closure(handed);
+            let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                on_key(ON, |ke| ze_declare_advanced_subscriber(
+                    z_session_loan(session),
+                    &mut subscriber,
+                    ke,
+                    (&mut closure as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    &mut options,
+                )),
+                Z_OK
+            );
+            let mut detection: z_owned_closure_sample_t = std::mem::zeroed();
+            crate::sub::z_closure_sample(
+                &mut detection,
+                Some(hear),
+                None,
+                (detected as *const Heard).cast_mut().cast(),
+            );
+            let mut standing =
+                crate::liveliness::z_liveliness_subscriber_options_t { history: true };
+            let mut detector: z_owned_subscriber_t = std::mem::zeroed();
+            assert_eq!(
+                ze_advanced_subscriber_detect_publishers(
+                    ze_advanced_subscriber_loan(&subscriber),
+                    &mut detector,
+                    (&mut detection as *mut z_owned_closure_sample_t)
+                        .cast::<z_moved_closure_sample_t>(),
+                    &mut standing,
+                ),
+                Z_OK
+            );
+            Self {
+                subscriber,
+                detector,
+                handed,
+                detected,
+            }
+        }
+    }
+
+    fn handed(&self) -> Vec<usize> {
+        self.handed.0.lock().unwrap().clone()
+    }
+
+    fn detected(&self) -> usize {
+        self.detected
+            .samples
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn undeclare(mut self) {
+        undeclare_subscriber(self.detector);
+        // SAFETY: a subscriber the test declared, moved in.
+        let undeclared = unsafe {
+            crate::advanced::ze_undeclare_advanced_subscriber(
+                (&mut self.subscriber as *mut crate::advanced::ze_owned_advanced_subscriber_t)
+                    .cast::<crate::advanced::ze_moved_advanced_subscriber_t>(),
             )
         };
+        assert_eq!(undeclared, Z_OK);
+    }
+}
+
+/// Of two sessions that meet, whichever holds the advanced publisher: the samples it put before
+/// the other's subscriber came are answered out of its cache by the subscriber's history get, in
+/// order, and what it puts after, a delete with it, follows them live; the publisher matches the
+/// subscriber, by its status and its listener, read off the write filter of the plain publisher it
+/// sends through; the subscriber detects the publisher by its token; and the publisher's identity
+/// is its session's. Turned red by a cache that answers nothing, a sample that is not numbered, a
+/// matching read off nothing, or a token the publisher did not declare.
+#[test]
+fn an_advanced_publishers_cache_answers_a_late_subscriber_and_live_samples_follow() {
+    across(|world, putting, asking| {
+        let publisher = cached_publisher(putting);
+        let loaned = || {
+            // SAFETY: the publisher is live until the end of this run.
+            unsafe { crate::advanced::ze_advanced_publisher_loan(&publisher) }
+        };
+        // SAFETY: the publisher and its session are live.
+        let (named, session) = unsafe {
+            (
+                crate::advanced::ze_advanced_publisher_id(loaned()),
+                crate::zid::z_info_zid(z_session_loan(putting)),
+            )
+        };
+        assert_eq!(named.zid.id, session.id);
         for len in 1..=3 {
-            assert_eq!(put(len), Z_OK);
+            put(&publisher, len);
         }
-        let mut on_match: crate::matching::z_owned_closure_matching_status_t = std::mem::zeroed();
-        crate::matching::z_closure_matching_status(
-            &mut on_match,
-            Some(count_matched),
-            None,
-            (matched as *const Heard).cast_mut().cast(),
-        );
-        let mut listener: crate::matching::z_owned_matching_listener_t = std::mem::zeroed();
-        assert_eq!(
-            crate::matching::ze_advanced_publisher_declare_matching_listener(
-                loaned,
-                &mut listener,
-                (&mut on_match as *mut crate::matching::z_owned_closure_matching_status_t)
-                    .cast::<crate::matching::z_moved_closure_matching_status_t>(),
-            ),
-            Z_OK
-        );
-        assert_eq!(
-            matched.samples.load(std::sync::atomic::Ordering::SeqCst),
-            0,
-            "nothing matches before the client subscribes"
-        );
-
-        let client = world.opened(
-            &[
-                ("mode", "\"client\"".to_owned()),
-                ("connect/endpoints", endpoint),
-            ],
-            "the client reaches the peer",
-        );
+        let (listener, matched) = listening(|listener, closure| {
+            // SAFETY: the publisher is live, and the two are the helper's locals.
+            unsafe {
+                crate::matching::ze_advanced_publisher_declare_matching_listener(
+                    loaned(),
+                    listener,
+                    closure,
+                )
+            }
+        });
         world.turns_to_rest();
-        let mut sub_options: ze_advanced_subscriber_options_t = std::mem::zeroed();
-        ze_advanced_subscriber_options_default(&mut sub_options);
-        sub_options.history.is_enabled = true;
-        let mut closure = length_closure(history);
-        let mut subscriber: ze_owned_advanced_subscriber_t = std::mem::zeroed();
-        assert_eq!(
-            ze_declare_advanced_subscriber(
-                z_session_loan(&*client),
-                &mut subscriber,
-                ke,
-                (&mut closure as *mut z_owned_closure_sample_t).cast::<z_moved_closure_sample_t>(),
-                &mut sub_options,
-            ),
-            Z_OK
-        );
-        world.turns_to_rest();
-        assert!(
-            history.0.lock().unwrap().len() == 3,
-            "the history get was answered out of the cache: {:?}",
-            history.0.lock().unwrap()
-        );
-        assert_eq!(*history.0.lock().unwrap(), [1, 2, 3]);
+        assert_eq!(matched(), 0, "nobody subscribes yet");
 
-        assert_eq!(put(4), Z_OK);
+        let late = Late::on(asking);
         world.turns_to_rest();
-        assert!(
-            history.0.lock().unwrap().len() == 4,
-            "the sample put after the history followed it live"
-        );
-        assert_eq!(*history.0.lock().unwrap(), [1, 2, 3, 4]);
-
+        assert_eq!(late.handed(), [1, 2, 3], "the history");
+        assert_eq!(late.detected(), 1, "the publisher's token");
+        assert_eq!(matched(), 1, "the publisher's listener");
         let mut status = crate::matching::z_matching_status_t { matching: false };
-        assert_eq!(
-            crate::matching::ze_advanced_publisher_get_matching_status(loaned, &mut status),
-            Z_OK
-        );
-        assert!(
-            status.matching,
-            "the publisher matches the client's subscriber"
-        );
-        world.turns_to_rest();
-        assert_eq!(
-            matched.samples.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the matching listener is told the publisher matches"
-        );
-        assert_eq!(
-            crate::matching::z_undeclare_matching_listener(
-                (&mut listener as *mut crate::matching::z_owned_matching_listener_t)
-                    .cast::<crate::matching::z_moved_matching_listener_t>()
-            ),
-            Z_OK
-        );
+        // SAFETY: the publisher is live, and the status is a local.
+        let read = unsafe {
+            crate::matching::ze_advanced_publisher_get_matching_status(loaned(), &mut status)
+        };
+        assert_eq!(read, Z_OK);
+        assert!(status.matching, "the publisher's status");
+        undeclare_listener(listener);
 
-        let mut detection: z_owned_closure_sample_t = std::mem::zeroed();
-        crate::sub::z_closure_sample(
-            &mut detection,
-            Some(hear),
-            None,
-            (detected as *const Heard).cast_mut().cast(),
-        );
-        let mut detect_options =
-            crate::liveliness::z_liveliness_subscriber_options_t { history: true };
-        let mut detector: z_owned_subscriber_t = std::mem::zeroed();
-        assert_eq!(
-            ze_advanced_subscriber_detect_publishers(
-                ze_advanced_subscriber_loan(&subscriber),
-                &mut detector,
-                (&mut detection as *mut z_owned_closure_sample_t)
-                    .cast::<z_moved_closure_sample_t>(),
-                &mut detect_options,
-            ),
-            Z_OK
-        );
+        put(&publisher, 4);
+        // SAFETY: the publisher is live.
+        let deleted = unsafe {
+            crate::advanced::ze_advanced_publisher_delete(loaned(), std::ptr::null_mut())
+        };
+        assert_eq!(deleted, Z_OK);
         world.turns_to_rest();
-        assert_eq!(
-            detected.samples.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the detection is told the publisher's token"
-        );
+        assert_eq!(late.handed(), [1, 2, 3, 4, 0], "live after it");
 
-        assert_eq!(
-            crate::sub::z_undeclare_subscriber(
-                (&mut detector as *mut z_owned_subscriber_t).cast::<z_moved_subscriber_t>()
-            ),
-            Z_OK
-        );
-        assert_eq!(
-            ze_undeclare_advanced_subscriber(
-                (&mut subscriber as *mut ze_owned_advanced_subscriber_t)
-                    .cast::<ze_moved_advanced_subscriber_t>()
-            ),
-            Z_OK
-        );
-        assert_eq!(
-            ze_undeclare_advanced_publisher(
-                (&mut publisher as *mut ze_owned_advanced_publisher_t)
-                    .cast::<ze_moved_advanced_publisher_t>()
-            ),
-            Z_OK
-        );
-        world.end([client, peer]);
+        late.undeclare();
+        undeclare_advanced(publisher);
+    });
+}
+
+/// A client's advanced publisher serves the peer that keeps it in its south and that peer's other
+/// client alike: each is answered the history out of the first client's cache, the other client by
+/// a query that crosses the peer, and handed what is put after. Turned red by a peer that routes no
+/// query, or no sample, from one of its clients to the other.
+#[cfg(feature = "router-node")]
+#[test]
+fn a_clients_advanced_publisher_serves_its_peer_and_the_peers_other_client() {
+    let (world, node, [putting, other]) =
+        two_clients_of(&[("gateway", SOUTH_OF_CLIENTS.to_owned())]);
+    let publisher = cached_publisher(&putting);
+    for len in 1..=3 {
+        put(&publisher, len);
+    }
+    world.turns_to_rest();
+    let late = [Late::on(&node), Late::on(&other)];
+    world.turns_to_rest();
+    put(&publisher, 4);
+    world.turns_to_rest();
+    for late in late {
+        assert_eq!(late.handed(), [1, 2, 3, 4]);
+        assert_eq!(late.detected(), 1);
+        late.undeclare();
+    }
+    undeclare_advanced(publisher);
+    world.end([other, putting, node]);
+}
+
+/// Two sessions opened alike number their first advanced publisher alike, as upstream takes an
+/// entity's id from its runtime. Turned red by a counter every session of the process shares.
+#[test]
+fn an_advanced_publisher_takes_its_entity_id_from_its_own_session() {
+    for &(which, gateway) in LISTENERS {
+        let numbered = || {
+            let world = World::new();
+            let session = listens(&world, gateway);
+            let publisher = cached_publisher(&session);
+            // SAFETY: the publisher is live.
+            let id = unsafe {
+                crate::entity::z_entity_global_id_eid(&crate::advanced::ze_advanced_publisher_id(
+                    crate::advanced::ze_advanced_publisher_loan(&publisher),
+                ))
+            };
+            undeclare_advanced(publisher);
+            world.end([session]);
+            id
+        };
+        let id = numbered();
+        assert_ne!(id, 0, "{which}");
+        assert_eq!(numbered(), id, "{which}");
     }
 }
 

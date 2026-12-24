@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use wz_corpus::cargo_answers::CargoAnswers;
 use wz_corpus::trace::{LOCATION, STDIN};
 use wz_corpus::{Corpus, Error, Read, Tracer};
 
@@ -355,6 +356,8 @@ pub struct Context {
     /// What the standard input holds where the context was handed it ([`Context::fed`]); the
     /// process's otherwise.
     input: Option<Vec<u8>>,
+    /// Whether the tree's `cargo tree` is answered from the machine's kept answers.
+    keeping: bool,
 }
 
 impl Context {
@@ -364,7 +367,15 @@ impl Context {
             corpus: OnceLock::new(),
             tracer: Tracer::default(),
             input: None,
+            keeping: false,
         }
+    }
+
+    /// This context with the machine's kept answers of `cargo tree` ([`CargoAnswers`]), which the
+    /// command line asks and no test does: a test's verdict takes nothing another process left.
+    pub fn keeping(mut self) -> Self {
+        self.keeping = true;
+        self
     }
 
     /// This context with `input` as its standard input, as a lane that pipes it to the gate.
@@ -406,6 +417,7 @@ impl Context {
             corpus: OnceLock::new(),
             tracer: self.tracer.beyond(what),
             input: self.input.clone(),
+            keeping: self.keeping,
         }
     }
 
@@ -425,7 +437,9 @@ impl Context {
     pub fn corpus(&self) -> Result<&Corpus, Error> {
         self.corpus
             .get_or_init(|| {
-                Corpus::directory(&self.root).map(|corpus| corpus.traced(self.tracer.clone()))
+                let answers = self.keeping.then(CargoAnswers::of_this_machine).flatten();
+                Corpus::directory(&self.root)
+                    .map(|corpus| corpus.traced(self.tracer.clone()).keeping(answers))
             })
             .as_ref()
             .map_err(Clone::clone)

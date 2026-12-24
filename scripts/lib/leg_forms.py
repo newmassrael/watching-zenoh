@@ -116,6 +116,8 @@ and runs the unit once more over the whole tree, keyed by nothing (bx RFC 0020, 
 
 from __future__ import annotations
 
+import base64
+import binascii
 import bisect
 import collections
 import contextlib
@@ -125,6 +127,7 @@ import hashlib
 import io
 import itertools
 import json
+import lzma
 import os
 import posixpath
 import re
@@ -170,6 +173,15 @@ LAYERS = "deploy/crate_layers.toml"
 LAND_SET = "land-forms"
 #: The prefix of a form's unit id: in the set's plan and as a row of deploy/red-lanes.json.
 FORM_UNIT = "form"
+#: The most bytes the units take as arguments before they are packed, and in one argument. Linux refuses a command whose
+#: arguments and environment pass 2 MB (ARG_MAX), half of which is left to the environment and the programs bx hands them
+#: on to, and one argument of 128 KB (MAX_ARG_STRLEN). On 2026-12-25 a landing asked for 210 forms, 3.0 MB of units, and
+#: none was compiled; packed they are 41 KB, and every form of the tree, 16.4 MB, is 118 KB.
+WORDS_MAX, WORD_MAX = 1 << 20, 100_000
+#: What the first word of packed units starts with, as no JSON object does.
+PACKED = "xz:"
+#: The preset that packs them: it holds some 10 MB, where the default holds 94 to pack a third smaller.
+PRESET = 1
 #: A word of a source, and what follows the name of a function where it is called or named with its types.
 #: The characters a path pattern of bx reads as its own, or refuses.
 NOT_SPELLED = frozenset("[]{}\\*?\n")
@@ -1762,18 +1774,33 @@ class Ran(NamedTuple):
 FIRST_ERROR = re.compile(r"^(error(?:\[E\d{4}\])?: .*)$", re.M)
 
 
+def unit_words(units: list[dict]) -> list[str]:
+    """The arguments that hand `units` to the set's plan (`plan_units`): a JSON object each, or where those
+    would not fit a command line (`WORDS_MAX`) all of them packed, in words the kernel takes (`WORD_MAX`). Few are
+    not packed: the plan is the judged commit's own, and one from before it could read them packed cannot."""
+    plain = [json.dumps(u, sort_keys=True) for u in units]
+    if sum(len(w.encode()) + 1 for w in plain) <= WORDS_MAX and all(len(w.encode()) < WORD_MAX for w in plain):
+        return plain
+    packed = PACKED + base64.b64encode(lzma.compress(json.dumps(units, sort_keys=True).encode(), preset=PRESET)).decode()
+    return [packed[n:n + WORD_MAX] for n in range(0, len(packed), WORD_MAX)]
+
+
 def plan_units(words: list[str]) -> list[dict]:
-    """The units given to the set's plan as its arguments (`nondefault_legs.py form-units`), each a
-    JSON object a form's `unit` printed. The plan runs confined (bx RFC 0066), so what it plans is
+    """The units given to the set's plan as its arguments (`nondefault_legs.py form-units`), as
+    `unit_words` writes them. The plan runs confined (bx RFC 0066), so what it plans is
     handed to it as arguments, the one way a value reaches it; ValueError for one that is no unit."""
-    out = []
-    for word in words:
-        got = json.loads(word)
+    if words and words[0].startswith(PACKED):
+        try:
+            told = json.loads(lzma.decompress(base64.b64decode("".join(words)[len(PACKED):], validate=True)))
+        except (lzma.LZMAError, binascii.Error) as err:
+            raise ValueError(f"the packed units do not unpack: {err}") from err
+    else:
+        told = [json.loads(word) for word in words]
+    for got in told:
         if not (isinstance(got, dict) and isinstance(got.get("name"), str)
                 and str(got["name"]).startswith(f"{FORM_UNIT}:") and isinstance(got.get("argv"), list)):
-            raise ValueError(f"{word[:80]!r} is no unit of a form")
-        out.append(got)
-    return out
+            raise ValueError(f"{json.dumps(got)[:80]!r} is no unit of a form")
+    return told
 
 
 def first_error(log: str) -> str:
@@ -1813,7 +1840,7 @@ def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
         results, kept = Path(work) / "results.jsonl", Path(work) / "units"
         argv = ["bx", "--checks", LAND_SET, "--at", tip, "--results", str(results), "--",
                 "python3", "-I", "scripts/lib/nondefault_legs.py", "form-units",
-                *(json.dumps(u, sort_keys=True) for u in units)]
+                *unit_words(units)]
         try:
             status = subprocess.run(argv, cwd=root, check=False,
                                     env={**os.environ, "BX_UNIT_OUTPUT_DIR": str(kept)}).returncode
@@ -2371,6 +2398,25 @@ def selftest() -> None:
         assert status == 0 and "past the first 1 compile after the landing" in text, text
         with contextlib.redirect_stdout(io.StringIO()):
             assert land_judge(repo.root, f"{tip}..{tip}", LAND_FIRST, run_of({}, 9)) == 0
+
+    # More units than a command line takes reach the plan, by a program the kernel starts with the words. Red if they are
+    # handed over as they are, if one is lost, or if few are packed, which a plan of an older commit cannot read.
+    crowd_units = [{"name": f"{FORM_UNIT}:p{n}.0a1b2c3d", "argv": ["x"], "inputs": [f"w/p{n % 90}/src/{f}.rs" for f in range(300)]}
+                   for n in range(500)]
+    plain_bytes = sum(len(json.dumps(u, sort_keys=True)) + 1 for u in crowd_units)
+    for many_units in (crowd_units, crowd_units[:1], [{**crowd_units[0], "inputs": [f"{n}.rs" for n in range(20000)]}]):
+        words = unit_words(many_units)
+        ran = subprocess.run([sys.executable, "-c", "import sys; print(len(sys.argv) - 1)", *words], capture_output=True, text=True,
+                             check=False)
+        assert (ran.returncode, ran.stdout) == (0, f"{len(words)}\n") and plan_units(words) == many_units, (len(words), ran)
+    assert plain_bytes > 2 << 20 and unit_words(crowd_units[:3]) == [json.dumps(u, sort_keys=True) for u in crowd_units[:3]], plain_bytes
+    packed = unit_words(crowd_units)
+    for broken in (packed[0][:-9], PACKED + "?", PACKED + "bm9uZQ==", PACKED + base64.b64encode(lzma.compress(b'[{"name": "x"}]')).decode(), '{"name": "x"}'):
+        try:
+            plan_units([broken])
+        except ValueError:
+            continue
+        raise AssertionError(f"{broken[:40]!r} was read as units")
 
     # Ranked: the plain builds of the changed packages first, then by the conditions each was the
     # first to answer, across workspaces; equal counts keep the order they were taken in. Red if a

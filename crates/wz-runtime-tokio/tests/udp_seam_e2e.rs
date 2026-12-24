@@ -21,12 +21,11 @@
 //! - the peer is a REAL IP (`AcceptedPeer::Ip`, the datagram source), unlike the
 //!   unix/vsock/unixpipe families' anonymous accept.
 //!
-//! ## Discriminator vs the raw-primitive siblings
+//! ## Why through the scheme
 //!
-//! `udp_frag_e2e` / `udp_chaos_e2e` already drive the RAW peer-learning accept
-//! (`UdpSocket::bind` + `peek_from` + a hand-wrapped `DialedLink::Udp`), so they
-//! stay GREEN even while the scheme-keyed `bind_locator` returns `Unsupported`
-//! for a `udp/..` listen. THIS test binds through `bind_endpoint` — the seam a
+//! A test that wraps a peeked socket by hand (`UdpSocket::bind` + `peek_from` +
+//! `DialedLink::Udp`) stays GREEN even while the scheme-keyed `bind_locator`
+//! returns `Unsupported` for a `udp/..` listen. THIS test binds through `bind_endpoint` — the seam a
 //! `--listen udp/..` router uses — so before the Stage 4 arm lands it FAILS at
 //! `bind_endpoint`, and after it reaches Established + delivers a `Put`.
 //!
@@ -34,7 +33,7 @@
 //!
 //! Loopback UDP does not drop (a single small Put is a handful of in-order,
 //! loss-free bytes over the kernel loopback), so the handshake + one Put are
-//! deterministic — the same clean-path assumption `udp_frag_e2e` relies on. Both
+//! deterministic. Both
 //! sides drive continuously until the delivery is observed, under a stall guard
 //! (`STALL`) that names a hang and judges nothing. ([[feedback-no-flaky-ever]])
 

@@ -1624,6 +1624,7 @@ fn open_planned(
         .collect();
     // The parts of the session's links, where the open keeps them until it makes the links.
     let mut parts = core::mem::MaybeUninit::uninit();
+    let mut config_at = core::mem::MaybeUninit::uninit();
     let mut input = core::mem::MaybeUninit::uninit();
     let engine = Engine::assemble_timed(
         (wz_capi_coop::session_time::TimedLinks {
@@ -1657,9 +1658,15 @@ fn open_planned(
         })
         .clocked(&mut parts)?,
         host::entropy(),
-        wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
-            .joining(&group_views)
-            .written_at(&mut input),
+        wz_capi_coop::open_source::OpenInput::of(
+            config,
+            &mut config_at,
+            &limits,
+            &dial_views,
+            &listen_views,
+        )
+        .joining(&group_views)
+        .written_at(&mut input),
         &policy,
         key_ids,
         wz_capi_coop::arena::OpenStorage {
@@ -1807,12 +1814,26 @@ mod tests {
     mod advanced;
     #[cfg(all(
         feature = "peer",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod connect_set;
+    #[cfg(all(
+        feature = "peer",
         not(feature = "zenoh-c-no-unstable-api"),
         feature = "app-transport",
         feature = "config-drive",
         feature = "session-step"
     ))]
     mod connectivity;
+    #[cfg(all(
+        feature = "peer",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod fragmentation;
     #[cfg(all(
         feature = "peer",
         feature = "query",
@@ -1833,6 +1854,16 @@ mod tests {
         feature = "session-step"
     ))]
     mod get_shm_value;
+    #[cfg(all(
+        feature = "peer",
+        feature = "group",
+        feature = "time-base",
+        not(feature = "zenoh-c-no-unstable-api"),
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod group;
     #[cfg(all(
         feature = "peer",
         feature = "interceptors",
@@ -1891,6 +1922,14 @@ mod tests {
     mod pair;
     #[cfg(all(
         feature = "peer",
+        feature = "time-base",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod program_time;
+    #[cfg(all(
+        feature = "peer",
         feature = "local-subscriber",
         any(feature = "timestamping", not(feature = "zenoh-c-no-unstable-api")),
         feature = "app-transport",
@@ -1920,6 +1959,40 @@ mod tests {
         feature = "session-step"
     ))]
     mod queries;
+    #[cfg(all(
+        feature = "peer",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod roles;
+    #[cfg(all(
+        feature = "peer",
+        feature = "segment-sender",
+        feature = "timestamping",
+        feature = "local-subscriber",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod segment_put;
+    #[cfg(all(
+        feature = "peer",
+        feature = "zenoh-c-shared-memory",
+        not(feature = "zenoh-c-no-unstable-api"),
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod shared_memory;
+    #[cfg(all(
+        feature = "peer",
+        feature = "resource-snapshot",
+        feature = "app-transport",
+        feature = "config-drive",
+        feature = "session-step"
+    ))]
+    mod snapshot;
     #[cfg(all(
         feature = "peer",
         feature = "local-queryable",
@@ -3571,19 +3644,6 @@ mod tests {
         unsafe { open_config_of(config_stating(entries)) }
     }
 
-    /// [`open_stating`], the session opened by `open` from the config.
-    #[cfg(all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    unsafe fn open_stating_by(
-        entries: &[(&str, String)],
-        open: impl FnOnce(*mut z_owned_session_t, *mut z_moved_config_t) -> ZResult,
-    ) -> (ZResult, z_owned_session_t) {
-        // SAFETY: the config is a local of this function's, handed on by move.
-        unsafe { open_config_by(config_stating(entries), open) }
-    }
-
     /// A config stating `entries`, with the batch this build's links hold, scouting nothing
     /// unless an entry says otherwise: the tests of this binary run at once, and a peer that
     /// scouted and answered on the default group would find another test's and connect to it.
@@ -4954,7 +5014,20 @@ mod tests {
 
     /// A queryable's call that answers each query on the query's key with a payload of
     /// `*context` bytes.
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        any(
+            feature = "local-queryable",
+            feature = "switch-doors",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     unsafe extern "C" fn answer_with(
         query: *mut crate::abi::z_loaned_query_t,
         context: *mut std::ffi::c_void,
@@ -4975,7 +5048,20 @@ mod tests {
     }
 
     /// A queryable of `key` on `session` that answers each query with `len` bytes.
-    #[cfg(all(feature = "query", feature = "queryable"))]
+    #[cfg(all(
+        feature = "query",
+        feature = "queryable",
+        feature = "peer",
+        any(
+            feature = "local-queryable",
+            feature = "switch-doors",
+            all(
+                feature = "app-transport",
+                feature = "config-drive",
+                feature = "session-step"
+            )
+        )
+    ))]
     unsafe fn answer_on(
         session: &z_owned_session_t,
         key: *const crate::abi::z_loaned_keyexpr_t,
@@ -5010,7 +5096,20 @@ mod tests {
     /// The bound of each get of the round trips, short so that one asked before what answers it
     /// arrived ends soon.
     #[cfg(any(
-        all(feature = "query", feature = "queryable"),
+        all(
+            feature = "query",
+            feature = "queryable",
+            feature = "peer",
+            any(
+                feature = "local-queryable",
+                feature = "switch-doors",
+                all(
+                    feature = "app-transport",
+                    feature = "config-drive",
+                    feature = "session-step"
+                )
+            )
+        ),
         feature = "liveliness-get"
     ))]
     const GET_TIMEOUT_MS: u64 = 1000;
@@ -5583,92 +5682,6 @@ mod tests {
             z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
         }
         assert_eq!(wz_capi_c_clock_source_unregister(handle), Z_OK);
-    }
-
-    /// The snapshot door reads what the cooperative engine's receive path counted: a peer that has
-    /// been sent puts takes a snapshot whose message count is above none. The engine's reading is
-    /// the only thing that counts messages; a door that read none would take a snapshot of the
-    /// empty reading, whose count is none. The snapshot is the process's, and no other test of
-    /// this binary takes one, so the first poll here is the one the period lets through.
-    #[cfg(all(feature = "peer", feature = "resource-snapshot"))]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_snapshot_counts_the_messages_the_session_received() {
-        use crate::abi::{z_moved_bytes_t, z_moved_session_t, z_view_keyexpr_t};
-        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-        use crate::snapshot::{
-            wz_capi_c_snapshot_poll, wz_capi_c_snapshot_read, wz_capi_c_snapshot_size,
-        };
-        use wz_session_core::resource_snapshot::Snapshot;
-
-        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
-        let heard: &'static Heard = Box::leak(Box::default());
-        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-        unsafe {
-            let (code, mut peer) = open_stating(&[
-                ("mode", "\"peer\"".to_owned()),
-                ("listen/endpoints", endpoint.clone()),
-            ]);
-            assert_eq!(code, Z_OK, "the peer listens");
-            let (code, mut client) = open_stating(&[
-                ("mode", "\"client\"".to_owned()),
-                ("connect/endpoints", endpoint),
-            ]);
-            assert_eq!(code, Z_OK, "the client reaches the peer");
-            let key = CString::new("wz/coop/counted").unwrap();
-            let mut view: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
-            let ke = z_view_keyexpr_loan(&view);
-            let mut at_peer = subscribe(&peer, ke, heard);
-            assert!(
-                send_until_heard(heard, || {
-                    let mut payload = payload_of(4);
-                    crate::put::z_put(
-                        z_session_loan(&client),
-                        ke,
-                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
-                            .cast::<z_moved_bytes_t>(),
-                        std::ptr::null_mut(),
-                    )
-                }),
-                "the client's put reached the peer"
-            );
-
-            assert_eq!(
-                wz_capi_c_snapshot_poll(z_session_loan(&peer)),
-                1,
-                "the first poll of the process takes a snapshot"
-            );
-            let mut record = vec![0u8; wz_capi_c_snapshot_size()];
-            let mut length = 0usize;
-            assert_eq!(
-                wz_capi_c_snapshot_read(record.as_mut_ptr(), record.len(), &mut length),
-                Z_OK
-            );
-            let taken =
-                Snapshot::<{ wz_session_core::caps::SNAPSHOT_HISTOGRAM_BUCKETS }>::from_bytes(
-                    &record[..length],
-                )
-                .expect("the record reads back");
-            assert!(
-                taken.messages > 0,
-                "the peer's received messages are counted"
-            );
-
-            assert_eq!(
-                crate::sub::z_undeclare_subscriber(
-                    (&mut at_peer as *mut crate::abi::z_owned_subscriber_t)
-                        .cast::<crate::abi::z_moved_subscriber_t>()
-                ),
-                Z_OK
-            );
-            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
-        }
     }
 
     /// A session told to name its links' keys by shared ids holds the dictionary they are named
@@ -7487,340 +7500,6 @@ mod tests {
             assert!(!crate::session::z_internal_session_check(&session));
         }
     }
-    /// What a subscriber's closure was handed: how many samples, how many bytes the last carried,
-    /// and whether the last was a buffer of shared memory (`z_bytes_as_loaned_shm`).
-    #[cfg(all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    #[derive(Default)]
-    struct HeardShm {
-        heard: Heard,
-        in_shm: std::sync::atomic::AtomicBool,
-    }
-
-    #[cfg(all(
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    unsafe extern "C" fn hear_shm(
-        sample: *const crate::abi::z_loaned_sample_t,
-        context: *mut std::ffi::c_void,
-    ) {
-        // SAFETY: the context is a leaked `HeardShm` of the test's; the sample is the door's,
-        // live for this call.
-        unsafe {
-            let heard = &*(context as *const HeardShm);
-            let mut loaned: *const crate::shm::z_loaned_shm_t = std::ptr::null();
-            let in_shm = crate::shm::z_bytes_as_loaned_shm(
-                crate::sample::z_sample_payload(sample),
-                &mut loaned,
-            ) == Z_OK;
-            heard
-                .in_shm
-                .store(in_shm, std::sync::atomic::Ordering::SeqCst);
-            hear(sample, (&heard.heard as *const Heard).cast_mut().cast());
-        }
-    }
-
-    /// A chunk of shared memory put through an advanced publisher of a client of the engine reaches
-    /// a peer that reads shared memory as the chunk, which the peer's subscriber is handed as shared
-    /// memory; the peer is opened over the process's client storage, as the put test below opens
-    /// it. The CONTROL is a put of plain bytes through the same publisher, handed as its bytes.
-    /// Turned red by an advanced publisher that sends a chunk as its bytes on this engine
-    /// (`CPlane::publish_shm` reaching no descriptor).
-    #[cfg(all(
-        feature = "peer",
-        feature = "advanced",
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_chunk_put_through_an_advanced_publisher_reaches_a_peer_as_shared_memory() {
-        use crate::abi::{
-            z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
-            z_owned_bytes_t, z_owned_closure_sample_t, z_view_keyexpr_t,
-        };
-        use crate::advanced::{
-            ze_advanced_publisher_loan, ze_advanced_publisher_options_default,
-            ze_advanced_publisher_options_t, ze_advanced_publisher_put,
-            ze_declare_advanced_publisher, ze_moved_advanced_publisher_t,
-            ze_owned_advanced_publisher_t, ze_undeclare_advanced_publisher,
-        };
-        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-        use crate::shm::*;
-        use std::sync::atomic::Ordering::SeqCst;
-
-        const CHUNK: usize = 32;
-        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
-        let heard: &'static HeardShm = Box::leak(Box::default());
-        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-        unsafe {
-            let mut storage: z_owned_shm_client_storage_t = std::mem::zeroed();
-            z_ref_shm_client_storage_global(&mut storage);
-            let (code, mut peer) = open_stating_by(
-                &[
-                    ("mode", "\"peer\"".to_owned()),
-                    ("listen/endpoints", endpoint.clone()),
-                ],
-                |session, config| {
-                    z_open_with_custom_shm_clients(
-                        session,
-                        config,
-                        z_shm_client_storage_loan(&storage),
-                    )
-                },
-            );
-            assert_eq!(code, Z_OK, "the peer listens over the storage it was given");
-            let (code, mut client) = open_stating(&[
-                ("mode", "\"client\"".to_owned()),
-                ("connect/endpoints", endpoint),
-            ]);
-            assert_eq!(code, Z_OK, "the client reaches the peer");
-
-            let key = CString::new("wz/coop/advanced/shm").unwrap();
-            let mut view: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
-            let ke = z_view_keyexpr_loan(&view);
-            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
-            crate::sub::z_closure_sample(
-                &mut closure,
-                Some(hear_shm),
-                None,
-                (heard as *const HeardShm).cast_mut().cast(),
-            );
-            let mut subscriber: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
-            assert_eq!(
-                crate::sub::z_declare_subscriber(
-                    z_session_loan(&peer),
-                    &mut subscriber,
-                    ke,
-                    (&mut closure as *mut z_owned_closure_sample_t)
-                        .cast::<z_moved_closure_sample_t>(),
-                    std::ptr::null_mut(),
-                ),
-                Z_OK
-            );
-
-            let mut options: ze_advanced_publisher_options_t = std::mem::zeroed();
-            ze_advanced_publisher_options_default(&mut options);
-            let mut publisher: ze_owned_advanced_publisher_t = std::mem::zeroed();
-            assert_eq!(
-                ze_declare_advanced_publisher(
-                    z_session_loan(&client),
-                    &mut publisher,
-                    ke,
-                    &mut options
-                ),
-                Z_OK
-            );
-            let loaned = ze_advanced_publisher_loan(&publisher);
-            let put = |mut payload: z_owned_bytes_t| {
-                ze_advanced_publisher_put(
-                    loaned,
-                    (&mut payload as *mut z_owned_bytes_t).cast::<z_moved_bytes_t>(),
-                    std::ptr::null_mut(),
-                )
-            };
-            assert!(
-                send_until_heard(&heard.heard, || put(payload_of(16))),
-                "a put of bytes"
-            );
-            assert_eq!(heard.heard.bytes.load(SeqCst), 16);
-            assert!(
-                !heard.in_shm.load(SeqCst),
-                "CONTROL: bytes are handed as bytes"
-            );
-
-            let mut provider = z_owned_shm_provider_t::null_value();
-            assert_eq!(z_shm_provider_default_new(&mut provider, 4096), Z_OK);
-            let chunk = || {
-                let mut alloc: z_buf_layout_alloc_result_t = std::mem::zeroed();
-                z_shm_provider_alloc(&mut alloc, z_shm_provider_loan(&provider), CHUNK);
-                assert_eq!(alloc.status, ZC_BUF_LAYOUT_ALLOC_STATUS_OK);
-                std::ptr::write_bytes(
-                    z_shm_mut_data_mut(z_shm_mut_loan_mut(&mut alloc.buf)),
-                    b'c',
-                    CHUNK,
-                );
-                let mut payload = z_owned_bytes_t::null_value();
-                assert_eq!(
-                    z_bytes_from_shm_mut(
-                        &mut payload,
-                        &mut alloc.buf as *mut z_owned_shm_mut_t as *mut z_moved_shm_mut_t,
-                    ),
-                    Z_OK
-                );
-                payload
-            };
-            // A put of bytes sent before the subscriber was heard may still be on its way: the
-            // chunk is the sample of its length, and nothing sent before it follows it on the link.
-            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while heard.heard.bytes.load(SeqCst) != CHUNK {
-                assert!(std::time::Instant::now() < stall, "a put of a chunk");
-                assert_eq!(put(chunk()), Z_OK);
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            assert!(
-                heard.in_shm.load(SeqCst),
-                "the chunk is handed as shared memory"
-            );
-
-            assert_eq!(
-                ze_undeclare_advanced_publisher(
-                    (&mut publisher as *mut ze_owned_advanced_publisher_t)
-                        .cast::<ze_moved_advanced_publisher_t>()
-                ),
-                Z_OK
-            );
-            assert_eq!(
-                crate::sub::z_undeclare_subscriber(
-                    (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
-                        .cast::<z_moved_subscriber_t>()
-                ),
-                Z_OK
-            );
-            z_shm_provider_drop((&mut provider as *mut z_owned_shm_provider_t).cast());
-            z_shm_client_storage_drop((&mut storage as *mut z_owned_shm_client_storage_t).cast());
-            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
-        }
-    }
-
-    /// A put larger than the session's threshold goes from a client of the engine to a peer that
-    /// reads shared memory as a buffer of the client's own provider, which the peer's subscriber
-    /// is handed as shared memory; the peer is opened over the process's client storage given
-    /// to it (`z_open_with_custom_shm_clients`), which it reads the buffer through. The CONTROL is
-    /// a put under the threshold, handed as its bytes. Turned red by a put door that sends a large
-    /// payload as its bytes on this engine (`crate::shm::promoted_put` reaching no provider), or
-    /// a peer opened over a storage whose session reads none of it.
-    #[cfg(all(
-        feature = "peer",
-        feature = "zenoh-c-shared-memory",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_large_put_goes_from_the_sessions_provider_to_a_peer_that_reads_shared_memory() {
-        use crate::abi::{
-            z_moved_bytes_t, z_moved_closure_sample_t, z_moved_session_t, z_moved_subscriber_t,
-            z_owned_closure_sample_t, z_view_keyexpr_t,
-        };
-        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-        use crate::shm::{
-            z_obtain_shm_provider, z_owned_shared_shm_provider_t, z_owned_shm_client_storage_t,
-            z_ref_shm_client_storage_global, z_shared_shm_provider_drop, z_shm_client_storage_drop,
-            z_shm_client_storage_loan, Z_SHM_PROVIDER_STATE_READY,
-        };
-        use std::sync::atomic::Ordering::SeqCst;
-
-        /// Past the default `transport_optimization/message_size_threshold` (3072).
-        const LARGE: usize = 4096;
-        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
-        let heard: &'static HeardShm = Box::leak(Box::default());
-        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-        unsafe {
-            let mut storage: z_owned_shm_client_storage_t = std::mem::zeroed();
-            z_ref_shm_client_storage_global(&mut storage);
-            let (code, mut peer) = open_stating_by(
-                &[
-                    ("mode", "\"peer\"".to_owned()),
-                    ("listen/endpoints", endpoint.clone()),
-                ],
-                |session, config| {
-                    crate::shm::z_open_with_custom_shm_clients(
-                        session,
-                        config,
-                        z_shm_client_storage_loan(&storage),
-                    )
-                },
-            );
-            assert_eq!(code, Z_OK, "the peer listens over the storage it was given");
-            let (code, mut client) = open_stating(&[
-                ("mode", "\"client\"".to_owned()),
-                ("connect/endpoints", endpoint),
-            ]);
-            assert_eq!(code, Z_OK, "the client reaches the peer");
-            // The provider is made on its first ask; a put that finds it being made goes as its
-            // bytes, as upstream's does.
-            let mut provider: z_owned_shared_shm_provider_t = std::mem::zeroed();
-            let mut state = -1;
-            assert_eq!(
-                z_obtain_shm_provider(z_session_loan(&client), true, &mut provider, &mut state),
-                Z_OK
-            );
-            assert_eq!(state, Z_SHM_PROVIDER_STATE_READY);
-
-            let key = CString::new("wz/coop/shm").unwrap();
-            let mut view: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
-            let ke = z_view_keyexpr_loan(&view);
-            let mut closure: z_owned_closure_sample_t = std::mem::zeroed();
-            crate::sub::z_closure_sample(
-                &mut closure,
-                Some(hear_shm),
-                None,
-                (heard as *const HeardShm).cast_mut().cast(),
-            );
-            let mut subscriber: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
-            assert_eq!(
-                crate::sub::z_declare_subscriber(
-                    z_session_loan(&peer),
-                    &mut subscriber,
-                    ke,
-                    (&mut closure as *mut z_owned_closure_sample_t)
-                        .cast::<z_moved_closure_sample_t>(),
-                    std::ptr::null_mut(),
-                ),
-                Z_OK
-            );
-            let put = |len: usize| {
-                let mut payload = payload_of(len);
-                crate::put::z_put(
-                    z_session_loan(&client),
-                    ke,
-                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
-                    std::ptr::null_mut(),
-                )
-            };
-            assert!(send_until_heard(&heard.heard, || put(16)), "a small put");
-            assert_eq!(heard.heard.bytes.load(SeqCst), 16);
-            assert!(!heard.in_shm.load(SeqCst), "CONTROL: under the threshold");
-            // A small put sent before the subscriber was heard may still be on its way: the large
-            // one is the sample of its length, and nothing sent before it follows it on the link.
-            let stall = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while heard.heard.bytes.load(SeqCst) != LARGE {
-                assert!(std::time::Instant::now() < stall, "a large put");
-                assert_eq!(put(LARGE), Z_OK);
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            assert!(heard.in_shm.load(SeqCst), "past the threshold");
-
-            assert_eq!(
-                crate::sub::z_undeclare_subscriber(
-                    (&mut subscriber as *mut crate::abi::z_owned_subscriber_t)
-                        .cast::<z_moved_subscriber_t>()
-                ),
-                Z_OK
-            );
-            z_shared_shm_provider_drop(
-                (&mut provider as *mut z_owned_shared_shm_provider_t).cast(),
-            );
-            z_shm_client_storage_drop((&mut storage as *mut z_owned_shm_client_storage_t).cast());
-            z_session_drop((&mut client as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
-        }
-    }
-
     /// A file holding `text`, for a key that names its material by path; removed as it drops.
     fn file_of(text: &str) -> tempfile::NamedTempFile {
         use std::io::Write as _;

@@ -100,6 +100,10 @@
 # with the binary of the candidate's own sources. Only a pass is taken: rules of another tree's say
 # nothing certain against this one, so after a refusal the checkout's own is made and asked.
 #
+# WZ_VERIFY_ASK_IN names the checkout bx is asked from in place of this one: bx reads a clone the fleet
+# knows, and a gate run in a checkout of a merge no clone holds (scripts/lib/land_preflight.py) is not
+# in one. That clone is given the commit first, which no ref of it names.
+#
 # A missing entry is made apart from this shell (`alone`): in a process group that ends with this
 # call, and without the lock of the key.
 #   --product <path>  the action's own run: build here, with no store, and write the binary at
@@ -292,6 +296,15 @@ commit_of() {
     GIT_AUTHOR_NAME=wz-verify GIT_AUTHOR_EMAIL=wz-verify@invalid GIT_AUTHOR_DATE='@0 +0000' \
         GIT_COMMITTER_NAME=wz-verify GIT_COMMITTER_EMAIL=wz-verify@invalid GIT_COMMITTER_DATE='@0 +0000' \
         git -C "$tree" commit-tree "$written" -m "the sources of a gate binary"
+}
+
+# The checkout bx is asked from for <commit>, printed: $root, or the one WZ_VERIFY_ASK_IN names, given
+# the commit where it lacks it.
+asked_from() {
+    local commit="$1" at="${WZ_VERIFY_ASK_IN:-$root}"
+    git -C "$at" cat-file -e "$commit^{commit}" 2>/dev/null ||
+        git -C "$at" fetch -q --no-tags --no-write-fetch-head --refmap= "$tree" "$commit" >&2 || return 1
+    printf '%s\n' "$at"
 }
 
 # Drop what the store no longer keeps: past the $STORE_KEEP entries used last, and any not used
@@ -500,6 +513,17 @@ store_selftest() {
         test "$(sources_digest "$fixture/copy")" = "$(sources_digest "$taken.edited")"
     expect "which are not the ones it moved to" test "$(sources_digest "$fixture/copy")" != "$sources"
     expect "and the rest of the commit is HEAD's" test "$(cat "$fixture/copy/other.txt")" = other
+    # A checkout beside, as the clone a merge is judged apart from. This run's own caller may name one.
+    unset WZ_VERIFY_ASK_IN
+    git init -q "$fixture/clone"
+    # Red when bx is asked for a commit the clone it reads does not hold.
+    expect "bx is asked from the checkout named, which is given the commit" \
+        test "$(WZ_VERIFY_ASK_IN="$fixture/clone" asked_from "$committed")" = "$fixture/clone"
+    expect "by that commit's name" git -C "$fixture/clone" cat-file -e "$committed^{commit}"
+    expect "and by no ref" test -z "$(git -C "$fixture/clone" for-each-ref)"
+    expect "one that can be given no such commit is not asked" \
+        test -z "$(WZ_VERIFY_ASK_IN="$fixture/clone" asked_from "${committed//[0-9]/0}" 2>/dev/null || true)"
+    expect "CONTROL: with none named it is this one" test "$(root="$tree" asked_from "$committed")" = "$tree"
     plain="$(sources_digest "$tree")"
     mkdir -p "$tree/tools/wz-verify/target"
     printf 'x\n' >"$tree/tools/wz-verify/target/built"
@@ -797,22 +821,26 @@ build_to() {
     build_sources && cp -- "$target/release/$package" "$1"
 }
 ask_bx() {
-    local bx="$1"
-    shift
-    cd "$root" && exec "$bx" --product wz-verify "$@" >&2
+    local bx="$1" at="$2"
+    shift 2
+    cd "$at" && exec "$bx" --product wz-verify "$@" >&2
 }
 # Have bx place the binary of <commit>, made where it is not kept (or, with --if-kept, not), and point
 # `binary` at it.
 place_by_bx() {
-    local commit="$1" bx into rc=0
+    local commit="$1" bx at into rc=0
     shift
     bx="$(bx_bin)" || {
         echo "wz-verify.sh: WZ_TOOL_BUILD=bx and no bx on PATH or at ~/.local/bin/bx" >&2
         return 1
     }
+    at="$(asked_from "$commit")" || {
+        echo "wz-verify.sh: ${WZ_VERIFY_ASK_IN:-$root} was not given $commit, so bx is not asked for it" >&2
+        return 1
+    }
     into="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-placed.XXXXXX")" || return 1
     made+=("$into")
-    alone ask_bx "$bx" --at "$commit" --into "$into" "$@" || rc=$?
+    alone ask_bx "$bx" "$at" --at "$commit" --into "$into" "$@" || rc=$?
     binary="$into/products/wz-verify"
     ((rc != 0)) || return 0
     [[ "${1:-}" == --if-kept ]] ||

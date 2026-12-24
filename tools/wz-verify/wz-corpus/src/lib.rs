@@ -10,7 +10,7 @@
 //! JSON. The types of the crates and what each holds are read once over those ([`type_graph`]). Each is computed on first use and at most once per file per process, so gates that run
 //! in one process over one corpus share one read, one lex and one parse of every file;
 //! [`Corpus::cargo_metadata`] and [`Corpus::cargo_tree`] run one cargo per question the same
-//! way. A [`Tracer`] records what a run reads of the tree and beyond it ([`trace`]).
+//! way, the second keeping what cargo printed where asked to ([`cargo_answers`]). A [`Tracer`] records what a run reads of the tree and beyond it ([`trace`]).
 //!
 //! Every offset this crate hands out is a byte offset into the file's own text. The blanked text
 //! has the same length and the same line breaks as the text, so an offset found in one is the
@@ -24,6 +24,7 @@
 
 pub mod argparse;
 pub mod ast;
+pub mod cargo_answers;
 mod cfg;
 pub mod git;
 pub mod hold;
@@ -37,6 +38,7 @@ pub mod py;
 pub mod pyparse;
 pub mod pyre;
 pub mod pytok;
+pub mod records;
 pub mod scratch;
 pub mod shapes;
 pub mod shell;

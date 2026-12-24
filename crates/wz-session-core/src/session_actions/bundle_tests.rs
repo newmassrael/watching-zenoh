@@ -13162,8 +13162,9 @@ mod unicast_transport {
     /// the host is handed the Query from its place, and the next lend reads what follows, telling
     /// of no record twice and of no empty frame. The CONTROL is a datagram its link does not keep,
     /// whose Query is handed by its walk. Turned red by a walk that goes on past a Query left
-    /// (`driver_loop::left_ask` in `walk_lending_requests` or in `unit_walk::walk_units`), and by
-    /// a Query left off a datagram that is not kept (`driver_loop::lend_request`).
+    /// (what `lend_request` answers, in `walk_lending_requests`), by one that goes on inside a `Frame`
+    /// it read to its end (`unit_walk::walk_units`, which would tell of an empty frame), and by a
+    /// Query left off a datagram that is not kept (`driver_loop::lend_request`).
     #[cfg(all(
         wz_asked_requests,
         feature = "rx-in-place",
@@ -13226,12 +13227,17 @@ mod unicast_transport {
         let mut followed = frame(&[&query(3)]);
         followed.extend_from_slice(&keep_alive);
         let alone = frame(&[&query(4)]);
-        // Each datagram, the ids its lends hand, one a lend, and the events the last lend tells.
-        for (kept, datagram, ids, lends, events) in [
-            (true, &two, &[1, 2][..], 3, 0),
-            (true, &followed, &[3], 2, 1),
-            (true, &alone, &[4], 2, 0),
-            (false, &two, &[1, 2], 1, 0),
+        // Each datagram, whether its link passes over one that ended in a Query
+        // (`UnicastTransport`'s `InputTurn::ends_datagram`), the ids its lends hand, one a lend, and
+        // the events the last lend tells.
+        for (kept, passes, datagram, ids, lends, events) in [
+            (true, false, &two, &[1, 2][..], 3, 0),
+            (true, false, &followed, &[3], 2, 1),
+            (true, false, &alone, &[4], 2, 0),
+            (true, true, &two, &[1, 2], 2, 0),
+            (true, true, &followed, &[3], 2, 1),
+            (true, true, &alone, &[4], 1, 0),
+            (false, false, &two, &[1, 2], 1, 0),
         ] {
             let (actions, _link) = bundle();
             let mut engine = engine(&actions, OPEN);
@@ -13261,17 +13267,28 @@ mod unicast_transport {
                     actions.kernel_peer(),
                     &mut host,
                 );
+                let resumes = turn.resumes_datagram();
+                let ended = passes && turn.ends_datagram(datagram.len());
+                assert_eq!(
+                    turn.resumes_datagram(),
+                    resumes && !ended,
+                    "the stop at the end alone is let go of"
+                );
                 host.lent = false;
                 made += 1;
                 host.hand_asked();
-                if !turn.resumes_datagram() {
+                if !resumes || ended {
                     break;
                 }
                 assert_eq!(host.handed.len(), made, "one Query a lend");
             }
             let expected: Vec<_> = ids.iter().map(|id| (*id, kept)).collect();
             assert_eq!(host.handed, expected, "kept {kept}, {datagram:?}");
-            assert_eq!((made, host.events), (lends, events), "kept {kept}");
+            assert_eq!(
+                (made, host.events),
+                (lends, events),
+                "kept {kept}, passes {passes}"
+            );
         }
     }
 
@@ -15746,6 +15763,92 @@ mod room_ask {
             "no ask waited: {:?}",
             link.asked()
         );
+    }
+
+    /// A session whose owner holds its sends back answers a put, and a promise of room, as one its
+    /// link has no room for, though it has: refused to a sender that tries, and settled as any
+    /// spent wait to one whose wait is spent. The CONTROL is the same put once the sends are let
+    /// go. Turned red by a put that passes the hold, or one refused as on a link that went.
+    #[cfg(all(feature = "codec-linkstate", feature = "pubsub-qos"))]
+    #[test]
+    fn a_put_on_a_session_that_holds_its_sends_finds_no_room() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::new(true);
+        let actions = session_expiring(&link, true);
+        let put = || actions.send_plain_put_qos(key(), b"v", Some(block), SEND);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.hold_sends(true);
+        assert!(
+            actions.sends_held() && actions.sends_open(),
+            "held, not closed"
+        );
+        assert_eq!(put(), Some(Err(SendWireError::NoRoom)));
+        assert!(actions.take_room_refused(), "the put is its sender's again");
+        assert!(
+            matches!(
+                actions.try_reserve_wire_room(true, Priority::DEFAULT),
+                Ok(None)
+            ),
+            "no room is promised"
+        );
+        assert!(
+            matches!(
+                actions.try_reserve_wire_frames(true, Priority::DEFAULT, 2),
+                Ok(None)
+            ),
+            "nor a chain's"
+        );
+        actions.set_room_ask(RoomAsk::Spent);
+        assert_eq!(put(), Some(Err(SendWireError::Expired)), "its expiry");
+        assert!(link.sent().is_empty(), "nothing left");
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.hold_sends(false);
+        assert_eq!(put(), Some(Ok(())), "CONTROL: let go");
+        assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A chain that left in part before the sends were held goes on to its end, as its peer reads
+    /// nothing else on its lane until it did. Turned red by a hold that stops it, behind which no
+    /// list could leave either.
+    #[cfg(all(
+        feature = "codec-linkstate",
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
+    #[test]
+    fn a_chain_begun_before_the_hold_goes_on() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::first_only(false);
+        let actions = session_expiring(&link, true);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.set_chain_sender(7);
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let payload = alloc::vec![0x5a; budget + 16];
+        let put = || actions.send_plain_put_qos(key(), &payload, Some(block), SEND);
+        assert_eq!(put(), Some(Err(SendWireError::NoRoom)));
+        assert_eq!(link.sent().len(), 1, "the first fragment alone");
+        actions.hold_sends(true);
+        link.free();
+        actions.set_chain_sender(8);
+        assert_eq!(
+            put(),
+            Some(Err(SendWireError::NoRoom)),
+            "CONTROL: another sender's is held"
+        );
+        actions.set_chain_sender(7);
+        assert_eq!(put(), Some(Ok(())));
+        assert_eq!(link.sent().len(), 2, "the rest of the chain");
     }
 
     /// A chain of fragments longer than its lane holds is sent on a session that tries as on one
