@@ -6418,8 +6418,8 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     // `ret = _z_tcp_open(socket, sys_endpoint, Z_CONFIG_SOCKET_TIMEOUT);`).
     let idle_wait_ms = pico_socket_timeout(limits);
     #[cfg(not(feature = "multi-thread"))]
-    let idle_wait_ms = if reading.listens.is_empty() {
-        reading.read_wait.ms(idle_wait_ms)
+    let idle_wait_ms = if reading.endpoints.listens.is_empty() {
+        reading.endpoints.read_wait.ms(idle_wait_ms)
     } else {
         idle_wait_ms
     };
