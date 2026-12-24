@@ -145,13 +145,14 @@ mod tests {
     }
 
     /// The waiter gets the value in every order of its wait and the send. Turned red by a send that
-    /// wakes no one, which leaves a waiter that came first asleep for good.
+    /// wakes no one, which leaves a waiter that came first asleep for good: the sender outlives the
+    /// wait, so its going wakes nobody in the send's place.
     #[test]
     fn a_waiter_is_woken_by_a_send_from_another_thread() {
         check(|| {
             let (tx, rx) = handoff::<&'static str>();
             scope(|threads| {
-                threads.spawn(move || tx.send("up").expect("the waiter is there"));
+                threads.spawn(|| tx.send("up").expect("the waiter is there"));
                 assert_eq!(rx.recv(), Ok("up"));
             });
         });
