@@ -1418,8 +1418,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reach: &Reach<'_, C, L>,
         whole: Option<DeclaredRow>,
     ) -> OwedTurn {
-        // A face owed nothing is not reached to change it, which the bookkeeping would count as
-        // a move of the faces (`Seen`).
         if !self.owes_changes(at) {
             return OwedTurn::NONE;
         }
@@ -1442,16 +1440,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
         let tables = super::tables_mut(&mut self.app);
-        let Some(held) = self.engine.transport.links.face_mut(&mut self.faces, at) else {
+        // Reached uncounted: a change told as it is made moves nothing the bookkeeping or a read's
+        // wait follows (`Seen`), and what a write leaves for them is counted where it is left.
+        let Some(face) = self.faces.face_mut(at) else {
             return out;
         };
-        let face = held;
         let Some(wire) = face.link.wire() else {
             return out;
         };
         let link = link_sets::face_link(&face.row);
         let replay = &mut face.replay;
         let turn = !replay.finished();
+        // The next turn, or the end, moves with this one.
+        if turn || replay.owes_end() {
+            self.engine.transport.links.moved();
+        }
         let push_id = replay.push_id();
         // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
         let mut sends_ended = false;
@@ -1554,6 +1557,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let ended = write_face(tables, at, link, telling, budget, None, sink);
         #[cfg(not(wz_initial_final))]
         let _ = sent;
+        // What the link did not take is the reader's to write once the link has room, or to end.
+        if ended != WriteEnd::Done || sends_ended {
+            self.engine.transport.links.moved();
+        }
         match ended {
             _ if sends_ended => {}
             // The last declaration's turn spent the burst the end takes room in: the next sends it.
