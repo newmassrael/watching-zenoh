@@ -2489,7 +2489,12 @@ impl WriteFilter {
             };
             own = read;
         }
-        Ok(Some(send(&WriteOwn { levels: own, body })))
+        let asks = stated.and_then(WriteStatements::asks);
+        Ok(Some(send(&WriteOwn {
+            levels: own,
+            body,
+            asks: asks.as_ref(),
+        })))
     }
 
     /// `body` with what the publisher sends each write with laid under it, for a publisher whose
@@ -5497,11 +5502,12 @@ pub(crate) unsafe fn write_family(
 /// take of its filter kept, as a bare put is ([`bare_put`]), with all it carries after its key
 /// and riding by the levels `stated` lays over the publisher's where it states any
 /// ([`WriteFilter::bare_write`]). The payload is read where the program holds it, in however many
-/// pieces, and spent once the write is answered. `stated`, where a door states anything, is told
-/// what became of the write. `None`, with nothing sent and the payload not spent, for what the
-/// family answers: no plan, no payload for a put, an attachment refused its join, levels the
-/// options state, or a statement refused or of where the write goes
-/// ([`WriteStatements::states_no_reach`]).
+/// pieces, and spent once the write is answered. `stated`, where a door states anything, states no
+/// more than a plan is sent with ([`WriteStatements::goes_by_plan`]) and is told what became of the
+/// write. `None`, with nothing sent and the payload not spent, for what the family answers: no plan,
+/// as a publisher addressed to one node keeps none, no payload for a put, an attachment refused its
+/// join, levels the options state, a statement refused, or nodes named on a session that lets none
+/// be addressed.
 ///
 /// # Safety
 /// As [`bare_put`]'s, `payload` read only for a put.
@@ -5516,7 +5522,7 @@ unsafe fn kept_write(
         return None;
     }
     if stated.is_some_and(|stated| {
-        !stated.states_no_reach() || stated.admitted(parts.attaches(), None).is_err()
+        !stated.goes_by_plan() || stated.admitted(parts.attaches(), None).is_err()
     }) {
         return None;
     }
@@ -5525,6 +5531,14 @@ unsafe fn kept_write(
         // SAFETY: the caller's.
         unsafe {
             on_plan(publisher, |engine, publisher, facts| {
+                // A write that names nodes is refused by the family where its session lets none be
+                // addressed.
+                #[cfg(feature = "publication-targets")]
+                if stated.is_some_and(WriteStatements::names_nodes)
+                    && !PublisherBits(facts.word().load(Ordering::Relaxed)).admits_targets()
+                {
+                    return None;
+                }
                 // A write the publisher cannot fill is refused by the family.
                 publisher
                     .bare_write(engine, facts, body.as_ref(), stated, |own| {
@@ -5762,12 +5776,12 @@ unsafe fn send_on_session<'a>(
     publish_code(sent)
 }
 
-/// Send a write through a declared publisher, [`write_family`]'s for a publisher. A write for which
-/// the door states no more than its levels beside what its options carry is made no options: it goes
-/// the plain way the publisher's filter keeps, with what it brings after its key and riding by those
-/// levels ([`WriteFilter::publish_stated`]). A retry the publisher's session does not let a
-/// publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options, which the
-/// write is then sent with. A publisher undeclared or dropped is
+/// Send a write through a declared publisher, [`write_family`]'s for a publisher. A write that states
+/// no more than its publisher's plan is sent with ([`WriteStatements::goes_by_plan`]) is made no
+/// options: it goes the plain way the publisher's filter keeps, with what it brings after its key and
+/// riding by the levels it states ([`WriteFilter::publish_stated`]). A retry the publisher's session
+/// does not let a publish state is `ZEXT_ERR_POLICY_OFF`; a retry admitted rides on the options,
+/// which the write is then sent with. A publisher undeclared or dropped is
 /// `Z_ERR_SESSION_CLOSED`, as pico's own put answers where it finds no open session by it, and a
 /// null pointer `Z_ERR_NULL`. `levels` is what the options stated ([`SendParts::levels`]): none for
 /// a publisher's own doors, whose levels are its declaration's.
@@ -5794,7 +5808,7 @@ unsafe fn send_on_publisher<'a>(
     if retry.is_some() && !handle.publisher.admits_retry(&handle.engine) {
         return crate::result::ZEXT_ERR_POLICY_OFF;
     }
-    let mut opts = (retry.is_some() || stated.is_some_and(|stated| !stated.states_no_reach()))
+    let mut opts = (retry.is_some() || stated.is_some_and(|stated| !stated.goes_by_plan()))
         .then(|| parts.options(kind, levels));
     // Options made carry the body themselves.
     let body = if opts.is_none() {

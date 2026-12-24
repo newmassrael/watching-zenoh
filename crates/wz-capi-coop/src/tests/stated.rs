@@ -182,8 +182,14 @@ impl core::ops::DerefMut for Stated {
     }
 }
 
-impl crate::open_source::OpenSource for Stated {
-    fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
+impl Stated {
+    /// `open` of the input whose config and limits are written at `places`, as an ABI writes what it
+    /// reads (`crate::open_ahead`).
+    pub(crate) fn open_read_to<R>(
+        self,
+        places: crate::open_ahead::ReadPlaces<'_>,
+        open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R,
+    ) -> R {
         use crate::open_source::RowText;
         let dial: Vec<_> = self.dial.iter().map(|text| RowText::of(text)).collect();
         let listen: Vec<_> = self.listen.iter().map(|text| RowText::of(text)).collect();
@@ -192,14 +198,35 @@ impl crate::open_source::OpenSource for Stated {
             .iter()
             .map(|join| join.with_endpoint(String::as_str))
             .collect();
-        let input = crate::open_source::OpenInput::of(self.config, &self.limits, &dial, &listen)
-            .joining(&groups);
+        let input = crate::open_source::OpenInput::of(
+            self.config,
+            places.config,
+            places.limits.write(self.limits),
+            &dial,
+            &listen,
+        )
+        .joining(&groups);
+        let input = crate::open_source::OpenInput {
+            ahead: places.ahead,
+            ..input
+        };
         #[cfg(feature = "link-settings")]
         let input = crate::open_source::OpenInput {
             link_settings: self.statements,
             ..input
         };
         open(input)
+    }
+}
+
+impl crate::open_source::OpenSource for Stated {
+    fn open_with<R>(self, open: impl FnOnce(crate::open_source::OpenInput<'_>) -> R) -> R {
+        let mut limits = core::mem::MaybeUninit::uninit();
+        let mut config = core::mem::MaybeUninit::uninit();
+        self.open_read_to(
+            crate::open_ahead::ReadPlaces::apart(&mut limits, &mut config),
+            open,
+        )
     }
 }
 
@@ -265,7 +292,9 @@ pub(crate) fn listened<
 #[test]
 fn the_open_is_handed_the_limits_where_the_abi_holds_them() {
     let stated = crate::tests::client_config();
-    let input = crate::open_source::OpenInput::of(stated.config, &stated.limits, &[], &[]);
+    let mut config = core::mem::MaybeUninit::uninit();
+    let input =
+        crate::open_source::OpenInput::of(stated.config, &mut config, &stated.limits, &[], &[]);
     assert!(core::ptr::eq(input.limits, &stated.limits));
 }
 
@@ -276,7 +305,9 @@ fn the_open_is_handed_the_limits_where_the_abi_holds_them() {
 fn an_input_counts_the_groups_it_joins() {
     let mut stated = crate::tests::client_config();
     stated.config.groups = 7;
-    let none = crate::open_source::OpenInput::of(stated.config, &stated.limits, &[], &[]);
+    let mut config = core::mem::MaybeUninit::uninit();
+    let none =
+        crate::open_source::OpenInput::of(stated.config, &mut config, &stated.limits, &[], &[]);
     assert_eq!((none.config.groups, none.endpoints.groups.len()), (0, 0));
 
     let text = "udp/239.7.7.7:7447#iface=lan7";

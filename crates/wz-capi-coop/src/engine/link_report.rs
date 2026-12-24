@@ -6,7 +6,7 @@
 //! the decision's hold (`FaceWires::note_leg`), as a send not made: dropped while its link is up.
 //! A leg sent after that hold knows its face by its place alone, so each entry is kept by the
 //! face's place and settled by the send of the leg, in the hold or after it: a get's as its message
-//! is told the face (`GetSend::told`), a write's by its leg (`LinkLeg::settle`). A leg never handed
+//! is told the face (`GetSend::told`), a write's by its leg (`ReportedLegs::settle_on`). A leg never handed
 //! its link, behind another holder of its place, past its wait or with no room in the plan, so
 //! reads as a send that did not leave. A group is noted once its leg was written or not, by its
 //! slot alone, or by each member where the report asks it. A send its link's end cut off is noted

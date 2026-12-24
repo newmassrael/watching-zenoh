@@ -937,8 +937,9 @@ Each lands whole with its surface lines, tests and faults in one round.
   the pool the section names (`transport_optimization/pool_size`) is made on a thread of its own the
   first time the provider is asked for, and the asker is given the receiver of the result
   (`Initializing`), which a later ask turns into the provider (`Ready`) or into an error that stays
-  (`Error`), the state machine of upstream's `LazyShmProvider` with the quirk that a receiver taken
-  by one asker is not seen by the next. The state is the enum, `into_option`, `Wait` and
+  (`Error`), the state machine of upstream's `LazyShmProvider`; the making leaves its outcome in the
+  state and tells every asker that waits, where upstream's one word is the first receiver's
+  (`docs/upstream-parity.md`, section 7). The state is the enum, `into_option`, `Wait` and
   `IntoFuture` of upstream's, re-exported from `net::runtime`, a hidden module of a module the crate
   does not publish, as upstream does, because rustdoc records a re-export from a hidden module as a
   re-export and inlines an item that is not. `mode` = `init` initialises the subsystem as the
