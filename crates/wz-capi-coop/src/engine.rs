@@ -3742,10 +3742,6 @@ pub(crate) struct Takes {
     /// (`Session::read_out_links`): a driver's turn waits in none (`Session::driven_close`).
     #[cfg(all(feature = "std", any(feature = "listen", feature = "group")))]
     pub(crate) read_out_waits: core::sync::atomic::AtomicUsize,
-    /// Set by a test: what a close beside another runs once, handed the session, as it finds that
-    /// one under way (`Session::close_again`).
-    #[cfg(all(feature = "std", feature = "threads"))]
-    pub(crate) close_awaited: crate::engine::once_call::OnceCall<CloseWindow>,
     /// Set by a test: what the close runs once, handed the session, as soon as it marked the
     /// session closed and before anything of the session goes (`Session::close`), as a reader of
     /// another thread may stand up in that window.
@@ -24923,10 +24919,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         }
         while self.closed.closes(Ordering::Acquire) {
-            #[cfg(all(test, feature = "std"))]
-            if let Some(run) = self.takes.close_awaited.take() {
-                run(wz_capi_port::SessionDrive::as_any(self));
-            }
             sleep_us(direct::READER_LOOK_US);
         }
         self.let_go_link();
