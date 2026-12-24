@@ -809,25 +809,64 @@ A layout that comes to read a further limit does not compile until the limit is 
 in the list is compared. So the two ways cannot give two answers: a session is given the region only
 where every number its walk would read is the number the region was walked with.
 
+**A region is laid out as the config of its kind.** Where every session of a build opens by a region,
+a kind's region holds more than one session of the kind asks, so that any of them fits: text rows for
+every endpoint the build dials, a stream's slots, a gossip's rows. Where a session may walk its config
+the region is a session's only where the two are laid out from the same, so it is laid out as the
+config of its kind that states nothing more: one endpoint dialled, no stream where none is opened,
+the dial role a client's. The sessions that walk in such a build are then those of a limit of the list
+stated, of more than one endpoint to dial or none but `udp/`, of a second group, of the other value of
+`held-publish-drop` or `multicast-declarations`, or over both stacks at once, and in a build that
+gossips a peer that listens on nothing. A walk is no refusal and no larger arena: it is what the
+session took before.
+
 **The counts are made once.** The counts the lends read (`table_rows`, `abi_rows`, the held queries)
-become one value, `RowCounts`: the build's constant beside a region, and otherwise made once, by the
-open that walks, before the walk that reads it. Two of today's three makings go.
+are one value, `CountedRows`: the build's constant beside a region, and otherwise made once, by the
+open that walks, before the walk that reads it. Two of the three makings go, and `ArenaPlan::count`
+with them.
 
 **The tests.**
 
 - Each limit a session may state is lowered in turn: where the plan of a shape moves, the session is
   given no region. The build's own values are given one.
 - Each region of the pico library is what its shape's walk lays out, over each stack, and the config
-  the library makes for each kind of session is given the region of its kind: a client's, a peer's,
-  a listener's on a stream and on `udp/`, one that dials beside, a group's member.
+  the library makes for each kind of session is laid out from what the region of its kind was: a
+  client's, one that looks its node up, a listener's on a stream and on `udp/`, one that dials
+  beside, a group's member.
 - A config that states a limit of the list walks, and one that states another limit takes the region.
   Both open, and hold the arena their limits lay out.
 - A config no region is of (two endpoints dialled, a second group) walks and opens as before.
+
+Read once at d2bbbea3856, with a walk that refuses: of the library's 391 tests that open sessions,
+listen, join a group or scout, in the features and limits of the DLL's package, none walked but those
+of the list above.
 
 **What it takes.** Nothing of a session's memory: the region of a session is the plan its walk would
 have made, byte for byte, so no row moves. The regions are the library's constants, in a build whose
 config may state limits and on a host with pages alone: an image that reserves its arena of a heap
 keeps the walk and holds no region. The four images take the path they took, so 0 is asked of each.
+
+**Where the region is read.** An open by a region asks for it in `assemble_unpublished` itself, and
+not in its caller: a build that opens every session by a region names it by a constant there, so its
+rows are folded into the open. The two ways are one trait, `OpenGround`, of which an image of the four
+holds one form. The counts are lent by part (`LentCounts`): an image keeps the parts whose address a
+lend takes, and not the whole of `CountedRows`.
+
+**The frames.** `place_session` holds no plan. `assemble_unpublished` holds neither the plan nor the
+counts of a session that walks: both lie in `assemble_walked`, which only such a session enters. Read
+in the images at 6000f5b784d against 377c806f10f, in bytes taken below the pushed registers:
+
+| | `assemble_unpublished` | `place_session` |
+|---|---:|---:|
+| nostd | 344 to 328 | 888 to 888 |
+| pdef | 664 to 632 | 1,080 to 1,080 |
+| api | 680 to 680 | 1,224 to 1,192 |
+
+None of the three may walk, so none shows what the walk's two values took of a build that may; that
+is read in the form that does.
+
+**The pages.** The step moves no row, so the pages a session writes at its open are those it wrote.
+What they are and how many they need is the order's to say, and the order is a step of its own.
 
 **What it leaves of the 17,576.** The difference to the reference is 7,965.
 
