@@ -16,11 +16,14 @@
  * same. Requires: any of those capabilities, without which the library has
  * none of these functions; zext_interface_session_facts also what reads it,
  * the query plane or a transfer endpoint's binding to a session,
- * zext_interface_declare_history_queryable the replay cache, and the
+ * zext_interface_declare_history_queryable,
+ * zext_interface_after_answer and
+ * zext_interface_tell_subscriber_first the replay cache, and the
  * zext_interface_time_base_* functions the time base.
  *
- * Each struct is sized (zext.h, SIZED STRUCTS): the caller sets struct_size
- * to the size of the struct it was compiled with; the library refuses a
+ * Each struct but zext_after_answer_t, whose size is fixed for good, is
+ * sized (zext.h, SIZED STRUCTS): the caller sets struct_size to the size of
+ * the struct it was compiled with; the library refuses a
  * struct smaller than its own version's with Z_EINVAL and writes nothing, and
  * otherwise writes the fields of its version and sets struct_size to the
  * bytes it wrote; a field its struct's paragraph names as written by
@@ -68,7 +71,7 @@ extern "C" {
  * a field always at the end of its struct: a caller written against major M
  * and minor N runs over a library of major M and minor N or later. */
 #define ZEXT_INTERFACE_MAJOR 1
-#define ZEXT_INTERFACE_MINOR 9
+#define ZEXT_INTERFACE_MINOR 11
 
 /* ================================================ types */
 
@@ -139,6 +142,20 @@ typedef struct zext_runtime_facts_t {
     size_t instances_per_message;
     size_t catalog_replay_depth_max;
 } zext_runtime_facts_t;
+
+/* What zext_interface_after_answer runs, in the caller's memory: the caller
+ * sets run and context and zeroes the rest, which is the library's while it
+ * waits. It has no struct_size, for no field is ever added: the library keeps
+ * a pointer to it where the caller laid it, and what needs more takes a struct
+ * and a function of its own. 32 bytes on a 64-bit target, 20 on a 32-bit one.
+ * Added in minor version 10. */
+typedef struct zext_after_answer_t {
+    void (ZEXT_CALL *run)(void *context);
+    void *context;
+    void *reserved_next;     /* zero, then the library's */
+    uint32_t reserved_waits; /* zero, then the library's */
+    uint32_t reserved;       /* zero */
+} zext_after_answer_t;
 
 /* ================================================ functions */
 
@@ -234,6 +251,45 @@ ZEXT_API z_result_t ZEXT_CALL zext_interface_declare_history_queryable(
     const z_queryable_options_t *options);
 #endif
 
+/* Runs after->run(after->context) when the answer to query is over: its
+ * callbacks have returned, no copy of it is kept, and its final has left for
+ * the link, so what run sends is behind that final. It runs on the thread
+ * that ended the answer or found it over, as a callback of the program's is
+ * run, and a session closed first runs it as it closes. Several may wait for
+ * one query, in no stated order, and one for several queries of one session,
+ * run once for each; the library allocates nothing. after stays where it is,
+ * written by no one else, until it has run for each query it was taken for,
+ * and run may free it then; query is read in the call alone. Added in minor
+ * version 10.
+ *
+ * Z_OK when it is to run for query. Otherwise it never does, and what after
+ * waits for besides stays: ZEXT_ERR_NULL for a NULL query, after or run;
+ * ZEXT_ERR_GENERIC for a query no session answers; ZEXT_ERR_SESSION_CLOSED;
+ * ZEXT_ERR_ENTITY_UNKNOWN for a query whose answer is over already; Z_EINVAL
+ * where after waits for query already or its reserved is not zero;
+ * ZEXT_ERR_BUSY where 32 other queries of the session are waited for. */
+#if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
+ZEXT_API z_result_t ZEXT_CALL zext_interface_after_answer(
+    const z_loaned_query_t *query, zext_after_answer_t *after);
+#endif
+
+/* Tells every link of the subscriber's session that is up, and that the
+ * subscriber's links admit, the subscriber's declaration ahead of whatever
+ * else the link is owed, where it is not told it yet: a session that paces
+ * the declarations it tells a new link would tell it in its turn, after a
+ * query the same link is sent. What the session sends a link with no room
+ * for the declaration waits behind it, a query among them. Added in minor
+ * version 11.
+ *
+ * Z_OK, where every link knows it already or none is up too; ZEXT_ERR_NULL
+ * for a NULL subscriber or the gravestone; ZEXT_ERR_ENTITY_UNKNOWN for one
+ * whose declaration no longer stands; ZEXT_ERR_SESSION_CLOSED;
+ * ZEXT_ERR_UNSUPPORTED for a session that tells nothing ahead. */
+#if defined(ZEXT_FEATURE_REPLAY_CACHE) && ZEXT_FEATURE_REPLAY_CACHE == 1
+ZEXT_API z_result_t ZEXT_CALL zext_interface_tell_subscriber_first(
+    const z_loaned_subscriber_t *subscriber);
+#endif
+
 /* The time base the program lent a function, as the functions of the
  * additional features keep it. zext_interface_time_base_hold writes out
  * another hold of time_base, which the caller ends with zext_time_base_drop,
@@ -291,6 +347,10 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_interface_declare_history_queryable_t)(
     const z_loaned_session_t *session, z_owned_queryable_t *queryable,
     const z_loaned_keyexpr_t *keyexpr, z_moved_closure_query_t *callback,
     const z_queryable_options_t *options);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_tell_subscriber_first_t)(
+    const z_loaned_subscriber_t *subscriber);
+typedef z_result_t (ZEXT_CALL *zext_pfn_interface_after_answer_t)(
+    const z_loaned_query_t *query, zext_after_answer_t *after);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_hold_t)(
     const zext_loaned_time_base_t *time_base, zext_owned_time_base_t *out);
 typedef z_result_t (ZEXT_CALL *zext_pfn_interface_time_base_now_ms32_t)(

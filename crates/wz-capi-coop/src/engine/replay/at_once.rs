@@ -221,7 +221,7 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
 
 /// Tell the peer of the face at `at`, through `legs`, the rows that stand from the place `from` on
 /// in the order of the tables (`SessionTables::next_declared`), `most` of them at most, but none
-/// its peer is not asked of (`Replay::asked`), each told again in the envelope `push_id` names,
+/// its peer is not asked of (`Asks::asked`), each told again in the envelope `push_id` names,
 /// as zenoh-pico's push to a new peer does: how the walk ended, the place it goes on from, and how
 /// many changes the link took.
 fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
@@ -252,7 +252,7 @@ fn walk_rows<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engi
         };
         let change = change
             .as_ref()
-            .filter(|change| place.replay.asked(row, change));
+            .filter(|change| place.replay.asks().asked(row, change));
         if let Some(change) = change.filter(|change| !matches!(change, Delta::Unnamed)) {
             if left == 0 {
                 return (from, Walked::Spent, most);
@@ -301,7 +301,7 @@ pub(super) fn tell<
                 && place.replay.reaches(told_at)
                 && place.replay.admits_changes()
                 && links.admits(link_sets::face_link(&place.row))
-                && place.replay.asked(row, change)
+                && place.replay.asks().asked(row, change)
         });
         if told {
             let sent = send(core, at, legs, change, PushId::NONE);
@@ -320,6 +320,56 @@ pub(super) fn tell<
         }
     }
     refused
+}
+
+/// Tell each face whose link's replay has not reached the entity `row` names its declaration now,
+/// after that of the key expression its key is named by, as a turn of the replay tells them
+/// (`Replays::tell_ahead`). The replay keeps no place but its next, so its walk tells both again
+/// where they stand, which a peer takes as the same declaration. An entity goes after its key
+/// expression alone: where the link refused that one, both wait for the replay's turn.
+#[cfg(feature = "replay-cache")]
+pub(super) fn ahead<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    core: &EngineState<L, C, Abi>,
+    row: DeclaredRow,
+    legs: &Legs<'_, C, L, Abi>,
+) {
+    let tables = tables(&core.app);
+    // A replay tells each row again, and so names it.
+    let key = tables.key_told_by(row, Telling::Again);
+    let changes = [key, Some(row)].map(|row| {
+        let row = row?;
+        let change = tables
+            .declared_as::<Delta<'_>>(row, Telling::Again)
+            .filter(|change| !matches!(change, Delta::Unnamed))?;
+        let told_at = CoopTables::<Abi>::told_place(row)?;
+        Some((row, told_at, tables.links_of(row), change))
+    });
+    for at in 0..core.faces.places() {
+        for (row, told_at, links, change) in changes.iter().flatten() {
+            let push_id = core
+                .faces
+                .face(at)
+                .filter(|place| {
+                    super::super::FaceRec::up(place).is_some()
+                        && !place.replay.reaches(*told_at)
+                        && place.replay.admits_changes()
+                        && links.admits(link_sets::face_link(&place.row))
+                        && place.replay.asks().asked(*row, change)
+                })
+                .map(|place| place.replay.push_id());
+            let Some(push_id) = push_id else {
+                continue;
+            };
+            // The entity is named by a key expression its peer was not told.
+            if !matches!(send(core, at, legs, change, push_id), Sent::Took) {
+                break;
+            }
+        }
+    }
 }
 
 /// One turn of the replay the face is owed (`Replays::transfer`), through `legs`: the rows that

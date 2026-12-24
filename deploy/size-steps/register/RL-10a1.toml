@@ -1,0 +1,18 @@
+title = "a document's string read by its runs of text"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.1"
+status = "branch"
+branch = "open-names-1224"
+change = "I67b8a82d31c6740d94ed3206d33c93f45a3deae2"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Step A1 of RL-10's open call: the lexer holds the document as text, checked once at its door, and a
+# string with no escape is one slice of it. No character of it is checked as UTF-8 again.
+# The open call's instructions, sessions 1 and 2 each: estimated 4,060 less; measured: not yet.
+# The one-session stack: measured not yet.
+# Flash and RAM of the images: the lexer is a document's, which none of them builds.
+deletes = [
+    "walk_string_body's reading of a character at a time and its from_utf8 of each piece",
+    "Lexer::from_bytes",
+]

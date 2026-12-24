@@ -20,7 +20,7 @@ use crate::link_body::LinkBody;
 use crate::session_drive::SessionDatagramLink;
 use crate::stream_link::NoDial;
 use crate::udp_lanes::{PortLane, SharedPort};
-use crate::udp_link::{DatagramLink, Received};
+use crate::udp_link::{DatagramLink, OnDatagram, Received};
 
 /// The node's own address and the address the tests dial.
 const NODE: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
@@ -172,13 +172,13 @@ impl DatagramSocket for Port {
         Ok(None)
     }
 
-    fn lend_recv(&self, f: &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, ()> {
+    fn lend_recv(&self, mut f: OnDatagram<'_>) -> Result<bool, ()> {
         let done = {
             let queue = self.inbound.borrow();
             let Some((bytes, from)) = queue.front() else {
                 return Ok(false);
             };
-            f(bytes, *from)
+            f.call(bytes, *from)
         };
         if done {
             self.inbound.borrow_mut().pop_front();

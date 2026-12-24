@@ -59,22 +59,30 @@ pub enum Json5Keyword {
     Null,
 }
 
-/// A string or member name as it appears in the source: the bytes between the
+/// A string or member name as it appears in the source: the text between the
 /// quotes (or the bare identifier), not yet unescaped. The scan that produced
-/// it has already checked every escape and the UTF-8, so decoding it cannot
-/// fail on the text — only on the destination running out of room.
+/// it has already checked every escape, so decoding it cannot fail on the
+/// text — only on the destination running out of room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Json5Str<'a> {
-    raw: &'a [u8],
+    raw: &'a str,
     /// Offset of `raw[0]` in the document, so a decode can still name a byte.
     at: usize,
     quoted: bool,
+    /// Whether `raw` holds an escape; where it holds none, it is the decoded text.
+    escaped: bool,
 }
 
 impl<'a> Json5Str<'a> {
     /// The raw source bytes, escapes unresolved.
     pub fn raw(&self) -> &'a [u8] {
-        self.raw
+        self.raw.as_bytes()
+    }
+
+    /// The decoded text where it lies in the source, for one written with no
+    /// escape; `None` for one that has to be decoded ([`Self::decode_into`]).
+    pub fn plain(&self) -> Option<&'a str> {
+        (!self.escaped).then_some(self.raw)
     }
 
     /// Whether this came from a bare identifier rather than a quoted string.
@@ -84,6 +92,9 @@ impl<'a> Json5Str<'a> {
 
     /// Whether the decoded text equals `text`, without decoding into storage.
     pub fn eq_str(&self, text: &str) -> bool {
+        if let Some(plain) = self.plain() {
+            return plain == text;
+        }
         struct Cmp<'t> {
             rest: &'t str,
             equal: bool,
@@ -114,27 +125,25 @@ impl<'a> Json5Str<'a> {
     /// `heapless::String` are both destinations, and one that runs out of
     /// room says so with `fmt::Error`.
     pub fn decode_into(&self, out: &mut dyn core::fmt::Write) -> Result<(), Json5Error> {
-        if !self.quoted {
-            // Identifiers are ASCII by construction.
-            let text = core::str::from_utf8(self.raw).unwrap_or("");
-            return out.write_str(text).map_err(|_| Json5Error {
+        if let Some(plain) = self.plain() {
+            return out.write_str(plain).map_err(|_| Json5Error {
                 offset: self.at,
                 expected: Json5Error::NO_ROOM,
             });
         }
         let mut lex = Lexer {
-            bytes: self.raw,
+            text: self.raw,
             pos: 0,
             base: self.at,
         };
-        lex.walk_string_body(None, Some(out))
+        lex.walk_string_body(None, Some(out)).map(|_| ())
     }
 }
 
 /// A cursor over a JSON5 document.
 #[derive(Debug, Clone)]
 pub struct Lexer<'a> {
-    bytes: &'a [u8],
+    text: &'a str,
     pos: usize,
     /// Added to every offset this lexer reports, so a lexer over a slice of a
     /// document (a string body being decoded) still names document offsets.
@@ -144,14 +153,8 @@ pub struct Lexer<'a> {
 impl<'a> Lexer<'a> {
     /// A lexer at the start of `input`.
     pub fn new(input: &'a str) -> Self {
-        Self::from_bytes(input.as_bytes())
-    }
-
-    /// A lexer at the start of `bytes`, which need not be valid UTF-8 as a
-    /// whole: the string scans check the UTF-8 of what they return.
-    pub fn from_bytes(bytes: &'a [u8]) -> Self {
         Self {
-            bytes,
+            text: input,
             pos: 0,
             base: 0,
         }
@@ -162,19 +165,19 @@ impl<'a> Lexer<'a> {
         self.base.saturating_add(self.pos)
     }
 
-    /// The bytes from `start`, an offset [`Self::pos`] reported, to the current one: the text of
-    /// what was read since, for a reader that hands a value it stepped over whole to a reader of
+    /// The text from `start`, an offset [`Self::pos`] reported, to the current one: what
+    /// was read since, for a reader that hands a value it stepped over whole to a reader of
     /// its own. Empty for an offset before this lexer's input or past the current one.
-    pub fn since(&self, start: usize) -> &'a [u8] {
+    pub fn since(&self, start: usize) -> &'a str {
         start
             .checked_sub(self.base)
-            .and_then(|from| self.bytes.get(from..self.pos))
+            .and_then(|from| self.text.get(from..self.pos))
             .unwrap_or_default()
     }
 
     /// Whether the whole input has been consumed.
     pub fn at_end(&self) -> bool {
-        self.pos >= self.bytes.len()
+        self.pos >= self.text.len()
     }
 
     /// An error at the current offset.
@@ -187,17 +190,17 @@ impl<'a> Lexer<'a> {
 
     /// The next byte, not consumed.
     pub fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.text.as_bytes().get(self.pos).copied()
     }
 
     /// The byte `ahead` past the next one, not consumed.
     fn peek_at(&self, ahead: usize) -> Option<u8> {
-        self.bytes.get(self.pos..)?.get(ahead).copied()
+        self.text.as_bytes().get(self.pos..)?.get(ahead).copied()
     }
 
     /// Move past `n` bytes the caller has just peeked; never past the end.
     fn advance(&mut self, n: usize) {
-        self.pos = self.pos.saturating_add(n).min(self.bytes.len());
+        self.pos = self.pos.saturating_add(n).min(self.text.len());
     }
 
     /// Consume one byte, which the caller has just peeked.
@@ -284,7 +287,8 @@ impl<'a> Lexer<'a> {
             ("null", Json5Keyword::Null),
         ] {
             if self
-                .bytes
+                .text
+                .as_bytes()
                 .get(self.pos..)
                 .is_some_and(|rest| rest.starts_with(word.as_bytes()))
             {
@@ -312,8 +316,8 @@ impl<'a> Lexer<'a> {
                 break;
             }
         }
-        let raw = self.bytes.get(start..self.pos).unwrap_or_default();
-        if raw.is_empty() || raw.first().is_some_and(u8::is_ascii_digit) {
+        let raw = self.text.get(start..self.pos).unwrap_or_default();
+        if raw.is_empty() || raw.starts_with(|first: char| first.is_ascii_digit()) {
             self.pos = start;
             return Err(self.err("a member name"));
         }
@@ -321,52 +325,71 @@ impl<'a> Lexer<'a> {
             raw,
             at: self.base.saturating_add(start),
             quoted: false,
+            escaped: false,
         })
     }
 
-    /// A quoted string, checked in full (escapes and UTF-8) and returned
-    /// undecoded. The lexer must be at the opening quote.
+    /// A quoted string, its escapes checked, returned undecoded. The lexer must
+    /// be at the opening quote.
     pub fn string(&mut self) -> Result<Json5Str<'a>, Json5Error> {
-        let Some(quote) = self.peek() else {
+        let Some(quote @ (b'"' | b'\'')) = self.peek() else {
             return Err(self.err("a quoted string"));
         };
         self.advance(1);
         let body_start = self.pos;
-        self.walk_string_body(Some(quote), None)?;
+        let escaped = self.walk_string_body(Some(quote), None)?;
         // walk_string_body stops just past the closing quote.
         let body_end = self.pos.saturating_sub(1);
         Ok(Json5Str {
-            raw: self.bytes.get(body_start..body_end).unwrap_or_default(),
+            raw: self.text.get(body_start..body_end).unwrap_or_default(),
             at: self.base.saturating_add(body_start),
             quoted: true,
+            escaped,
         })
     }
 
     /// The one implementation of a string body. With `quote` it scans to and
     /// past the closing quote; without it (a decode over an already-scanned
-    /// body) it runs to the end of the bytes. Pieces go to `out` if given.
+    /// body) it runs to the end of the text. Pieces go to `out` if given: each
+    /// run between two escapes whole, and each escape's value. Answers whether
+    /// it met an escape.
     fn walk_string_body(
         &mut self,
         quote: Option<u8>,
         mut out: Option<&mut dyn core::fmt::Write>,
-    ) -> Result<(), Json5Error> {
+    ) -> Result<bool, Json5Error> {
         let mut emit = |lex: &Self, s: &str| -> Result<(), Json5Error> {
             match out.as_deref_mut() {
                 Some(w) => w.write_str(s).map_err(|_| lex.err(Json5Error::NO_ROOM)),
                 None => Ok(()),
             }
         };
+        let stop = quote.unwrap_or(b'\\');
+        let mut escaped = false;
         loop {
+            // The text up to the next escape or the closing quote, both ASCII and so no part of
+            // another character.
+            let start = self.pos;
+            let rest = self.text.as_bytes().get(start..).unwrap_or_default();
+            let run = rest
+                .iter()
+                .position(|&c| c == b'\\' || c == stop)
+                .unwrap_or(rest.len());
+            if run != 0 {
+                let end = start.saturating_add(run);
+                emit(self, self.text.get(start..end).unwrap_or_default())?;
+                self.pos = end;
+            }
             let Some(c) = self.peek() else {
                 return match quote {
                     Some(_) => Err(self.err("a closing quote")),
-                    None => Ok(()),
+                    None => Ok(escaped),
                 };
             };
             self.advance(1);
             match c {
-                c if Some(c) == quote => return Ok(()),
                 b'\\' => {
+                    escaped = true;
                     let Some(esc) = self.peek() else {
                         return Err(self.err("an escape after backslash"));
                     };
@@ -405,26 +428,7 @@ impl<'a> Lexer<'a> {
                     };
                     emit(self, piece)?;
                 }
-                _ => {
-                    // Take the whole UTF-8 sequence, not the lead byte.
-                    let start = self.pos.saturating_sub(1);
-                    while self.peek().is_some_and(|b| b & 0xC0 == 0x80) {
-                        self.advance(1);
-                    }
-                    match core::str::from_utf8(self.bytes.get(start..self.pos).unwrap_or_default())
-                    {
-                        Ok(s) => {
-                            let at = self.pos;
-                            self.pos = start;
-                            emit(self, s)?;
-                            self.pos = at;
-                        }
-                        Err(_) => {
-                            self.pos = start;
-                            return Err(self.err("valid UTF-8"));
-                        }
-                    }
-                }
+                _ => return Ok(escaped),
             }
         }
     }
@@ -452,8 +456,12 @@ impl<'a> Lexer<'a> {
     }
 
     fn hex4(&mut self) -> Result<u32, Json5Error> {
-        let bytes = self.bytes;
-        let Some(digits) = bytes.get(self.pos..).and_then(|rest| rest.get(..4)) else {
+        let Some(digits) = self
+            .text
+            .as_bytes()
+            .get(self.pos..)
+            .and_then(|rest| rest.get(..4))
+        else {
             return Err(self.err("four hex digits"));
         };
         let mut v = 0u32;
@@ -519,7 +527,7 @@ impl<'a> Lexer<'a> {
             }
         }
         // Every byte consumed above is ASCII.
-        Ok(core::str::from_utf8(self.bytes.get(start..self.pos).unwrap_or_default()).unwrap_or(""))
+        Ok(self.text.get(start..self.pos).unwrap_or_default())
     }
 
     /// Skip one whole value of any shape, checking it as it goes. For a reader
@@ -639,10 +647,10 @@ mod tests {
         let mut lex = Lexer::new(text);
         let start = lex.pos();
         lex.skip_value(4).unwrap();
-        assert_eq!(lex.since(start), text.as_bytes());
-        assert_eq!(lex.since(start + 1), &text.as_bytes()[1..]);
-        assert_eq!(lex.since(lex.pos()), b"");
-        assert_eq!(lex.since(lex.pos() + 1), b"", "an offset past the cursor");
+        assert_eq!(lex.since(start), text);
+        assert_eq!(lex.since(start + 1), &text[1..]);
+        assert_eq!(lex.since(lex.pos()), "");
+        assert_eq!(lex.since(lex.pos() + 1), "", "an offset past the cursor");
     }
 
     #[test]
@@ -691,29 +699,57 @@ mod tests {
         assert_eq!(both.pos(), 24);
     }
 
-    /// A string decodes to its text with each escape's value in its place, and a malformed
-    /// UTF-8 sequence is refused at its lead byte, a continuation byte past a whole character at
-    /// that character's. Turned red by a walk that refuses a sequence at the byte its check
-    /// stopped at rather than at the character it belongs to.
+    /// A string decodes to its text with each escape's value in its place and the text between
+    /// two escapes as it lies, a character of several bytes and the other quote among it; one
+    /// written with no escape is its own text, and one written with any is not. Turned red by a
+    /// run that ends at a byte within a character or at the other quote, or by a string with an
+    /// escape handed out undecoded.
     #[test]
-    fn a_malformed_sequence_in_a_string_is_refused_at_its_lead() {
-        let s = Lexer::new("'ab\\u00e9cd\\nef'").string().unwrap();
-        let mut room = Fixed::<16>::new();
-        s.decode_into(&mut room).unwrap();
-        assert_eq!(room.as_str(), "ab\u{e9}cd\nef");
-
-        for (bytes, offset) in [
-            (&b"'a\xC3\xA9\x80'"[..], 2),
-            (&b"'a\x80'"[..], 1),
-            (&b"'ab\xFF'"[..], 3),
-            (&b"'\xE2\x82x'"[..], 1),
-            (&b"'\\n\x80'"[..], 3),
+    fn a_string_is_its_own_text_unless_it_holds_an_escape() {
+        for (doc, plain, decoded) in [
+            ("'ab\\u00e9cd\\nef'", None, "ab\u{e9}cd\nef"),
+            (
+                "'a\u{e9}\u{20ac}\"b'",
+                Some("a\u{e9}\u{20ac}\"b"),
+                "a\u{e9}\u{20ac}\"b",
+            ),
+            ("'a\u{e9}\\'\u{20ac}'", None, "a\u{e9}'\u{20ac}"),
+            ("'ab\\\ncd'", None, "abcd"),
+            ("''", Some(""), ""),
         ] {
-            let refused = Lexer::from_bytes(bytes).string().unwrap_err();
+            let s = Lexer::new(doc).string().unwrap();
+            assert_eq!(s.plain(), plain, "{doc}");
+            let mut room = Fixed::<16>::new();
+            s.decode_into(&mut room).unwrap();
+            assert_eq!(room.as_str(), decoded, "{doc}");
+            assert!(s.eq_str(decoded), "{doc}");
+            assert!(!s.eq_str("ab"), "{doc}");
+        }
+        assert_eq!(
+            Lexer::new("name: 1").member_name().unwrap().plain(),
+            Some("name")
+        );
+    }
+
+    /// A string is refused at the escape it does not know, wherever the text before it ends, at
+    /// the end of the text where nothing closes it, and where no quote opens it. Turned red by a
+    /// run that steps past an escape or the closing quote, or by a walk that takes the byte it
+    /// starts at for a quote.
+    #[test]
+    fn a_string_is_refused_at_the_escape_or_the_end_it_stops_at() {
+        for (doc, offset, expected) in [
+            ("'a\u{e9}\\q'", 5, "a known escape"),
+            ("'a\\u12'", 4, "four hex digits"),
+            ("'ab", 3, "a closing quote"),
+            ("'ab\"", 4, "a closing quote"),
+            ("1ab1", 0, "a quoted string"),
+            ("\u{e9}ab\u{e9}", 0, "a quoted string"),
+        ] {
+            let refused = Lexer::new(doc).string().unwrap_err();
             assert_eq!(
                 (refused.offset, refused.expected),
-                (offset, "valid UTF-8"),
-                "{bytes:?}"
+                (offset, expected),
+                "{doc}"
             );
         }
     }

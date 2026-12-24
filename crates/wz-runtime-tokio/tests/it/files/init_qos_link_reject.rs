@@ -93,7 +93,7 @@ async fn acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> 
 /// nor 1) is refused: the dispatch names the `QoSLink` reason, the acceptor
 /// does not answer, it records GENERIC, and the Close it sends, under an
 /// `establishment-failure` that sends one, says so.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_unreadable_qos_link_closes_generic_on_the_wire() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let answer = acceptor_answers(params, craft_initsyn_wire_with_qos_link(0b1000)).await;
@@ -129,7 +129,7 @@ async fn an_unreadable_qos_link_closes_generic_on_the_wire() {
 /// with no band and no class) is answered with an InitAck and closes nothing.
 /// Without it the refusal above would also pass an acceptor that refused every
 /// InitSyn carrying the extension.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_readable_qos_link_is_answered() {
     let answer = acceptor_answers(
         fixture_session_init_params(),
