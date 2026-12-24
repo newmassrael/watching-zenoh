@@ -2569,7 +2569,7 @@ fn a_step_turns_the_row_of_a_link_that_owes_a_write() {
 /// before any is owed a step reaches no row. Turned red by a pass
 /// that ends at its wait with one of them owed (`Session::face_entries` owing nothing to a row whose
 /// link waits for a buffer, `Session::seat_wait` quiet where a face's half of the wait is a look, or
-/// `Session::look_unwaited` without `EndFlags::over`).
+/// `Session::look_unwaited` without `Debts::link_over`).
 #[cfg(any(feature = "listen", feature = "group"))]
 #[test]
 fn a_step_turns_the_row_of_a_link_owed_what_no_entry_brings() {

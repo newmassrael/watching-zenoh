@@ -21,7 +21,9 @@
 //! callback and counted ([`OwedAnswers::unheld`]), as is a refused Request's Final a link's row
 //! had no place for.
 
-use crate::atomic::{AtomicUsize, Ordering};
+#[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
+use crate::atomic::AtomicUsize;
+use crate::atomic::Ordering;
 #[cfg(wz_owes_answers)]
 use core::cell::UnsafeCell;
 #[cfg(wz_owes_answers)]
@@ -169,6 +171,17 @@ impl Held {
     }
 }
 
+/// The word of a face's mark and its cell: as wide as the places of the Finals kept need, and,
+/// where the build keeps no debt of a face, the bits of its link's end alone.
+#[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
+type MarkWord = usize;
+#[cfg(any(wz_owes_answers, not(wz_told_at_once)))]
+type MarkCell = AtomicUsize;
+#[cfg(not(any(wz_owes_answers, not(wz_told_at_once))))]
+type MarkWord = u8;
+#[cfg(not(any(wz_owes_answers, not(wz_told_at_once))))]
+type MarkCell = crate::atomic::portable::AtomicU8;
+
 /// What a face owes, one word read with no lock by what looks for the faces that owe (the read's
 /// own stop and its turn, the senders' walk of the places): the one owner of each fact it holds,
 /// so neither the store nor the session keeps a place of its own to find them by. The low bit
@@ -180,10 +193,13 @@ impl Held {
 /// (`Session::note_owing`); the fourth (`ROW`) marks a Final left in its query's row, set by
 /// whoever left it there and taken by the sender of the place's answers, which sets it again for
 /// one it leaves; the fifth (`KEPT`) marks Requests the read keeps undispatched (`parked`), set
-/// and cleared by the face's read. The bits above them say where the Finals kept beside the word
+/// and cleared by the face's read. Two more tell the end of the session of the face's link, which
+/// a turn owes its life a look for: `ENDED`, set by the read whose step ended it, and `ASKED`, set
+/// by whoever asks it to end, on any thread, both cleared as the row lets the link go and as its
+/// next is placed. The bits above them say where the Finals kept beside the word
 /// begin and end, which of them are written, and how many a group's read dropped for want of room.
 pub(super) struct OwesMark {
-    word: AtomicUsize,
+    word: MarkCell,
     /// The Finals of the Requests the face's reads refused for want of a row, in the order
     /// refused, from the word's head to its tail: written by the read that refused one, with no
     /// lock and no wait, and read by the sender of the face's answers under its send place
@@ -225,21 +241,27 @@ const ROW: usize = 8;
 /// (`parked::KeptRequests`). Apart from `OWES`: a Request kept is no answer owed.
 #[cfg(wz_owes_answers)]
 const KEPT: usize = 16;
+/// The bit of a face's mark set while the session of its link stands ended by a step of the read.
+const ENDED: MarkWord = 32;
+/// The bit of a face's mark set once the session of its link was asked to end, from any thread.
+const ASKED: MarkWord = 64;
+/// Both ways the session of a face's link is over.
+const OVER: MarkWord = ENDED | ASKED;
 /// Every bit that says the face owes answers.
 #[cfg(wz_owes_answers)]
 const OWES: usize = FINAL | REPLIES | ROW;
 /// Where the place of the first Final kept starts in the word, and the place past the last: each
 /// counted modulo twice the Finals kept, so a full ring and an empty one differ.
 #[cfg(wz_owes_answers)]
-const HEAD_SHIFT: u32 = 5;
+const HEAD_SHIFT: u32 = 7;
 #[cfg(wz_owes_answers)]
-const TAIL_SHIFT: u32 = 8;
+const TAIL_SHIFT: u32 = 10;
 /// The bits of one place's count.
 #[cfg(wz_owes_answers)]
 const RING_BITS: usize = 0b111;
 /// Where the bits start that say which kept Finals are written, one a slot.
 #[cfg(wz_owes_answers)]
-const READY_SHIFT: u32 = 11;
+const READY_SHIFT: u32 = 13;
 /// The ready bit of the ring's first slot; a slot's is this one shifted by the slot.
 #[cfg(wz_owes_answers)]
 const READY: usize = 1 << READY_SHIFT;
@@ -253,16 +275,35 @@ const DROPS_SHIFT: u32 = READY_SHIFT + REFUSED_FINALS as u32;
 #[cfg(wz_owes_answers)]
 const _: () = {
     assert!(RING_BITS + 1 == 2 * REFUSED_FINALS);
-    assert!(HEAD_SHIFT >= 5 && TAIL_SHIFT >= HEAD_SHIFT + 3 && READY_SHIFT >= TAIL_SHIFT + 3);
+    assert!(HEAD_SHIFT >= 7 && TAIL_SHIFT >= HEAD_SHIFT + 3 && READY_SHIFT >= TAIL_SHIFT + 3);
     assert!(DROPS_SHIFT + 4 <= usize::BITS);
 };
 
 /// What a face's mark said when it was read ([`OwesMark::word`]): a read of the face asks it of
 /// each debt, so what it owes is read once and not once a question.
 #[derive(Clone, Copy)]
-pub(super) struct Debts(usize);
+pub(super) struct Debts(MarkWord);
 
 impl Debts {
+    /// Whether the session of the face's link was over, ended by a step or asked to end.
+    #[inline(always)]
+    pub(super) fn link_over(self) -> bool {
+        self.0 & OVER != 0
+    }
+
+    /// Whether a step of the read ended the session of the face's link.
+    #[inline(always)]
+    pub(super) fn link_ended(self) -> bool {
+        self.0 & ENDED != 0
+    }
+
+    /// Whether the session of the face's link was asked to end.
+    #[cfg(any(feature = "listen", feature = "group", wz_face_joins, test))]
+    #[inline(always)]
+    pub(super) fn end_asked(self) -> bool {
+        self.0 & ASKED != 0
+    }
+
     /// Whether the face owed answers ([`OwesMark::owes`]).
     #[cfg(wz_owes_answers)]
     #[inline(always)]
@@ -297,7 +338,7 @@ impl OwesMark {
     /// Nothing owed.
     pub(super) const fn new() -> Self {
         Self {
-            word: AtomicUsize::new(0),
+            word: MarkCell::new(0),
             #[cfg(wz_owes_answers)]
             refused: [const { UnsafeCell::new(MaybeUninit::uninit()) }; REFUSED_FINALS],
         }
@@ -313,15 +354,37 @@ impl OwesMark {
     /// before. A maker that leaves a bit it finds set alone is told nothing of a clear made since,
     /// whose turn may have read the work before this maker's.
     #[inline(always)]
-    fn note(&self, bit: usize) -> usize {
+    fn note(&self, bit: MarkWord) -> MarkWord {
         self.word.fetch_or(bit, Ordering::AcqRel)
     }
 
     /// Clear `bit` before the work it tells is read, and answer the word before: work made past
     /// the clear sets it again.
     #[inline(always)]
-    fn take(&self, bit: usize) -> usize {
+    fn take(&self, bit: MarkWord) -> MarkWord {
         self.word.fetch_and(!bit, Ordering::AcqRel)
+    }
+
+    /// Say a step of the read ended the session of the face's link.
+    pub(super) fn end_link(&self) {
+        self.note(ENDED);
+    }
+
+    /// Ask the session of the face's link to end, from any thread.
+    pub(super) fn ask_end(&self) {
+        self.note(ASKED);
+    }
+
+    /// The face holds a link whose session neither ended nor was asked to.
+    pub(super) fn ready_link(&self) {
+        self.take(OVER);
+    }
+
+    /// The face goes on past the end of its own link, over those that joined it: a request to end
+    /// it stands.
+    #[cfg(wz_face_joins)]
+    pub(super) fn outlive_link(&self) {
+        self.take(ENDED);
     }
 
     /// Say the read may keep Requests of the face's link undispatched: by the read, after the
@@ -1232,6 +1295,41 @@ mod tests {
             done
         }
 
+        /// A request to end the link, made on another thread beside the read's clear of a debt of
+        /// another kind: `ask` makes it, and both bits are as their own writers left them.
+        fn an_ask_beside_a_clear_is_not_lost(ask: fn(&OwesMark)) {
+            check(move || {
+                let mark = OwesMark::new();
+                mark.keep_requests();
+                scope(|threads| {
+                    threads.spawn(|| ask(&mark));
+                    mark.kept_none(|| false);
+                });
+                let debts = mark.word();
+                assert!(debts.end_asked(), "a request to end the link was lost");
+                assert!(!debts.keeps_requests(), "a debt done came back");
+            });
+        }
+
+        /// A link asked to end while the read clears another bit of its face's word is asked to
+        /// end after it, in every order of the two.
+        #[test]
+        fn a_link_asked_to_end_beside_a_clear_of_another_debt_stays_asked() {
+            an_ask_beside_a_clear_is_not_lost(OwesMark::ask_end);
+        }
+
+        /// CONTROL of the test above: a request made by a load and a store of the word writes back
+        /// the debt the read cleared in between.
+        #[test]
+        #[should_panic(expected = "a debt done came back")]
+        fn a_request_written_by_a_load_and_a_store_brings_a_done_debt_back() {
+            an_ask_beside_a_clear_is_not_lost(|mark| {
+                let was = mark.word.load(Ordering::Acquire);
+                mark.word
+                    .store(was | super::super::ASKED, Ordering::Release);
+            });
+        }
+
         /// A debt marked beside the turn that clears its mark is done by that turn or stands
         /// marked for the next, a mark found set among the orders searched.
         #[test]
@@ -1472,5 +1570,56 @@ mod told_tests {
             "a debt noted past the take wakes the read again"
         );
         assert!(mark.owes_told());
+    }
+}
+
+#[cfg(test)]
+mod link_end_tests {
+    use super::OwesMark;
+
+    /// A link's end and the request for it are told apart in the face's word, are over either way,
+    /// and go together as the next link is placed, every debt of the face left as it was. Turned
+    /// red by an end read off the wrong bit, or by a link readied with a write of the whole word
+    /// (`OwesMark::ready_link`).
+    #[test]
+    fn a_link_ended_or_asked_to_end_is_over_until_the_next_is_readied() {
+        let mark = OwesMark::new();
+        assert!(!mark.word().link_over(), "a new row's link is not over");
+        mark.end_link();
+        let ended = mark.word();
+        assert!(ended.link_over() && ended.link_ended());
+        assert!(!ended.end_asked(), "a step ended it, nobody asked");
+        mark.ready_link();
+        assert!(!mark.word().link_over(), "the next link is not over");
+        mark.ask_end();
+        let asked = mark.word();
+        assert!(asked.link_over() && asked.end_asked());
+        assert!(!asked.link_ended(), "asked, and no step ended it yet");
+        mark.end_link();
+        #[cfg(wz_owes_answers)]
+        mark.keep_requests();
+        #[cfg(not(wz_told_at_once))]
+        let _ = mark.tell_told(true);
+        mark.ready_link();
+        let ready = mark.word();
+        assert!(!ready.link_over(), "both go as the next link is placed");
+        #[cfg(wz_owes_answers)]
+        assert!(ready.keeps_requests(), "a debt outlives the link's end");
+        #[cfg(not(wz_told_at_once))]
+        assert!(ready.told(), "a debt outlives the link's end");
+    }
+
+    /// A face that goes on over the links that joined it stands ended no more, and is still asked
+    /// to end where it was. Turned red by one that forgets the request (`OwesMark::outlive_link`).
+    #[cfg(wz_face_joins)]
+    #[test]
+    fn a_face_that_outlives_its_link_stays_asked_to_end() {
+        let mark = OwesMark::new();
+        mark.end_link();
+        mark.ask_end();
+        mark.outlive_link();
+        let debts = mark.word();
+        assert!(!debts.link_ended());
+        assert!(debts.end_asked());
     }
 }
