@@ -2925,7 +2925,7 @@ struct World {
     engines: RefCell<Vec<Handed>>,
     /// The steps made inside a wait of another session's call (`Sim::note_steps_inside`).
     #[cfg(all(feature = "router", debug_assertions))]
-    steps_inside: RefCell<Option<Vec<(OwnsLock, usize)>>>,
+    steps_inside: RefCell<Option<Vec<LocksAround>>>,
     /// The host each engine the simulation opened is on, by where the engine lies
     /// ([`engine_key`]): where what waits for it is read.
     hosts: RefCell<BTreeMap<usize, IpAddr>>,
@@ -3213,6 +3213,11 @@ enum Turned {
     },
 }
 
+/// The locks the thread held around a step of the world: whether each mark names its lock, and
+/// where each named lock lies.
+#[cfg(all(feature = "router", debug_assertions))]
+pub(super) type LocksAround = (bool, Vec<usize>);
+
 /// Step a session the world turns. Inside a wait of another session's call the step stands for one
 /// another thread of the program makes, so it runs with the marks of the locks that call holds set
 /// aside (`RankHeld::on_another_thread`): the marks are the thread's, and a step made on the
@@ -3225,13 +3230,13 @@ fn step_turned(step: &dyn Fn(), #[cfg(debug_assertions)] owns: &OwnsLock) {
         use wz_runtime_coop::sync::RankHeld;
         let mut held = Vec::new();
         let named = RankHeld::each_lock_held(|at| held.push(at));
+        #[cfg(feature = "router")]
+        WORLD.with(|world| {
+            if let Some(noted) = world.steps_inside.borrow_mut().as_mut() {
+                noted.push((named, held.clone()));
+            }
+        });
         if named && !held.is_empty() && !held.iter().any(|&at| owns(at)) {
-            #[cfg(feature = "router")]
-            WORLD.with(|world| {
-                if let Some(noted) = world.steps_inside.borrow_mut().as_mut() {
-                    noted.extend(held.iter().map(|&at| (Rc::clone(owns), at)));
-                }
-            });
             return RankHeld::on_another_thread(step);
         }
     }
@@ -4939,17 +4944,16 @@ impl Sim {
         })
     }
 
-    /// Note from here on each step of a session the world makes inside a wait of another session's
-    /// call (`step_turned`), until [`Self::steps_inside`] takes the notes.
+    /// Note from here on each step of a session the world makes (`step_turned`), as a call whose
+    /// wait turns the world does, until [`Self::steps_inside`] takes the notes.
     #[cfg(all(feature = "router", debug_assertions))]
     pub(super) fn note_steps_inside(&self) {
         WORLD.with(|world| *world.steps_inside.borrow_mut() = Some(Vec::new()));
     }
 
-    /// The steps noted since [`Self::note_steps_inside`]: for each lock the call around a step
-    /// held, which locks are the stepped session's and where that lock lies.
+    /// The steps noted since [`Self::note_steps_inside`]: the locks the call around each held.
     #[cfg(all(feature = "router", debug_assertions))]
-    pub(super) fn steps_inside(&self) -> Vec<(OwnsLock, usize)> {
+    pub(super) fn steps_inside(&self) -> Vec<LocksAround> {
         WORLD.with(|world| world.steps_inside.take().unwrap_or_default())
     }
 
