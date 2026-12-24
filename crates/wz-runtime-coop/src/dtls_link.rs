@@ -26,7 +26,7 @@ use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{ListensOver, PlacesStream, WrappedShape};
 use crate::ip_stack::HoldsDatagram;
 use crate::link_cells::{CellRc, CountKind, OneTask};
-use crate::session_drive::{BodyPlace, DialBegun, ListenerBeside, Locator, SessionLinks};
+use crate::session_drive::{BodyPlace, KeepDial, ListenerBeside, Locator, SessionLinks};
 use crate::stream_link::{DialPeer, StreamFlow};
 use crate::udp_link::UdpPort;
 
@@ -282,9 +282,10 @@ where
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.begin_initiator_for(to, DialPeer::NONE, place)
+    ) -> Result<(), LinkOpenError> {
+        self.begin_initiator_for(to, DialPeer::NONE, keep, place)
     }
 
     // A `dtls/` dial proves the keys of the endpoint it dials, found by `peer`.
@@ -292,13 +293,12 @@ where
         &self,
         to: Locator,
         peer: DialPeer<'_>,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         match to.as_dtls() {
-            Some(at) => self
-                .dial_dtls_in(at.at, peer, place)
-                .map(|()| DialBegun::Made),
-            None => self.links.begin_initiator_for(to, peer, place),
+            Some(at) => self.dial_dtls_in(at.at, peer, place),
+            None => self.links.begin_initiator_for(to, peer, keep, place),
         }
     }
 
