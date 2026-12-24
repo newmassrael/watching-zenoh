@@ -234,7 +234,7 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     fn settled(&mut self, at: usize);
 
     /// The rows whose told set names a face: the only ones a forget of a face changes.
-    fn named(&self) -> RowPlaces;
+    fn named(&self) -> &RowPlaces;
 
     /// The face at `at` is told nothing of the row at `place` of `table`: the generation the told
     /// set was written for where that left it told to no face, the one case whose slot this can
@@ -364,8 +364,8 @@ unsafe impl<K> ToldState<K> for Untold<K> {
 
     fn settled(&mut self, _: usize) {}
 
-    fn named(&self) -> RowPlaces {
-        RowPlaces::default()
+    fn named(&self) -> &RowPlaces {
+        &RowPlaces([0; PLACE_WORDS])
     }
 
     fn untell_face(&mut self, _: ToldTable, _: usize, _: usize) -> Option<u16> {
@@ -575,7 +575,7 @@ impl RowPlaces {
 
     /// Each table and place of the set, the key expressions' first, then the entities', then the
     /// write filters'.
-    pub fn places(self) -> impl Iterator<Item = (ToldTable, usize)> {
+    pub fn places(&self) -> impl Iterator<Item = (ToldTable, usize)> + '_ {
         let mut from = 0usize;
         core::iter::from_fn(move || {
             let at = first_bit_from(&self.0, from)?;
@@ -827,8 +827,8 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
         self.owes.clear(at);
     }
 
-    fn named(&self) -> RowPlaces {
-        self.named
+    fn named(&self) -> &RowPlaces {
+        &self.named
     }
 
     fn untell_face(&mut self, table: ToldTable, place: usize, at: usize) -> Option<u16> {
@@ -1320,7 +1320,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 }
                 DeclaredRow::of(handle)
             };
-            *said = self.declared_as(row, telling);
+            self.say_declared(row, telling, said);
             if said.is_some() {
                 return Some(row);
             }
@@ -1350,35 +1350,60 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// for one told to no peer, and for a kind the build declares to no peer. The one reader of a
     /// declaration: the walk of the rows that stand ([`Self::next_declared`]) and a declaration
     /// told as it is made read a row by it.
-    // Out of line: each copy inlined held the three tables' reads.
-    #[inline(never)]
+    #[inline(always)]
     pub fn declared_as<'t, X: OwedAs<'t>>(
         &'t self,
         row: DeclaredRow,
         telling: Telling,
     ) -> Option<X> {
-        match ToldTable::of(row.table)? {
-            ToldTable::Keyexprs => {
-                let found = self.keyexpr(super::KeyexprHandle::from_bits(row.row)?)?;
-                found.told().then(|| X::keyexpr(found.id(), found.key()))
-            }
-            ToldTable::Entities => {
-                let found = self.subscriber(super::SubscriberHandle::from_bits(row.row)?)?;
-                let kind = found.callback().kind();
-                if !told_entity(kind, found.stated.origin.get(), untold_entity(found)) {
-                    return None;
+        let mut said = None;
+        self.say_declared(row, telling, &mut said);
+        said
+    }
+
+    /// [`Self::declared_as`], written into `said` where it is made; `said` is left as the caller
+    /// hands it, empty, where the row tells nothing.
+    // Out of line: each copy inlined held the three tables' reads. Its answer is no return: the
+    // walk would keep it on its stack beside the `said` it goes into.
+    #[inline(never)]
+    fn say_declared<'t, X: OwedAs<'t>>(
+        &'t self,
+        row: DeclaredRow,
+        telling: Telling,
+        said: &mut Option<X>,
+    ) {
+        match ToldTable::of(row.table) {
+            Some(ToldTable::Keyexprs) => {
+                let found = super::KeyexprHandle::from_bits(row.row)
+                    .and_then(|handle| self.keyexpr(handle))
+                    .filter(|found| found.told());
+                if let Some(found) = found {
+                    *said = Some(X::keyexpr(found.id(), found.key()));
                 }
-                self.entity_as(DeclaredTable::of_listener(kind), found, telling)
             }
-            ToldTable::Filters => {
-                let filters = self.kept_write_filters()?;
-                let found = filters.get(super::WriteFilterHandle::from_bits(row.row)?)?;
-                X::filter(
-                    found.plane(),
-                    self.filter_interest(found),
-                    self.filter_group_ask(found),
-                )
+            Some(ToldTable::Entities) => {
+                let found = super::SubscriberHandle::from_bits(row.row)
+                    .and_then(|handle| self.subscriber(handle));
+                let Some(found) = found else {
+                    return;
+                };
+                let kind = found.callback().kind();
+                if told_entity(kind, found.stated.origin.get(), untold_entity(found)) {
+                    *said = self.entity_as(DeclaredTable::of_listener(kind), found, telling);
+                }
             }
+            Some(ToldTable::Filters) => {
+                let found = super::WriteFilterHandle::from_bits(row.row)
+                    .and_then(|handle| self.kept_write_filters()?.get(handle));
+                if let Some(found) = found {
+                    *said = X::filter(
+                        found.plane(),
+                        self.filter_interest(found),
+                        self.filter_group_ask(found),
+                    );
+                }
+            }
+            None => {}
         }
     }
 
@@ -1582,7 +1607,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         }
         // One walk of the rows told: a slot is let go of as its row is found told to no face,
         // which reads no other row's told set.
-        for (table, place) in self.told.named().places() {
+        // A copy: each face taken out of a told set may take the row out of the rows named.
+        let named = *self.told.named();
+        for (table, place) in named.places() {
             if let Some(generation) = self.told.untell_face(table, place, at) {
                 self.hold_told_slot(table, place, generation, false);
             }
