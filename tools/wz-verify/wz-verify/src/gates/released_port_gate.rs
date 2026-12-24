@@ -73,13 +73,6 @@ const CLASSIFIED: &[(&str, &str, &str)] = &[
          never dialled",
     ),
     (
-        "crates/wz-runtime-tokio/tests/static_peer_faces.rs::\
-         a_deploy_with_both_halves_holds_a_dialed_and_an_accepted_face::probe",
-        "listen-picker",
-        "the number becomes the SUT's own `listen=` endpoint, which \
-         static_peer_sources binds; the dialled peer is a separate, held listener",
-    ),
-    (
         "crates/wz-runtime-tokio/tests/udp_seam_e2e.rs::\
          udp_stray_new_src_does_not_tear_down_a_one_shot_session::bound",
         "held-elsewhere",

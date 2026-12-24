@@ -9576,18 +9576,15 @@ layer_c1ad_cargo_test_lowlatency() {
 #      test (is_qos_negotiates_by_and_and_is_lowlatency_exclusive) under BOTH
 #      features so the reciprocal-guard symmetry has executed CI coverage, not just
 #      a cargo-check compile;
-#   5. R311y216(a): runs qos_e2e over the default feature set (transport-qos +
-#      transport-unicast + transport-link-tcp, NO --no-default-features so the
-#      default codec-init-body / codec-push / session-unicast-open|accept the
-#      round-trip needs are present — mirroring the lowlatency_e2e lane), proving
-#      the `*_with_qos` entrypoints flip `is_qos` on a real handshake and a
-#      prioritized Put rides / clamps ext_qos by negotiation;
-#   6. R311y217: RUNS the multilink priority-select segregation tests (two joined
+#   5. R311y217: RUNS the multilink priority-select segregation tests (two joined
 #      recording-driver links, SAME reliability + DISTINCT priority bands) proving
 #      `select_link(reliability, priority)` pins each conduit to one link on the
 #      immediate AND batch-reopen-flush paths (the flushed frame routes by its OWN
 #      conduit, not the trigger) + the narrowest-band tie-break;
-#   7. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+#   6. proves the wz facade + wz-runtime-tokio feature forwards resolve.
+# That a link runs the QoS transport only when both ends offer it, and that a put's
+# Frame names its priority there alone, are the cooperative engine's tests
+# (`tests::transport_mode`).
 layer_c1bb_cargo_test_qos() {
     _c1bb_cargo() {
         (cd crates && cargo "$@")
@@ -9607,8 +9604,6 @@ layer_c1bb_cargo_test_qos() {
         _c1bb_cargo check -p wz-session-core --features transport-qos,transport-lowlatency --quiet
     _runci_leg clippy-runtime-tokio-alltargets.transport-qos -- \
         _c1bb_cargo clippy -p wz-runtime-tokio --all-targets --features transport-qos --quiet -- -D warnings
-    wz_test_args wz-runtime-tokio qos_e2e
-    _runci_leg qos-e2e -- _runci_guarded_test "C1bb qos_e2e" cargo test -p wz-runtime-tokio --features transport-qos,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     # R3366 -- the stream writer packs what is queued into one write. This is the
     # session's side of that claim: a burst over three priorities arrives whole, once and
     # in order, which a join that cut or doubled a frame would fail. The file also holds
@@ -10401,9 +10396,9 @@ layer_c1ay_cargo_test_router_hat() {
 # the default Layer C1 `cargo test --workspace` (wz-rest is a workspace member,
 # no default features), but the SSE half is gated behind wz-rest's
 # `rest-sse-subscribe` feature -- OFF in the workspace build, so its sse unit
-# tests + the rest_sse_wire_e2e (Accept: text/event-stream GET -> subscriber
-# stream over two TCP sessions) never compile under C1. This lane turns the
-# feature ON: runs the SSE unit + wire-e2e tests and clippy-gates the SSE cfg.
+# tests + the event stream one (Accept: text/event-stream GET -> subscriber
+# stream of another node's samples) never compile under C1. This lane turns the
+# feature ON: runs the crate's tests with the SSE ones and clippy-gates the SSE cfg.
 layer_c1az_cargo_test_rest_sse() {
     _c1az_cargo() {
         (cd crates && cargo "$@")
@@ -15065,13 +15060,6 @@ layer_c1k_cargo_test_scouting_static() {
     _runci_leg static-scout-open -- _runci_guarded_test "C1k static_scout_open" \
         cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
     # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
-    # `routing-peer`, so neither of the two legs above can reach it: its test
-    # file is `#[cfg]`'d out at `--features scouting-static` alone, and a
-    # cfg'd-out test target exits 0 having selected NOTHING. The guard count is
-    # what makes that visible rather than green.
-    wz_test_args wz-runtime-tokio static_peer_faces
-    _runci_leg static-peer-faces -- _runci_guarded_test "C1k static_peer_faces" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg build-session-core-nodefault.scouting-static -- \
         _c1k_cargo build -p wz-session-core --no-default-features --features scouting-static --quiet
     _runci_leg build-runtime-coop.scouting-static -- \
@@ -15176,25 +15164,18 @@ layer_c1o_keyexpr_gating_behavior() {
 # workspace run, and the FeatureDisabled NEG rides the C1j subsets (their
 # base omits transport-batching).
 #
-# R311ol: the `--features transport-fragmentation` wz-runtime-tokio run also
-# picks up the new `tests/udp_chaos_e2e.rs` (gated `#![cfg(all(
-# transport-fragmentation, transport-link-udp))]`, transport-link-udp is a
-# default feature) — the first LOSSY-link robustness e2e (P3.10 chaos): a
-# deterministically-dropped UDP fragment datagram aborts its reassembly chain
-# (the lossy Put is lost, ReassemblyDropped observed) and the SAME live session
-# reassembles a subsequent clean oversize Put byte-exact. Closes the gap where
-# the reassembly + RX-SN-gate RECOVERY path had only unit-test coverage, never
-# an end-to-end lossy real-socket run (every prior e2e ran over a clean link).
+# A fragment lost, doubled or overtaken on the link, and the messages after it, are
+# judged over the simulated world by wz-capi-coop's `tests::face_rejoin::`.
 # The clippy line below clippy-gates the transport-fragmentation test targets
-# (udp_chaos_e2e + udp_frag_e2e + layer3_reassembly_{tx,rx}); the C2 workspace
+# (layer3_reassembly_{tx,rx}); the C2 workspace
 # clippy resolves DEFAULT features only, so these transport-fragmentation-gated
 # files were rustc-checked by the test build above but never clippy-linted
 # (gate-skew, same shape the C1u/C1v lanes close for tls/ws).
 #
 # The four whole-crate runs pass with hundreds of unrelated cases even when
 # every fragmentation-gated target is empty: under `reassembly` alone
-# udp_chaos_e2e / udp_frag_e2e / layer3_reassembly_tx are 0-test targets (they
-# need transport-fragmentation). So the lane also runs its own subjects
+# layer3_reassembly_tx is a 0-test target (it needs
+# transport-fragmentation). So the lane also runs its own subjects
 # target-scoped.
 layer_c1l_reassembly() {
     _c1l_cargo() {
@@ -15209,10 +15190,6 @@ layer_c1l_reassembly() {
     _runci_leg layer3-reassembly-tx -- _runci_guarded_test "C1l layer3_reassembly_tx" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
     _runci_leg layer3-reassembly-rx-transport-fragmentation -- _runci_guarded_test "C1l layer3_reassembly_rx +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio udp_frag_e2e
-    _runci_leg udp-frag-e2e -- _runci_guarded_test "C1l udp_frag_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio udp_chaos_e2e
-    _runci_leg udp-chaos-e2e -- _runci_guarded_test "C1l udp_chaos_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     # R311y474 — the udp leg of the adminspace {src,dst} pairing proof. Only ONE
     # test selects here: the file's other four legs are gated on link features this
     # set does not arm, and each is guarded in ITS OWN transport lane (C1t serial,

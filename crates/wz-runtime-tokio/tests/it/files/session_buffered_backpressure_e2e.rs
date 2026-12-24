@@ -6,7 +6,7 @@
 //! Two facts were already pinned separately, and together they say nothing.
 //! `session::tests::a_buffered_subscription_waits_rather_than_dropping_the_newest_sample`
 //! shows `Session::drain_buffered` waits for a slow consumer; `wz-rest`'s
-//! `rest_sse_wire_e2e` shows a loop wired with that drain delivers. Neither
+//! event stream test shows a loop wired with that drain delivers. Neither
 //! shows the LOOP's await providing the backpressure — and a claim true at both
 //! ends and false in the join is a class this tree has paid for eight times now.
 //!
