@@ -9496,11 +9496,12 @@ mod tx_coalesce {
                 let ear = SimUdpSocket::bind(SocketAddr::new(at, GROUP_AT.port()))
                     .expect("a host of its own");
                 ear.receive_group(GROUP_AT);
+                let ear = RefCell::new(ear);
                 // The datagrams the group was sent since the last call.
                 let heard = Rc::new(move || {
                     let mut buf = vec![0; usize::from(u16::MAX)];
                     let mut heard = Vec::new();
-                    while let Ok(Some(got)) = ear.try_recv(&mut buf) {
+                    while let Ok(Some(got)) = ear.borrow_mut().try_recv(&mut buf) {
                         heard.push(buf[..got.len].to_vec());
                     }
                     heard
