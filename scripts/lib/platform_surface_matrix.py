@@ -230,8 +230,9 @@ EVIDENCE: dict[str, tuple[str, ...]] = {
 #:
 #: UDP multicast is one. Upstream serves it on every host (`zenoh-link-udp`), and wz's
 #: fuller multicast suites are not evidence a host can be graded on: they run in
-#: parallel on one machine-wide group port, over the interface the OS picks, which on a
-#: hosted Windows runner is not the same one each time. `multicast_host_roundtrip` is the narrow
+#: parallel on one machine-wide group port, and on a hosted Windows runner the same
+#: scouting suite passed 6 of 6, then 4 of 6, then 5 of 6, a different test each
+#: time, all of them OS interface selection. `multicast_host_roundtrip` is the narrow
 #: deterministic witness of the host-specific part, wz's own two drivers on one host
 #: over the interface that host lets a CI process send multicast out of (macOS: only
 #: loopback; Windows: the default interface, never loopback; the test's header holds
