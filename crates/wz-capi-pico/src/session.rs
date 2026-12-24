@@ -2113,6 +2113,8 @@ fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
 /// The four bytes the eight hex digits `text` holds name, the first digit in the lowest byte of
 /// `text` and the first byte in the lowest of the answer; `None` where one of the eight is no hex
 /// digit of either case. The eight are read together, each in its own byte.
+// One body for the four times an id is read by it.
+#[inline(never)]
 fn hex_bytes(text: u64) -> Option<u32> {
     const EACH: u64 = u64::from_le_bytes([1; 8]);
     // A letter has the bit 0x40 and a digit has not; a letter's low four bits count from 1.

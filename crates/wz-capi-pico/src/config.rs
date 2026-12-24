@@ -422,7 +422,9 @@ mod entries {
 
         /// The values of the `N` keys from `first` on, each as [`Self::get`] reads it, found in one
         /// walk of the rows.
+        // Out of line, as `Self::get` is.
         #[cfg(feature = "unstable-api")]
+        #[inline(never)]
         pub(crate) fn get_run<const N: usize>(&self, first: u8) -> [Option<&str>; N] {
             let mut values = [None; N];
             for row in self.held_rows() {
