@@ -15804,11 +15804,47 @@ mod room_ask {
         );
         actions.set_room_ask(RoomAsk::Spent);
         assert_eq!(put(), Some(Err(SendWireError::Expired)), "its expiry");
+        let droppable = self::put(&actions, 1);
+        assert_eq!(droppable, Some(Ok(())), "a put that may be dropped is");
         assert!(link.sent().is_empty(), "nothing left");
+        assert!(!actions.congestion_close_ordered(), "nor closed anything");
         actions.set_room_ask(RoomAsk::Tries);
         actions.hold_sends(false);
         assert_eq!(put(), Some(Ok(())), "CONTROL: let go");
         assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A block-first put on a session that holds its sends goes to the runtime's hand-off as on any
+    /// other, and what the hand-off pushes meets the hold itself: nothing leaves. Turned red by a
+    /// hold that answers a block-first put as one that may not wait, or that lets its push pass.
+    #[cfg(all(
+        feature = "codec-linkstate",
+        feature = "pubsub-qos",
+        feature = "transport-fragmentation",
+        not(feature = "tx-lend-only")
+    ))]
+    #[test]
+    fn a_block_first_put_on_a_session_that_holds_its_sends_is_handed_off() {
+        let first = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::BlockFirst,
+            false,
+        );
+        let link = RoomLink::new(true);
+        let actions = session_expiring(&link, true);
+        let jobs = Arc::new(Mutex::new(alloc::vec::Vec::new()));
+        let handed = Arc::clone(&jobs);
+        actions.install_block_first_handoff(alloc::boxed::Box::new(move |job| {
+            handed.lock().expect("the jobs").push(job);
+        }));
+        for held in [true, false] {
+            actions.hold_sends(held);
+            let put = actions.send_plain_put_qos(key(), b"v", Some(first), SEND);
+            assert_eq!(put, Some(Ok(())), "held {held}");
+            let job = jobs.lock().expect("the jobs").pop();
+            actions.run_block_first_job(job.expect("the put was handed off"));
+            assert_eq!(link.sent().len(), usize::from(!held), "held {held}");
+        }
     }
 
     /// A chain that left in part before the sends were held goes on to its end, as its peer reads

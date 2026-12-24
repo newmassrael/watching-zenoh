@@ -156,6 +156,12 @@ impl<W: WordCell> HoldingLatch<W> {
         }
     }
 
+    /// Whether it says neither: what a send asks first, as cheap as [`Latch::is_raised`].
+    #[inline]
+    pub fn is_clear(&self) -> bool {
+        self.0.load(Ordering::Acquire) == 0
+    }
+
     /// Both, read once.
     #[inline]
     pub fn read(&self) -> Holding {
@@ -205,12 +211,16 @@ mod tests {
     }
 
     /// Turned red by a hold that raises the latch or lets go of a raised one, a raise that lets a
-    /// hold go, or a let-go that leaves one.
+    /// hold go, a let-go that leaves one, or a clear word read as either.
     #[cfg(feature = "codec-linkstate")]
     #[test]
     fn a_hold_and_the_latch_of_one_word_keep_apart() {
         fn round<W: WordCell>() {
-            let says = |latch: &HoldingLatch<W>| (latch.read().raised, latch.read().held);
+            let says = |latch: &HoldingLatch<W>| {
+                let read = latch.read();
+                assert_eq!(latch.is_clear(), !read.raised && !read.held);
+                (read.raised, read.held)
+            };
             let latch = HoldingLatch::<W>::default();
             assert_eq!(says(&latch), (false, false), "new");
             latch.hold(true);
