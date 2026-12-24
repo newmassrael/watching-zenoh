@@ -27,7 +27,8 @@ use std::{
     collections::{HashMap, VecDeque},
     convert::TryInto,
     fmt,
-    future::{IntoFuture, Ready},
+    future::{Future, IntoFuture, Ready},
+    pin::pin,
     time::Duration,
 };
 
@@ -233,6 +234,24 @@ impl PublicationCache {
     fn new<const BACKGROUND: bool>(
         conf: PublicationCacheBuilder<'_, '_, '_, BACKGROUND>,
     ) -> ZResult<PublicationCache> {
+        let token = TerminatableTask::create_cancellation_token();
+        let (mut cache, serve) = Self::declared(conf, token.clone().cancelled_owned())?;
+        // A cache in the background has no handle that could end its task: the task is left to
+        // end with its channels, which the session's close ends.
+        if BACKGROUND {
+            ZRuntime::Application.spawn(serve);
+        } else {
+            cache.task = Some(TerminatableTask::spawn(ZRuntime::Application, serve, token));
+        }
+        Ok(cache)
+    }
+
+    /// The cache of `conf` with its task yet to run, and what the task does: it ends with the cache's
+    /// channels, or with `ended`.
+    fn declared<const BACKGROUND: bool>(
+        conf: PublicationCacheBuilder<'_, '_, '_, BACKGROUND>,
+        ended: impl Future<Output = ()> + Send + 'static,
+    ) -> ZResult<(PublicationCache, impl Future<Output = ()> + Send + 'static)> {
         let key_expr = conf.pub_key_expr?;
         // the queryable_suffix (optional), and the key_expr for PublicationCache's queryable ("<pub_key_expr>/[<queryable_suffix>]")
         let (queryable_suffix, queryable_key_expr): (Option<OwnedKeyExpr>, KeyExpr) =
@@ -289,9 +308,8 @@ impl PublicationCache {
         let resources_limit = conf.resources_limit;
         let history = conf.history;
 
-        let token = TerminatableTask::create_cancellation_token();
-        let token2 = token.clone();
         let serve = async move {
+            let mut ended = pin!(ended);
             let mut cache: HashMap<OwnedKeyExpr, VecDeque<Sample>> =
                 HashMap::with_capacity(resources_limit.unwrap_or(32));
             loop {
@@ -372,24 +390,16 @@ impl PublicationCache {
                             return;
                         }
                     },
-                    _ = token2.cancelled() => return
+                    _ = &mut ended => return
                 }
             }
         };
-        // A cache in the background has no handle that could end its task: the task is left to
-        // end with its channels, which the session's close ends.
-        let task = if BACKGROUND {
-            ZRuntime::Application.spawn(serve);
-            None
-        } else {
-            Some(TerminatableTask::spawn(ZRuntime::Application, serve, token))
-        };
-
-        Ok(PublicationCache {
+        let cache = PublicationCache {
             local_sub,
             _queryable: queryable,
-            task,
-        })
+            task: None,
+        };
+        Ok((cache, serve))
     }
 
     /// Undeclare this [`PublicationCache`]`.
@@ -426,3 +436,8 @@ impl PublicationCache {
         self.local_sub.key_expr()
     }
 }
+
+// The cooperative engine's sessions alone run in the simulated world these stand in.
+#[cfg(all(test, not(feature = "engine-tokio")))]
+#[allow(deprecated)]
+mod tests;

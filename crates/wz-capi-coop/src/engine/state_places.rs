@@ -532,7 +532,9 @@ mod tests {
     #[cfg(all(feature = "queryable", not(wz_on_use)))]
     #[test]
     fn the_plain_tables_take_the_plans_rows_in_the_places() {
-        let held = crate::arena::held_queries(&SessionLimits::BUILD).expect("the build's own");
+        let held = crate::arena::CountedRows::BUILD
+            .expect("the build's own")
+            .held_queries;
         let mut places = std::boxed::Box::new(MaybeUninit::<
             StatePlaces<crate::engine::LinklessParts, wz_capi_port::PortCallbacks>,
         >::uninit());
@@ -562,7 +564,9 @@ mod tests {
     #[cfg(all(feature = "queryable", wz_on_use))]
     #[test]
     fn the_plain_tables_on_use_hold_the_plans_counts_and_no_row() {
-        let held = crate::arena::held_queries(&SessionLimits::BUILD).expect("the build's own");
+        let held = crate::arena::CountedRows::BUILD
+            .expect("the build's own")
+            .held_queries;
         let tables = PlacedTables::counted(held);
         {
             assert_eq!(tables.held_finals.free_slots(), held);

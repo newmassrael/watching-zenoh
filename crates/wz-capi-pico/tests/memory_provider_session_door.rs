@@ -25,20 +25,27 @@ mod world;
 use std::alloc::Layout;
 use std::ffi::{c_void, CStr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use wz_capi_pico::memory_provider::{
     zext_memory_provide, zext_memory_t, ZEXT_MEMORY_ALIGN, ZEXT_MEMORY_SESSION,
 };
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_SYSTEM_OUT_OF_MEMORY};
-use wz_capi_pico::{z_config_default, z_owned_config_t, ZResult, Z_CONFIG_LISTEN_KEY, Z_OK};
+use wz_capi_pico::{
+    z_config_default, z_owned_config_t, ZResult, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
+    Z_CONFIG_MODE_KEY, Z_CONFIG_SESSION_ZID_KEY, Z_OK,
+};
 
 use streams::Streams;
 use world::{Node, World};
 
+/// Held by each test of this process while it provides the area's memory and opens sessions in it.
+static AREA: Mutex<()> = Mutex::new(());
+
 /// The blocks a program's functions gave and took back, and the last one's layout.
 #[derive(Default)]
 struct Given {
+    asked: AtomicUsize,
     out: AtomicUsize,
     bytes: AtomicUsize,
     align: AtomicUsize,
@@ -53,6 +60,7 @@ impl Given {
 unsafe extern "C" fn reserve(bytes: usize, align: usize, context: *mut c_void) -> *mut c_void {
     // SAFETY: the context is the test's, live for its process.
     let given = unsafe { &*context.cast::<Given>() };
+    given.asked.fetch_add(1, Ordering::SeqCst);
     given.out.fetch_add(1, Ordering::SeqCst);
     given.bytes.store(bytes, Ordering::SeqCst);
     given.align.store(align, Ordering::SeqCst);
@@ -98,12 +106,31 @@ fn region(bytes: usize, align: usize) -> zext_memory_t {
 /// Open a session of `world` listening on `endpoint` of `streams`: the session, or the code
 /// `z_open` answered.
 fn open(world: &World, streams: &Arc<Streams>, endpoint: &CStr) -> Result<Node, ZResult> {
+    open_of(world, streams, &[(Z_CONFIG_LISTEN_KEY, endpoint)])
+}
+
+/// [`open`] of the config that states `entries`.
+fn open_of(
+    world: &World,
+    streams: &Arc<Streams>,
+    entries: &[(u8, &CStr)],
+) -> Result<Node, ZResult> {
     // SAFETY: the config is made by its own door and taken by the open.
     unsafe {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut cfg), Z_OK);
         streams.carry(&mut cfg);
-        streams.open_with(world, &mut cfg, &[(Z_CONFIG_LISTEN_KEY, endpoint)])
+        streams.open_with(world, &mut cfg, entries)
+    }
+}
+
+/// The program's functions over `given`.
+fn functions(given: &'static Given) -> zext_memory_t {
+    zext_memory_t {
+        reserve: Some(reserve),
+        release: Some(release),
+        context: std::ptr::from_ref(given).cast_mut().cast(),
+        ..NOTHING
     }
 }
 
@@ -121,20 +148,17 @@ fn refusal(opened: Result<Node, ZResult>) -> ZResult {
 /// region that lays a second session over the first.
 #[test]
 fn a_session_lies_in_the_memory_a_program_provides() {
+    let _area = AREA.lock().unwrap_or_else(PoisonError::into_inner);
     let world = World::new();
     let streams = Streams::new();
     let (one, other) = (Streams::at(7447), Streams::at(7448));
     let given: &'static Given = Box::leak(Box::default());
-    let asked = zext_memory_t {
-        reserve: Some(reserve),
-        release: Some(release),
-        context: std::ptr::from_ref(given).cast_mut().cast(),
-        ..NOTHING
-    };
+    let asked = functions(given);
 
     assert_eq!(provide(Some(&asked)), Z_OK);
     let first = open(&world, &streams, &one).expect("the program has the memory");
     assert_eq!(given.out.load(Ordering::SeqCst), 1);
+    assert_eq!(given.asked.load(Ordering::SeqCst), 1, "asked once");
     let second = open(&world, &streams, &other).expect("and for another session");
     assert_eq!(given.out.load(Ordering::SeqCst), 2, "a block each");
     assert_eq!(provide(None), Z_EINVAL, "two sessions are open");
@@ -164,4 +188,46 @@ fn a_session_lies_in_the_memory_a_program_provides() {
     assert_eq!(provide(Some(&asked)), Z_EINVAL, "which is held too");
     world.close(session);
     assert_eq!(given.out.load(Ordering::SeqCst), 0);
+}
+
+/// An open refused at any step answers the same code in the library's own memory, where it takes the
+/// session's block before it reads the config, as in a program's, which it asks once the config is
+/// read, and leaves no block out in either: the next provide is taken. The steps are the config's
+/// reading (a mode, a zid and a locator that are none), what its drive refuses (a config that names
+/// no link) and the bind (a locator another session listens on). Turned red by a refusal that keeps the block taken ahead, or whose code moves with it.
+#[test]
+fn a_refused_open_answers_the_same_code_and_leaves_no_block_out_in_either_memory() {
+    let _area = AREA.lock().unwrap_or_else(PoisonError::into_inner);
+    let given: &'static Given = Box::leak(Box::default());
+    let program = functions(given);
+    let (held, free) = (Streams::at(7447), Streams::at(7448));
+    let refused: [&[(u8, &CStr)]; 5] = [
+        &[
+            (Z_CONFIG_MODE_KEY, c"neither"),
+            (Z_CONFIG_CONNECT_KEY, &held),
+        ],
+        &[
+            (Z_CONFIG_SESSION_ZID_KEY, c"no zid"),
+            (Z_CONFIG_LISTEN_KEY, &free),
+        ],
+        &[(Z_CONFIG_CONNECT_KEY, c"no locator")],
+        &[(Z_CONFIG_MODE_KEY, c"client")],
+        &[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, &held)],
+    ];
+    for entries in refused {
+        let [in_a_program, in_its_own] = [Some(&program), None].map(|memory| {
+            let world = World::new();
+            let streams = Streams::new();
+            assert_eq!(provide(memory), Z_OK, "{entries:?}: a block was left out");
+            let listening = open(&world, &streams, &held).expect("the locator is free");
+            let opened = open_of(&world, &streams, entries);
+            world.close(listening);
+            opened
+                .err()
+                .unwrap_or_else(|| panic!("{entries:?}: the open was to be refused"))
+        });
+        assert_eq!(in_a_program, in_its_own, "{entries:?}");
+        assert_eq!(given.out.load(Ordering::SeqCst), 0, "{entries:?}");
+    }
+    assert_eq!(provide(None), Z_OK);
 }
