@@ -127,8 +127,7 @@ fn a_port_whose_host_resolves_later_is_bound_by_the_opens_retry() {
 
 /// An endpoint to dial whose host the resolver does not answer at first is dialled again under the
 /// open's retry, and the session opens on it once it does. The CONTROL is an open that tries
-/// once. Turned red by a host of no address refused for good (`dial::begin_planned`,
-/// `Refusal::retries`).
+/// once. Turned red by a refused dial that ends the open's retry (`UnicastLink::end_retry`).
 #[test]
 fn a_host_resolved_later_is_dialled_by_the_opens_retry() {
     let sim = Sim::new(1);
