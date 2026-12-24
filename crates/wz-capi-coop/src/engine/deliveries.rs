@@ -131,6 +131,12 @@ impl OneThreadDeliveries {
         Owing(core::marker::PhantomData)
     }
 
+    /// Whether a let-go waits for the delivery in flight: one deferred and not yet run.
+    #[cfg(all(not(feature = "threads"), wz_push_runs))]
+    pub(super) fn owes(&self) -> bool {
+        !self.deferred.load(Ordering::Relaxed).is_null()
+    }
+
     /// Run `f` as a delivery, told whether it is one: `false` inside the delivery already made,
     /// which a callback that steps its session again is.
     pub(super) fn within<R>(&self, f: impl FnOnce(bool) -> R) -> R {

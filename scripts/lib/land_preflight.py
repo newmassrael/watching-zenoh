@@ -75,12 +75,13 @@ before submission: nothing of them has to wait for the integrator.
      that file before it looks at any item, and refuses a key its release does not know, so a file
      it cannot read returns every item after the one that landed it, the one that repairs it
      among them. The shell's `bx` passes such a key over with a warning;
-  7. where the item changes what the generator of out/** reads (`[actions.regen-codegen]`): that the
-     generator takes it. The integrator runs it on the candidate, so a document it refuses returns
-     the item, minutes after it was submitted. The evidence is a kept result of the action for the
-     item's inputs, on this machine or at the fleet's site (`kept_result`), or the generated files
-     in the item itself, none of them stale (`out_source_hash_gate.py`). With neither the item is
-     refused, with the one command that gives the first. A lookup that cannot be made refuses nothing.
+  7. where the item changes what a generator of `GENERATORS` reads (out/** by `[actions.regen-codegen]`,
+     the transport chart's modules by `[actions.formal-transport-models]`): that the generator takes it.
+     The integrator runs it on the candidate, so a document it refuses returns the item, minutes after
+     it was submitted. The evidence is a kept result of the action for the item's inputs, on this
+     machine or at the fleet's site (`kept_results`), or, of out/**, the generated files in the item
+     itself, none of them stale (`out_source_hash_gate.py`). With neither the item is refused, with the
+     one command that gives the first. A lookup that cannot be made refuses nothing.
   8. what the size register's check finds of the last merge of 1 and 2 that it does not find of the
      tip that merge is made onto (`size_register_gate.py --check-at`, `size_at`). A row of the register
      and the change it names can land in two items, so neither item's range (gate `size`) holds both
@@ -90,11 +91,13 @@ before submission: nothing of them has to wait for the integrator.
 Nothing here waits without an end or compiles. The gates of 5 run side by side, beside the rest, and
 are ended `GATE_SECS` after they started, but those that end by themselves and are waited for
 (`TipGate.waited`): gate 0m, which makes the item's merges again by the scripts its landing holds
-(`landing_checkout`; a merge it passed once is not made again: its `KEPT_MERGES`), is one. The
-merges of 1 and 2 are ended `MERGE_SECS` after the first started. What was ended is
-said and refuses nothing, since the integrator judges it again (the lanes, for gate `arms`), so a
-time the gate's own work does not fit in lets past what holds the queue. A gate whose binary is not
-kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`). The seconds of each
+(`landing_checkout`; a merge it passed once is not made again: its `KEPT_MERGES`), is one, and gate
+`arms` another. That one refuses the item too where it was not asked or did not judge (`TipGate.must`):
+nothing asks it again before the landing, and a line that said so stood in 317 of 357 submissions
+unread while the arms of the gates they changed never ran (2026-12-24). The merges of 1 and 2 are
+ended `MERGE_SECS` after the first started. What was ended is said and refuses nothing, since the
+integrator judges it again (the lanes, after it, what no gate of the hook asks), so a time the gate's
+own work does not fit in lets past what holds the queue. A gate whose binary is not kept for its sources (`scripts/wz-verify.sh`) is said and not run (`no_binary`). The seconds of each
 part are printed.
 
 Every object these merges write goes to a directory of this process (`git_tree.scratch_objects`)
@@ -112,9 +115,10 @@ queue (`bx --land-queue --json`, `read_queue`) and fetching the commits of its i
 judges the same before it submits.
 
   python3 scripts/lib/land_preflight.py --check [--bx <path>] [--commit <sha>] [--new-round]
-                                    [--ledger-only] [--base <rev>] [--left <path>]...
+                                    [--ledger-only] [--base <rev>] [--left <path>]... [--wrote <path>]...
       the commit (HEAD) against origin/main (or `<rev>`: land.sh names main's tip it fetched, since
-      its fetch moves no remote-tracking ref) and the queue's open items
+      its fetch moves no remote-tracking ref) and the queue's open items. `--wrote` names a file the caller
+      made for the commit it makes next: untracked, it does not make the checkout another than the commit's
   python3 scripts/lib/land_preflight.py --ahead [--bx <path>] [--commit <sha>] [--base <rev>]
       `item <sha>` for each open item of the queue, in its order: what lands before an item submitted
       now; and `round <path>` for each round descriptor of the commit a landing with a round of its
@@ -134,6 +138,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -142,7 +147,7 @@ import tarfile
 import tempfile
 import time
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, Callable, Iterator
 
@@ -207,6 +212,10 @@ WZ_VERIFY_ACTION = "[actions.wz-verify]"
 #: The action of bx.toml that writes out/** whole, and the gate that says which file there is stale.
 REGEN = "regen-codegen"
 OUT_STALE = "scripts/lib/out_source_hash_gate.py"
+#: The actions of `[land] derive` that can refuse a document an item writes by hand, each with the program
+#: that says of a commit that it holds what the action writes of it, where one can tell without running it.
+#: The feature model's generator is asked by gate `model`.
+GENERATORS = ((REGEN, OUT_STALE), ("formal-transport-models", ""))
 #: What `bx-fleet action lookup` ends with where it looked and nothing is kept.
 NOTHING_KEPT = 10
 #: The variable bx binds a call to one toolchain of the fleet by, and the line `bx --explain-toolchain`
@@ -237,7 +246,11 @@ class TipGate:
     """A gate of the pre-push hook the submitting folder can run on the item's commit: the hook's
     name of it, the script of the commit it runs, and its command, in which `{range}` is what the
     item adds to main, `{start}` the commit of main that starts at, `{base}` main's tip, `{head}`
-    the commit. `clean`, where the gate reads the checkout, names the paths that must be the commit's. `reads`, where the gate does not itself read only what the
+    the commit. `must` says the item is refused where the gate was not asked of it, or could not judge
+    it, and that what it ran is said where it passes. `asks` is the command that prints, by the commit alone,
+    what the gate would run of the item, a line each: where the checkout is another's and it prints none,
+    nothing of the item was left unjudged.
+    `clean`, where the gate reads the checkout, names the paths that must be the commit's. `reads`, where the gate does not itself read only what the
     item moves, names what it judges by: an item that moves none of it is not judged again. `binary`
     says it runs the binary of tools/wz-verify, which is not built to judge an item. `judge` names
     what judges the item where the gate did not: for a gate of the hook, the integrator. `waited` says the
@@ -254,10 +267,12 @@ class TipGate:
     judge: str = "the integrator judges it"
     waited: bool = False
     merges: bool = False
+    must: bool = False
+    asks: tuple[str, ...] = ()
 
-    def argv(self, base: str, range_: str, head: str) -> list[str]:
+    def argv(self, base: str, range_: str, head: str, command: tuple[str, ...] = ()) -> list[str]:
         start = range_.partition("..")[0]
-        return [word.format(base=base, start=start, range=range_, head=head) for word in self.command]
+        return [word.format(base=base, start=start, range=range_, head=head) for word in command or self.command]
 
 
 #: What gate `lanes` is asked over: every workspace's manifest and lock, which say what package a name is, and
@@ -308,12 +323,14 @@ TIP_GATES = (
             reads=(":(glob)crates/*/Cargo.toml", "sources/features", "scripts/lib/sce_feature_model.py"),
             judge="the lanes judge it after the landing", waited=True),
     # No gate of the hook: the arms of the gate modules the item changes, or that declare they read
-    # a path it changes, each an arm that builds nothing (changed_gate_selftests.py). Without it a
+    # a path it changes, and the selftest of a shell script it changes, each an arm that builds
+    # nothing (changed_gate_selftests.py). Without it a
     # table changed by one commit met the module that reads it only in a lane after the landing.
     # They read the checkout, so it must be the commit's.
     TipGate("arms", "scripts/lib/changed_gate_selftests.py",
             ("python3", "-I", "-B", "scripts/lib/changed_gate_selftests.py", "--range", "{range}"),
-            clean=(".",), judge="the lanes judge it after the landing"),
+            clean=(".",), judge="the lanes judge it after the landing", waited=True, must=True,
+            asks=("python3", "-I", "-B", "scripts/lib/changed_gate_selftests.py", "--range", "{range}", "--selected")),
     # No gate of the hook: the memory budget of each tool of scripts/lib the item changes, and the hold
     # its `__main__` opens with. A tool added with neither is main's finding in Layer C0 until someone
     # adds them. It reads the checkout, so its modules must be the commit's.
@@ -404,6 +421,17 @@ class Conflict:
     commits: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class Ungenerated:
+    """A generator nothing shows to take what the item changes of what it reads: its action, those paths, the
+    patterns of what it writes, and whether those files in the item, none stale, would show it."""
+
+    action: str
+    reads: list[str]
+    writes: list[str]
+    held: bool
+
+
 @dataclass
 class Report:
     base: str
@@ -440,8 +468,8 @@ class Report:
     declares: str | None = None
     #: why the integrator cannot read it, where it cannot
     unread: str = ""
-    #: the paths the generator of out/** reads that the item changes, where nothing shows it takes them
-    ungenerated: list[str] = field(default_factory=list)
+    #: the generators nothing shows to take what the item changes
+    ungenerated: list[Ungenerated] = field(default_factory=list)
     #: what doc_rows finds of the row ids of each path a merge made here that its first parent does
     #: not hold (_rows_made), and why a manifest a merge made is not read (_manifests_made): conflicts
     #: git's merge cannot show
@@ -529,11 +557,12 @@ class Report:
             out.append("  to land it: repair the file in a commit. The integrator reads it before any item, so "
                        "landed as it is it returns every item after this one; a key a later release of bx "
                        "reads lands once the integrator runs that release")
-        if self.ungenerated:
-            out.append(f"  NOT GENERATED: it changes {_some(self.ungenerated)}, which {REGEN} reads, and no "
+        for gen in self.ungenerated:
+            out.append(f"  NOT GENERATED: it changes {_some(gen.reads)}, which {gen.action} reads, and no "
                        "result kept on this machine or at the fleet's site says the generator takes it")
-            out.append(f"  to land it: bx --action {REGEN}, once; where it passes, git restore -- out (the "
-                       "integrator writes it) or commit it, and land again")
+            out.append(f"  to land it: bx --action {gen.action}, once; where it passes, git restore -- "
+                       f"{shlex.join(gen.writes)} (the integrator writes it){' or commit it' if gen.held else ''}, "
+                       "and land again")
         for finding in self.sized:
             out.append(f"  SIZE REGISTER at the merge onto {self.onto[:12]}: {finding}")
         if self.sized:
@@ -1011,15 +1040,32 @@ def landing_checkout(root: Path, base: str, head: str, into: Path) -> None:
                     tar.extractall(into, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
 
+def not_the_commits(root: Path, paths: tuple[str, ...], wrote: tuple[str, ...]) -> list[str]:
+    """The files under `paths` in which the checkout at `root` is not HEAD, less those of `wrote` that git
+    does not track: the caller made them for a commit after it."""
+    out: list[str] = []
+    fields = iter(_text(root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=all",
+                        "--", *paths).split("\0"))
+    for entry in fields:
+        state, path = entry[:2], entry[3:]
+        if "R" in state or "C" in state:
+            next(fields, None)
+        if path and not (state == "??" and path in wrote):
+            out.append(path)
+    return out
+
+
 class Gates:
     """The gates of the hook, started side by side on an item's commit: `told` waits for them and
     says what they said, `end` ends what still runs. What the item adds to main starts at their
-    merge base: from `base` itself, what main gained since would read as what the item removes."""
+    merge base: from `base` itself, what main gained since would read as what the item removes. `wrote`
+    are the files the caller made in the checkout for a commit of its own (`not_the_commits`)."""
 
     def __init__(self, root: Path, base: str, head: str, gates: tuple[TipGate, ...] = TIP_GATES,
-                 within: float = GATE_SECS, clock: Callable[[], float] = still) -> None:
+                 within: float = GATE_SECS, clock: Callable[[], float] = still, wrote: tuple[str, ...] = ()) -> None:
         self.within, self.clock, self.began = within, clock, clock()
         self.notes: list[str] = []
+        self.refused: list[tuple[TipGate, str]] = []
         self.running: list[tuple[TipGate, subprocess.Popen, IO[bytes]]] = []
         base = _text(root, "rev-parse", "--verify", f"{base}^{{commit}}").strip()
         head = _text(root, "rev-parse", "--verify", f"{head}^{{commit}}").strip()
@@ -1033,14 +1079,23 @@ class Gates:
                 continue
             if gate.reads and not _text(root, "diff", "--name-only", *range_.split(".."), "--", *gate.reads).strip():
                 continue
-            if gate.clean and not (at_head and not _text(root, "status", "--porcelain", "--untracked-files=normal",
-                                                         "--ignore-submodules=all", "--", *gate.clean)):
-                self.notes.append(f"gate {gate.name} was not run: {' and '.join(gate.clean)} here are not "
-                                  f"{head[:12]}'s")
+            others = not_the_commits(root, gate.clean, wrote) if gate.clean and at_head else []
+            if others or gate.clean and not at_head:
+                what = ""
+                if gate.asks:
+                    asked = subprocess.run(gate.argv(base, range_, head, gate.asks), cwd=root, stdin=subprocess.DEVNULL,
+                                           capture_output=True, text=True, check=False)
+                    runs = asked.stdout.split("\n") if asked.returncode == 0 else [f"what it runs is unknown, rc {asked.returncode}"]
+                    runs = [line for line in runs if line.strip()]
+                    if not runs:
+                        continue
+                    what = f" ({_some(runs)})"
+                self.unjudged(gate, f"was not run{what}: {' and '.join(gate.clean)} here are not {head[:12]}'s "
+                                    f"({_some(others) if others else 'the checkout is at another commit'})")
                 continue
             why = no_binary(root) if gate.binary else ""
             if why:
-                self.notes.append(f"gate {gate.name} was not run: {why}; {gate.judge}")
+                self.unjudged(gate, f"was not run: {why}; {gate.judge}")
                 continue
             where = root
             if gate.merges:
@@ -1051,7 +1106,7 @@ class Gates:
                 try:
                     landing_checkout(root, base, head, where)
                 except GitError as err:
-                    self.notes.append(f"gate {gate.name} was not run: {err}; {gate.judge}")
+                    self.unjudged(gate, f"was not run: {err}; {gate.judge}")
                     continue
             # A file, so a gate that says much is not held by a pipe nobody reads yet.
             said = tempfile.TemporaryFile()
@@ -1060,35 +1115,45 @@ class Gates:
                                        stdout=said, stderr=subprocess.STDOUT, start_new_session=True)
             except OSError as err:
                 said.close()
-                self.notes.append(f"gate {gate.name} was not run: {err}")
+                self.unjudged(gate, f"was not run: {err}")
                 continue
             self.running.append((gate, run, said))
+
+    def unjudged(self, gate: TipGate, why: str) -> None:
+        """Keep that `gate` did not judge the commit: a note, or a refusal where nothing else asks it
+        before the landing (`TipGate.must`)."""
+        if gate.must:
+            self.refused.append((gate, f"it {why}\nnothing asks it again before the landing, so the item is not "
+                                       "submitted until it has judged it"))
+        else:
+            self.notes.append(f"gate {gate.name} {why}")
 
     def told(self, stages: Stages) -> tuple[list[tuple[TipGate, str]], list[str]]:
         """The gates that refuse the commit, each with the end of what it printed, and a note for
         each that did not judge it. A status reads as the hook reads it (scripts/lib/push-verdict.sh)."""
-        refused: list[tuple[TipGate, str]] = []
         for gate, run, said in self.running:
             try:
                 with stages.of(f"gate {gate.name}"):
                     left = self.began + self.within - self.clock()
                     status = run.wait(timeout=None if gate.waited else max(0.0, left))
             except subprocess.TimeoutExpired:
-                self.notes.append(f"gate {gate.name} did not end in {self.within:.0f} s and refuses nothing here: "
-                                  f"{gate.judge}")
+                self.unjudged(gate, f"did not end in {self.within:.0f} s and refuses nothing here: {gate.judge}")
                 continue
             said.seek(0)
+            words = said.read().decode("utf-8", "replace")
             if status == 0:
                 # What the landing writes on the candidate refuses nothing, and is not left unsaid.
-                self.notes += [line for line in said.read().decode("utf-8", "replace").splitlines()
-                               if line.startswith(LANDING_WRITES)]
+                self.notes += [line for line in words.splitlines() if line.startswith(LANDING_WRITES)]
+                # Nor what a gate nothing asks again ran, a line of its own each.
+                self.notes += [f"gate {gate.name}: {' '.join(line.split())}" for line in words.splitlines()
+                               if gate.must and line.startswith("  ")]
                 continue
-            shown = said.read().decode("utf-8", "replace").strip().splitlines()[-GATE_LINES_SHOWN:]
+            shown = words.strip().splitlines()[-GATE_LINES_SHOWN:]
             if status == 2 or status >= 126 or status < 0:
-                self.notes.append(f"gate {gate.name} could not judge it (rc {status}): {' | '.join(shown[-2:])}")
+                self.unjudged(gate, f"could not judge it (rc {status}): {' | '.join(shown[-2:])}")
             else:
-                refused.append((gate, "\n".join(shown)))
-        return refused, self.notes
+                self.refused.append((gate, "\n".join(shown)))
+        return self.refused, self.notes
 
     def end(self) -> None:
         for _, run, said in self.running:
@@ -1101,9 +1166,9 @@ class Gates:
 
 
 def tip_gates(root: Path, base: str, head: str, gates: tuple[TipGate, ...] = TIP_GATES,
-              within: float = GATE_SECS) -> tuple[list[tuple[TipGate, str]], list[str]]:
+              within: float = GATE_SECS, wrote: tuple[str, ...] = ()) -> tuple[list[tuple[TipGate, str]], list[str]]:
     """What `gates` say of `head`, waited for (`Gates.told`)."""
-    started = Gates(root, base, head, gates, within)
+    started = Gates(root, base, head, gates, within, wrote=wrote)
     try:
         return started.told(Stages(still))
     finally:
@@ -1153,9 +1218,9 @@ def check_declaration(root: Path, rev: str, reader: str | None, index: str | Non
     return EXIT_FAIL if refused else EXIT_USAGE if unread else EXIT_OK
 
 
-def kept_result(root: Path, fleet: str, bx: str, within: float) -> tuple[bool, str]:
-    """Whether a result of the generator is kept for the inputs of the checkout at `root`, on this
-    machine or at the fleet's site, and why that was not found out, or nothing.
+def kept_results(root: Path, fleet: str, bx: str, within: float, actions: list[str]) -> tuple[list[str], str]:
+    """Those of `actions` a result is kept of for the inputs of the checkout at `root`, on this
+    machine or at the fleet's site, and why that was not found out of them all, or nothing.
 
     The lookup is the one `bx --action` makes before it runs an action, bound as bx binds it: an
     action's key names the fleet's toolchain, so a lookup that names none finds no result any run
@@ -1169,54 +1234,65 @@ def kept_result(root: Path, fleet: str, bx: str, within: float) -> tuple[bool, s
             chosen = CHOSEN.search(said.stdout.decode("utf-8", "replace"))
             if chosen is None:
                 last = (said.stderr or said.stdout).decode("utf-8", "replace").strip().splitlines()[-1:]
-                return False, f"bx --explain-toolchain chose none: {last[0] if last else 'no word'}"
+                return [], f"bx --explain-toolchain chose none: {last[0] if last else 'no word'}"
             env[TOOLCHAIN_VAR] = chosen.group(1)
-        # No recheck: a hit drawn to be run again says nothing of the item.
-        done = run_within([fleet, "action", "lookup", REGEN, "--dry-run", "--bx", bx, "--products-site"], within,
-                          str(root), {**env, "BX_ACTION_RECHECK": "0"})
+        kept = []
+        for action in actions:
+            # No recheck: a hit drawn to be run again says nothing of the item.
+            done = run_within([fleet, "action", "lookup", action, "--dry-run", "--bx", bx, "--products-site"], within,
+                              str(root), {**env, "BX_ACTION_RECHECK": "0"})
+            if done.returncode not in (0, NOTHING_KEPT):
+                last = (done.stderr or done.stdout).decode("utf-8", "replace").strip().splitlines()[-1:]
+                return [], f"bx-fleet action lookup {action} ended {done.returncode}: {last[0] if last else 'no word'}"
+            if done.returncode == 0:
+                kept.append(action)
     except (TookTooLong, OSError) as err:
-        return False, str(err)
-    if done.returncode in (0, NOTHING_KEPT):
-        return done.returncode == 0, ""
-    last = (done.stderr or done.stdout).decode("utf-8", "replace").strip().splitlines()[-1:]
-    return False, f"bx-fleet action lookup ended {done.returncode}: {last[0] if last else 'no word'}"
+        return [], str(err)
+    return kept, ""
 
 
 def ungenerated(root: Path, base: str, head: str, fleet: str | None, bx: str | None,
-                within: float = GATE_SECS) -> tuple[list[str], str]:
-    """The paths `head` changes since it left `base` that the generator of out/** reads, where nothing
-    shows that the generator takes them, and a note where `fleet` (bx-fleet) and `bx` could not be
-    asked it (`kept_result`, in `within` seconds a question); each empty where there is none."""
+                within: float = GATE_SECS) -> tuple[list[Ungenerated], str]:
+    """The generators of `GENERATORS` that read what `head` changes since it left `base`, where nothing
+    shows that they take it, and a note where `fleet` (bx-fleet) and `bx` could not be asked it
+    (`kept_results`, in `within` seconds a question); each empty where there is none."""
     if not _text(root, "ls-tree", "--name-only", head, "--", BX_TOML).strip():
         return [], ""
     text = _text(root, "cat-file", "blob", f"{head}:{BX_TOML}")
     try:
-        land = read_decl_toml(bx_section(text, "land")).get("land", {})
-        action = read_decl_toml(bx_section(text, f"actions.{REGEN}")).get("actions", {}).get(REGEN, {})
+        derive = read_decl_toml(bx_section(text, "land")).get("land", {}).get("derive", [])
+        declared = {name: read_decl_toml(bx_section(text, f"actions.{name}")).get("actions", {}).get(name, {})
+                    for name, _ in GENERATORS if name in derive}
     except ValueError:
-        return [], ""
-    if REGEN not in land.get("derive", []) or action.get("cache") is not True:
         return [], ""
     # Here and not above: it imports what every derive files with, which no other item needs.
     from derive_outputs_gate import may_overlap
 
     changed = sorted(_touched(root, base, head))
-    read = [p for p in changed if any(may_overlap(i, p) for i in action.get("inputs", []))]
-    if not read:
+    asks: list[Ungenerated] = []
+    for name, stale in GENERATORS:
+        action = declared.get(name, {})
+        if action.get("cache") is not True:
+            continue
+        writes = action.get("outputs", [])
+        read = [p for p in changed if any(may_overlap(i, p) for i in action.get("inputs", []))]
+        if not read or stale and any(may_overlap(o, p) for o in writes for p in changed) and subprocess.run(
+                [sys.executable, "-I", "-B", stale, "--check", head], cwd=root, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
+            continue
+        asks.append(Ungenerated(name, read, writes, bool(stale)))
+    if not asks:
         return [], ""
-    if any(may_overlap(o, p) for o in action.get("outputs", []) for p in changed) and subprocess.run(
-            [sys.executable, "-I", "-B", OUT_STALE, "--check", head], cwd=root, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0:
-        return [], ""
-    unasked = f"whether {REGEN} takes what the item changes was not asked, and the integrator finds out: "
+    unasked = (f"whether {' and '.join(gen.action for gen in asks)} takes what the item changes was not asked, and "
+               "the integrator finds out: ")
     if fleet is None or bx is None:
         return [], unasked + f"no {'bx-fleet' if fleet is None else 'bx'} on PATH or at ~/.local/bin"
     if _text(root, "rev-parse", "HEAD").strip() != _text(root, "rev-parse", f"{head}^{{commit}}").strip():
         return [], unasked + f"the checkout is not {head[:12]}'s"
-    kept, why = kept_result(root, fleet, bx, within)
+    kept, why = kept_results(root, fleet, bx, within, [gen.action for gen in asks])
     if why:
         return [], unasked + why
-    return ([] if kept else read), ""
+    return [gen for gen in asks if gen.action not in kept], ""
 
 
 def cmd_ahead(root: Path, bx: str | None, head: str = "HEAD", base: str = BASE) -> int:
@@ -1247,7 +1323,8 @@ def cmd_ahead(root: Path, bx: str | None, head: str = "HEAD", base: str = BASE) 
 
 def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: bool = False,
               head: str = "HEAD", base: str = BASE, gates: tuple[TipGate, ...] = TIP_GATES,
-              reader: str | None = None, clock: Callable[[], float] = still, left: tuple[str, ...] = ()) -> int:
+              reader: str | None = None, clock: Callable[[], float] = still, left: tuple[str, ...] = (),
+              wrote: tuple[str, ...] = ()) -> int:
     stages = Stages(clock)
     notes: list[str] = []
     queue: list[Queued] | None = None
@@ -1255,7 +1332,7 @@ def run_check(root: Path, bx: str | None, new_round: bool = False, ledger_only: 
     try:
         # Beside everything below, which waits on the network and on git's merges.
         with stages.of("start"):
-            started = Gates(root, base, head, () if ledger_only else gates, GATE_SECS, clock)
+            started = Gates(root, base, head, () if ledger_only else gates, GATE_SECS, clock, wrote)
         if bx is None:
             notes.append("the queue was not read: no bx on PATH or at ~/.local/bin/bx")
         else:
@@ -1403,6 +1480,35 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
                steps == ["fetch", "descriptor", "ahead", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
+        # The arms of what an item changes, beside the round this call wrote. The copy of the scripts is no
+        # file of the repository's, as a build directory is not.
+        (root / ".git/info/exclude").write_text("/scripts/\n", encoding="utf-8")
+        arms = root / "scripts/lib/changed_gate_selftests.py"
+        real = arms.read_text(encoding="utf-8")
+        git(root, "reset", "-q", "--hard", own)
+        arms.write_text('import pathlib, sys\nassert sys.argv[1] == "--range"\n'
+                        'if sys.argv[3:] == ["--selected"]:\n    sys.exit(print("scripts/x.sh --selftest"))\n'
+                        'print("  ok         scripts/x.sh --selftest (0.1 s; its source changed)")\n'
+                        'sys.exit("red" in pathlib.Path("b.txt").read_text())\n', encoding="utf-8")
+        git(root, "add", "-f", "--", "scripts/lib/changed_gate_selftests.py")
+        with_arms = fx.commit({"b.txt": "with arms\n"})
+        rc, said, took, after = land(with_arms, "--commit", with_arms, *told)
+        # Red when the round's own file keeps the arms from being asked: 317 of 357 submissions, each passed.
+        expect("land.sh: the arms of what the item changes are asked beside a round, and said",
+               rc == 0 and took == [after] and "gate arms: ok scripts/x.sh --selftest" in said, (rc, said))
+        (root / "left").write_text("behind\n", encoding="utf-8")
+        rc, said, took, after = land(with_arms, "--commit", with_arms, *told)
+        # Red when an item whose arms were not asked is submitted with a line that says so.
+        expect("land.sh: an item whose arms could not be asked is refused, and the file in the way is named",
+               rc == 1 and took == [] and after == with_arms and "it was not run" in said and "(left)" in said, (rc, said))
+        (root / "left").unlink()
+        red_arms = fx.commit({"b.txt": "red\n"})
+        rc, said, took, _ = land(red_arms, "--commit", red_arms, *told)
+        expect("land.sh: an item that breaks an arm is refused beside a round", rc == 1 and took == []
+               and "GATE arms" in said, (rc, said))
+        git(root, "reset", "-q", "--hard", own)
+        arms.write_text(real, encoding="utf-8")
+        (root / ".git/info/exclude").unlink()
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
@@ -1940,9 +2046,24 @@ def selftest() -> int:
         # Red when a gate that is waited for is given up like another, and its refusal reads as a pass.
         expect("a gate that is waited for refuses past the time of the others",
                [(g.name, text) for g, text in got] == [("1j", "undeclared")] and said == [], (got, said))
-        expect("the merges, the capability macros and the feature models are waited for",
-               [g.name for g in TIP_GATES if g.waited] == ["0m", "1j", "model"],
+        expect("the merges, the capability macros, the feature models and the arms are waited for",
+               [g.name for g in TIP_GATES if g.waited] == ["0m", "1j", "model", "arms"],
                [g.name for g in TIP_GATES if g.waited])
+        expect("and the arms refuse an item they did not judge", [g.name for g in TIP_GATES if g.must] == ["arms"],
+               [g.name for g in TIP_GATES if g.must])
+        # A gate nothing asks again before the landing. Red when one that was not run, was given up or could
+        # not read what it judges is a line beside an item that is submitted.
+        for why, script, within, words in (("was given up", "sleep 600", 0.0, "it did not end in 0 s"),
+                                           ("could not judge", "echo no list; exit 2", 600.0, "(rc 2): no list"),
+                                           ("was ended by a signal", "kill -KILL $$", 600.0, "it could not judge it")):
+            got, said = tip_gates(root, start, judged, (TipGate("must", "gate.sh", ("bash", "-c", script), must=True),),
+                                  within)
+            expect(f"a gate that must judge and {why} refuses the item", [g.name for g, _ in got] == ["must"]
+                   and words in got[0][1] and "nothing asks it again" in got[0][1] and said == [], (got, said))
+        got, said = tip_gates(root, start, judged, (
+            TipGate("must", "gate.sh", ("bash", "-c", "echo '  ok     a.py --selftest (0.1 s)'; echo one arm"), must=True),))
+        expect("and one that passed says what it ran", got == [] and said == ["gate must: ok a.py --selftest (0.1 s)"],
+               (got, said))
         lanes = TipGate("arms", "gate.sh", ("bash", "-c", "sleep 600", "{range}"), judge="the lanes judge it")
         got, said = tip_gates(root, start, judged, (lanes,), 0.0)
         # Red when a gate the integrator does not run says the integrator judges what it left.
@@ -2102,6 +2223,33 @@ def selftest() -> int:
                [g.name for g, _ in got] == ["elsewhere"] and any("gate here was not run" in n for n in said),
                (got, said))
         at(judged)
+        # The files the caller made for its next commit: a round and what goes with it, untracked.
+        round_file, reading = f"{ROUNDS_PENDING}20260101T000000Z-x.toml", "deploy/pending/reading 1.txt"
+        whole = (TipGate("whole", "gate.sh", ("bash", "-c", "echo asked; exit 1"), (".",), must=True),)
+        for name in (round_file, reading):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text("x\n", encoding="utf-8")
+        got, said = tip_gates(root, start, judged, whole, wrote=(round_file, reading))
+        # Red when the round land.sh writes before it asks makes its folder another than the commit's.
+        expect("a gate that reads the whole checkout is run beside the files the caller names as its own",
+               [text for _, text in got] == ["asked"] and said == [], (got, said))
+        got, said = tip_gates(root, start, judged, whole, wrote=(round_file,))
+        expect("and not beside one it does not name, which is said by its name", [g.name for g, _ in got] == ["whole"]
+               and f". here are not {judged[:12]}'s ({reading})" in got[0][1], (got, said))
+        # What the item leaves unjudged there. Red when a file in the way refuses an item with nothing to judge,
+        # or a gate that cannot say what it would run is taken for one with nothing to run.
+        for prints, named in (("echo a.py --selftest", "(a.py --selftest)"), ("true", None), ("echo x; exit 2", "(what it runs is unknown, rc 2)")):
+            asking = replace(whole[0], asks=("bash", "-c", prints))
+            got, said = tip_gates(root, start, judged, (asking,), wrote=(round_file,))
+            expect(f"beside a file in the way the item is refused for what the gate would run of it: {prints}",
+                   said == [] and [f"was not run {named}: " in text for _, text in got] == ([True] if named else []), (got, said))
+        (root / "b.txt").write_text("not the commit's\n", encoding="utf-8")
+        got, said = tip_gates(root, start, judged, whole, wrote=(round_file, reading, "b.txt"))
+        expect("nor beside a file of the commit's that was changed, though it is named",
+               "here are not" in got[0][1] and "(b.txt)" in got[0][1], (got, said))
+        for name in (round_file, reading):
+            (root / name).unlink()
+        at(judged)
         got, said = tip_gates(root, main, judged, tuple(
             TipGate(path, "gate.sh", ("bash", "-c", "exit 1"), reads=(path,)) for path in ("a.txt", "b.txt")))
         # Red when an item is judged by a gate it moves nothing of, a minute for nothing.
@@ -2193,6 +2341,10 @@ def selftest() -> int:
         # What the generator of out/** reads, changed by an item.
         regen = (f'[actions.{REGEN}]\nrun = "x"\ninputs = ["src/**"]\noutputs = ["out/**"]\ncache = true\n\n'
                  f'[land]\nderive = ["{REGEN}"]\n')
+        chart = "formal-transport-models"
+        two = regen.replace(f'["{REGEN}"]', f'["{REGEN}", "{chart}"]') + (
+            f'\n[actions.{chart}]\nrun = "y"\ninputs = ["chart/**", "src/shared/**"]\n'
+            'outputs = ["tla/A.tla", "tla/B C.tla"]\ncache = true\n')
         at(start)
         judged_by = "import sys\nsys.exit(0 if 'fresh' in open('out/a.rs').read() else 1)\n"
         gen = fx.commit({BX_TOML: regen, "src/a": "0\n", "out/a.rs": "0\n", OUT_STALE: judged_by})
@@ -2208,10 +2360,10 @@ def selftest() -> int:
         fleet = root / ".git" / "fx-fleet"
         # Keeps what it keeps under the fleet's toolchain, and answers a lookup that names none as bx-fleet does.
         binder = root / ".git" / "fx-bx"
-        fleet.write_text(f'#!/bin/sh\n[ "$*" = "action lookup {REGEN} --dry-run --bx {binder} --products-site" ] '
+        fleet.write_text(f'#!/bin/sh\n[ "$*" = "action lookup $3 --dry-run --bx {binder} --products-site" ] '
                          '&& [ "$BX_ACTION_RECHECK" = 0 ] || exit 9\necho said\n'
                          f'[ "${TOOLCHAIN_VAR}" = 0123456789abcdef ] || exit {NOTHING_KEPT}\n'
-                         'exit "$(cat "$0.end")"\n', encoding="utf-8")
+                         'exit "$(cat "$0.end.$3" 2>/dev/null || cat "$0.end")"\n', encoding="utf-8")
         binder.write_text('#!/bin/sh\n[ "$*" = --explain-toolchain ] || exit 9\ncat "$0.said"\n', encoding="utf-8")
         for program in (fleet, binder):
             program.chmod(0o755)
@@ -2225,7 +2377,8 @@ def selftest() -> int:
             at(commit)
             Path(f"{fleet}.end").write_text(f"{end}\n", encoding="utf-8")
             Path(f"{binder}.said").write_text(said, encoding="utf-8")
-            return ungenerated(root, gen, commit, program, by)
+            got, note = ungenerated(root, gen, commit, program, by)
+            return [path for one in got for path in one.reads], note
 
         # Red when an item whose documents no run of the generator took is submitted.
         expect("an item that changes what the generator reads, with no kept result, is not generated",
@@ -2258,6 +2411,32 @@ def selftest() -> int:
             rc = run_check(root, str(binder), False, False, sources, gen, (), str(fleet))
         expect("the check refuses it, and gives the command", rc == EXIT_FAIL and "NOT GENERATED: it changes src/a" in
                why.getvalue() and f"bx --action {REGEN}" in why.getvalue(), (rc, why.getvalue()))
+        # Two generators, each asked by its own name of what it reads. Red when the second is not asked, when one
+        # kept result speaks for both, or when the files of one that cannot be told stale are taken for evidence.
+        at(gen)
+        both = fx.commit({BX_TOML: two, "src/shared/x": "1\n", "tla/A.tla": "written\n"})
+        at(both)
+        Path(f"{fleet}.end.{REGEN}").write_text("0\n", encoding="utf-8")
+        got = ungenerated(root, gen, both, str(fleet), str(binder))
+        expect("each generator is asked by its own name, and the one with no kept result is named", got == (
+            [Ungenerated(chart, ["src/shared/x"], ["tla/A.tla", "tla/B C.tla"], False)], ""), got)
+        said_so = Report(gen, both, ungenerated=got[0]).lines()
+        expect("and what to do is said by its own files, which nobody commits", any(
+            ln == f"  to land it: bx --action {chart}, once; where it passes, git restore -- tla/A.tla 'tla/B C.tla' "
+                  "(the integrator writes it), and land again" for ln in said_so), said_so)
+        Path(f"{fleet}.end.{chart}").write_text("3\n", encoding="utf-8")
+        got = ungenerated(root, gen, both, str(fleet), str(binder))
+        expect("a lookup of one that fails refuses for neither, and says whose", got[0] == [] and f"lookup {chart} ended 3" in got[1]
+               and f"whether {REGEN} and {chart} takes" in got[1], got)
+        for name in (REGEN, chart):
+            Path(f"{fleet}.end.{name}").unlink()
+        declares = (REPO_ROOT / BX_TOML).read_text(encoding="utf-8")
+        for name, stale_by in GENERATORS:
+            action = read_decl_toml(bx_section(declares, f"actions.{name}"))["actions"][name]
+            # Red when the table names an action the landing no longer runs, or one no result is kept of.
+            expect(f"{name} is a derive of the landing whose results are kept",
+                   name in read_decl_toml(bx_section(declares, "land"))["land"]["derive"] and action["cache"] is True
+                   and (not stale_by or (REPO_ROOT / stale_by).is_file()), action)
         at(gen)
         mains = fx.commit({"src/b": "main\n", "out/a.rs": "main\n"})
         # Red when two branches that each carry a generated file conflict in it.
@@ -2408,6 +2587,7 @@ def main(argv: list[str]) -> int:
         rest, bx, new_round, ledger_only = argv[1:], find_bx(), False, False
         head, base = "HEAD", BASE
         left: list[str] = []
+        wrote: list[str] = []
         checks = argv[0] == "--check"
         while rest:
             if rest[0] == "--bx" and len(rest) >= 2:
@@ -2416,6 +2596,9 @@ def main(argv: list[str]) -> int:
                 head, rest = rest[1], rest[2:]
             elif rest[0] == "--base" and len(rest) >= 2:
                 base, rest = rest[1], rest[2:]
+            elif checks and rest[0] == "--wrote" and len(rest) >= 2:
+                wrote.append(rest[1])
+                rest = rest[2:]
             elif checks and rest[0] == "--ledger-only":
                 ledger_only, rest = True, rest[1:]
             elif checks and rest[0] == "--new-round":
@@ -2428,12 +2611,12 @@ def main(argv: list[str]) -> int:
             return cmd_ahead(Path.cwd(), bx, head, base)
         if not rest:
             return run_check(Path.cwd(), bx, new_round, ledger_only, head, base, reader=find_bx("bx-fleet"),
-                             clock=time.monotonic, left=tuple(left))
+                             clock=time.monotonic, left=tuple(left), wrote=tuple(wrote))
     if argv[:1] == ["--declaration"] and len(argv) == 2:
         return check_declaration(Path.cwd(), argv[1], find_bx("bx-fleet"), os.environ.get("GIT_INDEX_FILE"))
     print("usage: land_preflight.py --declaration <rev>|: | --check [--bx <path>] [--commit <sha>] [--new-round] [--ledger-only] "
-          "[--base <rev>] [--left <path>]... | --ahead [--bx <path>] [--commit <sha>] [--base <rev>] | --selftest",
-          file=sys.stderr)
+          "[--base <rev>] [--left <path>]... [--wrote <path>]... | --ahead [--bx <path>] [--commit <sha>] [--base <rev>] | "
+          "--selftest", file=sys.stderr)
     return EXIT_USAGE
 
 

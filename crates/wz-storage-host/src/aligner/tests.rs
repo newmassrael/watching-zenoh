@@ -160,6 +160,31 @@ fn a_stopped_queue_hands_out_nothing() {
     }
 }
 
+/// A dropped puller ends its thread, whether it waits for a divergence, has one to take or has not
+/// begun. Turned red by a drop that leaves the thread waiting: the search finds a run in which
+/// every thread left sleeps.
+#[cfg(feature = "model")]
+#[test]
+fn a_dropped_puller_ends_its_thread() {
+    for pushed in [false, true] {
+        wz_host_sync::model::check(move || {
+            let pending = Arc::new(Pending::default());
+            let waiting = Arc::clone(&pending);
+            let puller = Puller::spawn(
+                Arc::clone(&pending),
+                move || {
+                    while waiting.next().is_some() {}
+                },
+            )
+            .expect("the host starts a thread");
+            if pushed {
+                pending.push("p", 1);
+            }
+            drop(puller);
+        });
+    }
+}
+
 /// Turned red by a mode that maps onto another.
 #[test]
 fn each_consolidation_is_the_apis_of_the_same_name() {
