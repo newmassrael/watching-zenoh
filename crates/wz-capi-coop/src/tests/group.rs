@@ -6163,7 +6163,6 @@ mod cut {
 mod woken {
     use wz_capi_port::SessionApi;
     use wz_runtime_coop::ClockSource;
-    use wz_session_core::policy::{GroupTxCoalesce, SessionPolicy};
 
     use super::*;
 
@@ -6216,16 +6215,6 @@ mod woken {
         clock: C,
         idle_wait_ms: u32,
     ) -> (EngineHold<Session<AppLinks, C>>, Arc<Alone>, TransportHold) {
-        open_alone_under(clock, idle_wait_ms, None)
-    }
-
-    /// [`open_alone`], its session under the policies its config resolves to, or, where
-    /// `coalesce` names one, under the default policies with that `group-tx-coalesce`.
-    fn open_alone_under<C: ClockSource + Clone + 'static>(
-        clock: C,
-        idle_wait_ms: u32,
-        coalesce: Option<GroupTxCoalesce>,
-    ) -> (EngineHold<Session<AppLinks, C>>, Arc<Alone>, TransportHold) {
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = 180_000;
         config.groups[0].profile.join_interval_ms = 60_000;
@@ -6234,17 +6223,8 @@ mod woken {
         let transport =
             AppTransport::over_port(AppLinkTable::new(), AlonePort(Arc::clone(&stack)), None);
         let links = app_links(SessionTransport::new(transport.clone(), &config.limits));
-        let engine = match coalesce {
-            None => Session::open_stated(links, clock, host::Entropy, config),
-            Some(coalesce) => {
-                let mut policy = SessionPolicy::defaults();
-                policy
-                    .select_group_tx_coalesce(coalesce)
-                    .expect("the test build keeps every value of group-tx-coalesce in its domain");
-                Session::open_stated_under(links, clock, host::Entropy, config, policy)
-            }
-        }
-        .expect("the member joins");
+        let engine =
+            Session::open_stated(links, clock, host::Entropy, config).expect("the member joins");
         (engine, stack, transport)
     }
 
@@ -6478,100 +6458,6 @@ mod woken {
             .is_some_and(|datagram| datagram.ends_with(b"plain")));
         drop(sent);
         drop(hold);
-        SessionDrive::close(&*member);
-    }
-
-    /// With `group-tx-coalesce` off, a put made while a read waits on the group's socket is written
-    /// by the putting thread before the put returns: the read, on a thread of its own, has no part
-    /// in it, and the datagram it waits for ends its wait after.
-    #[test]
-    fn a_put_made_while_a_read_waits_is_written_by_the_putting_thread() {
-        let (member, stack, transport) =
-            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::Off));
-        let link = stack.link.lock().unwrap().expect("the group was joined");
-        let waits_before = member.takes.polls.load(Ordering::SeqCst);
-        let reading = {
-            let member = member.clone();
-            std::thread::spawn(move || {
-                SessionDrive::read(&*member, false).expect("the session is open");
-            })
-        };
-        // The put is made once the read made its wait on the inputs, however long its thread
-        // takes to reach it.
-        eventually("the read to wait on its inputs", || {
-            member.takes.polls.load(Ordering::SeqCst) > waits_before
-        });
-        let started = Instant::now();
-        put(&member, "demo/group/now", b"while-a-read-waits");
-        let took = started.elapsed();
-        assert!(
-            stack
-                .sent
-                .lock()
-                .unwrap()
-                .last()
-                .is_some_and(|datagram| datagram.ends_with(b"while-a-read-waits")),
-            "written before the put returned"
-        );
-        assert_eq!(
-            stack.threads.lock().unwrap().last(),
-            Some(&std::thread::current().id()),
-            "by the putting thread"
-        );
-        assert!(
-            took < Duration::from_millis(1_000),
-            "the put took {took:?}, as long as a read's wait"
-        );
-        transport
-            .received(link, &[0u8; 4], Some(source(9).as_str()))
-            .expect("handed in");
-        reading.join().expect("the read");
-        SessionDrive::close(&*member);
-    }
-
-    /// With `group-tx-coalesce` on, a put made while a read waits leaves its frame open for that
-    /// read,
-    /// whose next step, which the frame's wake asks for, writes it: the datagram is written by the
-    /// read's thread, after the put returned. Turned red by a put that sends its own frame while a
-    /// read waits (`GroupTx::coalesces`), or a frame left open that no step of the read sends
-    /// (`RowWake::arm`, `RowSends::tx`).
-    #[cfg(wz_tx_coalesce)]
-    #[test]
-    fn coalescing_a_put_made_while_a_read_waits_is_written_by_the_read() {
-        let (member, stack, transport) =
-            open_alone_under(host::Clock, 5_000, Some(GroupTxCoalesce::On));
-        let link = stack.link.lock().unwrap().expect("the group was joined");
-        let reading = {
-            let member = member.clone();
-            std::thread::spawn(move || {
-                SessionDrive::read(&*member, false).expect("the session is open");
-            })
-        };
-        let reader = reading.thread().id();
-        // Only a read that waits on the session's wake has the put leave its frame open
-        // (`GroupTx::coalesces`): the put is made once the read is in that wait, however long the
-        // read's thread takes to reach it.
-        eventually("the read to wait on the session's wake", || {
-            member.a_read_waits_on_the_wake()
-        });
-        put(&member, "demo/group/now", b"left-for-the-read");
-        eventually("the read to write the put", || {
-            stack
-                .sent
-                .lock()
-                .unwrap()
-                .last()
-                .is_some_and(|datagram| datagram.ends_with(b"left-for-the-read"))
-        });
-        assert_eq!(
-            stack.threads.lock().unwrap().last(),
-            Some(&reader),
-            "by the read's thread"
-        );
-        transport
-            .received(link, &[0u8; 4], Some(source(9).as_str()))
-            .expect("handed in");
-        reading.join().expect("the read");
         SessionDrive::close(&*member);
     }
 
@@ -9437,15 +9323,13 @@ mod shared_memory {
 #[cfg(wz_tx_coalesce)]
 mod tx_coalesce {
     use super::*;
+    use crate::CoopLinks;
+    use wz_runtime_coop::ClockSource;
     use wz_session_core::policy::{GroupTxCoalesce, SessionPolicy};
     use wz_session_core::qos::CongestionControl;
 
     /// The payloads put, each told apart in the datagrams that carry it.
     const PUTS: [&[u8]; 3] = [b"coalesce-first", b"coalesce-second", b"coalesce-third"];
-
-    /// How long the puts may take to leave once the last is made: well under the beacon interval
-    /// of [`open_quiet`]'s group, so only a step the puts themselves asked for meets it.
-    const LEAVE_WITHIN: Duration = Duration::from_secs(1);
 
     /// Member 1's session under `coalesce`, on a group whose beacons and keep-alives are seconds
     /// apart, so no step of the session's own cadence sends what the puts left open.
@@ -9462,7 +9346,10 @@ mod tx_coalesce {
     }
 
     /// Put `payload` on the group.
-    fn put(session: &Engine, payload: &[u8]) {
+    fn put<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+        session: &Session<L, C>,
+        payload: &[u8],
+    ) {
         let sent = session.publish_on_wire_all(
             "demo/group/coalesce",
             &WireKey::literal(),
@@ -9513,38 +9400,102 @@ mod tx_coalesce {
         SessionDrive::close(&*session);
     }
 
-    /// Puts made while the session's read task waits leave in the order they were made, within
-    /// [`LEAVE_WITHIN`] of the last, under either value of the policy; with it on they
-    /// leave at the step of the read the first one woke, which a group whose own cadence is
-    /// seconds apart meets only so. The CONTROL is the policy off. Turned red by a frame left open
-    /// that wakes no read (`RowWake::arm` from `GroupTx::push`), a step that does not send it
-    /// (`RowSends::tx`), or puts reordered.
+    /// Puts made while a read of the session waits on its wake leave in the order they were made:
+    /// with the policy off each is on the group as it returns, and with it on none is while the
+    /// read waits, and the read, whose wait their frame ends with no time of the clock spent,
+    /// writes them in one datagram. The puts are made inside the read's wait, where another
+    /// thread's come. Turned red by a put that sends its own frame while a read waits
+    /// (`GroupTx::coalesces`), a frame left open that ends no wait (`RowWake::arm` from
+    /// `GroupTx::push`), a step that does not send it (`RowSends::tx`), or puts reordered. Run
+    /// under each seed of `SEEDS`.
     #[test]
     fn puts_made_while_the_read_waits_leave_in_order_at_its_next_step() {
+        use std::cell::RefCell;
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+        use std::rc::Rc;
+
+        use super::super::sim::{Sim, SimUdpSocket, SESSION_HOST};
+        use super::super::world_group::{open_member_under, GROUP_AT};
+        use wz_runtime_coop::udp_link::DatagramSocket;
+
         for coalesce in [GroupTxCoalesce::Off, GroupTxCoalesce::On] {
-            let network = Arc::new(Network::default());
-            let session = open_quiet(&network, coalesce);
-            SessionDrive::start_read_task(&*session).expect("the read task starts");
-            // The read's first passes, the join's own sends among them, end before the puts.
-            std::thread::sleep(Duration::from_millis(100));
-            for payload in PUTS {
-                put(&session, payload);
-            }
-            let last = Instant::now();
-            eventually("every put to leave", || {
-                placed(&network).iter().all(Option::is_some)
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let session = open_member_under(
+                    &sim,
+                    SESSION_HOST,
+                    1,
+                    |config| {
+                        config.groups[0].profile.lease_ms = 180_000;
+                        config.groups[0].profile.join_interval_ms = 60_000;
+                        config.idle_wait_ms = 5_000;
+                    },
+                    |policy| {
+                        policy.select_group_tx_coalesce(coalesce).expect(
+                            "the test build keeps every value of group-tx-coalesce in its domain",
+                        );
+                    },
+                );
+                let at = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 200));
+                let ear = SimUdpSocket::bind(SocketAddr::new(at, GROUP_AT.port()))
+                    .expect("a host of its own");
+                ear.receive_group(GROUP_AT);
+                // The datagrams the group was sent since the last call.
+                let heard = Rc::new(move || {
+                    let mut buf = vec![0; usize::from(u16::MAX)];
+                    let mut heard = Vec::new();
+                    while let Ok(Some(got)) = ear.try_recv(&mut buf) {
+                        heard.push(buf[..got.len].to_vec());
+                    }
+                    heard
+                });
+                let in_the_calls = Rc::new(RefCell::new(None));
+                sim.spend_idle_waits();
+                let (putting, hears, kept) =
+                    (session.clone(), Rc::clone(&heard), Rc::clone(&in_the_calls));
+                sim.beside_idle_wait(
+                    || true,
+                    move || {
+                        for payload in PUTS {
+                            put(&*putting, payload);
+                        }
+                        *kept.borrow_mut() = Some(hears());
+                    },
+                );
+                let started = sim.clock().now_us();
+                SessionDrive::read(&*session, false).expect("the session is open");
+                let spent = sim.clock().now_us() - started;
+                let in_the_calls = in_the_calls
+                    .take()
+                    .expect("CONTROL: the read waited, and the puts were made in its wait");
+                let by_the_read = heard();
+                let leaves = if coalesce == GroupTxCoalesce::On {
+                    assert!(in_the_calls.is_empty(), "left open for the read");
+                    assert_eq!(spent, 0, "the frame ended the read's wait");
+                    assert_eq!(by_the_read.len(), 1, "one frame holds the puts");
+                    by_the_read
+                } else {
+                    assert!(by_the_read.is_empty(), "nothing is left for the read");
+                    assert_eq!(in_the_calls.len(), PUTS.len(), "a datagram a put");
+                    in_the_calls
+                };
+                let places: Vec<(usize, usize)> = PUTS
+                    .iter()
+                    .filter_map(|payload| {
+                        leaves.iter().enumerate().find_map(|(index, datagram)| {
+                            let mut runs = datagram.windows(payload.len());
+                            runs.position(|run| run == *payload)
+                                .map(|byte| (index, byte))
+                        })
+                    })
+                    .collect();
+                assert_eq!(places.len(), PUTS.len(), "{coalesce:?}: every put left");
+                assert!(
+                    places.windows(2).all(|pair| pair[0] < pair[1]),
+                    "{coalesce:?}: in the order they were made: {places:?}"
+                );
+                SessionDrive::close(&*session);
             });
-            let waited = last.elapsed();
-            assert!(
-                waited < LEAVE_WITHIN,
-                "{coalesce:?}: the puts left {waited:?} after the last"
-            );
-            let placed: Vec<(usize, usize)> = placed(&network).into_iter().flatten().collect();
-            assert!(
-                placed.windows(2).all(|pair| pair[0] < pair[1]),
-                "{coalesce:?}: the puts leave in the order they were made: {placed:?}"
-            );
-            SessionDrive::close(&*session);
         }
     }
 }
