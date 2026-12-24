@@ -190,7 +190,7 @@ rust_host_triple() {
 # so no arm's layout moves, and the symbol census, which counts only upstream's four prefixes,
 # does not see them. `layout-doors` is the report the footprint legs read the library's types
 # through, and `config-surface` puts the config doors in the library the doors' on form reads.
-WZ_CAPI_C_PLANE="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface"
+WZ_CAPI_C_PLANE="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,transfer-endpoint,rx-callback-offload,time-base,e2e-sender,config-verdict,group,layout-doors,config-surface"
 
 # wz_capi_c_engine: the engine of the oracle form. The caller names it in `WZ_CAPI_C_ENGINE`
 # (coop, the zenoh-c ABI's one engine); unnamed, it is that engine, so a test run by name reads

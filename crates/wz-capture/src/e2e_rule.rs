@@ -61,6 +61,7 @@ use crate::payload::formats::{
     BodySchema, MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, Protobuf,
 };
 use crate::payload_typed::LinkedBody;
+use crate::value_limit::ValueLimit;
 
 /// The character that separates a profile name from a body schema in a rule's
 /// format token.
@@ -212,13 +213,22 @@ impl PayloadFormat for E2eFormat {
         payload: &[u8],
         messages: &MessagePaths<'_>,
     ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_within(payload, messages, ValueLimit::NONE)
+    }
+
+    fn decode_within(
+        &self,
+        payload: &[u8],
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
         let profile = &*self.profile;
         let Some(body) = crate::e2e_frame::body(profile, payload) else {
             return Err(PayloadFormatError::Truncated(payload.len()));
         };
         let read = match &self.linked {
-            Some(linked) => linked.read(&body),
-            None => Protobuf.decode_declared(&body, messages),
+            Some(linked) => linked.read(&body, limit),
+            None => Protobuf.decode_within(&body, messages, limit),
         };
         let mut fields = read.map_err(|error| rebase_error(error, profile))?;
         for field in &mut fields {
