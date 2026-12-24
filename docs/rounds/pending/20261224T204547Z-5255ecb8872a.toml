@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The system tests of wz-runtime-posix declared one module of refusal codes twice, once a host, which the gate on a module name declared twice in one scope refuses whatever the cfgs. One module holds the names of both hosts now.
+'''
+changes = '''
+- wz-runtime-posix, tests/system/files/mod.rs: mod codes is one module, and each host's names are a use under that host's cfg inside it
+'''
+verification = '''
+- duplicate_module_lint over this repository: 1 passed
+- wz_runtime_posix_system with the default features: 68 passed; clippy of the crate, all targets, default and all features: 0
+- Not run: the Windows half, which the Platform night compiles
+'''
+carry = '''
+- A Windows build failure of wz_runtime_posix_system naming codes belongs to this step
+'''
