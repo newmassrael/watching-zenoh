@@ -45,8 +45,8 @@
 //!   (`vendor/zenoh-pico/src/net/primitives.c` @ `if (consolidation == Z_CONSOLIDATION_MODE_AUTO) {`).
 //!   AUTO is `z_get_options_default`'s mode, so a stock `z_get` that two queryables answer on one
 //!   key hears one reply.
-//! - **MONOTONIC** hands a reply on as it comes unless its key already had one it does not take the
-//!   place of, as zenoh does
+//! - **MONOTONIC** hands a reply on as it comes, one with no timestamp among them, unless its key
+//!   already had a stamped one it does not take the place of, as zenoh does
 //!   (`zenoh/src/api/session.rs` @ `ConsolidationMode::Monotonic => {`). Its byte is on the wire as
 //!   zenoh-pico writes it; zenoh-pico hands the stale replies on too: the cell
 //!   `Z_CONSOLIDATION_MODE_MONOTONIC 0 scene`.

@@ -68,6 +68,7 @@ scripts/lib/feature_surface_rows.toml merge=wz-row-table
 scripts/lib/lane_forms.toml merge=wz-row-table
 deploy/test-sets/removed.toml merge=wz-row-table
 deploy/neutral-basis-owed.toml merge=wz-row-table
+docs/test-legs/owed.toml merge=wz-row-table
 docs/crossimpl/links.toml merge=wz-row-table
 # Tables of one line a row under a key, that many lanes write: two lanes that write neighbouring rows
 # met in them as a text conflict (row_table.py, "Tables of one line a row"). row_table.py --check
