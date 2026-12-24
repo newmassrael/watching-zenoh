@@ -1217,9 +1217,13 @@ pub trait ComposeRoom: Default {
     fn buffer<'a>(&'a mut self, frame: &'a mut Self::Frame) -> KeyexprOut<'a>;
 }
 
-/// The growable and the static policy compose in the reading call's frame: a key past
-/// [`KeyexprBuf`] is composed on the growable backing and refused on the fixed one.
-impl ComposeRoom for () {
+/// The room of the growable and the static policy, which holds no byte: a key is composed in the
+/// reading call's frame, one past [`KeyexprBuf`] on the growable backing and refused on the fixed
+/// one.
+#[derive(Default)]
+pub struct ComposeInFrame;
+
+impl ComposeRoom for ComposeInFrame {
     type Frame = KeyexprBuf;
 
     fn buffer<'a>(&'a mut self, frame: &'a mut KeyexprBuf) -> KeyexprOut<'a> {

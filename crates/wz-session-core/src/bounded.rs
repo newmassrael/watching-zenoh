@@ -1139,7 +1139,7 @@ impl Storage for Heap {
     type Epoch = ();
     type HeapForm = ();
     #[cfg(feature = "storage-profile")]
-    type Compose = ();
+    type Compose = crate::wireexpr_resolve::ComposeInFrame;
 
     #[inline(always)]
     fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
@@ -1192,7 +1192,7 @@ impl Storage for Static {
     type Epoch = ();
     type HeapForm = core::convert::Infallible;
     #[cfg(feature = "storage-profile")]
-    type Compose = ();
+    type Compose = crate::wireexpr_resolve::ComposeInFrame;
 
     #[inline(always)]
     fn when_grows<B: GrowsWith<Self>>(body: B) -> Result<B::Out, B> {
