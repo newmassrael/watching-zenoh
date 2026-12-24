@@ -1490,6 +1490,86 @@ pub(super) struct HistoryCursor {
     after: Option<u64>,
 }
 
+#[cfg(feature = "liveliness")]
+impl HistoryCursor {
+    /// The id of the token the walk read last, `0` before its first.
+    pub(super) fn token_id(&self) -> u64 {
+        self.after.unwrap_or(0)
+    }
+}
+
+/// A walk of the tokens the session knows that hands each to a callback, a token a hold
+/// ([`Self::step`]): where it stands, and the key of the token it read last. The key is copied
+/// here because the callback runs with no lock held, and a peer's token pins nothing: another
+/// thread's read of its Undeclare lets go of the key under a callback still reading it.
+#[cfg(feature = "liveliness")]
+pub(super) struct KnownWalk {
+    at: HistoryCursor,
+    // Written only as far as each key's bytes, and bounded by a room read as data: no copy of a
+    // key is compiled to the build's longest.
+    key: wz_session_core::bounded::PlacedText<{ wz_session_core::caps::MAX_KEYEXPR_BYTES }>,
+}
+
+#[cfg(feature = "liveliness")]
+impl KnownWalk {
+    /// The walk before its first token.
+    pub(super) const fn new() -> Self {
+        Self {
+            at: HistoryCursor {
+                face: None,
+                after: None,
+            },
+            key: wz_session_core::bounded::PlacedText::new(),
+        }
+    }
+
+    /// Read the next token of `known` ([`next_known_token`]) into the walk, of the session's own
+    /// view each key once ([`first_on_its_key`]): whether there was one.
+    // Out of line: a history's pin and a snapshot's hand-out both step by it.
+    #[inline(never)]
+    pub(super) fn step<Abi: EngineCallbacks>(
+        &mut self,
+        app: &App<Abi>,
+        faces: &impl FaceSets,
+        known: KnownTokens<'_>,
+    ) -> bool {
+        while let Some(key) = next_known_token(app, faces, known, &mut self.at) {
+            #[cfg(wz_own_snapshot)]
+            if known.own && !first_on_its_key(app, faces, known, self.at, key) {
+                continue;
+            }
+            // A token's key is held to the same bound as the buffer: one past it is no token.
+            if self.hold(key) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Take the token `token_id` on `key`, read of the keys a history was given as its subscriber
+    /// was declared, as the one read last: whether its key was held.
+    #[cfg(feature = "liveliness-to-self")]
+    pub(super) fn take(&mut self, token_id: u64, key: &str) -> bool {
+        self.at.after = Some(token_id);
+        self.hold(key)
+    }
+
+    fn hold(&mut self, key: &str) -> bool {
+        self.key.clear();
+        self.key.push_str(key).is_ok()
+    }
+
+    /// Where the walk stands: at the token it read last.
+    pub(super) const fn at(&self) -> HistoryCursor {
+        self.at
+    }
+
+    /// The key of the token it read last.
+    pub(super) fn key(&self) -> &str {
+        self.key.as_str()
+    }
+}
+
 /// The face a walk reads the session's own tokens at ([`next_known_token`]): no id the face table
 /// gives.
 #[cfg(feature = "liveliness-to-self")]
@@ -3314,11 +3394,11 @@ impl<'a> KnownTokens<'a> {
     }
 }
 
-/// The token a walk of `known` reads next from where `cursor` stands: the faces `faces` holds in
-/// ascending id that `known` admits, and on each the token of the lowest id above the last one
-/// read that its peer holds on a key `known`'s pattern meets, then the session's own of `app`'s
-/// tables, read at [`LOCAL_FACE`] as no face's. With it, the cursor to ask for the one after;
-/// `None` once every one is read. A face that came up since is read in its turn, and one that
+/// The key of the token a walk of `known` reads next from where `cursor` stands, which is moved to
+/// it (`HistoryCursor::token_id`): the faces `faces` holds in ascending id that `known` admits, and
+/// on each the token of the lowest id above the last one read that its peer holds on a key
+/// `known`'s pattern meets, then the session's own of `app`'s tables, read at [`LOCAL_FACE`] as no
+/// face's. `None` once every one is read, the cursor left at the last. A face that came up since is read in its turn, and one that
 /// went down is passed over. The one read of the tokens the session knows, as zenoh hands a history
 /// and answers a snapshot from the tokens it holds (`zenoh/src/api/session.rs` @
 /// `.remote_tokens`, `zenoh/src/net/routing/dispatcher/interests.rs` @
@@ -3329,8 +3409,8 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
     #[cfg(not(feature = "liveliness-to-self"))] _: &App<Abi>,
     faces: &'a impl FaceSets,
     known: KnownTokens<'a>,
-    cursor: HistoryCursor,
-) -> Option<(HistoryCursor, u64, &'a str)> {
+    cursor: &mut HistoryCursor,
+) -> Option<&'a str> {
     let mut after = cursor.after;
     let mut next = cursor.face.or_else(|| faces.next_id(None));
     while let Some(face) = next {
@@ -3350,11 +3430,11 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
         let token =
             admitted.and_then(|set| set.peer.tokens().next_known_token(known.pattern, after));
         if let Some((token, key)) = token {
-            let at = HistoryCursor {
+            *cursor = HistoryCursor {
                 face: Some(face),
                 after: Some(token),
             };
-            return Some((at, token, key));
+            return Some(key);
         }
         next = faces.next_id(Some(face));
         after = None;
@@ -3368,11 +3448,11 @@ pub(super) fn next_known_token<'a, Abi: EngineCallbacks>(
             .filter(|&(id, _)| after.is_none_or(|after| id > after))
             .min_by_key(|&(id, _)| id);
         return own.map(|(token, key)| {
-            let at = HistoryCursor {
+            *cursor = HistoryCursor {
                 face: Some(LOCAL_FACE),
                 after: Some(token),
             };
-            (at, token, key)
+            key
         });
     }
     None
@@ -3396,11 +3476,10 @@ pub(super) fn first_on_its_key<Abi: EngineCallbacks>(
         ..known
     };
     let mut cursor = HistoryCursor::default();
-    while let Some((read, _, held)) = next_known_token(app, faces, on_key, cursor) {
+    while let Some(held) = next_known_token(app, faces, on_key, &mut cursor) {
         if held == key {
-            return read == at;
+            return cursor == at;
         }
-        cursor = read;
     }
     true
 }

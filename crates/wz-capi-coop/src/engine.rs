@@ -623,7 +623,6 @@ mod liveliness;
 pub(crate) use liveliness::LivelinessRow;
 #[cfg(feature = "liveliness")]
 use {
-    registry::HistoryCursor,
     wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind},
     wz_session_core::session_tables::LivelinessSubscriberHandle,
 };
@@ -21227,8 +21226,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if known.owes(registry::LOCAL_PLACE) {
                         issued = issued.saturating_add(1);
                     }
-                    self.hand_known_tokens(get, u64::from(send.rid.get()), keyexpr, &known, ended);
-                    given_back = given_back.less(&known);
+                    // Its legs there stay among those the round below gives back, which ends them
+                    // with the others in its one hold.
+                    self.hand_known_tokens(get, u64::from(send.rid.get()), keyexpr, &known);
                 }
             }
             let unsettled = (planned.is_empty() && !apart) || !given_back.is_empty();
@@ -22249,15 +22249,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Hand the snapshot `get` names each token the session knows on its key `keyexpr` that no link
     /// was asked for, on this thread: those the peers of the faces at `places` declared, and the
-    /// session's own where `places` holds the session itself (`registry::LOCAL_PLACE`). Then end its
-    /// legs there, the last leg ending the get, which `ended` notes for the issue to hand out. Each
-    /// token is read as a history's is (`registry::next_known_token`): under the session's lock its
-    /// key is copied into a buffer on this stack and admitted to the snapshot's row, the lock is let
-    /// go of, and the call is made. The next is looked for past the last, so a token declared or
-    /// retracted meanwhile is handed or passed over in its turn; a snapshot that ended meanwhile
-    /// admits none, and a session closed meanwhile hands no more, its close ending the get. Each
-    /// token answers the snapshot's Interest id, `interest_id`, as a peer's does. Out of line, so
-    /// the buffer lies in no frame of a get that is handed none.
+    /// session's own where `places` holds the session itself (`registry::LOCAL_PLACE`). Its legs
+    /// there are the issue's to end, once every token was handed. Each token is read as a history's
+    /// is (`registry::KnownWalk`): under the session's lock its key is copied into a buffer on this
+    /// stack and admitted to the snapshot's row, the lock is let go of, and the call is made. The
+    /// next is looked for past the last, so a token declared or retracted meanwhile is handed or
+    /// passed over in its turn; a snapshot that ended meanwhile admits none, and a session closed
+    /// meanwhile hands no more, its close ending the get. Each token answers the snapshot's Interest
+    /// id, `interest_id`, as a peer's does. Out of line, so the buffer lies in no frame of a get
+    /// that is handed none.
     #[cfg(feature = "liveliness-get")]
     #[inline(never)]
     fn hand_known_tokens(
@@ -22266,7 +22266,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         interest_id: u64,
         keyexpr: &str,
         places: &registry::LinkLegs,
-        ended: &core::cell::Cell<Option<EndedGets>>,
     ) {
         #[cfg(wz_own_snapshot)]
         use wz_session_core::get_legs::LegColumn;
@@ -22276,32 +22275,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             own: places.owes(registry::LOCAL_PLACE),
             ..registry::KnownTokens::of_faces(keyexpr, RowLinks::ANY)
         };
-        // Written only as far as each key's bytes, as a history's buffer is.
-        let mut key = wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
-        let mut cursor = HistoryCursor::default();
-        loop {
-            let Some(mut held) = self.live() else {
-                return;
-            };
+        let mut walk = registry::KnownWalk::new();
+        while let Some(mut held) = self.live() {
             let core = &mut held.0;
-            let next = registry::next_known_token(&core.app, &core.faces, known, cursor);
-            let Some((at, _, text)) = next else {
-                let _ = self.settle_issue(core, get, places, 0, ended, false);
+            if !walk.step(&core.app, &core.faces, known) {
                 return;
-            };
-            cursor = at;
-            #[cfg(wz_own_snapshot)]
-            if known.own && !registry::first_on_its_key(&core.app, &core.faces, known, at, text) {
-                continue;
-            }
-            key.clear();
-            // A token's key is held to the same bound as the buffer: one past it is no token.
-            if key.push_str(text).is_err() {
-                continue;
             }
             let reply =
-                wz_session_core::declare::liveliness_get::token_reply(interest_id, key.as_str());
-            let call = core.hand().admit_known_token(get, at, &reply);
+                wz_session_core::declare::liveliness_get::token_reply(interest_id, walk.key());
+            let call = core.hand().admit_known_token(get, walk.at(), &reply);
             drop(held);
             if let Some(call) = call {
                 self.call_get(pinned::GetHand::Reply(&reply, call));
