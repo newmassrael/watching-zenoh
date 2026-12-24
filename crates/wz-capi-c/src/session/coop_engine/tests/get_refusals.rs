@@ -9,7 +9,9 @@
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(feature = "liveliness-get")]
 use super::pair::alone;
+use super::pair::each_alone;
 use crate::abi::{
     z_loaned_reply_t, z_moved_closure_reply_t, z_owned_closure_reply_t, z_owned_session_t,
     z_view_keyexpr_t,
@@ -61,8 +63,7 @@ unsafe fn get(session: &z_owned_session_t, options: *mut z_get_options_t) -> ZRe
 #[test]
 fn a_registry_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go() {
     // SAFETY: the session and the options are live locals; the token is moved into the options.
-    unsafe {
-        let (world, mut session) = alone();
+    each_alone(|world, mut session| unsafe {
         let before = OVER.load(Ordering::SeqCst);
         assert_eq!(get(&session, std::ptr::null_mut()), Z_OK, "CONTROL: taken");
         world.turns_until("CONTROL: the taken get ends", || {
@@ -105,7 +106,7 @@ fn a_registry_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go()
             "let go of in the call"
         );
         world.end([session]);
-    }
+    });
 }
 
 /// How many times each liveliness get's closure was let go of, apart from [`OVER`], which the

@@ -8,7 +8,7 @@
 //! the session's lock; it reads nothing in it.
 
 use core::alloc::Layout;
-use wz_session_core::bounded::{CellsAt, Laid};
+use wz_session_core::bounded::{At, CellsAt, Laid};
 use wz_session_core::byte_cells::{CellFlag, LentByteCells};
 use wz_session_core::session_tables::{EntityKind, ENTITY_KINDS};
 
@@ -29,6 +29,14 @@ pub enum PlacesPer {
     /// One place for the session's advanced caches: the bytes the session gives them
     /// ([`KindRows::cache_bytes`]) after the row's layout; none for a session that gives none.
     SessionCache,
+}
+
+impl PlacesPer {
+    /// Whether the open writes the places so counted: the session's one place, and none that
+    /// waits for an entity or a cache of the program's.
+    pub const fn with_the_open(self) -> bool {
+        matches!(self, Self::Session)
+    }
 }
 
 /// One row of an ABI's places: the layout of each place, and what counts them.
@@ -91,24 +99,46 @@ impl PlaceRow {
     /// The row's table, made in `laid` at `*at`, where the session's plan laid it out:
     /// [`Self::count`] cells of [`Self::bytes`], each flagged as `F` flags it, and the table of none
     /// for a row of no place, which takes no byte of the arena. `*at` is stepped past it, its
-    /// record's span and its links' and cells', to the next row's table, as the plan lays the rows out one
-    /// after another. Out of line: an ABI's rows are made by one body each, not a body unrolled
+    /// record's span and its links' and cells', to the next row's table of its run
+    /// ([`PlacesPer::with_the_open`]), as the plan lays each run's rows out one after another. Out of line: an ABI's rows are made by one body each, not a body unrolled
     /// for every row.
     #[inline(never)]
     pub fn lend<F: CellFlag>(
         &self,
         laid: &Laid,
-        at: &mut CellsAt,
+        at: &mut PlacesAt,
         rows: &KindRows,
     ) -> LentByteCells<F> {
         let (bytes, count) = (self.bytes(rows), self.count(rows));
         if count == 0 {
             return LentByteCells::none();
         }
-        let table = laid.byte_cells_of::<F>(*at, bytes, count);
-        *at = at.past(bytes, count);
-        table
+        let run = if self.per.with_the_open() {
+            &mut at.opened
+        } else {
+            &mut at.kept
+        };
+        let table = CellsAt {
+            record: at.record,
+            cells: *run,
+        };
+        let next = table.past(bytes, count);
+        (at.record, *run) = (next.record, next.cells);
+        laid.byte_cells_of::<F>(table, bytes, count)
     }
+}
+
+/// Where a session's plan laid an ABI's tables out: their records one after another, and their
+/// places in two runs, those the open writes among what else it writes and those their first user
+/// writes past it ([`PlacesPer::with_the_open`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacesAt {
+    /// Where the next record lies.
+    pub record: At,
+    /// Where the next table of the open's run lies.
+    pub opened: At,
+    /// Where the next table of the other run lies.
+    pub kept: At,
 }
 
 /// What a session keeps that counts an ABI's places, as its open resolved it under its limits: the
@@ -176,7 +206,7 @@ pub trait AbiPlaces: Sized + Send + Sync + 'static {
     /// The tables made in the session's region `laid` from `at`, where its plan laid them out:
     /// each row's in the order of [`Self::ROWS`], once, as [`PlaceRow::lend`] makes it, counted by
     /// the session's `rows`.
-    fn laid(laid: &Laid, at: CellsAt, rows: &KindRows) -> Self;
+    fn laid(laid: &Laid, at: PlacesAt, rows: &KindRows) -> Self;
 
     /// The same tables where the session's tables take their memory on use: counted by the
     /// session's `rows`, nothing taken until a place is.
@@ -227,7 +257,7 @@ impl Orphan {
 impl AbiPlaces for () {
     const ROWS: &'static [PlaceRow] = &[];
 
-    fn laid(_laid: &Laid, _at: CellsAt, _rows: &KindRows) -> Self {}
+    fn laid(_laid: &Laid, _at: PlacesAt, _rows: &KindRows) -> Self {}
 
     fn counted(_rows: &KindRows) -> Self {}
 }
@@ -351,7 +381,9 @@ mod tests {
         let session = PlaceRow::session(Layout::new::<[u64; 3]>());
         let none = PlaceRow::row_of(EntityKind::Querier, Layout::new::<[u64; 2]>());
         let publishers = PlaceRow::row_of(EntityKind::Publisher, Layout::new::<[u64; 2]>());
-        let end = CellsAt::START.past(24, 1).past(16, 2);
+        // The open's run holds the session's place, and the other starts past it.
+        let opened = CellsAt::START.past(24, 1);
+        let end = opened.past(16, 2);
         let head = end.record.offset();
         assert!(
             head + end.cells.offset() <= 512,
@@ -362,17 +394,29 @@ mod tests {
         let arena = unsafe { Arena::over_zeroed(NonNull::from(&mut memory).cast::<u8>(), 512) };
         // SAFETY: the cursor lays the three tables apart, inside the arena's two sections.
         let laid = unsafe { Laid::over(&arena, head) };
-        let mut at = CellsAt::START;
-        let first: LentByteCells = session.lend(&laid, &mut at, &rows);
-        assert_eq!(at, CellsAt::START.past(24, 1));
+        let start = PlacesAt {
+            record: At::START,
+            opened: At::BODY,
+            kept: opened.cells,
+        };
+        let mut at = start;
         let empty: LentByteCells = none.lend(&laid, &mut at, &rows);
+        assert_eq!(at, start, "a row of no place takes no span");
+        let second: LentByteCells = publishers.lend(&laid, &mut at, &rows);
+        assert_eq!(
+            (at.opened, at.kept),
+            (start.opened, end.cells),
+            "a place an entity counts leaves the open's run where it was"
+        );
+        let first: LentByteCells = session.lend(&laid, &mut at, &rows);
         assert_eq!(
             at,
-            CellsAt::START.past(24, 1),
-            "a row of no place takes no span"
+            PlacesAt {
+                record: end.record,
+                opened: opened.cells,
+                kept: end.cells,
+            }
         );
-        let second: LentByteCells = publishers.lend(&laid, &mut at, &rows);
-        assert_eq!(at, end);
         assert_eq!((first.capacity(), first.size()), (1, 24));
         assert_eq!(empty.capacity(), 0);
         assert_eq!((second.capacity(), second.size()), (2, 16));

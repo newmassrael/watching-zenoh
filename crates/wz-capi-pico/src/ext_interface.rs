@@ -324,13 +324,13 @@ pub unsafe extern "C" fn zext_interface_session_facts(
             reserved: [0; 3],
             #[cfg(feature = "query")]
             querier_max_pending_queries: count_of_quota(
-                handle.ext.limits.querier_max_pending_queries(),
+                handle.ext.limits.querier_max_pending_queries,
             ),
             // No querier is declared, and no replay cache asks, in a build without queries.
             #[cfg(not(feature = "query"))]
             querier_max_pending_queries: 0,
             #[cfg(feature = "query")]
-            replay_depth_max: count_of_quota(handle.ext.limits.replay_depth_max()),
+            replay_depth_max: count_of_quota(handle.ext.limits.replay_depth_max),
             #[cfg(not(feature = "query"))]
             replay_depth_max: 0,
             outbound_key_canon: false,

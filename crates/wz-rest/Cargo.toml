@@ -68,12 +68,19 @@ adminspace-plugins-handlers = [
 wz-codegen-build = { path = "../wz-codegen-build" }
 
 [dev-dependencies]
-# The tests drive the bridge over a real TCP socket against a second session; they need the
-# multi-thread runtime + macros to run the bridge beside the scenario.
-tokio = { version = "1", features = ["full"] }
-# The sessions a test opens run on the cooperative engine and reach each other over tcp.
-zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp"] }
+# The unit tests give a connection a clock that stands still, and look at it with the world's turns.
+tokio = { version = "1", features = ["io-util", "macros", "rt", "test-util", "time"] }
+# The sessions a test opens run on the cooperative engine; the unit tests' are of its simulated
+# world.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp", "test-support"] }
 # The admin-space test reads the bridge's JSON reply array by key.
 serde_json = "1.0.145"
-# The port picker every test of the workspace takes its loopback numbers from.
+# The seeds the unit tests' worlds are of.
 wz-host-test-support = { path = "../wz-host-test-support" }
+
+# The tests whose subject is the host itself, the accept loop on a socket, as one executable named
+# after the crate: a run of several packages prints a test by its executable's name alone
+# (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_rest_system"
+path = "tests/system/main.rs"
