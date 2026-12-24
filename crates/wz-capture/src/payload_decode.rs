@@ -2946,8 +2946,9 @@ pub(crate) fn decode_payload_at_the_end_of(
         map.record_key_binding(id);
     }
     let payload = found.payload;
-    // The leaf's span is the payload's, whatever was read of it.
-    let len = payload.span.len();
+    // The leaf's span is the payload's, whatever was read of it; a tree made by
+    // hand may give its leaf none.
+    let len = payload.span.len().max(bytes.len());
     let rest = end
         .filter(|_| bytes.len() < len)
         .and_then(|end| end.payload(len));

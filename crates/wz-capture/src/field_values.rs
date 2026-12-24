@@ -78,8 +78,10 @@
 //! is whole and whether it was cut. A document asked for without one is written
 //! as it was before there was a limit.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::fmt::Write as _;
 
 use wz_session_core::json::escape_into;
@@ -91,7 +93,7 @@ use crate::payload::{Encoding, Slot};
 use crate::payload_decode::{
     decode_payload_parts, ChosenBy, Declarations, PayloadDecoding, PayloadParts,
 };
-use crate::payload_run::{PayloadRun, RowEnd};
+use crate::payload_run::{PayloadPieces, PayloadRun, RowEnd};
 
 /// The longest path list a call takes, in paths. A plot draws a few fields;
 /// the bound keeps a mistaken list (a whole schema's paths) from making every
@@ -662,6 +664,24 @@ fn moved<'a>(map: &'a FormatMap<'_>, judged: &'a E2eTable, held: &Held) -> Optio
     })
 }
 
+/// The rest of a payload whose first bytes a fold took, as its row still has it:
+/// the row may have been let go of since.
+struct Rest<'a> {
+    payload: Option<crate::messages::LastPayload<'a>>,
+    /// A reader asked for bytes that are gone.
+    asked_in_vain: Cell<bool>,
+}
+
+impl PayloadPieces for Rest<'_> {
+    fn from(&self, at: usize) -> Option<Cow<'_, [u8]>> {
+        let found = self.payload.as_ref().and_then(|payload| payload.from(at));
+        if found.is_none() {
+            self.asked_in_vain.set(true);
+        }
+        found
+    }
+}
+
 /// What a call reads its records with.
 struct Reading<'a> {
     map: &'a FormatMap<'a>,
@@ -731,19 +751,22 @@ impl Reading<'_> {
         if first.len() == len {
             return self.outcome_of(keyexpr, PayloadRun::together(first), declared);
         }
-        // The row is asked for its payload where the bytes held are not all of
-        // it, and it may have been let go of since it was folded.
-        let Some(rest) = self
-            .row_end(held)
-            .and_then(|end| end.payload(held.whole_bytes))
-        else {
-            return self.retired(keyexpr);
+        let rest = Rest {
+            payload: self.row_end(held).and_then(|end| end.payload(len)),
+            asked_in_vain: Cell::new(false),
         };
-        self.outcome_of(
+        let outcome = self.outcome_of(
             keyexpr,
             PayloadRun::in_pieces(first, len, Some(&rest)),
             declared,
-        )
+        )?;
+        // The first bytes may be all a value needs. Where they were not, what was
+        // read is a payload cut short, which is no reading of the one sent.
+        Some(if rest.asked_in_vain.get() {
+            Outcome::Retired
+        } else {
+            outcome
+        })
     }
 
     /// The end of the row that carried `held`, or `None` when its list holds it
