@@ -7528,6 +7528,7 @@ mod tests {
         );
         let held = link.rx.held.get();
         queue(&link, &[1; 150]);
+        link.pipe().shut.set(true);
         assert!(!link.reads_peer_out(own()), "the peer has not ended");
         assert!(
             link.pipe().pieces.borrow().is_empty(),
