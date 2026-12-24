@@ -974,7 +974,7 @@ fn a_read_of_a_session_that_waits_makes_its_wait_though_a_step_found_nothing() {
 /// A step made inside a callback the session's own put runs reads nothing: with nothing there it ends
 /// as any step does, and where a peer's sample came it is told a read is under way and hands the
 /// sample to no callback inside another; the next step hands it out. The CONTROL is that next step.
-/// Turned red by a door that turns a marked row whose reader is a callback (`Session::read_seated`
+/// Turned red by a door that turns a marked row whose reader is a callback (`Session::read_direct`
 /// asked nothing), or that looks where nothing is there.
 #[cfg(feature = "local-subscriber")]
 #[test]

@@ -9490,69 +9490,108 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and as it was where the read found the seat taken. A build whose session takes the dial role's
     /// face alone keeps no due beside the lock (`SessionDue`): it reads the clock under its holds
     /// and leaves `at` as it was.
+    ///
+    /// Once it sat, the seat goes whole to the body that reads, by the last call made here
+    /// (`Self::turn_marked`, `Self::read_unmarked`): nothing of this frame stands under the read
+    /// and the callbacks it runs.
     pub(crate) fn read_direct(&self, most_us: u64, at: &mut StepRead) -> Result<Took, StepRefused> {
-        let read = self.read_seated(most_us, at);
-        #[cfg(feature = "threads")]
-        self.hand_over_close();
-        read
-    }
-
-    /// [`Self::read_direct`] up to the reader's stand-up.
-    fn read_seated(&self, most_us: u64, at: &mut StepRead) -> Result<Took, StepRefused> {
         // Taken before the read may be refused, whose report then counts from what stands.
         #[cfg(any(feature = "listen", feature = "group"))]
         let marked = at.left_us.take().is_some();
         // A callback reads nothing either while a delivery other than a read's runs it (a put to
         // the session's own subscribers): a record read here would be handed to a callback inside
         // another.
-        if self.deliveries.delivers_here() {
-            return Err(self.reads_nothing());
-        }
-        // Where reads lead and follow each other, the read leads a pass in the seat and steps
-        // what it claimed after it stood up. The read of a session with one reader sits for all of
-        // it, and one beside the read task, or beside another read of the program's, finds the
-        // seat taken.
-        #[cfg(wz_leaders)]
-        if !self.sole_reader {
-            return self.lead_read(most_us, None, at).map(|()| Took::NONE);
-        }
-        let Some(mut seat) = self.sit_to_read(most_us) else {
-            return Err(self.reads_nothing());
-        };
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let asks = most_us == 0 && tells_what_is_held(self.rooms.waits());
-        #[cfg(any(feature = "listen", feature = "group"))]
-        let turned = if marked {
-            self.turn_marked(&mut seat, at)
-        } else {
-            None
-        };
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        let turned = None;
-        let read = match turned {
-            Some(read) => read,
-            None => self.pump(
-                &mut seat,
+        if !self.deliveries.delivers_here() {
+            // Where reads lead and follow each other, the read leads a pass in the seat and steps
+            // what it claimed after it stood up. The read of a session with one reader sits for
+            // all of it, and one beside the read task, or beside another read of the program's,
+            // finds the seat taken.
+            #[cfg(wz_leaders)]
+            if !self.sole_reader {
+                let read = self.lead_read(most_us, None, at).map(|()| Took::NONE);
+                self.hand_over_close();
+                return read;
+            }
+            if let Some(seat) = self.sit_to_read(most_us) {
                 #[cfg(any(feature = "listen", feature = "group"))]
-                None,
-                most_us,
-                at,
-            ),
-        };
-        // A step that turned a row and left nothing of it asks once more, for its report and for
-        // the steps after it.
+                if marked {
+                    return self.turn_marked(seat, most_us, at);
+                }
+                return self.read_unmarked(seat, most_us, at);
+            }
+        }
+        let refused = self.reads_nothing();
+        #[cfg(feature = "threads")]
+        self.hand_over_close();
+        Err(refused)
+    }
+
+    /// The read of a program that was told no marks its rows are turned by, sitting in `seat`: one
+    /// pass of the rows (`Self::pump`), and the reader's stand-up.
+    // Out of line where a step's door may tell marks: the turn by them ends here too, with its own
+    // frame let go of.
+    #[cfg_attr(any(feature = "listen", feature = "group"), inline(never))]
+    #[cfg_attr(not(any(feature = "listen", feature = "group")), inline(always))]
+    fn read_unmarked(
+        &self,
+        mut seat: super::seat::Seated<'_, ReaderOwn, Self>,
+        most_us: u64,
+        at: &mut StepRead,
+    ) -> Result<Took, StepRefused> {
+        let read = self.pump(
+            &mut seat,
+            #[cfg(any(feature = "listen", feature = "group"))]
+            None,
+            most_us,
+            at,
+        );
         #[cfg(any(feature = "listen", feature = "group"))]
-        if asks && read.is_ok() && at.left_us.is_none() && seat.asks_links() {
+        if self.asks_after(&seat, most_us, &read, at) {
             let mut ready = ReadyRows::none(0);
             self.step_asks(&mut seat, NONE_LENT, &mut ready, at);
         }
+        self.stand_up(seat, read)
+    }
+
+    /// Whether a step that made `read` asks its links once more (`Self::step_asks`), for its
+    /// report and for the steps after it: one bounded at nothing (`most_us`) that turned a row and
+    /// left nothing of it in `at`.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn asks_after(
+        &self,
+        own: &ReaderOwn,
+        most_us: u64,
+        read: &Result<Took, SessionClosed>,
+        at: &StepRead,
+    ) -> bool {
+        most_us == 0
+            && tells_what_is_held(self.rooms.waits())
+            && read.is_ok()
+            && at.left_us.is_none()
+            && own.asks_links()
+    }
+
+    /// The end of a read a program made in `seat`: its reader stands up, then lets go of the links
+    /// of a session closed meanwhile (`Self::hand_over_close`). `read`, as the program is told it.
+    // Out of line where a stand-up tells who waits for the seat: each body that reads ends here.
+    #[cfg_attr(feature = "threads", inline(never))]
+    #[cfg_attr(not(feature = "threads"), inline(always))]
+    fn stand_up(
+        &self,
+        seat: super::seat::Seated<'_, ReaderOwn, Self>,
+        read: Result<Took, SessionClosed>,
+    ) -> Result<Took, StepRefused> {
+        drop(seat);
+        #[cfg(feature = "threads")]
+        self.hand_over_close();
         read.map_err(StepRefused::from)
     }
 
     /// The turn of the rows whose links the step's door found marked, all else it read standing
-    /// (`Self::stands_quiet`), its caller in the reader's seat and `own` what the seat holds: each
-    /// is owed its step and has nothing due, and no other row is reached. `None`, with nothing moved,
-    /// where the read looks for itself: another read sat since the door, the marks are of entries this
+    /// (`Self::stands_quiet`), its reader sitting in `seat`: each is owed its step and has nothing
+    /// due, and no other row is reached. With nothing moved, the read looks for itself
+    /// (`Self::read_unmarked`) where another read sat since the door, the marks are of entries this
     /// reader's last wait did not name, or one is a port's or a dial's.
     ///
     /// It leaves the next steps what the door read, with the due of each row it turned where that is
@@ -9566,24 +9605,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn turn_marked(
         &self,
-        own: &mut ReaderOwn,
+        mut seat: super::seat::Seated<'_, ReaderOwn, Self>,
+        most_us: u64,
         at: &mut StepRead,
-    ) -> Option<Result<Took, SessionClosed>> {
+    ) -> Result<Took, StepRefused> {
         use wz_runtime_coop::session_drive::LinkWaits;
-        if !own.waits.any(SessionWaits::MARKED) {
-            return None;
-        }
         // Read anew in the seat, where no other read moves it: one that sat since the door let the
         // look go, or left a later one whose marks are these.
-        let (kept_us, marks) = self.quiet.kept()?;
+        let kept = if seat.waits.any(SessionWaits::MARKED) {
+            self.quiet.kept()
+        } else {
+            None
+        };
+        let (kept_us, marks) = kept.unwrap_or((u64::MAX, 0));
         let waits = self.rooms.waits();
         let bits = waits.marks() & marks;
         // Anything but a face's input is a port's or a dial's, told by a gathered wait alone.
-        if bits == 0 || bits & own.others != 0 {
-            return None;
+        if bits == 0 || bits & seat.others != 0 {
+            return self.read_unmarked(seat, most_us, at);
         }
+        let own: &mut ReaderOwn = &mut seat;
         #[cfg(all(test, feature = "threads"))]
-        let _inside = ReaderInside::enter(&self.takes);
+        let inside = ReaderInside::enter(&self.takes);
         #[cfg(test)]
         self.takes.marked_turns.fetch_add(1, Ordering::Relaxed);
         // What the last look left is this read's to move.
@@ -9597,11 +9640,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own.waits.set(SessionWaits::SCOUTS, false);
         own.waits.set(SessionWaits::DIALS_NAMED, false);
         let Some(mut reading) = self.pass_reading(false, at.now_us) else {
-            return Some(Err(SessionClosed));
+            #[cfg(all(test, feature = "threads"))]
+            drop(inside);
+            return self.stand_up(seat, Err(SessionClosed));
         };
         reading.marked = true;
         // The rows are turned off the entries that name them, so none is named beside.
-        let ready = ReadyRows::none(0);
+        let mut ready = ReadyRows::none(0);
         let pass = reading.with(&ready);
         let mut walk = RowWalk::new(
             #[cfg(feature = "group")]
@@ -9675,7 +9720,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // cleared.
             let _ = self.step_found(false, session_us, due_us, at, Some(kept));
         }
-        Some(read)
+        if self.asks_after(own, most_us, &read, at) {
+            self.step_asks(own, NONE_LENT, &mut ready, at);
+        }
+        // Counted out before the seat is free: the reader that sits next is inside alone.
+        #[cfg(all(test, feature = "threads"))]
+        drop(inside);
+        self.stand_up(seat, read)
     }
 
     /// Whether nothing is there for a step bounded at nothing, known with no walk of what the rows
@@ -9693,7 +9744,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// more after all the rest (`QuietKept::stands`). A read from a callback is not told apart
     /// here: with nothing there it reads nothing as any other does, a read's own callback finds
     /// what was left cleared, and one with something there is refused past the door
-    /// (`Self::read_seated`). Reads that lead and follow each other step rows with nobody in the
+    /// (`Self::read_direct`). Reads that lead and follow each other step rows with nobody in the
     /// seat.
     #[cfg(any(feature = "listen", feature = "group"))]
     #[inline(always)]
