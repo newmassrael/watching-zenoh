@@ -178,15 +178,18 @@
 "wz-ap-demo:args::stock_config_tests:::f1f88273" = "wz-ap-demo|hook|args::stock_config_tests::|"
 "wz-ap-demo:args::stock_config_tests:::f1f88273 zenoh-config" = ""
 
-# The roles on both engines and the `--coop-engine` run, the advanced ones among them, in the build
-# whose zenoh crate runs the cooperative one: the whole-crate leg's preset asks that crate for its
-# tokio engine, where the cooperative run is refused.
+# The roles on both engines, the `--coop-engine` run and the cooperative engine's own reading of a
+# document, in the build whose zenoh crate runs that engine: the whole-crate leg's preset asks the
+# crate for its tokio engine, where the cooperative run is refused.
 "wz-ap-demo:coop_demo:::e1e7c838" = "wz-ap-demo|hook|coop_demo::|"
 "wz-ap-demo:coop_demo:::e1e7c838 advanced" = ""
 "wz-ap-demo:coop_demo:::e1e7c838 engine-coop" = ""
-"wz-ap-demo:sessions_driver:::e1e7c838" = "wz-ap-demo|hook|sessions_driver::|"
-"wz-ap-demo:sessions_driver:::e1e7c838 advanced" = ""
-"wz-ap-demo:sessions_driver:::e1e7c838 engine-coop" = ""
+"wz-ap-demo:sessions_coop:::e1e7c838" = "wz-ap-demo|hook|sessions_coop::|"
+"wz-ap-demo:sessions_coop:::e1e7c838 advanced" = ""
+"wz-ap-demo:sessions_coop:::e1e7c838 engine-coop" = ""
+"wz-ap-demo:sessions_driver:e1e7c838" = "wz-ap-demo|hook|sessions_driver|"
+"wz-ap-demo:sessions_driver:e1e7c838 advanced" = ""
+"wz-ap-demo:sessions_driver:e1e7c838 engine-coop" = ""
 "wz-app-frame:*:006e5c43" = "wz-app-frame|hook||"
 "wz-app-frame:*:006e5c43 proto-text" = ""
 
