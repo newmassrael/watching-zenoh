@@ -87,6 +87,39 @@ impl Store {
     const SEVERAL: Self = Self(u16::MAX);
 }
 
+/// A set of the tree's keys, with nothing held of a key but that it is in the set: a store of
+/// which a key in it heads its own node.
+#[cfg(feature = "routing-token-tables")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeySet(Store);
+
+#[cfg(feature = "routing-token-tables")]
+impl KeySet {
+    pub(crate) fn new(keys: &mut KeyTree) -> Self {
+        Self(keys.store())
+    }
+
+    pub(crate) fn contains(self, keys: &KeyTree, keyexpr: &str) -> bool {
+        keys.heading(keyexpr, self.0).is_some()
+    }
+
+    pub(crate) fn insert(self, keys: &mut KeyTree, keyexpr: &str) {
+        let node = keys.make(keyexpr);
+        keys.head(node, self.0, Some(node), 1);
+    }
+
+    pub(crate) fn remove(self, keys: &mut KeyTree, keyexpr: &str) {
+        if let Some(node) = keys.heading(keyexpr, self.0) {
+            keys.head(node, self.0, None, 0);
+            keys.release(node);
+        }
+    }
+
+    pub(crate) fn iter(self, keys: &KeyTree) -> impl Iterator<Item = &HeldKey> + '_ {
+        keys.heads(self.0).into_iter().map(|node| keys.key(node))
+    }
+}
+
 /// What a node heads for one store.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Head {
@@ -525,6 +558,7 @@ impl KeyTree {
     }
 
     /// Every node that heads something of `store`.
+    #[cfg(any(test, feature = "routing-token-tables"))]
     pub(crate) fn heads(&self, store: Store) -> Vec<Place> {
         self.meeting(ANY_CHUNKS, store, usize::MAX)
             .unwrap_or_default()
@@ -724,6 +758,32 @@ mod tests {
         let kept = tree.find("demo/a").expect("held");
         assert!(Arc::ptr_eq(&tree.key(kept).text, &text));
         assert_eq!(&**tree.key(kept), "demo/a");
+    }
+
+    /// A set tells its keys from the ones other stores hold and from a prefix of its own, holds one
+    /// once, and lets go of no other's. Turned red by a set that answers for a node on the path of
+    /// a key, or that releases a key another store heads.
+    #[cfg(feature = "routing-token-tables")]
+    #[test]
+    fn a_set_of_keys_holds_its_own_and_no_other() {
+        let mut tree = KeyTree::new(keys());
+        let (told, other) = (KeySet::new(&mut tree), KeySet::new(&mut tree));
+        assert!(!told.contains(&tree, "demo/a"));
+        told.insert(&mut tree, "demo/a");
+        told.insert(&mut tree, "demo/a");
+        told.insert(&mut tree, "@v/x");
+        other.insert(&mut tree, "demo/a");
+        assert!(told.contains(&tree, "demo/a") && other.contains(&tree, "demo/a"));
+        assert!(!told.contains(&tree, "demo") && !other.contains(&tree, "@v/x"));
+        let mut held: Vec<&str> = told.iter(&tree).map(|key| &**key).collect();
+        held.sort_unstable();
+        assert_eq!(held, ["@v/x", "demo/a"]);
+        told.remove(&mut tree, "demo/a");
+        told.remove(&mut tree, "demo");
+        assert!(!told.contains(&tree, "demo/a") && other.contains(&tree, "demo/a"));
+        other.remove(&mut tree, "demo/a");
+        told.remove(&mut tree, "@v/x");
+        assert!(tree.is_empty() && tree.heads.is_empty());
     }
 
     /// A path is hashed under the router's keys, as a remote chooses it, and alike in one part and

@@ -431,9 +431,9 @@ use crate::interceptor::{
     InterceptorChain, InterceptorConfig, InterceptorContext, InterceptorFlow, InterceptorVerdict,
     JudgedFacts,
 };
-#[cfg(feature = "routing-token-tables")]
 use crate::key_tree::KeyTree;
-use crate::keyexpr_index::KeyexprIndex;
+#[cfg(feature = "routing-token-tables")]
+use crate::key_tree::{HeldKey, KeySet};
 use crate::linkstate_routes::{
     absorb_keyexpr_into, all_query_directions, bring_client_routes, bring_mesh_routes,
     build_declare_queryable_with_info, client_inputs, client_query_route, client_route,
@@ -751,6 +751,16 @@ struct MeshHat<L: RouterLocks> {
     /// derived.
     #[cfg(feature = "routing-token-tables")]
     tokens: Arc<LinkstatepeerInterest<()>>,
+    /// The token keys this node has advertised into the region, which is what a retraction
+    /// withdraws. The token plane is the one that is filtered by the pin's inter-region filter,
+    /// whose answer moves with things no declaration changes (which neighbours are gateways of a
+    /// region, and the tree that routes a declaration): a node that advertised a token when it
+    /// was the only gateway it knew of, and then learned of a gateway with a larger zid, would
+    /// find "advertised before" false on the withdrawal if it recomputed it, and would leave its
+    /// copy alive in every node it told. Upstream keeps what it propagated (`local_tokens`) and
+    /// withdraws that; this is the same.
+    #[cfg(feature = "routing-token-tables")]
+    advertised_tokens: KeySet,
     /// Whether a write that moves what a memo is read from first gives its draft a memo of its own,
     /// so that the writer keeps what it routes through its draft (the tables' `keeps_draft_routes`).
     keeps_draft_routes: bool,
@@ -815,14 +825,14 @@ impl<L: RouterLocks> MeshHat<L> {
     /// seeds each hat's net from that hat's region
     /// (`zenoh/src/net/routing/hat/router/mod.rs` @ `self.region().bound(),`).
     ///
-    /// `keeps_draft_routes` as the tables' field of that name says, and `keys` hashes as the
-    /// router's tree does.
+    /// `keeps_draft_routes` as the tables' field of that name says, and `keys` is the
+    /// router's tree.
     fn new(
         region: Region,
         self_zid: Zid,
         node_mode: WhatAmI,
         keeps_draft_routes: bool,
-        keys: RemoteKeyHasher,
+        keys: &mut KeyTree,
     ) -> Self {
         // R2893 (751 rule 8d) — the pin builds the south peer region's net with
         // `full_linkstate` off (`zenoh/src/net/routing/hat/peer/mod.rs` @ `Bound::South => {`);
@@ -857,15 +867,18 @@ impl<L: RouterLocks> MeshHat<L> {
             LinkstateNetwork::new_in_region(self_zid, node_mode, region.bound().is_south())
         };
         net.set_full_linkstate(!face_hat);
+        let hasher = keys.hasher();
         Self {
             net: Arc::new(net),
             trees_dirty: false,
-            subs: Arc::new(LinkstatepeerInterest::new(keys)),
-            data_routes: DataRoutes::new(keys),
-            qabls: Arc::new(LinkstatepeerInterest::new(keys)),
-            query_routes: QueryRoutes::new(keys),
+            subs: Arc::new(LinkstatepeerInterest::new(hasher)),
+            data_routes: DataRoutes::new(hasher),
+            qabls: Arc::new(LinkstatepeerInterest::new(hasher)),
+            query_routes: QueryRoutes::new(hasher),
             #[cfg(feature = "routing-token-tables")]
-            tokens: Arc::new(LinkstatepeerInterest::new(keys)),
+            tokens: Arc::new(LinkstatepeerInterest::new(hasher)),
+            #[cfg(feature = "routing-token-tables")]
+            advertised_tokens: KeySet::new(keys),
             keeps_draft_routes,
         }
     }
@@ -1232,7 +1245,7 @@ impl<F: FaceIo, L: RouterEngine> Hat<F, L> {
                 self_zid,
                 node_mode,
                 keeps_draft_routes,
-                keys.hasher(),
+                keys,
             ))
         }
     }
@@ -1949,7 +1962,11 @@ impl DeclPlane for TokenPlane {
         keyexpr: &str,
         derived: Option<()>,
     ) -> Option<()> {
-        let sent = fwd.tables.advertised_tokens.contains(keyexpr, &target);
+        let tables = &fwd.tables;
+        let sent = tables
+            .mesh(target)
+            .advertised_tokens
+            .contains(&tables.keys, keyexpr);
         (sent || derived.is_some()).then_some(())
     }
     fn remember<
@@ -1963,17 +1980,17 @@ impl DeclPlane for TokenPlane {
         keyexpr: &str,
         value: Option<()>,
     ) {
-        // Read before writing: a write copies the index where a version shares it even when it
+        // Read before writing: a write copies the tree where a version shares it even when it
         // changes nothing, and most declarations leave the record as it was.
-        let all = &mut fwd.tables.advertised_tokens;
-        if all.contains(keyexpr, &target) == value.is_some() {
+        let told = fwd.tables.mesh(target).advertised_tokens;
+        if told.contains(&fwd.tables.keys, keyexpr) == value.is_some() {
             return;
         }
-        let all = Arc::make_mut(all);
+        let keys = Arc::make_mut(&mut fwd.tables.keys);
         match value {
-            Some(()) => all.insert(keyexpr, target),
-            None => all.remove(keyexpr, &target),
-        };
+            Some(()) => told.insert(keys, keyexpr),
+            None => told.remove(keys, keyexpr),
+        }
     }
 }
 
@@ -6115,8 +6132,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     joined_links: Arc::new(HashMap::new()),
                     local_queryables: Arc::new(Vec::new()),
                     local_subscribers: Arc::new(Vec::new()),
-                    #[cfg(feature = "routing-token-tables")]
-                    advertised_tokens: Arc::new(KeyexprIndex::new(keys)),
                     future_subs: Arc::new(FutureSubStore::new(&mut tree)),
                     own_interests: Arc::new(Vec::new()),
                     future_qabls: Arc::new(FutureQablStore::new(&mut tree)),
@@ -12378,20 +12393,23 @@ impl<
                 .derived_cross_tier_tokens_into(target)
                 .into_iter()
                 .collect();
-            // A copy of the pointer keeps what was sent while the loops below record what is sent
-            // now.
-            let sent = Arc::clone(&self.tables.advertised_tokens);
-            for keyexpr in desired
-                .iter()
-                .filter(|keyexpr| !sent.contains(keyexpr, &target))
-            {
+            // Read whole before the loops below, which record what is sent now.
+            let keys = &self.tables.keys;
+            let sent = self.tables.mesh(target).advertised_tokens;
+            let stale: Vec<HeldKey> = sent
+                .iter(keys)
+                .filter(|keyexpr| !desired.contains(&***keyexpr))
+                .cloned()
+                .collect();
+            let owed: Vec<String> = desired
+                .into_iter()
+                .filter(|keyexpr| !sent.contains(keys, keyexpr))
+                .collect();
+            for keyexpr in &owed {
                 TokenPlane::remember(self, target, keyexpr, Some(()));
                 self.advertise_change::<TokenPlane>(target, keyexpr, Some(()));
             }
-            for keyexpr in sent
-                .keyexprs_of(&target)
-                .filter(|keyexpr| !desired.contains(&***keyexpr))
-            {
+            for keyexpr in &stale {
                 TokenPlane::remember(self, target, keyexpr, None);
                 self.advertise_change::<TokenPlane>(target, keyexpr, None);
             }
