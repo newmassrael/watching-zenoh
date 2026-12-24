@@ -58,7 +58,7 @@ use crate::serial_link::SerialDevice;
 use crate::session_drive::PostedRead;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
+use crate::stream_link::{HeldInput, NoStream, StreamEnds, StreamSocket};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::datagram_fits;
 use crate::udp_link::{DatagramSocket, NoDatagram, OnDatagram, Received};
@@ -523,6 +523,14 @@ pub struct SocketOps {
     try_read: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     #[cfg(feature = "posted-reads")]
     read_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
+    // Input read where the stream holds it: a build whose sockets hold none carries none of it
+    // (`placed-reads`).
+    #[cfg(feature = "placed-reads")]
+    holds_input: bool,
+    #[cfg(feature = "placed-reads")]
+    hold_input: unsafe fn(&SocketPlace) -> Result<Option<HeldInput>, SocketFault>,
+    #[cfg(feature = "placed-reads")]
+    let_go_input: unsafe fn(&SocketPlace, usize),
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
     #[cfg(feature = "dtls")]
     sealed: unsafe fn(&SocketPlace) -> Result<bool, SocketFault>,
@@ -693,6 +701,12 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             try_read: stream_try_read::<S>,
             #[cfg(feature = "posted-reads")]
             read_posted: stream_read_posted::<S>,
+            #[cfg(feature = "placed-reads")]
+            holds_input: S::HOLDS_INPUT,
+            #[cfg(feature = "placed-reads")]
+            hold_input: stream_hold_input::<S>,
+            #[cfg(feature = "placed-reads")]
+            let_go_input: stream_let_go_input::<S>,
             connected: stream_connected::<S>,
             #[cfg(feature = "dtls")]
             sealed: no_seal,
@@ -810,6 +824,12 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             try_read: no_read,
             #[cfg(feature = "posted-reads")]
             read_posted: no_read,
+            #[cfg(feature = "placed-reads")]
+            holds_input: false,
+            #[cfg(feature = "placed-reads")]
+            hold_input: no_input,
+            #[cfg(feature = "placed-reads")]
+            let_go_input: no_input_to_let_go,
             connected: no_connection,
             #[cfg(feature = "dtls")]
             sealed: datagram_sealed::<S>,
@@ -934,6 +954,12 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         try_read: line_try_read::<S>,
         #[cfg(feature = "posted-reads")]
         read_posted: line_try_read::<S>,
+        #[cfg(feature = "placed-reads")]
+        holds_input: false,
+        #[cfg(feature = "placed-reads")]
+        hold_input: no_input,
+        #[cfg(feature = "placed-reads")]
+        let_go_input: no_input_to_let_go,
         connected: no_connection,
         #[cfg(feature = "dtls")]
         sealed: no_seal,
@@ -1412,6 +1438,45 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
         }
     }
 
+    /// Whether the stream holds its input in places of its own, read there
+    /// (`StreamSocket::HOLDS_INPUT`): never in a build without `placed-reads`, a constant there, so
+    /// a link's reads in place fold away.
+    pub fn holds_its_input(&self) -> bool {
+        #[cfg(feature = "placed-reads")]
+        {
+            self.with_table(|table| table.holds_input)
+        }
+        #[cfg(not(feature = "placed-reads"))]
+        {
+            false
+        }
+    }
+
+    /// The oldest input that lies in one piece, held where it lies (`StreamSocket::hold_input`).
+    pub fn hold_input(&self) -> Result<Option<HeldInput>, SocketFault> {
+        #[cfg(feature = "placed-reads")]
+        {
+            // SAFETY: as in `Self::wait_readable`.
+            self.with_table(|table| unsafe { (table.hold_input)(self.place()) })
+        }
+        // No socket of the build holds any (`Self::holds_its_input`).
+        #[cfg(not(feature = "placed-reads"))]
+        {
+            Ok(None)
+        }
+    }
+
+    /// Let go of the input held, its first `read` bytes read (`StreamSocket::let_go_input`).
+    pub fn let_go_input(&self, read: usize) {
+        #[cfg(feature = "placed-reads")]
+        {
+            // SAFETY: as in `Self::wait_readable`.
+            self.with_table(|table| unsafe { (table.let_go_input)(self.place(), read) })
+        }
+        #[cfg(not(feature = "placed-reads"))]
+        let _ = read;
+    }
+
     /// Whether a connection begun without waiting is made (`StreamSocket::connected`).
     pub fn connected(&mut self) -> Result<bool, SocketFault> {
         let rank = self.rank;
@@ -1870,6 +1935,30 @@ unsafe fn stream_read_posted<S: StreamSocket>(
     // posted read's.
     unsafe { socket::<S>(place).read_posted(buf) }.map_err(stream_fault::<S>)
 }
+
+#[cfg(feature = "placed-reads")]
+unsafe fn stream_hold_input<S: StreamSocket>(
+    place: &SocketPlace,
+) -> Result<Option<HeldInput>, SocketFault> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }
+        .hold_input()
+        .map_err(stream_fault::<S>)
+}
+
+#[cfg(feature = "placed-reads")]
+unsafe fn stream_let_go_input<S: StreamSocket>(place: &SocketPlace, read: usize) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.let_go_input(read);
+}
+
+#[cfg(feature = "placed-reads")]
+unsafe fn no_input(_: &SocketPlace) -> Result<Option<HeldInput>, SocketFault> {
+    Ok(None)
+}
+
+#[cfg(feature = "placed-reads")]
+unsafe fn no_input_to_let_go(_: &SocketPlace, _: usize) {}
 
 unsafe fn stream_connected<S: StreamSocket>(place: &mut SocketPlace) -> Result<bool, SocketFault> {
     // SAFETY: the caller's contract.
