@@ -102,13 +102,13 @@ const STREAM_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
 
 thread_local! {
     /// What the session this thread is opening in a world has of it.
-    static OPENING: Cell<Option<Lent>> = const { Cell::new(None) };
+    static OPENING: Cell<Option<OpenInWorld>> = const { Cell::new(None) };
 }
 
 /// What a session of a world has in place of the host's: the stream it draws from, and the world's
 /// time, by which it stamps.
 #[derive(Clone, Copy)]
-struct Lent {
+struct OpenInWorld {
     stream: u64,
     now_ns: &'static AtomicU64,
 }
@@ -116,7 +116,7 @@ struct Lent {
 /// Run `open` with `lent` as what a session it opens draws from and stamps by. It is that open's
 /// alone, however it ends: any other open of the process, on this thread later or on another now,
 /// has the host's source and the host's clock.
-fn lending<T>(lent: Lent, open: impl FnOnce() -> T) -> T {
+fn lending<T>(lent: OpenInWorld, open: impl FnOnce() -> T) -> T {
     struct Closed;
     impl Drop for Closed {
         fn drop(&mut self) {
@@ -586,7 +586,7 @@ impl World {
         config.set_transport(program);
         config.set_time_base(self.time_base.clone());
         let open = state(crate::open(config));
-        let lent = Lent {
+        let lent = OpenInWorld {
             stream,
             now_ns: self.now_ns,
         };
@@ -1155,7 +1155,7 @@ mod tests {
         .expect("a configuration zenoh reads");
         assert!(world.open(datagram).is_err(), "a datagram is refused");
         assert!(is_hosts(), "after an open of the world was refused");
-        let lent = Lent {
+        let lent = OpenInWorld {
             stream: 7,
             now_ns: world.now_ns,
         };
