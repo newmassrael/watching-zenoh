@@ -82,6 +82,11 @@ const TURN_BOUND_MS: u32 = 1_000;
 /// a shorter lease never settles.
 const QUIET_MS: u64 = 1_000;
 
+/// How many of the last sends a world keeps for the message of a failure, and how much of each: the
+/// transport header, its number and the head of the first message in it.
+const LAST_SENDS: usize = 12;
+const LAST_SEND_BYTES: usize = 24;
+
 /// The world's time when it is made, in nanoseconds: an epoch of its own, apart from zero.
 const EPOCH_NS: u64 = 1_000_000_000;
 
@@ -234,6 +239,9 @@ struct State {
     /// What each session wrote, by its transport, since the world was asked to keep it
     /// ([`World::keep_what_is_sent`]).
     written: Option<BTreeMap<usize, Vec<u8>>>,
+    /// The last sends the world carried, the latest last, each as its sender and its first bytes:
+    /// what a run that does not settle went on saying ([`World::reading`]).
+    last_sends: std::collections::VecDeque<String>,
     /// Whether the world drops what any session sends, as a network that falls silent does.
     silent: bool,
     /// The keys of the sessions whose run a turn found over, which the world turns no more.
@@ -720,6 +728,17 @@ impl World {
             if let Some(held) = state.held(to) {
                 held.unread.extend_from_slice(bytes);
             }
+            if state.last_sends.len() == LAST_SENDS {
+                state.last_sends.pop_front();
+            }
+            let head: String = bytes
+                .iter()
+                .take(LAST_SEND_BYTES)
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            state
+                .last_sends
+                .push_back(format!("{}:{}b {head}", from.transport, bytes.len()));
             to
         };
         if to.transport == BY_HAND {
@@ -969,7 +988,7 @@ impl World {
         format!(
             "{} listeners, {} streams, {owing} of {} transports owing, {again} sessions to be \
              turned again at once, dials refused {:?}, waits {:?} ms, keep-alive waits {:?} ms, \
-             bytes last carried at {} ms, {} ms of its time",
+             bytes last carried at {} ms, {} ms of its time, the last sends {:?}",
             state.listeners.len(),
             state.streams.len(),
             state.transports.len(),
@@ -990,6 +1009,7 @@ impl World {
                 .max()
                 .map_or(0, |at| (at - EPOCH_NS) / 1_000_000),
             (self.now_ns() - EPOCH_NS) / 1_000_000,
+            state.last_sends,
         )
     }
 }
@@ -1092,6 +1112,28 @@ mod tests {
             std::panic::catch_unwind(|| drawing_from::<()>(7, || panic!("an open that panics")));
         assert!(unwound.is_err(), "CONTROL: the open panicked");
         assert!(is_hosts(), "after an open that panicked");
+    }
+
+    /// What the world says of a run that does not settle names its last sends, the latest last and no
+    /// more than [`LAST_SENDS`] of them. Turned red by a send left out, and by a world that keeps
+    /// every send.
+    #[test]
+    fn the_reading_of_a_world_names_its_last_sends() {
+        let world = World::new();
+        assert!(world.reading().ends_with("the last sends []"));
+        let [_listening, dialling] = world.two_peers(["", ""]);
+        for _ in 0..LAST_SENDS {
+            dialling.put("lab/world/last", "a").wait().expect("puts");
+            world.turns_to_rest();
+        }
+        let last = world.state().last_sends.clone();
+        assert_eq!(last.len(), LAST_SENDS);
+        assert!(last
+            .iter()
+            .any(|send| send.starts_with(&format!("{}:", dialling.transport))));
+        assert!(world
+            .reading()
+            .ends_with(&format!("the last sends {last:?}")));
     }
 
     /// A run is a function of its script and its seed: everything the world carried, the cookies,
