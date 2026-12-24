@@ -98,9 +98,14 @@ use wz_session_core::round::RowReleases;
 ))]
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::row_callback::{EntityCallback, Finish, Listener, RowCallback};
-// Every form but the send lock's and one thread's asks whether a put's leg's calls may run on
-// other threads.
-#[cfg(all(feature = "push", not(any(wz_send_lock, wz_one_link))))]
+// Asked by every form but the send lock's and one thread's whether a put's leg's calls may run on
+// other threads, and by each but the last whether one may change what a put is sent with
+// (`Session::rides_anew`).
+#[cfg(all(
+    feature = "push",
+    not(wz_one_link),
+    any(test, feature = "filter-room", not(wz_send_lock))
+))]
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::SessionParts;
 use wz_session_core::session_tables::own_key::{
@@ -3786,6 +3791,10 @@ pub(crate) struct Takes {
     /// (`Session::way_of`).
     #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
+    /// The judgements of whether a put is dropped where it would wait (`Session::drops_put`),
+    /// which a test of two threads reads to change a put's levels past its first.
+    #[cfg(feature = "push")]
+    pub(crate) rides: core::sync::atomic::AtomicUsize,
     /// The units of input the pumps of the links the read steps itself took (`direct`), however
     /// many a take brought.
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,
@@ -6612,7 +6621,9 @@ fn row_of<K>(id: impl Into<u64>) -> Option<Handle<K>> {
 
 /// A write filter's row, lent under one hold of its session to a change of what its entity sends
 /// with ([`Session::change_write_filter`]). Every read and write of it is made under that hold, so
-/// none of them takes the session again.
+/// none of them takes the session again. A build that keeps nothing with the row changes no live
+/// entity's settings (`Session::rides_anew`), and has none.
+#[cfg(any(test, feature = "filter-room"))]
 pub struct HeldWriteFilter<
     'a,
     L: CoopLinks + 'static,
@@ -6624,6 +6635,7 @@ pub struct HeldWriteFilter<
     handle: WriteFilterHandle,
 }
 
+#[cfg(any(test, feature = "filter-room"))]
 impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     HeldWriteFilter<'a, L, C, Abi>
 {
@@ -6664,6 +6676,16 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         tables(&self.core.app).keep_write_filter_plain(self.handle, None);
         self.core.engine.republish();
         self.core.publish_verdicts(self.session.published());
+    }
+
+    /// Keep the row's plain way again from the levels its facts word holds
+    /// (`SessionTables::state_write_filter_plain`): the next bare write is planned from them. The
+    /// way is let go of where the same change answers a destination, whose reach is told after it
+    /// ([`Session::change_write_filter`]), so a change of the levels states it under a hold of
+    /// its own.
+    pub fn state_plain(&self) {
+        tables(&self.core.app).state_write_filter_plain(self.handle);
+        self.core.engine.republish();
     }
 }
 
@@ -17502,6 +17524,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         with()
     }
 
+    /// [`Self::with_session_held`] by a send on the face at place `at` (`SendingOn`): what a put
+    /// that may be dropped is dropped behind.
+    #[cfg(all(
+        test,
+        wz_one_lock,
+        wz_held_waits,
+        not(wz_in_place),
+        feature = "push",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) fn with_session_sending<R>(&self, at: usize, with: impl FnOnce() -> R) -> R {
+        let _held = self.lock();
+        let _sending = SendingOn::enter(&self.sending_on, Holder::Sending(mark_of_place(at)));
+        with()
+    }
+
     /// How often the step's bookkeeping ran since the open (`Self::service`): what a test of the
     /// cost of a stream of input counts. Read under the lock.
     #[cfg(all(test, feature = "std"))]
@@ -23675,6 +23713,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the destination it changed the entity's to, which the row is reached to under the same hold
     /// as [`Self::reach_write_filter`] reaches it, its listeners told once the hold is let go of.
     /// `None`, `change` not called, for a filter the session does not hold and a closed session.
+    #[cfg(any(test, feature = "filter-room"))]
     pub fn change_write_filter<R>(
         &self,
         filter: FilterId,
