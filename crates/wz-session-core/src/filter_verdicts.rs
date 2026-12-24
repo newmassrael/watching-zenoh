@@ -438,9 +438,9 @@ mod ways {
         };
         Some(
             KEPT | qos
-                | if params.reliable { RELIABLE } else { 0 }
-                | if params.express { EXPRESS } else { 0 }
-                | u32::from(params.priority.wire_byte()).wrapping_shl(PRIORITY_AT)
+                | if params.send.reliable { RELIABLE } else { 0 }
+                | if params.send.express { EXPRESS } else { 0 }
+                | u32::from(params.send.priority.wire_byte()).wrapping_shl(PRIORITY_AT)
                 | destination.wrapping_shl(DESTINATION_AT),
         )
     }
@@ -456,9 +456,11 @@ mod ways {
         Some(PlainPutParams {
             destination,
             qos: (word & QOS_SET != 0).then(|| QosLevel::from_raw((word & QOS) as u8)),
-            reliable: word & RELIABLE != 0,
-            express: word & EXPRESS != 0,
-            priority: Priority::from_wire((word.wrapping_shr(PRIORITY_AT) & 0b111) as u8),
+            send: crate::publish_options::SendAs {
+                reliable: word & RELIABLE != 0,
+                express: word & EXPRESS != 0,
+                priority: Priority::from_wire((word.wrapping_shr(PRIORITY_AT) & 0b111) as u8),
+            },
         })
     }
 
@@ -529,9 +531,11 @@ mod ways {
                             let params = PlainPutParams {
                                 destination,
                                 qos,
-                                reliable,
-                                express,
-                                priority,
+                                send: crate::publish_options::SendAs {
+                                    reliable,
+                                    express,
+                                    priority,
+                                },
                             };
                             let word = way_word(&params).expect("a way the word holds");
                             assert_eq!(way_of(word), Some(params));
@@ -542,9 +546,11 @@ mod ways {
             let reserved = PlainPutParams {
                 destination: Locality::Any,
                 qos: Some(QosLevel::from_raw(0x45)),
-                reliable: true,
-                express: false,
-                priority: Priority::Data,
+                send: crate::publish_options::SendAs {
+                    reliable: true,
+                    express: false,
+                    priority: Priority::Data,
+                },
             };
             assert_eq!(way_word(&reserved), None);
         }

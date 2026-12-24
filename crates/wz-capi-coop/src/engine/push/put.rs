@@ -93,7 +93,7 @@ impl PutBy<'_> {
     #[inline(always)]
     fn plain_rides(params: &PlainPutParams) -> (bool, wz_session_core::qos::CongestionControl) {
         (
-            params.reliable,
+            params.send.reliable,
             params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
         )
     }
@@ -293,7 +293,7 @@ impl<'a> PutOn<'a> {
                     qos: params.qos,
                     ..PushMetadata::default()
                 },
-                params.send(),
+                params.send,
             ),
             PutFacts::Options(opts) => {
                 let meta = opts.push_metadata();
@@ -2372,7 +2372,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let head = kept.head()?;
         let (head, rides) = match own {
             None => (head, kept.send()),
-            Some(way) => (head.riding(way.qos)?, way.send()),
+            Some(way) => (head.riding(way.qos)?, way.send),
         };
         Some(KeptPut::lend(
             named,
@@ -2563,7 +2563,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let (mapping_id, qos) = kept.of_groups()?;
         let own = Self::own_way(put)?;
         let (qos, send) = match own {
-            Some(way) => (way.qos, way.send()),
+            Some(way) => (way.qos, way.send),
             None => (qos, kept.send()),
         };
         // SAFETY: as in `Self::put_prepared`: the filter stands across its entity's put.
@@ -2638,7 +2638,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return;
         };
         let (qos, send) = match Self::entity_way(put) {
-            Some(way) => (way.qos, way.send()),
+            Some(way) => (way.qos, way.send),
             None => (record.body.meta.qos, record.body.send),
         };
         let (mapping_id, rest) = record.wire.get().names_in(record.keyexpr);
@@ -4606,7 +4606,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ..PushMetadata::default()
                 };
                 meta = &entitys;
-                send = way.send();
+                send = way.send;
             }
             let parts = wz_session_core::session_actions::PushParts {
                 kind: record.body.kind,
@@ -5947,9 +5947,11 @@ mod put_record_tests {
         let params = PlainPutParams {
             destination: Locality::Any,
             qos: Some(QosLevel::from_raw(0x02)),
-            reliable: false,
-            express: true,
-            priority: wz_session_core::qos::Priority::DataLow,
+            send: wz_session_core::publish_options::SendAs {
+                reliable: false,
+                express: true,
+                priority: wz_session_core::qos::Priority::DataLow,
+            },
         };
         let wire = WireKey::literal();
         let put = put_on(&wire, PutBy::Plain(params));

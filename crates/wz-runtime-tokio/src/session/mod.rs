@@ -6434,18 +6434,10 @@ impl<R: SessionRuntime, T: TimeSource> Session<R, T, Unicast> {
             // `keyexpr` is the whole key the declaration names; the bundle names it by that
             // declaration from its own record.
             let actions = self.actions();
-            match actions.named_by(keyexpr, mapping_id).and_then(|key| {
-                actions.send_plain_put_qos(
-                    key,
-                    payload,
-                    params.qos,
-                    wz_session_core::session_actions::SendAs {
-                        reliable: params.reliable,
-                        express: params.express,
-                        priority: params.priority,
-                    },
-                )
-            }) {
+            match actions
+                .named_by(keyexpr, mapping_id)
+                .and_then(|key| actions.send_plain_put_qos(key, payload, params.qos, params.send))
+            {
                 Some(sent) => Ok(sent?),
                 None => Err(PublishError::ExceedsCapacity),
             }

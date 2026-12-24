@@ -2823,9 +2823,11 @@ fn a_puts_way_is_read_off_its_filters_word() {
     let way = |destination| PlainPutParams {
         destination,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     tables.keep_write_filter_plain(
         to_peers,
@@ -3353,9 +3355,11 @@ fn a_filters_reach_changed_moves_what_its_answer_counts() {
         let way = crate::publish_options::PlainPutParams {
             destination: Locality::Remote,
             qos: None,
-            reliable: true,
-            express: false,
-            priority: crate::qos::Priority::DEFAULT,
+            send: crate::publish_options::SendAs {
+                reliable: true,
+                express: false,
+                priority: crate::qos::Priority::DEFAULT,
+            },
         };
         tables.keep_write_filter_plain(
             filter,
@@ -10479,9 +10483,11 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
         let params = PlainPutParams {
             destination: Locality::Any,
             qos,
-            reliable: true,
-            express: false,
-            priority: crate::qos::Priority::DEFAULT,
+            send: crate::publish_options::SendAs {
+                reliable: true,
+                express: false,
+                priority: crate::qos::Priority::DEFAULT,
+            },
         };
         tables.keep_write_filter_plain(
             filter,
@@ -10532,9 +10538,11 @@ fn a_plain_way_on_a_key_of_the_builds_table_carries_the_head_of_its_id() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     for filter in [listed, other] {
         tables.keep_write_filter_plain(
@@ -10587,9 +10595,11 @@ fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let at = KeyexprRef::by_id(declared.id);
     tables.keep_write_filter_plain(
@@ -10670,9 +10680,11 @@ fn a_key_is_named_at_its_declarations_row() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let way = |tables: &Tables| {
         tables
@@ -14273,9 +14285,11 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     let params = PlainPutParams {
         destination: Locality::Any,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let levels = crate::publish_options::QosLevels::of_plain(&params);
     let mut declare = |node| {
@@ -16831,9 +16845,11 @@ fn a_filter_declared_for_its_entity_keeps_its_id_and_plain_way_from_its_put() {
     let params = PlainPutParams {
         destination: Locality::Remote,
         qos: None,
-        reliable: true,
-        express: false,
-        priority: crate::qos::Priority::DEFAULT,
+        send: crate::publish_options::SendAs {
+            reliable: true,
+            express: false,
+            priority: crate::qos::Priority::DEFAULT,
+        },
     };
     let filter = |plain| {
         Entity::Filter(own_key::RowAsk::WriteFilter {

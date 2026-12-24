@@ -1027,7 +1027,6 @@ pub const SENDS_PLAIN_PUTS: bool = cfg!(feature = "codec-push");
 /// How a publication is sent (`session_actions::SessionLinkActions::send_plain_put_qos` and its
 /// twins): on the reliable or the best-effort channel of `priority`'s conduit, and flushed at once
 /// when `express`, past the batching window.
-#[cfg(feature = "codec-push")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SendAs {
     /// The reliable channel, or the best-effort one.
@@ -1045,12 +1044,8 @@ pub struct PlainPutParams {
     pub destination: Locality,
     /// The QoS byte it carries, when it carries one.
     pub qos: Option<QosLevel>,
-    /// The frame's reliability flag.
-    pub reliable: bool,
-    /// Whether it drains the open batch after it is sent.
-    pub express: bool,
-    /// The priority conduit it rides.
-    pub priority: Priority,
+    /// How it is sent.
+    pub send: SendAs,
 }
 
 impl PlainPutParams {
@@ -1066,28 +1061,20 @@ impl PlainPutParams {
             Some(Self {
                 destination,
                 qos: wire,
-                reliable,
-                express: wire.is_some_and(|wire| wire.is_express()),
-                // The conduit is read off the byte the Put states even where the build composes
-                // no QoS byte onto the wire, as `PublishOptions::priority_band` reads it.
-                priority: qos.map_or(Priority::DEFAULT, |qos| qos.priority()),
+                send: SendAs {
+                    reliable,
+                    express: wire.is_some_and(|wire| wire.is_express()),
+                    // The conduit is read off the byte the Put states even where the build
+                    // composes no QoS byte onto the wire, as `PublishOptions::priority_band`
+                    // reads it.
+                    priority: qos.map_or(Priority::DEFAULT, |qos| qos.priority()),
+                },
             })
         }
         #[cfg(not(feature = "codec-push"))]
         {
             let _ = (destination, reliable, qos);
             None
-        }
-    }
-
-    /// How the Put is sent.
-    #[cfg(feature = "codec-push")]
-    #[inline(always)]
-    pub fn send(&self) -> SendAs {
-        SendAs {
-            reliable: self.reliable,
-            express: self.express,
-            priority: self.priority,
         }
     }
 
@@ -1098,12 +1085,12 @@ impl PlainPutParams {
     /// byte the wire leaves out, as the options it was read off kept it.
     pub fn options(&self) -> PublishOptions<'static> {
         let qos = self.qos.or_else(|| {
-            (self.priority != Priority::DEFAULT)
-                .then(|| QosLevel::DEFAULT.with_priority(self.priority))
+            (self.send.priority != Priority::DEFAULT)
+                .then(|| QosLevel::DEFAULT.with_priority(self.send.priority))
         });
         PublishOptions {
             allowed_destination: self.destination,
-            reliability: Reliability::from_reliable_bool(self.reliable),
+            reliability: Reliability::from_reliable_bool(self.send.reliable),
             qos,
             ..PublishOptions::put()
         }
@@ -1121,9 +1108,13 @@ impl QosLevels {
     pub fn of_plain(params: &PlainPutParams) -> Self {
         Self {
             congestion_control: params.qos.unwrap_or(QosLevel::DEFAULT).congestion(),
-            priority: params.qos.map_or(params.priority, |qos| qos.priority()),
-            is_express: params.qos.map_or(params.express, |qos| qos.is_express()),
-            reliability: Reliability::from_reliable_bool(params.reliable),
+            priority: params
+                .qos
+                .map_or(params.send.priority, |qos| qos.priority()),
+            is_express: params
+                .qos
+                .map_or(params.send.express, |qos| qos.is_express()),
+            reliability: Reliability::from_reliable_bool(params.send.reliable),
             destination: params.destination,
         }
     }
@@ -1456,9 +1447,11 @@ mod plain_put_tests {
         let bare = PlainPutParams {
             destination: Locality::Any,
             qos: None,
-            reliable: true,
-            express: true,
-            priority: Priority::from_wire(1),
+            send: SendAs {
+                reliable: true,
+                express: true,
+                priority: Priority::from_wire(1),
+            },
         };
         assert_eq!(
             QosLevels::of_plain(&bare),

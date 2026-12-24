@@ -2395,7 +2395,7 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
             .with_reliability(Reliability::BestEffort)
             .plain_put_params()
             .expect("a plain put");
-        assert!(!params.reliable, "the premise: a best-effort way");
+        assert!(!params.send.reliable, "the premise: a best-effort way");
         let (_hold, filter) = way_sent_by(&sim, &engine, &router, "demo/x", params);
 
         let before = plans(&engine);
