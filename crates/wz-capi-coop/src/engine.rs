@@ -25268,8 +25268,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return Ok(ReadTook::NoLink);
         }
         let mut at = direct::StepRead::default();
-        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at))
-            .map(direct::Took::read)
+        let took = direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at))?;
+        // A link the read found nothing on is not stepped, so no step told the read its flow.
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let took = self.with_unstepped_flows(took);
+        Ok(took.read())
     }
 
     /// The session's [`SessionDrive::send_keep_alive`].
