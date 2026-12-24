@@ -264,7 +264,7 @@ pub(super) type DialEngine = Session<DialLinks, SetClock>;
 pub(super) struct SetClock(pub(super) Arc<AtomicU64>);
 
 impl SetClock {
-    fn advance_ms(&self, ms: u64) {
+    pub(super) fn advance_ms(&self, ms: u64) {
         self.advance_us(ms.saturating_mul(1000));
     }
 
@@ -411,6 +411,9 @@ struct NetState {
     ends: BTreeMap<usize, SocketAddr>,
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
+    /// The hosts the resolver of the world answers, each with its addresses in the order it answers
+    /// them (`Sim::name_host`).
+    named: BTreeMap<String, Vec<IpAddr>>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
     /// How often the network has moved: a datagram sent or taken, a connection made, taken or
@@ -2486,18 +2489,24 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
 /// (`IpLinks`) are made over, as the host's links are made over the host's. A bind reaches the
 /// network of the simulation on its thread, as a bind on a host reaches the host's stack, and a
 /// wait on it is the world's (`SimWaits`), which takes no time and turns the world.
-pub(super) struct SimUdpSocket {
+///
+/// A socket of a platform with a resolver (`RESOLVES`) answers the hosts the test named in the
+/// world (`Sim::name_host`), as a host's stack answers its own.
+pub(super) struct WorldSocket<const RESOLVES: bool> {
     net: Net,
     local: SocketAddr,
     id: usize,
 }
+
+/// A socket of a platform without a resolver, whose dials and ports name addresses alone.
+pub(super) type SimUdpSocket = WorldSocket<false>;
 
 /// Why a socket of the world's network was not bound: another end holds its address, or the
 /// dynamic range of its host is full.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AddressHeld;
 
-impl SimUdpSocket {
+impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
     /// A socket of the world's network bound to `at`. Port 0 is given a port of the dynamic range
     /// nobody holds, as a host's stack gives one.
     pub(super) fn bind(at: SocketAddr) -> Result<Self, AddressHeld> {
@@ -2530,7 +2539,7 @@ impl SimUdpSocket {
     }
 }
 
-impl DatagramSocket for SimUdpSocket {
+impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
     type Error = AddressHeld;
     type Carried = wz_runtime_coop::erased_socket::Present;
 
@@ -2569,6 +2578,24 @@ impl DatagramSocket for SimUdpSocket {
         *error == AddressHeld
     }
 
+    const RESOLVES: bool = RESOLVES;
+
+    fn resolve(
+        name: &wz_runtime_coop::locator_text::NamedHost<'_>,
+        found: &mut [SocketAddr],
+    ) -> usize {
+        uncounted(|| {
+            let net = WORLD.with(World::net);
+            let state = net.state();
+            let said = state.named.get(name.host()).map_or(&[][..], Vec::as_slice);
+            found
+                .iter_mut()
+                .zip(said)
+                .map(|(place, host)| *place = SocketAddr::new(*host, name.port()))
+                .count()
+        })
+    }
+
     #[cfg(feature = "fragment-pacing")]
     const HOLDS: bool = true;
 
@@ -2589,7 +2616,7 @@ impl DatagramSocket for SimUdpSocket {
     }
 }
 
-impl Drop for SimUdpSocket {
+impl<const RESOLVES: bool> Drop for WorldSocket<RESOLVES> {
     fn drop(&mut self) {
         self.net.state().release(self.id, self.local);
     }
@@ -2797,6 +2824,16 @@ pub(super) type SimIpLinks<E = SeededEntropy> = <<IpLinks<
     NoGroups,
     crate::LinkCount,
 > as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<E>;
+
+/// [`SimIpLinks`] of a platform with a resolver, which answers the hosts of `Sim::name_host`.
+#[cfg(feature = "listen-host-names")]
+pub(super) type SimNamedLinks = <<IpLinks<
+    WorldSocket<true>,
+    SimTcpDial,
+    NoDial,
+    NoGroups,
+    crate::LinkCount,
+> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<SeededEntropy>;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = Session<SimIpLinks, SetClock>;
@@ -3690,6 +3727,25 @@ impl Sim {
             .waited_by_owner()
             .closed()
             .drawing()
+    }
+
+    /// [`Self::ip_links`] over a platform with a resolver.
+    #[cfg(feature = "listen-host-names")]
+    pub(super) fn named_links(&self, host: IpAddr) -> SimNamedLinks {
+        IpLinks::new(host, SimTcpDial::on(host))
+            .counted_by::<crate::LinkCount>()
+            .waited_by_owner()
+            .closed()
+            .drawing()
+    }
+
+    /// Have the world's resolver answer `name` with `hosts`, in that order.
+    #[cfg(feature = "listen-host-names")]
+    pub(super) fn name_host(&self, name: &str, hosts: &[IpAddr]) {
+        self.net
+            .state()
+            .named
+            .insert(name.to_owned(), hosts.to_vec());
     }
 
     /// What the open of `config` over the engine's own IP links on the session's host was
@@ -5490,12 +5546,12 @@ impl HandedSession {
     /// session's callbacks reach it through it.
     #[cfg(any(
         feature = "router",
+        all(feature = "listen", feature = "liveliness-get"),
         all(
             feature = "listen",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
-            any(feature = "push", feature = "liveliness", feature = "shared-key-ids")
+            feature = "threads"
         )
     ))]
     pub(super) fn holder(&self) -> &EngineHold<IpEngine> {

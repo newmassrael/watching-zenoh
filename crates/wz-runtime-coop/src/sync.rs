@@ -142,6 +142,16 @@ pub trait LockKind: 'static {
     fn try_with<T: Send + 'static, U>(
         mutex: &Self::Mutex<T>,
         f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U> {
+        Self::take(mutex, false, f)
+    }
+
+    /// [`Self::with`] where `wait`, [`Self::try_with`] otherwise, `f` named at one place
+    /// (`Runtime::take_mutex_mut`).
+    fn take<T: Send + 'static, U>(
+        mutex: &Self::Mutex<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
     ) -> Option<U>;
 
     /// The lock of a face's place ([`FacePlace`]), apart from how the kind holds the values it
@@ -694,17 +704,24 @@ impl LockKind for Shared {
     /// section no other context runs while this one does, so there is never a holder to find and
     /// `f` always runs.
     #[inline]
-    fn try_with<T: Send + 'static, U>(
+    fn take<T: Send + 'static, U>(
         mutex: &Self::Mutex<T>,
+        wait: bool,
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
         #[cfg(not(any(unix, windows)))]
         {
+            let _ = wait;
             Some(Self::with(mutex, f))
         }
         #[cfg(any(unix, windows))]
         {
-            mutex.try_lock().map(|mut held| f(&mut held))
+            let held = if wait {
+                Some(mutex.lock_called())
+            } else {
+                mutex.try_lock()
+            };
+            held.map(|mut held| f(&mut held))
         }
     }
 
@@ -832,10 +849,12 @@ impl<O: ConfinedOwner> LockKind for Confined<O> {
     /// calling thread is inside, which the session's code never tries; a face's place, whose
     /// handles do, has a lock of its own (`FacePlace::try_lend`).
     #[inline]
-    fn try_with<T: Send + 'static, U>(
+    fn take<T: Send + 'static, U>(
         mutex: &Self::Mutex<T>,
+        wait: bool,
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
+        let _ = wait;
         Some(mutex.with(f))
     }
 
@@ -928,11 +947,12 @@ impl<K: LockKind> LockKind for LinksOnHeap<K> {
     }
 
     #[inline]
-    fn try_with<T: Send + 'static, U>(
+    fn take<T: Send + 'static, U>(
         mutex: &Self::Mutex<T>,
+        wait: bool,
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
-        K::try_with(mutex, f)
+        K::take(mutex, wait, f)
     }
 
     type PlaceLock = K::PlaceLock;
@@ -1034,11 +1054,12 @@ impl<K: LockKind> LockKind for LinksLent<K> {
     }
 
     #[inline]
-    fn try_with<T: Send + 'static, U>(
+    fn take<T: Send + 'static, U>(
         mutex: &Self::Mutex<T>,
+        wait: bool,
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
-        K::try_with(mutex, f)
+        K::take(mutex, wait, f)
     }
 
     type PlaceLock = K::PlaceLock;
@@ -1140,11 +1161,12 @@ impl<K: LockKind> LockKind for LinksPiped<K> {
     }
 
     #[inline]
-    fn try_with<T: Send + 'static, U>(
+    fn take<T: Send + 'static, U>(
         mutex: &Self::Mutex<T>,
+        wait: bool,
         f: impl FnOnce(&mut T) -> U,
     ) -> Option<U> {
-        K::try_with(mutex, f)
+        K::take(mutex, wait, f)
     }
 
     type PlaceLock = K::PlaceLock;
@@ -2011,6 +2033,13 @@ pub(crate) mod tests {
             Some(2),
             "the nested hold left the value, and a try outside every hold of it runs"
         );
+        for wait in [false, true] {
+            assert_eq!(
+                Held::take(&value, wait, |held| *held),
+                Some(2),
+                "wait {wait}"
+            );
+        }
     }
 
     /// A runtime whose values an engine confines to its lock reaches a link's halves by
@@ -2141,6 +2170,30 @@ mod host_profile_lock_searches {
                 None,
                 "a value this thread holds is held"
             );
+        });
+    }
+
+    /// A take that waits runs behind the hold of another thread and finds what it wrote, and lets
+    /// the value go after. Turned red by a take that tries where it is asked to wait, which some
+    /// schedule answers `None`.
+    #[test]
+    fn a_take_that_waits_runs_behind_the_holder() {
+        check(|| {
+            let held = Shared::wrap(0u32);
+            let (inside, release) = (Parker::new(), Parker::new());
+            scope(|threads| {
+                threads.spawn(|| {
+                    Shared::with(&held, |value| {
+                        inside.unpark();
+                        release.park();
+                        *value += 1;
+                    });
+                });
+                inside.park();
+                release.unpark();
+                assert_eq!(Shared::take(&held, true, |value| *value), Some(1));
+            });
+            assert_eq!(Shared::take(&held, false, |value| *value), Some(1));
         });
     }
 
