@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A liveliness get may name one node, as a query may: the port's order of a get of tokens carries the node, and the engine narrows the links it asks to that node's link by the one reach a query's node narrows. No new walk or table.
+- The tokens the session's tables already hold of a node it does not ask are handed for the named node alone, and the session's own tokens only where the node is the session.
+- A fallback stays refused with or without a destination: it widens a get to the groups that hold the node, and no liveliness get is asked of a group.
+- A session in the router role refuses a destination by name: its tables hold every node's tokens and the routers above it are asked, so no one node can be asked apart. The two engines that address no liveliness get refuse it by the same name.
+'''
+changes = '''
+- wz-capi-port: the order of a get of tokens names a node in a build with addressed-tokens, which get-to-peer turns on; a short form names none, and one refusal answers for an engine that addresses none
+- wz-capi-coop: the reach of a snapshot is narrowed to its node, its own-tokens leg is taken for its own node alone, and a build without get-to-peer or a routing session refuses the node
+- wz-capi-core: the registry's engine and the router node refuse the node by name, where they would have asked every link
+- wz-capi-pico: zext_liveliness_get reads its destination under the targeted-query policy as zext_get does; the header, the capability's words and one pending ABI record of an addition
+- the fuzz target of the replies expects a refusal of a fallback and of an id of no bytes, no more of every destination
+- legs: the one build of addressed gets holds liveliness and runs the peer's own Interest tests, and the pico integration target is built with get-options
+'''
+verification = '''
+- new tests pass: a snapshot of one node beside two others, of the session itself, the refusals of a build without get-to-peer and of a routing session, and the C door over the world's streams; in the per-face form, the shared send lock's and the one-thread form as each builds them
+- defects put in and taken out again: the reach that drops the node, the own tokens handed whatever node is named, the router that takes a node, the door that drops the destination or takes a fallback, and the registry's fan that drops the node each turn a test red
+- clippy with warnings denied: rc 0 for the port, the core, the C library, the zenoh facade, the fuzz crate of the C doors, and four forms of the engine and three of the pico library, the forms of the changed legs among them
+- the static gates: rc 0, but the entity holders' verdict, which is red on main
+- the nostd, api and pdef images: flash and RAM unchanged
+- not run: the workspace lanes, the fuzz target itself, the basis gate's range, a Windows build
+'''
+carry = '''
+- a coop test build of router and group without the default features does not compile (Side::Gateway in the tests of a routed group is made by a key-matching-listener test alone); no leg names that form, and it stands on main
+'''
