@@ -972,8 +972,10 @@ mod resident {
             }
             words.extend(
                 bytes
-                    .chunks_exact(8)
-                    .map(|word| u64::from_ne_bytes(word.try_into().expect("a word"))),
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|word| u64::from_ne_bytes(*word)),
             );
         }
         words
