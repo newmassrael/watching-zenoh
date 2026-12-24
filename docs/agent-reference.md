@@ -132,7 +132,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   (`round_descriptor.py write`, which judges only what the descriptor alone
   decides) and committed into the item; its impact ids, citations and prose
   shape are judged once, by the integrator's `file-round` on the candidate
-  (docs/design/land-submit-side.md); a returned item keeps that commit, and
+  (docs/design/land-submit-side.md). A lane that changes or adds an entry of the store's inventory commits
+  `docs/rounds/pending/<slug>.inventory.toml` (its form: `scripts/lib/inventory_edits.py`), which the same
+  filing applies; a returned item keeps that commit, and
   `bash scripts/land.sh --commit <sha>` with no round submits it again. Before it submits, `land.sh`
   says what the queue would return the item for that git alone decides
   (`scripts/lib/land_preflight.py --check`): a conflict with `origin/main`,

@@ -7305,6 +7305,11 @@ layer_c0i_impact_ref_gate() {
         echo "  Layer C0i FAIL: scripts/lib/round_descriptor.py --selftest failed" >&2
         return 1
     fi
+    # The inventory's changes the same filing applies: what an edit is, and when it is refused.
+    if ! python3 -I scripts/lib/inventory_edits.py --selftest >/dev/null; then
+        echo "  Layer C0i FAIL: scripts/lib/inventory_edits.py --selftest failed" >&2
+        return 1
+    fi
     # THE STORE'S VALIDATION, ONCE PER STATE (`scripts/lib/validate_once.py`, the door
     # both hooks validate through). Its selftest holds that a pass is replayed, that a
     # change of any fact of the key runs the validator again, and that a failure, a

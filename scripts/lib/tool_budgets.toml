@@ -839,6 +839,10 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."inventory_edits.py"]
+mem_mb = 128
+where = "local"
+
 [tool."inventory_kinds.py"]
 mem_mb = 512
 where = "local"

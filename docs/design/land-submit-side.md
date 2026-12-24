@@ -73,9 +73,31 @@ ends with one line for each refusal, `<descriptor>:<line> (<key> line <n>): <why
 because the queue shows an item's author the last lines of the action that failed (bx RFC 0024,
 4.5g). Which item goes back is bx's to find: today by judging shorter prefixes of the queue, and with bx RFC
 0134, 4.3 by running this one action over fewer of the items that change what it reads. Both need the
-answer for a descriptor not to depend on the others beside it, and it does not: the questions are
-asked of each prose file by itself. The path that begins each line is one item's, the one that added
+answer for a round not to depend on the others beside it, and it does not: the questions are
+asked of each prose file by itself. An inventory edit does depend on those filed before it, below: it
+is the later file that is refused, by its own path, and the shorter prefix without it is filed. The path that begins each line is one item's, the one that added
 the descriptor, so an integrator that read it would need no second run.
+
+**A change of the store's inventory is carried the same way.** No commit of an item writes the store, and
+a lane's change can make an entry untrue (the debt it repays, a line an entry cites that it deletes) or owe
+a new one. The lane commits the change as `docs/rounds/pending/<slug>.inventory.toml`, whose form
+`scripts/lib/inventory_edits.py` states, and the filing applies it after the rounds with the store's
+`set-inventory-status` and `add-inventory-entry`. The frozen ledger is not touched: it holds the rounds, and
+an entry of the inventory may change as often as it is wrong.
+
+| two items change | what the filing does |
+|---|---|
+| different parts of one entry's reason | applies both |
+| the same part | applies the first; the second no longer finds its `reason_old` and is refused |
+| one status, or one new id | applies the first; the second is refused by its `status_old`, or since the id is there |
+
+An edit names a part of the reason that stands there once, and not a whole new reason, because a whole one
+would write over what the item before it said. Everything is judged before the first write, and where the
+store does not take what was judged, a round or an edit, its files are put back. `land.sh` asks the same
+before it submits, and `reason_citation_gate.py` with it, which reads the reasons as the filing will leave
+them, on the lane's own tree too. The other gates that read a reason (its grade, the lanes it names, its
+upstream citations) read the store as it is until the filing: a landing is judged after it, so they judge the
+new text there, and a change of an atom's grade can look inconsistent to them on the branch before.
 
 ## 4. Tool binaries are made once for their sources
 
