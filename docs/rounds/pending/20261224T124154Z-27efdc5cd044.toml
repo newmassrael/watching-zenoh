@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The Push a publication was read off is told by the publication, as its key and its body are. The reader of repeated Pushes took it with a match of its own, which in a build where no Request carries a publication has one arm, and clippy refuses that under -D warnings: the forms of the MCU session and of the mbedTLS link that hold no such Request did not pass on main, and a landing that had changed none of these lines was returned for it.
+'''
+changes = '''
+- `crates/wz-session-core/src/network_message.rs`: `Publication::push`
+- `crates/wz-session-core/src/pubsub/repeated_push.rs`: the match of its own is gone
+'''
+verification = '''
+- clippy, all targets, -D warnings, rc 0: the three forms that were red (two of `wz-session-mcu`, one of `wz-tls-mbedtls`), and `wz-session-core` in its default form and with every feature
+- no test was run: what is read of a Push is the same reference
+'''
+carry = '''
+- the landing that brought the match ran no form of the crates that stand on the one it changed: the choice of forms is owed a repair
+'''
