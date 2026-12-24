@@ -1032,11 +1032,13 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/peer_differential_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/peer_network_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/policy_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/schedule_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/shed.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/shed_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/table_heap_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/table_sharing_pair_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/table_sharing_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/table_sharing_tests/benches/mod.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/tables.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/tables_cell.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/test_engine.rs` | excluded: test | The engine the router's own unit tests run it on, compiled only under `#[cfg(test)]` (`router_forward.rs:421-422`). |

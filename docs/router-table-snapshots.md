@@ -209,8 +209,8 @@ behaviour under A.
 
 ### 6.1 The phase 0 reading (round 4286)
 
-`router_forward::table_sharing_tests::the_faces_and_the_writers_of_the_tables_measured_together`, release
-build with `routing-router-hat`: eight publisher faces route Puts to four subscribers without pause for three
+`router_forward::table_sharing_tests::benches::the_faces_and_the_writers_of_the_tables_measured_together`,
+release build with `routing-router-hat`: eight publisher faces route Puts to four subscribers without pause for three
 seconds while one writer declares and undeclares subscriptions on its own face and every 32 declarations
 brings a face up and takes it down. Under A, in four runs on the build machine (22 cores, nothing else
 running), every write took the bound and a little more: 290 to 292 declarations in the window, p50 10,028 to

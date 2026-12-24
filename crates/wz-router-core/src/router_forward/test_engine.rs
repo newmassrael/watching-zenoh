@@ -35,7 +35,7 @@ use super::{FaceId, FaceRouter, Tables};
 pub(crate) enum TestHost {}
 
 /// The thread a chain of fragments is sent on, one of the run's under the model checker.
-static OFFLOAD: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("wz-test-offload");
+static OFFLOAD: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-offload");
 
 impl HostSide for TestHost {
     type Runtime = super::test_session::TestRuntime;
