@@ -6,3 +6,16 @@ commit = "1307567d63966c697d90fc4480dd41e4a3435df8"
 base = "1c4cd2d0555f16a84c2b9f658704db0bf88bd913"
 machine = "mf977c53d872e"
 at = 1798133731
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@1c4cd2d0555f : form:wz-capi-coop.036a0a47 failed (exit 1)"
+report = "m4ebcafa55b94:0000003917-e1ddd63a742d/alone-1c4cd2d0555f.log"
+at = 1798135212
+spared = 7
+
+[[return.actions]]
+name = "form:wz-capi-coop.036a0a47"
+state = "fail"
+exit = 1
+tail = ["error: unused import: `std::rc::Rc`", "--> crates/wz-capi-coop/src/tests/group_congested.rs:20:5", "|", "20 | use std::rc::Rc;", "| ^^^^^^^^^^^", "error: could not compile `wz-capi-coop` (lib test) due to 2 previous errors"]
