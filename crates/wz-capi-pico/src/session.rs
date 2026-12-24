@@ -6644,9 +6644,12 @@ pub(crate) mod open_ahead_tests {
     #[cfg(feature = "link-tcp")]
     #[test]
     fn an_open_lies_in_the_block_it_took_before_it_read_its_config() {
-        let bound = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-        let nobodys = std::format!("tcp/{}", bound.local_addr().expect("bound"));
-        drop(bound);
+        // A locator no one listens on now: this build refuses a listener's port 0.
+        let free = || {
+            let bound = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+            std::format!("tcp/{}", bound.local_addr().expect("bound"))
+        };
+        let nobodys = free();
         let dials = (Z_CONFIG_CONNECT_KEY, nobodys.as_str());
         let (code, guessed) = opened(&[(Z_CONFIG_MODE_KEY, "client"), dials]);
         assert_ne!(code, Z_OK, "nobody listens there");
@@ -6654,9 +6657,11 @@ pub(crate) mod open_ahead_tests {
         #[cfg(feature = "peer")]
         {
             const PEER: (u8, &str) = (Z_CONFIG_MODE_KEY, "peer");
-            const LISTENS: (u8, &str) = (Z_CONFIG_LISTEN_KEY, "tcp/127.0.0.1:0");
-            assert_eq!(opened(&[PEER, LISTENS]), (Z_OK, Some(true)));
-            assert_eq!(opened(&[PEER, LISTENS, dials]).1, Some(true));
+            let (one, two) = (free(), free());
+            let listens = (Z_CONFIG_LISTEN_KEY, one.as_str());
+            assert_eq!(opened(&[PEER, listens]), (Z_OK, Some(true)));
+            let listens = (Z_CONFIG_LISTEN_KEY, two.as_str());
+            assert_eq!(opened(&[PEER, listens, dials]).1, Some(true));
         }
     }
 
