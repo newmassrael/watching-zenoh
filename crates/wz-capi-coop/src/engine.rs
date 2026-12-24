@@ -22170,7 +22170,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let reply =
                 wz_session_core::declare::liveliness_get::token_reply(interest_id, key.as_str());
-            let call = held.0.hand().admit_own_token(get, &reply);
+            let call = held
+                .0
+                .hand()
+                .admit_token(get, registry::LOCAL_PLACE, &reply);
             drop(held);
             if let Some(call) = call {
                 self.call_get(pinned::GetHand::Reply(&reply, call));

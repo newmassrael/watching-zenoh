@@ -628,10 +628,14 @@ type FaceAsks = NoRequesters;
 pub(super) enum TokenLent {
     /// No token to hand: a declaration of another kind, or a face the session no longer holds.
     Nothing,
-    /// An alive token answering the pending liveliness get this interest id names, its key
-    /// written into the key of the news the caller lent.
+    /// An alive token answering the pending liveliness get `get`, which the interest id
+    /// `interest_id` it was declared under names, its key written into the key of the news the
+    /// caller lent.
     #[cfg(feature = "liveliness-get")]
-    Token(u64),
+    Token {
+        interest_id: wz_session_core::wire_id::InterestId,
+        get: PendingGetHandle,
+    },
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
     /// are told of it written into the news the caller lent.
     News,
@@ -1778,7 +1782,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
                 );
                 // A token a pending liveliness get claims is that get's alone: no plane reads it.
                 #[cfg(feature = "liveliness-get")]
-                if matches!(token.lent, TokenLent::Token(_)) {
+                if matches!(token.lent, TokenLent::Token { .. }) {
                     return;
                 }
             }
@@ -1941,33 +1945,32 @@ fn lend_token<Abi: EngineCallbacks>(
         .into_shared()
         .mapping_spaces_over(own)
         .from_sender(record.sender());
-    // An alive token answering a pending liveliness get is that get's alone; a token whose
-    // interest a pending get names is left to the get's legs.
+    // An alive token answering a pending liveliness get is that get's alone; any other whose
+    // interest a pending get names is left to the get's legs. The get is looked up once, a snapshot
+    // being the face's while its column holds the face's place.
     #[cfg(feature = "liveliness-get")]
+    if let Some((interest_id, get)) = declare
+        .interest_id
+        .as_option()
+        .and_then(|&id| Some((id, snapshot_asked_of(&app.tables, id, at)?)))
     {
-        // A snapshot is the face's while its column holds the face's place.
-        let pending = |id| snapshot_asked_of(&app.tables, id, at).is_some();
         // The engine reads no count of keys past the room; the claim needs one to write to.
         let mut oversize = 0;
         let claimed = wz_session_core::declare::liveliness_get::claim_answering_token_view(
             declare,
-            pending,
+            |_| true,
             spaces,
             room.news.key_room().into(),
             &mut oversize,
         );
-        if let Some(interest_id) = claimed {
-            return TokenLent::Token(interest_id);
+        if claimed.is_some() {
+            return TokenLent::Token {
+                interest_id: wz_session_core::wire_id::interest_id_as_read(interest_id),
+                get,
+            };
         }
-        if let Some(interest_id) = declare
-            .interest_id
-            .as_option()
-            .copied()
-            .filter(|&id| pending(id))
-        {
-            asks.claimed = Some(interest_id);
-            return TokenLent::Nothing;
-        }
+        asks.claimed = Some(interest_id);
+        return TokenLent::Nothing;
     }
     // A peer's declarations of the initial interest are news to every row, as a live one is.
     let historical = wz_session_core::extbound::answers_current_interest(
@@ -3102,24 +3105,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         )
     }
 
-    /// Admit `reply`, a token alive the router told the session's liveliness get `get` names of,
-    /// to that get's row on its leg on the router, as [`Self::admit_token`] admits a face's.
-    #[cfg(all(feature = "router", feature = "liveliness-get"))]
-    pub(super) fn admit_routed_token(
-        &mut self,
-        get: PendingGetHandle,
-        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi>> {
-        admit_to(
-            &mut self.state.app.tables,
-            get,
-            Answering::Token,
-            ROUTER_PLACE,
-            None,
-            reply,
-        )
-    }
-
     /// The router owes the liveliness get `get` names no more tokens: its leg there ends, and with
     /// it the get, where that leg was its last.
     #[cfg(all(feature = "router", feature = "liveliness-get"))]
@@ -3236,48 +3221,25 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         answer(tables, &asked);
     }
 
-    /// Admit `reply`, the alive token claimed for the snapshot `interest_id` names on face `face`
-    /// (`ControlParts::dispatch_declare_record`), to that snapshot's row, as [`ReplyFace::admit`]
-    /// admits a peer's reply: the call begun for it, to make once the session is let go of. Read
-    /// by the face's place alone, with no look at the face: the token was claimed from the face's
-    /// set under the hold this admission is made under. A snapshot no leg of it names begins none.
+    /// Admit `reply`, a token alive, to the row of the snapshot `get` names on its leg at place
+    /// `at`, as [`ReplyFace::admit`] admits a peer's reply: the call begun for it, to make once the
+    /// session is let go of. The place is the face's whose Declare the token was claimed from
+    /// (`ControlParts::dispatch_declare_record`), read with no look at the face and no other at the
+    /// snapshot, both standing under the hold the claim was made under; the session itself's
+    /// ([`LOCAL_PLACE`]) for one of its own tokens; or the router's. A snapshot no longer standing,
+    /// or that the place owes nothing more, begins none.
     #[cfg(feature = "liveliness-get")]
     pub(super) fn admit_token(
         &mut self,
-        face: HeldFace,
-        interest_id: u64,
-        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
-    ) -> Option<GetCall<Abi>> {
-        let get = self
-            .state
-            .app
-            .tables
-            .snapshot_get(wz_session_core::wire_id::interest_id_as_read(interest_id))?;
-        admit_to(
-            &mut self.state.app.tables,
-            get,
-            Answering::Token,
-            face.at(),
-            None,
-            reply,
-        )
-    }
-
-    /// Admit `reply`, one of the session's own tokens, to the snapshot `get` names on its leg on
-    /// the session itself ([`LOCAL_PLACE`]), as [`Self::admit_token`] admits a peer's: the call
-    /// begun for it, to make once the session is let go of. A snapshot no longer standing, or that
-    /// the session itself owes nothing more, begins none.
-    #[cfg(wz_own_snapshot)]
-    pub(super) fn admit_own_token(
-        &mut self,
         get: PendingGetHandle,
+        at: usize,
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
     ) -> Option<GetCall<Abi>> {
         admit_to(
             &mut self.state.app.tables,
             get,
             Answering::Token,
-            LOCAL_PLACE,
+            at,
             None,
             reply,
         )
