@@ -840,7 +840,7 @@ unsafe extern "C" fn on_query(
 #[cfg(all(target_os = "linux", feature = "link-tcp"))]
 unsafe fn declare_one_of_each(session: &z_owned_session_t, key: &std::ffi::CStr) {
     use std::mem::zeroed;
-    use std::ptr::{null, null_mut};
+    use std::ptr::null;
     use wz_capi_pico::z_view_keyexpr_loan;
     unsafe {
         let session = wz_capi_pico::z_session_loan(session);
@@ -865,7 +865,12 @@ unsafe fn declare_one_of_each(session: &z_owned_session_t, key: &std::ffi::CStr)
         {
             let mut closure = zeroed();
             assert_eq!(
-                wz_capi_pico::z_closure_query(&mut closure, Some(on_query), None, null_mut()),
+                wz_capi_pico::z_closure_query(
+                    &mut closure,
+                    Some(on_query),
+                    None,
+                    std::ptr::null_mut()
+                ),
                 Z_OK
             );
             let mut queryable = zeroed();
@@ -888,7 +893,7 @@ unsafe fn declare_one_of_each(session: &z_owned_session_t, key: &std::ffi::CStr)
                     session,
                     &mut querier,
                     z_view_keyexpr_loan(&key),
-                    null_mut(),
+                    std::ptr::null_mut(),
                 ),
                 Z_OK
             );
