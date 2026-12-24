@@ -735,6 +735,56 @@ fn a_list_refused_for_room_holds_its_link_as_its_write_ends() {
     });
 }
 
+/// A write that ends at a list its link had no room for is counted as a reach of its face, as a
+/// declaration the link took is not: M declares while A, which takes no byte, is owed the list that
+/// names C. The CONTROL is what A hears once it reads again, the list and then the declaration.
+/// Turned red by a write that leaves at the list and counts nothing (`Replays::tell_owing`).
+#[cfg(all(any(wz_send_waits, wz_plans, feature = "router"), not(wz_told_at_once)))]
+#[test]
+fn a_write_that_leaves_a_list_owed_is_counted_and_one_the_link_took_is_not() {
+    /// [`hearing`]'s key, which M declares and A did before it.
+    const DECLARED: &[u8] = b"demo/gossip/**";
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        let moves = told.m.link_moves();
+        put(&told.m, b"taken");
+        let _heard = hearing(&told.m);
+        assert_eq!(
+            told.m.link_moves(),
+            moves,
+            "seed {seed:#x}: the link took it"
+        );
+        sim.turns_to_rest();
+        told.fill(&sim);
+        let _c = told.joined(&sim);
+        sim.turns_until("M to hold C", || told.m.faces_up() == 2);
+        let before = sim.recorded_writes()[0].len();
+        let moves = told.m.link_moves();
+        let _heard = hearing(&told.m);
+        assert_ne!(
+            told.m.link_moves(),
+            moves,
+            "seed {seed:#x}: the list is left"
+        );
+        assert_eq!(
+            sim.recorded_writes()[0].len(),
+            before,
+            "seed {seed:#x}: CONTROL: A was written nothing"
+        );
+        super::sim::room_again(told.a_end);
+        sim.turns_to_rest();
+        let written = &sim.recorded_writes()[0][before..];
+        let list = first_of(written, &[C_ZID; 4]).expect("A is told of C");
+        if let Some(declared) = first_of(written, DECLARED) {
+            assert!(
+                list < declared,
+                "seed {seed:#x}: the subscriber at byte {declared} overtook the list at {list}"
+            );
+        }
+    });
+}
+
 /// A list told on a face whose paced replay waits for its next turn takes none of the replay's: with
 /// the clock standing still A, told one of M's three subscribers, is told of C and of no other
 /// subscriber, and of the next one where its turn is due. Turned red by a list that waits for the
