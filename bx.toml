@@ -2215,6 +2215,21 @@ plan = ["python3", "scripts/lib/nondefault_legs.py", "form-units"]
 cache = true
 local = "never"
 
+# WHAT IS JUDGED AFTER EACH LANDING (`[land] after` below; bx RFC 0024, 4.6h): the forms the landing asks for, the legs
+# built in them, the lanes no landing waits for, what is red or was not answered, and those that waited longest
+# (`scripts/lib/postsubmit_forms.py`, "The plan of a turn bx takes"). bx keeps the answers and hands them to the next plan, so
+# the plan reads no store of this repository. Unlike the other sets' it reads the history of the range it is given.
+#
+# A plan with no line is the answer that nothing is to be judged. A plan that fails is no answer: the turn asked nothing,
+# and the next one's range starts where this one's did.
+#
+# `cache` is each unit's to say: a form keeps its pass, a lane does not, for the reason `[checks.ci]` gives. `priority` is
+# the fleet's lowest band, so that no landing waits for a machine a turn holds.
+[checks.postsubmit-forms]
+plan = ["python3", "scripts/lib/postsubmit_forms.py", "--plan"]
+local = "never"
+priority = "measurement"
+
 # THE LANDING QUEUE (bx RFC 0024): `bx --land` submits a commit and one integrator per remote branch
 # rebases it onto `main`, files its ledger round, judges it with this repository's own pre-push hook
 # and pushes. It is main's one writer: a session lands with `scripts/land.sh`, which submits to it,
@@ -2310,6 +2325,11 @@ window_max     = 2
 # returned without holding the others. Its commits are the round's own since bx d9aae5f6; before that
 # gate 0c of the hook refused every item judged so (2026-12-20).
 alone          = true
+# Judged at each landing once it is on main; a red of these returns nothing and holds nothing.
+after          = ["postsubmit-forms"]
+# Not "mark", which only writes down that an item conflicts with main as it is now: the item then cut a
+# round's candidate before the two ahead of it, and the round was lost (bx RFC 0103, 4.5).
+early          = "return"
 
 # `units = 1` waits for no batch to fill; the table is here for `bisect`: the second place of a round
 # judges the half of the batch, and a red batch is narrowed by halves (bx RFC 0109, 4.2).
