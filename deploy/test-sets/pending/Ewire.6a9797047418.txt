@@ -1,0 +1,10 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"Ewire declared-keyexpr census :: wz-integration-tests|tests/it/main.rs|files::pico_declared_keyexpr_census_witness::the_analyzer_census_resolves_an_id_to_the_path_a_real_zenoh_pico_declared" = ""
+"Ewire patch answer to a pre-patch pico :: wz-integration-tests|tests/it/main.rs|files::pico_nofrag_patch_answer::the_analyzer_reads_a_current_patch_answer_to_a_stock_pico" = ""
+"Ewire patch answer to a pre-patch pico :: wz-integration-tests|tests/it/main.rs|files::pico_nofrag_patch_answer::the_analyzer_reads_a_no_patch_answer_to_a_fragmentation_disabled_pico" = ""
+"Ewire stock-byte dissection :: wz-integration-tests|tests/it/main.rs|files::pico_wire_dissection::the_analyzer_parses_every_message_a_real_zenoh_pico_session_puts_on_the_wire" = ""

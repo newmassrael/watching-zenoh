@@ -1,0 +1,50 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session's tables take their memory at the open and nothing after it, in every build but one that asks for tables-on-use by name: three steps of the structural replacement ALLOC-open, landed as one. The default of the table-memory axis is at-open. The rows an open writes lie together, and the slots of a session's tables and of its peers' pools lie beside one another, each at its first place and one signed step, so a declaration of every kind writes one page of the block and no lookup compares an index. The keys' blocks lie past the arena and are no row of the plan. Read over main 4b5e47a8740 in the release form, each session more takes 68 KiB of private memory where it took 76, and 76 with a subscriber where it took 96. The four images are not measured at this tip yet; a replacement's step does not wait for them. The place reckoned from the body's end, which AO-head's payback added, has no reader left and is deleted. The design of the tables at the open states what one more session is to be held in: 26 KiB bare and 32 with one subscriber, the pages it holds now by place, and the step that parts the face's row from the run the open writes. It records why the relink's instructions had grown: the walk of a session's write filters was compiled into the body every wake calls. Main parted that walk in c2b9b83860a before this item, so the merge takes main's body and this item changes no code of its own there.
+'''
+changes = '''
+- deploy/Kconfig.axes, deploy/wz-config.toml, configs: the table-memory axis's default and the three originals are at-open; the pico crate's default feature set leaves tables-on-use out
+- crates/wz-session-core/src/slot_map.rs, bounded.rs: a table's slot is its metadata and its row together, found at first + index * step; a fold lays marked tables beside one another, down from the end of their bytes, or apart
+- crates/wz-session-core/src/peer_tables.rs, row_pool.rs, peer_row.rs, filter_verdicts.rs: the peers' four pools share one step in the build whose block is the system's pages; the pools' directory is a place of its own; the verdicts' zeros are left as the image was taken
+- crates/wz-capi-coop/src/arena.rs, engine/open/region.rs, engine/registry/placed.rs, image.rs, held_memory.rs: the open's rows lie by the state; past_arena is the one sum of what lies past the arena; ArenaPart::SessionKeys, lay_keys and keys_at are gone and the memory report counts the keys from the limit, with a row for the places between tables
+- crates/wz-heap/src/late_commit.rs: a shared column is committed from its end, once for all its tables
+- crates/wz-session-core/src/bounded.rs: At::ending_in_body and its test are gone, the keys being no row of the body
+- crates/wz-capi-pico/tests/region_pages.rs, open_heap.rs: the pages each entity writes, and an open's allocations, read in the at-open form
+- docs/size/steps/tables-at-open.md, deploy/size-steps/register: the design, the readings beside the estimates, and the rows ALLOC-open, ALLOC-1, ALLOC-2, ALLOC-first-rows; AO-link-page is owned by the open's lane
+- docs/size/steps/tables-at-open.md: the readings of the relink and their cause, and section 6.8, one more session in 26 KiB and in 32 with a subscriber, its pages by place
+- deploy/size-steps/register: AO-face-head is a new row; AO-link-page takes the rows past the reassembly too; ALLOC-first-rows states its four images
+- crates/wz-capi-coop/src/tests/arena_host.rs: a session's arena is read where its block holds it, by image::arena_at, a reading of the tests alone
+'''
+verification = '''
+- The submitted tip is caf8bb0f931, which merges main 23e56125455 by the conflicts' resolution alone and deletes the place reckoned from the body's end in a commit of its own; its content is that of 695746e123d merged onto that main, and each result below names the commit its job read
+- At 695746e123d: wz-session-core with all features, the tests of slot_map, row_pool, session_tables, peer_tables, bounded, peer_row, filter_verdicts and key_arena by name, 742 passed
+- At 695746e123d: wz-session-core in the tx-lend-only form, with bundle_tests, slot_map, row_pool, session_tables, peer_tables and bounded by name, 589 passed
+- At 695746e123d: wz-capi-coop with listen, group, memory-rows, commit-rows and host-pages, its region, arena, registry, late_rows and image tests by name, 132 passed, 3 ignored; with listen, group and memory-rows alone, 128 passed, 3 ignored
+- At 695746e123d: wz-capi-pico's static block of an image's sessions and the listener's arena, 2 passed
+- At 695746e123d: clippy -D warnings of wz-capi-coop, all targets, in the host-pages form, exit 0
+- At 02a0a3c9716: wz-capi-coop with tables-on-use, its arena tests, 76 passed, 1 ignored; clippy of wz-heap with commit-rows and test-doors, exit 0
+- At ad8b0747385: clippy of wz-session-core with all features, all targets, exit 0
+- At 695746e123d: fourteen static gates and four wz-verify checks exit 0; the selftests of wz_config and capability_cost_gate pass; fact_owner_gate --entities exits 1 and was not run on main to compare; of the types this change adds, the private Marks of slot_map shares its name with a private type of four other modules, and no other library type shares one
+- At 0dc31cc054b over main 4b5e47a8740, read by the measurement session: stack 6,440 and 9,176 bytes, unchanged; the open's call 68,685 to 68,555 and 66,090 to 65,808 instructions; relink +840, put -1, receive 0, queries -85, declarations -135; private memory a session 76 to 68 KiB, with one subscriber 96 to 76
+- At 695746e123d over main 399f0a003b8, read by the measurement session: the relink of the answering session -145, queries -93, declarations -109, that session's open's call -221, the asking session's stack -16 bytes; a release of a table +9 to +44 and a close +44 to +56 instructions
+- Not run: any test after the merge of 23e56125455, the four images at this tip, capability_cost_gate --check (stopped before its end), the mutations of the new tests, clippy of wz-session-core and wz-capi-pico after the merge, a whole test suite
+- At 3687ad58c69: wz-capi-coop with listen, group, memory-rows, commit-rows and host-pages, its named tests (region, arena, registry, late_rows, image, plain_put, let_go, admission, claim), 228 passed, 0 failed, 8 ignored; cargo check of the crate in its default form, exit 0
+- At 18dd4fe0896, the commit before it, the same tests: 227 passed, 1 failed, tests::arena_host::resident::an_open_over_fresh_pages_leaves_its_links_buffers_unwritten, which read the arena as the block's last bytes; the keys and the application's rows lie past it since 0384ae9817d
+- At bcce5a49ed3 over main 23e56125455, not at this tip nor over its base: the size verdict, nostd -48, pdef -7,531, api +760, ship +836 bytes, static RAM 0 on each
+- At 17b10ac82a9 over main 23e56125455, before main was merged, read by the measurement session: the relink -396 and -229 instructions for the two sessions, declarations -125, queries -57, the answering session's open -274, a put -1, a receive 0, the stacks 5,856 and 9,272 bytes, the second as on main; a close +64 to +70 and an undeclaration +9 to +36 instructions
+- Not run at this tip: clippy, the four images, the mutations of the tests, wz-session-core's and wz-capi-pico's tests, a whole test suite
+- The landed tip is 97409f64da7, which holds caf8bb0f931, 3687ad58c69 and ca6c96dd89e; its last two commits write the basis of table-memory on-use, drop the owed row of at-open, and compare a constant for being other than zero; no test ran after them
+- Clippy of wz-capi-coop, default form, all targets, -D warnings: exit 0 at 97409f64da7
+'''
+carry = '''
+- The four images are to be measured at the landed tip and written in ALLOC-first-rows's row; the last read are of an earlier form, a6e2a7ef28c over bd712704361.
+- A query's last-level cache misses read 0.125 where they read 0 before; whether the tables' places send every eighth query to a new line is to be read on the next branch.
+- A listener joined is 4 KiB over the on-use form until AO-link-page lays a face's row and its link's buffers in one block.
+- The on-use form stands beside this one until ALLOC-2 deletes it.
+- AO-engine-tail and AO-image-hot lay rows in the same block and are read against the four conditions of section 6.7 of the design.
+- An engine's place takes one 4 KiB reservation of its own at each open; a step for it follows.
+- A query's last-level cache misses read 0.125 where main reads 0, a cell newly lost: one instruction of read_vle_inner, in one of the layouts read, at 695746e123d and 17b10ac82a9 alike. Whether the layout or this branch's code places it there is read over several layouts by the measurement session before anything is changed.
+- The answering session's open is 63,179 instructions where 41,588 is the target.
+- A session more takes 68 KiB and 76 with a subscriber where 26 and 32 are the targets; AO-link-page, AO-engine-tail, AO-image-hot, AO-face-head and AO-rx-stack are the steps to them.
+- The api and ship images stand 760 and 836 bytes over main until ALLOC-2 deletes the on-use form.
+'''
