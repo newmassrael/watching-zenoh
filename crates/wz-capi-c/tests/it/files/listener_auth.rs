@@ -17,6 +17,9 @@
 //! lacks or a credential stated by half, which upstream opens without, is `Z_EINVAL`, a setting
 //! the open cannot honour.
 //!
+//! Every open here is refused before a link of it is, so no endpoint it names is bound or dialled.
+//! That a node whose policy compiles opens is `coop_engine/tests/interceptors.rs`'s.
+//!
 //! What a node that DOES hold its credential or identity admits and presents is judged against a
 //! stock zenohd in `listener_auth_zenohd_interop`: the peer on the other end of each leg is
 //! upstream's, so a defect shared by wz's two ends cannot pass.
@@ -30,9 +33,11 @@ use wz_capi_c::abi::{z_moved_config_t, z_owned_config_t, z_owned_session_t};
 use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use wz_capi_c::result::{Z_EINVAL, Z_ENETWORK, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan_mut};
-use wz_host_test_support::free_port;
 
 const USER: &str = "alice";
+
+/// An endpoint no open here reaches.
+const ENDPOINTS: &str = "[\"tcp/127.0.0.1:7447\"]";
 
 unsafe fn open_with(entries: &[(&str, String)]) -> (i8, Opened) {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -59,18 +64,25 @@ unsafe fn close_session(mut session: Opened) {
     drop(session);
 }
 
-fn listener_entries(port: u16, dictionary_path: &str) -> Vec<(&'static str, String)> {
-    vec![
+/// The config of a listening peer that states `more`.
+fn listening(more: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
+    let mut entries = vec![
         ("scouting/multicast/enabled", "false".to_owned()),
         ("mode", "\"peer\"".to_owned()),
-        ("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
-        (
-            "transport/auth/usrpwd/dictionary_file",
-            // `{:?}` quotes and escapes: a Windows temp path holds backslashes, which a bare
-            // JSON5 string reads as escape sequences and refuses (the insert returned -2 there).
-            format!("{dictionary_path:?}"),
-        ),
-    ]
+        ("listen/endpoints", ENDPOINTS.to_owned()),
+    ];
+    entries.extend(more.iter().map(|&(key, value)| (key, value.to_owned())));
+    entries
+}
+
+/// The code of an open under `entries`, its session let go of.
+fn code_of(entries: &[(&str, String)]) -> i8 {
+    // SAFETY: a fresh config and session, and a gravestone drops as a no-op.
+    unsafe {
+        let (rc, session) = open_with(entries);
+        close_session(session);
+        rc
+    }
 }
 
 /// Upstream reads the dictionary as its transport manager is built, inside its open
@@ -78,12 +90,10 @@ fn listener_entries(port: u16, dictionary_path: &str) -> Vec<(&'static str, Stri
 /// `.map_err(|e| zerror!("{S} Invalid user-password dictionary file: {}.", e))?;`).
 #[test]
 fn a_dictionary_that_cannot_be_read_fails_the_open() {
-    let port = free_port();
-    // SAFETY: a fresh config and session.
-    let (rc, session) =
-        unsafe { open_with(&listener_entries(port, "/nonexistent/wz-usrpwd-dictionary")) };
-    // SAFETY: a gravestone drops as a no-op, a live session closes.
-    unsafe { close_session(session) };
+    let rc = code_of(&listening(&[(
+        "transport/auth/usrpwd/dictionary_file",
+        "\"/nonexistent/wz-usrpwd-dictionary\"",
+    )]));
     // A build without the method refuses the setting before it reads anything.
     let expected = if cfg!(feature = "auth_usrpwd") {
         Z_ENETWORK
@@ -99,24 +109,16 @@ fn a_dictionary_that_cannot_be_read_fails_the_open() {
 /// Upstream loads the identity as its transport manager is built, inside its open.
 #[test]
 fn a_config_whose_pubkey_identity_cannot_be_held_fails_the_open() {
-    let port = free_port();
-    let entries = vec![
-        ("scouting/multicast/enabled", "false".to_owned()),
-        ("mode", "\"peer\"".to_owned()),
-        ("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
+    let rc = code_of(&listening(&[
         (
             "transport/auth/pubkey/public_key_file",
-            "\"/nonexistent/pub.pem\"".to_owned(),
+            "\"/nonexistent/pub.pem\"",
         ),
         (
             "transport/auth/pubkey/private_key_file",
-            "\"/nonexistent/priv.pem\"".to_owned(),
+            "\"/nonexistent/priv.pem\"",
         ),
-    ];
-    // SAFETY: a fresh config and session.
-    let (rc, session) = unsafe { open_with(&entries) };
-    // SAFETY: a gravestone drops as a no-op, a live session closes.
-    unsafe { close_session(session) };
+    ]));
     let expected = if cfg!(feature = "auth_pubkey") {
         Z_ENETWORK
     } else {
@@ -128,79 +130,43 @@ fn a_config_whose_pubkey_identity_cannot_be_held_fails_the_open() {
     );
 }
 
-/// A client config that dials `port`, giving up after three seconds rather than retrying for as
-/// long as the test runs.
-fn client_entries(port: u16) -> Vec<(&'static str, String)> {
-    vec![
-        ("scouting/multicast/enabled", "false".to_owned()),
-        ("mode", "\"client\"".to_owned()),
-        ("connect/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
-        ("connect/timeout_ms", "3000".to_owned()),
-    ]
-}
-
 /// A config that states only half of a credential is a mistake, and the open refuses it rather
 /// than dialling with half. Upstream opens it and presents no credential
 /// (`io/zenoh-transport/src/unicast/establishment/ext/auth/usrpwd.rs` @
 /// `if let Some(password) = config.password() {`): the refusal is wz's own, by the setting.
 #[test]
 fn a_config_that_states_a_user_without_a_password_fails_the_open() {
-    let port = free_port();
-    let mut entries = client_entries(port);
-    entries.push(("transport/auth/usrpwd/user", format!("\"{USER}\"")));
-    // SAFETY: a fresh config and session.
-    let (rc, session) = unsafe { open_with(&entries) };
-    // SAFETY: a gravestone drops as a no-op.
-    unsafe { close_session(session) };
+    let rc = code_of(&[
+        ("scouting/multicast/enabled", "false".to_owned()),
+        ("mode", "\"client\"".to_owned()),
+        ("connect/endpoints", ENDPOINTS.to_owned()),
+        ("transport/auth/usrpwd/user", format!("\"{USER}\"")),
+    ]);
     assert_eq!(rc, Z_EINVAL, "a user with no password opened a session");
 }
 
-/// A listener config that states `access_control` as enabled, with `policies` verbatim.
-fn access_control_entries(port: u16, policies: &str) -> Vec<(&'static str, String)> {
-    vec![
-        ("scouting/multicast/enabled", "false".to_owned()),
-        ("mode", "\"peer\"".to_owned()),
-        ("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
-        ("access_control/enabled", "true".to_owned()),
-        ("access_control/default_permission", "\"allow\"".to_owned()),
-        ("access_control/policies", policies.to_owned()),
-    ]
+/// The code of an open of a listening peer that states `access_control` as enabled, with
+/// `policies` verbatim.
+fn opened_under(policies: &str) -> i8 {
+    code_of(&listening(&[
+        ("access_control/enabled", "true"),
+        ("access_control/default_permission", "\"allow\""),
+        ("access_control/policies", policies),
+    ]))
 }
 
 /// Access control a node cannot compile is not one it may start without: zenoh refuses to start
 /// on a policy that names a rule or subject that does not exist, and so does this open, where
-/// the alternative is a node its operator believes protected and that is not. Whether a policy
-/// that DOES compile is enforced is `coop_engine/tests/interceptors.rs`'s; the control here is that it
-/// opens at all, so the refusal is the policy and not every config that mentions the key.
+/// the alternative is a node its operator believes protected and that is not.
 /// Upstream's open fails as its interceptors are made
 /// (`zenoh/src/net/routing/interceptor/mod.rs` @
 /// `res.extend(acl_interceptor_factories(config.access_control())?);`).
 #[cfg(feature = "interceptors")]
 #[test]
 fn an_access_control_policy_that_cannot_be_compiled_fails_the_open() {
-    let port = free_port();
-    // SAFETY: a fresh config and session.
-    let (rc, control) = unsafe { open_with(&access_control_entries(port, "[]")) };
-    // SAFETY: the control is live and owned here.
-    unsafe { close_session(control) };
     assert_eq!(
-        rc, Z_OK,
-        "the control (access control enabled with no policy) did not open, so the refusal \
-         below proves nothing"
-    );
-
-    let port = free_port();
-    // SAFETY: a fresh config and session.
-    let (rc, session) = unsafe {
-        open_with(&access_control_entries(
-            port,
-            r#"[{ rules: ["no_such_rule"], subjects: ["no_such_subject"] }]"#,
-        ))
-    };
-    // SAFETY: a gravestone drops as a no-op, a live session closes.
-    unsafe { close_session(session) };
-    assert_eq!(
-        rc, Z_ENETWORK,
+        opened_under(r#"[{ rules: ["no_such_rule"], subjects: ["no_such_subject"] }]"#),
+        Z_ENETWORK,
         "a policy naming a rule that does not exist opened a node that cannot enforce it"
     );
 }
@@ -211,13 +177,9 @@ fn an_access_control_policy_that_cannot_be_compiled_fails_the_open() {
 #[cfg(not(feature = "interceptors"))]
 #[test]
 fn access_control_is_refused_by_a_build_without_it() {
-    let port = free_port();
-    // SAFETY: a fresh config and session.
-    let (rc, session) = unsafe { open_with(&access_control_entries(port, "[]")) };
-    // SAFETY: a gravestone drops as a no-op, a live session closes.
-    unsafe { close_session(session) };
     assert_eq!(
-        rc, Z_EINVAL,
+        opened_under("[]"),
+        Z_EINVAL,
         "access control was enabled in a build that cannot enforce it"
     );
 }

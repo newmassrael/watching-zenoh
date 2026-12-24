@@ -786,8 +786,16 @@ S2Q-8 takes it from the frames no step writes, after S2Q-2b.
 At `78e6abb20fb`, with ST-8c, the open reads 5,824 B and the recover 5,488 **M**, and `begin_open` is
 448 B. S2Q-8 takes the link's row, whose memory `take_row` may map, before the frame that keeps the
 program's answer (`AppTransport::ask_open`), and has `AppLinks::begin` answer the dial whole, which
-`begin_on_side` made of three parts and then moved into the side's. What each frame falls to is not
-read. The open owes 168 and the recover none.
+`begin_on_side` made of three parts and then moved into the side's.
+
+Read at `ece50d03909`, S2Q-8 with one thread **M**: the open 5,904 B and the recover 5,696, over the 5,840
+and 5,632 of main `a3c5f5a8c1c`. The mapping left the chain, and `ask_open` came into it with 416 B:
+the due item, the retired runs and the loop that does what is due, of which an open's answer leaves
+nothing but where the link was waited on or let go of inside the program's open. S2Q-8b takes the
+answer in one hold of the table and what is due in another, out of line, as a send does
+(`AppTransport::perform`). `begin_on_side` read 832 there, 112 more, for the dial it was then answered
+and moved; the dial's frames are the open engine's step's (`open-engine-driven.md`). The open owes 248
+and the recover 40; what S2Q-8b leaves of them is not read.
 
 The images of S2Q-7 with S2Q-6b and the answer's commit under them, at `ba48229aba9` against main
 `cbb475cae40`, which holds S2Q-3 and S2Q-6 **M**: nostd +1,040, pdef +1,648, api +1,648, ship +1,616,

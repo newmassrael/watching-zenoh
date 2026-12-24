@@ -6,8 +6,10 @@
 //! keeps under the session's lock and runs as the session is stepped.
 //!
 //! A job is due a whole period after its start or its last run ended, never less: the time handed in
-//! names the millisecond that has begun, so the period is counted from the end of it (`due_after`),
-//! as a lease's window is. It runs when the session is stepped after its time, and the wait a step
+//! names the millisecond that has begun, so the period is counted from the end of it
+//! ([`deadline_after`]), as zenoh-pico's executor runs a sleeping job once the millisecond of its
+//! time has passed (`vendor/zenoh-pico/src/runtime/executor.c` @
+//! `if (zp_clock_elapsed_ms_since(&now, &wake_up_time) > 0) {`). It runs when the session is stepped after its time, and the wait a step
 //! makes is cut short to its time ([`PeriodicJobs::next_due_ms`]). A job runs outside the
 //! session's lock, because what it does (publish a beacon, say) takes that lock:
 //! [`PeriodicJobs::take_next_due`] moves the due ones out under it one at a time, and
@@ -22,6 +24,7 @@
 
 use crate::bounded::{BoundedVec, CapacityFull, Static};
 use crate::caps::MAX_TICKERS;
+use crate::dues::deadline_after;
 
 /// The id of one periodic job, given by the engine that starts it.
 pub type JobId = u64;
@@ -52,16 +55,6 @@ impl DueMoves for MoveCount {
     fn moved(&mut self) {
         self.0 = self.0.wrapping_add(1);
     }
-}
-
-/// When a job is due that starts, or whose run ended, at the reading `now_ms`. The reading names the
-/// millisecond that has begun, and the job may have started anywhere in it: counted from the
-/// reading itself its period would end up to a millisecond early, and its runs would come before
-/// what the program does a period apart. zenoh-pico's executor runs a sleeping job once the
-/// millisecond of its time has passed (`vendor/zenoh-pico/src/runtime/executor.c` @
-/// `if (zp_clock_elapsed_ms_since(&now, &wake_up_time) > 0) {`).
-fn due_after(now_ms: u64, period_ms: u64) -> u64 {
-    now_ms.saturating_add(1).saturating_add(period_ms)
 }
 
 /// One periodic job's row.
@@ -127,7 +120,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         }
     }
 
-    /// Hold a job `id`, first due `period_ms` after the millisecond `now_ms` ends (`due_after`). A
+    /// Hold a job `id`, first due `period_ms` after the millisecond `now_ms` ends (`deadline_after`). A
     /// period under a millisecond is raised to one. Refused, holding nothing, when every row of the table holds a job, as an
     /// engine with no periodic jobs refuses one: the job and its hold are handed back for the
     /// taker to let go of with no lock held, as a stopped one is ([`Stopped::Taken`]), since
@@ -154,7 +147,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
             .push(Entry {
                 id,
                 period_ms,
-                due_ms: due_after(now_ms, period_ms),
+                due_ms: deadline_after(now_ms, period_ms),
                 tick: Some(tick),
                 stopped: false,
                 hold,
@@ -275,7 +268,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
             return Some(tick);
         };
         if goes_on && !entry.stopped && !closed {
-            entry.due_ms = due_after(now_ms, entry.period_ms);
+            entry.due_ms = deadline_after(now_ms, entry.period_ms);
             entry.tick = Some(tick);
             return None;
         }
@@ -548,7 +541,7 @@ mod tests {
     /// A job never runs before its whole period has passed, wherever in a millisecond it started and
     /// wherever its run ended, and is due within two milliseconds of it: every microsecond of one
     /// millisecond, the reading truncated to the millisecond as the engine's clock hands it.
-    /// Turned red by a due counted from the reading itself (`due_after`), early at every place in
+    /// Turned red by a due counted from the reading itself (`deadline_after`), early at every place in
     /// the millisecond but its first.
     #[test]
     fn no_place_in_a_millisecond_shortens_a_jobs_period() {

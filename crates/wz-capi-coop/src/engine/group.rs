@@ -2192,12 +2192,7 @@ impl<
 
     /// How many messages the session put on the group its link dropped for want of room, as the link
     /// counts them. Read only by `Session::group_congestion_drops`, and compiled where it is.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "app-transport",
-        feature = "transport-stats"
-    ))]
+    #[cfg(all(test, feature = "std", feature = "transport-stats"))]
     pub(super) fn congestion_drops(&self) -> usize {
         self.sent_report().tx.n_dropped
     }
