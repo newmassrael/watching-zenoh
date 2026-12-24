@@ -2021,8 +2021,9 @@ mod tests {
 
     /// A program's call that leaves wakes and closes due does all of it before it returns: a
     /// listener's end wakes the waiter of each stream accepted on it and not yet taken, and closes
-    /// each on the program, whose report is heard; nothing is left owed. One that leaves a single
-    /// wake makes it. Turned red by a perform that stops at the wake it took first
+    /// each on the program, whose report is heard; nothing is left owed, but, where one thread alone
+    /// lets go of counts ([`ONE_THREAD_LETS_GO`]), the waiters woken, which the library's settle lets
+    /// go. One that leaves a single wake makes it. Turned red by a perform that stops at the wake it took first
     /// (`AppTransport::take_due` ending on a wake while more is due), one that drops the wake it
     /// ended on, or a close whose report is not heard (`AppTransport::perform_from`).
     #[test]
@@ -2065,10 +2066,19 @@ mod tests {
             "each stream is closed on the program: {closes:?}"
         );
         assert!(!transport.with(|table| table.owes_calls()), "nothing owed");
+        assert_eq!(
+            transport.with(|table| table.owes_letting_go()),
+            ONE_THREAD_LETS_GO,
+            "the waiters the call may not let go of"
+        );
+        transport.settle();
         assert!(
             transport.with(|table| table.next_due()).is_none(),
             "nothing left due"
         );
+        for count in [&on_first, &on_second] {
+            assert_eq!(Arc::strong_count(count), 2, "no row keeps a waiter");
+        }
     }
 
     /// A program's call that wakes a waiter lets go of the waiter's count where one thread alone
@@ -2124,10 +2134,10 @@ mod tests {
         }
     }
 
-    /// A waiter woken by the end of the last link of a run its session withdrew, in a call of the
-    /// program's: the call lets go of the waiter and of the run, or, where one thread alone lets go
-    /// of counts ([`ONE_THREAD_LETS_GO`]), of neither, and the library's next settle of both.
-    /// CONTROL: the waiter is woken in the call in both. Turned red by a run retired with a row that
+    /// The waiter of the last link of a run its session withdrew, whose end a call of the program's
+    /// brings: the call lets go of the waiter and of the run, or, where one thread alone lets go of
+    /// counts ([`ONE_THREAD_LETS_GO`]), wakes the waiter and lets go of neither, and the library's
+    /// next settle of both. CONTROL: the row holds the waiter until the call. Turned red by a run retired with a row that
     /// holds a waker owed (`AppLinkTable::retire_if_owed_none`), whose rows let go of it in the
     /// program's call, or one that never retires once the waker is taken.
     #[test]
@@ -2156,16 +2166,6 @@ mod tests {
         let (count, waker) = counted();
         let held = || Arc::strong_count(&count);
         let alone = held();
-        let ended = |by: Performer| {
-            let mut retired = None;
-            let taken = transport.with(|table| {
-                let _ = table.close_done(link);
-                transport.take_due(table, by, &mut retired)
-            });
-            if let Taken::Last(waker) = taken {
-                waker.wake();
-            }
-        };
         transport.with(|table| {
             let _ = table.opened(link, ProgramOpen::Up);
             let SendGate::Go(ticket) = table.begin_send(link, Some(&waker)) else {
@@ -2178,9 +2178,16 @@ mod tests {
                 "CONTROL: its close is due"
             );
         });
-        assert_eq!(held(), alone + 1, "the blocked writer waits");
-        ended(Performer::Program(0));
-        assert_eq!(wakes(&count), 1, "CONTROL: woken in the call");
+        assert_eq!(held(), alone + 1, "CONTROL: the blocked writer waits");
+        let mut retired = None;
+        let ended = transport.with(|table| {
+            let _ = table.close_done(link);
+            transport.take_due(table, Performer::Program(0), &mut retired)
+        });
+        assert!(matches!(ended, Taken::Done), "nothing is handed out");
+        drop(retired);
+        // Elsewhere a run gone takes the wakes its rows held with it: its session is gone.
+        assert_eq!(wakes(&count), usize::from(ONE_THREAD_LETS_GO));
         assert_eq!(
             held(),
             alone + usize::from(ONE_THREAD_LETS_GO),
