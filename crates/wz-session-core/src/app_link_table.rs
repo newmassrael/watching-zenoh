@@ -417,16 +417,63 @@ impl Locator {
     }
 }
 
-/// Whether a side that comes wakes its waiter at once, by the waker its row keeps and goes on
+/// Whether a side that comes wakes its waiter at once, by the waker its slot keeps and goes on
 /// keeping for the link's next wait: a build of one thread. A program's own thread may hand the
 /// transport bytes there while a call of the library stands on another, and a waker let go of is a
 /// count of its session given back, the last of which gives back the session's memory: both are
-/// the library's calls' alone in such a build. The library's release of the link lets its wakers
-/// go ([`HeldTable::release`]).
+/// the library's calls' alone in such a build. The wakers of a link the library released are owed
+/// to its host ([`Due::Wake`]), which lets them go ([`HeldTable::release`]).
 const WAKES_IN_PLACE: bool = wz_own::ONE_THREAD_LETS_GO;
 
-/// The wakers a link's row owes a wake; where [`WAKES_IN_PLACE`], those woken already that no
-/// wait has taken back.
+/// A side of a link a task waits on, each with one slot for its waker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Opener,
+    Reader,
+    Writer,
+}
+
+impl Side {
+    const ALL: [Self; 3] = [Self::Opener, Self::Reader, Self::Writer];
+
+    const fn bit(self) -> u8 {
+        match self {
+            Self::Opener => 1,
+            Self::Reader => 2,
+            Self::Writer => 4,
+        }
+    }
+}
+
+/// The sides of a link whose waiter was woken by the waker its slot still keeps, a bit each
+/// ([`WAKES_IN_PLACE`]); no byte in any other build, whose slots are emptied by a wake.
+#[derive(Debug)]
+struct Woken([u8; WAKES_IN_PLACE as usize]);
+
+impl Woken {
+    const NONE: Self = Self([0; WAKES_IN_PLACE as usize]);
+
+    /// Mark `side` woken; whether it was not.
+    fn mark(&mut self, side: Side) -> bool {
+        let fresh = !self.holds(side);
+        if let Some(sides) = self.0.first_mut() {
+            *sides |= side.bit();
+        }
+        fresh
+    }
+
+    fn clear(&mut self, side: Side) {
+        if let Some(sides) = self.0.first_mut() {
+            *sides &= !side.bit();
+        }
+    }
+
+    fn holds(&self, side: Side) -> bool {
+        self.0.first().is_some_and(|sides| sides & side.bit() != 0)
+    }
+}
+
+/// The wakers a link's row owes its host ([`Due::Wake`]).
 #[derive(Debug, Default)]
 struct Wakes {
     held: [Option<Waker>; 3],
@@ -435,35 +482,18 @@ struct Wakes {
 
 impl Wakes {
     /// Keep `waker` to be woken, once: a waker that wakes the same task as one kept already is
-    /// that one.
-    /// Whether it was kept anew.
+    /// that one, and is let go of; where one thread alone may let go ([`WAKES_IN_PLACE`]), both are
+    /// kept. Whether it was kept anew.
     fn push(&mut self, waker: Waker) -> bool {
         let mut kept = self.held.iter().flatten().chain(self.spill.iter());
-        if kept.any(|held| held.will_wake(&waker)) {
+        if kept.any(|held| !WAKES_IN_PLACE && held.will_wake(&waker)) {
             return false;
         }
-        self.keep(waker);
-        true
-    }
-
-    /// Keep `waker`, whichever are kept already.
-    fn keep(&mut self, waker: Waker) {
         match self.held.iter_mut().find(|slot| slot.is_none()) {
             Some(slot) => *slot = Some(waker),
             None => self.spill.push(waker),
         }
-    }
-
-    /// Take back one that wakes the same task as `waker`.
-    fn take(&mut self, waker: &Waker) -> Option<Waker> {
-        self.held
-            .iter_mut()
-            .find(|slot| slot.as_ref().is_some_and(|held| held.will_wake(waker)))
-            .and_then(Option::take)
-            .or_else(|| {
-                let at = self.spill.iter().position(|held| held.will_wake(waker))?;
-                Some(self.spill.swap_remove(at))
-            })
+        true
     }
 
     /// How many are kept.
@@ -998,6 +1028,8 @@ struct Link {
     close_due: bool,
     /// The program is due to be told the link drained ([`Due::Drained`]).
     drained_due: bool,
+    /// The sides woken by the waker their slot still keeps.
+    woken: Woken,
     /// The tasks due to be woken ([`Due::Wake`]).
     wake_due: Wakes,
     /// Why the program said the link failed ([`HeldTable::state_cause`]), `None` until it
@@ -1078,6 +1110,7 @@ impl Link {
                 queue: Quota::at_most(0),
                 close_due: false,
                 drained_due: false,
+                woken: Woken::NONE,
                 wake_due: Wakes::default(),
                 cause: None,
                 ended: None,
@@ -1156,6 +1189,7 @@ impl Link {
         self.reader = None;
         self.writer = None;
         self.opener = None;
+        self.woken = Woken::NONE;
         self.writable_since_send = false;
         self.calls_out = 0;
         self.released = false;
@@ -1312,16 +1346,33 @@ impl Link {
     /// Keep `waker` for the link's next room: its opener's while it opens, else its writer's.
     fn keep_for_room(&mut self, waker: Option<&Waker>) {
         let side = if self.state() == AppLinkState::Opening {
-            &mut self.opener
+            Side::Opener
         } else {
-            &mut self.writer
+            Side::Writer
         };
-        keep(side, &mut self.wake_due, waker);
+        self.keep(side, waker);
     }
 
-    /// Keep `waker` for the link's next input.
-    fn keep_for_input(&mut self, waker: Option<&Waker>) {
-        keep(&mut self.reader, &mut self.wake_due, waker);
+    /// Where the waker of the task that waits on `side` is kept.
+    fn slot(&mut self, side: Side) -> &mut Option<Waker> {
+        match side {
+            Side::Opener => &mut self.opener,
+            Side::Reader => &mut self.reader,
+            Side::Writer => &mut self.writer,
+        }
+    }
+
+    /// Keep `waker` until `side` comes: the one its slot holds of it already, woken or not, with
+    /// no count of its session taken, or a clone.
+    fn keep(&mut self, side: Side, waker: Option<&Waker>) {
+        let Some(waker) = waker else {
+            return;
+        };
+        self.woken.clear(side);
+        match self.slot(side) {
+            Some(held) if held.will_wake(waker) => {}
+            slot => *slot = Some(waker.clone()),
+        }
     }
 
     /// Let go of the datagram at the front of the queue, its `len` bytes read and its head
@@ -1371,12 +1422,7 @@ impl Link {
         Owed {
             closes: u32::from(self.close_due),
             drains: u32::from(self.drained_due),
-            // Woken already where a side wakes in place: due to be let go of once the session has.
-            wakes: if WAKES_IN_PLACE && !self.released {
-                0
-            } else {
-                self.wake_due.count()
-            },
+            wakes: self.wake_due.count(),
         }
     }
 
@@ -1415,18 +1461,29 @@ impl Link {
         }
     }
 
-    /// A side of the link came: its row is marked for its session's step, and `waker`, when
-    /// there is one, kept to be woken once the host does what is due, or woken here
-    /// ([`WAKES_IN_PLACE`]) and kept for the link's next wait.
-    fn wake(&mut self, dues: &mut Dues<'_>, waker: Option<Waker>) -> Effects {
+    /// `side` of the link came: its row is marked for its session's step, and the task that waits
+    /// on it, when there is one, is owed a wake of its host, or is woken here
+    /// ([`WAKES_IN_PLACE`]) by the waker its slot keeps for the link's next wait. A link the
+    /// session let go has no next wait, so there the host is owed the waker beside.
+    fn wake(&mut self, dues: &mut Dues<'_>, side: Side) -> Effects {
         // Marked whether or not anyone waits: a step reads its session's rows by their marks.
         dues.mark.raise();
-        match waker {
-            Some(waker) if WAKES_IN_PLACE => {
+        if WAKES_IN_PLACE {
+            let fresh = self.woken.mark(side);
+            if let Some(waker) = self.slot(side).as_ref().filter(|_| fresh) {
                 waker.wake_by_ref();
-                self.wake_due.keep(waker);
-                Effects::default()
             }
+            if !self.released {
+                return Effects::default();
+            }
+        }
+        self.owe_waker(dues, side)
+    }
+
+    /// The waker `side`'s slot keeps, when it keeps one, is its host's to wake and let go of.
+    fn owe_waker(&mut self, dues: &mut Dues<'_>, side: Side) -> Effects {
+        self.woken.clear(side);
+        match self.slot(side).take() {
             Some(waker) => {
                 if self.wake_due.push(waker) {
                     dues.owed.wakes = dues.owed.wakes.saturating_add(1);
@@ -1486,8 +1543,7 @@ impl Link {
     /// The link holds `len` bytes more of the program's: they are counted and the reader woken.
     fn brought(&mut self, dues: &mut Dues<'_>, len: usize) -> Effects {
         self.queued = self.queued.saturating_add(len);
-        let reader = self.reader.take();
-        self.wake(dues, reader)
+        self.wake(dues, Side::Reader)
     }
 
     /// Whether a group datagram sent to `destination`, arriving on `interface` where the program
@@ -1515,8 +1571,8 @@ impl Link {
         let duties = self.machine.policy().actions().duties.take();
         let mut effects = Effects::default();
         if duties.has(LinkDuties::WAKE) {
-            for waker in [self.opener.take(), self.reader.take(), self.writer.take()] {
-                effects.absorb(self.wake(dues, waker));
+            for side in Side::ALL {
+                effects.absorb(self.wake(dues, side));
             }
         }
         if duties.has(LinkDuties::CLOSE) {
@@ -1598,20 +1654,6 @@ fn next_handle(next: &mut LinkHandle, count: LinkHandle, place: Place) -> LinkHa
     // above a place.
     *next = count.wrapping_add(1);
     place.name(count)
-}
-
-/// Keep `waker` in `slot`: the one `woken` still holds of it, taken back with no count of its
-/// session taken, or a clone.
-fn keep(slot: &mut Option<Waker>, woken: &mut Wakes, waker: Option<&Waker>) {
-    if let Some(waker) = waker {
-        match slot {
-            Some(held) if held.will_wake(waker) => {}
-            _ => {
-                let back = WAKES_IN_PLACE.then(|| woken.take(waker)).flatten();
-                *slot = Some(back.unwrap_or_else(|| waker.clone()));
-            }
-        }
-    }
 }
 
 /// What a wait on a link is for ([`HeldTable::wait_link`]): input to read, room to write, or
@@ -2494,7 +2536,7 @@ impl HeldTable<'_> {
         match link.state() {
             AppLinkState::Opening => {
                 dues.mark.lower();
-                keep(&mut link.opener, &mut link.wake_due, waker);
+                link.keep(Side::Opener, waker);
                 OpenProgress::Opening
             }
             AppLinkState::Open
@@ -2605,8 +2647,7 @@ impl HeldTable<'_> {
         self.accepted_waiting = self.accepted_waiting.saturating_add(1);
         let (listener_link, mut dues) =
             self.link_owed(listener).ok_or(InboundRefusal::NoSuchLink)?;
-        let reader = listener_link.reader.take();
-        Ok((handle, listener_link.wake(&mut dues, reader)))
+        Ok((handle, listener_link.wake(&mut dues, Side::Reader)))
     }
 
     /// The program hands in `bytes` that arrived on `handle` (with the locator a datagram came
@@ -2748,7 +2789,7 @@ impl HeldTable<'_> {
         if link.is_gone() {
             return StreamRead::End;
         }
-        link.keep_for_input(waker);
+        link.keep(Side::Reader, waker);
         StreamRead::Empty
     }
 
@@ -2771,7 +2812,7 @@ impl HeldTable<'_> {
             return StreamHold::End;
         }
         dues.mark.lower();
-        link.keep_for_input(waker);
+        link.keep(Side::Reader, waker);
         StreamHold::Empty
     }
 
@@ -2924,7 +2965,7 @@ impl HeldTable<'_> {
             return true;
         }
         if input {
-            link.keep_for_input(waker);
+            link.keep(Side::Reader, waker);
         }
         if room {
             link.keep_for_room(waker);
@@ -2977,7 +3018,7 @@ impl HeldTable<'_> {
                 return DatagramRead::End;
             }
             dues.mark.lower();
-            link.keep_for_input(waker);
+            link.keep(Side::Reader, waker);
             return DatagramRead::Empty;
         }
         let mut head = [0u8; RECORD_HEAD];
@@ -3013,7 +3054,7 @@ impl HeldTable<'_> {
                 return AcceptRead::End;
             }
             dues.mark.lower();
-            link.keep_for_input(waker);
+            link.keep(Side::Reader, waker);
             return AcceptRead::Empty;
         }
         if listener == 0 {
@@ -3048,7 +3089,7 @@ impl HeldTable<'_> {
                 return AcceptRead::End;
             }
             mark.lower();
-            own.link.keep_for_input(waker);
+            own.link.keep(Side::Reader, waker);
             return AcceptRead::Empty;
         };
         row.link.accepted_by = 0;
@@ -3088,11 +3129,11 @@ impl HeldTable<'_> {
         }
         match link.state() {
             AppLinkState::Opening => {
-                keep(&mut link.opener, &mut link.wake_due, waker);
+                link.keep(Side::Opener, waker);
                 SendGate::Opening
             }
             AppLinkState::Blocked => {
-                keep(&mut link.writer, &mut link.wake_due, waker);
+                link.keep(Side::Writer, waker);
                 SendGate::Blocked
             }
             AppLinkState::Closing
@@ -3107,7 +3148,7 @@ impl HeldTable<'_> {
                 link.writable_since_send = false;
                 // Kept now, so a writable that comes while the program's answer is on its way
                 // wakes this writer.
-                keep(&mut link.writer, &mut link.wake_due, waker);
+                link.keep(Side::Writer, waker);
                 SendGate::Go(SendTicket { handle })
             }
         }
@@ -3166,7 +3207,7 @@ impl HeldTable<'_> {
         let Some((link, mut dues)) = self.link_owed(handle) else {
             return Effects::default();
         };
-        let let_go = !core::mem::replace(&mut link.released, true);
+        link.released = true;
         // A link the session lets go is no longer the listener's to hand out, and owes the
         // program no drained: the program's next call on it is refused, and a drained told after
         // its close would name a link the program has let go.
@@ -3176,11 +3217,11 @@ impl HeldTable<'_> {
         }
         link.refused_full = false;
         let mut effects = link.drive(&mut dues, AppLinkEvent::SessionClose);
-        if WAKES_IN_PLACE && let_go {
-            // Once: no wait is made on a link the session let go, so none is kept after.
-            let kept = link.wake_due.count();
-            dues.owed.wakes = dues.owed.wakes.saturating_add(kept);
-            effects.absorb(Effects { due: kept != 0 });
+        for side in Side::ALL {
+            // Woken already and no longer waited by: only letting it go is left.
+            if link.woken.holds(side) {
+                effects.absorb(link.owe_waker(&mut dues, side));
+            }
         }
         if was_waiting {
             self.accepted_waiting = self.accepted_waiting.saturating_sub(1);
@@ -3353,14 +3394,31 @@ mod tests {
         (owed, waiting)
     }
 
-    /// The table's counts read what its rows hold.
+    /// The table's counts read what its rows hold, and no waker lies where the counts do not tell
+    /// of it: one woken already is a link's its session holds, and a free row keeps none.
     fn assert_counted(table: &AppLinkTable) {
+        for row in table.rows.iter() {
+            let link = &row.link;
+            let kept = [&link.opener, &link.reader, &link.writer];
+            assert!(
+                row.handle != 0 || kept.iter().all(|slot| slot.is_none()),
+                "a free row keeps a waiter"
+            );
+            assert!(
+                !link.released || Side::ALL.iter().all(|side| !link.woken.holds(*side)),
+                "a waker woken already on a link the session let go"
+            );
+        }
         assert_eq!(
             (table.owed, table.accepted_waiting),
             counted(table),
             "the table's counts against its rows"
         );
     }
+
+    /// How many wakes a call that ends one task's wait leaves its host to make: none where it makes
+    /// them itself ([`WAKES_IN_PLACE`]).
+    const HANDED: usize = !WAKES_IN_PLACE as usize;
 
     /// How many tasks `call` made due to be woken, woken.
     fn wakes(table: &mut HeldTable<'_>, call: impl FnOnce(&mut HeldTable<'_>) -> Effects) -> usize {
@@ -3485,7 +3543,7 @@ mod tests {
             wakes(&mut table, |table| table
                 .received(link, b"data", None)
                 .expect("taken")),
-            1
+            HANDED
         );
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert!(
@@ -3752,9 +3810,10 @@ mod tests {
             StreamRead::Empty
         );
         let effects = table.received(link, b"abcd", None).unwrap();
-        assert_eq!(table.owed.wakes, 1, "the reader is due a wake");
+        let handed = u32::from(!WAKES_IN_PLACE);
+        assert_eq!(table.owed.wakes, handed, "the reader is due a wake");
         assert!(!table.owes_calls(), "a wake is no call of the program's");
-        assert_eq!(perform(&mut table, effects).wakes, 1);
+        assert_eq!(perform(&mut table, effects).wakes, HANDED);
         assert_eq!(woken.0.load(Ordering::SeqCst), 1);
         assert_eq!(table.owed, Owed::NONE, "the wake is taken");
         assert_eq!(
@@ -3833,7 +3892,7 @@ mod tests {
         assert_eq!(table.poll_open(handle, Some(&waker)), OpenProgress::Opening);
         assert_eq!(
             wakes(&mut table, |table| table.opened(handle, ProgramOpen::Up)),
-            1
+            HANDED
         );
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert_eq!(table.state(handle), Some(AppLinkState::Open));
@@ -3847,14 +3906,15 @@ mod tests {
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
         assert!(table.opened(handle, ProgramOpen::Pending).is_empty());
         assert_eq!(table.state(handle), Some(AppLinkState::Opening));
-        let (_count, waker) = counter();
+        let (count, waker) = counter();
         let _ = table.poll_open(handle, Some(&waker));
         assert_eq!(
             wakes(&mut table, |table| table
                 .event(handle, ProgramEvent::Connected)
                 .unwrap()),
-            1
+            HANDED
         );
+        assert_eq!(count.0.load(Ordering::SeqCst), 1, "the opener is woken");
         assert_eq!(table.state(handle), Some(AppLinkState::Open));
         // Said again: nothing changes.
         assert!(table
@@ -3879,13 +3939,14 @@ mod tests {
         let mut alone = Alone::new();
         let mut table = alone.held();
         let handle = table.reserve(AppLinkKind::StreamDial, QUEUE);
-        let (_count, waker) = counter();
+        let (count, waker) = counter();
         let _ = table.poll_open(handle, Some(&waker));
         assert_eq!(
             wakes(&mut table, |table| table
                 .opened(handle, ProgramOpen::Refused)),
-            1
+            HANDED
         );
+        assert_eq!(count.0.load(Ordering::SeqCst), 1, "the opener is woken");
         assert_eq!(table.poll_open(handle, None), OpenProgress::Closed);
         // A pending open the program later reports closed is the same.
         let other = table.reserve(AppLinkKind::StreamDial, QUEUE);
@@ -3921,7 +3982,7 @@ mod tests {
             wakes(&mut table, |table| table
                 .received(handle, &program_buffer, None)
                 .unwrap()),
-            1
+            HANDED
         );
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         // The program reuses its buffer at once; what was queued is a copy.
@@ -3993,7 +4054,7 @@ mod tests {
             wakes(&mut table, |table| table
                 .event(handle, ProgramEvent::Closed)
                 .unwrap()),
-            1
+            HANDED
         );
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert_eq!(table.read_stream(handle, &mut buf, None), StreamRead::End);
@@ -4039,6 +4100,49 @@ mod tests {
         let made = perform(&mut table, effects).wakes;
         assert_eq!(made, usize::from(WAKES_IN_PLACE), "owed at the release");
         assert_eq!(Arc::strong_count(&count), 2, "the row holds none");
+    }
+
+    /// The wakers of a link its session let go come back to the host, whatever another link's row
+    /// keeps beside it: the reader's, woken before the release, at the release, and the writer's,
+    /// woken by the end of the program's close, there. The other link, its session's still, keeps
+    /// what it had and is woken again. Turned red by a wake of a released link that the table does
+    /// not count, a release that leaves a waker with the row, and a take of what is due that hands
+    /// out a waker of a link still held in its place: each keeps a session's memory for as long as
+    /// the transport lives.
+    #[test]
+    fn a_link_let_go_gives_its_wakers_back_beside_one_still_held() {
+        let mut alone = Alone::new();
+        let mut table = alone.held();
+        let (held, gone) = (open_stream(&mut table), open_stream(&mut table));
+        let ((kept, keeps), (left, leaves)) = (counter(), counter());
+        let mut buf = [0u8; 2];
+        for (link, waker) in [(held, &keeps), (gone, &leaves)] {
+            let _ = table.read_stream(link, &mut buf, Some(waker));
+            let effects = table.received(link, b"ab", None).expect("room");
+            assert_eq!(perform(&mut table, effects).wakes, HANDED);
+        }
+        let SendGate::Go(ticket) = table.begin_send(gone, Some(&leaves)) else {
+            panic!("an open link takes a send");
+        };
+        let _ = table.send_answered(ticket, 8, ProgramSend::WouldBlock);
+        let rest = Arc::strong_count(&kept);
+        assert_eq!(rest, 3 - HANDED, "CONTROL: what the row held keeps");
+        let effects = table.release(gone);
+        assert_eq!(perform(&mut table, effects).close, [gone]);
+        assert_eq!(Arc::strong_count(&left), 3, "the writer's alone");
+        let effects = table.close_done(gone);
+        assert_eq!(perform(&mut table, effects).wakes, 1);
+        assert_eq!(Arc::strong_count(&left), 2, "none is left");
+        assert_eq!(Arc::strong_count(&kept), rest, "the other link's stays");
+        assert_eq!(kept.0.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            table.read_stream(held, &mut buf, None),
+            StreamRead::Bytes(2)
+        );
+        let _ = table.read_stream(held, &mut buf, Some(&keeps));
+        let effects = table.received(held, b"c", None).expect("room");
+        let _ = perform(&mut table, effects);
+        assert_eq!(kept.0.load(Ordering::SeqCst), 2, "and is woken again");
     }
 
     #[test]
@@ -4089,7 +4193,7 @@ mod tests {
             wakes(&mut table, |table| table
                 .event(handle, ProgramEvent::Writable)
                 .unwrap()),
-            1
+            HANDED
         );
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert_eq!(table.state(handle), Some(AppLinkState::Open));
@@ -4122,7 +4226,7 @@ mod tests {
             wakes(&mut table, |table| table
                 .event(handle, ProgramEvent::Writable)
                 .unwrap()),
-            1
+            HANDED
         );
         assert_eq!(count.0.load(Ordering::SeqCst), 1, "the waiter is woken");
         assert!(table.poll_writable(handle, None), "writable again");
@@ -4195,7 +4299,7 @@ mod tests {
             let mut alone = Alone::new();
             let mut table = alone.held();
             let handle = open_stream(&mut table);
-            let (_count, waker) = counter();
+            let (count, waker) = counter();
             let mut buf = [0u8; 1];
             let _ = table.read_stream(handle, &mut buf, Some(&waker));
             let SendGate::Go(ticket) = table.begin_send(handle, None) else {
@@ -4203,8 +4307,9 @@ mod tests {
             };
             let (got, effects) = table.send_answered(ticket, 2, answer);
             assert_eq!(got, step);
+            assert_eq!(perform(&mut table, effects).wakes, HANDED);
             assert_eq!(
-                perform(&mut table, effects).wakes,
+                count.0.load(Ordering::SeqCst),
                 1,
                 "the reader hears the close"
             );
@@ -4246,7 +4351,9 @@ mod tests {
         assert!(table.received(handle, b"x", None).is_err());
         let done = table.close_done(handle);
         assert_eq!(perform(&mut table, done).wakes, 1);
-        assert_eq!(count.0.load(Ordering::SeqCst), 1);
+        // Woken where its side comes, and by the host as it lets the waker go.
+        assert_eq!(count.0.load(Ordering::SeqCst), 2 - HANDED);
+        assert_eq!(Arc::strong_count(&count), 2, "the row holds none");
         assert_eq!(table.state(handle), None, "released and closed: forgotten");
     }
 
@@ -4345,7 +4452,7 @@ mod tests {
             AcceptRead::Empty
         );
         let (stream, effects) = table.accepted(listener, "tcp/198.51.100.9:40001").unwrap();
-        assert_eq!(perform(&mut table, effects).wakes, 1);
+        assert_eq!(perform(&mut table, effects).wakes, HANDED);
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert_eq!(table.kind(stream), Some(AppLinkKind::StreamAccepted));
         assert_eq!(table.state(stream), Some(AppLinkState::Open));
@@ -6104,7 +6211,7 @@ mod tests {
         // The program's own close of a link may or may not leave a close of the table's due; the
         // order is what is asserted.
         order.dedup();
-        assert_eq!(order, ["close", "drained", "wake"]);
+        assert_eq!(order, ["close", "drained", "wake"][..2 + HANDED]);
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert!(table.next_due().is_none());
     }
@@ -6136,7 +6243,7 @@ mod tests {
                 Due::Close(_) | Due::Drained(_) => handed.push("call"),
             }
         }
-        assert_eq!(handed, ["wake"], "the wakes alone");
+        assert_eq!(handed, ["wake"; HANDED], "the wakes alone");
         assert_eq!(count.0.load(Ordering::SeqCst), 1);
         assert!(table.owes_calls(), "the close is still due");
         assert!(matches!(table.next_due(), Some(Due::Close(link)) if link == released));
@@ -7102,7 +7209,7 @@ mod tests {
             "another listener's link waits, none of its own"
         );
         let effects = table.accepted(first, "tcp/198.51.100.9:40006").unwrap().1;
-        assert_eq!(perform(&mut table, effects).wakes, 1);
+        assert_eq!(perform(&mut table, effects).wakes, HANDED);
         assert_eq!(
             count.0.load(Ordering::SeqCst),
             1,
