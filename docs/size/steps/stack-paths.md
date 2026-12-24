@@ -238,7 +238,7 @@ The frames of the push under it (`push_within`, `TxRoute::push`, `dispatch_netwo
 telling stands inside the decision and nothing of the first row moves.
 
 The estimate was 1,200 B less, to about 3,300: this step alone does not bring the chain under the
-compared library's peak. Measured, the entities' peak of the session that listens is 4,072 **M**
+compared library's peak. Measured, the entities' peak of the session that listens is 3,816 **M**
 (4,536), and the chain under it is no longer the telling but what the session hears, which is not
 this step's. The rest of the telling is LC-9's and `tell_owing`'s own frame, 432 B **M**.
 
