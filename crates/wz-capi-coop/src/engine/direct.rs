@@ -19195,6 +19195,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         feature = "std",
+        feature = "app-transport",
         feature = "push",
         feature = "listen",
         feature = "query",
