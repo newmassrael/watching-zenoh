@@ -1406,6 +1406,37 @@ impl<'c> NodeHlcRef<'c> {
         }
     }
 
+    /// Give `word`, a time the caller read off a clock that keeps no order, as this clock's own next
+    /// stamp: `word` as it is when it is past every stamp the clock gave and every time it
+    /// absorbed, else the last of them plus one. The source is not read. `None` for a node that
+    /// holds no clock, and for a clock whose last stamp is the greatest word there is.
+    pub fn give_word(self, word: u64) -> Option<u64> {
+        #[cfg(feature = "time-hlc")]
+        {
+            let word = wz_session_core::ntp64::Ntp64::from_word(word);
+            Some(self.clock?.hlc.core().give(word)?.as_word())
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            let _ = word;
+            None
+        }
+    }
+
+    /// The last stamp this clock gave or time it absorbed, which its next stamp is past, or `None`
+    /// for a node that holds no clock and for a clock that has neither yet. The source is not
+    /// read.
+    pub fn last_word(self) -> Option<u64> {
+        #[cfg(feature = "time-hlc")]
+        {
+            Some(self.clock?.hlc.core().last()?.as_word())
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            None
+        }
+    }
+
     /// Absorb a remote time word into this node's clock, as upstream's crates do with
     /// `HLC::update_with_timestamp`: `Some(true)` when it is taken, `Some(false)` when it is more
     /// than [`Self::max_delta_word`] ahead of the clock's reading and is refused (the clock is then
