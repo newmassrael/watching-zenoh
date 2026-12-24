@@ -170,6 +170,9 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # `start_paused`; dev-only, so no `cargo build` of the demo carries it, and
 # it pulls no crate the lockfile does not already hold.
 tokio = { version = "1", features = ["test-util"] }
+# The simulated world two sessions on the cooperative engine meet in (`engine-coop`), with no
+# socket, thread or clock of the host.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["test-support"] }
 # The network a group test enters for itself (`enter_network`): the scout role's test needs a
 # multicast route, which a network of its own gives it wherever it runs.
 wz-codegen-build = { path = "../wz-codegen-build" }
@@ -1054,9 +1057,10 @@ profile = "release"
 name = "analyzer-peer"
 features = ["routing-peer", "adminspace-read"]
 
-# The integration tests as one executable (`scripts/lib/merge_tests.py`), named after the crate:
-# a run of several packages prints a test by its executable's name alone, which must say whose
-# test it is (`scripts/lib/test_sets.py`, `--check`).
+# The tests whose subject is the host itself, the demo run as a process of its own, as one
+# executable (`scripts/lib/merge_tests.py`) named after the crate: a run of several packages prints
+# a test by its executable's name alone, which must say whose test it is
+# (`scripts/lib/test_sets.py`, `--check`).
 [[test]]
-name = "wz_ap_demo_it"
-path = "tests/it/main.rs"
+name = "wz_ap_demo_system"
+path = "tests/system/main.rs"

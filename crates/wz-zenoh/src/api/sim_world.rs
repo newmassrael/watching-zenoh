@@ -115,7 +115,7 @@ fn drawing_from<T>(stream: u64, open: impl FnOnce() -> T) -> T {
 /// the world's seed, and any other the host's source. Either way it is drawn from through a shared
 /// reference, as the host's source alone is, so a session of the world holds its source as a
 /// program's session does.
-pub(crate) enum Entropy {
+pub enum Entropy {
     /// The host's source.
     Host,
     /// A splitmix64 stream, by its state.

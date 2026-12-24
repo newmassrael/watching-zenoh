@@ -899,8 +899,8 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     let _advanced_subscriber = declare
         .advanced_subscriber_keyexpr
         .as_deref()
-        .and_then(
-            |filter| match declare_advanced_subscriber(&session, filter, &advanced_asked) {
+        .and_then(|filter| {
+            match declare_advanced_subscriber(&session, filter, &advanced_asked, log_line) {
                 Ok(held) => Some(held),
                 Err(e) => {
                     log::warn!(
@@ -909,8 +909,8 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
                     );
                     None
                 }
-            },
-        );
+            }
+        });
     #[cfg(not(feature = "advanced"))]
     if let Some(filter) = declare.advanced_subscriber_keyexpr.as_deref() {
         log::warn!(
@@ -1470,12 +1470,13 @@ async fn publish(session: Arc<Session>, spec: PublisherSpec, long_lived: bool) {
 
 /// The advanced subscriber `--advanced-subscribe` asks, by zenoh-ext over the session, with the
 /// history the tokio run always asks for and the recovery trigger `asked` names, and the
-/// listener of its misses; the listener is let go before the subscriber.
+/// listener of its misses; the listener is let go before the subscriber. Its lines go to `say`.
 #[cfg(feature = "advanced")]
 fn declare_advanced_subscriber(
     session: &Session,
     filter: &str,
     asked: &SubscriberAsked,
+    say: impl Fn(&str) + Clone + Send + Sync + 'static,
 ) -> Result<
     (
         wz::zenoh_family::zenoh_ext::SampleMissListener<()>,
@@ -1491,33 +1492,31 @@ fn declare_advanced_subscriber(
     if let Some(recovery) = coop_recovery(asked) {
         builder = builder.recovery(recovery);
     }
-    let on_sample = filter.to_owned();
+    let (on_sample, says) = (filter.to_owned(), say.clone());
     let subscriber = builder
         .callback(move |sample: zenoh::sample::Sample| {
             let payload = sample.payload().to_bytes();
-            log::info!(
-                "{}",
-                advanced_lines::sample(&on_sample, sample.key_expr(), &payload)
-            );
+            says(&advanced_lines::sample(
+                &on_sample,
+                sample.key_expr(),
+                &payload,
+            ));
         })
         .wait()
         .map_err(|e| e.to_string())?;
-    let on_miss = filter.to_owned();
+    let (on_miss, says) = (filter.to_owned(), say.clone());
     let misses = subscriber
         .sample_miss_listener()
-        .callback(move |miss: Miss| log::info!("{}", advanced_lines::miss(&on_miss, miss.nb())))
+        .callback(move |miss: Miss| says(&advanced_lines::miss(&on_miss, miss.nb())))
         .wait()
         .map_err(|e| e.to_string())?;
     // zenoh-ext refuses a subscriber whose heartbeat it could not subscribe, so one that stands
     // has the channel its recovery asked for.
-    log::info!(
-        "{}",
-        advanced_lines::subscriber_declared(
-            filter,
-            asked,
-            asked.recovery && asked.recovery_heartbeat
-        )
-    );
+    say(&advanced_lines::subscriber_declared(
+        filter,
+        asked,
+        asked.recovery && asked.recovery_heartbeat,
+    ));
     Ok((misses, subscriber))
 }
 
@@ -1579,6 +1578,12 @@ fn declare_advanced_publisher(
         .map_err(|e| e.to_string())
 }
 
+/// A line of the run's log.
+#[cfg(feature = "advanced")]
+fn log_line(line: &str) {
+    log::info!("{line}");
+}
+
 /// Declare the advanced publisher of `spec` once the session reaches a node, put its burst into
 /// the cache, and hold it until the run ends: the cache is what a subscriber that joins after the
 /// burst asks.
@@ -1592,7 +1597,7 @@ async fn advanced_publish(session: Arc<Session>, spec: AdvancedPublishSpec) {
         );
         return;
     }
-    let publisher = match declare_advanced_publisher(&session, &spec) {
+    let publisher = match publish_burst(&session, &spec, log_line).await {
         Ok(publisher) => publisher,
         Err(e) => {
             log::warn!(
@@ -1602,18 +1607,29 @@ async fn advanced_publish(session: Arc<Session>, spec: AdvancedPublishSpec) {
             return;
         }
     };
-    log::info!("{}", advanced_lines::publisher_declared(&spec));
+    std::future::pending::<()>().await;
+    drop(publisher);
+}
+
+/// The advanced publisher of `spec`, once its burst is in its cache. Its lines go to `say`.
+#[cfg(feature = "advanced")]
+async fn publish_burst(
+    session: &Session,
+    spec: &AdvancedPublishSpec,
+    say: impl Fn(&str),
+) -> Result<wz::zenoh_family::zenoh_ext::AdvancedPublisher<'static>, String> {
+    let publisher = declare_advanced_publisher(session, spec)?;
+    say(&advanced_lines::publisher_declared(spec));
     for idx in 0..spec.count {
-        let payload = advanced_lines::burst_payload(&spec, idx);
+        let payload = advanced_lines::burst_payload(spec, idx);
         match publisher.put(payload.as_bytes()).wait() {
-            Ok(()) => log::info!("{}", advanced_lines::put(&spec, &payload)),
+            Ok(()) => say(&advanced_lines::put(spec, &payload)),
             Err(e) => log::warn!("wz-ap-demo: ADVANCED PUT failed: {e}"),
         }
         tokio::time::sleep(Duration::from_millis(spec.interval_ms)).await;
     }
-    log::info!("{}", advanced_lines::burst_complete(&spec));
-    std::future::pending::<()>().await;
-    drop(publisher);
+    say(&advanced_lines::burst_complete(spec));
+    Ok(publisher)
 }
 
 /// Logs the end of a get's replies, its line where it has one, when the session lets the get's
@@ -2740,113 +2756,198 @@ mod tests {
         assert_eq!(query_attachment(Some(&pairs)), None);
     }
 
-    /// A peer listening on the loopback, and a client dialling it, as the run opens each.
-    fn listener_and_dialler() -> (Session, Session) {
-        let listener = zenoh::open(
-            config_of(
-                Endpoints::Listen("tcp/127.0.0.1:0"),
+    /// What two sessions of a run do once they reached each other, asked in a simulated world: no
+    /// socket and no clock of the host's. A build of the full preset runs the tokio engine, and
+    /// has no world.
+    #[cfg(not(feature = "preset-ap-full"))]
+    mod met {
+        use super::*;
+        #[cfg(feature = "advanced")]
+        use std::cell::RefCell;
+        use wz_runtime_tokio_test_support::seeds::each_seed;
+        use zenoh::test_support::{Node, World};
+
+        /// A listening peer of the run and a client that dialled it, each opened from the
+        /// configuration the run makes, once they reached each other.
+        fn listener_and_dialler(world: &Arc<World>) -> [Node; 2] {
+            let locator = World::locator(0);
+            let connect = [locator.clone()];
+            [
+                (Endpoints::Listen(&locator), 0x31),
+                (Endpoints::Connect(&connect), 0x32),
+            ]
+            .map(|(endpoints, zid)| opened(world, endpoints, zid))
+        }
+
+        /// The run's session at `endpoints`, once `world` has nothing left to do.
+        fn opened(world: &Arc<World>, endpoints: Endpoints<'_>, zid: u8) -> Node {
+            let config = config_of(
+                endpoints,
                 RoleAsks::default(),
                 None,
                 ConnectPhase::default(),
-                &[0x31],
+                &[zid],
                 &TransportTuning::default(),
                 None,
             )
-            .expect("configures"),
-        )
-        .wait()
-        .expect("the listener opens");
-        let locator = listener
-            .info()
-            .locators()
-            .wait()
-            .iter()
-            .map(ToString::to_string)
-            .find(|locator| locator.starts_with("tcp/127.0.0.1:"))
-            .expect("the port the host chose");
-        let connect = [locator];
-        let dialler = zenoh::open(
-            config_of(
-                Endpoints::Connect(&connect),
-                RoleAsks::default(),
-                None,
-                ConnectPhase::default(),
-                &[0x32],
-                &TransportTuning::default(),
-                None,
-            )
-            .expect("configures"),
-        )
-        .wait()
-        .expect("the dialler opens");
-        (listener, dialler)
-    }
-
-    /// Wait until `ready` answers, or the reach timeout runs out.
-    fn within_reach<T>(mut ready: impl FnMut() -> Option<T>) -> Option<T> {
-        let deadline = Instant::now() + REACH_TIMEOUT;
-        loop {
-            if let Some(answer) = ready() {
-                return Some(answer);
-            }
-            if Instant::now() > deadline {
-                return None;
-            }
-            std::thread::sleep(WATCH_PERIOD);
+            .expect("configures");
+            let node = world.open(config).expect("opens");
+            world.turns_to_rest();
+            node
         }
-    }
 
-    /// A token the dialler declares reaches the listener's liveliness subscriber as a Put, which
-    /// arms the late subscriber with the token's key. Turned red by a token or a subscriber
-    /// declared on another key, or a subscriber whose Put does not reach its trigger.
-    #[test]
-    fn a_declared_token_reaches_a_liveliness_subscriber_and_arms_the_late_one() {
-        let (listener, dialler) = listener_and_dialler();
-        let (trigger, mut triggered) = tokio::sync::oneshot::channel();
-        let subscriber = declare_liveliness_subscriber(
-            &listener,
-            "demo/token/**",
-            false,
-            "0".to_owned(),
-            Some(LateTrigger::new("demo/late/**".to_owned(), trigger)),
-        )
-        .expect("declares");
-        let token = declare_token(&dialler, "demo/token/a").expect("declares");
-        assert_eq!(
-            within_reach(|| triggered.try_recv().ok()).as_deref(),
-            Some("demo/token/a")
-        );
-        drop((token, subscriber));
-        dialler.close().wait().expect("closes");
-        listener.close().wait().expect("closes");
-    }
-
-    /// The publisher the matching flags watch reads a subscriber of the other session as
-    /// matching, and the queriers they watch are declared with their listeners. Turned red by the
-    /// publisher declared on another key, or a listener the session refuses.
-    #[test]
-    fn the_watched_publisher_and_queriers_are_declared_and_read() {
-        let (listener, dialler) = listener_and_dialler();
-        let subscriber = declare_subscriber(&listener, "demo/matching/**").expect("declares");
-        let (watched, listening) =
-            declare_matching_publisher(&dialler, "demo/matching/a", true).expect("declares");
-        assert!(listening.is_some());
-        assert_eq!(
-            within_reach(|| watched
-                .matching_status()
-                .wait()
-                .ok()
-                .filter(|status| status.matching())
-                .map(|_| ())),
-            Some(())
-        );
-        for watched in [&PLAIN_QUERIER, &ALL_COMPLETE_QUERIER] {
-            let (_querier, listening) =
-                declare_matching_querier(&dialler, "demo/matching/a", watched).expect("declares");
-            assert!(listening.is_some(), "{}", watched.status);
+        /// A listener is at a node once a client dialled it, which is what its burst waits for.
+        #[test]
+        fn a_listener_reaches_a_node_once_it_is_dialled() {
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let locator = World::locator(0);
+                let listener = opened(&world, Endpoints::Listen(&locator), 0x31);
+                assert!(!reaches_a_node(&listener), "it stands alone");
+                let connect = [locator.clone()];
+                let _dialler = opened(&world, Endpoints::Connect(&connect), 0x32);
+                assert!(reaches_a_node(&listener));
+            });
         }
-        drop((listening, watched, subscriber));
-        dialler.close().wait().expect("closes");
-        listener.close().wait().expect("closes");
+
+        /// A publisher puts five samples into a cache three deep, and a client that opens after
+        /// the burst and asks for three samples of history prints exactly the three the cache
+        /// kept, the newest last: nothing but the cache can have delivered them. Turned red by a
+        /// `--cache-max` or a `--history-max` that does not reach zenoh-ext, or a subscriber that
+        /// asks no history.
+        #[cfg(feature = "advanced")]
+        #[test]
+        fn a_late_advanced_subscriber_is_given_the_cached_history() {
+            use std::sync::Mutex;
+
+            let spec = AdvancedPublishSpec {
+                keyexpr: "demo/adv/one".to_owned(),
+                value: "hi".to_owned(),
+                count: 5,
+                cache_max: Some(3),
+                interval_ms: 20,
+                heartbeat_ms: None,
+            };
+            let asked = SubscriberAsked {
+                history_max: Some(3),
+                history_max_age: None,
+                recovery: false,
+                recovery_heartbeat: false,
+                recovery_periodic_ms: None,
+            };
+            // The time between the puts of a burst is this runtime's, and stands still.
+            let burst_time = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .expect("a runtime of this thread");
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let [listener, _dialler] = listener_and_dialler(&world);
+                let said = RefCell::new(Vec::new());
+                let _publisher = burst_time
+                    .block_on(publish_burst(&listener, &spec, |line| {
+                        said.borrow_mut().push(line.to_owned());
+                    }))
+                    .expect("declares");
+                world.turns_to_rest();
+                let put = |idx| {
+                    format!(
+                        "wz-ap-demo: ADVANCED PUT keyexpr='demo/adv/one' payload='[   {idx}] hi'"
+                    )
+                };
+                let mut expected = vec![
+                    "wz-ap-demo: DECLARED ADVANCED PUBLISHER keyexpr='demo/adv/one' \
+                     cache_max=Some(3) count=5 heartbeat_ms=None"
+                        .to_owned(),
+                ];
+                expected.extend((0..5).map(put));
+                expected.push(
+                    "wz-ap-demo: ADVANCED BURST COMPLETE keyexpr='demo/adv/one' count=5; cache \
+                     now serving"
+                        .to_owned(),
+                );
+                assert_eq!(*said.borrow(), expected);
+
+                let connect = [World::locator(0)];
+                let late = opened(&world, Endpoints::Connect(&connect), 0x33);
+                let heard = Arc::new(Mutex::new(Vec::new()));
+                let hears = Arc::clone(&heard);
+                let _held =
+                    declare_advanced_subscriber(&late, "demo/adv/one", &asked, move |line| {
+                        hears
+                            .lock()
+                            .expect("no line was half said")
+                            .push(line.to_owned());
+                    })
+                    .expect("declares");
+                world.turns_to_rest();
+                let sample = |idx| {
+                    format!(
+                        "wz-ap-demo: ADVANCED SAMPLE filter='demo/adv/one' \
+                         keyexpr='demo/adv/one' payload='[   {idx}] hi'"
+                    )
+                };
+                let mut expected = vec![
+                    "wz-ap-demo: DECLARED ADVANCED SUBSCRIBER keyexpr='demo/adv/one' \
+                     history_max=Some(3) history_max_age=None recovery=false \
+                     recovery_heartbeat=false recovery_periodic_ms=None \
+                     heartbeat_channel_live=false"
+                        .to_owned(),
+                ];
+                expected.extend((2..5).map(sample));
+                assert_eq!(*heard.lock().expect("no line was half said"), expected);
+            });
+        }
+
+        /// A token the dialler declares reaches the listener's liveliness subscriber as a Put,
+        /// which arms the late subscriber with the token's key. Turned red by a token or a
+        /// subscriber declared on another key, or a subscriber whose Put does not reach its
+        /// trigger.
+        #[test]
+        fn a_declared_token_reaches_a_liveliness_subscriber_and_arms_the_late_one() {
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let [listener, dialler] = listener_and_dialler(&world);
+                let (trigger, mut triggered) = tokio::sync::oneshot::channel();
+                let _subscriber = declare_liveliness_subscriber(
+                    &listener,
+                    "demo/token/**",
+                    false,
+                    "0".to_owned(),
+                    Some(LateTrigger::new("demo/late/**".to_owned(), trigger)),
+                )
+                .expect("declares");
+                let _token = declare_token(&dialler, "demo/token/a").expect("declares");
+                world.turns_to_rest();
+                assert_eq!(triggered.try_recv().as_deref(), Ok("demo/token/a"));
+            });
+        }
+
+        /// The publisher the matching flags watch reads a subscriber of the other session as
+        /// matching, and the queriers they watch are declared with their listeners. Turned red
+        /// by the publisher declared on another key, or a listener the session refuses.
+        #[test]
+        fn the_watched_publisher_and_queriers_are_declared_and_read() {
+            each_seed(|seed| {
+                let world = World::seeded(seed);
+                let [listener, dialler] = listener_and_dialler(&world);
+                let _subscriber =
+                    declare_subscriber(&listener, "demo/matching/**").expect("declares");
+                let (watched, listening) =
+                    declare_matching_publisher(&dialler, "demo/matching/a", true)
+                        .expect("declares");
+                assert!(listening.is_some());
+                world.turns_to_rest();
+                let status = watched.matching_status().wait().expect("reads");
+                assert!(status.matching());
+                for watched in [&PLAIN_QUERIER, &ALL_COMPLETE_QUERIER] {
+                    let (_querier, listening) =
+                        declare_matching_querier(&dialler, "demo/matching/a", watched)
+                            .expect("declares");
+                    assert!(listening.is_some(), "{}", watched.status);
+                }
+            });
+        }
     }
 }

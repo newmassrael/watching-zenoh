@@ -31,14 +31,14 @@ use crate::args::ScoutSocketArgs;
 use crate::coop_demo::{json_list, json_text};
 use crate::sessions::{Mode, SessionLink, SessionSpec};
 use crate::sessions_driver::DriverEntry;
-use crate::sessions_run::{stopped, SessionEnd};
+use crate::sessions_run::{stopped, SessionEnd, SessionLines};
 
 /// How often a session looks at the nodes it reaches.
 const WATCH_PERIOD: Duration = Duration::from_millis(100);
 
 /// The link a session of this run holds.
 #[derive(Debug, Clone, Copy)]
-enum Link<'a> {
+pub(crate) enum Link<'a> {
     /// Dial these endpoints, once, and hold the first that answers.
     Dials(&'a [String]),
     /// Listen on this endpoint, holding at most so many sessions.
@@ -71,7 +71,7 @@ impl<'a> Link<'a> {
 /// nobody, and answering the Scouts of the group `scouting` names when it is to be found. A
 /// dialling session tries once and fails when no endpoint answers, as the tokio run's does,
 /// whatever its mode's default would retry.
-fn config_of(
+pub(crate) fn config_of(
     link: Link<'_>,
     mode: Mode,
     zid: &str,
@@ -156,22 +156,22 @@ pub(crate) async fn run_session(
     zid: SessionZid,
     stop: watch::Receiver<bool>,
 ) -> SessionEnd {
-    let name = spec.name.clone();
-    let end = serve_session(&spec, zid, stop).await;
+    let lines = SessionLines::on_stderr(&spec.name);
+    let end = serve_session(&lines, &spec, zid, stop).await;
     if end == SessionEnd::Closed {
-        eprintln!("wz-ap-demo session {name}: closed");
+        lines.say("closed");
     }
     end
 }
 
 async fn serve_session(
+    lines: &SessionLines,
     spec: &SessionSpec,
     zid: SessionZid,
     mut stop: watch::Receiver<bool>,
 ) -> SessionEnd {
-    let name = spec.name.as_str();
     let failed = |why: &str| {
-        eprintln!("wz-ap-demo session {name}: failed: {why}");
+        lines.say(&format!("failed: {why}"));
         SessionEnd::Failed
     };
     let link = match Link::of(&spec.link) {
@@ -201,14 +201,14 @@ async fn serve_session(
     // What the session's Hello names: the ports it listens on, none for one that dials.
     let advertised = match link {
         Link::Dials(endpoints) => {
-            eprintln!(
-                "wz-ap-demo session {name}: READY {mode} unicast connected to {} peer {}",
+            lines.say(&format!(
+                "READY {mode} unicast connected to {} peer {}",
                 endpoints.join(" "),
                 nodes(&session)
                     .into_iter()
                     .next()
                     .unwrap_or_else(|| "unknown".to_owned())
-            );
+            ));
             Vec::new()
         }
         Link::Listens { endpoint, .. } => {
@@ -219,22 +219,22 @@ async fn serve_session(
                 .iter()
                 .map(ToString::to_string)
                 .collect();
-            eprintln!(
-                "wz-ap-demo session {name}: READY {mode} unicast listening on {}",
+            lines.say(&format!(
+                "READY {mode} unicast listening on {}",
                 listening_on(&locators, endpoint)
-            );
+            ));
             locators
         }
     };
     // The open bound and joined the group, and fails when the host refuses its socket, so a Scout
     // sent from here on is answered.
     if spec.scouting.is_some() {
-        eprintln!(
-            "wz-ap-demo session {name}: SCOUT RESPONDER answering as {mode} advertising {advertised:?}"
-        );
+        lines.say(&format!(
+            "SCOUT RESPONDER answering as {mode} advertising {advertised:?}"
+        ));
     }
     let end = watch_nodes(
-        name,
+        lines,
         &session,
         &spec.driver,
         matches!(link, Link::Dials(_)),
@@ -247,8 +247,8 @@ async fn serve_session(
         .await
     {
         Ok(Ok(())) => {}
-        Ok(Err(why)) => eprintln!("wz-ap-demo session {name}: close: {why}"),
-        Err(lost) => eprintln!("wz-ap-demo session {name}: close did not finish: {lost}"),
+        Ok(Err(why)) => lines.say(&format!("close: {why}")),
+        Err(lost) => lines.say(&format!("close did not finish: {lost}")),
     }
     end
 }
@@ -256,14 +256,14 @@ async fn serve_session(
 /// Play the driver on `session` and follow the nodes it reaches: a dialling session ends once
 /// the node it reached is gone, a listening one says each node that arrives and leaves, until
 /// the process is told to stop.
-async fn watch_nodes(
-    name: &str,
+pub(crate) async fn watch_nodes(
+    lines: &SessionLines,
     session: &Session,
     driver: &[DriverEntry],
     dials: bool,
     mut stop: watch::Receiver<bool>,
 ) -> SessionEnd {
-    let roles = crate::sessions_driver::start(name, session, driver);
+    let roles = crate::sessions_driver::start(lines, session, driver);
     let mut known = BTreeSet::new();
     let mut watch = tokio::time::interval(WATCH_PERIOD);
     let end = loop {
@@ -273,15 +273,15 @@ async fn watch_nodes(
                 let now = nodes(session);
                 if dials {
                     if now.is_empty() && !known.is_empty() {
-                        eprintln!("wz-ap-demo session {name}: ended (the node it reached is gone)");
+                        lines.say("ended (the node it reached is gone)");
                         break SessionEnd::Ended;
                     }
                 } else {
                     for zid in now.difference(&known) {
-                        eprintln!("wz-ap-demo session {name}: accepted {zid}");
+                        lines.say(&format!("accepted {zid}"));
                     }
                     for zid in known.difference(&now) {
-                        eprintln!("wz-ap-demo session {name}: accepted {zid} ended (it is gone)");
+                        lines.say(&format!("accepted {zid} ended (it is gone)"));
                     }
                 }
                 known = now;
@@ -290,7 +290,7 @@ async fn watch_nodes(
     };
     if !dials && end == SessionEnd::Closed {
         for zid in &known {
-            eprintln!("wz-ap-demo session {name}: accepted {zid} closed");
+            lines.say(&format!("accepted {zid} closed"));
         }
     }
     // A role holds a clone of the session: end every one before the session closes.
@@ -431,49 +431,39 @@ mod tests {
     /// done whatever the node; a session alone is neither, and one whose client closed is not
     /// Established again. Turned red by either read off the routers and the peers alone, which
     /// leave a client out.
+    #[cfg(not(feature = "preset-ap-full"))]
     #[test]
     fn a_listening_peer_reached_by_a_client_alone_is_established() {
         use crate::sessions_driver::port::DriverSession;
-        use std::time::Instant;
-        fn within(what: &str, holds: impl Fn() -> bool) {
-            // Past a lease, so a face let go by its lease rather than by the close still counts.
-            let until = Instant::now() + Duration::from_secs(20);
-            while !holds() {
-                assert!(Instant::now() < until, "{what}");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-        let open = |config: Config| zenoh::open(config).wait().expect("opens");
-        let listens = Link::Listens {
-            endpoint: "tcp/127.0.0.1:0",
-            max_sessions: 1,
-        };
-        let listener = open(config_of(listens, Mode::Peer, "e5a1", None).expect("configures"));
-        assert!(!listener.is_established(), "a session alone has no node");
-        assert!(nodes(&listener).is_empty());
-        let endpoints: Vec<String> = listener
-            .info()
-            .locators()
-            .wait()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert!(!endpoints.is_empty(), "the listener names the port it got");
-        let client = open(
-            config_of(Link::Dials(&endpoints), Mode::Client, "e5a2", None).expect("configures"),
-        );
-        within(
-            "the listener reached by a client alone is Established",
-            || listener.is_established(),
-        );
-        assert_eq!(nodes(&listener), BTreeSet::from(["e5a2".to_owned()]));
-        assert!(client.is_established(), "the client reached the listener");
-        client.close().wait().expect("closes");
-        within(
-            "the listener whose client closed is not Established",
-            || !listener.is_established(),
-        );
-        listener.close().wait().expect("closes");
+        use zenoh::test_support::World;
+        wz_runtime_tokio_test_support::seeds::each_seed(|seed| {
+            let world = World::seeded(seed);
+            let endpoint = World::locator(0);
+            let open = |link: Link<'_>, mode: Mode, zid: &str| {
+                let config = config_of(link, mode, zid, None).expect("configures");
+                world.open(config).expect("opens")
+            };
+            let listens = Link::Listens {
+                endpoint: &endpoint,
+                max_sessions: 1,
+            };
+            let listener = open(listens, Mode::Peer, "e5a1");
+            world.turns_to_rest();
+            assert!(!listener.is_established(), "a session alone has no node");
+            assert!(nodes(&listener).is_empty());
+            let client = open(
+                Link::Dials(std::slice::from_ref(&endpoint)),
+                Mode::Client,
+                "e5a2",
+            );
+            world.turns_to_rest();
+            assert!(listener.is_established());
+            assert_eq!(nodes(&listener), BTreeSet::from(["e5a2".to_owned()]));
+            assert!(client.is_established(), "the client reached the listener");
+            drop(client);
+            world.turns_to_rest();
+            assert!(!listener.is_established(), "the client closed");
+        });
     }
 
     /// A group is no link this run holds. Turned red by a group session reaching the open.
