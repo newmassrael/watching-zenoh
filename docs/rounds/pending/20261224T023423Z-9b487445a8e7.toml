@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Each repeated Push asked the receive pool which cell its payload lay in and wrote the answer into the sample, though a callback that keeps nothing never reads it. The sample names the pool now, once for a stretch, and the cell is found by the reader that keeps the payload, from where the payload lies. A payload cell is one word: the pool's own table, or the head of a buffer.
+'''
+changes = '''
+- wz-session-core byte_cells.rs: a payload cell names a counted table or a buffer's head in one word, and the shared head is found by one body where it is asked
+- wz-capi-coop engine.rs, push/receive.rs, push/repeats.rs: a stretch names its pool once; payload_cell_in and FaceWires::payload_cell are deleted, and the cell written for each sample
+- wz-capi-pico bytes.rs, pubsub.rs: a lent payload finds its buffer when it is cloned or kept, copies where the pool has no buffer left to lend on, and an empty one names none
+'''
+verification = '''
+- wz-capi-coop push_runs by name, without default features and with push-runs: 11 passed, 0 failed, rc 0
+- wz-capi-pico a_kept_sample by name: 5 passed, 0 failed, rc 0
+- wz-session-core byte_cells by name, on the step's own commit: 24 passed, 0 failed, rc 0
+- Clippy with warnings denied, all targets: wz-capi-coop with all features and wz-capi-pico in its default form, rc 0; wz-session-core with all features on the step's own commit, rc 0
+- The size register's check and the static gates on the tip: rc 0; the entity holders' verdict is 1 there as it is on main
+- Tests and clippy ran on the tip before its last merge and commit, which move documents and register rows alone
+- Not run: the whole test suites, a build of the pushes-apart form, and a mutation that shows shared_head's answer for a buffer still held red
+'''
+carry = '''
+- Measured on one batch, a repeated Push pays 31 instructions less at 8 and 64 B and 33 less at 1,024 B, where 65 to 75 were estimated: 3,666, 3,688 and 3,946 a receive against zenoh-pico's 3,669, 3,669 and 3,678
+- The 3 to spare at 8 B are no win: the replacement of the receive is finished with 60 to spare at 8 and 64 B
+- A receive the hand of repeats does not take still loses, at 5,037 instructions against 3,669 at 8 B; the steps after this one serve it
+- The images grow by pdef 1,040 B, api 1,024 B and ship 1,100 B with the marked turn below this step, and nostd falls by 112 B; of api's growth 64 B are this step's
+'''
