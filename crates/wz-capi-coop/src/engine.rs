@@ -4919,7 +4919,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     #[inline(never)]
     fn let_go_moved(core: &EngineState<L, C, Abi>, lock: &Session<L, C, Abi>) {
         let inputs = Self::let_go_inputs(core);
-        core.leave_verdicts_at(inputs.verdicts, lock.published());
+        core.publish_verdicts_at(inputs.verdicts, lock.published());
         #[cfg(any(feature = "listen", feature = "group"))]
         lock.due.leave(core);
         core.engine.let_go_at.set(Some(inputs));
@@ -12783,12 +12783,9 @@ trait Declarations<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engine
     /// that read them already publishes without reading them again (`CoreGuard::letting_go`).
     fn publish_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
-    /// [`Self::publish_verdicts_at`] for a let-go: a session that keeps no write filter and has no
-    /// word of a gone one published has none to judge, so the inputs alone are kept.
-    fn leave_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
-
     /// [`Self::publish_verdicts_at`] where the verdicts stand at other inputs: every filter's
-    /// verdict judged and written, and the inputs kept as what they stand at.
+    /// verdict judged and written, and the inputs kept as what they stand at. A session that keeps no
+    /// write filter and has no word of a gone one published has none to judge.
     fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>);
 
     /// Install the session's gate ([`Self::key_gate`]) on its tables, where a peer's message, a
@@ -12974,15 +12971,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         }
     }
 
-    #[inline(always)]
-    fn leave_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
-        if tables(&self.app).keeps_no_write_filter() && published.verdicts.none_written() {
-            self.engine.verdicts_at.set(Some(inputs));
-        } else {
-            self.publish_verdicts_at(inputs, published);
-        }
-    }
-
     #[inline(never)]
     fn write_verdicts_at(&self, inputs: VerdictInputs, published: Published<'_>) {
         self.engine.verdicts_at.set(Some(inputs));
@@ -13000,6 +12988,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dec
         // the session is as the last hold left it, which the take's type holds (`deciding::Fresh`).
         #[cfg(all(feature = "push", not(wz_prepared_puts)))]
         let forget = self.engine.plans_at.replace(Some(inputs.plans)) != Some(inputs.plans);
+        if tables.keeps_no_write_filter() && published.verdicts.none_written() {
+            return;
+        }
         // What the faces' peers declare reaches the router and not the session once the router
         // speaks for it: the router routes each write by its own tables, and no filter holds
         // anything back. Under `write-filter-scope = off` the deployment's peers declare nothing.

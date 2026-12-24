@@ -4468,7 +4468,7 @@ fn a_growing_sessions_step_leaves_a_best_effort_chain_open() {
 /// session's last filter with it, and a let-go that finds no filter and no word keeps what the
 /// verdicts stand at as one that writes them does. Turned red by a let-go that leaves the
 /// verdicts because no filter stands while a gone one's word is still published
-/// (`Declarations::leave_verdicts_at`), or that leaves what they stand at as it was.
+/// (`Declarations::write_verdicts_at`), or that leaves what they stand at as it was.
 #[test]
 #[cfg(feature = "push")]
 fn the_last_write_filters_word_goes_with_it() {
