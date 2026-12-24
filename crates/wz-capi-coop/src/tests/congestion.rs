@@ -139,7 +139,7 @@ fn rooms(answers: &Answers) -> Box<LinkRooms<Answers>> {
     unsafe {
         LinkRooms::init_at(
             NonNull::from(&mut *place).cast::<LinkRooms<Answers>>(),
-            answers.clone(),
+            || answers.clone(),
             places,
         );
         place.assume_init()
