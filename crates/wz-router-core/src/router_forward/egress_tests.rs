@@ -8,7 +8,7 @@
 //! by what the driver answers and by a clock the test moves, and none by a socket or a sleep.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use wz_host_sync::model::{check, scope, switch_point};
+use wz_host_sync::model::{check, check_with, scope, switch_point, Search};
 use wz_host_sync::{Condvar, Mutex};
 
 use super::egress::{message_cost, EgressBudget};
@@ -1368,10 +1368,16 @@ fn a_request_and_a_response_are_probed_and_come_back_whole_when_there_is_no_room
 /// A message larger than the whole budget of a destination is held, alone: a queue that refused it
 /// could never send it. It gates the face that sent it all the same, and when there is room it is
 /// offered the link, which takes it as a chain of fragments, or, in a build without them, refuses
-/// it as larger than a batch; either way the destination is drained and the face is read again.
+/// it as larger than a batch; either way the destination is drained and the face is read again. The
+/// thread that sends the chain is waited for, and in which order it runs beside this one is no
+/// question here, so neither is made to give way.
 #[test]
 fn a_message_larger_than_a_destinations_whole_budget_is_held_alone_and_gates_its_face() {
-    check(|| {
+    let none_gives_way = Search {
+        preemptions: 0,
+        ..Search::default()
+    };
+    check_with(none_gives_way, || {
         let rig = Rig::new(true);
         let size = EgressBudget::DEFAULT_PER_DESTINATION_BYTES + 1;
         forward_frame(&rig.fwd, SOURCE, vec![blocking_put(&vec![0xAB; size])]);

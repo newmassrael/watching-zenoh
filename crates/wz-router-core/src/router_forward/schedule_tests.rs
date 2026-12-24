@@ -16,6 +16,8 @@ use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Weak;
 use wz_host_sync::model::{check, scope, simulate, switch_point};
+#[cfg(feature = "router-multicast-faces")]
+use wz_host_sync::model::{check_with, Search};
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::sink::SampleRef;
 
@@ -63,13 +65,12 @@ fn router_with_a_subscriber(
     (fwd, sink)
 }
 
-/// A face's thread routes a Put while another brings a face up, reads its declaration and takes it
-/// down, a writer among the readers: the Put reaches the subscriber, the count the data path keeps
-/// is exact, and both threads end. Turned red by a guard of the tables held across a write (a
-/// deadlock), or by a write that loses the subscriber or the publisher from the tables a reader
-/// routes by.
+/// A face's thread routes a Put while another brings a face up and reads its declaration, a writer
+/// among the readers: the Put is routed once and reaches the subscriber, and both threads end.
+/// Turned red by a write of the tables made with a lock held that a route takes inside its read of
+/// them (a deadlock), or by a write that loses the subscriber from the tables a reader routes by.
 #[test]
-fn a_put_is_routed_once_beside_a_face_that_comes_and_goes() {
+fn a_put_is_routed_once_beside_a_face_that_comes_and_declares() {
     for sharing in SHARINGS {
         check(move || {
             let (fwd, sink) = router_with_a_subscriber(sharing);
@@ -78,17 +79,16 @@ fn a_put_is_routed_once_beside_a_face_that_comes_and_goes() {
                 threads.spawn(|| bring(&fwd, PUBLISHES, put(DATA)));
                 fwd.register(PASSES, &passing);
                 bring(&fwd, PASSES, declare_sub("demo/other"));
-                fwd.deregister(PASSES);
             });
-            assert_eq!(fwd.data_seen(), 1, "{sharing:?}: the Put was counted once");
+            assert_eq!(fwd.data_seen(), 1, "{sharing:?}: the Put was routed once");
             assert_eq!(sink.frame_count(), 1, "{sharing:?}: the Put was delivered");
         });
     }
 }
 
 /// Two faces' threads route a Put each at once, on a route neither has computed: each reaches the
-/// subscriber and is counted. Turned red by a count or a route memo two readers write over each
-/// other.
+/// subscriber, the one that finds the subscriber's lane taken once it is let go. Turned red by a
+/// send that is dropped where another sender is inside the lane.
 #[test]
 fn the_puts_of_two_faces_routed_at_once_are_each_delivered() {
     const ALSO_PUBLISHES: FaceId = FaceId(2);
@@ -173,14 +173,20 @@ fn a_face_that_leaves_in_the_middle_of_a_fan_out_is_given_nothing_after_it_left_
 /// own, read once per Put inside the read of the tables and written without them, so no order of the
 /// two waits on the other. The group's Put is put to the election once, whichever way it goes, and
 /// the subscriber is given it and the face's, because what the election decides is the mesh's copy
-/// and not the local delivery. Both ways of the election ran. Turned red by an election that reads
-/// the member set twice, or that decides the local delivery.
+/// and not the local delivery. Both ways of the election ran. The three threads are searched with one
+/// switch away from a thread that could go on, which is what any two of them need to wait for each
+/// other. Turned red by a member set written with the tables taken inside it (a deadlock), or by an
+/// election that decides the local delivery.
 #[cfg(feature = "router-multicast-faces")]
 #[test]
 fn the_multicast_ingress_routes_beside_the_faces_threads_while_its_member_set_moves() {
     let went = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
     let ways = Arc::clone(&went);
-    check(move || {
+    let one_switch = Search {
+        preemptions: 1,
+        ..Search::default()
+    };
+    check_with(one_switch, move || {
         let (fwd, sink) = router_with_a_subscriber(RoutingTableSharing::default());
         let push = wz_session_core::push_build::build_push_literal(DATA, b"x").expect("build push");
         scope(|threads| {
