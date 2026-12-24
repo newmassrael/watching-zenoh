@@ -13,7 +13,7 @@ use core::ffi::{c_char, c_void};
 
 use wz_capi_port::{HeldKey, KeyAsk, KeyHold, KeyNotHeld, SessionKeys, WireKey};
 use wz_session_core::keyexpr_canon::{
-    canonize_parts_as, is_canon, KeyexprCanonError, KeyexprDialect, PartsForm, PartsRefusal,
+    canon_text, canonize_parts_as, KeyexprCanonError, KeyexprDialect, PartsForm, PartsRefusal,
 };
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
 use wz_session_core::policy::KeyexprCanonicalOnly;
@@ -734,7 +734,7 @@ fn too_deep(form: &[u8]) -> bool {
 /// The one body of every door that makes a key of a caller's text (the view and owned
 /// constructors, checked, unchecked and canonizing) or canonizes the text where it lies,
 /// as `flags` ([`how`]) says. Each such door is a call of it, so each step of the walk is reached
-/// from one place: the canon judgement ([`is_canon`]), the in-place canonizer and the
+/// from one place: the canon judgement ([`canon_text`]), the in-place canonizer and the
 /// canonizing store ([`key_make`]), where each door carried the copy it reached inlined.
 ///
 /// The doors' answers: `Z_ERR_NULL` for no object, no length or no text, and for a text an owned
@@ -778,14 +778,21 @@ unsafe fn key_from(
     } else {
         len
     };
-    let Some(read) = crate::abi::text_of(core::slice::from_raw_parts(text.cast::<u8>(), len))
-    else {
+    let bytes = core::slice::from_raw_parts(text.cast::<u8>(), len);
+    // A checked view's text is judged a key in canon form as it is read, once; an owned key's form
+    // is judged where the key is stored. A view is not held to the bound of a stored key.
+    let read = if has(how::CHECK) && !has(how::OWNED) {
+        canon_text(bytes)
+    } else {
+        crate::abi::text_of(bytes)
+    };
+    if read.is_none() {
         return if has(how::OWNED) {
             Z_ERR_NULL
         } else {
             Z_EINVAL
         };
-    };
+    }
     if has(how::OWNED) {
         // The text is the one part of a key with nothing on its left, so it is judged or
         // canonized, held to the bound and stored by the body the concatenation and the join use.
@@ -825,10 +832,6 @@ unsafe fn key_from(
             *text.add(written) = 0;
         }
         written
-    } else if has(how::CHECK) && !is_canon(read) {
-        // A view is not held to the bound of a stored key. A door that checks here makes a view:
-        // an owned key returned above.
-        return Z_EINVAL;
     } else {
         len
     };

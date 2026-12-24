@@ -201,28 +201,68 @@ pub enum CanonStop {
 /// alone (line 829, `commons/zenoh-keyexpr/src/key_expr/borrowed.rs` @
 /// `Some(&b'/') if matches!(bytes.get(i + 3), Some(b'*')) => {`).
 pub fn canon_status(text: &[u8]) -> Result<(), CanonStop> {
+    judge_text(text, &mut 0)
+}
+
+/// `text` as text where it is a key in canon form: what [`canon_status`] answers and what its
+/// being UTF-8 does, both read in the one walk of it. The walk reads every byte past ASCII, since
+/// what it passes unread is wild chunks and `/`, so a text it finds none in needs no second reading.
+pub fn canon_text(text: &[u8]) -> Option<&str> {
+    let mut read = 0;
+    judge_text(text, &mut read).ok()?;
+    if read.is_ascii() {
+        // SAFETY: no byte of the text is past ASCII, so it is UTF-8.
+        return Some(unsafe { core::str::from_utf8_unchecked(text) });
+    }
+    core::str::from_utf8(text).ok()
+}
+
+/// [`canon_status`]'s walk, each byte of a chunk read once, the bits of those of a chunk that is not
+/// a wild one joined into `read`.
+fn judge_text(text: &[u8], read: &mut u8) -> Result<(), CanonStop> {
+    let ends = |rest: &[u8]| matches!(rest, [] | [b'/', ..]);
     let mut after_double = false;
-    for chunk in text.split(|&byte| byte == b'/') {
-        match chunk {
-            [] => return Err(CanonStop::Refused(KeyexprCanonError::EmptyChunk)),
-            b"*" if after_double => return Err(CanonStop::SingleStarAfterDoubleStar),
-            b"**" if after_double => return Err(CanonStop::DoubleStarAfterDoubleStar),
-            b"**" => after_double = true,
-            b"*" => {}
-            b"$*" => return Err(CanonStop::LoneDollarStar),
-            _ => {
+    let mut rest = text;
+    loop {
+        let past = match rest {
+            [] | [b'/', ..] => return Err(CanonStop::Refused(KeyexprCanonError::EmptyChunk)),
+            [b'*', past @ ..] if ends(past) => {
+                if after_double {
+                    return Err(CanonStop::SingleStarAfterDoubleStar);
+                }
+                past
+            }
+            [b'*', b'*', past @ ..] if ends(past) => {
+                if after_double {
+                    return Err(CanonStop::DoubleStarAfterDoubleStar);
+                }
+                after_double = true;
+                past
+            }
+            [b'$', b'*', past @ ..] if ends(past) => return Err(CanonStop::LoneDollarStar),
+            chunk => {
                 let mut in_dollar = 0;
-                for &byte in chunk {
-                    in_dollar = pass::judge(in_dollar, byte).map_err(CanonStop::Refused)?;
+                let mut past = chunk;
+                while let [byte, next @ ..] = past {
+                    if *byte == b'/' {
+                        break;
+                    }
+                    *read |= *byte;
+                    in_dollar = pass::judge(in_dollar, *byte).map_err(CanonStop::Refused)?;
+                    past = next;
                 }
                 if in_dollar == 1 {
                     return Err(CanonStop::Refused(KeyexprCanonError::ContainsUnboundDollar));
                 }
                 after_double = false;
+                past
             }
+        };
+        match past {
+            [_, next @ ..] => rest = next,
+            [] => return Ok(()),
         }
     }
-    Ok(())
 }
 
 /// The canonical form of `input` written into `out` from its first byte, and its length: the
@@ -2274,6 +2314,67 @@ mod tests {
             writers_agree_on(&text);
         }
         walk_alphabet(writers_agree_on);
+    }
+
+    /// The status of a text's walk is the one each chunk judged apart gives, and a text is text in
+    /// canon form exactly where that status is `Ok` and its bytes are UTF-8: over every text of up
+    /// to five bytes of an alphabet holding each byte the grammar names, a two-byte character's
+    /// halves and a byte no UTF-8 text has. Turned red by a wild chunk told by its first bytes alone,
+    /// by a run of wild chunks kept open across a literal one, or by a byte past ASCII the walk
+    /// passes unread.
+    #[test]
+    fn a_text_is_judged_by_its_chunks_and_its_bytes_in_one_walk() {
+        fn by_chunks(text: &[u8]) -> Result<(), CanonStop> {
+            let mut after_double = false;
+            for chunk in text.split(|&byte| byte == b'/') {
+                match chunk {
+                    [] => return Err(CanonStop::Refused(KeyexprCanonError::EmptyChunk)),
+                    b"*" if after_double => return Err(CanonStop::SingleStarAfterDoubleStar),
+                    b"**" if after_double => return Err(CanonStop::DoubleStarAfterDoubleStar),
+                    b"**" => after_double = true,
+                    b"*" => {}
+                    b"$*" => return Err(CanonStop::LoneDollarStar),
+                    _ => {
+                        let in_dollar = chunk
+                            .iter()
+                            .try_fold(0, |in_dollar, &byte| pass::judge(in_dollar, byte))
+                            .map_err(CanonStop::Refused)?;
+                        if in_dollar == 1 {
+                            let unbound = KeyexprCanonError::ContainsUnboundDollar;
+                            return Err(CanonStop::Refused(unbound));
+                        }
+                        after_double = false;
+                    }
+                }
+            }
+            Ok(())
+        }
+        const BYTES: [u8; 8] = [b'a', b'/', b'*', b'$', b'#', 0xc3, 0xa9, 0xff];
+        let (mut canon, mut not_text) = (0_usize, 0_usize);
+        for len in 0..=5_u32 {
+            for nth in 0..BYTES.len().pow(len) {
+                let mut left = nth;
+                let mut text = std::vec::Vec::new();
+                for _ in 0..len {
+                    text.push(BYTES[left % BYTES.len()]);
+                    left /= BYTES.len();
+                }
+                let status = by_chunks(&text);
+                assert_eq!(canon_status(&text), status, "{text:x?}");
+                let utf8 = core::str::from_utf8(&text).ok();
+                assert_eq!(
+                    canon_text(&text),
+                    utf8.filter(|_| status.is_ok()),
+                    "{text:x?}"
+                );
+                canon += usize::from(status.is_ok());
+                not_text += usize::from(status.is_ok() && utf8.is_none());
+            }
+        }
+        assert!(
+            canon > not_text && not_text > 0,
+            "CONTROL: both kinds are met"
+        );
     }
 
     /// A text is judged its own canonical form exactly when the canonizer writes it back as it is,
