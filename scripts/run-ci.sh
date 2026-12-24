@@ -15039,14 +15039,11 @@ layer_c1k_cargo_test_scouting_static() {
         cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
     # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
     # `routing-peer`, so neither of the two legs above can reach it: the module
-    # and its test file are both `#[cfg]`'d out at `--features scouting-static`
+    # is `#[cfg]`'d out at `--features scouting-static`
     # alone, and a cfg'd-out test target exits 0 having selected NOTHING. The
     # guard counts are what make that visible rather than green.
     _runci_leg scouting-static -- _runci_guarded_test "C1k scouting_static" \
         cargo test -p wz-runtime-tokio --features scouting-static,routing-peer --lib scouting_static --quiet
-    wz_test_args wz-runtime-tokio static_peer_faces
-    _runci_leg static-peer-faces -- _runci_guarded_test "C1k static_peer_faces" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg build-session-core-nodefault.scouting-static -- \
         _c1k_cargo build -p wz-session-core --no-default-features --features scouting-static --quiet
     _runci_leg build-runtime-coop.scouting-static -- \
@@ -15151,25 +15148,18 @@ layer_c1o_keyexpr_gating_behavior() {
 # workspace run, and the FeatureDisabled NEG rides the C1j subsets (their
 # base omits transport-batching).
 #
-# R311ol: the `--features transport-fragmentation` wz-runtime-tokio run also
-# picks up the new `tests/udp_chaos_e2e.rs` (gated `#![cfg(all(
-# transport-fragmentation, transport-link-udp))]`, transport-link-udp is a
-# default feature) — the first LOSSY-link robustness e2e (P3.10 chaos): a
-# deterministically-dropped UDP fragment datagram aborts its reassembly chain
-# (the lossy Put is lost, ReassemblyDropped observed) and the SAME live session
-# reassembles a subsequent clean oversize Put byte-exact. Closes the gap where
-# the reassembly + RX-SN-gate RECOVERY path had only unit-test coverage, never
-# an end-to-end lossy real-socket run (every prior e2e ran over a clean link).
+# A fragment lost, doubled or overtaken on the link, and the messages after it, are
+# judged over the simulated world by wz-capi-coop's `tests::face_rejoin::`.
 # The clippy line below clippy-gates the transport-fragmentation test targets
-# (udp_chaos_e2e + udp_frag_e2e + layer3_reassembly_{tx,rx}); the C2 workspace
+# (layer3_reassembly_{tx,rx}); the C2 workspace
 # clippy resolves DEFAULT features only, so these transport-fragmentation-gated
 # files were rustc-checked by the test build above but never clippy-linted
 # (gate-skew, same shape the C1u/C1v lanes close for tls/ws).
 #
 # The four whole-crate runs pass with hundreds of unrelated cases even when
 # every fragmentation-gated target is empty: under `reassembly` alone
-# udp_chaos_e2e / udp_frag_e2e / layer3_reassembly_tx are 0-test targets (they
-# need transport-fragmentation). So the lane also runs its own subjects
+# layer3_reassembly_tx is a 0-test target (it needs
+# transport-fragmentation). So the lane also runs its own subjects
 # target-scoped.
 layer_c1l_reassembly() {
     _c1l_cargo() {
@@ -15184,10 +15174,6 @@ layer_c1l_reassembly() {
     _runci_leg layer3-reassembly-tx -- _runci_guarded_test "C1l layer3_reassembly_tx" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
     _runci_leg layer3-reassembly-rx-transport-fragmentation -- _runci_guarded_test "C1l layer3_reassembly_rx +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio udp_frag_e2e
-    _runci_leg udp-frag-e2e -- _runci_guarded_test "C1l udp_frag_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio udp_chaos_e2e
-    _runci_leg udp-chaos-e2e -- _runci_guarded_test "C1l udp_chaos_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     # R311y474 — the udp leg of the adminspace {src,dst} pairing proof. Only ONE
     # test selects here: the file's other four legs are gated on link features this
     # set does not arm, and each is guarded in ITS OWN transport lane (C1t serial,
