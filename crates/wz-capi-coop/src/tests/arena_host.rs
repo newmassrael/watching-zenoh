@@ -910,11 +910,11 @@ mod resident {
                 continue;
             };
             all += held.len();
-            // Words with less than a line between them are one run.
+            // Words beside one another are one run.
             let mut runs = std::vec![(*first, *first)];
             for at in &held {
                 match runs.last_mut() {
-                    Some(run) if at - run.1 <= 8 => run.1 = *at,
+                    Some(run) if at - run.1 <= 1 => run.1 = *at,
                     _ => runs.push((*at, *at)),
                 }
             }
