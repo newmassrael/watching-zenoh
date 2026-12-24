@@ -4,27 +4,34 @@
 //! What a face is at run time, apart from what the tables say about it.
 //!
 //! [`FaceRuntime`] is the state of a face that is not a version of the tables: the session behind
-//! it, the messages held for its link, the waker of its gate and the numbers of the declarations
-//! sent to it. The data path writes it under the read guard, each member under a lock of the
-//! face's own, and a face has one of each whichever version of the tables routed a message to it,
-//! so it is shared by every version that holds the face (`docs/router-table-snapshots.md`,
-//! section 3 (b)).
-
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+//! it, the messages held for its link, its marks, the numbers of the declarations sent to it, and
+//! what is fixed from when it registers. The data path writes it under the read guard, each member
+//! under a lock of the face's own, and a face has one of each whichever version of the tables
+//! routed a message to it, so it lies in a seat every version shares
+//! ([`face_seats`](super::face_seats); `docs/router-table-snapshots.md`, section 3 (b)).
 
 use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
 #[cfg(feature = "shared-key-ids")]
 use super::face_key_form::FaceKeyForm;
-use super::face_marks::FaceMarks;
 use super::Zid;
+use crate::face::FaceId;
 use crate::face_io::FaceIo;
+use crate::face_marks::FaceMark;
 use crate::router_engine::RouterEngine;
+use wz_session_core::extbound::Region;
 
-/// The state of one face that the data path writes, shared by every version of the tables that
-/// holds the face.
+/// What one face is while it is up: what a send to it reads, and what the data path writes of it.
 pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
+    /// The number the engine gave the face.
+    pub(super) id: FaceId,
+    /// The region the face was placed in as it registered, whose hat owns it. A later flood or
+    /// purge then reaches the net the face joined, whatever its handshake would say now.
+    pub(super) tier: Region,
+    /// The routing zid of the face's peer, of a client as of a node of a mesh, and `None` only
+    /// where the handshake carried none. Read of the session once, as the face registers: the
+    /// fan-outs hand it to their builders, and the session's own answer is behind its mutex.
+    pub(super) peer_zid: Option<Zid>,
     /// The session behind the face: every message routed to it is sent through this.
     pub(super) actions: F,
     /// The messages this face, as a DESTINATION, has not taken yet: held in order until its link
@@ -33,7 +40,7 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     pub(super) held: Queues<L>,
     /// What outlives a guard of the tables, and may outlive the face: its gate's wake, the chains
     /// being sent to it and the room its link told of.
-    pub(super) marks: Arc<FaceMarks<L::Wake>>,
+    pub(super) marks: FaceMark<L::Wake>,
     /// The ids this node gave the declarations it sent to the face, when the face keeps them by
     /// id ([`declaration_ids`](super::declaration_ids)).
     pub(super) declaration_ids: L::Lock<DeclarationIds>,
@@ -44,17 +51,12 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// How the peer's ids of the build's key table are read, as the face's link's handshake left
     /// it, read once as the face registers (`FaceIo::key_table_reading`).
     pub(super) key_table: wz_session_core::driver_loop::KeyTableReading,
-    /// Whether the face this runtime was made for has left the tables: set by `deregister`, and by
-    /// a `register` that replaces the face under its id, never cleared. A route that holds the
-    /// runtime outlives the version it was computed from, and reads this before it sends, so a
-    /// face that left is not sent to through a route kept from before it left.
-    closed: AtomicBool,
 }
 
 impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
-    /// The runtime of a face that has just registered: nothing held, no gate, no declaration
-    /// numbered yet, no chain being sent, open.
-    pub(super) fn new(actions: F) -> Self {
+    /// Face `id`, which has just registered in `tier`, in the seat whose marks are `marks`:
+    /// nothing held, no gate, no declaration numbered yet, no chain being sent.
+    pub(super) fn new(id: FaceId, tier: Region, actions: F, marks: FaceMark<L::Wake>) -> Self {
         let key_table = actions.key_table_reading();
         #[cfg(feature = "shared-key-ids")]
         let key_form = FaceKeyForm::of(
@@ -62,25 +64,17 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
             actions.peer_whatami_wire() == Some(wz_session_core::WhatAmI::Router.to_wire()),
         );
         Self {
+            id,
+            tier,
+            peer_zid: super::peer_zid_routing(&actions),
             actions,
             held: Queues::default(),
-            marks: Arc::new(FaceMarks::new(L::wake_new())),
+            marks,
             declaration_ids: L::mutex(DeclarationIds::default()),
             #[cfg(feature = "shared-key-ids")]
             key_form,
             key_table,
-            closed: AtomicBool::new(false),
         }
-    }
-
-    /// Mark the face gone: nothing is sent to it through a route that holds this runtime after.
-    pub(super) fn close(&self) {
-        self.closed.store(true, Ordering::Release);
-    }
-
-    /// Whether the face has left the tables ([`close`](Self::close)).
-    pub(super) fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::Acquire)
     }
 
     /// `msg` with its key named as this face is sent keys (`shared-key-ids`): by the dictionary
@@ -95,21 +89,3 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
     #[inline(always)]
     pub(super) fn name_keys(&self, _msg: &mut wz_session_core::network_message::NetworkMessage) {}
 }
-
-/// What a send to a face reads of it: its runtime and its peer's routing zid, both fixed for as
-/// long as the face is up. A send that reads nothing else takes this rather than the face's
-/// routing facts, so that a route that holds the face's runtime sends the way a lookup in the
-/// face table does, without the facts a version holds (the face's aliases among them).
-pub(super) struct SendFace<'a, F: FaceIo, L: RouterEngine> {
-    pub(super) runtime: &'a FaceRuntime<F, L>,
-    pub(super) peer_zid: Option<Zid>,
-}
-
-// Written out: a derive would ask `F: Copy`, and the face is only borrowed.
-impl<F: FaceIo, L: RouterEngine> Clone for SendFace<'_, F, L> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<F: FaceIo, L: RouterEngine> Copy for SendFace<'_, F, L> {}

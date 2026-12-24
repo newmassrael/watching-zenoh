@@ -42,7 +42,7 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// (step 3d) adds the LEAF regions' broker hats to the same map —
     /// `South { 0, Client }` and `Local` — reached through
     /// [`broker_hat`](FaceRouter::broker_hat).
-    pub(super) hats: RegionMap<Hat<F, L>>,
+    pub(super) hats: RegionMap<Hat<L>>,
     /// The mode this node runs as, which decides what each region's hat is
     /// ([`hat_kind`]) and so which regions are leaves, which are peers' and
     /// which are routers'. It is fixed at construction: the hats are built from
@@ -69,14 +69,10 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// for the measurement of how often a writer routes through its draft, which a test build turns
     /// it on for (`RouterForwarder::with_draft_route_memos`).
     pub(super) keeps_draft_routes: bool,
-    /// Held faces keyed by id, each carrying its send seam, its tier, and (once
-    /// its zid is known) its graph link. One id-keyed map across BOTH tiers
-    /// (the `RouterFaceState.tier` says which net), so the flood can scope to a
-    /// single net by filtering this map.
-    ///
-    /// Held by id and by tier in a [`FaceTable`], persistent, so a fan-out into one tier visits
-    /// that tier's faces and a write of one face under `snapshot`, which goes through
-    /// [`face_mut`](Self::face_mut), copies the path to it (`router_forward/face_table.rs`).
+    /// The faces that are up, over every tier, by id and by tier in a [`FaceTable`]: a fan-out into
+    /// one tier visits that tier's faces, and a write of one face, which goes through
+    /// [`face_mut`](Self::face_mut), copies the path to its row where another version shares it
+    /// (`router_forward/face_table.rs`).
     pub(super) faces: FaceTable<F, L>,
     /// `resource-snapshot` — what the receive paths of the faces that have gone had counted when
     /// they went, retired in the step that removes the face, so the router's reading

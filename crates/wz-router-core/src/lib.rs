@@ -150,6 +150,10 @@ pub mod router_locks;
 #[cfg(feature = "routing-peer")]
 pub mod router_engine;
 
+// What outlives the read a face was found under: its gate's wake, its chains and its link's room.
+#[cfg(feature = "routing-peer")]
+pub mod face_marks;
+
 #[cfg(feature = "routing-peer")]
 pub mod router_inbound;
 // A host's locks, wake and dial queue as a router's engine, which a host engine runs the router

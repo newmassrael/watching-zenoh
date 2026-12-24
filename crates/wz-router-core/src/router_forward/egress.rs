@@ -106,13 +106,13 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
 
-use super::face_marks::FaceMarks;
-use super::face_runtime::{FaceRuntime, SendFace};
+use super::face_runtime::FaceRuntime;
 use super::held_route::SharedCarrier;
-use super::{peer_label, FaceRouter, OnTables, RouterFaceState, Tables};
+use super::{peer_label, FaceRouter, OnTables, Tables};
 use crate::counter::{Counter, Gauge};
 use crate::face::FaceId;
 use crate::face_io::FaceIo;
+use crate::face_marks::FaceMark;
 use crate::persistent_map::{AssignedKeyHasher, NewHasherFor};
 use crate::router_engine::RouterEngine;
 use crate::router_inbound::FaceGate;
@@ -431,7 +431,7 @@ impl Lane {
         }
     }
 
-    /// The lane's place in a destination's per-lane state (`FaceMarks::chain_goes`).
+    /// The lane's place in a destination's per-lane state (`FaceMark::chain_goes`).
     fn index(self) -> usize {
         match self {
             Self::Data => 0,
@@ -444,8 +444,8 @@ impl Lane {
 /// chain being sent to it there, whatever room its link has now: a message that went past its
 /// predecessors would put one source's messages out of order. The lane is read without its lock
 /// ([`LaneQueue::holds_nothing`]): every message to every destination asks this.
-fn behind_held<F: FaceIo, L: RouterEngine>(face: SendFace<'_, F, L>, lane: Lane) -> bool {
-    !face.runtime.held.lane(lane).holds_nothing() || face.runtime.marks.chain_goes(lane.index())
+fn behind_held<F: FaceIo, L: RouterEngine>(face: &FaceRuntime<F, L>, lane: Lane) -> bool {
+    !face.held.lane(lane).holds_nothing() || face.marks.chain_goes(lane.index())
 }
 
 /// One lane of a destination: its queue, and how many messages the queue holds, readable without
@@ -514,7 +514,7 @@ pub(super) struct Queues<L: RouterLocks> {
     data: LaneQueue<L>,
     control: LaneQueue<L>,
     /// What the destination's link is handed to tell of room: the room marked on the face
-    /// (`FaceMarks::tell_room`), which the next message routed to it takes
+    /// (`FaceMark::tell_room`), which the next message routed to it takes
     /// ([`OnTables::offered_room`]), and the loop woken. Made at the destination's first hold, the
     /// first time the loop's wake is at hand.
     room_waker: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
@@ -865,7 +865,7 @@ impl<
     pub(super) fn credited_send(
         &self,
         dest: FaceId,
-        face: SendFace<'_, F, L>,
+        face: &FaceRuntime<F, L>,
         msg: NetworkMessage,
         reliable: bool,
         express: bool,
@@ -883,7 +883,6 @@ impl<
             return Credited::Held;
         }
         match face
-            .runtime
             .actions
             .try_send_network_message_qos(&msg, reliable, express, priority)
         {
@@ -903,7 +902,7 @@ impl<
             // fragments: it is sent off the router's threads, and what follows it to this
             // destination in its lane is held behind it until it has gone.
             Err(Unsent::Chain) => {
-                self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
+                self.send_chain_off_thread(face, msg, reliable, express, priority);
                 Credited::Sent
             }
             Err(Unsent::Failed(_)) => Credited::Refused,
@@ -920,7 +919,7 @@ impl<
     pub(super) fn credited_send_shared(
         &self,
         dest: FaceId,
-        face: SendFace<'_, F, L>,
+        face: &FaceRuntime<F, L>,
         carrier: &SharedCarrier<'_>,
         encoded: &EncodedPush,
         reliable: bool,
@@ -933,11 +932,11 @@ impl<
                 .message(|| self.client_carrier_copies.bump())
                 .map(|message| {
                     let mut msg = message.into_message();
-                    face.runtime.name_keys(&mut msg);
+                    face.name_keys(&mut msg);
                     msg
                 })
         };
-        let spliced = carrier.spliced_to(encoded, face.runtime, || self.note_named_head());
+        let spliced = carrier.spliced_to(encoded, face, || self.note_named_head());
         if behind_held(face, Lane::Data) && !self.offered_room(dest, face, Lane::Data) {
             let body = match spliced {
                 Some(spliced) => {
@@ -960,7 +959,6 @@ impl<
             return self.credited_send(dest, face, msg, reliable, express, priority);
         };
         let unsent = match face
-            .runtime
             .actions
             .try_send_encoded_push_qos(spliced, reliable, express, priority)
         {
@@ -985,7 +983,7 @@ impl<
                 let Some(msg) = message() else {
                     return Credited::Refused;
                 };
-                self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
+                self.send_chain_off_thread(face, msg, reliable, express, priority);
                 Credited::Sent
             }
             UnsentShared::Unshareable => {
@@ -1006,16 +1004,15 @@ impl<
     /// message of its own.
     pub(super) fn unheld_send_shared(
         &self,
-        face: SendFace<'_, F, L>,
+        face: &FaceRuntime<F, L>,
         carrier: &SharedCarrier<'_>,
         reliable: bool,
         express: bool,
         priority: Priority,
     ) -> Option<bool> {
         let encoded = carrier.encoded(|| self.client_carrier_encodes.bump());
-        let spliced = carrier.spliced_to(encoded, face.runtime, || self.note_named_head())?;
+        let spliced = carrier.spliced_to(encoded, face, || self.note_named_head())?;
         match face
-            .runtime
             .actions
             .try_send_encoded_push_qos(spliced, reliable, express, priority)
         {
@@ -1042,7 +1039,7 @@ impl<
     fn hold_and_recheck(
         &self,
         dest: FaceId,
-        face: SendFace<'_, F, L>,
+        face: &FaceRuntime<F, L>,
         body: HeldBody,
         reliable: bool,
         express: bool,
@@ -1080,7 +1077,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         /// Takes the mark away and wakes the loop however the send ends, including a send that
         /// never starts because its thread could not.
         struct Gone<W> {
-            marks: Arc<FaceMarks<W>>,
+            marks: FaceMark<W>,
             lane: usize,
             wake: Arc<dyn Fn() + Send + Sync>,
         }
@@ -1093,7 +1090,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         let lane = Lane::of(&msg).index();
         runtime.marks.set_chain(lane, true);
         let gone = Gone {
-            marks: Arc::clone(&runtime.marks),
+            marks: runtime.marks.clone(),
             lane,
             wake: Arc::clone(&self.credit.room_waker),
         };
@@ -1130,7 +1127,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     fn hold(
         &self,
         dest: FaceId,
-        face: SendFace<'_, F, L>,
+        face: &FaceRuntime<F, L>,
         body: HeldBody,
         reliable: bool,
         express: bool,
@@ -1139,7 +1136,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         let cost = body.cost();
         let lane = body.lane();
         let (destination_bytes, pool_bytes) = {
-            let mut queue = face.runtime.held.lane(lane).guard();
+            let mut queue = face.held.lane(lane).guard();
             let first = queue.is_empty();
             // Counted before the message can be taken out by a pass that drains this queue, which
             // cannot start until the queue is let go: a gauge is never subtracted from before the
@@ -1166,18 +1163,16 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                 // Room may have been made between the probe that found none and this call, which
                 // the link cannot have told it of, so the loop is woken once to look.
                 // What the link told before this hold is of a room already used.
-                let _ = face.runtime.marks.take_room();
-                let waker = face.runtime.held.room_waker.get_or_init(|| {
-                    let marks = Arc::clone(&face.runtime.marks);
+                let _ = face.marks.take_room();
+                let waker = face.held.room_waker.get_or_init(|| {
+                    let marks = face.marks.clone();
                     let wake = Arc::clone(&self.credit.room_waker);
                     Arc::new(move || {
                         marks.tell_room();
                         wake();
                     })
                 });
-                face.runtime
-                    .actions
-                    .watch_link_room(Some(Arc::clone(waker)));
+                face.actions.watch_link_room(Some(Arc::clone(waker)));
                 L::wake(&self.credit.loop_wake);
             }
             L::with(&self.credit.holding, |holding| holding.insert(dest));
@@ -1263,7 +1258,7 @@ impl<
                 L::with(&self.credit.holding, |holding| holding.remove(&id));
                 continue;
             };
-            lessened |= self.drain_destination(id, state.send_face());
+            lessened |= self.drain_destination(id, state.runtime);
         }
         // Only a pass after which a destination holds less can have brought it under its
         // threshold.
@@ -1278,8 +1273,8 @@ impl<
     /// writer of its session that held the face's place) then costs the messages routed in that
     /// moment, where waiting for the loop's pass would hold every message the face being routed
     /// carries until its frame ends, and gate it.
-    fn offered_room(&self, dest: FaceId, face: SendFace<'_, F, L>, lane: Lane) -> bool {
-        if !face.runtime.marks.take_room() {
+    fn offered_room(&self, dest: FaceId, face: &FaceRuntime<F, L>, lane: Lane) -> bool {
+        if !face.marks.take_room() {
             return false;
         }
         if self.drain_destination(dest, face) {
@@ -1290,12 +1285,12 @@ impl<
 
     /// Offer what destination `id` holds the room its link has now, and stop watching the link
     /// once it holds nothing. Whether it holds less than before: a message left or was dropped.
-    fn drain_destination(&self, id: FaceId, face: SendFace<'_, F, L>) -> bool {
+    fn drain_destination(&self, id: FaceId, face: &FaceRuntime<F, L>) -> bool {
         // Both lanes, data first (see [`Credit`]), and both taken until the face is let go of
         // below: a message held for it between a check of one lane and a check of the other
         // would otherwise find the face gone from `holding` and never be offered room.
-        let mut data = face.runtime.held.data.guard();
-        let mut control = face.runtime.held.control.guard();
+        let mut data = face.held.data.guard();
+        let mut control = face.held.control.guard();
         let mut lessened = self.drain_queue(face, Lane::Data, &mut data);
         lessened |= self.drain_queue(face, Lane::Control, &mut control);
         if data.is_empty() && control.is_empty() {
@@ -1313,7 +1308,7 @@ impl<
                 L::with(&self.credit.held_copy, |kept| *kept = None);
             }
             // Nothing held, so nothing to be told: the writer stops paying for the call.
-            face.runtime.actions.watch_link_room(None);
+            face.actions.watch_link_room(None);
         }
         lessened
     }
@@ -1322,9 +1317,9 @@ impl<
     /// Whether the lane holds less than before: a message left, or its session refused it and it
     /// was dropped. A lane whose chain is still being sent is not offered anything: what it holds
     /// waits behind the chain, and the chain's end wakes the loop for it.
-    fn drain_queue(&self, face: SendFace<'_, F, L>, lane: Lane, queue: &mut EgressQueue) -> bool {
+    fn drain_queue(&self, face: &FaceRuntime<F, L>, lane: Lane, queue: &mut EgressQueue) -> bool {
         let mut lessened = false;
-        if face.runtime.marks.chain_goes(lane.index()) {
+        if face.marks.chain_goes(lane.index()) {
             return lessened;
         }
         while let Some(held) = queue.pop_front() {
@@ -1362,7 +1357,7 @@ impl<
                 Offered::Chain(msg) => {
                     self.credit.held.sub(1);
                     self.credit.held_bytes.sub(cost);
-                    self.send_chain_off_thread(face.runtime, msg, reliable, express, priority);
+                    self.send_chain_off_thread(face, msg, reliable, express, priority);
                     self.credit.released.bump();
                     self.note_sent(was_push);
                     lessened = true;
@@ -1391,7 +1386,7 @@ impl<
     /// (a chain of fragments, a payload of shared memory), as that path makes one.
     fn offer(
         &self,
-        face: SendFace<'_, F, L>,
+        face: &FaceRuntime<F, L>,
         body: HeldBody,
         reliable: bool,
         express: bool,
@@ -1399,7 +1394,7 @@ impl<
     ) -> Offered {
         let msg = match body {
             HeldBody::Message(msg) => msg,
-            HeldBody::Shared(share) => match face.runtime.actions.try_send_encoded_push_qos(
+            HeldBody::Shared(share) => match face.actions.try_send_encoded_push_qos(
                 share.spliced(),
                 reliable,
                 express,
@@ -1408,16 +1403,13 @@ impl<
                 Ok(()) => return Offered::Sent,
                 Err(UnsentShared::NoRoom) => return Offered::NoRoom(HeldBody::Shared(share)),
                 Err(UnsentShared::Failed(e)) => return Offered::Failed(Some(e)),
-                Err(UnsentShared::Chain | UnsentShared::Unshareable) => {
-                    match share.message(face.runtime) {
-                        Some(msg) => msg,
-                        None => return Offered::Failed(None),
-                    }
-                }
+                Err(UnsentShared::Chain | UnsentShared::Unshareable) => match share.message(face) {
+                    Some(msg) => msg,
+                    None => return Offered::Failed(None),
+                },
             },
         };
         match face
-            .runtime
             .actions
             .try_send_network_message_qos(&msg, reliable, express, priority)
         {
@@ -1463,7 +1455,7 @@ impl<
                  limit being {:?}",
                 self.own_zid,
                 id.0,
-                peer_label(state.peer_zid),
+                peer_label(state.runtime.peer_zid),
                 super::between(oldest, now),
                 state.runtime.actions.wait_before_close()
             );
@@ -1485,7 +1477,7 @@ impl<
     /// when the pool is down to half, the faces gated on it; and wake each face released, once.
     ///
     /// The wake is the face's own
-    /// ([`FaceMarks::gate`](super::face_marks::FaceMarks::gate)) and carries a
+    /// ([`FaceMark::gate`](crate::face_marks::FaceMark::gate)) and carries a
     /// permit, so a face whose drive has not started to wait yet finds it when it does. A face
     /// still gated is not woken: a notice that a destination it does not wait on drained, or that
     /// a link made room the loop has not offered yet, would only have it ask again and wait again.
@@ -1558,16 +1550,14 @@ impl<
         if self.credit.gated.none() || !self.credit.gated.guard().contains_key(&id) {
             return None;
         }
-        self.tables.faces.get(&id).map(|state| {
-            let marks: Arc<FaceMarks<L::Wake>> = Arc::clone(&state.runtime.marks);
-            FaceGate::new(marks)
-        })
+        let face = self.tables.faces.get(&id)?;
+        Some(FaceGate::new(face.runtime.marks.clone()))
     }
 
-    /// Face `id`, already taken out of the table, left: drop what it held, and release and wake
+    /// `face`, already taken out of the table, left: drop what it held, and release and wake
     /// the faces that waited on it and the ones the pool it gave back lets go.
-    pub(super) fn forget_egress_and_release(&self, id: FaceId, state: &RouterFaceState<F, L>) {
-        self.forget_egress_of(id, state);
+    pub(super) fn forget_egress_and_release(&self, face: &FaceRuntime<F, L>) {
+        self.forget_egress_of(face);
         self.release_gates();
     }
 }
@@ -1595,9 +1585,13 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// A face left: what it held is gone with it, and it waits on nothing. The faces that waited on
     /// it are released by the caller's next [`OnTables::release_gates`], which reads a destination
     /// no longer in the table as gone ([`OnTables::forget_egress_and_release`]).
-    fn forget_egress_of(&self, id: FaceId, state: &RouterFaceState<F, L>) {
-        let (data_dropped, data_bytes) = state.runtime.held.data.guard().clear();
-        let (control_dropped, control_bytes) = state.runtime.held.control.guard().clear();
+    ///
+    /// A drive that waits at the face's gate is woken here: the gate is its seat's, and one that
+    /// waited on would take the wake meant for the face that comes to the seat next.
+    fn forget_egress_of(&self, face: &FaceRuntime<F, L>) {
+        let id = face.id;
+        let (data_dropped, data_bytes) = face.held.data.guard().clear();
+        let (control_dropped, control_bytes) = face.held.control.guard().clear();
         let (dropped, bytes) = (data_dropped + control_dropped, data_bytes + control_bytes);
         if dropped > 0 {
             wz_session_core::diag_warn!(
@@ -1605,14 +1599,17 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                  ({bytes} bytes, {control_dropped} of them control): they are dropped with it",
                 self.own_zid,
                 id.0,
-                peer_label(state.peer_zid)
+                peer_label(face.peer_zid)
             );
             self.credit.held.sub(dropped);
             self.credit.held_bytes.sub(bytes);
             self.credit.abandoned.add(dropped);
         }
         L::with(&self.credit.holding, |holding| holding.remove(&id));
-        self.credit.gated.guard().remove(&id);
+        let was_gated = self.credit.gated.guard().remove(&id).is_some();
+        if was_gated {
+            L::wake(face.marks.gate());
+        }
     }
 
     /// Where this router's faces are gated, in bytes held for a destination and in all

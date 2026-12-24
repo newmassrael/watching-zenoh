@@ -149,21 +149,18 @@ fn a_declaration_withdrawn_leaves_nothing_on_the_heap() {
 fn the_bytes_of_each_record_of_the_tables() {
     let records = [
         ("Tables", size_of::<Tables<TestFace, TestLocks>>()),
-        ("Hat", size_of::<Hat<TestFace, TestLocks>>()),
+        ("Hat", size_of::<Hat<TestLocks>>()),
         ("MeshHat", size_of::<MeshHat<TestLocks>>()),
-        ("BrokerHat", size_of::<BrokerHat<TestFace, TestLocks>>()),
+        ("BrokerHat", size_of::<BrokerHat<TestLocks>>()),
         ("LinkstateNetwork", size_of::<LinkstateNetwork>()),
-        (
-            "RouterFaceState",
-            size_of::<RouterFaceState<TestFace, TestLocks>>(),
-        ),
+        ("RouterFaceState", size_of::<RouterFaceState<TestLocks>>()),
         (
             "FaceRuntime",
             size_of::<face_runtime::FaceRuntime<TestFace, TestLocks>>(),
         ),
         ("TestFace", size_of::<TestFace>()),
-        ("AliasRoutes", size_of::<AliasRoutes<TestFace, TestLocks>>()),
-        ("HeldFace", size_of::<HeldFace<TestFace, TestLocks>>()),
+        ("AliasRoutes", size_of::<AliasRoutes<TestLocks>>()),
+        ("Seat", size_of::<Seat>()),
         ("PersistentMap", size_of::<PersistentMap<u64, Arc<str>>>()),
         ("FaceRouter", size_of::<RouterForwarder>()),
     ];

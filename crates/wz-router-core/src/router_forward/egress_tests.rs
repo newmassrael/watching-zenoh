@@ -1502,6 +1502,22 @@ fn a_face_is_woken_by_the_pass_that_takes_its_last_gate_and_not_by_one_before() 
     assert!(rig.fwd.read_gate(SOURCE).is_none());
 }
 
+/// A gated face that leaves wakes whoever waits at its gate, which is its seat's: one that waited on
+/// would take the wake meant for the face that comes to the seat next. Turned red by a face that
+/// leaves its gate as it was.
+#[test]
+fn a_gated_face_that_leaves_wakes_its_gate() {
+    let rig = Rig::filling(true);
+    forward_frame(&rig.fwd, SOURCE, a_destinations_worth());
+    let gate = rig.fwd.read_gate(SOURCE).expect("the face is gated");
+    rig.fwd.deregister(SOURCE);
+    assert!(
+        gate.take(Duration::from_secs(1)),
+        "the drive that waited is let go"
+    );
+    assert!(rig.fwd.read_gate(SOURCE).is_none(), "no such face");
+}
+
 /// A gate asserted after another face's thread drained the destination it is asserted on is
 /// released at once (phase 4b). The gate is asserted from what the queue held when it was let go;
 /// a pass that drained the queue in between found no gate to release, and a router that then holds
