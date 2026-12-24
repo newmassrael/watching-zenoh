@@ -172,8 +172,8 @@ fn a_late_subscriber_is_given_the_cached_history() {
 
 /// The same two documents on the cooperative engine (`--coop-engine`), where zenoh-ext declares
 /// the publisher and the subscriber: each says the lines the tokio run says, and the subscriber
-/// is handed the same three. A build with `preset-ap-full` runs the zenoh crate's tokio engine and
-/// refuses the flag (`coop_demo::tokio_engine_refusal`).
+/// is handed the same three. `preset-ap-full`'s build runs the tokio engine alone and refuses the
+/// word (`coop_demo::tokio_engine_refusal`).
 #[cfg(all(feature = "engine-coop", not(feature = "preset-ap-full")))]
 #[test]
 fn a_late_subscriber_on_the_cooperative_engine_is_given_the_cached_history() {

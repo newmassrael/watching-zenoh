@@ -8623,8 +8623,8 @@ struct UpFacts {
     /// arrived: what decides whether the link's replay is ended with the `DeclareFinal` of the
     /// initial interest, which a build that listens or answers Interests sends, and whether the
     /// peer's own initial declarations end with one (`wz_capi_port::LinkFacts::synced`), which a
-    /// peer's open waits for (`AddedFaces::connectors_told`).
-    #[cfg(any(wz_initial_final, feature = "link-facts", feature = "open-plan"))]
+    /// peer's open waits for (`AddedFaces::connectors_told`, in a build that listens).
+    #[cfg(any(wz_initial_final, feature = "link-facts"))]
     peer_hat: Option<bool>,
     /// Whether the link's establishment had this session answer the InitSyn
     /// (`SessionLinkActions::link_accepted`): a session that takes no link off a port dials all.
@@ -8762,7 +8762,7 @@ impl UpFacts {
             client_south: actions.holds_client_south(),
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: peer.remote_bound,
-            #[cfg(any(wz_initial_final, feature = "link-facts", feature = "open-plan"))]
+            #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: actions.meets_as_peer_hat(&peer),
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: actions.link_accepted(),
@@ -27692,7 +27692,7 @@ mod up_facts_tests {
             client_south: false,
             #[cfg(any(feature = "gossip", feature = "admin-space"))]
             remote_bound: None,
-            #[cfg(any(wz_initial_final, feature = "link-facts", feature = "open-plan"))]
+            #[cfg(any(wz_initial_final, feature = "link-facts"))]
             peer_hat: None,
             #[cfg(all(feature = "link-facts", feature = "listen"))]
             accepted: false,

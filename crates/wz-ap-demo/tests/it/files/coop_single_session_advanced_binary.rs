@@ -8,10 +8,9 @@
 //!
 //! Every process is a `wz-ap-demo` over loopback unicast, the listener's port the one its host
 //! chose, read off its `listening on` line. The samples the late client prints were put before
-//! it opened, so only the cache can have delivered them.
-//!
-//! A build with `preset-ap-full` runs the zenoh crate's tokio engine and refuses the flag
-//! (`coop_demo::tokio_engine_refusal`), so it has none of these.
+//! it opened, so only the cache can have delivered them. A build of `preset-ap-full`, whose zenoh
+//! crate runs the tokio engine, refuses the flag and has none of them
+//! (`coop_demo::tokio_engine_refusal`).
 
 #![cfg(all(
     unix,

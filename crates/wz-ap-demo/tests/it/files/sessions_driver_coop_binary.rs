@@ -6,8 +6,9 @@
 //! tokio run prints, and what that engine does not carry is refused by key path before anything
 //! opens.
 //!
-//! A build with `preset-ap-full` runs the zenoh crate's tokio engine and refuses the flag
-//! (`coop_demo::tokio_engine_refusal`), so it has none of these.
+//! A build of `preset-ap-full` has none of them: that preset asks the zenoh crate for its tokio
+//! engine too, which such a build runs, and the run refuses the flag there
+//! (`coop_demo::tokio_engine_refusal`).
 
 #![cfg(all(unix, feature = "engine-coop", not(feature = "preset-ap-full")))]
 
