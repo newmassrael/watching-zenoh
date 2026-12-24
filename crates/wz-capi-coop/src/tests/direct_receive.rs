@@ -2512,6 +2512,52 @@ fn a_step_that_found_nothing_ends_at_its_wait() {
     });
 }
 
+/// A read that found nothing answers by the flow of a link it did not step: one of datagrams apart
+/// from one of a stream, whether its wait ended it or, told to wait for nothing, it ended before
+/// one. A read that answers no flow takes no row's slot to learn it. Turned red by
+/// `Session::read_took` answering what the read's steps alone came to, or by a flow asked in every
+/// read (`Session::pump`).
+#[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
+#[test]
+fn a_read_that_found_nothing_answers_by_its_links_flow() {
+    use crate::ReadTook;
+    each_seed(|seed| {
+        for idle_wait_ms in [100, 0] {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(sim.config().with(|config| CoopConfig {
+                idle_wait_ms,
+                ..config
+            }));
+            sim.rest(&engine);
+            assert_eq!(
+                engine.read_took().ok(),
+                Some(ReadTook::NoDatagram),
+                "a link of datagrams, read for {idle_wait_ms} ms (seed {seed:#x})"
+            );
+            let taken = engine.takes.read_slot_takes.load(Ordering::SeqCst);
+            SessionDrive::read(&*engine, false).expect("the session stands");
+            assert_eq!(
+                engine.takes.read_slot_takes.load(Ordering::SeqCst),
+                taken,
+                "a read that answers no flow, of {idle_wait_ms} ms (seed {seed:#x})"
+            );
+        }
+        #[cfg(any(feature = "push", feature = "listen"))]
+        {
+            let sim = Sim::new(seed);
+            let _router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+            sim.rest(&engine);
+            assert_eq!(
+                engine.read_took().ok(),
+                Some(ReadTook::Nothing),
+                "CONTROL: a link of a stream (seed {seed:#x})"
+            );
+        }
+    });
+}
+
 /// A link that owes its stack a write has its row turned by each step, whatever the step's wait
 /// finds: the room withheld, the wait finds nothing, and the write goes out once there is room.
 /// CONTROL: before the put a step reached no row. Turned red by a pass that ends at its wait with a
