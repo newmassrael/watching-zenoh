@@ -7836,6 +7836,8 @@ mod declare_on_use;
 ))]
 mod declare_on_interest;
 mod dial_in_flight;
+// A step that dials waits for no connection, and the open sleeps for the one it waits for.
+mod redial_step;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
 // What a session's open writes beside its state, and how the words of its life move.
@@ -8518,11 +8520,7 @@ mod program_order;
 mod routed_ping;
 // What a session tells its links of the policies of its links, and of the interfaces its process
 // lends a link.
-#[cfg(any(
-    feature = "dial-in-flight",
-    feature = "dial-address-reader",
-    feature = "link-interfaces"
-))]
+#[cfg(any(feature = "dial-address-reader", feature = "link-interfaces"))]
 mod link_policies;
 mod stated;
 

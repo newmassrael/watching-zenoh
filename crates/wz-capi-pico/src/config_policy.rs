@@ -2516,17 +2516,22 @@ mod tests {
         }
     }
 
-    /// The retired `outbound-key-canon` and `congestion-control-check` are names no policy has: the
-    /// policy door refuses each with the code it gives any unknown policy and records nothing. The
+    /// The retired `outbound-key-canon`, `congestion-control-check` and `dial-in-flight` are names no
+    /// policy has: the policy door refuses each with the code it gives any unknown policy and records nothing. The
     /// CONTROL is the same of a name no policy ever had. Turned red by a policy brought back under
     /// one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
-        let retired = ["outbound-key-canon", "congestion-control-check"];
+        let retired = [
+            "outbound-key-canon",
+            "congestion-control-check",
+            "dial-in-flight",
+        ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
             "outbound-key-canon",
             "congestion-control-check",
+            "dial-in-flight",
             "no-such-policy",
         ] {
             for value in ["on", "off"] {

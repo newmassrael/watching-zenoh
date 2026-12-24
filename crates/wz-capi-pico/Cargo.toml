@@ -1081,15 +1081,6 @@ tx-held-wait = [
     "wz-capi-coop?/tx-held-wait",
     "wz-session-core/carries-tx-held-wait",
 ]
-# `dial-in-flight`: a dial that does not hold the session; a stream's connect is begun without
-# waiting and asked at each step, and one refused once under way passes to its host's next address,
-# for a session whose policy of the same name is on. Off, or with the policy off, a dial connects
-# and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open
-# does.
-dial-in-flight = [
-    "wz-capi-coop?/dial-in-flight",
-    "wz-session-core/carries-dial-in-flight",
-]
 # `dial-address-reader`: a dial reads the address its endpoint writes by zenoh's grammar and hands
 # the host's resolver names alone, for a session whose policy of the same name is on. Off, or with
 # the policy off, every host a dial names is handed to the resolver, an address as well as a name,
@@ -2117,7 +2108,6 @@ pinning-lock = [
     "tx-expiry-run",
     "tx-fragment-credit",
     "tx-held-wait",
-    "dial-in-flight",
     "dial-address-reader",
     "listen-in-background",
     "listen-set",

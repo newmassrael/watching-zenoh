@@ -552,15 +552,10 @@ where
     }
 
     /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
-    /// is, or else by `to`'s address. A dial waited for makes its handshake here, held to the
-    /// [`HandshakeBudget`]; one left under way completes it as it is asked.
-    fn dial_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait: Option<u64>,
-    ) -> Result<Self::Stream, LinkOpenError> {
-        self.0.dial_for(to, peer, wait)
+    /// is, or else by `to`'s address. The dial is begun without waiting, and completes its
+    /// handshake as it is asked.
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
+        self.0.dial_for(to, peer)
     }
 
     // The trait declares the listener where the runtime has its heap link layer

@@ -1,0 +1,35 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-5-link", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"]
+decision = '''
+A step called with most_ms 0 returns without waiting for a stream dial. A session that dialled a peer again made the connection inside the step: connect_within waited in poll for up to the endpoint's open time, 10 s by default, when the peer left the SYN unanswered, and every other session on that thread stood still with it. The way that did not wait existed only behind the policy and feature dial-in-flight, which the shipped form does not build. Every dial of a session is now begun without waiting and asked at later steps, and an open is the same begin followed by a wait on the socket. The switch chose only whether the walking thread is blocked, so it is retired with its capability 84 and its policy, and the six bodies that waited are deleted.
+The error an open returns, its deadline per endpoint, a refusal told as it comes, the order the addresses are tried in, and the reason of a failed TLS handshake are kept, each held by a test. Three things differ. First, the connection and the TLS handshake take their times one after the other: the handshake's time counts from the link's connection, as it does for ws and quic. Second, the log names a dial nothing answered by the word no_answer_in_time; the error a C caller reads is unchanged. Third, a stream dial claims the link's buffers once the stream is made, so a refusal for want of a buffer (Exhausted) comes then and not as the dial begins.
+zenoh-pico 1.10.2 waits here too: `vendor/zenoh-pico/src/net/session.c` @ `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);` runs in one executor step over the blocking `vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `(connect(sock->_fd, it->ai_addr, it->ai_addrlen) < 0)`. wz differs because its step promises most_ms.
+'''
+changes = '''
+- wz-runtime-coop, wz-capi-coop, wz-session-core: one stream dial, begun and asked later; the life's look at it is by the dial's deadline or its answer
+- wz-runtime-coop: a stream dial claims the link's buffers once the stream is made, so a dial nothing answers holds none
+- wz-runtime-posix, wz-runtime-zephyr, wz-link-lwip, wz-tls-mbedtls: the ports begin a connect and answer it; the blocking forms are deleted
+- vsock and unixsock: the same begin and ask, in place of a wait of up to 10 s
+- dial-in-flight: retired from the features, the policy, Kconfig, the presets, the profiles, the test legs and the docs; the name is refused as a retired one
+- wz-link-lwip: one stream test of the heap form compiles again after the socket place became fallible
+- wz-runtime-coop: a dial is begun, asked and passed on where it lies in its face's row; a one-face wait that holds its input looks for no dial
+- wz-capi-c, wz-capi-core: the feature dial-in-flight that main had just forwarded is gone with its four owed rows of deploy/neutral-basis-owed.toml
+- wz-tls-mbedtls tests: the dials of the in-memory network main brought are begun and waited for (made_within); a dial made in the call is counted one wait more, for its connection
+'''
+verification = '''
+- The test of a most_ms 0 step that dials a silent loopback port again was red on 36bbdf6af4a in its first form (0e41b4a7e9b), which read a clock. 1675e9e9723 judges it by the dial's phase; that form is green here and was not run on the old code.
+- On 1182aaff38d, the code tip, passed and none failed: wz-runtime-coop 364, 103 (session-slot,ws), 8 (vsock,unixsock-stream) and 83 (app-link,listen); wz-capi-coop 40, 67 (listen,push,query,queryable,threads,link-interfaces), 64 (redial_heap and arena, 1 ignored), 8 (connectivity), 5 (tls_provider), 37 (the app link tests) and 23 (app-transport with listen,push,query,queryable,threads,time-base); wz-runtime-posix 37; wz-tls-mbedtls dial_started 4 and stream_policy 13; wz-capi-c connect_retry_open 13. The later commits are documents and a register row.
+- wz-capi-coop's tests do not compile with app-transport and without time-base, on main too: an import of tests/app_step.rs is under time-base alone. That form was not run.
+- On 8045366e42e, not run again since: wz-runtime-zephyr 6; wz-link-lwip 7 and 13. On 8749b092ef1: wz-session-core link_life 65, wz-runtime-posix sock 27, wz-capi-pico retired policy 1.
+- wz-tls-mbedtls dial_started failed once of its first two runs on 8749b092ef1, by the race 48b30b45f37 removes; it passed in each run since.
+- clippy --all-targets -D warnings exit 0 on 1182aaff38d: wz-runtime-coop and wz-capi-coop in their default forms and with all features; wz-tls-mbedtls, wz-capi-c and wz-capi-core in their default forms; on 8749b092ef1 for the other crates touched.
+- Size of 1182aaff38d against fbd8ca1c57c: nostd +1872, pdef +1864, api +2296 bytes of flash; RAM 0 in each. Row DIAL-1 of the size register owes them.
+- The recover scene over the program's transport makes 2,244 steps with and without this change, as it must: its dial never waited, and the program sets the count of its steps. It measures nothing of this defect.
+- After main 9abbb284680 was merged, on ddce588f9be: wz-capi-coop redial_step 4 and wz-capi-c connect_retry_open 13 passed; cargo check exit 0 in the default form of the other nine crates touched; six static gates 0. No other test, clippy or size reading above was run again after the merge.
+- On a Windows machine of the fleet, on ddce588f9be: wz-runtime-posix, the tests named by stream, 25 passed; wz-capi-coop, the test named by redial_step, 1 passed.
+- Not run: the ship image, Layer C1nh, whole suites, and any other test on Windows.
+'''
+carry = '''
+- getaddrinfo still blocks where a dial begins with a host name, on POSIX and Windows.
+- The slot profile's dial still waits, within the time Bind::hold_dials_to gives it.
+- On Windows a dial names no answer to the wait, so a step looks at it each 1 ms.
+'''
