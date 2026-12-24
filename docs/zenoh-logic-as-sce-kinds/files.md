@@ -1027,6 +1027,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/face_table.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_watch_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/held_route.rs` | S10 | |
+| `crates/wz-router-core/src/router_forward/kept_offloads.rs` | excluded: test | The offloaded sends a test keeps, compiled only under `#[cfg(all(test, ...))]`. |
 | `crates/wz-router-core/src/router_forward/local_publish.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/peer_differential_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/peer_network_tests.rs` | excluded: test | Test-only file by its name. |

@@ -1382,7 +1382,7 @@ fn a_request_and_a_response_are_probed_and_come_back_whole_when_there_is_no_room
 #[test]
 fn a_message_larger_than_a_destinations_whole_budget_is_held_alone_and_gates_its_face() {
     #[cfg(feature = "transport-fragmentation")]
-    let offloads = super::test_engine::KeptOffloads::begin();
+    let offloads = super::kept_offloads::KeptOffloads::begin();
     let rig = Rig::new(true);
     let size = EgressBudget::DEFAULT_PER_DESTINATION_BYTES + 1;
     forward_frame(&rig.fwd, SOURCE, vec![blocking_put(&vec![0xAB; size])]);
@@ -1499,7 +1499,7 @@ impl BoxedLinkDriver for LaneLink {
 #[test]
 fn a_chain_longer_than_its_lane_is_sent_whole_off_the_routers_thread_and_holds_what_follows() {
     const PAYLOAD: usize = 600_000;
-    let offloads = super::test_engine::KeptOffloads::begin();
+    let offloads = super::kept_offloads::KeptOffloads::begin();
     let link = Arc::new(LaneLink::default());
     let dest = established_face(link.clone(), zid(0xCC));
     let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
