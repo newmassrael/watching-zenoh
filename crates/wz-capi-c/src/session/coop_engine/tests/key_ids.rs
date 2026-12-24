@@ -62,7 +62,7 @@ fn heard_under(form: &str) -> ([usize; KEYS.len()], usize) {
     );
     let quiet = ("scouting/gossip/enabled", "false".to_owned());
     let (world, listener, dialler) = met(
-        &[quiet.clone()],
+        std::slice::from_ref(&quiet),
         &[
             quiet,
             ("mode", "\"peer\"".to_owned()),

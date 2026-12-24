@@ -785,7 +785,7 @@ mod tests {
             timeout_ms: 150,
             what: 3,
         };
-        let started = wz_host_sync::Instant::now();
+        let started = wz_host_sync::model::now_ns();
         // SAFETY: a live config and closure, and options that outlive the call.
         let rc = unsafe {
             z_scout(
@@ -794,10 +794,10 @@ mod tests {
                 &options,
             )
         };
-        let took = started.elapsed();
+        let took = wz_host_sync::model::now_ns() - started;
         assert_eq!(rc, Z_OK);
         assert_eq!(dropped.load(SeqCst), 1);
-        assert_eq!(took, std::time::Duration::from_millis(150));
+        assert_eq!(took, 150_000_000);
     }
 
     /// The plan is the group, the interface and the hop limit the config states, upstream's
