@@ -134,3 +134,34 @@ handshake over that connection.
 The default `begin_initiator` is used by `LwipLinks`, `ZephyrLinks` and
 `MemoryLinks`, whose opens bind a socket or a queue and do not wait. `IpLinks` itself falls back to `open_initiator` only for `udp/` (a bind) and for a
 protocol it does not carry, which is refused before any socket or buffer is taken.
+
+## 7. What the one stream dial still costs
+
+The retirement of `dial-in-flight` made every image that dials a stream hold the begin, the asks
+and the answer of a dial. Read by `scripts/size-verdict.sh` at `1182aaff38d` against `fbd8ca1c57c`:
+nostd +1,872, pdef +1,864 and api +2,296 bytes of flash, RAM 0 in each. The bodies that grew most
+in nostd, each a body to read again (row `DIAL-1` of the size register):
+
+| body | bytes | what it does |
+|------|-------|--------------|
+| the supervisor's answer of a dial (`LinkSupervisor`) | +909 | begins, asks, passes to the next address and places the answer or the refusal in the face's row |
+| `LinkShape::link` | +893 | writes the link of a `udp/` begin and of a stream's answer; part of it stood in `IpLinks::begin_by`, which lost 531 |
+| `Begun::begin_next` | +651 | begins at one address after another; part of it stood in `dial::begin`, which lost 339 |
+| `LinkDial::poll_in` | +346 | asks the socket for its answer and its names |
+| `Session::pump` | +325 | names the dial's answer in the session's wait |
+
+Two more are owed. A `LinkDial` keeps a copy of the `LinkShape` its links already hold, 104 bytes
+of the dial, which an answer handed the shape by its caller would not need. And pdef and api read
++1,464 and +1,896 against the main before, 400 less each: in pdef `Session::look` went from +63 to
++189 and the session's wait from +228 to +300, with no work found done twice in the source. That the
+compiler placed the calls elsewhere is a guess no disassembly has confirmed.
+
+`begin_next` stays in an image whose endpoints happen to name one address each. An endpoint is text
+the program hands at run time and a host's addresses are counted when it resolves, so no build
+knows the count; the walk over them is zenoh-pico's contract
+(`docs/size/steps/links-open.md` section 5.1). A build that states its endpoints are addresses alone
+could leave out the resolver and the walk, and the zenoh-pico preset states no such thing.
+
+The register's `LNK-4` (`docs/size/steps/links-pico.md` section 7) opens a link in its call, over a
+connect that blocks, and deletes bodies this dial is made of. As written it would have a step wait
+for a peer again, so it is to be taken only for an open that waits by its own contract.
