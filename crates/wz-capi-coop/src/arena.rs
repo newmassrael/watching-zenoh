@@ -3709,9 +3709,9 @@ const fn lent<const CEILING: usize>(
     lent_under(limit, value, CEILING)
 }
 
-/// [`lent`] with the build's value a value: one body for every limit, the ceiling a const of the
-/// caller's alone.
-#[inline(never)]
+/// [`lent`] with the build's value a value. Read where it is asked: it is a comparison, which an
+/// open makes for each limit it lays its tables by, and a call of it cost more than it.
+#[inline(always)]
 const fn lent_under(
     limit: ArenaLimit,
     value: Quota,
