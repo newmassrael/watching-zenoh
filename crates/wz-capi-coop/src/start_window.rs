@@ -26,6 +26,9 @@ pub struct StartWindow {
     /// The rows of the endpoints the peer connects behind its open, each of which its start
     /// conditions wait for.
     behind: Vec<usize>,
+    /// Whether a peer's open waits for the initial declarations of the peers it connected to too
+    /// (`open/return_conditions/declares`).
+    declares: bool,
     /// How long a router's open is held, whatever it found.
     router_hold: Option<Duration>,
 }
@@ -52,6 +55,7 @@ impl StartWindow {
         Self {
             window: plan.dial.start_window.filter(|_| waits),
             behind,
+            declares: plan.dial.wait_declares,
             router_hold: (plan.role == WhatAmI::Router).then_some(plan.dial.router_hold),
         }
     }
@@ -103,6 +107,25 @@ impl StartWindow {
         }
     }
 
+    /// A peer's window of no endpoint behind its open, its start conditions the declarations of the
+    /// peers it reached where `declares` says so, which a test asks them of without a plan.
+    #[cfg(all(test, feature = "gossip", feature = "liveliness"))]
+    pub(crate) fn of_a_peer(declares: bool) -> Self {
+        Self {
+            window: None,
+            behind: Vec::new(),
+            declares,
+            router_hold: None,
+        }
+    }
+
+    /// How long a peer's open waits for its start conditions, and whether the declarations of the
+    /// peers it reaches are among them.
+    #[cfg(all(test, feature = "gossip"))]
+    pub(crate) fn waits(&self) -> (Option<Duration>, bool) {
+        (self.window, self.declares)
+    }
+
     /// A router's window of `hold`, which a test holds an open for without a plan; its one reader is
     /// among the tests of a session's scouting clock.
     #[cfg(all(test, feature = "std", feature = "scout-autoconnect"))]
@@ -110,6 +133,7 @@ impl StartWindow {
         Self {
             window: None,
             behind: Vec::new(),
+            declares: false,
             router_hold: Some(hold),
         }
     }
@@ -120,8 +144,10 @@ impl StartWindow {
     /// `if peer_connectors.iter().all(|pc| pc.terminated) {`), so a node is reached and every
     /// endpoint `behind` is among those reached. A node its gossip named is a connector too until
     /// its face is up or given up (`zenoh/src/net/protocol/gossip.rs` @
-    /// `runtime.start_conditions().add_peer_connector_zid(zid);`).
-    fn started<L, C, Abi>(&self, engine: &Session<L, C, Abi>) -> bool
+    /// `runtime.start_conditions().add_peer_connector_zid(zid);`). Each node reached told the session
+    /// what it waits for of it (`Session::connectors_told`), so a subscriber declared after the open
+    /// is told nothing that stood before it.
+    pub(crate) fn started<L, C, Abi>(&self, engine: &Session<L, C, Abi>) -> bool
     where
         L: CoopLinks + 'static,
         C: ClockSource + Clone + 'static,
@@ -131,6 +157,8 @@ impl StartWindow {
         if engine.dials_the_told() {
             return false;
         }
-        engine.faces_up() > 0 && self.behind.iter().all(|row| engine.endpoint_up(*row))
+        engine.faces_up() > 0
+            && self.behind.iter().all(|row| engine.endpoint_up(*row))
+            && engine.connectors_told(self.declares)
     }
 }

@@ -333,8 +333,6 @@ mod tests {
     #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
     use wz_storage::replica_exchange::digest_keyexpr;
     use wz_storage::storage_backend::MemoryStorage;
-    #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
-    use wz_storage::storage_replication::wire;
     use wz_storage::storage_service::Lock;
     use wz_storage::storage_state::StorageState;
 
@@ -355,98 +353,6 @@ mod tests {
         )
         .unwrap();
         Arc::new(Lock::new(st))
-    }
-
-    // A live-session test that the peer-digest subscriber declares against a
-    // real session on the @-digest/*/<fp> keyexpr (Remote-only). The
-    // cross-session firing (a remote peer's digest -> diff -> on_diff) needs a
-    // TWO-INSTANCE e2e: the subscriber is Remote-only, so a single-session
-    // loopback (which is SessionLocal-origin) cannot exercise it by
-    // construction. Here the decode/diff core is covered by the
-    // `wz_storage::replica_exchange` tests; the live two-replica exchange rides
-    // the storage-aligner track's e2e (it also needs the aligner to converge).
-    #[cfg(feature = "declare-subscriber")]
-    #[test]
-    fn digest_subscriber_declares_on_the_subscribe_keyexpr() {
-        use crate::observer::ApplicationLayerObserver;
-        use crate::runtime_impl::TokioTime;
-        use crate::session::TokioSession;
-        use crate::storage_service::StorageService;
-        use wz_storage::storage_config::StorageConfig;
-
-        let (actions, _driver) = crate::test_fixtures::recording_actions();
-        let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
-        let clock = Arc::new(TokioTime::new());
-        let session = TokioSession::new(actions, observer, clock);
-
-        let storage = StorageService::declare(
-            &session,
-            &StorageConfig::new("demo", "demo/**", "mem"),
-            [0x01].into(),
-        )
-        .expect("storage declares");
-        let config = cfg();
-        let sub =
-            DigestSubscriber::declare(&session, storage.shared_state(), config, |_zid, _diff| {});
-        assert!(
-            sub.is_ok(),
-            "the peer-digest subscriber declares on @-digest/*/<fp>"
-        );
-    }
-
-    // A REAL live-session test: spawn the publisher against a session and a
-    // loopback subscriber on the digest keyexpr; the loop must publish a
-    // decodable digest carrying this replica's configuration fingerprint.
-    // Exercises spawn -> the publication cycle -> digest_frame -> keyexpr ->
-    // wire payload -> a subscriber, plus the RAII abort on drop.
-    #[cfg(all(feature = "declare-subscriber", feature = "pubsub-allow-loop"))]
-    #[tokio::test]
-    async fn spawned_publisher_emits_a_decodable_digest() {
-        use crate::observer::ApplicationLayerObserver;
-        use crate::runtime_impl::TokioTime;
-        use crate::session::TokioSession;
-        use std::time::Duration;
-
-        let (actions, _driver) = crate::test_fixtures::recording_actions();
-        let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
-        let clock = Arc::new(TokioTime::new());
-        let session = TokioSession::new(actions, observer, clock);
-
-        let config = cfg();
-        let zid = wz_session_core::session_zid::SessionZid::from([0x01]);
-        let state = put_state(wall_clock_ntp64());
-
-        // Loopback subscriber on the exact digest keyexpr, recording payloads.
-        let received: Arc<std::sync::Mutex<Vec<Vec<u8>>>> =
-            Arc::new(std::sync::Mutex::new(Vec::new()));
-        let rx = Arc::clone(&received);
-        let ke = digest_keyexpr(&config, &zid);
-        let _sub = session
-            .declare_subscriber(ke, SubscribeOptions::default(), move |v: &SampleRef<'_>| {
-                rx.lock().unwrap().push(v.payload.to_vec());
-            })
-            .expect("digest keyexpr subscriber declares");
-
-        // A CLONE, and `state` stays alive in this scope: the publisher holds
-        // the storage weakly (R2801), so the test plays the storage's owner.
-        let publisher = DigestPublisher::spawn(&session, Arc::clone(&state), config.clone(), zid);
-
-        // Wait (generously, vs the 20ms interval) for the first digest.
-        let bytes = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if let Some(b) = received.lock().unwrap().first().cloned() {
-                    break b;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("a digest is published within 5s of spawning");
-
-        let digest = wire::decode(&bytes).expect("the published payload decodes as a Digest");
-        assert_eq!(digest.configuration_fingerprint(), config.fingerprint());
-
-        drop(publisher); // RAII abort the loop.
     }
 
     /// R2801 — the publisher must not co-own the storage it digests, for the

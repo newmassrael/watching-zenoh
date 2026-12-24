@@ -318,6 +318,11 @@ if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" -ne 1 ]]; then
 fi
 
 
+# The reference router is built as its release says, whichever lane asks for it: a sanitizer lane's
+# flags would reach cargo here, which this toolchain refuses, and a product made with any flags of
+# the caller's would be kept as the reference under a key that does not name them.
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS CARGO_BUILD_RUSTFLAGS CARGO_BUILD_TARGET
+
 # R2231 — the toolchain is resolved HERE, once `$ZH` names the tree this build
 # will use, so the compiler and the source come from one place. On the crates.io
 # path `$ZH` is empty and `zenohd_toolchain` falls through to the API, which is
