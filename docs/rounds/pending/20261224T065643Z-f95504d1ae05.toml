@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The send-failure table's get counts its closure's drop in a counter that outlives the sessions. The counter was a temporary of one statement and the get's end wrote it in a later turn, which the address sanitizer named.
+'''
+changes = '''
+- wz-capi-pico: send_failure_world.rs keeps the counter beside the samples heard
+'''
+verification = '''
+- wz-capi-pico in the host profile's features and limits: send_failure_world, 9 of 10 passed; the tenth reads a code main had moved and has a tip of its own
+- clippy with warnings denied and the static gates: rc 0
+- not run: the sanitizer lane, the whole suite
+'''
+carry = '''
+- none
+'''
