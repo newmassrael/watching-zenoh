@@ -30,6 +30,7 @@ use wz_host_test_support::seeds::each_seed;
 use zenoh::{
     query::{ConsolidationMode, QueryTarget, ReplyKeyExpr, TimeExpr},
     test_support::{Node, World},
+    time::{Timestamp, TimestampId, NTP64},
 };
 
 use super::*;
@@ -146,7 +147,10 @@ fn a_cache_answers_with_the_last_samples_of_each_key() {
             said(&world, &mut task, &reader, "zext/pc/hist/a"),
             ["2", "3"]
         );
-        assert_eq!(said(&world, &mut task, &reader, "zext/pc/hist/b"), ["4"]);
+        let last = asked(&world, &mut task, &reader, "zext/pc/hist/b", false);
+        assert_eq!(texts(&last), ["4"]);
+        let stamp = last[0].timestamp().expect("a cached sample is stamped");
+        assert_eq!(stamp.get_id().to_le_bytes(), writer.zid().to_le_bytes());
         assert!(
             said(&world, &mut task, &reader, "zext/pc/hist/c").is_empty(),
             "a key nothing was put on"
@@ -216,8 +220,8 @@ fn a_cache_with_a_suffix_answers_under_it_what_was_put_above_it() {
     });
 }
 
-/// A time range is read against the stamp the cache's session gave each sample it put, on the path
-/// of a key and on that of a wild one. Turned red by a path that asks the range nothing.
+/// A time range is read against the stamp of each sample, on the path of a key and on that of a wild
+/// one. Turned red by a path that asks the range nothing.
 #[test]
 fn a_cache_answers_a_time_range_with_the_samples_inside_it() {
     each_seed(|seed| {
@@ -225,23 +229,19 @@ fn a_cache_answers_a_time_range_with_the_samples_inside_it() {
         let [writer, reader] = pair(&world);
         let key = "zext/pc/time/k";
         let (_cache, mut task) = declared(writer.declare_publication_cache(key).history(2));
-        // The world's time moves on between the two, by the quiet it settles in.
-        put(&world, &mut task, &writer, key, "1");
-        put(&world, &mut task, &writer, key, "2");
-        let stamps: Vec<_> = asked(&world, &mut task, &reader, key, false)
-            .iter()
-            .map(|sample| {
-                let stamp = sample
-                    .timestamp()
-                    .expect("the cache's samples are stamped")
-                    .get_time()
-                    .to_system_time();
-                TimeExpr::Fixed(stamp)
-            })
-            .collect();
-        let [first, second] = stamps.as_slice() else {
-            panic!("CONTROL: both samples are kept: {stamps:?}");
-        };
+        // Stamps a second apart, which the node's clock, the host's, has no part in.
+        let id = TimestampId::try_from(&[0x07u8][..]).expect("an id");
+        let [first, second] = [1, 2].map(|second| {
+            let stamp = NTP64(second << 32);
+            writer
+                .put(key, second.to_string())
+                .timestamp(Timestamp::new(stamp, id))
+                .wait()
+                .expect("put");
+            task.turned(&world);
+            TimeExpr::Fixed(stamp.to_system_time())
+        });
+        assert_eq!(said(&world, &mut task, &reader, key), ["1", "2"], "CONTROL");
         for key in [key, "zext/pc/time/*"] {
             for (range, inside) in [
                 (format!("[{first}..{second}]"), &["1", "2"][..]),
