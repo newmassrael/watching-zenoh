@@ -40,15 +40,14 @@ use wz_capi_pico::{z_session_loan, zp_batch_start, zp_batch_stop, Z_OK};
 use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, Heard, PUTS};
 use crate::streams::delivering;
 
-/// The most locked instructions `PUTS` puts of one open window may run: two takes a put of a count
-/// of the session's holders, and their two let-goes.
-const MOST_IN_A_BATCH: usize = 4 * PUTS;
+/// The most locked instructions `PUTS` puts of one open window may run, as zenoh-pico built for one
+/// thread runs: none. Every word such a put reaches is the library's calls' alone.
+const MOST_IN_A_BATCH: usize = 0;
 
-/// The most the same puts may run sent alone, each with the pass that follows it: those of a put
-/// and its steps on the counts (eight), and on the words the program's own threads reach beside
-/// the library's calls, which are its transport's table (two takes and two let-goes), its links'
-/// wakes (two) and its time base (two).
-const MOST_SENT_ALONE: usize = 16 * PUTS;
+/// The most the same puts may run sent alone, each with the pass that follows it: those on the words
+/// the program's own threads reach beside the library's calls, which are its transport's table (two
+/// takes and two let-goes), its links' wakes (two) and its time base (two).
+const MOST_SENT_ALONE: usize = 8 * PUTS;
 
 /// The most a run keeps the places of.
 const MOST_KEPT: usize = 1024;
@@ -288,7 +287,7 @@ fn at_most(what: &str, most: usize, (steps, locked): &(usize, Vec<(usize, Option
 /// counted. Turned red by a lock of threads, a read-modify-write or a full fence on the path of a
 /// put; the message names each place.
 #[test]
-fn a_put_locks_no_word_but_the_counts_of_its_session() {
+fn a_put_locks_no_word_but_those_the_programs_threads_reach() {
     let _program = crate::programs::admit();
     let (batched, alone) = on_a_heard_publisher(|pair| {
         let mut batched = (0, Vec::new());
