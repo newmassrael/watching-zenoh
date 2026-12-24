@@ -14,6 +14,8 @@ use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
 use wz_runtime_posix::host;
 
 mod datagram;
+#[cfg(windows)]
+mod group;
 mod links;
 #[cfg(windows)]
 mod port;
