@@ -2200,6 +2200,37 @@ fn an_established_link_is_told_the_receive_pool_to_keep() {
     );
 }
 
+/// Whether the build writes a link's own messages, its Close and its KeepAlive, in its ring's
+/// record, as every frame of it is (`TxRoute::send_unframed`), and not as bytes the link takes.
+#[cfg(any(feature = "codec-close", feature = "transport-keepalive"))]
+const OWN_IN_RECORD: bool = cfg!(all(
+    wz_ring_place,
+    any(feature = "codec-init-body", feature = "codec-open-body"),
+    any(
+        feature = "session-unicast-open",
+        feature = "session-unicast-accept"
+    ),
+    not(feature = "fragment-pacing"),
+    not(feature = "carries-close-tells-peers")
+));
+
+/// `link` lends its record where its build writes the link's own messages in one.
+#[cfg(any(feature = "codec-close", feature = "transport-keepalive"))]
+fn lend_for_own_messages(link: &CountingLink) {
+    link.lends.store(OWN_IN_RECORD, Ordering::SeqCst);
+}
+
+/// Asserts that the `messages` of its own `link` was handed left by the door of its build
+/// ([`OWN_IN_RECORD`]): each written in a record it lent, or none.
+#[cfg(any(feature = "codec-close", feature = "transport-keepalive"))]
+fn assert_own_door(link: &CountingLink, messages: usize) {
+    assert_eq!(
+        link.slots.lock().expect("no lend panicked").len(),
+        if OWN_IN_RECORD { messages } else { 0 },
+        "records lent for {messages} of the link's own messages"
+    );
+}
+
 /// The Close frames `link` was handed.
 #[cfg(feature = "codec-close")]
 fn closes_written(link: &CountingLink) -> usize {
@@ -2224,6 +2255,7 @@ fn closes_written(link: &CountingLink) -> usize {
 #[test]
 fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
     let (actions, link) = bundle();
+    lend_for_own_messages(&link);
     actions.tell_link_end(crate::close_reason::CloseReason::Generic);
     assert_eq!(
         closes_written(&link),
@@ -2249,6 +2281,7 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
         1,
         "a told link is told nothing again"
     );
+    assert_own_door(&link, 1);
     assert_eq!(
         link.closed.load(Ordering::SeqCst),
         1,
@@ -2266,6 +2299,7 @@ fn a_link_is_told_it_ends_once_and_only_while_it_takes_sends() {
 fn only_a_link_ended_alone_waits_for_its_peers_end() {
     for (beside, lingered) in [(false, 1), (true, 0)] {
         let (actions, link) = bundle();
+        lend_for_own_messages(&link);
         actions.enter_established();
         if beside {
             actions.end_link_beside_others(crate::close_reason::CloseReason::Generic);
@@ -2273,6 +2307,7 @@ fn only_a_link_ended_alone_waits_for_its_peers_end() {
             actions.end_link(crate::close_reason::CloseReason::Generic);
         }
         assert_eq!(closes_written(&link), 1, "beside {beside}: told once");
+        assert_own_door(&link, 1);
         assert_eq!(
             (
                 link.closed.load(Ordering::SeqCst),
@@ -2330,6 +2365,7 @@ fn a_link_its_lease_lost_is_told_its_peer_is_gone() {
 #[test]
 fn a_link_set_to_say_nothing_at_its_end_is_handed_no_close() {
     let (told, told_link) = bundle();
+    lend_for_own_messages(&told_link);
     told.enter_established();
     told.tell_link_end(crate::close_reason::CloseReason::Generic);
     assert_eq!(
@@ -2337,8 +2373,10 @@ fn a_link_set_to_say_nothing_at_its_end_is_handed_no_close() {
         1,
         "CONTROL: a link as it starts is told with a Close"
     );
+    assert_own_door(&told_link, 1);
 
     let (untold, link) = bundle_telling_its_end(false);
+    lend_for_own_messages(&link);
     untold.enter_established();
     untold.tell_link_end(crate::close_reason::CloseReason::Generic);
     assert_eq!(closes_written(&link), 0, "an untold end hands no Close");
@@ -2348,6 +2386,7 @@ fn a_link_set_to_say_nothing_at_its_end_is_handed_no_close() {
     );
     untold.end_link(crate::close_reason::CloseReason::Generic);
     assert_eq!(closes_written(&link), 0, "nor does the end that drains it");
+    assert_own_door(&link, 0);
     assert_eq!(
         link.closed.load(Ordering::SeqCst),
         1,
@@ -10562,6 +10601,7 @@ mod link_stamps {
     fn the_first_keepalive_tick_ends_at_the_establishment() {
         use crate::lease::KeepAliveCheckOutcome as K;
         let (actions, link) = bundle();
+        super::lend_for_own_messages(&link);
         actions.enter_established();
         actions.link.arm_keepalive();
         let interval = actions.keepalive_interval_ms();
@@ -10587,6 +10627,7 @@ mod link_stamps {
         );
         assert_eq!(check(interval), K::Emitted);
         assert_eq!(written(), before + 2);
+        super::assert_own_door(&link, 2);
     }
 
     /// The ticks end at whole intervals from the establishment however late each is judged, as the
@@ -10708,6 +10749,7 @@ mod link_stamps {
     fn a_frame_sent_at_the_establishment_holds_back_the_opening_keepalive() {
         use crate::lease::KeepAliveCheckOutcome as K;
         let (actions, link) = bundle();
+        super::lend_for_own_messages(&link);
         actions.enter_established();
         actions.link.arm_keepalive();
         actions.link.tx.transmitted.mark();
@@ -10718,6 +10760,7 @@ mod link_stamps {
         assert_eq!(written(), before, "no keepalive");
         let interval = actions.keepalive_interval_ms();
         assert_eq!(check(interval), K::Emitted, "the next tick was silent");
+        super::assert_own_door(&link, 1);
     }
 
     /// A tick the line was silent in ends in one keepalive, at its end and not before, and that
@@ -11093,7 +11136,8 @@ mod link_stamps {
     #[test]
     fn what_the_link_sent_before_its_worker_is_no_speech_in_the_first_tick() {
         use crate::lease::KeepAliveCheckOutcome as K;
-        let (actions, _link) = bundle();
+        let (actions, link) = bundle();
+        super::lend_for_own_messages(&link);
         actions.enter_established();
         let _ = actions.send_keep_alive(&mut crate::driver_loop::Unread);
         assert!(
@@ -11106,6 +11150,7 @@ mod link_stamps {
             crate::drive::check_keepalive_deadline(&*actions, interval),
             K::Emitted
         );
+        super::assert_own_door(&link, 2);
     }
 
     /// A link that writes inline speaks at every hand-over: a frame of either class, at any
