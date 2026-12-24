@@ -4683,6 +4683,34 @@ impl Sim {
         self.net.state().fragment_fault.is_none()
     }
 
+    /// Have the datagram the end at `from` sent last, not read yet, arrive ahead of the `ahead`
+    /// queued before it, as UDP may deliver it.
+    #[cfg(all(
+        feature = "std",
+        feature = "interest-answer",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "push",
+        debug_assertions,
+        wz_plans,
+        wz_face_places
+    ))]
+    pub(super) fn overtake(&self, from: SocketAddr, ahead: usize) {
+        let mut net = self.net.state();
+        let queue = net
+            .queues
+            .values_mut()
+            .find(|queue| queue.back().is_some_and(|last| last.from == from))
+            .expect("the end's last datagram waits to be read");
+        let last = queue.pop_back().expect("the queue just found holds it");
+        let at = queue
+            .len()
+            .checked_sub(ahead)
+            .expect("as many datagrams wait before it");
+        queue.insert(at, last);
+    }
+
     /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
     /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
     /// good: a session learns of it only from the drop of its first write after, which closes its

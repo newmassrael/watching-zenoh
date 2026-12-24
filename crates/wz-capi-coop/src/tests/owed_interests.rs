@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A peer's Interests a session's face reads while the answer to an earlier one is owed: another
+//! send holds the face's send place, so the read writes nothing, keeps what it is asked in the
+//! rows of the peer's side and goes on to the peer's data, and answers once the place is let go
+//! of. Another thread holds the place, as a send of the program's does while it writes its burst.
+//!
+//! The tests run in the simulated world (`tests::sim`) under each seed of its list: which of the
+//! peer's datagrams a face is brought, and in what order, decides how many rows its Interests
+//! take, and a host's UDP promises neither.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::Arc;
+use std::time::Duration;
+
+use wz_capi_port::SessionDrive;
+use wz_session_core::WhatAmI;
+
+use super::peer_interests::{answering, answers_to, counted_subscriber, fenced};
+use super::sim::{each_seed, Sim, SimEngine, StandIn, STAND_IN_AT};
+use super::{current_only, CatchAll, Command, ROUTER_ZID};
+use crate::EngineHold;
+
+/// How long the thread that holds the place waits to be told to let it go, of the host's time:
+/// what ends a test whose read waits for the place.
+const HELD_AT_MOST: Duration = Duration::from_secs(60);
+
+/// A session of `sim` whose links answer their peers' Interests, dialled to a client,
+/// and the count of what its subscriber on `demo/data` is handed.
+fn answering_session(sim: &Sim) -> (StandIn, EngineHold<SimEngine>, Arc<AtomicUsize>) {
+    let peer = sim.stand_in_announcing(STAND_IN_AT, ROUTER_ZID, WhatAmI::Client, CatchAll::None);
+    let (config, policy) = answering(sim);
+    let engine = sim.open_under(config, policy);
+    let received = counted_subscriber(&engine, "demo/data");
+    (peer, engine, received)
+}
+
+/// Have `peer` send what `command` says now: it waits at the session's end to be read.
+fn sent(sim: &Sim, peer: &StandIn, command: Command) {
+    peer.send(command);
+    sim.turn();
+}
+
+/// Read `engine` for each datagram that waits, `datagrams` of them, and for as many times again,
+/// while another thread holds its dial role's send place, and run `then` before it lets go.
+fn read_while_its_place_is_held(engine: &SimEngine, datagrams: usize, then: impl FnOnce()) {
+    std::thread::scope(|scope| {
+        let (held, holds) = channel();
+        let (go, told) = channel::<()>();
+        let holder = scope.spawn(move || {
+            engine.holding_the_send_place_of(0, || {
+                let _ = held.send(());
+                told.recv_timeout(HELD_AT_MOST).is_ok()
+            })
+        });
+        holds.recv().expect("the dial role's face holds its link");
+        for _ in 0..datagrams.saturating_mul(2) {
+            let _ = SessionDrive::read(engine, false);
+        }
+        then();
+        let _ = go.send(());
+        assert_eq!(
+            holder.join().expect("the holder"),
+            Some(true),
+            "no read waits for the place another send holds"
+        );
+    });
+}
+
+/// Two Interests of a peer read while the answer to the first waits for its face's send place
+/// hold back none of the data the face reads after them: a Push the peer sends after them is
+/// handed to the session's subscriber while the place is held, and once it is let go each is
+/// answered whole, the second with the same body as the first, as asked on the same key.
+/// CONTROL: no Final reaches the peer while the place is held. Turned red by a read that stops
+/// at an Interest while an answer is owed (`DirectSink::takes_another` reading
+/// `OwedAnswers::owes` rather than `OwedAnswers::stops`), which hands the Push only once the place
+/// is let go of. Run under each seed of `SEEDS`.
+#[test]
+fn a_peers_interests_read_while_an_answer_is_owed_hold_back_none_of_its_data() {
+    const FIRST: u64 = 44;
+    const SECOND: u64 = 45;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, received) = answering_session(&sim);
+        let _other = counted_subscriber(&engine, "demo/other");
+        sent(&sim, &peer, Command::AskSubscribers(FIRST, "demo/**"));
+        sent(&sim, &peer, current_only(SECOND, "demo/**"));
+        sent(&sim, &peer, Command::Push("demo/data", b"after"));
+        read_while_its_place_is_held(&engine, 3, || {
+            assert_eq!(
+                received.load(Ordering::SeqCst),
+                1,
+                "seed {seed:#x}: the Push after the two Interests is handed while the first's \
+                 answer is owed"
+            );
+            sim.turn();
+            assert_eq!(
+                (answers_to(&peer, FIRST).1, answers_to(&peer, SECOND).1),
+                (0, 0),
+                "CONTROL: seed {seed:#x}: no answer reaches the peer while the place is held"
+            );
+        });
+        fenced(&sim, &engine, &peer);
+        assert_eq!(
+            (answers_to(&peer, FIRST), answers_to(&peer, SECOND)),
+            ((2, 1), (2, 1)),
+            "seed {seed:#x}: each answered whole, the second with the first's body"
+        );
+    });
+}
+
+/// A peer's Interest asked again under its id while its answer waits behind another's is answered
+/// as asked last, once: the declarations of the key it asks last, and one Final. CONTROL: the
+/// answer to the Interest it waited behind ends. Turned red by an Interest asked again that is
+/// kept owed beside the one it replaces (`InterestSide::forget_owed` not called), whose two
+/// answers then reach the peer. Run under each seed of `SEEDS`.
+#[test]
+fn a_peers_interest_asked_again_while_owed_is_answered_as_asked_last() {
+    const FIRST: u64 = 46;
+    const AGAIN: u64 = 47;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, received) = answering_session(&sim);
+        let _asked_first = counted_subscriber(&engine, "demo/a/x");
+        let _asked_last = counted_subscriber(&engine, "demo/c/x");
+        sent(&sim, &peer, Command::AskSubscribers(FIRST, "demo/**"));
+        sent(&sim, &peer, current_only(AGAIN, "demo/a/**"));
+        sent(&sim, &peer, current_only(AGAIN, "demo/c/**"));
+        sent(&sim, &peer, Command::Push("demo/data", b"after"));
+        read_while_its_place_is_held(&engine, 4, || {
+            assert_eq!(
+                received.load(Ordering::SeqCst),
+                1,
+                "seed {seed:#x}: the Push after the Interests is handed"
+            );
+        });
+        fenced(&sim, &engine, &peer);
+        assert_eq!(
+            answers_to(&peer, FIRST).1,
+            1,
+            "CONTROL: seed {seed:#x}: the first answer ends"
+        );
+        assert_eq!(
+            answers_to(&peer, AGAIN),
+            (1, 1),
+            "seed {seed:#x}: the Interest asked again is answered once, on the key asked last"
+        );
+    });
+}
+
+/// Peers' Interests ended while their answers are owed are answered with nothing, the one under
+/// way and one waiting behind it alike, and the Interest the peer did not end is answered whole.
+/// CONTROL: the Push after them is handed while the place is held. Turned red by an end that
+/// reaches no Interest kept owed (`InterestSide::retire` keeping a row that keeps a CURRENT half
+/// alone), or by an end of the answer under way that leaves it owed. Run under each seed of
+/// `SEEDS`.
+#[test]
+fn a_peers_interests_ended_while_owed_are_answered_with_nothing() {
+    const HEAD: u64 = 48;
+    const ENDED: u64 = 49;
+    const KEPT: u64 = 50;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (peer, engine, received) = answering_session(&sim);
+        sent(&sim, &peer, Command::AskSubscribers(HEAD, "demo/**"));
+        sent(&sim, &peer, current_only(ENDED, "demo/**"));
+        sent(&sim, &peer, current_only(KEPT, "demo/**"));
+        sent(&sim, &peer, Command::EndInterest(ENDED));
+        sent(&sim, &peer, Command::EndInterest(HEAD));
+        sent(&sim, &peer, Command::Push("demo/data", b"after"));
+        read_while_its_place_is_held(&engine, 6, || {
+            assert_eq!(
+                received.load(Ordering::SeqCst),
+                1,
+                "CONTROL: seed {seed:#x}: the Push after the Interests is handed"
+            );
+        });
+        fenced(&sim, &engine, &peer);
+        assert_eq!(
+            [HEAD, ENDED, KEPT].map(|id| answers_to(&peer, id)),
+            [(0, 0), (0, 0), (1, 1)],
+            "seed {seed:#x}: the answer under way and the one waiting end with nothing, and the \
+             one not ended is answered whole"
+        );
+    });
+}
+
+/// A face's read stops at a peer's Interest only where none could be kept owed: once the rows of
+/// the peer's side hold the quota a face is held to, the Push after them is not handed while the
+/// answer is owed, and a FUTURE Interest among them is kept, not refused, once the place is let go
+/// of: a subscriber declared later is told the peer by its own declaration. The rows are counted
+/// of the Interests the face was brought: one that an Interest sent after it overtook on the way
+/// comes under a number the link has passed and is dropped, so with one overtaken the rows
+/// still hold their quota, and with two a row is free, the read goes on and the Push is handed
+/// while the place is held. CONTROL: with the place let go of, the Push is handed whichever came,
+/// and each Interest the face took is answered once. Turned red by a read that goes on past an
+/// Interest whatever the rows hold (`OwedAnswers::stops` never set), which refuses that FUTURE
+/// Interest a row and hands the Push while the place is held, and by one that stops short of the
+/// quota. Run under each seed of `SEEDS`.
+#[test]
+fn a_faces_read_stops_at_an_interest_only_where_none_could_be_kept_owed() {
+    const HEAD: u64 = 51;
+    const LATE: u64 = 52;
+    /// The ids of the CURRENT Interests that fill the rows.
+    const FILLED_FROM: u64 = 200;
+    let quota = wz_session_core::caps::MAX_INBOUND_SUB_INTERESTS;
+    let filled = FILLED_FROM..FILLED_FROM + u64::try_from(quota).expect("a quota a u64 counts");
+    each_seed(|seed| {
+        for (overtaken, handed) in [(0_usize, 0), (1, 0), (2, 1)] {
+            let sim = Sim::new(seed);
+            let (peer, engine, received) = answering_session(&sim);
+            sent(&sim, &peer, current_only(HEAD, "demo/**"));
+            for id in filled.clone() {
+                sent(&sim, &peer, current_only(id, "demo/**"));
+            }
+            sent(&sim, &peer, Command::AskSubscribers(LATE, "demo/late/**"));
+            sim.overtake(STAND_IN_AT, overtaken);
+            sent(&sim, &peer, Command::Push("demo/data", b"after"));
+            read_while_its_place_is_held(&engine, quota + 3, || {
+                assert_eq!(
+                    received.load(Ordering::SeqCst),
+                    handed,
+                    "seed {seed:#x}, {overtaken} overtaken: the read stops where the rows hold \
+                     their quota and an answer is owed, and only there"
+                );
+            });
+            sim.reads_until(
+                &engine,
+                "CONTROL: the Push once the place is let go of",
+                || received.load(Ordering::SeqCst) == 1,
+            );
+            fenced(&sim, &engine, &peer);
+            let taken = quota - overtaken;
+            for (at, id) in filled.clone().enumerate() {
+                assert_eq!(
+                    answers_to(&peer, id).1,
+                    usize::from(at < taken),
+                    "seed {seed:#x}, {overtaken} overtaken: Interest {id}"
+                );
+            }
+            for id in [HEAD, LATE] {
+                assert_eq!(
+                    answers_to(&peer, id).1,
+                    1,
+                    "seed {seed:#x}, {overtaken} overtaken: Interest {id} answered"
+                );
+            }
+            let told_before = peer.seen(|s| s.subscribers_told.len());
+            let _late = counted_subscriber(&engine, "demo/late/x");
+            sim.turns_until("the later subscriber told the peer", || {
+                peer.seen(|s| {
+                    s.subscribers_told[told_before..]
+                        .iter()
+                        .any(|(answers, ..)| answers.is_none())
+                })
+            });
+        }
+    });
+}

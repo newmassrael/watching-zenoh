@@ -102,7 +102,9 @@ use crate::EngineHold;
 /// The config of a peer session dialled to the stand-in, and its policies with its links answering
 /// their peers' Interests (the `interest-answer` policy on, which upstream leaves off).
 #[cfg(feature = "interest-answer")]
-fn answering(sim: &Sim) -> (crate::tests::Stated, wz_session_core::policy::SessionPolicy) {
+pub(super) fn answering(
+    sim: &Sim,
+) -> (crate::tests::Stated, wz_session_core::policy::SessionPolicy) {
     let config = sim.config().with(|config| CoopConfig {
         whatami: WhatAmI::Peer,
         ..config
@@ -163,7 +165,7 @@ fn open_answering_under(sim: &Sim, value: RepeatedCurrentInterest) -> EngineHold
     wz_plans,
     wz_face_places
 ))]
-fn counted_subscriber(engine: &SimEngine, key: &'static str) -> Arc<AtomicUsize> {
+pub(super) fn counted_subscriber(engine: &SimEngine, key: &'static str) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine
@@ -194,7 +196,7 @@ fn counted_subscriber(engine: &SimEngine, key: &'static str) -> Arc<AtomicUsize>
     wz_plans,
     wz_face_places
 ))]
-fn answers_to(peer: &StandIn, id: u64) -> (usize, usize) {
+pub(super) fn answers_to(peer: &StandIn, id: u64) -> (usize, usize) {
     peer.seen(|s| {
         let count = |of: &[u64]| of.iter().filter(|asked| **asked == id).count();
         (count(&s.subscriber_answers), count(&s.interest_finals))
@@ -213,7 +215,7 @@ fn answers_to(peer: &StandIn, id: u64) -> (usize, usize) {
     wz_plans,
     wz_face_places
 ))]
-fn fenced(sim: &Sim, engine: &SimEngine, peer: &StandIn) {
+pub(super) fn fenced(sim: &Sim, engine: &SimEngine, peer: &StandIn) {
     const FENCE: u64 = 99;
     peer.send(current_only(FENCE, "demo/**"));
     sim.reads_until(engine, "the fence's Final", || {
