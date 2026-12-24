@@ -2254,6 +2254,76 @@ mod tests {
         );
     }
 
+    /// What a session scouts with is what its config states through this library's doors: the group,
+    /// the interface and the hop limit, how long a client looks and a peer's open waits, whom a peer
+    /// connects to, by its own role where the key is a table, whether it answers, and the listener
+    /// it names there, one of its own unless the config says none. The CONTROL states none of it. What an open does with each is the engine's (wz-capi-coop's
+    /// `walk_lookup`, `scout_autoconnect` and `scout_answer`). Turned red by a key a session's
+    /// plan is not handed, or one it is handed as an unstated one.
+    #[cfg(all(feature = "peer", feature = "scout"))]
+    #[test]
+    fn a_session_scouts_as_its_config_states() {
+        use wz_session_core::WhatAmI::{Client, Peer, Router};
+
+        let scouting = |entries: &[(&str, &str)]| {
+            let mut stated = vec![
+                ("mode", "\"peer\""),
+                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+            ];
+            stated.extend_from_slice(entries);
+            let plan = plan_of(&stating(&stated)).expect("the document plans");
+            plan.scouting
+        };
+        let connects = |entries: &[(&str, &str)]| {
+            let plan = scouting(entries).expect("the session scouts");
+            [Router, Peer, Client].map(|role| plan.matcher.matches(role))
+        };
+
+        let unstated = scouting(&[]).expect("a session scouts by default");
+        assert_eq!(unstated.interface, None, "CONTROL");
+        assert_eq!(unstated.ttl, None, "CONTROL");
+        assert!(unstated.answers, "CONTROL");
+        assert_eq!(connects(&[]), [true; 3], "CONTROL");
+        assert!(scouting(&[("scouting/multicast/enabled", "false")]).is_none());
+
+        let stated = scouting(&[
+            ("scouting/multicast/address", "\"239.255.77.36:7532\""),
+            ("scouting/multicast/interface", "\"lo\""),
+            ("scouting/multicast/ttl", "7"),
+            ("scouting/multicast/listen", "false"),
+            ("scouting/timeout", "200"),
+            ("scouting/delay", "300"),
+        ])
+        .expect("the session scouts");
+        let group = std::net::SocketAddr::new(stated.group, stated.port);
+        assert_eq!(group.to_string(), "239.255.77.36:7532");
+        assert_eq!(stated.interface.as_deref(), Some("lo"));
+        assert_eq!(stated.ttl, Some(7));
+        assert!(!stated.answers);
+        assert_eq!(stated.timeout.as_millis(), 200);
+        assert_eq!(stated.delay.as_millis(), 300);
+
+        let listens = |entries: &[(&str, &str)]| {
+            let plan = plan_of(&stating(entries)).expect("the document plans");
+            !plan.listen.is_empty()
+        };
+        assert!(listens(&[("mode", "\"peer\"")]), "what a Hello names");
+        assert!(!listens(&[
+            ("mode", "\"peer\""),
+            ("listen/endpoints", "[]"),
+        ]));
+
+        for (autoconnect, whom) in [
+            ("[]", [false; 3]),
+            ("[\"router\"]", [true, false, false]),
+            ("{ peer: [] }", [false; 3]),
+            ("{ router: [] }", [true; 3]),
+        ] {
+            let stated = connects(&[("scouting/multicast/autoconnect", autoconnect)]);
+            assert_eq!(stated, whom, "{autoconnect}");
+        }
+    }
+
     /// Only a client with no endpoint to dial looks for a node, and only where it scouts: one that
     /// states an endpoint dials it, a peer listens, and a client whose scouting is off has nothing
     /// to dial. Turned red by a lookup run for an open that states where to go.
@@ -2279,48 +2349,6 @@ mod tests {
             ("scouting/multicast/enabled", "false"),
         ]))
         .is_err());
-    }
-
-    /// A client's lookup that finds nobody within `scouting/timeout` fails its open as a session
-    /// that could not be established, once the timeout has passed, refused as no node found at the
-    /// dial walk's first row, the lookup's. Turned red by a lookup that gave up early, opened a
-    /// session to nothing, or was refused as a dial.
-    #[cfg(feature = "scout")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_lookup_that_finds_nobody_fails_the_open_after_the_timeout() {
-        use wz_capi_coop::{EndpointAt, EndpointRefusal, Refusal};
-
-        let started = std::time::Instant::now();
-        let refused = open_config(
-            stating(&[
-                ("mode", "\"client\""),
-                ("scouting/multicast/address", "\"239.255.77.32:7532\""),
-                ("scouting/timeout", "200"),
-            ]),
-            NO_SHM_CLIENTS,
-        )
-        .err();
-        let took = started.elapsed();
-        assert!(
-            matches!(
-                refused,
-                Some(NotOpened::Engine(OpenError::Unreachable(EndpointRefusal {
-                    endpoint: EndpointAt::Dial(0),
-                    why: Refusal::NoNodeFound,
-                })))
-            ),
-            "{refused:?}"
-        );
-        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
-        assert!(
-            took >= std::time::Duration::from_millis(199),
-            "gave up after {took:?}"
-        );
     }
 
     /// A session whose document asks for the lean transport (`transport/unicast/lowlatency`, QoS
@@ -2356,399 +2384,6 @@ mod tests {
             Some(Z_ENETWORK),
             "CONTROL"
         );
-    }
-
-    /// A peer whose scouting group the host will not bind is a session that could not be
-    /// established, as zenoh's open fails on its multicast bind: Linux binds no link-local IPv6
-    /// group that names no interface. Turned red by a refusal read as a setting the open cannot
-    /// honour (`Z_EINVAL`), which zenoh-c never answers for an open that failed.
-    #[cfg(all(feature = "peer-scouting", target_os = "linux"))]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_peer_whose_scouting_group_the_host_refuses_could_not_be_established() {
-        let address = format!("\"[ff02::231]:{}\"", wz_host_test_support::free_port());
-        let refused = open_config(
-            stating(&[
-                ("mode", "\"peer\""),
-                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
-                ("scouting/multicast/enabled", "true"),
-                ("scouting/multicast/address", address.as_str()),
-            ]),
-            NO_SHM_CLIENTS,
-        )
-        .err();
-        assert!(
-            matches!(refused, Some(NotOpened::Engine(OpenError::ScoutAnswer))),
-            "{refused:?}"
-        );
-        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
-    }
-
-    /// A peer that scouts finds the peer that answers its Scout and connects to it at the port it
-    /// listens on, as zenoh's peer autoconnects, and its open, which states nothing to dial,
-    /// returns once that node is reached, well within `scouting/delay`: the found peer answers
-    /// and does not scout, the finding one scouts and answers nobody, and the group is one of the
-    /// test's, heard on the loopback interface. The CONTROL is a peer whose
-    /// autoconnect names only routers: it finds nobody it connects to and its open waits the delay
-    /// out. Turned red by a peer that answers no Scout, one that connects to nothing it finds, or
-    /// an open that returns before its start condition or its delay.
-    #[cfg(feature = "peer-scouting")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_peer_connects_to_the_peer_that_answers_its_scout() {
-        use std::time::{Duration, Instant};
-
-        use wz_session_core::credential_identity::canonical_zid;
-
-        let group = format!("\"239.255.77.36:{}\"", wz_host_test_support::free_port());
-        let peer = |zid: &str, scouts: &str, answers: &str, delay: &str| {
-            open_config(
-                stating(&[
-                    ("mode", "\"peer\""),
-                    ("id", zid),
-                    ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
-                    ("scouting/multicast/address", group.as_str()),
-                    ("scouting/multicast/interface", "\"127.0.0.1\""),
-                    ("scouting/multicast/autoconnect", scouts),
-                    ("scouting/multicast/listen", answers),
-                    ("scouting/gossip/enabled", "false"),
-                    ("scouting/delay", delay),
-                ]),
-                NO_SHM_CLIENTS,
-            )
-        };
-        let reaches_found = |session: &SessionHandle| {
-            session
-                .peer_identities()
-                .iter()
-                .any(|(zid, _)| canonical_zid(zid) == [0xa1])
-        };
-        let found = peer("\"a1\"", "[]", "true", "0").expect("the found peer opens");
-        assert!(found.peer_identities().is_empty(), "nobody yet");
-
-        let started = Instant::now();
-        let alone = peer("\"c3\"", "[\"router\"]", "false", "300").expect("CONTROL opens");
-        assert!(
-            started.elapsed() >= Duration::from_millis(299),
-            "CONTROL: an open with nobody to reach returned before its delay"
-        );
-        assert!(!reaches_found(&alone), "CONTROL: a peer was connected to");
-
-        let started = Instant::now();
-        let finding =
-            peer("\"b2\"", "[\"peer\"]", "false", "5000").expect("the finding peer opens");
-        assert!(
-            started.elapsed() < Duration::from_millis(5000),
-            "the open waited out its delay with a node reached"
-        );
-        assert!(
-            reaches_found(&finding),
-            "the peer that answered was not reached"
-        );
-    }
-
-    /// Two peers that each dial a third and nothing else come to hold a face to each other, which
-    /// the third told them of: the gossip of the cooperative engine, under the policy the plan
-    /// resolved for a document that states none. Turned red by a gossip the build carries and
-    /// the open does not hand the engine, or a peer with no face to dial the node it is told of.
-    #[cfg(feature = "gossip")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn two_peers_a_third_tells_of_each_other_connect() {
-        use wz_session_core::credential_identity::canonical_zid;
-
-        let hub_at = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
-        let peer = |zid: &str, dial: Option<&str>| {
-            let listened = format!(
-                "[\"{}\"]",
-                dial.map_or(hub_at.as_str(), |_| "tcp/127.0.0.1:0")
-            );
-            let dialled = dial.map(|at| format!("[\"{at}\"]"));
-            let mut entries = vec![
-                ("mode", "\"peer\"".to_owned()),
-                ("id", format!("\"{zid}\"")),
-                ("listen/endpoints", listened),
-                ("scouting/multicast/enabled", "false".to_owned()),
-            ];
-            if let Some(dialled) = dialled {
-                entries.push(("connect/endpoints", dialled));
-            }
-            let entries: Vec<(&str, &str)> = entries
-                .iter()
-                .map(|(key, value)| (*key, value.as_str()))
-                .collect();
-            open_config(stating(&entries), NO_SHM_CLIENTS).expect("the peer opens")
-        };
-        let holds = |session: &SessionHandle, zid: u8| {
-            session
-                .peer_identities()
-                .iter()
-                .any(|(held, _)| canonical_zid(held) == [zid])
-        };
-        let _hub = peer("a1", None);
-        let b = peer("b2", Some(&hub_at));
-        let c = peer("c3", Some(&hub_at));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !(holds(&b, 0xc3) && holds(&c, 0xb2)) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "B and C were not introduced: {:?} {:?}",
-                b.peer_identities(),
-                c.peer_identities()
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-
-    /// A router's open is held `scouting/delay` in full whether or not it scouts, as zenoh's
-    /// `start_router` ends. Turned red by a router open that returns before its delay.
-    #[cfg(feature = "router-node")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_routers_open_is_held_for_its_scouting_delay() {
-        let started = std::time::Instant::now();
-        let router = open_config(
-            stating(&[
-                ("mode", "\"router\""),
-                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
-                ("scouting/multicast/enabled", "false"),
-                ("scouting/gossip/enabled", "false"),
-                ("scouting/delay", "200"),
-                // A router stamps by default, which a build without a clock refuses.
-                ("timestamping/enabled", "false"),
-            ]),
-            NO_SHM_CLIENTS,
-        );
-        assert!(router.is_ok(), "{:?}", router.err());
-        assert!(started.elapsed() >= std::time::Duration::from_millis(199));
-    }
-
-    /// A peer opened by `z_open` that listens on the loopback and states `group`, on a port of
-    /// its own, for its scouting group by the loopback interface; and the open of a client with no
-    /// endpoint to dial that scouts the same group for `timeout_ms`. `check` reads the peer's
-    /// open code and the client's open while the peer is still open.
-    #[cfg(all(feature = "peer", feature = "scout"))]
-    fn a_client_scouts_for_a_peer(
-        group: &str,
-        timeout_ms: &str,
-        check: impl FnOnce(ZResult, Result<SessionHandle, NotOpened>),
-    ) {
-        let address = format!("\"{group}:{}\"", wz_host_test_support::free_port());
-        let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
-        // SAFETY: the session is a local of the test's, dropped by move.
-        let (code, mut peer) = unsafe {
-            open_stating(&[
-                ("mode", "\"peer\"".to_owned()),
-                ("listen/endpoints", listen),
-                ("scouting/multicast/enabled", "true".to_owned()),
-                ("scouting/multicast/address", address.clone()),
-                ("scouting/multicast/interface", "\"127.0.0.1\"".to_owned()),
-            ])
-        };
-        check(
-            code,
-            open_config(
-                stating(&[
-                    ("mode", "\"client\""),
-                    ("scouting/multicast/address", address.as_str()),
-                    ("scouting/multicast/interface", "\"127.0.0.1\""),
-                    ("scouting/timeout", timeout_ms),
-                ]),
-                NO_SHM_CLIENTS,
-            ),
-        );
-        // SAFETY: the session is the test's own, dropped once.
-        unsafe {
-            z_session_drop(
-                (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
-            )
-        };
-    }
-
-    /// A peer of a build that answers Scouts (`peer-scouting`) is found on its scouting group, as zenoh's
-    /// peer is: a client with no endpoint to dial that scouts the group opens to it. Turned red by
-    /// a session that leaves its group unanswered, whose client's lookup waits out its timeout.
-    #[cfg(feature = "peer-scouting")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_client_finds_a_peer_that_answers_its_scouting_group() {
-        a_client_scouts_for_a_peer("239.255.77.34", "5000", |code, found| {
-            assert_eq!(code, Z_OK, "the peer opens");
-            let found = found.expect("the client opens to the peer that answered");
-            assert_eq!(found.peer_identities().len(), 1);
-        });
-    }
-
-    /// A peer of a build without `peer-scouting` answers nobody on its scouting group, though the
-    /// build's own scout asks there: a client that scouts the group the peer states finds no node
-    /// and its open fails once its time is up. The CONTROL is the test above, the same two opens of
-    /// a build whose peer answers. Turned red by a peer that answers with its scouting left out.
-    #[cfg(all(feature = "peer", feature = "scout", not(feature = "peer-scouting")))]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_peer_without_its_scouting_is_found_by_no_client() {
-        a_client_scouts_for_a_peer("239.255.77.35", "300", |code, found| {
-            assert_eq!(code, Z_OK, "the peer opens");
-            assert!(found.is_err(), "a client found a peer that answers nobody");
-        });
-    }
-
-    /// A peer of a build without `peer-scouting` uses its scouting group for nothing, whatever its
-    /// document says: it opens on a group the host would refuse its bind (Linux binds no link-local
-    /// IPv6 group that names no interface), where a peer that scouts fails its open, and a peer
-    /// that dials it reaches it. The start window is the role's still: the dialling peer's open
-    /// returns once that node is reached, well within its `scouting/delay`, and one that dials a
-    /// port nobody listens on (the CONTROL) waits the delay out. Turned red by a peer that binds
-    /// its group, or by a window that went with the scouting.
-    #[cfg(all(feature = "peer", not(feature = "peer-scouting"), target_os = "linux"))]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_peer_without_its_scouting_listens_dials_and_holds_its_window() {
-        use std::time::{Duration, Instant};
-
-        let group = format!("\"[ff02::231]:{}\"", wz_host_test_support::free_port());
-        // A listener on the loopback in every peer: one that holds none waits for its dial in front.
-        let peer = |connect: &str, listen: &str, delay: &str| {
-            open_config(
-                stating(&[
-                    ("mode", "\"peer\""),
-                    ("connect/endpoints", connect),
-                    ("listen/endpoints", listen),
-                    ("scouting/multicast/enabled", "true"),
-                    ("scouting/multicast/address", group.as_str()),
-                    ("scouting/delay", delay),
-                ]),
-                NO_SHM_CLIENTS,
-            )
-        };
-        let any = "[\"tcp/127.0.0.1:0\"]";
-        let at = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
-        let nobody = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
-
-        let started = Instant::now();
-        let alone = peer(&nobody, any, "300").expect("CONTROL opens");
-        assert!(
-            started.elapsed() >= Duration::from_millis(299),
-            "CONTROL: an open with nobody to reach returned before its delay"
-        );
-        assert!(alone.peer_identities().is_empty(), "CONTROL");
-
-        let listening = peer("[]", &at, "0").expect("the listening peer opens");
-        let started = Instant::now();
-        let dialling = peer(&at, any, "5000").expect("the dialling peer opens");
-        assert!(
-            started.elapsed() < Duration::from_millis(5000),
-            "the open waited out its delay with its node reached"
-        );
-        assert_eq!(dialling.peer_identities().len(), 1);
-        drop(listening);
-    }
-
-    /// A client that found its node by scouting and loses it looks again under the
-    /// `lookup-after-loss` policy, and opens a face to the node that answers next; with the policy
-    /// off it stays without a node, as zenoh's client does, while that node answers all along (the
-    /// CONTROL, read first). Turned red by a client that looks again with the policy off, or one
-    /// that does not with it on.
-    #[cfg(feature = "peer-scouting")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test opens a session on the host's network, a free port and its \
-                  sockets, which the interpreter does not have"
-    )]
-    fn a_client_looks_again_once_it_lost_its_node_under_the_policy() {
-        use std::time::{Duration, Instant};
-
-        let address = format!("\"239.255.77.36:{}\"", wz_host_test_support::free_port());
-        let peer = || {
-            let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
-            open_config(
-                stating(&[
-                    ("mode", "\"peer\""),
-                    ("listen/endpoints", listen.as_str()),
-                    ("scouting/multicast/enabled", "true"),
-                    ("scouting/multicast/address", address.as_str()),
-                    ("scouting/multicast/interface", "\"127.0.0.1\""),
-                ]),
-                NO_SHM_CLIENTS,
-            )
-            .expect("the peer opens")
-        };
-        let client = |again: &str| {
-            let policies = format!(r#"{{ policies: {{ "lookup-after-loss": "{again}" }} }}"#);
-            open_config(
-                stating(&[
-                    ("mode", "\"client\""),
-                    ("scouting/multicast/address", address.as_str()),
-                    ("scouting/multicast/interface", "\"127.0.0.1\""),
-                    ("scouting/timeout", "5000"),
-                    ("zext", policies.as_str()),
-                ]),
-                NO_SHM_CLIENTS,
-            )
-            .expect("the client finds the peer")
-        };
-        let reaches = |client: &SessionHandle, peer: &SessionHandle, within: Duration| {
-            let until = Instant::now() + within;
-            loop {
-                let zid = peer.zid();
-                let reached = client.peer_identities().iter().any(|(seen, _)| {
-                    wz_session_core::credential_identity::canonical_zid(seen)
-                        == wz_session_core::credential_identity::canonical_zid(&zid)
-                });
-                if reached || Instant::now() >= until {
-                    return reached;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        };
-        for (again, looks) in [("off", false), ("on", true)] {
-            let first = peer();
-            let looking = client(again);
-            assert!(
-                reaches(&looking, &first, Duration::from_secs(5)),
-                "{again}: found first"
-            );
-            drop(first);
-            let next = peer();
-            assert_eq!(
-                reaches(
-                    &looking,
-                    &next,
-                    Duration::from_secs(if looks { 10 } else { 2 })
-                ),
-                looks,
-                "lookup-after-loss {again}"
-            );
-        }
     }
 
     /// Through the door: a refused open leaves the slot a gravestone, which reads as closed and
@@ -4151,143 +3786,9 @@ mod tests {
         refused_to_listen_and_dial("[\"serial//dev/wz-no-tty#baudrate=115200\"]");
     }
 
-    /// A group no other test joins, on a port of this test's, on the interface the host joins a
-    /// group on where the locator names none.
-    #[cfg(any(
-        all(feature = "multicast-transport", target_os = "linux"),
-        all(feature = "peer", not(feature = "multicast-transport")),
-        all(feature = "peer", not(feature = "transport_compression"))
-    ))]
-    fn group_endpoint() -> String {
-        format!("udp/239.255.77.14:{}", wz_host_test_support::free_port())
-    }
-
-    /// Why a config stating `entries` opens no session, read by opening it again where an open
-    /// answered another code than `Z_OK`, so the assertion names the engine's refusal and not
-    /// only its code; `None` where the second open does open.
-    #[cfg(all(feature = "multicast-transport", target_os = "linux"))]
-    fn why_not_opened(entries: &[(&str, String)]) -> Option<NotOpened> {
-        // SAFETY: the config and the session are locals of this function's, handed on by move.
-        let cfg = unsafe {
-            let mut cfg = config_stating(entries);
-            let mut session: z_owned_session_t = std::mem::zeroed();
-            crate::session::take_config(
-                &mut session,
-                (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
-            )
-            .expect("the config is taken")
-        };
-        open_config(cfg, NO_SHM_CLIENTS).err()
-    }
-
-    /// Two peers of the cooperative engine that listen on one UDP multicast group join it
-    /// (`multicast-transport`), and a put of one reaches the other's subscriber over the group
-    /// whole. The first also listens on `tcp/` beside the group, as zenoh's runtime holds a group
-    /// beside its unicast links. Turned red by host links without the host's joiner, which
-    /// refuses the group and the open with it, or by a build that holds a group only alone. The
-    /// group is a real one, so the test runs only on a machine whose joined socket hears its own
-    /// datagram, as every group test of the host's sockets does (bx's `multicast-loopback`).
-    #[cfg(all(feature = "multicast-transport", target_os = "linux"))]
-    #[test]
-    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
-    fn two_peers_on_one_group_carry_a_put() {
-        two_peers_on_one_group_stating_carry_a_put(&[]);
-    }
-
-    /// Two peers that listen on one group with `transport/multicast/compression/enabled` on join
-    /// it with its batches compressed, and a put of one reaches the other's subscriber over it.
-    /// The CONTROL is `two_peers_on_one_group_carry_a_put`, the group plain. Turned red by an
-    /// engine that refuses the key (the open), or one whose member writes or reads a compressing
-    /// group's batch bare (the put). A real group, as the CONTROL's is.
-    #[cfg(all(
-        feature = "multicast-transport",
-        feature = "transport_compression",
-        target_os = "linux"
-    ))]
-    #[test]
-    #[ignore = "environment-dependent: needs a multicast route on this host (Layer M runs it)"]
-    fn two_peers_on_one_compressing_group_carry_a_put() {
-        two_peers_on_one_group_stating_carry_a_put(&[(
-            "transport/multicast/compression/enabled",
-            "true".to_owned(),
-        )]);
-    }
-
-    /// Two peers that listen on one group, each config stating `stated` besides, and a put of
-    /// the second that reaches the first's subscriber over the group.
-    #[cfg(all(feature = "multicast-transport", target_os = "linux"))]
-    fn two_peers_on_one_group_stating_carry_a_put(stated: &[(&str, String)]) {
-        use crate::abi::{
-            z_moved_bytes_t, z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t,
-        };
-        use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-
-        let group = group_endpoint();
-        let tcp = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
-        let heard: &'static Heard = Box::leak(Box::default());
-        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-        unsafe {
-            let mut first_states = vec![
-                ("mode", "\"peer\"".to_owned()),
-                ("scouting/multicast/enabled", "false".to_owned()),
-                ("listen/endpoints", format!("[\"{tcp}\", \"{group}\"]")),
-            ];
-            first_states.extend_from_slice(stated);
-            let (code, mut first) = open_stating(&first_states);
-            assert_eq!(
-                code,
-                Z_OK,
-                "the first peer joins {group} beside {tcp}: {:?}",
-                why_not_opened(&first_states)
-            );
-            let mut second_states = vec![
-                ("mode", "\"peer\"".to_owned()),
-                ("scouting/multicast/enabled", "false".to_owned()),
-                ("listen/endpoints", format!("[\"{group}\"]")),
-            ];
-            second_states.extend_from_slice(stated);
-            let (code, mut second) = open_stating(&second_states);
-            assert_eq!(
-                code,
-                Z_OK,
-                "the second peer joins {group}: {:?}",
-                why_not_opened(&second_states)
-            );
-
-            let key = CString::new("wz/coop/group").unwrap();
-            let mut view: z_view_keyexpr_t = std::mem::zeroed();
-            assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
-            let ke = z_view_keyexpr_loan(&view);
-            let mut at_first = subscribe(&first, ke, heard);
-            assert!(
-                send_until_heard(heard, || {
-                    let mut payload = payload_of(9);
-                    crate::put::z_put(
-                        z_session_loan(&second),
-                        ke,
-                        (&mut payload as *mut crate::abi::z_owned_bytes_t)
-                            .cast::<z_moved_bytes_t>(),
-                        std::ptr::null_mut(),
-                    )
-                }),
-                "the second's put reached the first's subscriber over {group}"
-            );
-            assert_eq!(heard.bytes.load(std::sync::atomic::Ordering::SeqCst), 9);
-            assert_eq!(
-                crate::sub::z_undeclare_subscriber(
-                    (&mut at_first as *mut crate::abi::z_owned_subscriber_t)
-                        .cast::<z_moved_subscriber_t>()
-                ),
-                Z_OK
-            );
-            z_session_drop((&mut second as *mut z_owned_session_t).cast::<z_moved_session_t>());
-            z_session_drop((&mut first as *mut z_owned_session_t).cast::<z_moved_session_t>());
-        }
-    }
-
     /// A peer of a build that joins no group (`multicast-transport` off) told to listen on one
     /// fails its open as a group not joined, `Z_ENETWORK`. The CONTROL is the build with it
-    /// (`two_peers_on_one_group_carry_a_put`).
+    /// (`files::groups::two_peers_on_one_group_carry_a_put`).
     #[cfg(all(feature = "peer", not(feature = "multicast-transport")))]
     #[test]
     #[cfg_attr(
@@ -4296,7 +3797,7 @@ mod tests {
                   sockets, which the interpreter does not have"
     )]
     fn a_build_without_multicast_transport_refuses_a_listened_group() {
-        let group = group_endpoint();
+        let group = "udp/239.255.77.14:0";
         // SAFETY: the session is a local of the test's, dropped by move.
         unsafe {
             let (code, mut peer) = open_stating(&[
@@ -4315,7 +3816,7 @@ mod tests {
     /// on one with `transport/multicast/compression/enabled` on fails its open by the key,
     /// `Z_EINVAL`, before any group is joined: a member that dropped the setting would be one the
     /// group's others cannot read. The CONTROL is the build with it
-    /// (`two_peers_on_one_compressing_group_carry_a_put`).
+    /// (`files::groups::two_peers_on_one_group_carry_a_put`).
     #[cfg(all(feature = "peer", not(feature = "transport_compression")))]
     #[test]
     #[cfg_attr(
@@ -4327,7 +3828,7 @@ mod tests {
         let entries = [
             ("mode", "\"peer\"".to_owned()),
             ("scouting/multicast/enabled", "false".to_owned()),
-            ("listen/endpoints", format!("[\"{}\"]", group_endpoint())),
+            ("listen/endpoints", "[\"udp/239.255.77.14:0\"]".to_owned()),
             ("transport/multicast/compression/enabled", "true".to_owned()),
         ];
         // SAFETY: the configs and the session are locals of the test's, handed on or dropped by

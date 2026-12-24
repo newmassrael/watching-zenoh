@@ -17,8 +17,5 @@ mod put_cost;
 mod redial_zenohd_interop;
 mod router_node_zenoh_ext_group_interop;
 mod router_node_zenohd_interop;
-mod scouting_autoconnect;
-mod scouting_open;
-mod scouting_ttl;
 mod segment_sender_roundtrip;
 mod subscriber_offload;

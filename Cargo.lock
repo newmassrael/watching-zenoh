@@ -4681,6 +4681,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rcgen",
+ "socket2",
  "tempfile",
  "wz-abi-stamp",
  "wz-app-frame",
@@ -4694,7 +4695,6 @@ dependencies = [
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-file",
- "wz-host-net",
  "wz-host-sync",
  "wz-host-test-support",
  "wz-node-time",

@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The multicast groups a session reaches on the host: the one it scouts and answers on, and one it
-//! listens on. Every group here is a test's own, on a port the kernel picked and the test holds,
-//! joined on the loopback interface alone, so no node of the host or of another test is met.
+//! listens on. A scouting group here is a test's own, on a port the kernel picked and the test
+//! holds, joined on the loopback interface alone, so no node of the host or of another test is met;
+//! a session names no interface of a group it listens on, so that one is of a network of its own.
 
 #[cfg(any(
     feature = "peer-scouting",
@@ -14,39 +15,26 @@ use crate::session::a_put_crosses;
 #[cfg(any(feature = "peer-scouting", feature = "multicast-transport"))]
 use crate::session::open;
 
-/// A group of a test's own, held while this is.
-#[cfg(any(feature = "peer-scouting", feature = "multicast-transport"))]
+/// A group of a test's own: on a port no other test is given while this holds it.
+#[cfg(feature = "peer-scouting")]
 struct Group {
-    #[cfg_attr(
-        not(all(feature = "peer-scouting", target_os = "linux")),
-        expect(dead_code, reason = "held for the port it keeps")
-    )]
-    member: std::net::UdpSocket,
+    /// The port on the address of the interface, which a member of the group binds none of.
+    _held: std::net::UdpSocket,
     /// The group and its port, as `scouting/multicast/address` names one.
-    at: String,
+    at: std::net::SocketAddrV4,
 }
 
-#[cfg(any(feature = "peer-scouting", feature = "multicast-transport"))]
+#[cfg(feature = "peer-scouting")]
 impl Group {
     /// The address of the interface every group here is joined on.
-    const ON: &'static str = "127.0.0.1";
+    const ON: std::net::Ipv4Addr = std::net::Ipv4Addr::LOCALHOST;
 
     fn new() -> Self {
-        use wz_host_net::multicast::{bind_joined, RxBind, SocketConfig};
-
-        let group = std::net::Ipv4Addr::new(239, 255, 77, 36);
-        let config = SocketConfig {
-            iface: Some(Self::ON),
-            ..SocketConfig::default()
-        };
-        let member = bind_joined(group.into(), 0, &config, RxBind::Wildcard)
-            .expect("the test joins a group on the loopback")
-            .socket;
-        let member = std::net::UdpSocket::from(member);
-        let port = member.local_addr().expect("the member's address").port();
+        let held = std::net::UdpSocket::bind((Self::ON, 0)).expect("a port on the loopback");
+        let port = held.local_addr().expect("the held address").port();
         Self {
-            member,
-            at: format!("{group}:{port}"),
+            _held: held,
+            at: std::net::SocketAddrV4::new([239, 255, 77, 36].into(), port),
         }
     }
 
@@ -56,8 +44,8 @@ impl Group {
         let mut entries = vec![
             ("mode", format!("{mode:?}")),
             ("scouting/multicast/enabled", "true".to_owned()),
-            ("scouting/multicast/address", format!("{:?}", self.at)),
-            ("scouting/multicast/interface", format!("{:?}", Self::ON)),
+            ("scouting/multicast/address", format!("\"{}\"", self.at)),
+            ("scouting/multicast/interface", format!("\"{}\"", Self::ON)),
         ];
         entries.extend(more.iter().map(|(key, value)| (*key, str::to_owned(value))));
         entries
@@ -144,8 +132,8 @@ fn z_scout_finds_the_node_answering_on_the_group_its_config_names() {
             let mut config: z_owned_config_t = std::mem::zeroed();
             assert_eq!(z_config_default(&mut config), Z_OK);
             for (key, value) in [
-                ("scouting/multicast/address", group.at.as_str()),
-                ("scouting/multicast/interface", Group::ON),
+                ("scouting/multicast/address", group.at.to_string()),
+                ("scouting/multicast/interface", Group::ON.to_string()),
             ] {
                 let name = CString::new(key).unwrap();
                 let text = CString::new(format!("{value:?}")).unwrap();
@@ -169,6 +157,35 @@ fn z_scout_finds_the_node_answering_on_the_group_its_config_names() {
         }
         hellos.load(Ordering::SeqCst) > 0
     });
+}
+
+/// A member of `group` that is told the TTL of each datagram it reads.
+#[cfg(all(feature = "peer-scouting", target_os = "linux"))]
+fn member_told_ttls(group: &Group) -> std::net::UdpSocket {
+    use socket2::{Domain, Socket, Type};
+    use std::os::fd::AsRawFd;
+
+    let member = Socket::new(Domain::IPV4, Type::DGRAM, None).expect("a UDP socket");
+    // The session's own socket is bound to the group beside this one.
+    member.set_reuse_address(true).expect("SO_REUSEADDR");
+    member.set_reuse_port(true).expect("SO_REUSEPORT");
+    member.bind(&group.at.into()).expect("a bind to the group");
+    member
+        .join_multicast_v4(group.at.ip(), &Group::ON)
+        .expect("a join on the loopback");
+    let on: libc::c_int = 1;
+    // SAFETY: a live socket, and an option of the length stated.
+    let told = unsafe {
+        libc::setsockopt(
+            member.as_raw_fd(),
+            libc::IPPROTO_IP,
+            libc::IP_RECVTTL,
+            (&on as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(told, 0, "the kernel tells each datagram's TTL");
+    member.into()
 }
 
 /// The next datagram `member` holds, by the IP TTL the kernel read off it, or none yet.
@@ -211,25 +228,12 @@ fn ttl_of_the_next(member: &std::net::UdpSocket) -> Option<libc::c_int> {
 #[cfg(all(feature = "peer-scouting", target_os = "linux"))]
 #[test]
 fn a_scout_leaves_with_the_ttl_the_config_names_and_with_one_when_it_names_none() {
-    use std::os::fd::AsRawFd;
-
     use wz_capi_c::result::Z_OK;
     use wz_host_test_support::stall::until;
 
     for (stated, ttl) in [(None, 1), (Some("7"), 7), (Some("31"), 31)] {
         let group = Group::new();
-        let on: libc::c_int = 1;
-        // SAFETY: a live socket, and an option of the length stated.
-        let told = unsafe {
-            libc::setsockopt(
-                group.member.as_raw_fd(),
-                libc::IPPROTO_IP,
-                libc::IP_RECVTTL,
-                (&on as *const libc::c_int).cast(),
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-        assert_eq!(told, 0, "the kernel tells each datagram's TTL");
+        let member = member_told_ttls(&group);
         let stated: Vec<_> = stated
             .map(|ttl| ("scouting/multicast/ttl", ttl))
             .into_iter()
@@ -237,7 +241,7 @@ fn a_scout_leaves_with_the_ttl_the_config_names_and_with_one_when_it_names_none(
             .collect();
         let (code, _scouting) = open(&group.scouted("peer", &stated));
         assert_eq!(code, Z_OK, "the peer opens");
-        let read = until("a Scout on the group", || ttl_of_the_next(&group.member));
+        let read = until("a Scout on the group", || ttl_of_the_next(&member));
         assert_eq!(read, ttl, "{stated:?}");
     }
 }
@@ -293,13 +297,18 @@ fn a_peer_without_its_scouting_binds_no_group() {
 /// alone, or by a member that writes or reads a compressing group's batch bare.
 #[cfg(feature = "multicast-transport")]
 #[test]
+#[ignore = "multicast loopback e2e; Layer M runs via --layer M / WZ_RUN_LAYER_M=1 --ignored"]
 fn two_peers_on_one_group_carry_a_put() {
     use wz_capi_c::result::Z_OK;
+    use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
+    let this = libtest_name!(two_peers_on_one_group_carry_a_put);
+    if enter_network("multicast-loopback", &this, &[]) == NetworkRun::RanInChild {
+        return;
+    }
+    let at = "udp/239.255.77.14:7533";
     let compressing = cfg!(feature = "transport_compression").then_some("true");
     for compressed in [Some("false"), compressing].into_iter().flatten() {
-        let group = Group::new();
-        let at = format!("udp/{}#iface={}", group.at, Group::ON);
         let member = |listens: String| {
             let (code, session) = open(&[
                 ("mode", "\"peer\"".to_owned()),
