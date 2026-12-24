@@ -2380,11 +2380,10 @@ driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-s
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml",
           "scripts/lib/lane_forms.toml", "deploy/test-sets/removed.toml",
           "docs/crossimpl/links.toml", "deploy/neutral-basis-owed.toml",
-          "docs/test-legs/owed.toml",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
           "docs/deterministic-tests/system-layer.tsv",
           "docs/deterministic-tests/wall-clock-lines.tsv", "tools/wz-verify/retired-scripts.tsv",
-          "deploy/test-sets/pending"]
+          "deploy/test-sets/pending", "docs/test-legs/owed.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes
