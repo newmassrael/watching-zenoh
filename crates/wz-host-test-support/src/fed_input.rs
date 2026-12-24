@@ -1,43 +1,24 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! What the fuzz targets of the network ingress share: the units a peer's bytes arrive in, the
-//! replies that open a session before the fuzzer's bytes reach it, the clock those targets move,
-//! and the count of what the code under test allocates while it reads them.
+//! What a harness that feeds a session bytes shares with the next: the units a peer's bytes arrive
+//! in, the clock the harness moves, and the count of what the code under test allocates while it
+//! reads them. The fuzz targets of the network ingress are such harnesses, and so is a crate's own
+//! test that runs a target's body on the inputs that once failed.
 //!
 //! No crate of the session shell is a dependency here: each target builds the shell on a profile
 //! of its own (the heap profile, the per-session slot profile, the C ABI's engine), and a
-//! dependency of this crate on one of them would carry its features into every target.
+//! dependency of this crate on one of them would carry its features into every target. The replies
+//! that open such a session are `wz-session-wire-fixtures`' (`opening`).
 
 use core::fmt;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// The sequence-number and request-id resolutions (2 and 2, packed as the InitAck carries them)
-/// and the batch size the sessions of the targets are opened with: the InitAck answers them
-/// unchanged, so nothing but the fuzzer's bytes after the handshake can refuse the session.
-pub const SN_RES_BYTE: u8 = 2 | (2 << 2);
-/// See [`SN_RES_BYTE`].
-pub const BATCH: u16 = 1024;
-
 /// The most a session's live heap may grow by while it reads one input. An input is at most
 /// tens of kilobytes (`scripts/fuzz.sh`), and every table a peer can fill is held to the
 /// session's limits, so a growth past this is an amplification no limit stopped.
 pub const GROWTH_LIMIT: usize = 64 << 20;
-
-/// What a far end that accepts a dial answers, in order: the InitAck to the session's InitSyn
-/// and the OpenAck to its OpenSyn. The bytes are the hand-written fixtures of
-/// `wz-session-wire-fixtures`, not the output of the encoder under test.
-pub fn handshake_replies() -> [Vec<u8>; 2] {
-    [
-        wz_session_wire_fixtures::craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES_BYTE, BATCH),
-        wz_session_wire_fixtures::craft_openack_wire(0),
-    ]
-}
-
-/// The node the far end of [`handshake_replies`] names in its InitAck: what a session that
-/// opened over those replies reports as the node at the far end of its link.
-pub const FAR_ZID: [u8; 4] = wz_session_wire_fixtures::FIXTURE_LISTENER_ZID;
 
 /// The units of `data`: each behind its two-byte little-endian length, the framing a stream
 /// link reads, and the last one cut short where the input ends.
@@ -188,5 +169,34 @@ impl Window {
         ALLOCATIONS
             .load(Ordering::Relaxed)
             .saturating_sub(self.allocations)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each unit is what its length names, the last one what the input still holds, and a rest too
+    /// short for a length is no unit. Turned red by a cut unit that is dropped, which would lose
+    /// the shortest input that reaches a decoder's refusal of a short message.
+    #[test]
+    fn the_units_are_read_behind_their_lengths() {
+        let read = |data: &'static [u8]| units(data).collect::<Vec<_>>();
+        assert_eq!(read(&[2, 0, 7, 8, 0, 0, 1, 0, 9]), [&[7, 8][..], &[], &[9]]);
+        assert_eq!(
+            read(&[3, 0, 7]),
+            [&[7][..]],
+            "cut short where the input ends"
+        );
+        assert!(read(&[1]).is_empty(), "half a length");
+        assert!(read(&[]).is_empty());
+    }
+
+    /// A program whose allocator is not the counting one is told so: this test binary's is not.
+    /// Turned red by a window that opens there and then holds nothing.
+    #[test]
+    #[should_panic(expected = "CountingAlloc as its global allocator")]
+    fn a_window_opens_over_the_counting_allocator_alone() {
+        let _ = Window::open();
     }
 }

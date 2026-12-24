@@ -40,14 +40,12 @@ static OFFLOAD: wz_host_sync::ThreadRole = wz_host_sync::ThreadRole::new("zext-o
 impl HostSide for TestHost {
     type Runtime = super::test_session::TestRuntime;
     type OffloadRefused = io::Error;
-    #[cfg(feature = "router-multicast-faces")]
     type GroupTx = std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
 
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), io::Error> {
         wz_host_sync::std_thread::spawn(&OFFLOAD, send).map(drop)
     }
 
-    #[cfg(feature = "router-multicast-faces")]
     fn group_push(
         tx: &std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>,
         send: wz_session_core::owned_send::OwnedSend,

@@ -23,9 +23,9 @@ use wz_runtime_coop::ClockSource;
 /// What a leg's callback saw: each reply as its kind, key and payload, and whether the callback
 /// has been dropped.
 #[derive(Default)]
-struct Leg {
+pub(super) struct Leg {
     replies: Vec<(ReplyKind, String, Vec<u8>)>,
-    ended: bool,
+    pub(super) ended: bool,
 }
 
 /// Owned by the snapshot's callback, so it is marked ended when the callback is dropped.
@@ -39,7 +39,7 @@ impl Drop for Ends {
 
 /// Ask which tokens are alive on `keyexpr`, under `token` when there is one, its legs recorded in
 /// what is returned. Its deadline is told by reply.
-fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
+pub(super) fn ask<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     engine: &Session<L, C>,
     keyexpr: &str,
     timeout_ms: u32,
@@ -78,7 +78,8 @@ fn ask_told<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
     (issued, leg)
 }
 
-fn keys(leg: &Arc<Mutex<Leg>>) -> Vec<String> {
+/// The keys the leg's replies came on, in order of their text.
+pub(super) fn keys(leg: &Arc<Mutex<Leg>>) -> Vec<String> {
     let mut keys: Vec<String> = leg
         .lock()
         .unwrap()

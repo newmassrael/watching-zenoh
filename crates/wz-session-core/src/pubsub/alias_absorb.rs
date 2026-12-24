@@ -12,6 +12,7 @@ use crate::id_map::{key_text_within, PeerAliasRow, PeerIds};
 use crate::transport_profile::owned::DeclareOwnedVariant;
 #[cfg(feature = "alloc")]
 use crate::wireexpr_resolve::resolve_declared_keyexpr_into_over;
+use crate::wireexpr_resolve::KeyexprOut;
 
 impl<P: Storage> SubscriberPeer<P> {
     /// R121d — absorb a `Declare` envelope's inner body so the
@@ -40,6 +41,7 @@ impl<P: Storage> SubscriberPeer<P> {
         keys: &P::Keys,
         body: &DeclareOwnedVariant,
         own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
+        out: KeyexprOut<'_>,
     ) {
         match body {
             DeclareOwnedVariant::CodecZenohDeclKexpr(d) => {
@@ -63,18 +65,13 @@ impl<P: Storage> SubscriberPeer<P> {
                 // `WireexprLocal` (peer's-space) arm and a zenoh peer's scope —
                 // which names an id WE declared — resolved to nothing.
                 //
-                // S9a — resolved into a bounded buffer and bound from it, so
+                // S9a — resolved into `out` and bound from it, so
                 // the fixed backing does the whole absorb without the heap.
-                let mut frame = Default::default();
                 let literal = match resolve_declared_keyexpr_into_over(
                     &d.keyexpr.body,
                     self.naming.spaces(keys),
                     own,
-                    crate::wireexpr_resolve::ComposeRoom::buffer(
-                        &mut self.compose,
-                        keys,
-                        &mut frame,
-                    ),
+                    out,
                 ) {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
@@ -140,8 +137,8 @@ impl<P: Storage> SubscriberPeer<P> {
     /// ([`IterationEvent::InPlace`](crate::driver_loop::IterationEvent::InPlace)): the same two arms by the same rules, over the
     /// declaration as it is decoded where its frame lies. The keyexpr a `DeclKexpr`
     /// declares is resolved by the one rule both forms share
-    /// ([`crate::wireexpr_resolve::resolve_declared_keyexpr_view`]), into a
-    /// bounded buffer, so the slot profile absorbs an alias without the heap and
+    /// ([`crate::wireexpr_resolve::resolve_declared_keyexpr_view`]), into
+    /// `out`, so the slot profile absorbs an alias without the heap and
     /// without the owned `DeclareOwned` it could not build. Every other arm is
     /// another registry's, as in the owned form. The alias is bound and unbound under
     /// `sender`, the sender of the declaration ([`crate::wire_id::sender_peer_key`]): 0 for the
@@ -153,6 +150,7 @@ impl<P: Storage> SubscriberPeer<P> {
         body: &wz_codecs::declare::DeclareViewVariant<'_>,
         own: Option<&crate::wireexpr_resolve::OwnSpace<'_, O>>,
         sender: u64,
+        out: KeyexprOut<'_>,
     ) {
         use wz_codecs::declare::DeclareViewVariant as DeclareVariant;
         match body {
@@ -171,16 +169,11 @@ impl<P: Storage> SubscriberPeer<P> {
                     self.naming.count_alias_refused(keys);
                     return;
                 }
-                let mut frame = Default::default();
                 let literal = match crate::wireexpr_resolve::resolve_declared_keyexpr_viewed_over(
                     &d.keyexpr.body,
                     self.naming.spaces(keys).from_sender(sender),
                     own,
-                    crate::wireexpr_resolve::ComposeRoom::buffer(
-                        &mut self.compose,
-                        keys,
-                        &mut frame,
-                    ),
+                    out,
                 ) {
                     Ok(Some(literal)) => literal,
                     // Unresolvable, or too long for the table's text.
@@ -307,6 +300,7 @@ mod tests {
             keys,
             &body,
             None::<&crate::wireexpr_resolve::OwnSpace<'_, crate::bounded::Static>>,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
 

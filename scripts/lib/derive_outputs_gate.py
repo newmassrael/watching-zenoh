@@ -18,7 +18,8 @@ the claim to the code.
 WHAT EACH ACTION WRITES, read here from the code that writes it and never typed a second time:
 
   bash scripts/file-round.sh
-      the store `append-round.sh` appends to through mnemosyne-cli (atomic_ledger.STORE) and the
+      the store `round_descriptor.py append --first` has `append-round.sh` append to through
+      mnemosyne-cli (atomic_ledger.STORE) and the
       ledger segments mnemosyne seals beside it (SEGMENT); the descriptors it files and deletes
       (its `pending_dir`, `*.toml`); and, through `gate_provenance_lint.py --fill`, the table of
       the round each gate's landing filed (gate_provenance_lint.LANDINGS).
@@ -47,6 +48,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/crossimpl_links.py --file
       the record of the foreign witnesses (crossimpl_links.RECORD), in place: it adds the rows the
       tests give and an item takes out those of a test it retires.
+  python3 -I scripts/lib/leg_filter_gate.py --file
+      the tests no leg runs (leg_filter_gate.OWED), in place: it adds and takes out rows, and keeps
+      what a row says that no landing wrote.
   bash scripts/regen-codegen.sh, which runs the xtask's `regen`
       the generated Rust, whole: every file under the directory the xtask writes under (its
       `OUT`).
@@ -104,6 +108,7 @@ import crossimpl_links  # noqa: E402
 import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
 import hosted_artifacts  # noqa: E402
+import leg_filter_gate  # noqa: E402
 import opcount_lowered  # noqa: E402
 import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
@@ -127,6 +132,7 @@ SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 HOSTED_READ_RUN = hosted_artifacts.FILE_RUN
+LEGS_OWED_RUN = leg_filter_gate.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 GENERATE_RUN = derived_merge.GENERATE_RUN
 TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
@@ -234,7 +240,7 @@ def file_round_writes(script: str) -> Writes:
         raise Unreadable("scripts/file-round.sh: its `pending_dir`, the descriptors it takes there "
                          '(`"$pending_dir"/*.toml`) or their deletion cannot be read')
     out.append((f"{m.group(1)}/*.toml", CONSUMED))
-    if "scripts/append-round.sh" in script:
+    if re.search(r'round_descriptor\.py"?\s+append\s+--first\b', script):
         # The store's sections are the items' and its ledger the filing's: one file of both.
         out += [(atomic_ledger.STORE.as_posix(), IN_PLACE),
                 ((atomic_ledger.STORE.parent / SEGMENT).as_posix(), WHOLE)]
@@ -338,6 +344,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
                        (f"{size_register_gate.PENDING.as_posix()}/*.toml", CONSUMED)])
     if run.strip() == CROSSIMPL_RUN:
         return writes([(crossimpl_links.RECORD.as_posix(), IN_PLACE)])
+    if run.strip() == LEGS_OWED_RUN:
+        return writes([(leg_filter_gate.OWED, IN_PLACE)])
     if run.strip() == OPCOUNT_FILE_RUN:
         return writes([(opcount_lowered.LOWERED, WHOLE), (f"{opcount_lowered.PENDING}/*.json", CONSUMED)])
     if run.strip() == HOSTED_READ_RUN:
@@ -492,7 +500,8 @@ def selftest() -> int:
             failures.append(name)
 
     script = ('pending_dir="docs/rounds/pending"\nfiles=("$pending_dir"/*.toml)\n'
-              'bash scripts/append-round.sh --entry-id x\nrm -- "$descriptor"\n'
+              'python3 -I "$repo_root/scripts/lib/round_descriptor.py" append --first "$first_round" x\n'
+              'rm -- "$descriptor"\n'
               'python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round"\n')
     written = file_round_writes(script)
     store = atomic_ledger.STORE.as_posix()
@@ -501,6 +510,8 @@ def selftest() -> int:
                               "deploy/gate-landings.toml"]), written)
     # Red if a script that no longer writes the landings table still claims it, or the filing is
     # read as writing a gate.
+    checked = file_round_writes(script.replace("append --first", "append --check"))
+    expect("a script that only checks its descriptors writes no store", store not in checked, checked)
     unfilled = file_round_writes(script.replace("--fill", "--check"))
     expect("a filing that runs no --fill writes no landings table",
            "deploy/gate-landings.toml" not in unfilled, unfilled)
@@ -683,6 +694,10 @@ def selftest() -> int:
     # settled with main's side would put the row back.
     expect("the foreign witnesses' filing writes its record in place",
            links == {"docs/crossimpl/links.toml": IN_PLACE}, links)
+    owing = writes_of(LEGS_OWED_RUN, read)
+    # Red if the table is read as written whole: a conflict in it would be settled with main's side, and
+    # what the filing keeps of a row lost.
+    expect("the tests owed a leg are written in place", owing == {"docs/test-legs/owed.toml": IN_PLACE}, owing)
     lowering = writes_of(OPCOUNT_FILE_RUN, read)
     # Red if the table a person raises a row in is read as the filing's: a conflict there would be
     # settled with main's side and the raise put aside.

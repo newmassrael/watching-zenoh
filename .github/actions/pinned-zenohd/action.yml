@@ -4,12 +4,13 @@
 # The router (`zenohd`) at its pin on a Windows runner: the one an earlier run of main's head built and
 # saved, or one built here. scripts/build-zenohd.sh, which makes it for every Linux machine, makes none
 # there. The runs of zenoh-pico's own programs (`.github/actions/pico-upstream-programs`) play against it
-# and the C ABI job of the Platform workflow runs its router tests through it, so the pin is read, the
-# router built and its cache key written in this one place; scripts/lib/router_pin_warm.py --check holds
-# the key to the one pre-push gate 0w asks main's caches for before a landing moves the pin.
+# and the Platform workflow's `windows-router` makes with it the one that run's C ABI job takes, so the
+# pin is read, the router built and its cache key written in this one place;
+# scripts/lib/router_pin_warm.py --check holds the key to the one pre-push gate 0w asks main's caches
+# for before a landing moves the pin.
 #
 # The caller sets its python up first (`actions/setup-python`), which reads the release record.
-# Composite steps take no `timeout-minutes`, so the caller's step carries it: a restored router takes
+# Composite steps take no `timeout-minutes`, so the caller's step or job carries it: a restored router takes
 # seconds, and a build took 307 s on a push run of 2026-12-08.
 name: the pinned router
 description: Restore or build zenohd at the version scripts/build-zenohd.sh pins, on a Windows runner
