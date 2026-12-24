@@ -77,6 +77,59 @@ fn node_config() -> crate::tests::Stated {
     })
 }
 
+/// A clock of the simulation that tells the wall clock's time too, as the clock of a session of a
+/// world above this crate does.
+#[derive(Clone)]
+struct ToldClock(super::sim::SetClock);
+
+impl crate::ClockSource for ToldClock {
+    fn now_us(&self) -> u64 {
+        self.0.now_us()
+    }
+
+    fn tells_the_wall() -> bool {
+        true
+    }
+
+    fn wall_ns(&self) -> Option<u64> {
+        Some(1)
+    }
+}
+
+/// Route the faces of a session `config` opens on [`ToldClock`].
+fn route_on_a_told_clock(sim: &Sim, config: crate::tests::Stated) {
+    let policy = crate::engine::resolve_policy(&config);
+    let session = crate::Session::open_made_in(
+        sim.ip_links(hub_host()),
+        ToldClock(sim.clock()),
+        sim.entropy_on(hub_host()),
+        config,
+        policy,
+        crate::OpenKeyIds::none(),
+        crate::arena::OpenStorage {
+            memory: &crate::arena::AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(),
+        },
+    );
+    session.expect("the session opens").route_faces();
+}
+
+/// A router made of a session that states no node stamps by the host's wall clock, so a session whose
+/// clock tells another is refused one (`Session::router_of`); one that states its node is given the
+/// router, which stamps by the clock, and so is a session whose clock tells none (the CONTROLs). Turned
+/// red by a router made with the refusal left out, which would stamp a world's data by the host's time.
+#[test]
+#[should_panic(
+    expected = "a router of a session that states no node stamps by the host's wall clock"
+)]
+fn a_router_of_no_node_is_refused_a_session_whose_clock_tells_a_wall() {
+    each_seed(|sim| {
+        sim.open_ip_on(hub_host(), hub_config()).route_faces();
+        route_on_a_told_clock(sim, node_config());
+        route_on_a_told_clock(sim, hub_config());
+    });
+}
+
 /// `engine`, opened on [`hub_config`], handed to the world, with the endpoint it is bound to.
 fn handed_hub(sim: &Sim, engine: crate::EngineHold<IpEngine>) -> (HandedSession, String) {
     let endpoint = crate::tests::listened(&engine)
