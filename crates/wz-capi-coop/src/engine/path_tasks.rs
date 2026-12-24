@@ -82,18 +82,17 @@ const NO_PATH: u8 = u8::MAX;
 /// The name of a path's lease task below the path's own.
 const LEASE_TASK: &str = "lease";
 
-/// The kinds of tasks a path may ask, in the order a session's lie in ([`PathTasks::tasks`]): the
-/// name of each below its path's own, none for the receive task, whose name is the path's.
-const KINDS: &[Option<&str>] = &[
-    None,
-    Some(LEASE_TASK),
-    #[cfg(feature = "link-dispatch")]
-    Some(DISPATCH_TASK),
-];
+/// How many kinds of tasks a path may ask in this build, in the order a session's lie in
+/// ([`PathTasks::tasks`]): receive, lease and dispatch.
+const KINDS: usize = if cfg!(feature = "link-dispatch") {
+    3
+} else {
+    2
+};
 
-/// Whether `path` asks the task of each of [`KINDS`] of this build, whose threads own the faces
+/// Whether `path` asks the task of each of the [`KINDS`], in a build whose threads own the faces
 /// a receive task reads or own none.
-fn asks(path: &LinkPath) -> [bool; KINDS.len()] {
+fn asks(path: &LinkPath) -> [bool; KINDS] {
     let tasks = path.tasks();
     [
         tasks.receive && cfg!(wz_owners),
@@ -239,7 +238,7 @@ impl PathTasks {
         statements: &LinkStatements,
         #[cfg(feature = "link-dispatch")] limits: &SessionLimits,
     ) -> Option<Self> {
-        let mut counts = [0; KINDS.len()];
+        let mut counts = [0; KINDS];
         for path in asking(statements) {
             for (count, asked) in counts.iter_mut().zip(asks(path)) {
                 *count = usize::from(asked).saturating_add(*count);
@@ -251,7 +250,9 @@ impl PathTasks {
         places.resize_with(count, MaybeUninit::<PathTask>::uninit);
         let mut tasks = places.into_boxed_slice();
         let mut places = tasks.iter_mut();
-        for (kind, below) in KINDS.iter().enumerate() {
+        // Each kind's name is handed where its tasks are made: a table of the names would be a
+        // constant of addresses.
+        let mut make = |kind: usize, below: Option<&'static str>| {
             for (at, path) in (0..).zip(asking(statements)) {
                 if asks(path).get(kind) != Some(&true) {
                     continue;
@@ -260,10 +261,17 @@ impl PathTasks {
                     // SAFETY: the place is the slice's own, valid and aligned for a task, and the
                     // slice stays where the box holds it until it drops.
                     unsafe {
-                        PathTask::init_at(NonNull::from(place).cast(), at, path.name(), *below)
+                        PathTask::init_at(NonNull::from(place).cast(), at, path.name(), below)
                     };
                 }
             }
+        };
+        // An open whose paths ask no task, the most common one, walks its statements no more.
+        if count != 0 {
+            make(0, None);
+            make(1, Some(LEASE_TASK));
+            #[cfg(feature = "link-dispatch")]
+            make(2, Some(DISPATCH_TASK));
         }
         // SAFETY: the loop made a task in every place: there are as many as the paths ask, which it
         // walked as the count did.
@@ -772,6 +780,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
 #[cfg(all(
     test,
+    feature = "std",
     wz_owners,
     feature = "listen",
     feature = "query",
@@ -851,6 +860,22 @@ mod tests {
             ]
         );
         assert_eq!(made.path_of("tcp/127.0.0.1:7001"), Some(1));
+    }
+
+    /// Paths that ask no task are given none, and a link at one's endpoint stands at no path of a
+    /// task. Turned red by a task counted for a path that asks none, or by such a path kept among
+    /// the members.
+    #[test]
+    fn paths_that_ask_no_task_are_given_none() {
+        let mut statements = LinkStatements::new();
+        let member = "tcp/127.0.0.1:7000";
+        statements
+            .state_path("p", &[member], LinkSettings::default(), Asked::NONE)
+            .expect("a path of one endpoint");
+        let made = PathTasks::of(&statements, &SessionLimits::defaults()).expect("room");
+        assert!(made.tasks.is_empty());
+        assert_eq!((made.reads, made.leases_end(), made.dispatches), (0, 0, 0));
+        assert_eq!(made.path_of(member), None);
     }
 
     /// The heap refusing the tasks' block, or the block or the area of either lane, refuses the

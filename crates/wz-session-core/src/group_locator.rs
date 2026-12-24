@@ -530,7 +530,11 @@ pub enum UdpLink {
 /// link does not know is none. A text the rule refuses is read as unicast, so the open's reading of
 /// a unicast endpoint refuses it as pico's parser does.
 pub fn udp_link(endpoint: &str, side: OpenSide, rule: PairRule) -> Option<UdpLink> {
-    let parts = read_endpoint(endpoint);
+    udp_link_of(&read_endpoint(endpoint), side, rule)
+}
+
+/// [`udp_link`] of the endpoint `parts` is the reading of, for a caller that read it.
+pub fn udp_link_of(parts: &EndpointView<'_>, side: OpenSide, rule: PairRule) -> Option<UdpLink> {
     if parts.scheme != Scheme::Udp {
         return None;
     }

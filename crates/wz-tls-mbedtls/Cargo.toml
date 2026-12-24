@@ -77,7 +77,7 @@ dunce = "1"
 wz-cdylib-build = { path = "../wz-cdylib-build" }
 
 [dev-dependencies]
-# The host's TCP, for the dial against a peer in another thread.
+# The host's TCP, for the engine's sessions over `tls/` (`tests/engine_tls.rs`).
 wz-runtime-posix = { path = "../wz-runtime-posix" }
 # The peer zenohd 1.10.1 is: rustls 0.23 with webpki's client verifier.
 rustls = { workspace = true, features = ["ring", "std"] }

@@ -60,7 +60,7 @@ use core::cell::Cell;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::Deref;
-use core::ptr::NonNull;
+use core::ptr::{addr_of_mut, NonNull};
 #[cfg(debug_assertions)]
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -760,11 +760,12 @@ impl KeyHead {
     /// region's block's where the state is a field of a region reached through its pointer alone.
     ///
     /// # Safety
-    /// `at` is valid for reads and writes of the state and aligned for it; `blocks` is aligned
-    /// to [`ARENA_ALIGN`](crate::bounded::ARENA_ALIGN) and its `bytes` bytes are valid for reads
-    /// and writes, apart from the state; for as long as the space or any key made from it lives,
-    /// neither moves nor is given back, and both are reached only through the space; no key made
-    /// from a space opened over them before lives.
+    /// `at` is valid for reads and writes of the state, aligned for it and all zero bytes, as the
+    /// region it is a field of is taken; `blocks` is aligned to
+    /// [`ARENA_ALIGN`](crate::bounded::ARENA_ALIGN) and its `bytes` bytes, at most
+    /// [`MAX_KEY_ARENA_BYTES`], are valid for reads and writes, apart from the state; for as long
+    /// as the space or any key made from it lives, neither moves nor is given back, and both are
+    /// reached only through the space.
     pub unsafe fn space_at(
         at: NonNull<Self>,
         blocks: NonNull<u8>,
@@ -781,16 +782,35 @@ impl KeyHead {
                 "a key space's state is the span an arena would lend it"
             );
         }
-        // SAFETY: the caller's contract; the state is `MaybeUninit`, valid for any write, and the
-        // blocks given are at most what a key arena addresses.
+        debug_assert!(
+            bytes <= MAX_KEY_ARENA_BYTES,
+            "a key arena's blocks are addressed by u32 offsets"
+        );
+        let store = at.cast::<KeyStore>();
+        let state = store.as_ptr();
+        // SAFETY: the caller's contract: the state's place is aligned for a `KeyStore` (the asserts
+        // above) and valid for writes, and each field is written once through a pointer to it. The
+        // fields not written are counts of zero and the peers' rows not lent, which their zero
+        // bytes are; the owner's lock has no such promise of its layout, so it is written.
         unsafe {
-            KeySpace::over(
-                at.cast::<u8>(),
-                blocks,
-                bytes.min(MAX_KEY_ARENA_BYTES),
-                longest,
-            )
+            addr_of_mut!((*state).blocks).write(blocks);
+            addr_of_mut!((*state).bytes).write(bytes as u32);
+            addr_of_mut!((*state).free).write(Cell::new(NIL));
+            addr_of_mut!((*state).longest).write(longest);
+            #[cfg(debug_assertions)]
+            {
+                addr_of_mut!((*state).guard).write(Cell::new(None));
+                addr_of_mut!((*state).held).write(AtomicBool::new(false));
+                let made = store.as_ref();
+                assert!(
+                    [&made.top, &made.used, &made.peak, &made.refused]
+                        .iter()
+                        .all(|count| count.get() == 0),
+                    "a key space opens over a state of zero bytes"
+                );
+            }
         }
+        KeySpace { store }
     }
 }
 
@@ -836,7 +856,7 @@ impl<const BYTES: usize> KeyArena<BYTES> {
     }
 
     /// [`Self::space_of`] of the arena at `at`, made of the pointer and never of a reference to the
-    /// arena ([`KeyHead::space_at`]).
+    /// arena. Its state is written whole, so an arena opened before is opened anew.
     ///
     /// # Safety
     /// `at` is valid for reads and writes of the arena and aligned for it; otherwise as
@@ -864,9 +884,9 @@ impl<const BYTES: usize> KeyArena<BYTES> {
         // pointer; the blocks follow the state on the arena's alignment (`repr(C)`, the state a
         // whole span), apart from it, and the blocks given are at most `BYTES`.
         unsafe {
-            KeyHead::space_at(
-                NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).head)),
-                NonNull::new_unchecked(core::ptr::addr_of_mut!((*at).blocks).cast::<u8>()),
+            KeySpace::over(
+                NonNull::new_unchecked(addr_of_mut!((*at).head).cast::<u8>()),
+                NonNull::new_unchecked(addr_of_mut!((*at).blocks).cast::<u8>()),
                 bytes.min(BYTES),
                 longest,
             )
@@ -1458,37 +1478,37 @@ mod tests {
     #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
     #[test]
     fn a_sessions_room_is_taken_by_one_hold_after_another() {
-        use crate::wireexpr_resolve::{ComposeHold, KeyexprOut};
+        use crate::wireexpr_resolve::ComposeHold;
         let keys = keys_with_pools(256);
         {
             let mut hold = keys.compose_room();
-            assert!(hold.push_str("demo/first").is_ok());
-            assert_eq!(hold.as_str(), "demo/first");
+            assert!(hold.out().push_str("demo/first").is_ok());
+            assert_eq!(hold.out().as_str(), "demo/first");
         }
         let mut room = ComposeHold::default();
         assert!(
-            room.push_str("x").is_err(),
+            room.out().push_str("x").is_err(),
             "CONTROL: a hold of no room refuses"
         );
         take_room(&LentKeys::from(keys), &mut room);
-        room.clear();
+        room.out().clear();
         assert!(
-            room.push_str("demo/second").is_ok(),
+            room.out().push_str("demo/second").is_ok(),
             "the room was let go of"
         );
-        assert_eq!(room.as_str(), "demo/second");
+        assert_eq!(room.out().as_str(), "demo/second");
         take_room(&LentKeys::from(keys), &mut room);
         assert!(
-            room.push_str("/more").is_ok(),
+            room.out().push_str("/more").is_ok(),
             "taken again through its own hold"
         );
-        assert_eq!(room.as_str(), "demo/second/more");
+        assert_eq!(room.out().as_str(), "demo/second/more");
         take_room(&LentKeys::default(), &mut room);
         assert!(
-            room.push_str("x").is_err(),
+            room.out().push_str("x").is_err(),
             "a table handed no key arena has no room"
         );
-        assert_eq!(room.as_str(), "");
+        assert_eq!(room.out().as_str(), "");
     }
 
     /// The room is the session's one: a second hold while the first has it is stopped in a build
@@ -1512,10 +1532,9 @@ mod tests {
     #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
     #[test]
     fn a_session_that_lent_no_pools_has_no_room() {
-        use crate::wireexpr_resolve::KeyexprOut;
         let mut hold = keys_of(256).compose_room();
-        assert!(hold.push_str("demo").is_err());
-        assert_eq!(hold.as_str(), "");
+        assert!(hold.out().push_str("demo").is_err());
+        assert_eq!(hold.out().as_str(), "");
     }
 
     /// A key reads back as written, compares equal to its text and to an equal key held apart, and
@@ -2277,13 +2296,42 @@ mod tests {
             untouched.iter().all(|byte| *byte == 0),
             "the open writes no block"
         );
-        assert_eq!(keys.counts().bytes, BYTES);
+        let counts = keys.counts();
+        assert_eq!(
+            (counts.bytes, counts.used, counts.untouched, counts.refused),
+            (BYTES, 0, BYTES, 0)
+        );
         let key = keys.key("demo/apart").expect("room");
         assert!(
             span.contains(&(key.as_ptr() as usize)),
             "the key's text lies in the blocks"
         );
         assert_eq!(&*key, "demo/apart");
+    }
+
+    /// A space opened over a state that is not zero stops a build with debug assertions, as the open
+    /// writes no count and would read what lay there. Turned red by a state taken as it lies.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic = "a key space opens over a state of zero bytes"]
+    fn a_key_space_over_a_state_not_zero_stops_a_debug_build() {
+        const BYTES: usize = 128;
+        #[repr(C, align(16))]
+        struct Blocks([u8; BYTES]);
+        let mut head = KeyHead {
+            state: core::mem::MaybeUninit::new([1; KeySpace::STATE_BYTES]),
+        };
+        let mut blocks = Blocks([0; BYTES]);
+        // SAFETY: both are this frame's, apart and valid for the call, which stops before a space
+        // is made; the state's bytes are not zero, which is what the call is to refuse.
+        unsafe {
+            KeyHead::space_at(
+                NonNull::from(&mut head),
+                NonNull::from(&mut blocks).cast::<u8>(),
+                BYTES,
+                SessionLimits::defaults().max_keyexpr_bytes_held(),
+            )
+        };
     }
 
     /// A text the arena keeps is one block, whichever way a key of it is asked for: the arena's

@@ -6,5 +6,5 @@ families = ["advanced"]
 cases = ["pico-api-coop-nostd"]
 owner = "preset-api-b"
 estimate = [876, 1324]
-deletes = ["stamp_and_send"]
+deletes = ["stamp_sample"]
 after = ["WS-4"]

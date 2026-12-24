@@ -18,6 +18,7 @@ use wz_open_plan::open_plan::{
     dial_role, refuse_unrouted_router, EngineBuild, EngineCarries, OpenPlan, OpenRefusal,
     StatedEndpoints,
 };
+use wz_open_plan::secret_text::SecretText;
 use wz_session_core::bounded::{heap_text_copy, CapacityFull};
 use wz_session_core::json5::Json5Value;
 use wz_session_core::policy::Original;
@@ -320,8 +321,13 @@ pub(crate) fn plan_of(cfg: &ConfigState) -> Result<OpenPlan, OpenRefusal> {
     // A heap with no room for the document leaves none, which the plan refuses as unreadable.
     let document = stating_mode(cfg, role.to_str())
         .ok()
-        .and_then(|stated| stated.render_nested().ok());
-    let plan = OpenPlan::resolve::<E>(role, stated, document.as_deref(), STANDS_IN_FOR)?;
+        .and_then(|stated| stated.read_nested().ok());
+    let plan = OpenPlan::resolve::<E>(
+        role,
+        stated,
+        document.as_ref().map(SecretText::expose),
+        STANDS_IN_FOR,
+    )?;
     // Each engine opens a router as a node; a library built without one has no router to open,
     // and the session it would open in its place forwards nothing between its faces.
     refuse_unrouted_router(role, E::CARRIES.router_node)?;
@@ -811,7 +817,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 34] = [
+        const MOVED: [(&str, &str); 35] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -827,6 +833,7 @@ mod tests {
             ("initial-push-interest-id", "none"),
             ("reply-err-key", "query-key"),
             ("reply-err-qos", "query"),
+            ("unwritable-reply", "answer-err"),
             ("request-target", "carry"),
             ("consolidation-numbering", "auto-at-zero"),
             ("liveliness-interest-qos", "carry"),
@@ -848,7 +855,7 @@ mod tests {
             ("closed-entity-key", "keep"),
         ];
         // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.
-        const ZENOH_SESSION_RULES: [&str; 13] = [
+        const ZENOH_SESSION_RULES: [&str; 14] = [
             "join-sn-resolution",
             "open-initial-sn",
             "link-lease",
@@ -857,6 +864,7 @@ mod tests {
             "stale-sn-chain",
             "reply-ext-chain",
             "reply-err-qos",
+            "unwritable-reply",
             "initial-push-remote",
             "request-target",
             "consolidation-numbering",

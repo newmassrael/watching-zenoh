@@ -255,6 +255,19 @@ impl SlotLedger {
         Self::default()
     }
 
+    /// Name the list that judged each slot by where `moves` says it stands now.
+    #[cfg(feature = "network-codecs")]
+    pub(crate) fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
+        let Self {
+            judges: _,
+            owners,
+            crossed: _,
+        } = self;
+        for list in owners.values_mut() {
+            *list = moves.list(*list);
+        }
+    }
+
     /// How many slots have a judge.
     pub fn slots(&self) -> usize {
         self.judges.len()

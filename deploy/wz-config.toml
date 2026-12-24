@@ -1354,7 +1354,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -3458,6 +3458,7 @@ kconfig = "WZ_CAP_LISTEN_SET"
 # `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`), and zenoh-c's
 # session is zenoh's. Input-gated: only a config document that states a second listen address
 # reaches it, so it implies the document's door (docs/design/session-listen-set.md).
+basis = "upstream: zenoh binds every endpoint of listen/endpoints (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`)"
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
@@ -12637,6 +12638,40 @@ zenoh-c = "query"
 zenoh = "query"
 
 [[policy]]
+id = "unwritable-reply"
+kind = "choice"
+kconfig = "WZ_POLICY_UNWRITABLE_REPLY"
+choices = ["refuse", "answer-err"]
+default = "refuse"
+capability = "zenoh-session-rules"
+upstream = "Has no reply its codec cannot write: a timestamp's `uhlc::ID` is never zero and its fields hold what the wire carries, and the writer of a message it fragments unwraps its encoding (`io/zenoh-transport/src/common/pipeline.rs` @ `codec.write(&mut writer, msg).unwrap();`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the querier is sent an Err in the reply's place, or nothing.
+wire = "visible"
+since = 2
+help = '''
+What a session does with a reply whose own bytes its codec cannot write: a
+field past its protocol bound, or a timestamp whose id names no clock.
+`refuse`, as zenoh-pico does, sends nothing of it and refuses it to its
+replier, as a send that failed. `answer-err` sends the querier an Err of the
+same envelope in its place, so the query is answered rather than left waiting,
+and answers its replier with success. Either way the reply is counted as one
+the session could not write.
+A build without the zenoh-session-rules capability has only refuse.
+'''
+
+[policy.original_default]
+# zenoh-pico answers a reply its send fails, its encoding among the failures, with a failed send
+# and sends nothing in its place
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
+zenoh-pico = "refuse"
+zenoh-c = "answer-err"
+zenoh = "answer-err"
+
+[[policy]]
 id = "request-target"
 kind = "choice"
 kconfig = "WZ_POLICY_REQUEST_TARGET"
@@ -13525,6 +13560,7 @@ initial-push-interest-id = "zero"
 initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
+unwritable-reply = "refuse"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
@@ -13653,6 +13689,7 @@ initial-push-interest-id = "zero"
 initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
+unwritable-reply = "refuse"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"

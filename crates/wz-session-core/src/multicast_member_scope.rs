@@ -331,7 +331,7 @@ mod tests {
             for member in [Some(tag), None] {
                 #[cfg(all(feature = "transport-stats", feature = "alloc"))]
                 let mut count = |_: &crate::network_message::RecordClass<'_>| {};
-                let walk = LentWalk::new(
+                let mut walk = LentWalk::new(
                     crate::ext_admit::ChainRules::BUILD,
                     &payload,
                     true,
@@ -342,7 +342,7 @@ mod tests {
                     &mut count,
                 )
                 .with_member(member);
-                sink.walk_lent(walk).expect("the payload walks");
+                sink.walk_lent(&mut walk).expect("the payload walks");
             }
         }
         assert_eq!(
@@ -373,11 +373,6 @@ mod tests {
                 self.takes
             }
 
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
-            }
-
             fn takes_units(&mut self, _begun: bool) {}
         }
         let mut payload = lent_wire(&fx::stamped(fx::declare(fx::decl_subscriber(
@@ -394,7 +389,7 @@ mod tests {
             let mut session = Session { records: 0, takes };
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             let mut count = |_: &crate::network_message::RecordClass<'_>| {};
-            let walk = LentWalk::new(
+            let mut walk = LentWalk::new(
                 crate::ext_admit::ChainRules::BUILD,
                 &payload,
                 true,
@@ -404,7 +399,7 @@ mod tests {
                 #[cfg(feature = "transport-stats")]
                 &mut count,
             );
-            let (read, stopped) = session.walk_lent(walk).expect("the payload walks");
+            let (read, stopped) = session.walk_lent(&mut walk).expect("the payload walks");
             (session.records, read < payload.len(), stopped)
         };
         assert_eq!(
@@ -450,7 +445,7 @@ mod tests {
             let mut records = 0_usize;
             let walked = {
                 let mut count = |_: &crate::network_message::RecordClass<'_>| records += 1;
-                let walk = LentWalk::new(
+                let mut walk = LentWalk::new(
                     crate::ext_admit::ChainRules::BUILD,
                     &payload,
                     true,
@@ -459,7 +454,7 @@ mod tests {
                     false,
                     &mut count,
                 );
-                sink.walk_lent(walk).expect("the payload walks")
+                sink.walk_lent(&mut walk).expect("the payload walks")
             };
             (records, walked)
         };

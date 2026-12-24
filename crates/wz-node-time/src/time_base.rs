@@ -186,17 +186,29 @@ unsafe fn unlink(head: *mut *const UnsafeCell<Link>, link: &UnsafeCell<Link>) ->
     }
 }
 
+/// A list of waits or of watches, by its first link: null when none is linked.
+struct Links {
+    first: *const UnsafeCell<Link>,
+}
+
+// SAFETY: a time base's lists are read and written under its lock (the waits) or inside its section
+// (the watches, [`WakeSection`]), by whichever thread holds it, and a waker may be woken and let go
+// of from any thread. No link says where the list that starts with it lies.
+unsafe impl Send for Links {}
+
+impl Links {
+    const fn new() -> Self {
+        Self { first: ptr::null() }
+    }
+}
+
 /// The waits a time base links, each in its owner's memory, so none takes any of the time base's
 /// however many there are.
 struct Sleepers {
     /// The wait of the earliest deadline, which links the next; of two with one deadline, the one
-    /// linked first comes first. Null when none is linked.
-    waits: *const UnsafeCell<Link>,
+    /// linked first comes first.
+    waits: Links,
 }
-
-// SAFETY: the waits the list links are read and written under the time base's lock alone, and a
-// waker may be woken and let go of from any thread.
-unsafe impl Send for Sleepers {}
 
 /// One word begun, as a time base counts the words in the high half of its word of the told
 /// (`TimeBase::told`); the low half counts the waits linked.
@@ -425,7 +437,9 @@ impl WakeSection {
 
 impl Sleepers {
     const fn new() -> Self {
-        Self { waits: ptr::null() }
+        Self {
+            waits: Links::new(),
+        }
     }
 
     /// Give the wait `link` is `waker`: linked after every wait of its deadline or an earlier one
@@ -447,7 +461,7 @@ impl Sleepers {
                 return false;
             }
             let deadline_ns = (*entry).key;
-            let mut at = &raw mut self.waits;
+            let mut at = &raw mut self.waits.first;
             while !(*at).is_null() && (*(**at).get()).key <= deadline_ns {
                 at = &raw mut (*(**at).get()).next;
             }
@@ -465,12 +479,12 @@ impl Sleepers {
         // SAFETY: a link of the list, under the time base's lock (`unlink`); a wait's link is
         // written through its cell alone, beside the deadline its owner reads.
         unsafe {
-            while !self.waits.is_null() && (*(*self.waits).get()).key <= now {
+            while !self.waits.first.is_null() && (*(*self.waits.first).get()).key <= now {
                 if batch.is_full() {
                     return (true, taken);
                 }
-                let first = (*self.waits).get();
-                self.waits = (*first).next;
+                let first = (*self.waits.first).get();
+                self.waits.first = (*first).next;
                 (*first).next = ptr::null();
                 taken += 1;
                 if let Some(waker) = (*first).waker.take() {
@@ -505,9 +519,9 @@ struct TimeBase {
     /// Where its batches are woken (see [`WakeSection`]). Entered before a batch is taken, so a
     /// batch is never held outside it.
     waking: WakeSection,
-    /// The watch linked last, which links the one before it; null when none is. Read and written
-    /// inside `waking` alone.
-    watches: UnsafeCell<*const UnsafeCell<Link>>,
+    /// The watch linked last, which links the one before it. Read and written inside `waking`
+    /// alone.
+    watches: UnsafeCell<Links>,
 }
 
 // SAFETY: every field but `program` and `watches` is `Sync`. `watches` is read and written inside
@@ -594,7 +608,7 @@ impl TimeBase {
             sleepers: Mutex::new(Sleepers::new()),
             told: AtomicU64::new(0),
             waking: WakeSection::new(),
-            watches: UnsafeCell::new(ptr::null()),
+            watches: UnsafeCell::new(Links::new()),
         }
     }
 
@@ -665,7 +679,8 @@ impl TimeBase {
                 // After the section's guard, so a batch a panicking waker leaves goes inside it.
                 let mut batch = WakeBatch::new();
                 // SAFETY: inside the section.
-                let mut more = unsafe { take_watches(*self.watches.get(), word, &mut batch) };
+                let mut more =
+                    unsafe { take_watches((*self.watches.get()).first, word, &mut batch) };
                 if !more && waits {
                     let mut sleepers = locked(&self.sleepers);
                     let (left, taken) = sleepers.take_due(now, &mut batch);
@@ -857,23 +872,30 @@ impl TimeBaseWatch {
         let replaced = {
             let _in = base.waking.enter();
             // SAFETY: inside the section; the watch is pinned, and its drop unlinks it.
-            unsafe { link_watch(base.watches.get(), &self.link, waker) }
+            unsafe { link_watch(&raw mut (*base.watches.get()).first, &self.link, waker) }
         };
         drop(replaced);
     }
-}
 
-impl Drop for TimeBaseWatch {
-    fn drop(&mut self) {
+    /// Wake nothing from now on: the waker this was given is let go of, and no thread holds or
+    /// wakes a clone of it once this returns. The hold of the time base stands, and a later waker
+    /// is watched as the first was.
+    pub fn stop(&self) {
         let base = self.hold.base;
         // Inside the section, as `Self::watch` replaces a waker.
         let unlinked = {
             let _in = base.waking.enter();
             // SAFETY: inside the section; a watch with a waker is of its list of watches
             // (`link_watch`).
-            unsafe { unlink(base.watches.get(), &self.link) }
+            unsafe { unlink(&raw mut (*base.watches.get()).first, &self.link) }
         };
         drop(unlinked);
+    }
+}
+
+impl Drop for TimeBaseWatch {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -1010,7 +1032,7 @@ impl ProgramSleep {
             let mut sleepers = locked(&base.sleepers);
             // SAFETY: under the time base's lock; a wait with a waker is of its list of waits
             // (`Sleepers::link_wait`).
-            let unlinked = unsafe { unlink(&raw mut sleepers.waits, &self.link) };
+            let unlinked = unsafe { unlink(&raw mut sleepers.waits.first, &self.link) };
             if unlinked.is_some() {
                 base.told.fetch_sub(1, Ordering::Relaxed);
             }
@@ -1274,6 +1296,26 @@ mod tests {
         let watch = Box::pin(TimeBaseWatch::new(hold));
         watch.as_ref().watch(waker);
         watch
+    }
+
+    /// A watch stopped lets go of its waker and is woken by no word, stopped again it is as it was,
+    /// and given a waker once more it is woken again. Turned red by a stop that leaves the waker
+    /// held or linked, or by one after which the watch takes no waker.
+    #[test]
+    fn a_watch_stopped_lets_go_of_its_waker_and_can_watch_again() {
+        let (_now, hold) = time_at(0);
+        let (woken, waker) = wakes();
+        let watch = watching(&hold, waker);
+        assert_eq!(Arc::strong_count(&woken), 2, "CONTROL: the watch holds it");
+        watch.stop();
+        watch.stop();
+        assert_eq!(Arc::strong_count(&woken), 1, "the waker is let go of");
+        hold.advanced();
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0, "a word wakes nothing");
+        let (again, waker) = wakes();
+        watch.as_ref().watch(waker);
+        hold.advanced();
+        assert_eq!(again.0.load(Ordering::SeqCst), 1, "watched again");
     }
 
     /// A watch is woken at each word whatever the time, until it is dropped. CONTROL: before any

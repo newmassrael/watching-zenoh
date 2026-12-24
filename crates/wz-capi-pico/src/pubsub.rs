@@ -75,9 +75,8 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// message), a statement the engine does not carry out (a set of links) wz's
 /// `ZEXT_ERR_UNSUPPORTED`, as every door answers it (`refusal::refusal_code`), and so is a
 /// retry the engine cannot carry out for this publication on a link (a chain of fragments longer
-/// than the link's queue), and a publication to an engine built without the Push, and any other
-/// refusal the generic error. A blocking publication its
-/// link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
+/// than the link's queue), and a publication to an engine built without the Push. A blocking
+/// publication its link took nothing of within the deadline, the session kept by `tx-expiry-keeps-session`, is
 /// pico's failed send too, the code pico's stream write answers when the stream did not take the
 /// whole frame (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`), and
 /// so is one a callback made that its link had no room for, which the reader may not wait for.
@@ -88,27 +87,35 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// that was gone or failed the write, is pico's failed send as well, the code pico's put answers
 /// where its link failed the send of its batch
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`).
+/// So is every other refusal, a publication its links' codec cannot encode among them: pico's write
+/// tells any failure of its send, its encoding's too, so
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`).
+#[inline]
 pub(crate) fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
-        Err(
-            FanoutError::HeldConduit
-            | FanoutError::Expired
-            | FanoutError::NoRoom
-            | FanoutError::LinkLost,
-        ) => Z_ERR_TRANSPORT_TX_FAILED,
+        Err(refused) => refused_code(refused),
+    }
+}
+
+/// [`publish_code`] of a publication that was refused, one body for the doors that answer it.
+#[cold]
+#[inline(never)]
+fn refused_code(refused: FanoutError) -> ZResult {
+    match refused {
         // A write to a set of nodes one of which nothing reached is sent to none, which its report
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
-        Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
+        FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached) => Z_OK,
         // Only a write that states a retry is answered so: its passes are spent and nothing took
         // it, which the program may act on where pico's congestion drop tells it nothing.
         #[cfg(feature = "publish-retry")]
-        Err(FanoutError::RetrySpent) => crate::result::ZEXT_ERR_BUSY,
-        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush) => {
+        FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
+        FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
-        Err(_) => Z_ERR_GENERIC,
+        _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -141,11 +148,12 @@ pub(crate) fn life_refusal(engine: &crate::session::Engine) -> ZResult {
 #[cfg(test)]
 mod publish_code_tests {
     use super::publish_code;
-    use crate::result::{Z_ERR_GENERIC, Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
+    use crate::result::{Z_ERR_TRANSPORT_TX_FAILED, Z_OK};
     use wz_capi_port::FanoutError;
 
     /// A publication dropped behind a held conduit answers pico's code for a failed send; one the
-    /// engine sent answers `Z_OK` whatever reached it, and any other refusal the generic error.
+    /// engine sent answers `Z_OK` whatever reached it, and a statement or a publication the engine does
+    /// not carry out wz's own code.
     #[test]
     fn a_drop_behind_a_held_conduit_answers_picos_failed_send() {
         assert_eq!(
@@ -154,10 +162,6 @@ mod publish_code_tests {
         );
         assert_eq!(publish_code(Ok(0)), Z_OK);
         assert_eq!(publish_code(Ok(2)), Z_OK);
-        assert_eq!(
-            publish_code(Err(FanoutError::ExceedsCapacity)),
-            Z_ERR_GENERIC
-        );
         assert_eq!(
             publish_code(Err(FanoutError::NotHonoured(
                 wz_capi_port::StatementNotHonoured::Links
@@ -174,6 +178,20 @@ mod publish_code_tests {
             publish_code(Err(FanoutError::NoPush)),
             crate::result::ZEXT_ERR_UNSUPPORTED,
             "an engine built without the Push does not carry out a publication"
+        );
+    }
+
+    /// A publication its links' codec cannot encode, a field past the protocol's bound or a
+    /// timestamp whose id names no clock, answers pico's code for a failed send: zenoh-pico's
+    /// write tells any failure of its send, its encoding among them, so
+    /// (`vendor/zenoh-pico/src/net/primitives.c` @
+    /// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`). Turned red by
+    /// an encoding failure left to the generic error.
+    #[test]
+    fn a_publication_its_codec_cannot_encode_answers_picos_failed_send() {
+        assert_eq!(
+            publish_code(Err(FanoutError::ExceedsCapacity)),
+            Z_ERR_TRANSPORT_TX_FAILED
         );
     }
 
@@ -1912,22 +1930,27 @@ pub(crate) trait PicoLevels: Sized {
     unsafe fn declared_by(options: *const z_publisher_options_t) -> Result<Self, ZResult>;
 }
 
-/// The levels `z_publisher_options_default` writes, read through the conversions a program's are
-/// read through, so the defaults are stated once, as the C values the options carry.
-const PICO_LEVELS: QosLevels = match (
-    crate::qos::congestion_of(crate::qos::Z_CONGESTION_CONTROL_DROP),
-    crate::qos::priority_of(crate::qos::Z_PRIORITY_DEFAULT),
-    crate::qos::reliability_of(Z_RELIABILITY_RELIABLE),
-) {
-    (Ok(congestion_control), Ok(priority), Ok(reliability)) => QosLevels {
-        congestion_control,
-        priority,
-        is_express: false,
-        reliability,
-        destination: crate::locality::default_locality!("local-subscriber"),
-    },
-    _ => panic!("pico's defaults are values of its enums"),
+/// The levels `z_publisher_options_default` writes, as a publish carries them.
+const PICO_LEVELS: QosLevels = QosLevels {
+    congestion_control: wz_session_core::qos::CongestionControl::Drop,
+    priority: wz_session_core::qos::Priority::DEFAULT,
+    is_express: false,
+    reliability: Reliability::Reliable,
+    destination: crate::locality::default_locality!("local-subscriber"),
 };
+// Each is what the C value the default door writes reads as.
+const _: () = assert!(
+    matches!(
+        crate::qos::congestion_of(crate::qos::Z_CONGESTION_CONTROL_DROP),
+        Ok(wz_session_core::qos::CongestionControl::Drop)
+    ) && matches!(
+        crate::qos::priority_of(crate::qos::Z_PRIORITY_DEFAULT),
+        Ok(wz_session_core::qos::Priority::DEFAULT)
+    ) && matches!(
+        crate::qos::reliability_of(Z_RELIABILITY_RELIABLE),
+        Ok(Reliability::Reliable)
+    )
+);
 
 impl PicoLevels for QosLevels {
     #[inline(never)]
@@ -3246,6 +3269,20 @@ pub(crate) mod send_rows {
         HANDED.with(|handed| handed.set(facts));
     }
 
+    std::thread_local! {
+        static KEPT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A bare put was sent from its publisher's plan (`super::bare_put`).
+    pub(super) fn keep() {
+        KEPT.with(|kept| kept.set(kept.get() + 1));
+    }
+
+    /// How many bare puts of this thread were sent from their publisher's plan.
+    pub(crate) fn kept() -> usize {
+        KEPT.with(Cell::get)
+    }
+
     /// The row last handed to the write family's body, null before any.
     pub(crate) fn handed() -> *const SendFacts {
         HANDED.with(Cell::get)
@@ -3326,14 +3363,14 @@ mod put_options_tests {
         parts.sent_attachment().ok().flatten().map(<[u8]>::to_vec)
     }
 
-    /// A publisher's put with no options goes through the write family's one body with its row,
-    /// reads no options row there, and answers as one with the default options does: refused for
+    /// A publisher's put with no options that no plan sends goes through the write family's one body
+    /// with its row, reads no options row there, and answers as one with the default options does: refused for
     /// no publisher with its payload spent first, and for no payload. Turned red by a put with no
     /// options that reads an options row (`SendParts::of` taking from NULL options), or one sent by
     /// a body of its own (it hands the one body no row).
     #[test]
     fn a_publisher_put_with_no_options_reads_no_options() {
-        use super::send_rows::{handed, last};
+        use super::send_rows::{handed, kept, last};
         use super::z_publisher_put;
         use crate::result::Z_ERR_NULL;
         // SAFETY: each options struct is a live local its door filled; each moved value is moved
@@ -3374,6 +3411,7 @@ mod put_options_tests {
                 core::ptr::from_ref(&PUT_SEND),
                 "no options row is read"
             );
+            assert_eq!(kept(), 0, "no plan sends what names no publisher");
             assert_eq!(
                 z_publisher_put(core::ptr::null(), core::ptr::null_mut(), core::ptr::null()),
                 Z_ERR_NULL,
@@ -5131,17 +5169,6 @@ pub(crate) unsafe fn write_family(
         } else {
             Ok(None)
         };
-        // A publisher's put that brings nothing of its own is sent from the plan a take of its
-        // filter kept where one stands, before anything else of the write is judged: the plan
-        // stands for every answer those judgements give such a put (`publisher_kept`). Its options
-        // are null, so they move nothing in.
-        if let (WriteSource::Publisher(publisher), Ok(Some(buf))) = (source, &taken) {
-            if write.options.is_null() && stated.is_none() && matches!(retry.admitted(), Ok(None)) {
-                if let Some(sent) = publisher_kept(publisher, buf.flat().unwrap_or_default()) {
-                    return publish_code(sent);
-                }
-            }
-        }
         let parts = SendParts::of(write.options, write.facts);
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
@@ -5200,6 +5227,35 @@ pub(crate) unsafe fn write_family(
             ),
         }
     })
+}
+
+/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own, sent
+/// from the plan a take of its filter kept (`publisher_kept`), before the write is made the
+/// family's ([`write_family`]) and in the door's own frame: the plan stands for every answer the
+/// family's judgements give such a put. The payload is read where the program holds it and spent
+/// once the put is answered. `None`, with nothing sent and nothing spent, for what the family
+/// answers: no plan, no payload, or one of several pieces.
+///
+/// # Safety
+/// `publisher` is null or a live loan; `payload` as [`write_family`] requires a put's.
+#[inline(always)]
+unsafe fn bare_put(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+) -> Option<ZResult> {
+    if payload.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's: a live place of a payload, which nothing else reads or takes until the
+    // put is answered.
+    let held = unsafe { crate::bytes::bytes_ref(core::ptr::addr_of!((*payload)._this).cast()) }?;
+    // SAFETY: the caller's.
+    let sent = unsafe { publisher_kept(publisher, held.flat()?) }?;
+    #[cfg(test)]
+    send_rows::keep();
+    // SAFETY: the caller's payload, let go of once: its bytes were read above and not kept.
+    unsafe { crate::bytes::z_bytes_drop(payload) };
+    Some(publish_code(sent))
 }
 
 /// A bare put of the publisher at `publisher` sent from the plan a take of its filter kept
@@ -5545,6 +5601,7 @@ pub unsafe extern "C" fn z_declare_publisher(
 ) -> ZResult {
     crate::door::declare(
         &PUBLISHER,
+        PUBLISHER_MOVES,
         zs,
         publisher.cast(),
         keyexpr,
@@ -5557,7 +5614,7 @@ pub unsafe extern "C" fn z_declare_publisher(
 pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_publisher_t>(),
-    declare: crate::door::Declare::Entity(&PUBLISHER_FACTS),
+    declare: crate::door::Declare::Entity(PUBLISHER_FACTS),
     background: false,
 };
 
@@ -5565,16 +5622,18 @@ pub(crate) static PUBLISHER: crate::door::DeclareRow = crate::door::DeclareRow {
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `_Z_CLEAN_RETURN_IF_ERR(_z_declared_keyexpr_declare(zn, &publisher->_key, keyexpr),`),
 /// whose Interest ends by its id alone.
-pub(crate) static PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Publisher,
     retraction: crate::door::Retraction::ById,
     lends_key: true,
     door: crate::refusal::Door::WriteFilter,
-    ask: crate::door::AskOf::Filter {
-        ask: publisher_asks,
-        encoding: field_at!(z_publisher_options_t, encoding: *mut c_void),
-    },
+    encoding_at: crate::door::encoding_place(
+        field_at!(z_publisher_options_t, encoding: *mut c_void),
+    ),
 };
+
+/// A publisher's ask, handed by its doors beside their row.
+pub(crate) const PUBLISHER_MOVES: crate::door::Moves = crate::door::Moves::Filter(publisher_asks);
 
 /// What a publisher's options ask of its session: the levels it sends every write with, remote
 /// alone for one addressed to `node` (`Z_EINVAL` where its destination admits no peer), its
@@ -5583,7 +5642,7 @@ pub(crate) static PUBLISHER_FACTS: crate::door::EntityFacts = crate::door::Entit
 ///
 /// # Safety
 /// `options` is null or valid publisher options.
-unsafe fn publisher_asks<'k>(
+pub(crate) unsafe fn publisher_asks<'k>(
     options: *const c_void,
     encoding: Option<EncodingRef<'k>>,
     handle: &crate::session::PicoSessionHandle,
@@ -5655,6 +5714,7 @@ pub(crate) unsafe fn declare_publisher_part(
     unsafe {
         crate::door::declare_read(
             &PUBLISHER_FACTS,
+            PUBLISHER_MOVES,
             session.handle,
             keyexpr,
             None,
@@ -5680,6 +5740,11 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
+    if options.is_null() {
+        if let Some(answer) = bare_put(publisher, payload) {
+            return answer;
+        }
+    }
     write_family(
         WriteSource::Publisher(publisher),
         payload,
@@ -5767,7 +5832,7 @@ pub unsafe extern "C" fn z_declare_subscriber(
     {
         // SAFETY: the caller's; null options state no set.
         unsafe {
-            crate::link_sets::zext_declare_subscriber(
+            crate::link_sets::subscriber_on(
                 zs,
                 subscriber,
                 keyexpr,
@@ -5781,6 +5846,7 @@ pub unsafe extern "C" fn z_declare_subscriber(
     {
         crate::door::declare(
             &SUBSCRIBER,
+            SUBSCRIBER_MOVES,
             zs,
             subscriber.cast(),
             keyexpr,
@@ -5813,6 +5879,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 ) -> ZResult {
     crate::door::declare(
         &BACKGROUND_SUBSCRIBER,
+        SUBSCRIBER_MOVES,
         zs,
         core::ptr::null_mut(),
         keyexpr,
@@ -5825,7 +5892,7 @@ pub unsafe extern "C" fn z_declare_background_subscriber(
 pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),
+    declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
     background: false,
 };
 
@@ -5833,7 +5900,7 @@ pub(crate) static SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow 
 pub(crate) static BACKGROUND_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&SUBSCRIBER_FACTS),
+    declare: crate::door::Declare::Entity(SUBSCRIBER_FACTS),
     background: true,
 };
 
@@ -5856,7 +5923,7 @@ pub(crate) unsafe fn adopt_sample_closure(callback: *mut z_moved_closure_sample_
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or a subscriber's options.
-unsafe fn subscriber_order(
+pub(crate) unsafe fn subscriber_order(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &crate::session::EngineHold,
@@ -5882,13 +5949,17 @@ unsafe fn subscriber_order(
 /// and not the caller's key, which the record holds as long as it can retract.
 /// Under upstream's `entity-key-declaration` it is announced on that declaration, on a session
 /// that opened at that value ([`crate::door::EntityFacts::key_rule`]).
-pub(crate) static SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Subscriber,
     retraction: crate::door::Retraction::ByRole,
     lends_key: true,
     door: crate::refusal::Door::Entity,
-    ask: crate::door::AskOf::Listener(subscriber_order),
+    encoding_at: None,
 };
+
+/// A subscriber's order, handed by its doors beside their rows.
+pub(crate) const SUBSCRIBER_MOVES: crate::door::Moves =
+    crate::door::Moves::Listener(subscriber_order);
 
 // A build without the queryable and the liveliness planes orders a subscriber alone: the engine
 // names no callback of another kind, so this library links neither the refusal of another kind nor

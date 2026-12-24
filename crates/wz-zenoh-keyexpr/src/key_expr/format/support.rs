@@ -295,3 +295,44 @@ pub(crate) fn trim_prefix_slash(target: &str) -> &str {
 pub(crate) fn trim_suffix_slash(target: &str) -> &str {
     &target[..(target.len() - matches!(target.as_bytes().last(), Some(b'/')) as usize)]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn segment<'a>(prefix: &'a str, spec: &'a str) -> Segment<'a> {
+        Segment {
+            prefix,
+            spec: Spec::try_from(spec).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_segment_is_read_by_the_offsets_of_its_parts() {
+        let whole = segment("/a/b/", "id:c/*#c/d");
+        assert_eq!(whole.prefix().map(keyexpr::as_str), Some("a/b"));
+        assert_eq!(whole.id(), "id");
+        assert_eq!(whole.pattern().as_str(), "c/*");
+        assert_eq!(whole.default().map(keyexpr::as_str), Some("c/d"));
+        let bare = segment("/", "id:**");
+        assert!(bare.prefix().is_none());
+        assert_eq!(bare.pattern().as_str(), "**");
+        assert!(bare.default().is_none());
+    }
+
+    /// The array's slots are read as segments only once each of them was written.
+    #[test]
+    fn an_array_of_segments_is_complete_at_its_length_and_takes_no_more() {
+        type Pair<'a> = [Segment<'a>; 2];
+        let (first, second) = (segment("", "x:*"), segment("/", "y:**"));
+        let one = Pair::add_segment(Pair::new_constructor(), first);
+        assert!(matches!(one, IterativeConstructor::Partial((_, 1))));
+        let IterativeConstructor::Complete(pair) = Pair::add_segment(one, second) else {
+            panic!("two segments fill an array of two");
+        };
+        assert_eq!(pair, [first, second]);
+        assert_eq!(pair.segment("y"), Some(&second));
+        let past = Pair::add_segment(IterativeConstructor::Complete(pair), first);
+        assert!(matches!(past, IterativeConstructor::Error(_)));
+    }
+}

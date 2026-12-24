@@ -30,9 +30,10 @@ use wz_session_core::{locality::Locality, publish_options::PublishOptions};
 use wz_shm_host::shm_buffer::IssuedBuffer;
 
 use super::client_config;
-use super::sim::{each_seed, HandedSession, Sim, SEEDS};
+use super::sim::{each_seed, HandedSession, Sim};
 use super::transport_mode::{hear, listener};
 use crate::{CoopConfig, SessionShm};
+use wz_host_test_support::seeds::SEEDS;
 
 /// A client's config that offers shared memory, read through the process's reader.
 fn offering() -> crate::tests::Stated {

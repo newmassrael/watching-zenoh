@@ -446,7 +446,7 @@ fn a_leg_is_noted_by_its_face_before_its_link_made_anything_of_it() {
         let sim = Sim::new(seed);
         let (_router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
         let reported = Reported::with_room(2);
-        engine.note_legs_by_place(&reported);
+        engine.note_legs_by_place(wz_session_core::link_report::ReportRef::of(&reported));
         let entries = reported.entries();
         assert_eq!(entries.len(), 2, "the one face, then no face: {entries:?}");
         assert_eq!(
@@ -2213,7 +2213,9 @@ fn a_get_whose_request_went_out_on_no_link_is_refused_with_why() {
         "a place that held no link"
     );
     assert_eq!(
-        unsent_refusal(Some(SendWireError::ExceedsReassemblyCap)),
+        unsent_refusal(Some(SendWireError::Codec(
+            sce_forge_runtime::codec::CodecError::LengthOutOfRange
+        ))),
         Refusal::ExceedsCapacity
     );
     assert_eq!(get_outcome(0, Some(unavailable)), Err(Refusal::Unavailable));
@@ -2378,7 +2380,7 @@ fn a_get_handed_out_between_its_issues_holds_stands_while_its_leg_is_owed() {
         let (router, engine) = opened(&sim, sim.config(), Command::Answer("demo/g/**", b"r"));
         let handed = Arc::new(AtomicUsize::new(0));
         let counts = Arc::clone(&handed);
-        *engine.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+        engine.takes.mid_issue.set(Box::new(move || {
             counts.fetch_add(1, Ordering::SeqCst);
         }));
         engine

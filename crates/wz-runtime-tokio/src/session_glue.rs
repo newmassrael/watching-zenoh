@@ -466,15 +466,6 @@ pub fn new_session_actions_made_in<T: TimeSource>(
     // driver arg nor the declared return type can back-infer `R`.
     let actions =
         SessionLinkActions::<TokioRuntime, T>::new_generic_made_in(driver, params, clock, made_in)?;
-    // Declare this profile's reassembly budget to the TX side, so an
-    // oversize send is refused where the caller can see it instead of being
-    // fragmented into a chain this host's own dispatcher would drop
-    // mid-stage. The value is the SAME constant `TokioReassembly` stages
-    // against — a TX bound that merely agreed with the RX bound would drift
-    // the first time one of them moved. The AP build has no bound of its own
-    // (`crate::reassembly::REASSEMBLY_CHAIN_CAP`), so nothing is refused here.
-    #[cfg(feature = "transport-fragmentation")]
-    actions.set_max_reassembly_bytes(crate::reassembly::REASSEMBLY_CHAIN_CAP);
     if let Some(link) = actions.link.tx.hold() {
         offer_idle_flush(&actions, &*link);
     }
@@ -834,11 +825,6 @@ impl EventSink for FirstOutcome {
         if let IterationEvent::Poll(outcome) = event {
             self.0.get_or_insert_with(|| outcome.clone());
         }
-    }
-
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
     }
 
     fn takes_units(&mut self, _begun: bool) {}
@@ -1495,11 +1481,6 @@ impl<I: RecordIntake + ?Sized> EventSink for HostSink<'_, I> {
         self.intake.admit(facts)
     }
 
-    // Holds nothing past a unit: each unit is a take of its own.
-    fn runs_on(&mut self) -> bool {
-        false
-    }
-
     fn takes_units(&mut self, _begun: bool) {}
 }
 
@@ -1517,8 +1498,8 @@ struct PushedRx<'a, Router> {
 }
 
 impl<Router: RxReassembly> FaceRx for PushedRx<'_, Router> {
-    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
-        false
+    fn take_held<F: EventSink>(&mut self, _now_ms: u64, _most: usize, _sink: &mut F) -> usize {
+        0
     }
 
     fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
@@ -1711,10 +1692,6 @@ impl EventSink for DriveSink<'_> {
 
     fn admit(&mut self, facts: &JudgedFacts<'_>) -> Admission {
         self.host.admit(facts)
-    }
-
-    fn runs_on(&mut self) -> bool {
-        self.host.runs_on()
     }
 
     fn takes_units(&mut self, begun: bool) {
@@ -2996,11 +2973,6 @@ mod tests {
                 if matches!(event, IterationEvent::InPlace(_)) {
                     self.0.borrow_mut().carried += 1;
                 }
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}
@@ -5744,11 +5716,6 @@ mod rx_sn_gate_tests {
             }
             fn fragment(&mut self, fragment: InPlaceFragment<'_>) {
                 self.told.push((fragment.sn(), fragment.payload().to_vec()));
-            }
-
-            // A test hand: each unit is a take of its own.
-            fn runs_on(&mut self) -> bool {
-                false
             }
 
             fn takes_units(&mut self, _begun: bool) {}

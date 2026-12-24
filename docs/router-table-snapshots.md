@@ -87,7 +87,7 @@ lock only so that a writer could reach them through `&self` (`advertised_tokens:
 `MeshHat::trees_dirty: PlainCell`); in a snapshot they are plain values written through `&mut`.
 
 **(b) Per-face runtime.** Written on the data path, under a lock of each face's own: the egress queues
-(`RouterFaceState::held`, `egress::Queues`), the gate's waker (`gate_wake`), the declaration numbering
+(`RouterFaceState::held`, `egress::Queues`), the gate's waker (`FaceMarks::gate`), the declaration numbering
 (`declaration_ids`) and the session behind `actions`. These are not versions of anything: a face has one
 queue, whichever version of the tables routed the message into it. They move out of the routing state into
 one `Arc<FaceRuntime>` per face, created when the face registers, shared by every version that holds the
@@ -333,8 +333,9 @@ values. Two walks made it so, and neither was the sharing's:
 - **The future interests.** A subscription tried every face's interests for one that meets its key,
   and an interest every face's subscriptions. Every interest is now held under its target, every
   pushed reply under its keyexpr and every key a client subscribes to under itself in
-  `KeyexprIndex` (`crates/wz-router-core/src/keyexpr_index.rs`), a persistent trie of the chunks
-  of a keyexpr, path-copied like the maps of section 6.3. A question walks only the branches its
+  `KeyexprIndex` (`crates/wz-router-core/src/keyexpr_index.rs`), a tree of the chunks of a
+  keyexpr (`crates/wz-router-core/src/key_tree.rs`) whose nodes and members are rows, copied by the
+  leaf (`crates/wz-router-core/src/rows.rs`). A question walks only the branches its
   keyexpr can meet, with `*`, `**` and `$*` on either side, and each candidate is then decided by
   the exact matcher the scan used: filter and refine (Orenstein 1986), so the answer is the scan's.
   Model tests hold it to the scan over every chunk form, and the interest store's walkers to the
@@ -392,8 +393,8 @@ client, and its first reading found two more costs that grow with the faces up, 
 sharing's:
 
 - **The client stores.** The subscriptions', the queryables' and the tokens' client stores are one
-  generic store, `ClientStore` (by face, by key, the `KeyexprIndex` of section 6.4, a version and
-  the change log), its value merged per key by a `Held` trait: a subscription holds nothing beside
+  generic store, `ClientStore` (rows by face, by key and by id, the tree of section 6.4, a version
+  and the change log), its value merged per key by a `Held` trait: a subscription holds nothing beside
   its id, a queryable its info, a token nothing. The questions about one key
   (`merged_qabl_info_in`, `any_qabl_matches_in`, `token_contributions`, `dump_interest_qabls`)
   read the store's key index and no longer try every face.
@@ -451,10 +452,10 @@ tier. A message's cost followed the faces the router held and not the faces it r
 the contract of section 5.
 
 The faces are now a `FaceTable` (`crates/wz-router-core/src/router_forward/face_table.rs`): the
-map by id, and for each tier the persistent set of its faces' ids, written together by `insert`
-and `remove`, the only writers of the sets. A fan-out into a tier walks that tier's set. Two tests
+map by id, and for each tier a bit of each of its faces' ids, written together by `insert`
+and `remove`, the only writers of the bits. A fan-out into a tier walks that tier's. Two tests
 hold it: a Put from a client visits the same faces whether the router holds 64 clients or 1,024,
-and after faces of every tier come and go, each tier's set is exactly the faces the map holds in
+and after faces of every tier come and go, each tier's ids are exactly the faces the map holds in
 it.
 
 On pc2, the phase 6 instrument, p50 at 1,792 to 2,048 faces already up, three runs interleaved,

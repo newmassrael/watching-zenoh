@@ -1510,11 +1510,6 @@ fn a_kept_datagram_is_read_on_from_where_it_stopped() {
             self.handed == 0
         }
 
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
-        }
-
         fn takes_units(&mut self, _begun: bool) {}
     }
 
@@ -1785,11 +1780,6 @@ fn an_empty_datagram_is_passed_over_lent_or_kept() {
     impl EventSink for Keeps {
         fn event(&mut self, _event: IterationEvent<'_, '_>) {
             self.events += 1;
-        }
-
-        // A test hand: each unit is a take of its own.
-        fn runs_on(&mut self) -> bool {
-            false
         }
 
         fn takes_units(&mut self, _begun: bool) {}

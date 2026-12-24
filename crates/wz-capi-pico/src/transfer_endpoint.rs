@@ -606,6 +606,23 @@ pub unsafe extern "C" fn zext_transfer_endpoint_settle(
     body::settle(word(this_), outcome, now_ms)
 }
 
+/// Write what the endpoint counted since it was made into `out`: `other_answers`, the answers, words
+/// on an end and aborts it did not take, as another node had answered first under the number of a
+/// receiver whose node the program did not say.
+///
+/// Returns `Z_ERR_NULL` for a null endpoint, the gravestone or a null `out`; `Z_EINVAL` for a
+/// `struct_size` short of the struct; nothing is written then; `Z_OK` otherwise.
+///
+/// # Safety
+/// `this_` is null or a loaned endpoint; `out` is null or a struct of `struct_size` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_transfer_endpoint_get_counts(
+    this_: *const zext_loaned_transfer_endpoint_t,
+    out: *mut zext_transfer_endpoint_counts_t,
+) -> ZResult {
+    body::get_counts(word(this_), out)
+}
+
 /// Write what came of a message since the last event into `out`: a message received whole,
 /// which lies in the program's storage until it is given back, one that failed, a receiver of a
 /// message sent come to its end, a message sent over.
@@ -761,7 +778,7 @@ pub unsafe extern "C" fn zext_transfer_binding_options_default(
     this_: *mut zext_transfer_binding_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { binding::options_default(this_) };
+    unsafe { write_defaults(this_.cast(), &binding::BINDING_DEFAULTS) };
 }
 
 /// Bind the endpoint to `session`: the endpoint receives every sample of its channels' keys,
@@ -1594,6 +1611,101 @@ mod tests {
             |at| unsafe { zext_transfer_endpoint_next_event(this, at) },
             Z_EINVAL,
         );
+        crate::sized::a_short_struct_is_refused_untouched(
+            // SAFETY: as above.
+            |at| unsafe { zext_transfer_endpoint_get_counts(this, at) },
+            Z_EINVAL,
+        );
+    }
+
+    /// A receiver whose node is all zero is at the node that first answers the offer put to the
+    /// key: the pieces go there, and what another node answers under its number is counted, not
+    /// taken. A protocol that puts the offer to a node refuses it. Turned red by a zero node read
+    /// as a node, or a count that is not the endpoint's.
+    #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
+    fn a_recipient_with_no_node_is_the_node_that_answers() {
+        let offer = r#""control":{"layout":"control","classes""#;
+        let to_node = r#""control":{"layout":"control","to":"node","classes""#;
+        assert_eq!(PROTOCOL.matches(offer).count(), 1);
+        let offered = PROTOCOL.replace(offer, to_node);
+        let whole = message(45);
+        let to = [zext_transfer_recipient_t {
+            number: 2,
+            node: z_id_t { id: [0; 16] },
+        }];
+        let send = |this, refusal: &mut z_owned_string_t| {
+            // SAFETY: a live endpoint, the message held until the test ends, and live locals.
+            unsafe {
+                zext_transfer_endpoint_send(
+                    this,
+                    whole.as_ptr(),
+                    whole.len(),
+                    TARGET,
+                    to.as_ptr(),
+                    to.len(),
+                    core::ptr::null_mut(),
+                    refusal,
+                )
+            }
+        };
+        // SAFETY: every pointer is a live local; the endpoint is dropped once.
+        unsafe {
+            let text = offered.as_ptr().cast();
+            let mut sender = made(&mut [], &shape(1, 0), text, &options(1)).expect("made");
+            let mut refusal: z_owned_string_t = core::mem::zeroed();
+            let code = send(zext_transfer_endpoint_loan(&sender), &mut refusal);
+            assert_eq!(code, Z_EINVAL);
+            let said = take_text(&mut refusal);
+            assert!(said.starts_with("a receiver's node is not given"), "{said}");
+            dropped(&mut sender);
+        }
+
+        let mut link = Link::new();
+        let sender = link.peers[0].loan();
+        // SAFETY: all zero is the string that holds nothing, which a send that is taken leaves.
+        let sent = send(sender, unsafe { &mut core::mem::zeroed() });
+        assert_eq!(sent, Z_OK);
+        assert!(
+            link.step(0),
+            "the offer, which reaches the high end by its key"
+        );
+        let mut answer = zext_transfer_put_t::default();
+        let receiver = link.peers[1].loan();
+        // SAFETY: the link's endpoints and live locals; the sample lies in the receiver's area
+        // until its next put is asked for.
+        unsafe {
+            assert_eq!(zext_transfer_endpoint_next_put(receiver, &mut answer), Z_OK);
+            let mut counted = Vec::new();
+            for from in [zid(2), zid(3), zid(4)] {
+                let read = zext_transfer_endpoint_receive(
+                    sender,
+                    answer.channel,
+                    answer.bytes,
+                    answer.len,
+                    &from,
+                    0,
+                );
+                assert_eq!(read, Z_OK);
+                let mut counts = zext_transfer_endpoint_counts_t::default();
+                let code = zext_transfer_endpoint_get_counts(sender, &mut counts);
+                assert_eq!(code, Z_OK);
+                counted.push(counts.other_answers);
+            }
+            assert_eq!(counted, [0, 1, 2]);
+            let settled = zext_transfer_endpoint_settle(receiver, ZEXT_TRANSFER_PUT_SENT, 0);
+            assert_eq!(settled, Z_OK);
+            let mut piece = zext_transfer_put_t::default();
+            assert_eq!(zext_transfer_endpoint_next_put(sender, &mut piece), Z_OK);
+            assert_eq!((piece.to, piece.has_node), (ZEXT_TRANSFER_TO_NODE, true));
+            assert_eq!(piece.node.id, zid(2).id);
+        }
+        link.run(0);
+        assert_eq!(link.peers[1].received, [whole]);
     }
 
     /// Each endpoint the door cannot make is refused with its code, the gravestone left and, for a
@@ -1912,6 +2024,7 @@ mod tests {
                 let mut due = 0u64;
                 let mut put = zext_transfer_put_t::default();
                 let mut event = zext_transfer_endpoint_event_t::default();
+                let mut counts = zext_transfer_endpoint_counts_t::default();
                 let one = [zext_transfer_recipient_t {
                     number: 2,
                     node: zid(2),
@@ -1948,6 +2061,7 @@ mod tests {
                     zext_transfer_endpoint_next_put(this, &mut put),
                     zext_transfer_endpoint_settle(this, ZEXT_TRANSFER_PUT_SENT, 0),
                     zext_transfer_endpoint_next_event(this, &mut event),
+                    zext_transfer_endpoint_get_counts(this, &mut counts),
                     zext_transfer_endpoint_admit(this, 0, ZEXT_TRANSFER_ANSWER_ACCEPTED, 0, 0),
                     zext_transfer_endpoint_judge(this, 0, ZEXT_TRANSFER_ABORT_REASON_NONE, 0),
                     zext_transfer_endpoint_reject(this, 0, 7, 0),

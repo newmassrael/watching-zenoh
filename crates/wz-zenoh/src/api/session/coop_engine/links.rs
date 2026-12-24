@@ -41,6 +41,8 @@ use wz_capi_coop::tls::{HostTlsError, MaterialCause, MaterialError, MaterialPart
 use wz_open_plan::open_plan::OpenPlan;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_open_plan::open_plan::{EndpointMaterial, TlsUnread};
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+use wz_open_plan::zenoh_config::EndpointTexts;
 use wz_open_plan::zenoh_config::LinkSocketBuffers;
 #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
 use wz_platform::tls_material::CapiTlsConfig;
@@ -182,11 +184,8 @@ type HostLinks = Pipe;
 /// The program's transport as a session's links (`Config::set_transport`), counted as the
 /// engine's sessions count a link's parts.
 #[cfg(feature = "app-transport")]
-type AppLinks = wz_capi_coop::app_link::AppLinks<
-    wz_capi_coop::LinkCount,
-    Place,
-    wz_runtime_posix::host::Entropy,
->;
+type AppLinks =
+    wz_capi_coop::app_link::AppLinks<wz_capi_coop::LinkCount, Place, super::host::Entropy>;
 
 /// The links a session reads: the host's, or with `app-transport` whichever of the host's and the
 /// program's transport its configuration chose. One type either way, so the engine over them is
@@ -218,9 +217,9 @@ pub(super) struct HostPlan {
     endpoint_tls: Vec<EndpointMaterial>,
     /// The endpoints, by the rows the endpoints' own material names them at.
     #[cfg(feature = "transport_tls")]
-    connect: Vec<String>,
+    connect: EndpointTexts,
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    listen: Vec<String>,
+    listen: EndpointTexts,
 }
 
 impl HostPlan {
@@ -307,7 +306,7 @@ impl Made<'_> {
             )
             .counted_by::<wz_capi_coop::LinkCount>()
             .placed_in::<Place>()
-            .drawing::<wz_runtime_posix::host::Entropy>()
+            .drawing::<super::host::Entropy>()
             .waited_by_owner();
             // An open over the program's transport waits on the session's clock: the program's
             // time where the configuration hands a time base, which the host's clock does not move.
@@ -555,33 +554,66 @@ fn pemfile_words(error: &PemError) -> String {
 /// put carried from one session to another.
 #[cfg(test)]
 mod support {
-    use std::time::{Duration, Instant};
+    use std::sync::{
+        mpsc::{channel, Receiver},
+        Mutex,
+    };
+    use std::time::Duration;
 
     use zenoh_core::Wait;
 
     use crate::api::config::Config;
     pub(super) use wz_host_test_support::free_port;
 
-    /// The session an open of `config` comes to, or `None` where it has not come to one in ten
-    /// seconds: an open that waits on its dials is a named failure, not a test that never ends.
-    pub(super) fn opened_within(config: Config) -> Option<zenoh_result::ZResult<crate::Session>> {
-        let (opened, open) = std::sync::mpsc::channel();
+    /// How long an event of the host's links may take before the run is called stalled: a guard
+    /// against a hang, never a verdict.
+    pub(super) const STALL: Duration = Duration::from_secs(60);
+
+    /// The next of what `events` is told, which `what` names.
+    fn next<T>(events: &Receiver<T>, what: &str) -> T {
+        events
+            .recv_timeout(STALL)
+            .unwrap_or_else(|ended| panic!("STALL: waiting for {what}: {ended}"))
+    }
+
+    /// What an open of `config` ends with, however long it takes: an open that waits on its dials
+    /// is a named stall, not a test that never ends.
+    pub(super) fn end_of_open(config: Config) -> zenoh_result::ZResult<crate::Session> {
+        let (opened, open) = channel();
         std::thread::spawn(move || {
             let _ = opened.send(crate::open(config).wait());
         });
-        open.recv_timeout(Duration::from_secs(10)).ok()
+        next(&open, "the end of an open")
     }
 
-    /// What a put from `from` of `payload` reaches a subscriber of `to` with, put again until
-    /// it arrives or five seconds pass: the subscriber's declaration crosses the link first.
-    pub(super) fn put_reaches(
-        from: &crate::Session,
-        to: &crate::Session,
-        payload: &str,
-    ) -> Option<String> {
+    /// A callback told whether something matches, and the wait for the first time something does.
+    pub(super) fn once_matching() -> (
+        impl Fn(crate::matching::MatchingStatus) + Send + Sync + 'static,
+        impl FnOnce(),
+    ) {
+        let (teller, statuses) = channel();
+        let teller = Mutex::new(teller);
+        (
+            move |status: crate::matching::MatchingStatus| {
+                let _ = teller.lock().unwrap().send(status.matching());
+            },
+            move || while !next(&statuses, "a declaration to cross the link") {},
+        )
+    }
+
+    /// What one put from `from` of `payload` reaches a subscriber of `to` with. The put is made
+    /// once `from` is told of the subscriber, whose declaration crosses the link first.
+    pub(super) fn put_reaches(from: &crate::Session, to: &crate::Session, payload: &str) -> String {
         let key = "lab/coop/links/put";
-        let (sender, received) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
+        let publisher = from.declare_publisher(key).wait().expect("declares");
+        let (told, matching) = once_matching();
+        let _listening = publisher
+            .matching_listener()
+            .callback(told)
+            .wait()
+            .expect("a matching listener");
+        let (sender, received) = channel();
+        let sender = Mutex::new(sender);
         let _subscriber = to
             .declare_subscriber(key)
             .callback(move |sample| {
@@ -593,14 +625,9 @@ mod support {
             })
             .wait()
             .expect("declares");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            from.put(key, payload).wait().expect("puts");
-            if let Ok(heard) = received.recv_timeout(Duration::from_millis(100)) {
-                return Some(heard);
-            }
-        }
-        None
+        matching();
+        from.put(key, payload).wait().expect("puts");
+        next(&received, "the put")
     }
 }
 
@@ -610,7 +637,7 @@ mod support {
 /// two nodes, so a red is the link's and not the harness's.
 #[cfg(test)]
 mod host_link_tests {
-    use super::support::{free_port, opened_within, put_reaches};
+    use super::support::{end_of_open, free_port, put_reaches};
     use crate::api::config::Config;
 
     /// A node of `mode` that looks for nobody, listening on `listen` and dialling `connect`, each
@@ -625,12 +652,9 @@ mod host_link_tests {
         .expect("a configuration zenoh reads")
     }
 
-    /// The session an open of `config` comes to, failing the test with `what` where it is refused
-    /// or still waits.
+    /// The session an open of `config` comes to, failing the test with `what` where it is refused.
     fn opened(config: Config, what: &str) -> crate::Session {
-        opened_within(config)
-            .unwrap_or_else(|| panic!("{what}: the open still waits"))
-            .unwrap_or_else(|refused| panic!("{what}: {refused}"))
+        end_of_open(config).unwrap_or_else(|refused| panic!("{what}: {refused}"))
     }
 
     /// A client that dials `dialled` reaches a peer listening on `listened`, and its put arrives
@@ -647,7 +671,7 @@ mod host_link_tests {
         let payload = format!("over {dialled}");
         assert_eq!(
             put_reaches(&dialler, &listener, &payload),
-            Some(payload.clone()),
+            payload,
             "the put of a client at {dialled} reaches the peer at {listened}"
         );
     }
@@ -675,10 +699,8 @@ mod host_link_tests {
             ("listens", node("peer", &quoted, "")),
             ("dials", node("client", "", &quoted)),
         ] {
-            let open = opened_within(config)
-                .unwrap_or_else(|| panic!("the open that {what} on {endpoint} still waits"));
             assert!(
-                open.is_err(),
+                end_of_open(config).is_err(),
                 "a build without the link opened a node that {what} on {endpoint}"
             );
         }
@@ -793,8 +815,7 @@ mod host_link_tests {
             &format!("serial/{listened}#baudrate=115200"),
             &format!("serial/{dialled}#baudrate=115200"),
         );
-        let none = opened_within(node("peer", "\"serial//dev/null#baudrate=115200\"", ""))
-            .expect("the open on what is no tty ends");
+        let none = end_of_open(node("peer", "\"serial//dev/null#baudrate=115200\"", ""));
         assert!(none.is_err(), "a line opened on what is no tty");
     }
 
@@ -815,7 +836,6 @@ mod serial_wire;
 #[cfg(all(test, any(feature = "transport_tls", feature = "transport_quic")))]
 mod tests {
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
 
     use rcgen::{
         BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair,
@@ -823,7 +843,7 @@ mod tests {
     };
     use zenoh_core::Wait;
 
-    use super::support::{free_port, opened_within, put_reaches};
+    use super::support::{end_of_open, free_port, once_matching, put_reaches, STALL};
     use crate::api::config::Config;
 
     /// The PEM files of a root and of the chain and key of a server it issued for 127.0.0.1, in a
@@ -896,34 +916,34 @@ mod tests {
         )
     }
 
-    /// The ids `session` sees as peers, once it sees one or after five seconds.
+    /// The ids `session` sees as peers now. A session that has carried a put sees whom it carried
+    /// it with.
     fn peers_of(session: &crate::Session) -> Vec<String> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let peers: Vec<String> = session
-                .info()
-                .peers_zid()
-                .wait()
-                .map(|zid| zid.to_string())
-                .collect();
-            if !peers.is_empty() || Instant::now() > deadline {
-                return peers;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        session
+            .info()
+            .peers_zid()
+            .wait()
+            .map(|zid| zid.to_string())
+            .collect()
     }
 
-    /// The replies a get from `from` is handed by a queryable of `to` that answers `answer`,
-    /// asked again until one arrives or five seconds pass. Each get waits out the rest of the five
-    /// seconds, so a loaded host that answers late is still read as answering; one that ends on an
-    /// error (its own timeout) is asked again, and the last error is what a get that never
-    /// answered returns, so the failure names it.
+    /// The replies each of `gets` gets from `from` is handed, one after another, by a queryable of
+    /// `to` that answers `answer`. The gets are made once `from` is told of the queryable, whose
+    /// declaration crosses the link first, and one that ends on an error is read as that error.
     fn get_answers(
         from: &crate::Session,
         to: &crate::Session,
         answer: &'static str,
-    ) -> Vec<String> {
+        gets: usize,
+    ) -> Vec<Vec<String>> {
         let key = "lab/coop/links/get";
+        let querier = from.declare_querier(key).wait().expect("declares");
+        let (told, matching) = once_matching();
+        let _listening = querier
+            .matching_listener()
+            .callback(told)
+            .wait()
+            .expect("a matching listener");
         let _queryable = to
             .declare_queryable(key)
             .callback(move |query| {
@@ -932,36 +952,20 @@ mod tests {
             })
             .wait()
             .expect("declares");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut last_error = None;
-        loop {
-            let mut answered = Vec::new();
-            for reply in from
-                .get(key)
-                .timeout(deadline.saturating_duration_since(Instant::now()))
-                .wait()
-                .expect("asks")
+        matching();
+        let said =
+            |bytes: &crate::bytes::ZBytes| String::from_utf8_lossy(&bytes.to_bytes()).into_owned();
+        let get = || {
+            let replies = from.get(key).timeout(STALL).wait().expect("asks");
+            replies
                 .iter()
-            {
-                match reply.result() {
-                    Ok(sample) => answered
-                        .push(String::from_utf8_lossy(&sample.payload().to_bytes()).into_owned()),
-                    Err(error) => {
-                        last_error = Some(format!(
-                            "an error: {}",
-                            String::from_utf8_lossy(&error.payload().to_bytes())
-                        ))
-                    }
-                }
-            }
-            if !answered.is_empty() {
-                return answered;
-            }
-            if Instant::now() > deadline {
-                return last_error.into_iter().collect();
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+                .map(|reply| match reply.result() {
+                    Ok(sample) => said(sample.payload()),
+                    Err(error) => format!("an error: {}", said(error.payload())),
+                })
+                .collect()
+        };
+        (0..gets).map(|_| get()).collect()
     }
 
     /// Two sessions over `scheme`'s link of the loopback, each under the whole of `material`,
@@ -974,14 +978,14 @@ mod tests {
         let dialler = crate::open(peer("", &endpoint, &whole(material)))
             .wait()
             .expect("the dialling peer opens");
+        let payload = format!("over {scheme}");
+        assert_eq!(put_reaches(&dialler, &listener, &payload), payload);
         assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
         assert_eq!(peers_of(&listener), vec![dialler.zid().to_string()]);
-        let payload = format!("over {scheme}");
         assert_eq!(
-            put_reaches(&dialler, &listener, &payload).as_deref(),
-            Some(payload.as_str())
+            get_answers(&dialler, &listener, "answered", 1),
+            [["answered"]]
         );
-        assert_eq!(get_answers(&dialler, &listener, "answered"), ["answered"]);
         dialler.close().wait().expect("closes");
         listener.close().wait().expect("closes");
     }
@@ -1028,12 +1032,9 @@ mod tests {
         let dialler = crate::open(peer("", &connect, &whole(&other)))
             .wait()
             .expect("the dialling peer opens");
-        assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
         let payload = "over the endpoint's own material";
-        assert_eq!(
-            put_reaches(&dialler, &listener, payload).as_deref(),
-            Some(payload)
-        );
+        assert_eq!(put_reaches(&dialler, &listener, payload), payload);
+        assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
         dialler.close().wait().expect("closes");
         listener.close().wait().expect("closes");
     }
@@ -1057,12 +1058,12 @@ mod tests {
         let material = Material::issued("quic-router");
         for scheme in ["tcp", "udp", "quic"] {
             let endpoint = format!(r#""{scheme}/127.0.0.1:{}""#, free_port());
-            // No keep-alive falls inside a get's five seconds, so input that only a later wake of
-            // the link would find is not read by one.
+            // No keep-alive falls inside the time a get is given (`STALL`), so input that only a
+            // later wake of the link would find is not read by one, and the get ends on an error.
             let opened = |mode: &str, listen: &str, connect: &str| {
                 let mut config = node(mode, listen, connect, &whole(&material));
                 config
-                    .insert_json5("transport/link/tx/lease", "120000")
+                    .insert_json5("transport/link/tx/lease", "1200000")
                     .expect("a lease");
                 crate::open(config).wait().expect("opens")
             };
@@ -1070,17 +1071,12 @@ mod tests {
             let asking = opened("client", "", &endpoint);
             let answering = opened("client", "", &endpoint);
             let payload = format!("over {scheme}");
+            assert_eq!(put_reaches(&asking, &answering, &payload), payload);
             assert_eq!(
-                put_reaches(&asking, &answering, &payload).as_deref(),
-                Some(payload.as_str())
+                get_answers(&asking, &answering, "answered", 4),
+                [["answered"]; 4],
+                "over {scheme}"
             );
-            for n in 0..4 {
-                assert_eq!(
-                    get_answers(&asking, &answering, "answered"),
-                    ["answered"],
-                    "get {n} over {scheme}"
-                );
-            }
             for session in [asking, answering, router] {
                 session.close().wait().expect("closes");
             }
@@ -1405,6 +1401,7 @@ mod tests {
         let control = crate::open(peer("", &endpoint, &rooted))
             .wait()
             .expect("CONTROL: a peer of the listener's root opens");
+        assert_eq!(put_reaches(&control, &listener, "rooted"), "rooted");
         assert_eq!(
             peers_of(&control),
             vec![listener.zid().to_string()],
@@ -1415,16 +1412,16 @@ mod tests {
             r#"root_ca_certificate: "{}""#,
             material.path("no-such-root.pem")
         );
-        let unrooted = opened_within(peer("", &endpoint, &no_root))
-            .expect("its open does not wait on the dial it cannot make")
+        let unrooted = end_of_open(peer("", &endpoint, &no_root))
             .expect("a peer whose root file is not there opens");
-        assert!(peers_of(&unrooted).is_empty());
-        unrooted.close().wait().expect("closes");
+        // The client's refusal is the end of a dial like the peer's, made after it.
         let refused = refusal(node("client", "", &endpoint, &no_root));
         assert!(
             refused.starts_with("Unable to connect to any of"),
             "{refused}"
         );
+        assert!(peers_of(&unrooted).is_empty());
+        unrooted.close().wait().expect("closes");
         listener.close().wait().expect("closes");
     }
 
@@ -1466,38 +1463,6 @@ mod family_tests {
         format!("/tmp/wz-zc-{}-{tag}.sock", std::process::id())
     }
 
-    /// Whether what `from` puts on `key` reaches a subscriber of `to` whole, put again until it
-    /// arrives or five seconds pass: the subscriber's declaration crosses the link first.
-    #[cfg(any(
-        feature = "transport_unixsock-stream",
-        all(feature = "transport_vsock", target_os = "linux")
-    ))]
-    fn crosses(from: &crate::Session, to: &crate::Session, key: &str) -> bool {
-        use std::time::{Duration, Instant};
-
-        let (sender, received) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _subscriber = to
-            .declare_subscriber(key)
-            .callback(move |sample| {
-                let payload = sample.payload().to_bytes();
-                let _ = sender
-                    .lock()
-                    .unwrap()
-                    .send(String::from_utf8_lossy(&payload).into_owned());
-            })
-            .wait()
-            .expect("declares");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            from.put(key, "over the family").wait().expect("puts");
-            if let Ok(payload) = received.recv_timeout(Duration::from_millis(100)) {
-                return payload == "over the family";
-            }
-        }
-        false
-    }
-
     /// A peer that listens on `endpoint` and a client that dials it open, and a put crosses the
     /// link between them each way.
     #[cfg(any(
@@ -1513,14 +1478,16 @@ mod family_tests {
             .unwrap_or_else(|refused| {
                 panic!("the client reaches the peer over {endpoint}: {refused}")
             });
-        assert!(
-            crosses(&dialler, &listener, "lab/coop/family/in"),
-            "the client's put reached the peer over {endpoint}"
-        );
-        assert!(
-            crosses(&listener, &dialler, "lab/coop/family/out"),
-            "the peer's put reached the client over {endpoint}"
-        );
+        for (from, to, payload) in [
+            (&dialler, &listener, "the client's"),
+            (&listener, &dialler, "the peer's"),
+        ] {
+            assert_eq!(
+                super::support::put_reaches(from, to, payload),
+                payload,
+                "over {endpoint}"
+            );
+        }
         dialler.close().wait().expect("closes");
         listener.close().wait().expect("closes");
     }

@@ -1,0 +1,18 @@
+title = "the scout port's one function in place of its call table"
+design = "docs/size/steps/reloc-free.md"
+section = "3.3.2"
+status = "branch"
+branch = "rl8c-1224"
+change = "I051444b01d285054804623753e87229c3d771e10"
+families = ["links", "rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library at 12b609b2c825: 96 B. No message passes the port: a scout calls its
+# sockets, and the lookup of an open.
+estimate = [0, 96]
+deletes = [
+    "LookupPort's table of seven call addresses and two layouts",
+    "PortPlace::beside",
+    "the port of a type as a static",
+]
+after = ["RL-3"]

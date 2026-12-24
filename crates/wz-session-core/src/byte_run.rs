@@ -385,7 +385,13 @@ mod tests {
     fn a_run_walked_as_a_rest_hands_its_first_slice_then_its_rest() {
         let pieces = Pieces(&[&b"cd"[..], &b"e"[..]]);
         let rest = Rest::walked(&pieces);
-        let Some(inner) = RunRef::along(b"ab", &rest) else {
+        let inner = RunRef::along(b"ab", &rest);
+        assert_eq!(
+            inner.is_some(),
+            RunRef::LENDS_REST,
+            "refused only where no rest is lent"
+        );
+        let Some(inner) = inner else {
             return;
         };
         let mut handed = std::vec::Vec::new();
