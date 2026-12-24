@@ -7395,7 +7395,7 @@ impl Drop for SendTell<'_> {
         // I15: the let go of the lock before this and the read of the tell after it are a store
         // and a load of two words, as the read's tell and its second try are: with a fence on
         // each side, either the read takes the lock or this holder finds its tell.
-        core::sync::atomic::fence(Ordering::SeqCst);
+        crate::atomic::fence(Ordering::SeqCst);
         if self.marks.take_send_tell() {
             #[cfg(test)]
             self.taken.fetch_add(1, Ordering::SeqCst);
@@ -18557,7 +18557,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.tell_marks().leave_send_tell();
         // I15: the tell before this and the try after it are a store and a load of two words, as
         // the holder's let go and its read of the tell are: a fence on each side.
-        core::sync::atomic::fence(Ordering::SeqCst);
+        crate::atomic::fence(Ordering::SeqCst);
         // A lock taken here keeps the tell, which its own let go takes and wakes the reader with:
         // a pass more, and no tell of another read lost.
         self.try_send_held()
