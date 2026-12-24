@@ -68,6 +68,14 @@ unsafe fn listening(streams: &Arc<Streams>) -> z_owned_session_t {
     }
 }
 
+/// Step `session` once, waiting for input as long as it does.
+fn step(session: &z_owned_session_t) {
+    // SAFETY: an open session, which one thread alone calls the library for, and no report.
+    let stepped =
+        unsafe { zext_session_step(z_session_loan(session), BOUND_MS, std::ptr::null_mut()) };
+    assert_eq!(stepped, Z_OK, "a step of an open session");
+}
+
 /// The bytes another thread of the program hands its transport end the wait of a step, wherever in
 /// the step the hand-in falls: the model's clock moves only while every thread sleeps, so it stands
 /// where no wait outlasts the hand-in. Turned red by a wake of the link's waits, or a table of its
@@ -76,12 +84,18 @@ unsafe fn listening(streams: &Arc<Streams>) -> z_owned_session_t {
 #[test]
 fn bytes_another_thread_hands_in_end_the_wait_of_a_step() {
     let _program = crate::programs::admit();
-    check_with(SEARCH, || {
+    let runs = check_with(SEARCH, || {
         let streams = Streams::new();
         // SAFETY: the streams outlive the session, closed below.
         let mut listener = unsafe { listening(&streams) };
-        let handed = AtomicBool::new(false);
+        let opened_ns = now_ns();
+        step(&listener);
         let from_ns = now_ns();
+        assert!(
+            from_ns > opened_ns,
+            "CONTROL: a step nothing is handed waits"
+        );
+        let handed = AtomicBool::new(false);
         scope(|threads| {
             threads.spawn(|| {
                 handed.store(true, Ordering::SeqCst);
@@ -89,12 +103,7 @@ fn bytes_another_thread_hands_in_end_the_wait_of_a_step() {
                 streams.dial_bare(&[16, 0]);
             });
             while !handed.load(Ordering::SeqCst) {
-                // SAFETY: an open session, which this thread alone calls the library for, and no
-                // report.
-                let stepped = unsafe {
-                    zext_session_step(z_session_loan(&listener), BOUND_MS, std::ptr::null_mut())
-                };
-                assert_eq!(stepped, Z_OK, "a step that waits is ended by its input");
+                step(&listener);
             }
         });
         assert_eq!(now_ns(), from_ns, "no wait outlasts the hand-in");
@@ -104,4 +113,8 @@ fn bytes_another_thread_hands_in_end_the_wait_of_a_step() {
             z_session_drop(z_session_move(&mut listener));
         }
     });
+    assert!(
+        runs > 1,
+        "CONTROL: the hand-in falls in more places than one"
+    );
 }
