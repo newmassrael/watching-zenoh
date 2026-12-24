@@ -757,7 +757,7 @@ impl LinkSettings {
         use crate::locator_grammar::{endpoint_config, PairRule, PickedWords};
         let config = endpoint_config(endpoint);
         if config.is_empty() {
-            return self;
+            return;
         }
         // The words of the keys read alone: the frame of a link's open holds no room for the
         // reading of every key of the build.
