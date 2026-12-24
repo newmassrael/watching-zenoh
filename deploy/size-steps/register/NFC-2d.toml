@@ -14,7 +14,8 @@ after = ["NFC-2c"]
 # NFC-2c set for the finished replacement, a future interest 272 to 159, a subscriber of a mesh 261
 # to 151. Whether a key is declared at all is one lookup of the tree, where it was one a table.
 # Owed still from NFC-2a: a key found or missed by its text costs 20 to 25 instructions more than
-# the map before it. It is a condition of the end of step 3 (the note, section 10).
+# the map before it, and this part adds 39 and 16. It is a condition of the end of step 3 (the note,
+# section 10).
 deletes = [
   "a KeyexprIndex, its tree and hasher, for each store of the clients and the interests",
   "Tables::advertised_tokens' index of regions and KeyexprIndex::keyexprs_of",

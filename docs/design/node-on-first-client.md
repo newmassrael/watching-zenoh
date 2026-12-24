@@ -415,9 +415,25 @@ first client, as memory is taken at the open alone.
 3. Aliases, routes, pending queries and the destinations' queues in rows, their sum settled first.
    Routes name faces by place, so this step deletes `FaceRuntime`, `FaceMarks` and `AliasRoutes` as
    blocks of their own. Finished is no block of the heap a face, and a key found or missed by its
-   text at no more instructions than the map before part 2a, which it is now 20 to 25 above
-   (`crates/wz-router-core/tests/declaration_cost.rs`, its `find` and `miss`). That is met over the
-   growing rows, and not left to the span of step 4.
+   text at no more instructions than the map before part 2a. That is met over the growing rows, and
+   not left to the span of step 4. By `crates/wz-router-core/tests/declaration_cost.rs`, on its
+   short key, the others apart by the same:
+
+   | Instructions of one | before 2a | 2a to 2c | 2d |
+   |---|---:|---:|---:|
+   | key found | 321.7 | 341.0 | 380.5 |
+   | key missed | 261.3 | 284.7 | 300.8 |
+   | value a face holds on a key | 602.9 | 561.0 | 583.5 |
+   | declaration made and withdrawn | 12,435 | 5,978 | 6,201 |
+
+   What part d added is the reading of whose heads a node has: 23 where a node is read for its head,
+   and 16 in a lookup by text before any head is read. The number of a store is not what costs, and
+   it cannot be a constant of its caller, as a region has stores of its own and a router as many
+   regions as its configuration says. The general reader is: each lookup made a head, with the walk
+   over the heads of several stores in its body. So a node says which store it heads for alone, and is
+   no store's once it heads nothing; a lookup compares that one number, and the several are read out
+   of line. With it, a key's text is compared as bytes, and the chains keep the mask every lookup
+   took from their count. What it leaves is to be read.
 4. Together: the rows and the key texts over the reservation in the plan (the peers' pools and a key
    arena of the router's own) with the resident-page test, and the rule with its one
    critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of

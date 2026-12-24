@@ -62,6 +62,12 @@ impl HeldKey {
     fn chunk(&self) -> &str {
         &self[self.chunk as usize..]
     }
+
+    /// Whether the key is `text`: compared as bytes, so no lookup asks where a character starts.
+    fn is(&self, text: &str) -> bool {
+        self.end as usize == text.len()
+            && self.text.as_bytes().get(..text.len()) == Some(text.as_bytes())
+    }
 }
 
 impl Deref for HeldKey {
@@ -83,7 +89,7 @@ impl core::fmt::Debug for HeldKey {
 pub(crate) struct Store(u16);
 
 impl Store {
-    /// No store: the node's heads are rows of their own, one a store.
+    /// No store: the node's heads are rows of their own, one a store, or it heads nothing.
     const SEVERAL: Self = Self(u16::MAX);
 }
 
@@ -335,7 +341,7 @@ impl KeyTree {
     fn node_of(&self, keyexpr: &str) -> Option<(Place, &KeyNode)> {
         let hash = self.path(keyexpr).hash();
         self.by_path
-            .find(&self.nodes, hash, |node| *node.key == *keyexpr)
+            .find(&self.nodes, hash, |node| node.key.is(keyexpr))
     }
 
     /// The node whose path spells `keyexpr`, whatever it heads.
@@ -346,7 +352,7 @@ impl KeyTree {
     /// The node whose path spells `keyexpr`, if it heads something of `store`.
     pub(crate) fn heading(&self, keyexpr: &str, store: Store) -> Option<Place> {
         self.node_of(keyexpr)
-            .filter(|(_, node)| self.head_of(node, store).is_some())
+            .filter(|(_, node)| node.store == store || self.among(node, store).is_some())
             .map(|(place, _)| place)
     }
 
@@ -438,15 +444,10 @@ impl KeyTree {
         core::iter::successors(first, |at| self.heads[*at].next)
     }
 
-    /// What `node` heads for `store`.
-    fn head_of(&self, node: &KeyNode, store: Store) -> Option<Head> {
-        let first = node.first?;
-        if node.store == store {
-            return Some(Head {
-                first,
-                count: node.count,
-            });
-        }
+    /// What a node that is not `store`'s alone heads for it. Out of line: a lookup of a key one store
+    /// holds compares that store with its own and carries none of this.
+    #[inline(never)]
+    fn among(&self, node: &KeyNode, store: Store) -> Option<Head> {
         if node.store != Store::SEVERAL {
             return None;
         }
@@ -456,16 +457,32 @@ impl KeyTree {
             .map(|row| row.head)
     }
 
+    /// What the node at `place` heads for `store`.
+    fn head_of(&self, place: Place, store: Store) -> Option<Head> {
+        let node = &self.nodes[place];
+        if node.store == store {
+            let count = node.count;
+            return node.first.map(|first| Head { first, count });
+        }
+        self.among(node, store)
+    }
+
     /// The first row of what the node at `place` heads for `store`.
     pub(crate) fn first(&self, place: Place, store: Store) -> Option<Place> {
-        self.head_of(&self.nodes[place], store)
-            .map(|head| head.first)
+        let node = &self.nodes[place];
+        if node.store == store {
+            return node.first;
+        }
+        self.among(node, store).map(|head| head.first)
     }
 
     /// How many `store` said the node at `place` heads.
     pub(crate) fn count(&self, place: Place, store: Store) -> u32 {
-        self.head_of(&self.nodes[place], store)
-            .map_or(0, |head| head.count)
+        let node = &self.nodes[place];
+        if node.store == store {
+            return node.count;
+        }
+        self.among(node, store).map_or(0, |head| head.count)
     }
 
     /// Say what the node at `place` heads for `store`: its first row, and how many the store
@@ -506,10 +523,11 @@ impl KeyTree {
         }
     }
 
-    /// The node at `place` heads for `store` alone.
+    /// The node at `place` heads for `store` alone, or for none with no `head`: a node is a store's
+    /// only while it heads something for it.
     fn head_alone(&mut self, place: Place, store: Store, head: Option<Head>) {
         let node = self.nodes.at_mut(place);
-        node.store = store;
+        node.store = head.map_or(Store::SEVERAL, |_| store);
         node.first = head.map(|head| head.first);
         node.count = head.map_or(0, |head| head.count);
     }
@@ -639,7 +657,7 @@ impl Walk<'_, '_> {
             }
         }
         let Some(&(start, end)) = self.chunks.get(at) else {
-            let head = node.and_then(|at| Some((at, tree.head_of(&tree.nodes[at], self.store)?)));
+            let head = node.and_then(|at| Some((at, tree.head_of(at, self.store)?)));
             if let Some((node, head)) = head {
                 self.heads += head.count as usize;
                 self.found.push(node);
@@ -851,8 +869,8 @@ mod tests {
     /// Several stores stand on one node of a key, each with its own first row and count, found by a
     /// walk for it and for no other, and the node goes with the last of them. Against a plain map,
     /// set, set again and taken out in any order, with a copy that keeps what it held. Turned red
-    /// by a head taken out that leaves another's, by one left alone that stays a row, and by a walk
-    /// that finds what another store heads.
+    /// by a head taken out that leaves another's, by one left alone that stays a row, by a node
+    /// left a store's that heads nothing for it, and by a walk that finds what another store heads.
     #[test]
     fn stores_on_one_tree_keep_their_own_heads() {
         const KEYS: [&str; 5] = ["a", "a/b", "a/*", "**", "c"];
@@ -871,6 +889,10 @@ mod tests {
                 }
                 let several = tree.find(key).is_some_and(|node| {
                     let node = &tree.nodes[node];
+                    assert!(
+                        node.first.is_some() || node.store == Store::SEVERAL,
+                        "{key}: a node that heads nothing is no store's"
+                    );
                     node.first.is_some() && node.store == Store::SEVERAL
                 });
                 assert_eq!(several, on_key > 1, "{key}: a head alone is the node's");

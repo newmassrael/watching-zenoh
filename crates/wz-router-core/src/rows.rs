@@ -76,10 +76,9 @@ impl<T> SharedVec<T> {
         (at >> (BITS * level)) & (WIDTH - 1)
     }
 
+    /// The item at `at`, which is one below the length: past it, another's or none.
     fn get(&self, at: usize) -> Option<&T> {
-        if at >= self.len {
-            return None;
-        }
+        debug_assert!(at < self.len);
         let mut node = self.root.as_deref()?;
         let mut level = self.height;
         loop {
@@ -313,23 +312,26 @@ pub(crate) trait Chained {
 #[derive(Clone)]
 pub(crate) struct Chains {
     heads: SharedVec<Option<Place>>,
+    /// The bits of a hash that number a chain: one less than the least power of two no less than
+    /// the chains. Kept, as every lookup asks it and only a chain added moves it.
+    mask: usize,
 }
 
 impl Chains {
     pub(crate) const fn new() -> Self {
         Self {
             heads: SharedVec::new(),
+            mask: 0,
         }
     }
 
     /// The chain of `hash`, of a table that has one.
     fn chain_of(&self, hash: u32) -> usize {
-        let mask = self.heads.len.next_power_of_two() - 1;
-        let chain = hash as usize & mask;
+        let chain = hash as usize & self.mask;
         if chain < self.heads.len {
             chain
         } else {
-            chain & (mask >> 1)
+            chain & (self.mask >> 1)
         }
     }
 
@@ -377,6 +379,7 @@ impl Chains {
     fn split<T: Chained + Clone>(&mut self, rows: &mut Rows<T>) {
         let added = self.heads.len;
         self.heads.push(None);
+        self.mask = self.heads.len.next_power_of_two() - 1;
         if added == 0 {
             return;
         }
@@ -552,6 +555,11 @@ mod tests {
                     "{held} at {key}"
                 );
             }
+            assert_eq!(
+                chains.mask + 1,
+                chains.heads.len.next_power_of_two(),
+                "the mask at {key}"
+            );
             assert_eq!(find(&rows, &chains, key + 1), None);
         }
         assert_eq!(chains.heads.len, 300, "a chain a row");
