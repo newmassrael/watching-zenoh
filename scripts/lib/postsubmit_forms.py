@@ -470,6 +470,10 @@ def ended(doc: dict, tip: str, got: dict) -> None:
     doc["tips"] = {t: doc["tips"][t] for t in newest}
 
 
+def lanes_argv(outcomes: Path) -> list[str]:
+    return ["bash", "scripts/postsubmit.sh", "--only", ",".join(LANES), "--outcomes", str(outcomes)]
+
+
 def lanes_said(root: Path, code: int, outcomes: Path, now: float) -> dict[str, dict]:
     """What a run of `scripts/postsubmit.sh --only` over `LANES` that ended `code` said of each unit, with the landing
     it turned red at; of a lane it said nothing of, that and why."""
@@ -501,8 +505,7 @@ def ask(root: Path) -> int:
             return EXIT_OK
         with tempfile.TemporaryDirectory(prefix="wz-postsubmit-lanes-") as work:
             outcomes = Path(work) / "outcomes.json"
-            lanes = subprocess.Popen(["bash", "scripts/postsubmit.sh", "--only", ",".join(LANES),
-                                      "--outcomes", str(outcomes)], cwd=root, stdin=subprocess.DEVNULL)
+            lanes = subprocess.Popen(lanes_argv(outcomes), cwd=root, stdin=subprocess.DEVNULL)
             try:
                 return ask_forms(root, at)
             finally:
@@ -846,7 +849,11 @@ def selftest() -> int:
         keep(at, earlier)
         expect("a file written before the lanes were judged keeps what it knows", read(at) == {**earlier, "lanes": {}})
 
-        # The lanes.
+        # The lanes. Red if the turn hands the script a word it refuses: no lane is then judged.
+        script = (Path(__file__).resolve().parents[1] / "postsubmit.sh").read_text(encoding="utf-8")
+        flags = [word for word in lanes_argv(Path("o")) if word.startswith("--")]
+        expect("the script that judges the lanes reads every flag it is given", len(flags) == 2
+               and all(re.search(rf"^\s*(?:\S+\|)?{flag}\)", script, re.M) for flag in flags), flags)
         out = at / "outcomes.json"
         lane = LANES[0]
         named = ledger.store_root(root) / postsubmit.TIPS_DIR / postsubmit.REPAY_DIR / lane / later
