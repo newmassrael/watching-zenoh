@@ -880,6 +880,36 @@ A message passes the same bodies below the door as before: the door ends only th
 **The stack is not less.** The deepest chain goes through the turn of a row to the walk, with no frame of
 `seat_wait` under it.
 
+Measured by d9 on `eae609a9fac` against main `9abbb284680`, the one-thread form. The branch holds rxs-M (2.14) too,
+which that main does not, so what follows is the two steps together: the door opens, and past it rxs-M turns the
+marked row.
+
+| scene | main | branch | target |
+|---|---:|---:|---:|
+| instructions, receive 8 B | 6,173 | 5,069 | 4,250 |
+| instructions, receive 1,024 B | 6,411 | 5,307 | 4,259 |
+| instructions, undeclare a publisher, second session | 4,508 | 3,493 | 4,238 |
+| instructions, a warm open's second session | 32,646 | 27,623 | 30,094 |
+| L1 misses, receive | 383 | 384 | 206 |
+| L1 misses, undeclare a publisher, second session | 245 | 277 | 240 |
+| L1 misses, declare a publisher, second session | 281 | 319 | 307 |
+| stack at its peak, second session | 7,768 | 7,864 | |
+
+The receive did not reach the 3,800 to 4,200 estimated: what is left is under the door (`read_direct`, `row_turn`, the
+walk). Its L1 misses did not fall, and two scenes grew by 32 and 38: `read_direct` and `row_turn` lie side by side, and
+the step that makes them one body is rxs-U.
+
+**What the stack grew by, and what gives it back.** The frames of the peak, inner ones equal to the byte:
+`row_turn` 272 to 256, `pump` 176 gone for `read_direct` 224, `zp_spin_once` 48 to 112. The last was
+the door's own: what it left the read (`StepRead`) was six words of the program's frame, and four registers were saved
+for values the door kept over its call of the clock. It leaves two words now, the marks read anew in the seat, and
+reads the clock before the words it holds against it. The 48 of `read_direct` over `pump` go with rxs-U.
+
+**The empty step (ST-RX2).** Every message has three of them in the compared scene, so a line of the door counts three
+times. Taken out of it: whether the thread delivers (asked where something is there, before the seat), a second read
+of the thread's word in a session its application drives, a second count of the links up and the remainder of the
+division a wait becomes milliseconds by. About 70 instructions a message, estimated from the lines and not measured.
+
 **What stays**
 
 | left | why | estimate |
