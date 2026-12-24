@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-"""R<landing> (no register item) -- the named unit tests of one crate, run on a Windows machine bx places
+"""R<landing> (no register item) -- the named tests of one crate, run on a Windows machine bx places
 the run on (bx.toml `[commands.windows-crate-test]`).
 
     windows_crate_test.py --run
@@ -15,6 +15,8 @@ declared command takes no arguments, so what to run comes in one variable, `WZ_W
     crate      the crate: a member of this workspace with a library whose tests cargo builds
     tests      the names of the tests, apart by commas, each a filter as `cargo test` takes one: a test's
                name, a module's, or a part of either
+    target     optional, one integration test target of the crate, by its name (`[[test]]`): its tests are
+               run and not the library's
     features   optional, the crate's features to turn on, apart by commas
     defaults   optional, `off`: the crate's default features are not
     output     optional, `shown`: what a test that passes prints is shown (`--nocapture`)
@@ -23,12 +25,13 @@ declared command takes no arguments, so what to run comes in one variable, `WZ_W
         bx --command windows-crate-test
     WZ_WIN_TEST="crate=wz-host-sync tests=a_pause_is_as_long_as_it_asks output=shown" \\
         bx --command windows-crate-test
+    WZ_WIN_TEST="crate=wz-host-net target=wz_host_net_system tests=files::" bx --command windows-crate-test
 
 It is no command line: a key it does not know, one said twice, a name that is not one, a crate that is no
-such member and a feature the crate does not have are each refused before anything is built, and the
-command is made here (`test_command`): `cargo test --locked -p CRATE --lib` with the features asked. The
-tests of the library alone, since an integration test may need what a machine of the fleet does not have
-(a router, a certificate).
+such member and a target or a feature the crate does not have are each refused before anything is built,
+and the command is made here (`test_command`): `cargo test --locked -p CRATE --lib` with the features
+asked, or `--test TARGET` in the place of `--lib`. An integration test is run only where it is named, one
+target a run, since it may need what a machine of the fleet does not have (a router, a certificate).
 
 The crate's tests are built once and each name is run by itself, so a name that matches nothing fails the
 run whatever the others match: a filter no test answers to ends cargo with 0. An ignored test is not one
@@ -59,7 +62,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 #: The variable the caller says what to run in; bx.toml's `[env] pass` hands it to the machine.
 ASKED = "WZ_WIN_TEST"
 #: The keys of it, and the one word each of the last two takes.
-KEYS = ("crate", "tests", "features", "defaults", "output")
+KEYS = ("crate", "target", "tests", "features", "defaults", "output")
 WORDS = {"defaults": "off", "output": "shown"}
 #: A crate's or a feature's name, which is never read as an option of cargo's.
 NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
@@ -80,6 +83,7 @@ class Asked:
     features: tuple[str, ...] = ()
     defaults: bool = True
     shown: bool = False
+    target: str | None = None
 
 
 def names(key: str, said: str, shape: re.Pattern[str]) -> tuple[str, ...]:
@@ -110,22 +114,30 @@ def asked_of(said: str) -> Asked:
     for key, word in WORDS.items():
         if given.get(key, word) != word:
             raise Refusal(f"{ASKED}: {key} is {word} or is not said, not {given[key]!r}")
-    crate = names("crate", given["crate"], NAME_RE)
-    if len(crate) != 1:
-        raise Refusal(f"{ASKED}: crate={given['crate']} names {len(crate)} crates, and a run is of one")
-    return Asked(crate[0], names("tests", given["tests"], TEST_RE),
+    one: dict[str, str] = {}
+    for key in ("crate", "target"):
+        if key in given:
+            listed = names(key, given[key], NAME_RE)
+            if len(listed) != 1:
+                raise Refusal(f"{ASKED}: {key}={given[key]} names {len(listed)} {key}s, and a run is of one")
+            one[key] = listed[0]
+    return Asked(one["crate"], names("tests", given["tests"], TEST_RE),
                  names("features", given["features"], NAME_RE) if "features" in given else (),
-                 "defaults" not in given, "output" in given)
+                 "defaults" not in given, "output" in given, one.get("target"))
 
 
 def held(asked: Asked, metadata: Mapping) -> Asked:
-    """`asked`, whose crate is one of the workspace `cargo metadata --no-deps` told of (`metadata`), with a
-    library whose tests cargo builds and each feature asked."""
+    """`asked`, whose crate is one of the workspace `cargo metadata --no-deps` told of (`metadata`), with the
+    integration test target asked, or where none is a library whose tests cargo builds, and each feature
+    asked."""
     crate = next((package for package in metadata["packages"] if package["name"] == asked.crate), None)
     if crate is None:
         raise Refusal(f"{ASKED}: {asked.crate} is no crate of this workspace")
     other = ("bin", "example", "test", "bench", "custom-build")
-    if not any(target["test"] and not set(target["kind"]) & set(other) for target in crate["targets"]):
+    if asked.target is not None:
+        if not any(target["kind"] == ["test"] and target["name"] == asked.target for target in crate["targets"]):
+            raise Refusal(f"{ASKED}: {asked.crate} has no test target {asked.target}")
+    elif not any(target["test"] and not set(target["kind"]) & set(other) for target in crate["targets"]):
         raise Refusal(f"{ASKED}: {asked.crate} has no library whose tests cargo builds")
     lacks = [feature for feature in asked.features if feature not in crate["features"]]
     if lacks:
@@ -137,7 +149,8 @@ def test_command(asked: Asked, name: str | None) -> list[str]:
     """The command that builds the crate's tests, or with a `name` runs those it names."""
     return ["cargo", "test", "--locked", "-p", asked.crate,
             *([] if asked.defaults else ["--no-default-features"]),
-            *(["--features", ",".join(asked.features)] if asked.features else []), "--lib",
+            *(["--features", ",".join(asked.features)] if asked.features else []),
+            *(["--lib"] if asked.target is None else ["--test", asked.target]),
             *(["--no-run"] if name is None else ["--", name, *(["--nocapture"] if asked.shown else [])])]
 
 
@@ -216,11 +229,14 @@ def selftest() -> int:
     every = "crate=wz-a features=b-c,d tests=m::t,::u:: defaults=off output=shown"
     expect("what is asked is read whole, and what may be left out is left as cargo has it",
            asked_of(every) == Asked("wz-a", ("m::t", "::u::"), ("b-c", "d"), False, True)
-           and asked_of("tests=t crate=wz-a") == Asked("wz-a", ("t",)))
+           and asked_of("tests=t crate=wz-a") == Asked("wz-a", ("t",))
+           and asked_of("crate=wz-a target=wz_a_system tests=t") == Asked("wz-a", ("t",), target="wz_a_system"))
     for said, because in (
             ("", "says no crate"), ("crate=wz-a", "says no tests"), ("tests=t", "says no crate"),
             ("wz-a tests=t", "not 'wz-a'"), ("crate=wz-a tests=t --release", "not '--release'"),
-            ("crate=wz-a tests=t target=x", "not 'target=x'"), ("crate=wz-a crate=wz-b tests=t", "says crate twice"),
+            ("crate=wz-a tests=t bin=x", "not 'bin=x'"), ("crate=wz-a crate=wz-b tests=t", "says crate twice"),
+            ("crate=wz-a tests=t target=", "is no name"), ("crate=wz-a tests=t target=--lib", "is no name"),
+            ("crate=wz-a tests=t target=a,b", "names 2 targets"),
             ("crate=wz-a,wz-b tests=t", "names 2 crates"), ("crate=--workspace tests=t", "is no name"),
             ("crate=wz-a tests=", "is no name"), ("crate=wz-a tests=t,", "is no name"),
             ("crate=wz-a tests=--ignored", "is no name"), ("crate=wz-a tests=t,t", "says a name twice"),
@@ -232,16 +248,22 @@ def selftest() -> int:
 
     def package(name: str, kind: str, tested: bool = True) -> dict:
         return {"name": name, "features": {"default": [], "d": [], "b-c": ["d"]},
-                "targets": [{"kind": [kind], "test": tested}, {"kind": ["test"], "test": True}]}
+                "targets": [{"name": name.replace("-", "_"), "kind": [kind], "test": tested},
+                            {"name": "system", "kind": ["test"], "test": True}]}
 
     workspace = {"packages": [package("wz-a", "lib"), package("wz-c", "cdylib"), package("wz-bin", "bin"),
                               package("wz-untested", "lib", False)]}
     expect("a crate of the workspace is taken with the features it has, whatever its library is linked as",
            held(asked_of(every), workspace) == asked_of(every)
            and held(Asked("wz-c", ("t",)), workspace).crate == "wz-c")
+    expect("a test target of the crate is taken, whether or not its library has tests",
+           all(held(asked, workspace) == asked for asked in (Asked(crate, ("t",), target="system")
+                                                             for crate in ("wz-a", "wz-untested"))))
     for asked, because in ((Asked("wz-b", ("t",)), "no crate of this workspace"),
                            (Asked("wz-bin", ("t",)), "no library"),
                            (Asked("wz-untested", ("t",)), "no library"),
+                           (Asked("wz-a", ("t",), target="other"), "no test target other"),
+                           (Asked("wz-a", ("t",), target="wz_a"), "no test target wz_a"),
                            (Asked("wz-a", ("t",), ("d", "e")), "wz-a has no feature e")):
         expect(f"refused: {asked}", refused(lambda asked=asked: held(asked, workspace), because))
 
@@ -252,6 +274,12 @@ def selftest() -> int:
                "--", "m::t", "--nocapture"]
            and test_command(plain, "t") == ["cargo", "test", "--locked", "-p", "wz-a", "--lib", "--", "t"]
            and test_command(plain, None) == ["cargo", "test", "--locked", "-p", "wz-a", "--lib", "--no-run"])
+    system = Asked("wz-a", ("t",), ("d",), target="system")
+    expect("a target asked is run in the library's place, in the form asked",
+           test_command(system, "t") == ["cargo", "test", "--locked", "-p", "wz-a", "--features", "d", "--test",
+                                         "system", "--", "t"]
+           and test_command(system, None) == ["cargo", "test", "--locked", "-p", "wz-a", "--features", "d", "--test",
+                                              "system", "--no-run"])
 
     def result(passed: int, failed: int, ignored: int = 0) -> bytes:
         word = b"FAILED" if failed else b"ok"
@@ -300,7 +328,7 @@ def selftest() -> int:
 
     shown = re.findall(rf'^    {ASKED}="([^"]*)"', __doc__, re.MULTILINE)
     expect("what the manual shows is what the run takes",
-           len(shown) == 2 and all(asked_of(said).tests for said in shown), shown)
+           len(shown) == 3 and all(asked_of(said).tests for said in shown), shown)
 
     declared = (ROOT / "bx.toml").read_text(encoding="utf-8")
     script = pathlib.Path(__file__).name

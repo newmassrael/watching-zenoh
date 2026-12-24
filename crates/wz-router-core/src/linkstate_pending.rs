@@ -71,8 +71,8 @@
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::atomic::{AtomicUsize, Ordering};
 use crate::face::FaceId;
 use crate::hash::LocalKeyMap;
 use crate::tick::Tick;
@@ -702,34 +702,26 @@ mod tests {
         }
     }
 
+    /// The two sides that race in the router: a face's task takes the branch for the final it
+    /// received while the routing call lets go of the fan. Whichever is later says it is the last,
+    /// under every schedule never both and never neither. Turned red by a count read and written in
+    /// two steps.
     #[test]
     fn a_branch_ending_on_another_task_and_the_call_letting_go_close_a_fan_once() {
-        // The two sides that race in the router: a face's task takes the branch
-        // for the final it received while the routing call lets go of the fan.
-        // Whichever is later says it is the last, never both and never neither.
-        use std::sync::{Barrier, Mutex};
-        for _ in 0..2000 {
-            let pq = Mutex::new(PendingQueries::new());
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let mut pq = PendingQueries::new();
             let t = never(Tick(0));
             let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
-            let qid = pq.lock().unwrap().allocate(face(10), &fan, t);
-            let start = Barrier::new(2);
-            let (by_face, by_call) = std::thread::scope(|scope| {
-                let face_task = scope.spawn(|| {
-                    start.wait();
-                    pq.lock()
-                        .unwrap()
-                        .take(face(10), qid)
-                        .is_some_and(|(_, last)| last)
-                });
-                let call = scope.spawn(|| {
-                    start.wait();
-                    fan.release()
-                });
-                (face_task.join().unwrap(), call.join().unwrap())
+            let qid = pq.allocate(face(10), &fan, t);
+            let (by_face, by_call) = scope(|threads| {
+                let face_task =
+                    threads.spawn(|| pq.take(face(10), qid).is_some_and(|(_, last)| last));
+                let by_call = fan.release();
+                (face_task.join(), by_call)
             });
             assert!(by_face != by_call, "exactly one of them closes the fan");
-        }
+        });
     }
 
     #[test]
