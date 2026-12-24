@@ -6876,7 +6876,7 @@ mod tests {
     #[test]
     fn a_lend_for_a_spent_class_parks_instead_of_spinning() {
         let waits = Waits::alone();
-        let (tx, mut rx) = outbound_channel_datagram_with_capacity([2; Priority::NUM], 1450);
+        let (tx, rx) = outbound_channel_datagram_with_capacity([2; Priority::NUM], 1450);
         let past_small = TxPools::datagram().slot_size(0) + 1;
         let mut held = 0;
         while tx
@@ -6897,7 +6897,17 @@ mod tests {
         assert!(waits.taken().is_empty(), "CONTROL: no lend waited yet");
 
         // The writer takes one large frame and is done with it: the waiter lends.
-        waits.meanwhile(move || drop(rx.try_recv_wire_tagged().expect("a queued frame").1));
+        // It outlives its turn, as its going would close the queue under the waiter.
+        let writer = Rc::new(RefCell::new(rx));
+        let taking = Rc::clone(&writer);
+        waits.meanwhile(move || {
+            drop(
+                taking
+                    .borrow_mut()
+                    .try_recv_wire_tagged()
+                    .expect("a queued frame"),
+            )
+        });
         let lend = tx.lend(Priority::DEFAULT, past_small);
         assert_eq!(waits.taken(), [None], "one wait, for the writer");
         tx.abort_lend(lend.expect("it was lent a slot"));
