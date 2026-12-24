@@ -484,6 +484,10 @@ pub fn calling_thread() -> usize {
 
 #[cfg(feature = "time-base")]
 pub mod time_base;
+
+// The wall clock a session's own clock tells, by which its node stamps.
+#[cfg(feature = "node-clock")]
+mod wall;
 /// The process's owners of faces turned by a driver of the program's executor.
 #[cfg(feature = "driven-reader")]
 pub use engine::drive_read_team;

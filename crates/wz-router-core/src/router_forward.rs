@@ -5746,6 +5746,14 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         wz_session_core::reply_stage::ReplyBounds::of(&self.limits)
     }
 
+    /// Stamp with `clock` in place of the clock over the host's time the router is built with
+    /// (builder): for an engine whose own clock tells the wall clock's time. Before
+    /// [`Self::with_drop_future_timestamp`], which sets the clock the router holds.
+    pub fn with_node_clock(mut self, clock: wz_node_time::node_clock::NodeHlc) -> Self {
+        self.node_hlc = clock;
+        self
+    }
+
     /// R2626 — set zenoh's `timestamping.drop_future_timestamp` (builder).
     pub fn with_drop_future_timestamp(mut self, drop_future: bool) -> Self {
         self.node_hlc = self.node_hlc.with_drop_future_timestamp(drop_future);
