@@ -338,7 +338,11 @@ from the row. The writer is one body still, and it is handed one word as before.
 |---|---:|---:|---:|
 | estimate | -960 | -576 | +144 |
 
-Eleven of the rows are in the cell both libraries are judged in, 440 B of it. Not measured yet.
+Eleven of the rows are in the cell both libraries are judged in, 440 B of it: read, not measured.
+
+RL-19, RL-4c and RL-20 together, 48a3e9f47b against main 9abbb284680: flash pdef -681, api -1,091,
+nostd -342, RAM the same; `.data.rel.ro` of them -360, -640 and -120. `ship` and the shared
+library's own sections are not measured.
 
 **Deleted.** `Defaults` with its slice, `Defaults::of`, `Defaults::sized` and the `image!` the doors
 wrapped their sets in: a row is made by `defaults!` alone.

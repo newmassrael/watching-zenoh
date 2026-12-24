@@ -7,8 +7,9 @@ change = "I6d2a5fcba0c43055691eaa5124aed08ff221b478"
 families = ["rest"]
 cases = ["*"]
 owner = "rl8-3-1223"
-# Read on the shared library of 95561a512da, .data.rel.ro. Not measured yet, the four images
-# neither.
+# Read on the shared library of 95561a512da, .data.rel.ro. The library itself is not measured yet.
+# With the other two of RL-19, RL-4c and RL-20, 48a3e9f47b against main 9abbb284680, in flash:
+# pdef -681, api -1,091, nostd -342, RAM the same; .data.rel.ro -360, -640, -120. ship not measured.
 estimate = [0, 416]
 deletes = [
     "Profile::id as a field, the address of a text",
