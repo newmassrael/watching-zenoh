@@ -310,8 +310,8 @@ pass, a module that moves within its crate is no new site, and a crate made late
 A clone in which git has no such commit fails the gate, which says so. The two trees take 29 s in
 the test profile on a build host where one took 16: a file both hold alike is parsed once.
 `--census` prints the layer table's rows by crate with the sites of each rule: what is left to
-move, and where. The
-`wall-clock-lines.tsv` ratchet stays as it is.
+move, and where. This gate is the only one that counts them: the layer gate says which modules
+reach the host, and no line.
 
 What it does not see: it has no types and follows no value out of its function, so a clock handed
 in as an argument passes; and so does a claim that something came

@@ -84,18 +84,6 @@ pub const SELFTEST_READS: Reads = Reads {
 /// The system layer's table, relative to the root.
 pub const TABLE: &str = "docs/deterministic-tests/system-layer.tsv";
 
-/// The ratchet of the lines of the lib test modules that read the wall clock or sleep, relative
-/// to the root (`docs/deterministic-tests/counting-tests.md`, section 5): a row per module with
-/// any, holding their count, which a module that moves to the world or the harness lowers.
-pub const CLOCK_TABLE: &str = "docs/deterministic-tests/wall-clock-lines.tsv";
-
-const CLOCK_HEADER: [&str; 2] = ["path", "lines"];
-
-/// The modules of the tests' harness: the simulated world. They have no row. The host's guard, the
-/// one place a test whose subject is the host reads the wall clock or sleeps, is a crate's product
-/// (`crates/wz-host-test-support/src/stall.rs`), so no test module is it.
-const HARNESS: [&str; 1] = ["crates/wz-capi-coop/src/tests/sim.rs"];
-
 /// The crates whose test modules are the interoperation suites: the census gives their modules
 /// kind `system` and every other crate's kind `pending`.
 const SYSTEM_CRATES: [&str; 2] = [
@@ -274,10 +262,6 @@ static SELF_PREFIX: LazyLock<Re> =
 static TYPE_PATH: LazyLock<Re> = LazyLock::new(|| re(r"{IDENT}(?:::{IDENT})*", pyre::NONE));
 static RENAME: LazyLock<Re> = LazyLock::new(|| re(r"\s+as\s+{IDENT}$", pyre::NONE));
 static SPACES: LazyLock<Re> = LazyLock::new(|| re(r"\s+", pyre::NONE));
-/// A line that reads the wall clock or sleeps, read with comments and literal bodies blanked.
-static CLOCK_LINE: LazyLock<Re> =
-    LazyLock::new(|| re(r"\bthread::sleep\b|\bInstant::now\b", pyre::NONE));
-
 /// A population of no module or a table of no row: the gate has nothing to judge, which is
 /// never a pass.
 #[derive(Debug, PartialEq, Eq)]
@@ -1594,118 +1578,6 @@ pub fn census_rows(
     out
 }
 
-/// Whether a module of the population is a lib test module: one below its crate's `src/`, a file
-/// or an inline module of a product file.
-fn in_lib(path: &str, crates: &[String]) -> bool {
-    below(path, &owner(path, crates)).starts_with("src/")
-}
-
-/// The lines of each lib test module outside the harness that read the wall clock or sleep, by
-/// path, for the modules with any.
-pub fn clock_lines(files: &Population, crates: &[String]) -> BTreeMap<String, usize> {
-    files
-        .iter()
-        .filter(|(path, _)| in_lib(path, crates) && !HARNESS.contains(&path.as_str()))
-        .map(|(path, text)| {
-            let lines = py::splitlines(text)
-                .into_iter()
-                .filter(|line| CLOCK_LINE.is_match(line))
-                .count();
-            (path.clone(), lines)
-        })
-        .filter(|(_, lines)| *lines > 0)
-        .collect()
-}
-
-/// Every finding of the lib test modules' clock lines against the ratchet's text: the lines each
-/// module has (`clock_lines`) and the lib test modules there are (`modules`).
-pub fn judge_clock(
-    lines: &BTreeMap<String, usize>,
-    modules: &BTreeSet<&str>,
-    table_text: &str,
-) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut rows: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut header_seen = false;
-    for line in py::splitlines(table_text) {
-        if py::strip(line).is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let cells: Vec<&str> = line.split('\t').map(py::strip).collect();
-        if !header_seen {
-            header_seen = true;
-            if cells != CLOCK_HEADER {
-                found.push(format!(
-                    "the ratchet's header is not {} (tab-separated): {}",
-                    CLOCK_HEADER.join(" | "),
-                    head_chars(py::strip(line), 120)
-                ));
-            }
-            continue;
-        }
-        match (cells.as_slice(), cells.get(1).map(|n| n.parse::<usize>())) {
-            ([path, _], Some(Ok(n))) => rows.entry(path.to_string()).or_default().push(n),
-            _ => found.push(format!(
-                "a ratchet row not read as a path and a count of lines: {}",
-                head_chars(py::strip(line), 120)
-            )),
-        }
-    }
-    for (path, held) in &rows {
-        if held.len() > 1 {
-            found.push(format!(
-                "`{path}` has {} ratchet rows; give it one",
-                held.len()
-            ));
-            continue;
-        }
-        let row = held[0];
-        if HARNESS.contains(&path.as_str()) {
-            found.push(format!(
-                "`{path}` is the tests' harness, which reads the clock for the rest and has no row"
-            ));
-            continue;
-        }
-        if row == 0 {
-            found.push(format!("`{path}`: a ratchet row of 0 lines; take it out"));
-            continue;
-        }
-        if !modules.contains(path.as_str()) {
-            found.push(format!(
-                "`{path}` has a ratchet row but is not a lib test module of a crate under crates/"
-            ));
-            continue;
-        }
-        let has = lines.get(path).copied().unwrap_or(0);
-        if has > row {
-            found.push(format!(
-                "`{path}` reads the wall clock or sleeps on {has} line(s), past its row's {row}: \
-                 a wait of the host's goes to the guard (`stall::until`), a count to the \
-                 simulated world"
-            ));
-        } else if has == 0 {
-            found.push(format!(
-                "`{path}` no longer reads the wall clock or sleeps: take its ratchet row out"
-            ));
-        } else if has < row {
-            found.push(format!(
-                "`{path}` reads the wall clock or sleeps on {has} line(s), under its row's {row}: \
-                 lower the row to {has}"
-            ));
-        }
-    }
-    for (path, has) in lines {
-        if !rows.contains_key(path) {
-            found.push(format!(
-                "`{path}` reads the wall clock or sleeps on {has} line(s) and has no ratchet row: \
-                 a wait of the host's goes to the guard (`stall::until`), a count to the \
-                 simulated world"
-            ));
-        }
-    }
-    found
-}
-
 /// What the script's `tracked` reads: the population, the paths the walk may read, the covered
 /// crates and the target paths their manifests name.
 pub(crate) struct Tracked<'c> {
@@ -1780,23 +1652,10 @@ fn check(corpus: &Corpus) -> Report {
         Ok(t) => t,
         Err(e) => return failed(e),
     };
-    let clock_table = match corpus.text(CLOCK_TABLE) {
-        Ok(Some(text)) => text,
-        Ok(None) => return failed(format!("{CLOCK_TABLE} is missing")),
-        Err(e) => return failed(e),
-    };
-    let (mut found, counts) = match judge(&t.files, table, &t.tree, Some(&t.crates), &t.roots) {
+    let (found, counts) = match judge(&t.files, table, &t.tree, Some(&t.crates), &t.roots) {
         Ok(Ok(judged)) => judged,
         Ok(Err(LostSubject(message))) | Err(message) => return failed(message),
     };
-    let clock = clock_lines(&t.files, &t.crates);
-    let lib: BTreeSet<&str> = t
-        .files
-        .keys()
-        .filter(|path| in_lib(path, &t.crates))
-        .map(String::as_str)
-        .collect();
-    found.extend(judge_clock(&clock, &lib, clock_table));
     let mut report = Report::default();
     if !found.is_empty() {
         report.code = 1;
@@ -1810,26 +1669,13 @@ fn check(corpus: &Corpus) -> Report {
             "  The layer rule and the table are docs/deterministic-tests.md sections 4 and 5; a \
              module moved to the simulated world takes its row out of {TABLE}."
         ));
-        report.err(format!(
-            "  The ratchet of the wall clock's lines is {CLOCK_TABLE} \
-             (docs/deterministic-tests/counting-tests.md section 5): a module's row only falls."
-        ));
         return report;
     }
     report.out(format!(
         "deterministic-test-layer: ok -- {} test module(s) of {} crate(s): {} in the unit layer, \
          {} in a crate's {PLACE}, {} system-layer row(s) ({} pending a move to the simulated world, {} whose subject is \
-         the host); {} line(s) of {} lib test module(s) read the wall clock or sleep, under the \
-         ratchet",
-        counts.modules,
-        counts.crates,
-        counts.unit,
-        counts.placed,
-        counts.rows,
-        counts.pending,
-        counts.system,
-        clock.values().sum::<usize>(),
-        clock.len()
+         the host)",
+        counts.modules, counts.crates, counts.unit, counts.placed, counts.rows, counts.pending, counts.system
     ));
     report
 }
@@ -2761,143 +2607,6 @@ fn census_cases() -> Vec<Case> {
     ]
 }
 
-/// The ratchet of the wall clock's lines: what a lib test module counts, and each finding of the
-/// table against the counts.
-fn clock_cases() -> Vec<Case> {
-    let lib = "crates/wz-capi-coop/src/tests/clocked.rs";
-    let quiet = "crates/wz-capi-coop/src/tests/quiet.rs";
-    let inline = "crates/wz-capi-coop/src/engine.rs::tests";
-    let files: Population = [
-        (
-            lib,
-            "fn t() {\n    Instant::now();\n    thread::sleep(d); Instant::now();\n}\n",
-        ),
-        (
-            quiet,
-            "fn q() {\n    let at = Instant;\n    nap::sleep(d);\n}\n",
-        ),
-        (inline, "mod tests {\n    fn i() { thread::sleep(d); }\n}\n"),
-        (
-            "crates/wz-capi-coop/tests/outside.rs",
-            "fn o() { let at = Instant::now(); }\n",
-        ),
-        (HARNESS[0], "fn h() { let at = Instant::now(); }\n"),
-    ]
-    .into_iter()
-    .map(|(path, text)| (path.to_string(), text))
-    .collect();
-    let crates = ["crates/wz-capi-coop".to_string()];
-    let lines = clock_lines(&files, &crates);
-    let modules: BTreeSet<&str> = [lib, quiet, inline].into_iter().collect();
-    let header = CLOCK_HEADER.join("\t");
-    let held = format!("{header}\n{lib}\t2\n{inline}\t1\n");
-    let findings =
-        |rows: &str| judge_clock(&lines, &modules, &format!("# a comment\n{header}\n{rows}"));
-    let has =
-        |rows: &str, fragment: &str| Py::Bool(findings(rows).iter().any(|f| f.contains(fragment)));
-    let yes = Py::Bool(true);
-    vec![
-        (
-            "a lib test module counts each line that reads the wall clock or sleeps once; an \
-             integration test and the harness count nothing",
-            Py::strs(
-                &lines
-                    .iter()
-                    .map(|(path, n)| format!("{path} {n}"))
-                    .collect::<Vec<_>>(),
-            ),
-            Py::strs(&[format!("{inline} 1"), format!("{lib} 2")]),
-        ),
-        (
-            "the ratchet that holds every count is green",
-            Py::strs(&judge_clock(&lines, &modules, &held)),
-            Py::strs::<&str>(&[]),
-        ),
-        (
-            "a module whose lines grew past its row is a finding",
-            has(
-                &format!("{lib}\t1\n{inline}\t1\n"),
-                "on 2 line(s), past its row's 1",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a module with lines and no row is a finding",
-            has(
-                &format!("{lib}\t2\n"),
-                "on 1 line(s) and has no ratchet row",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row above its module's lines is a finding that names the lower row",
-            has(&format!("{lib}\t3\n{inline}\t1\n"), "lower the row to 2"),
-            yes.clone(),
-        ),
-        (
-            "a row for a module that reads nothing of the clock any more is a finding",
-            has(
-                &format!("{lib}\t2\n{inline}\t1\n{quiet}\t1\n"),
-                "take its ratchet row out",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row of zero is a finding",
-            has(
-                &format!("{lib}\t2\n{inline}\t1\n{quiet}\t0\n"),
-                "a ratchet row of 0 lines",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row for the harness is a finding",
-            has(
-                &format!("{lib}\t2\n{inline}\t1\n{}\t1\n", HARNESS[0]),
-                "is the tests' harness",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row for a module that is no lib test module is a finding",
-            has(
-                &format!("{lib}\t2\n{inline}\t1\ncrates/wz-capi-coop/tests/outside.rs\t1\n"),
-                "is not a lib test module",
-            ),
-            yes.clone(),
-        ),
-        (
-            "two rows of one module are a finding",
-            has(
-                &format!("{lib}\t2\n{lib}\t2\n{inline}\t1\n"),
-                "has 2 ratchet rows",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row whose count is no number is a finding",
-            has(
-                &format!("{lib}\ttwo\n{inline}\t1\n"),
-                "a ratchet row not read as",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a header that is not the ratchet's is a finding",
-            Py::Bool(
-                judge_clock(
-                    &lines,
-                    &modules,
-                    &format!("path\tcount\n{lib}\t2\n{inline}\t1\n"),
-                )
-                .iter()
-                .any(|f| f.contains("the ratchet's header is not")),
-            ),
-            yes,
-        ),
-    ]
-}
-
 /// The readers of the manifests.
 fn manifest_cases() -> Vec<Case> {
     let crates = ["crates/a".to_string(), "crates/a/sub".to_string()];
@@ -3167,7 +2876,6 @@ fn cases() -> Vec<Case> {
     all.extend(placement_cases());
     all.extend(layout_reach_cases());
     all.extend(census_cases());
-    all.extend(clock_cases());
     all.extend(manifest_cases());
     all.extend(inline_cases());
     all.extend(needle_cases());
@@ -3530,11 +3238,6 @@ mod tests {
     #[test]
     fn deterministic_test_layer_writes_census_rows() {
         holds(census_cases());
-    }
-
-    #[test]
-    fn deterministic_test_layer_holds_the_ratchet_of_the_wall_clock() {
-        holds(clock_cases());
     }
 
     #[test]
