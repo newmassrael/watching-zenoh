@@ -1,0 +1,25 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An endpoint of a transfer protocol can be bound to a session from the zenoh-c ABI in every arm of that ABI. Its two doors, and the default of their options, were exported only with zenoh-c's unstable API, because the binding heard a closed transport from a transport events listener, which belongs to that API. The doors name no type of it. The binding now watches the session's transports at the engine the session runs on, in both arms, and the way through the listener is gone from this ABI.
+'''
+changes = '''
+- wz-capi-c: wz_capi_c_transfer_binding_options_default, wz_capi_c_transfer_endpoint_bind and wz_capi_c_transfer_endpoint_drive are declared, defined and recorded for a build with transfer-endpoint, with or without the unstable API.
+- transfer_endpoint: the binding holds a watch of closed transports its ABI's port makes: SessionApi::watch_faces in wz-capi-c, the transport events listener of its own ABI in wz-capi-pico.
+- wz-capi-c: a refused watch is told in one place, for the listeners and for the binding.
+- A C program binds and drives an endpoint against the library built without the unstable API; zenoh_c_arm_headers.py writes the headers of that arm from the installed ones and the arm's size table.
+- zenoh_c_abi_capability_doors: a pending record's doors are read from a list on one line as from one over several.
+- The bound tests have a leg in each of the two arms.
+'''
+verification = '''
+- cargo test -p wz-capi-c --lib transfer_endpoint::, with the endpoint and what its bound tests need: 16 passed without the unstable API and 16 with it.
+- cargo test -p wz-capi-pico --lib transfer_endpoint::, with the endpoint and what its binding is made of: 29 passed.
+- cargo test -p wz-integration-tests --test wz_integration_tests_it zenoh_c_abi_capability_doors: 3 passed, 21 left to Layer C1cc, which builds the libraries they read.
+- cargo clippy --all-targets, warnings denied: wz-capi-c in its default form and with the endpoint in both arms, wz-capi-pico with the endpoint, wz-integration-tests, exit 0.
+- The static gates of a lane pass, abi_register, row_table and nondefault_feature_legs_gate among them, and the selftest of zenoh_c_arm_headers.py.
+- The C program passes a syntax check against the published headers, which are those of the arm with the unstable API.
+- size-verdict against the merge base 673a74dc849: pico-client-coop-nostd, pico-api-coop-nostd and pico-default, which leave the endpoint off, +0 bytes of flash and +0 of static RAM.
+- Not run: the C program itself, the doors of the built libraries, mutations, and the size of the DLL.
+'''
+carry = '''
+- The C program runs in Layer C1cc and in the opaque-arms step, where its first run without the unstable API takes place.
+'''
