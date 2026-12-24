@@ -136,7 +136,18 @@ impl SessionLinks<wz_capi_coop::LinkCount> for Links {
         _to: Locator,
         place: &mut dyn BodyPlace<Self::Body>,
     ) -> Result<(), LinkOpenError> {
-        HeapBody::write(place, Fed(self.0.clone()))
+        // The harness's own cell: the engine's are of the table its open lends a stack that asks
+        // cells of it, which this one does not.
+        let whole = wz_runtime_coop::link_cells::CellRc::<_, wz_capi_coop::LinkCount>::try_on_heap(
+            Fed(self.0.clone()),
+        )
+        .ok_or(LinkOpenError::NoMemory)?;
+        // Made just now, the cell has the one handle: its owner is the session's sink.
+        HeapBody::write_opened(
+            place,
+            wz_runtime_coop::ip_link::owned_behind_tables(whole)
+                .map_err(|_| LinkOpenError::Exhausted)?,
+        )
     }
 }
 

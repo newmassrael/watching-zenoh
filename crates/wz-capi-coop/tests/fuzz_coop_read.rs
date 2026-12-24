@@ -16,7 +16,8 @@ mod fed;
 static ALLOC: CountingAlloc = CountingAlloc;
 
 /// The empty input: a session opens over the far end's handshake and reads nothing. Turned red by
-/// a harness whose link or config the engine no longer opens on, which fails every input alike.
+/// a harness whose link or config the engine no longer opens on, which fails every input alike, as
+/// its link in a cell of the engine's table did.
 #[test]
 fn the_empty_input_opens_the_session() {
     fed::read(&[]);
