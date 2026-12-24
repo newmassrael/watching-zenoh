@@ -6721,12 +6721,6 @@
 # census had to say so: a leg only runs what its own feature list builds, so
 # a crate that gains a non-default feature and keeps its old row reports
 # green over tests nothing compiled.
-# MEASURED before widening, per this block's own rule: `cargo test -p wz-rest
-# --features rest-sse-subscribe,adminspace-plugins-handlers` = 21 passed /
-# 0 failed, 11s. Ten of those seconds were one test, `rest_admin_plugin_e2e`,
-# whose admin GET was also routed to a far face that never finals. The test now
-# asks the bridge's own node, which has no far face, so it is not reaped at the
-# bridge's `QUERY_TIMEOUT_MS`; not measured since.
 "wz-rest:*:8749a640" = "wz-rest|hook||"
 "wz-rest:*:8749a640 adminspace-plugins-handlers" = ""
 "wz-rest:*:8749a640 rest-sse-subscribe" = ""

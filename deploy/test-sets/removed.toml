@@ -8,6 +8,8 @@
 "C1ag :: wz-runtime-tokio|tests/it/main.rs|files::transport_mode_pairs_e2e::compression_wraps_the_prioritized_frame_when_qos_is_also_negotiated" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1ag :: wz-runtime-tokio|tests/it/main.rs|files::transport_mode_pairs_e2e::the_prioritized_frame_leads_the_wire_when_compression_is_not_negotiated" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1ag :: wz-runtime-tokio|tests/it/main.rs|files::transport_mode_pairs_e2e::the_same_batching_window_accumulates_one_frame_without_lowlatency" = "runs over the session core alone, in wz-session-core files::handshake"
+"C1az :: wz-rest|tests/rest_bridge_wire_e2e.rs|rest_bridge_put_get_delete_traverse_the_wire" = "a connection is judged in the simulated world, in tests of the same crate"
+"C1az :: wz-rest|tests/rest_sse_wire_e2e.rs|rest_sse_streams_a_remote_publish_as_an_event" = "an event stream is judged in the simulated world, in tests of the same crate"
 "C1bb :: wz-runtime-tokio|tests/it/main.rs|files::init_multilink_reject::a_readable_multilink_key_is_answered" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1bb :: wz-runtime-tokio|tests/it/main.rs|files::init_multilink_reject::an_unreadable_multilink_key_closes_generic_on_the_wire" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1bb :: wz-runtime-tokio|tests/it/main.rs|files::init_qos_link_reject::a_readable_qos_link_is_answered" = "runs over the session core alone, in wz-session-core files::handshake"

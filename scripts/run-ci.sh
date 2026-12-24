@@ -10355,9 +10355,9 @@ layer_c1ay_cargo_test_router_hat() {
 # the default Layer C1 `cargo test --workspace` (wz-rest is a workspace member,
 # no default features), but the SSE half is gated behind wz-rest's
 # `rest-sse-subscribe` feature -- OFF in the workspace build, so its sse unit
-# tests + the rest_sse_wire_e2e (Accept: text/event-stream GET -> subscriber
-# stream over two TCP sessions) never compile under C1. This lane turns the
-# feature ON: runs the SSE unit + wire-e2e tests and clippy-gates the SSE cfg.
+# tests + the event stream one (Accept: text/event-stream GET -> subscriber
+# stream of another node's samples) never compile under C1. This lane turns the
+# feature ON: runs the crate's tests with the SSE ones and clippy-gates the SSE cfg.
 layer_c1az_cargo_test_rest_sse() {
     _c1az_cargo() {
         (cd crates && cargo "$@")
