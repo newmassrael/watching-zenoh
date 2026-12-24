@@ -10785,12 +10785,21 @@
 
 # ── zenoh-ext, the ecosystem crate of the family ──
 #
+# The crate on the cooperative engine: its entities over sessions of the simulated world
+# (`tests/entities/` and the publication cache's unit tests), which only a build without the tokio
+# engine has, and the system tests. The filter is empty: a test added to the crate is covered
+# without touching this row.
+"zenoh-ext:*:2aa40a21" = "zenoh-ext|hook||"
+"zenoh-ext:*:2aa40a21 -default" = ""
+"zenoh-ext:*:2aa40a21 unstable" = ""
+"zenoh-ext:*:2aa40a21 zenoh/engine-coop" = ""
+"zenoh-ext:*:2aa40a21 zenoh/transport_tcp" = ""
+
 # `unstable` is upstream's arm of everything the crate carries beside the serialization: the
 # advanced publisher and subscriber and what they are configured by, hosted on the session's
-# engine. Their unit tests and the integration targets over two loopback sessions are all behind
-# it, so no default-feature build runs one. Each target takes about a second, so the leg is
-# `hook`, and its filter is empty: a test added to the crate under the feature is covered
-# without touching this row.
+# engine. Their unit tests and the system tests are all behind it, so no default-feature build runs
+# one. The filter is empty: a test added to the crate under the feature is covered without touching
+# this row.
 "zenoh-ext:*:3f76efba" = "zenoh-ext|hook||"
 "zenoh-ext:*:3f76efba unstable" = ""
 
@@ -10799,16 +10808,6 @@
 # which keeps no gate.
 "zenoh-ext:advanced_publisher::tests::link_gates:::140143c2" = "zenoh-ext|hook|advanced_publisher::tests::link_gates::|"
 "zenoh-ext:advanced_publisher::tests::link_gates:::140143c2 link-history-gate" = ""
-
-# zenoh-ext's group on the cooperative engine (`zenoh_ext::group`, the group the C ABIs join over
-# the session's engine): two peers that join one group see each other, a member that leaves runs
-# out of its lease, and wild ids are refused. The leg above runs the same tests on the tokio
-# engine. The filter is the module of the group's tests (`tests/group.rs`).
-"zenoh-ext:members:::2aa40a21" = "zenoh-ext|hook|members::|"
-"zenoh-ext:members:::2aa40a21 -default" = ""
-"zenoh-ext:members:::2aa40a21 unstable" = ""
-"zenoh-ext:members:::2aa40a21 zenoh/engine-coop" = ""
-"zenoh-ext:members:::2aa40a21 zenoh/transport_tcp" = ""
 
 # zenoh-ext's serializer held to the process's quota (`serialize-quota`, wz's own door beside
 # upstream's `serialize`): a value past it refused whole by `try_serialize`, and `serialize`
