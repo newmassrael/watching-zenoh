@@ -132,7 +132,7 @@ fn a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds() {
                 SessionDrive::close(session);
                 closed.store(true, Ordering::SeqCst);
             });
-            super::host_guard::until("the close to wait for the send lock", awaited);
+            wz_host_test_support::stall::until("the close to wait for the send lock", awaited);
             assert!(
                 !closed.load(Ordering::SeqCst),
                 "the close waits for the send lock a read's step holds"

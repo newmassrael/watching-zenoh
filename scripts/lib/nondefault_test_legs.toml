@@ -1690,6 +1690,7 @@
 # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
 # above scout without them, so the one-count arm runs there.
 "wz-capi-coop:scout::tests:::9cdf9a9d" = "wz-capi-coop|hook|scout::tests::|"
+"wz-capi-coop:scout::tests:::9cdf9a9d open-plan" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout-group-socket" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout-rx-verdicts" = ""
@@ -1980,6 +1981,16 @@
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 connectivity" = ""
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 listen" = ""
+
+# The peer a query is asked of beside a group (`multicast-beside-unicast` with `group`, `push`,
+# `listen`, `query` and `queryable`), which no build of every test has on together.
+"wz-capi-coop:tests::best_matching:::757ebee7" = "wz-capi-coop|hook|tests::best_matching::|"
+"wz-capi-coop:tests::best_matching:::757ebee7 group" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 listen" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 push" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 query" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 queryable" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
@@ -6742,7 +6753,7 @@
 # interceptions of a timestamp stack with, and its four tests (the identity of the stamp, a peer
 # that stamps no data, the `trusted-only` policy not refusing one, a node with no identity).
 # `event-ring` joins: the node's event log and its seven tests (a record's fields, a clock that
-# stamps and one that does not, the two full-ring policies, producers on four threads).
+# stamps and one that does not, the two full-ring policies, a producer that waits for the one that writes).
 # `time-base` joins: the time base a program supplies and its tests (among them a reading held
 # monotonic, a wait woken on the program's word, a wait already due, a dropped wait, the read
 # let go with the last hold, a thread let go by the word, a reference of an earlier lease, a

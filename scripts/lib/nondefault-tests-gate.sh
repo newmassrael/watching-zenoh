@@ -1101,9 +1101,9 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
                 echo "  $owing are owed a leg, leaving $remainder claimed by NOTHING." >&2
                 echo "  Widen a leg's feature list, add a leg, or write a SKIPS row" >&2
                 echo "  saying why not." >&2
-                head -10 "$tmp/rest" | sed 's/^/    unclaimed: /' >&2
-                [[ "$remainder" -gt 10 ]] &&
-                    echo "    ... and $((remainder - 10)) more" >&2
+                # Every name: a test that joins a list already red is seen by nobody where the
+                # list is cut, and the units that would give the rest are gone in days.
+                sed 's/^/    unclaimed: /' "$tmp/rest" >&2
                 rc=1
             fi
         done <<<"$members"

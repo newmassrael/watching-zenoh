@@ -197,7 +197,9 @@ pub fn process_clock() -> impl wz_session_core::epoch::EpochSource + Copy {
 mod tests {
     use super::*;
     use crate::node_clock::TimestampingEnabled;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wz_host_sync::model::{check, scope, switch_point};
     use wz_session_core::WhatAmI;
 
     /// The slots of the tests' logs: a count of the tests' own, so what they read of a full log
@@ -370,43 +372,79 @@ mod tests {
         );
     }
 
-    #[test]
-    fn producers_on_several_threads_write_whole_consecutive_records() {
-        let log = log(FullPolicy::OverwriteOldest);
-        let wrote = AtomicUsize::new(0);
-        std::thread::scope(|scope| {
-            for thread in 0..4u64 {
-                let (log, wrote) = (&log, &wrote);
-                scope.spawn(move || {
-                    for index in 0..2_000u64 {
-                        // The arguments name the writer, so a record put together from two of
-                        // them is seen as one whose arguments disagree.
-                        let pushed = log.emit_at(0, thread as u16, thread, &[thread, index]);
-                        assert!(matches!(pushed, Pushed::Stored(_)));
-                        wrote.fetch_add(1, Ordering::Relaxed);
-                    }
-                });
+    /// What a caller of `act` finds of a log of `before` events, full at `SLOTS`, while another
+    /// holds the lock `held` gives: nothing done, under every schedule of the two, and the act done
+    /// once the lock is let go. In some schedule the actor came to the lock while it was held, or
+    /// the search proves nothing.
+    fn waits_for_the_one_at_a_time(
+        before: usize,
+        held: impl for<'a> Fn(&'a EventLog<'static>) -> &'a Mutex<()> + Send + Sync + 'static,
+        act: impl Fn(&EventLog<'static>) + Send + Sync + 'static,
+        done: impl Fn(&EventLog<'static>) -> bool + Send + Sync + 'static,
+    ) {
+        let met = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&met);
+        check(move || {
+            let log = log(FullPolicy::DropNewest);
+            for _ in 0..before {
+                log.emit_at(0, 0, 0, &[]);
             }
-            scope.spawn(|| {
-                let mut reader = log.observer().reader();
-                let mut last = None::<u64>;
-                while wrote.load(Ordering::Relaxed) < 8_000 {
-                    match reader.poll() {
-                        Read::Record(record) => {
-                            assert_eq!(record.args[0], u64::from(record.source));
-                            assert_eq!(record.args[0], record.timestamp);
-                            if let Some(last) = last {
-                                assert_eq!(record.sequence, last + 1);
-                            }
-                            last = Some(record.sequence);
-                        }
-                        Read::Lost { .. } => last = None,
-                        Read::Empty => std::hint::spin_loop(),
-                    }
-                }
+            let asked = AtomicBool::new(false);
+            let one = held(&log).lock();
+            scope(|scope| {
+                scope.spawn(|| {
+                    asked.store(true, Ordering::Relaxed);
+                    act(&log);
+                });
+                switch_point();
+                assert!(!done(&log), "the ring had two at once");
+                counted.fetch_add(
+                    usize::from(asked.load(Ordering::Relaxed)),
+                    Ordering::Relaxed,
+                );
+                drop(one);
             });
+            assert!(done(&log));
         });
-        assert_eq!(log.observer().stored(), 8_000);
+        assert!(
+            met.load(Ordering::Relaxed) > 0,
+            "CONTROL: no schedule reached the lock while it was held"
+        );
+    }
+
+    /// An event waits for the one being written, so the ring has one producer at a time, which is
+    /// what the ring asks of its owner. Turned red by an emit that takes no lock.
+    #[test]
+    fn an_event_waits_for_the_one_being_written() {
+        waits_for_the_one_at_a_time(
+            1,
+            |log| &log.producers,
+            |log| {
+                log.emit_at(0, 1, 0, &[]);
+            },
+            |log| log.observer().stored() == 2,
+        );
+    }
+
+    /// A drain and a release wait for the consumer that is in the ring, which has one at a time.
+    /// Turned red by either taking no lock.
+    #[test]
+    fn a_drain_and_a_release_wait_for_the_consumer_that_is_in() {
+        fn has_room(log: &EventLog<'static>) -> bool {
+            matches!(log.emit_at(0, 0, 0, &[]), Pushed::Stored(_))
+        }
+        waits_for_the_one_at_a_time(
+            SLOTS,
+            |log| &log.consumers,
+            |log| log.drain(|_| {}),
+            has_room,
+        );
+        waits_for_the_one_at_a_time(
+            SLOTS,
+            |log| &log.consumers,
+            |log| log.release_to(1),
+            has_room,
+        );
     }
 
     /// A log built from a snapshot gives up what that snapshot's `event-ring-full` says, whatever

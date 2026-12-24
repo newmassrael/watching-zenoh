@@ -25,7 +25,8 @@
 # names every feature of the crate), 1i (a script a ported gate keeps changes with
 # its port), 1j (no capability macro a profile turned on without a record), 1k (each non-default
 # feature decided in the feature-gate tables), 1l (the landing's first forms compile), 1m (each value a
-# landing declares has a basis or an owed row) and 2 (SSOT):
+# landing declares has a basis or an owed row), 1n (a test on the host waits through one guard, and
+# no crate gains a site that does not) and 2 (SSOT):
 # owner decision 2026-12-05, local verification and a landing each within
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
@@ -648,26 +649,31 @@ for sha in "${push_shas[@]}"; do
     fi
 done
 
-# ─── gate 1g — each test module is in the layer its table says ─────
+# ─── gate 1g — each test module that reaches the host is in the system layer ───
 # grades: worktree
 # A unit test reaches no wall clock, host socket, thread of its own, host entropy, process or
-# shared state unless its row of docs/deterministic-tests/system-layer.tsv declares it with a
-# reason (docs/deterministic-tests.md section 5). The table is held to the code, and a change of
-# the code or of the gate's needles moves it: until 2026-12-10 only Layer C0 read it, after the
-# landing, and a needle change landed a table with 62 stale sources that no landing was refused
-# for. The gate reads the checkout's crates and the table, their untracked files too, so it is read
-# only when those are the commit for main's, as the integrator's clean checkout of the candidate is.
+# shared state outside its crate's tests/system (docs/deterministic-tests.md section 5). Those that
+# still do are read here and at main's tip on origin, which the gate is told, and a module that
+# reaches what it did not there is refused, so those only fall. The gate reads the checkout's crates,
+# so it is read only when those are the commit for main's, as the integrator's clean checkout of the
+# candidate is.
 if [[ $pushes_main -eq 1 ]]; then
-    if [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
-        || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
-            -- crates docs/deterministic-tests)" ]]; then
-        echo "pre-push: [gate 1g] the checkout is not the commit for main ($main_sha), clean;" >&2
-        echo "          its test modules were NOT read against their table." >&2
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1g] main has no tip on origin to judge the test modules against;" >&2
+        echo "          they were NOT read." >&2
         _prepush_refuse 2
-    elif ! _prepush_judged bash scripts/wz-verify.sh deterministic_test_layer_gate --check; then
-        echo "pre-push: [gate 1g] a test module is outside the layer its table says (above)." >&2
-        echo "          Move it to the simulated world, or hold its row to the code:" >&2
-        echo "          bash scripts/wz-verify.sh deterministic_test_layer_gate --rows" >&2
+    elif [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
+        || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
+            -- crates)" ]]; then
+        echo "pre-push: [gate 1g] the checkout is not the commit for main ($main_sha), clean;" >&2
+        echo "          its test modules were NOT read." >&2
+        _prepush_refuse 2
+    elif ! _prepush_judged bash scripts/wz-verify.sh deterministic_test_layer_gate --check \
+            --base "$main_base"; then
+        echo "pre-push: [gate 1g] a test module reaches the host outside the system layer, or this" >&2
+        echo "          clone lacks main's tip (above)." >&2
+        echo "          Move it to the simulated world, or to its crate's tests/system:" >&2
+        echo "          docs/design/system-test-place.md, section 2" >&2
         _prepush_refuse
     fi
 fi
@@ -751,6 +757,34 @@ if [[ $pushes_main -eq 1 ]]; then
     fi
 fi
 
+# ─── gate 1n — a test on the host waits through one guard ───
+# grades: worktree
+# A test on the host reads the wall clock, sleeps and bounds a wait through one function
+# (`until` of crates/wz-host-test-support/src/stall.rs), reads no process as ready from its output,
+# writes no port down and hands none back (docs/design/flake-zero.md section 5.4). The gate counts
+# what does otherwise here and at main's tip on origin, which it is told: this clone's own
+# origin/main may be weeks old. It refuses a crate that has more: a landing that adds one is a flake
+# main then carries, which no single run shows. It reads the checkout, so it is read only when that
+# is the commit for main's, as gate 1g.
+if [[ $pushes_main -eq 1 ]]; then
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1n] main has no tip on origin to count the host tests against;" >&2
+        echo "          they were NOT counted." >&2
+        _prepush_refuse 2
+    elif [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
+        || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
+            -- crates)" ]]; then
+        echo "pre-push: [gate 1n] the checkout is not the commit for main ($main_sha), clean;" >&2
+        echo "          its host tests were NOT counted against main's." >&2
+        _prepush_refuse 2
+    elif ! _prepush_judged bash scripts/wz-verify.sh host_test_rule_gate --check \
+            --base "$main_base"; then
+        echo "pre-push: [gate 1n] a crate's tests wait on the host in more places than main's, or" >&2
+        echo "          this clone lacks main's tip (above). Wait through the guard." >&2
+        _prepush_refuse
+    fi
+fi
+
 # ─── gate 1m — each value a landing declares has a basis ───
 # grades: pushed-range
 # wz holds general mechanisms, and a value one deployment alone wants is made in a package
@@ -809,8 +843,8 @@ fi
 # legs that build each line it changed, ranked by how many of the change's conditions each answers
 # (`scripts/lib/leg_forms.py`, "Ranked, and cut where a landing is judged"). The first
 # `leg_forms.LAND_FIRST` are compiled here, with clippy and -D warnings, one package each, in the
-# fleet (`[checks.land-forms]` of bx.toml); the rest compile right after the landing, and a red
-# there is a row of deploy/red-lanes.json its item owns (`red_life.py --forms`). Until 2026-12-19
+# fleet (`[checks.land-forms]` of bx.toml); the rest compile after the landing with every other form
+# of main, a red charged to the landing it starts failing at (`postsubmit_forms.py`). Until 2026-12-19
 # no form was compiled before a landing: an item that changed the session core's rows left the
 # pipeline form of the cooperative C library uncompiled, and main stayed red on it. This is a
 # compile, not a lane run: no test runs and no lane's verdict is read.
@@ -838,7 +872,7 @@ if [[ $pushes_main -eq 1 ]]; then
 fi
 
 # ─── the end of a push's checks ────────────────────────────────────
-# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1l, 1m and 2 record their refusals (item 742); they are settled here,
+# Gates 1c, 1d, 1e, 1f, 1g, 1h, 1i, 1j, 1k, 1l, 1m, 1n and 2 record their refusals (item 742); they are settled here,
 # before the exit 0 below could let one through.
 _prepush_settle
 echo "pre-push: publication, pin and SSOT checks passed; hosted CI judges the rest."

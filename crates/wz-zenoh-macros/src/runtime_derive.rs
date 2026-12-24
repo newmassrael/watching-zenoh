@@ -403,7 +403,7 @@ mod tests {
             #[param(RuntimeParam)]
             enum ZRuntime {
                 #[serde(rename = "app")]
-                #[param(worker_threads = 1)]
+                #[param(workers = 1)]
                 Application,
                 #[serde(rename = "net")]
                 Net,
@@ -413,7 +413,7 @@ mod tests {
         .to_string();
         assert!(out.contains("struct DefaultParamOfApplication ;"), "{out}");
         assert!(
-            out.contains("RuntimeParam { worker_threads : 1 , .. Default :: default () }"),
+            out.contains("RuntimeParam { workers : 1 , .. Default :: default () }"),
             "{out}"
         );
         assert!(

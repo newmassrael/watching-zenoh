@@ -12,7 +12,8 @@
 //! forces the mode to peer for any listen config and goes on (`vendor/zenoh-pico/src/net/session.c`
 //! @ `static z_result_t _z_locators_by_config(`). The wz ABI refused the pair with
 //! its invalid-argument code until R3090, though the core it sits on has run a session that listens and
-//! dials since R3067.
+//! dials since R3067. The endpoint it listens at names its host (`tcp/localhost`), which the real
+//! library hands to `getaddrinfo` as it hands a dial's.
 //!
 //! ## The comparison
 //!
@@ -253,7 +254,7 @@ fn run_arm(driver: &Path, arm: &str) -> String {
     let mut driver_child = ChildGuard::wrap(
         format!("{arm} driver"),
         Command::new(driver)
-            .arg(format!("tcp/127.0.0.1:{port_listened}"))
+            .arg(format!("tcp/localhost:{port_listened}"))
             .arg(format!("tcp/127.0.0.1:{port_dialled}"))
             .stdout(capture.try_clone().expect("dup stdout handle"))
             .stderr(capture.try_clone().expect("dup stderr handle"))
@@ -270,7 +271,7 @@ fn run_arm(driver: &Path, arm: &str) -> String {
         // The session is open and listening: a second demo dials in.
         demos.push(spawn_demo(
             &demo,
-            &["--connect", &format!("tcp/127.0.0.1:{port_listened}")],
+            &["--connect", &format!("tcp/localhost:{port_listened}")],
             "b-dialling",
             dialling_stderr.try_clone().expect("dup the demo's stderr"),
             arm,
