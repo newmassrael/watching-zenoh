@@ -4193,7 +4193,7 @@ pub(crate) struct Takes {
     /// What a test runs once, on the read's thread, before the look of a row whose link's session
     /// ended takes any lock: the step that ended it let go of the face's send place, so a send on
     /// another thread may take that place before the look (`direct`, `Session::look`).
-    #[cfg(all(feature = "std", wz_face_places))]
+    #[cfg(all(feature = "std", any(wz_face_places, wz_dial_alone)))]
     pub(crate) before_ended_look: AfterBringUp,
     /// What a test runs once, on the thread whose look took a lost joined link out of its face's
     /// links, the face's send place let go of and the link's parts not paid yet, the session held:
@@ -4527,7 +4527,7 @@ impl Takes {
 
     /// Run, once, what a test set to run before the look of a row whose link's session ended
     /// (`before_ended_look`).
-    #[cfg(all(feature = "std", wz_face_places))]
+    #[cfg(all(feature = "std", any(wz_face_places, wz_dial_alone)))]
     fn before_ended_look(&self) {
         Self::run_once(&self.before_ended_look);
     }
