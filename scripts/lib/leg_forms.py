@@ -1711,9 +1711,8 @@ class Ran(NamedTuple):
     logs: dict[str, str]
 
 
-#: The compiler's first error: rustc's `error` or `error[E....]` line, and the line that places it; or the line the
-#: shape's runner ends a failure with, which holds both.
-FIRST_ERROR = re.compile(rf"^(?:{re.escape(shape_runner.FIRST_SAID)})?(error(?:\[E\d{{4}}\])?: .*)$", re.M)
+#: The compiler's first error: rustc's `error` or `error[E....]` line, and the line that places it.
+FIRST_ERROR = re.compile(r"^(error(?:\[E\d{4}\])?: .*)$", re.M)
 
 
 def plan_units(words: list[str]) -> list[dict]:
@@ -1751,10 +1750,14 @@ def log_of(name: str, logs: dict[str, str]) -> str:
 
 
 def error_of(name: str, ran: Ran) -> str:
-    """The compiler's first error of the unit `name`: out of its whole output, which bx keeps in a file when its report
-    cut it, else out of its last lines, which its results line carries (`tail`); "" when neither holds one."""
+    """The compiler's first error of the unit `name`: what its runner said last, which the unit's results line carries
+    (`tail`), else out of its whole output, which bx keeps in a file only where it cut its report; "" when neither
+    holds one. A unit judged twice, first over its inputs alone, may keep only the file of the first run, whose error
+    is of a file it was not given."""
     tail = ran.results.get(name, {}).get("tail")
-    return first_error(log_of(name, ran.logs)) or first_error("\n".join(map(str, tail if isinstance(tail, list) else [])))
+    said = [str(x) for x in tail] if isinstance(tail, list) else []
+    last = [x.removeprefix(shape_runner.FIRST_SAID) for x in said if x.startswith(shape_runner.FIRST_SAID)]
+    return last[-1] if last else first_error(log_of(name, ran.logs)) or first_error("\n".join(said))
 
 
 def bx_run(root: Path, tip: str, units: list[dict]) -> Ran:
@@ -2348,9 +2351,12 @@ def selftest() -> None:
     said_last = f"{shape_runner.FIRST_SAID}error[E0425]: no `x` --> a:1:2"
     short = Ran(1, {"u": {"exit": 1, "tail": ["error: could not compile `w`", said_last]}, "v": {"exit": 1}}, {})
     # Red if a unit whose output bx did not cut, and so wrote no file of, says no error: its red would be no verdict.
-    assert error_of("u", short) == "error: could not compile `w`" and error_of("v", short) == ""
-    assert first_error(said_last) == "error[E0425]: no `x` --> a:1:2"
-    assert error_of("u", short._replace(logs={"h-u.log": "error: a\n"})) == "error: a"
+    assert error_of("v", short) == "" and error_of("u", short) == "error[E0425]: no `x` --> a:1:2"
+    # Red if the file a first run left, over the unit's inputs alone, speaks for the run that judged it.
+    assert error_of("u", short._replace(logs={"h-u.log": "error: a\n"})) == "error[E0425]: no `x` --> a:1:2"
+    # Red if a unit whose runner said none, as one ended for its memory, has no error where its output holds one.
+    cut = short._replace(results={"u": {"exit": 1, "tail": ["error: b"]}})
+    assert (error_of("u", cut), error_of("u", cut._replace(logs={"h-u.log": "error: a\n"}))) == ("error: b", "error: a")
     assert first_error("PASS\n") == "" and plan_units([json.dumps(locked_unit)]) == [locked_unit]
     # The patterns: the highest directory given whole, a file beside one that is not, the names alone
     # of a directory, a submodule. Red if a directory with a path left out is given whole, if one
