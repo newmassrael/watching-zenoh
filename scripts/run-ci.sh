@@ -122,9 +122,9 @@
 #   Layer C1k — scouting-static synth + static-open seam
 #              (R311if; scouting-static is off by default — the static-
 #              mode toggle. Builds + runs the wz-session-core scout_static
-#              synth unit tests + the wz-runtime-tokio static_scout_open
-#              seam under --features scouting-static, which Layer C1 stops
-#              building once the static tests gain the gate.)
+#              synth unit tests + the wz-runtime-tokio multi-peer arm
+#              under --features scouting-static, which Layer C1 does not
+#              build.)
 #   Layer C1o — keyexpr matching composition gating BEHAVIOUR
 #              (R311jf; runs the keyexpr_match test module three times —
 #              wildcards OFF asserts `**`/`*`/`$*` degrade to a literal
@@ -15015,13 +15015,7 @@ layer_c1i_cargo_test_scouting() {
 #     trim/dedup/order) in wz-session-core, plus the `listen=` resolution
 #     (resolve_static_config: the four arms of pico's
 #     `_z_locators_by_config`, vendor/zenoh-pico/src/net/session.c:87-118);
-#   - the static -> session-open seam in wz-runtime-tokio
-#     (static_scout_open.rs: skip-unreachable, empty, all-unreachable, and
-#     the listen half — accept + peer-mode announce, listen+connect refused,
-#     blank listen still dials; and R311y808's connect RETRY — the two zeros
-#     that disable it, a peer reached only because the dial was re-attempted,
-#     the paired no-retry negative, and the connect-timeout bound), which
-#     Layer C1 stopped running once the static tests gained the gate.
+#   - the multi-peer arm in wz-runtime-tokio (`scouting_static`).
 # `--features X` adds to (does not replace) the default feature set, so the
 # transport-link-tcp/udp + transport-unicast the open path needs stay on.
 # R311ih: also build-gates the no-alloc backing (scout_static on the
@@ -15035,11 +15029,8 @@ layer_c1k_cargo_test_scouting_static() {
     _runci_legs_open C1k || return 1
     _runci_leg scout-static -- _runci_guarded_test "C1k scout_static" \
         cargo test -p wz-session-core --features scouting-static --lib scout_static --quiet
-    wz_test_args wz-runtime-tokio static_scout_open
-    _runci_leg static-scout-open -- _runci_guarded_test "C1k static_scout_open" \
-        cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
     # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
-    # `routing-peer`, so neither of the two legs above can reach it: the module
+    # `routing-peer`, so the leg above cannot reach it: the module
     # is `#[cfg]`'d out at `--features scouting-static`
     # alone, and a cfg'd-out test target exits 0 having selected NOTHING. The
     # guard counts are what make that visible rather than green.

@@ -559,8 +559,7 @@ async fn an_empty_answer_from_the_group_does_not_end_an_exit_on_first_window() {
 /// R311ex — Layer M round 2: the full active path. A multicast SCOUT/HELLO
 /// discovers a peer's *session* locator (a `tcp/...` endpoint), then
 /// `open_session_at` dials that locator and drives the Initiator handshake to
-/// Established against an inline wz acceptor. This is the active-mode analogue
-/// of the in-process static path in `tests/static_scout_open.rs`, wiring
+/// Established against an inline wz acceptor, wiring
 /// `drive_scouting_until_resolved -> ScoutOutcome::Discovered -> open_session_at`
 /// end to end (the north-star arbitrary-composition seam, exercised from the
 /// active side). Additionally gated on the TCP unicast session features since
@@ -609,7 +608,6 @@ mod round2 {
     /// Inline wz acceptor: accept -> wire -> InboundStart -> drive to
     /// Established. Returns (established count, writer handle) — the handle in
     /// a tuple (not a bare future) keeps the writer task alive across `join!`.
-    /// Mirror of the helper in `tests/static_scout_open.rs`.
     async fn drive_acceptor_to_established(listener: TcpListener) -> (u32, WriterHandle) {
         let (stream, _peer) = listener.accept().await.expect("accept");
         let (mut inbound, outbound, writer_handle) = wire_tcp_stream(stream);

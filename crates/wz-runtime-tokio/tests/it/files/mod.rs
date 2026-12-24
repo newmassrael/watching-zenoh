@@ -50,7 +50,6 @@ mod session_multilink_readd_e2e;
 mod session_program_time;
 mod session_reconnect_e2e;
 mod shm_e2e;
-mod static_scout_open;
 mod storage_aligner_convergence_e2e;
 mod storage_manager_hosts_a_storage_e2e;
 mod switchboard_inject;

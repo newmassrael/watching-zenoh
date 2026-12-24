@@ -602,8 +602,8 @@ pub fn bind_unautoselected() -> (std::net::TcpListener, u16) {
 ///
 /// The one shared form of a shape two files had already written correctly
 /// for themselves (`wz-integration-tests`' `closed_port`, whose own
-/// discriminating test moved here with it, and `static_scout_open.rs`'
-/// `refused_locator`) and five had written the other way.
+/// discriminating test moved here with it, and a `refused_locator` of the
+/// tokio engine's tests) and five had written the other way.
 ///
 /// R2781 (open-debt item 810) — the socket also sets `SO_REUSEPORT`, which
 /// is what lets [`RefusingPort::listen`] put a LISTENER on the same number
