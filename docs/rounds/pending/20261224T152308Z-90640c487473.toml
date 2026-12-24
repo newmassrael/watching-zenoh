@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The layers' test records held 280 names (226 tests, some in several layers) that their legs no longer have, and removed.toml gave a reason for none of them, so the next complete night would have read each as lost. The names were found by the tool's own reading (the closed blocks of the hosted runs, against the record) and, for what main dropped after those runs, by the test functions of the tree, calibrated on the commits the runs judged: 23 names a macro makes or a path attribute places are not counted. Each reason is the removing commit's. Every edit above a doctest also read as a lost test, because the record named a doctest by its line; it is now named by its place among the doctests of its item. A test that goes is now said by the change that takes it away. test_sets.py --check --range compares the tests the changed files hold before and after, by the names a run prints, and refuses a recorded one whose fn went with no row; the commit hook asks it of the index and the landing preflight of the whole item, so one judge serves both. A name only an item macro's words could make cannot be read from the text: it is said to be unread and not refused. Two lanes that each gave one test another reason met in removed.toml as a conflict of the row merge; both say that it went, so the merge keeps the shorter reason, whichever side it is on.
+'''
+changes = '''
+- scripts/lib/test_sets.py: a run's doctests are numbered within their item, and a recorded row that names one by its line is not judged
+- deploy/test-sets/removed.toml: 280 rows, for 226 tests, over 21 layers
+- deploy/test-sets: the 87 program tests of wz-analyze and wz-replay are filed under tests/system/main.rs, the rows of the names that went are dropped, and the doctest rows of C1b, C1c, C1d, C1e and C1p are numbered from the newest hosted block
+- scripts/lib/test_sets.py: --check --range BASE..HEAD, HEAD of ':' being the index (dropped, TestPlaces)
+- .githooks/pre-commit Check 18 and gate drops of scripts/lib/land_preflight.py ask it
+- scripts/lib/row_table.py: two reasons for one test merge to the shorter (REASONS, _pick_reason)
+- crates/wz-session-core/src/link.rs: the comment and the cfg a moved stats test left behind are gone
+'''
+verification = '''
+- test_sets.py --selftest: 116 of 116 arms; row_table.py --selftest: 97 cases; land_preflight.py --selftest passes
+- the arms of the drops judge are drawn from the 23 names once misread: tests a path attribute places in another package, tests a macro makes, a gate module of two files
+- land_preflight.py --check of the tip: gate drops judged it within its time and refused nothing
+- wz-analyze files::binary 74 passed, wz-replay files::binary 13 passed
+- wz-capi-c session::coop_engine::tests in the form of its C1bnl leg: 128 passed, all 34 moved tests among them; in the form of C1cq: 58 passed
+- those test runs were made before the tables; no Rust file changed since but link.rs of wz-session-core, whose clippy is clean by default and with transport-stats alone, and whose test of the stats lock ran in that form: 1 passed
+- the static gates pass; fact_owner_gate --entities ends 1, as it did before
+'''
+carry = '''
+- No complete hosted run judged a commit after these removals, so the next night is the first reading of the new rows
+- C1bnl and C1 keep no record, so a test that moved there is held by its leg alone
+- A doctest, a test a cfg or a manifest turns off, and a name a macro pastes together are not read by the drops judge; the lanes judge those
+'''
