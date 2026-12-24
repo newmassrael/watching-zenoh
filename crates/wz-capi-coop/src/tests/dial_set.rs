@@ -643,7 +643,7 @@ impl Lists {
         sim: &Sim,
         to: Vec<String>,
         dials: &Dials,
-    ) -> crate::EngineHold<super::sim::DialEngine> {
+    ) -> Result<crate::EngineHold<super::sim::DialEngine>, OpenError> {
         let (dial_set, whatami) = match self {
             Self::Peer => (DialSet::Every, WhatAmI::Peer),
             _ => (DialSet::FirstAnswering, WhatAmI::Client),
@@ -678,7 +678,6 @@ impl Lists {
             policy,
             dials,
         )
-        .expect("an open that waits for no link")
     }
 }
 
@@ -726,7 +725,9 @@ fn an_endpoint_that_states_no_first_wait_is_dialled_once_beside_one_that_waits()
         if !stated_first {
             to.reverse();
         }
-        let engine = lists.open(&sim, to, &dials);
+        let engine = lists
+            .open(&sim, to, &dials)
+            .expect("an open that waits for no link");
         let dialled = dialled_in_a_second(&sim, &engine, &dials).len();
         assert_eq!(engine.faces_up(), usize::from(answers), "{lists:?}");
         dialled
@@ -777,7 +778,6 @@ fn an_endpoint_that_waits_keeps_its_waits_beside_one_that_states_none() {
             (NO_WAIT, "", vec![0, 0, 100, 300, 700]),
             ("", NO_WAIT, vec![0, 0, 100, 300, 700]),
             ("", "", vec![0, 0, 100, 100, 300, 300, 700, 700]),
-            (NO_WAIT, NO_WAIT, vec![0, 0]),
         ] {
             #[cfg(feature = "connect-holds-endpoint")]
             if lists == Lists::HoldingClient && first.is_empty() {
@@ -791,13 +791,32 @@ fn an_endpoint_that_waits_keeps_its_waits_beside_one_that_states_none() {
                 format!("udp/{SECOND_AT}{first}"),
                 format!("udp/{STAND_IN_AT}{second}"),
             ];
-            let engine = lists.open(&sim, to, &dials);
+            let engine = lists
+                .open(&sim, to, &dials)
+                .expect("an open that waits for no link");
             assert_eq!(
                 dialled_in_a_second(&sim, &engine, &dials),
                 at,
                 "{lists:?}: {first:?} beside {second:?}"
             );
         }
+    }
+}
+
+/// A list none of whose endpoints waits is dialled once each, and the open whose every dial was
+/// refused fails there under a retry without end, as zenoh's does. Turned red by a round that comes
+/// again for endpoints dialled no more (`RoundWait::none_waits` unread by the walk).
+#[cfg(feature = "link-times")]
+#[test]
+fn a_list_of_endpoints_that_state_no_first_wait_is_dialled_once_and_its_open_fails() {
+    for lists in Lists::EACH.iter().copied() {
+        let sim = Sim::new(0x5eed_d1aa);
+        let dials = Dials::new();
+        dials.plan(DialPlan::HeldThenRefused(0));
+        let to = [SECOND_AT, STAND_IN_AT].map(|at| format!("udp/{at}{NO_WAIT}"));
+        let opened = lists.open(&sim, to.into(), &dials);
+        assert!(opened.is_err(), "{lists:?}");
+        assert_eq!(dials.count(), 2, "{lists:?}");
     }
 }
 
