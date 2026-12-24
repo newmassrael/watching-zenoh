@@ -645,7 +645,8 @@ fn a_query_over_a_link_of_a_shared_pool_is_read_once() {
     });
     world.settles("the queryable to cross", |_| true);
     let units = || -> u32 {
-        (0..world.peers.len())
+        // The dial role's row holds no link of this world's.
+        (0..=world.peers.len())
             .filter_map(|row| world.subject.engine.face_rx_paths(row))
             .map(|paths| paths.in_place)
             .sum()
