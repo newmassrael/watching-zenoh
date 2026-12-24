@@ -1976,7 +1976,7 @@ mod tests {
                 continue;
             }
             let mut config = Config::new();
-            assert_eq!(config.profile(profile.id), Z_OK, "{}", profile.id);
+            assert_eq!(config.profile(profile.id()), Z_OK, "{}", profile.id());
             let (policy, limits) = opened(&mut config);
             let expected = |limit: &str| {
                 row.iter()
@@ -1994,7 +1994,7 @@ mod tests {
                     Some(entry.value_in(&limits)),
                     expected(entry.id()),
                     "{}: {}",
-                    profile.id,
+                    profile.id(),
                     entry.id()
                 );
             }
@@ -2003,14 +2003,14 @@ mod tests {
                 pace.is_some(),
                 policy.declaration_sync_pacing(),
                 "{}",
-                profile.id
+                profile.id()
             );
             if let Some(pace) = pace {
                 assert_eq!(
                     Some(LimitValue::Integer(pace.burst())),
                     expected("DECLARATION_SYNC_BURST_MESSAGES"),
                     "{}",
-                    profile.id
+                    profile.id()
                 );
                 assert_eq!(
                     usize::try_from(pace.interval_ms())
@@ -2018,7 +2018,7 @@ mod tests {
                         .map(LimitValue::Integer),
                     expected("DECLARATION_SYNC_INTERVAL_MS"),
                     "{}",
-                    profile.id
+                    profile.id()
                 );
             }
         }
@@ -2276,7 +2276,7 @@ mod tests {
                 .collect();
             format!(
                 "{:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} e2e {}",
-                rows.profile.map(|profile| profile.id),
+                rows.profile.map(|profile| profile.id()),
                 statements,
                 limits,
                 rows.transport,
@@ -2518,17 +2518,22 @@ mod tests {
         }
     }
 
-    /// The retired `outbound-key-canon` and `congestion-control-check` are names no policy has: the
-    /// policy door refuses each with the code it gives any unknown policy and records nothing. The
+    /// The retired `outbound-key-canon`, `congestion-control-check` and `dial-in-flight` are names no
+    /// policy has: the policy door refuses each with the code it gives any unknown policy and records nothing. The
     /// CONTROL is the same of a name no policy ever had. Turned red by a policy brought back under
     /// one of the names.
     #[test]
     fn a_retired_policy_is_refused_as_an_unknown_one() {
-        let retired = ["outbound-key-canon", "congestion-control-check"];
+        let retired = [
+            "outbound-key-canon",
+            "congestion-control-check",
+            "dial-in-flight",
+        ];
         assert!(POLICIES.iter().all(|entry| !retired.contains(&entry.id())));
         for name in [
             "outbound-key-canon",
             "congestion-control-check",
+            "dial-in-flight",
             "no-such-policy",
         ] {
             for value in ["on", "off"] {
@@ -3446,7 +3451,7 @@ mod tests {
             .chain(
                 wz_session_core::policy::PROFILES
                     .iter()
-                    .map(|profile| profile.id),
+                    .map(wz_session_core::policy_document::Profile::id),
             )
             .chain(policies)
             .chain(SESSION_LIMITS.iter().map(|entry| entry.id()))

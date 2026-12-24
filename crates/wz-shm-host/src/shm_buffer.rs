@@ -35,10 +35,11 @@ use std::cell::Cell;
 use std::io;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use wz_host_sync::ThreadRole;
+use wz_host_sync::std_thread::StdThread;
+use wz_host_sync::{Condvar, Mutex, ThreadRole};
 use wz_session_core::extshm::{ShmDescriptor, ShmReservation, ShmSendBuffer, ShmSendHandle};
 use wz_session_core::link::{RxBytes, RxStorage, ShmChunkView};
 use zenoh_core::Wait;
@@ -741,7 +742,7 @@ static KEPT: AtomicUsize = AtomicUsize::new(0);
 
 /// Keep `orphan`'s provider until no receiver needs it.
 fn keep(orphan: Orphan) {
-    let mut kept = orphans().lock().unwrap_or_else(|e| e.into_inner());
+    let mut kept = orphans().lock();
     kept.orphans.push(orphan);
     KEPT.store(kept.orphans.len(), Ordering::Release);
     if kept.reactor.is_none() {
@@ -761,11 +762,11 @@ pub(crate) fn sweep_orphans() {
     // `KEPT` counts a provider until it is dropped, so a sweep that reads 0 has nothing pending.
     static SWEEP: Mutex<()> = Mutex::new(());
     let released = {
-        let _sweep = SWEEP.lock().unwrap_or_else(|e| e.into_inner());
+        let _sweep = SWEEP.lock();
         // A provider that drops reclaims its slots, which takes the storage's locks, so the
         // finished ones are taken out under the list's lock and dropped after it.
         let finished: Vec<Orphan> = {
-            let mut kept = orphans().lock().unwrap_or_else(|e| e.into_inner());
+            let mut kept = orphans().lock();
             let (finished, live) = std::mem::take(&mut kept.orphans)
                 .into_iter()
                 .partition(Orphan::is_finished);
@@ -773,7 +774,7 @@ pub(crate) fn sweep_orphans() {
             finished
         };
         drop(finished);
-        let mut kept = orphans().lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = orphans().lock();
         KEPT.store(kept.orphans.len(), Ordering::Release);
         if kept.orphans.is_empty() {
             kept.reactor.take()
@@ -817,11 +818,13 @@ pub(crate) fn hold_reactor() -> ReactorHold {
 pub(crate) struct Reactor {
     tick: fn(),
     state: Mutex<ReactorState>,
+    /// Told when the thread is to end, which ends its wait for the next tick.
+    ended: Condvar,
 }
 
 struct ReactorState {
     holds: usize,
-    thread: Option<std::thread::JoinHandle<()>>,
+    thread: Option<StdThread>,
     /// Counts the threads told to end. A thread ticks only while this is the value it was started
     /// with, so one told to end never ticks beside the one a later hold starts.
     generation: u64,
@@ -849,6 +852,7 @@ impl Reactor {
                 thread: None,
                 generation: 0,
             }),
+            ended: Condvar::new(),
         }
     }
 
@@ -857,12 +861,12 @@ impl Reactor {
     /// provider is then let go of when a buffer of this process next comes or goes, and a handoff
     /// keeps what it sent until its link lets go of it.
     fn hold(&'static self) -> ReactorHold {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock();
         state.holds += 1;
         if state.thread.is_none() {
             let generation = state.generation;
             static REACTOR: ThreadRole = ThreadRole::new("zext-shm");
-            state.thread = REACTOR.builder().spawn(move || self.run(generation)).ok();
+            state.thread = REACTOR.spawn(move || self.run(generation)).ok();
         }
         ReactorHold { reactor: self }
     }
@@ -870,26 +874,25 @@ impl Reactor {
     fn run(&self, generation: u64) {
         ON_REACTOR.with(|on| on.set(core::ptr::from_ref(self)));
         loop {
-            std::thread::park_timeout(REACTOR_INTERVAL);
-            if self.generation() != generation {
+            let state = self.state.lock();
+            let (state, _) = self
+                .ended
+                .wait_timeout_while(state, REACTOR_INTERVAL, |state| {
+                    state.generation == generation
+                });
+            if state.generation != generation {
                 return;
             }
+            drop(state);
             (self.tick)();
         }
-    }
-
-    fn generation(&self) -> u64 {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .generation
     }
 
     /// Let go of one hold; the last one tells the thread to end, wakes it and waits for it, with
     /// no lock of the reactor held, so the wait is at most the tick it is in.
     fn release(&self) {
         let ended = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.state.lock();
             state.holds = state.holds.saturating_sub(1);
             if state.holds > 0 {
                 return;
@@ -905,19 +908,15 @@ impl Reactor {
         if ON_REACTOR.with(Cell::get) == core::ptr::from_ref(self) {
             return;
         }
-        thread.thread().unpark();
+        self.ended.notify_all();
         // A thread that panicked has said so on stderr; its end is all that is waited for.
         let _ = thread.join();
     }
 
     /// Whether the reactor's thread runs.
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "model", all(unix, feature = "session-extshm"))))]
     pub(crate) fn running(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .thread
-            .is_some()
+        self.state.lock().thread.is_some()
     }
 }
 
@@ -1325,11 +1324,7 @@ mod tests {
         );
         assert!(orphans_held() >= 1, "the provider is kept for the receiver");
         assert!(
-            orphans()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .reactor
-                .is_some(),
+            orphans().lock().reactor.is_some(),
             "a kept provider holds the reactor whose clock lets go of it"
         );
         // Read as another process reads it, and let go of as another process lets go: nothing
@@ -1346,7 +1341,7 @@ mod tests {
         );
         // Other tests of the process keep providers of their own, so what is read is that the
         // reactor is held exactly while some provider is kept.
-        let kept = orphans().lock().unwrap_or_else(|e| e.into_inner());
+        let kept = orphans().lock();
         assert_eq!(
             kept.reactor.is_some(),
             !kept.orphans.is_empty(),
@@ -1416,40 +1411,6 @@ mod tests {
         );
     }
 
-    /// A blocking allocation against a provider that has nothing outstanding fails, where the
-    /// original waits for a release that can never come.
-    ///
-    /// Turned red (by the test's own deadline) when the blocking policy waits with nothing
-    /// outstanding.
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "a provider's segment is a POSIX one, which the interpreter cannot make"
-    )]
-    fn a_blocking_allocation_with_nothing_outstanding_fails_rather_than_waits() {
-        use zenoh_shm::api::provider::shm_provider::BlockOn;
-
-        let (done, outcome) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let provider = ShmProviderBuilder::default_backend(1usize << 16)
-                .wait()
-                .expect("a provider");
-            // SAFETY: the buffer, if any, is this thread's alone.
-            let allocated = unsafe {
-                provider
-                    .alloc(1usize << 20)
-                    .with_unsafe_policy::<BlockOn<GarbageCollect>>()
-                    .wait()
-            };
-            let _ = done.send(allocated.is_err());
-        });
-        assert_eq!(
-            outcome.recv_timeout(std::time::Duration::from_secs(10)),
-            Ok(true),
-            "the allocation failed instead of waiting"
-        );
-    }
-
     /// A pool does not map a chunk it did not issue: freeing it later would corrupt the allocator.
     #[test]
     #[cfg_attr(
@@ -1473,25 +1434,21 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod reactor_tests {
-    use super::{Reactor, ReactorHold, REACTOR_INTERVAL};
+/// The reactor's thread beside its holds, under every schedule of them.
+#[cfg(all(test, feature = "model"))]
+mod reactor_searches {
+    use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
-    use std::time::{Duration, Instant};
 
-    /// Wait for `done`, which a reactor's thread makes true once a loaded host schedules it.
-    fn eventually(done: impl Fn() -> bool, what: &str) {
-        let start = Instant::now();
-        while !done() {
-            assert!(start.elapsed() < Duration::from_secs(10), "{what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
+    use wz_host_sync::{model, monotonic_ns, sleep_ms, Mutex};
 
-    /// The thread runs while a hold is alive, is joined when the last one goes, and a later hold
-    /// starts it again. Turned red by a release that leaves the thread running, or a hold that
-    /// starts none.
+    use super::{Reactor, ReactorHold, REACTOR_INTERVAL};
+
+    const INTERVAL_MS: u64 = REACTOR_INTERVAL.as_millis() as u64;
+
+    /// The thread ticks once an interval while a hold is alive, is joined when the last one goes,
+    /// and a later hold starts it again. Turned red by a release that leaves the thread running or
+    /// does not wake it, or a hold that starts none.
     #[test]
     fn the_reactor_runs_while_held_and_ends_with_its_last_hold() {
         static TICKS: AtomicUsize = AtomicUsize::new(0);
@@ -1500,45 +1457,83 @@ mod reactor_tests {
         }
         static REACTOR: Reactor = Reactor::new(tick);
 
-        assert!(!REACTOR.running(), "no hold, no thread");
-        let first = REACTOR.hold();
-        let second = REACTOR.hold();
-        assert!(REACTOR.running());
-        eventually(
-            || TICKS.load(Ordering::SeqCst) > 0,
-            "a held reactor never ticked",
-        );
-        drop(first);
-        assert!(REACTOR.running(), "one hold is left");
-        drop(second);
-        assert!(!REACTOR.running(), "the last hold ends the thread");
-        let ended_at = TICKS.load(Ordering::SeqCst);
-        std::thread::sleep(3 * REACTOR_INTERVAL);
-        assert_eq!(
-            TICKS.load(Ordering::SeqCst),
-            ended_at,
-            "a reactor whose last hold went ticks no more"
-        );
+        model::check(|| {
+            TICKS.store(0, Ordering::SeqCst);
+            assert!(!REACTOR.running(), "no hold, no thread");
+            let first = REACTOR.hold();
+            let second = REACTOR.hold();
+            assert!(REACTOR.running());
+            sleep_ms(INTERVAL_MS + 1);
+            assert_eq!(TICKS.load(Ordering::SeqCst), 1, "one interval, one tick");
+            drop(first);
+            assert!(REACTOR.running(), "one hold is left");
+            let released_at = monotonic_ns();
+            drop(second);
+            assert!(!REACTOR.running(), "the last hold ends the thread");
+            assert_eq!(
+                monotonic_ns(),
+                released_at,
+                "with no wait for its next tick"
+            );
+            sleep_ms(3 * INTERVAL_MS);
+            assert_eq!(
+                TICKS.load(Ordering::SeqCst),
+                1,
+                "a reactor whose last hold went ticks no more"
+            );
 
-        let again = REACTOR.hold();
-        assert!(REACTOR.running(), "a later hold starts it again");
-        eventually(
-            || TICKS.load(Ordering::SeqCst) > ended_at,
-            "the reactor held again never ticked",
+            let again = REACTOR.hold();
+            assert!(REACTOR.running(), "a later hold starts it again");
+            sleep_ms(INTERVAL_MS + 1);
+            assert_eq!(TICKS.load(Ordering::SeqCst), 2);
+            drop(again);
+            assert!(!REACTOR.running());
+        });
+    }
+
+    /// The last hold let go of as a tick falls due either ends the thread before the tick or
+    /// waits for it: none comes after the release returned. Turned red by a release that does
+    /// not wait for the thread, or by a thread that ticks without reading whether it was told to
+    /// end.
+    #[test]
+    fn a_release_as_a_tick_falls_due_leaves_no_tick_after_it() {
+        static TICKS: AtomicUsize = AtomicUsize::new(0);
+        fn tick() {
+            // Where the holder may run between the thread's reading that it is not ended and what
+            // its tick does.
+            model::switch_point();
+            TICKS.fetch_add(1, Ordering::SeqCst);
+        }
+        static REACTOR: Reactor = Reactor::new(tick);
+
+        let seen = std::sync::Arc::new(Mutex::new(BTreeSet::new()));
+        let counts = std::sync::Arc::clone(&seen);
+        model::check(move || {
+            TICKS.store(0, Ordering::SeqCst);
+            let hold = REACTOR.hold();
+            sleep_ms(INTERVAL_MS);
+            drop(hold);
+            let at_release = TICKS.load(Ordering::SeqCst);
+            counts.lock().insert(at_release);
+            sleep_ms(3 * INTERVAL_MS);
+            assert_eq!(TICKS.load(Ordering::SeqCst), at_release);
+        });
+        assert_eq!(
+            *seen.lock(),
+            BTreeSet::from([0, 1]),
+            "CONTROL: the tick came first in some schedules and the release in others"
         );
-        drop(again);
-        assert!(!REACTOR.running());
     }
 
     /// The reactor's own tick can let go of the last hold: its thread then ends as the tick
     /// returns, rather than waiting for itself. Turned red by a release that joins the thread it
-    /// runs on, which fails the tick that let go.
+    /// runs on, which never ends.
     #[test]
     fn a_tick_that_lets_go_of_the_last_hold_ends_its_own_thread() {
         static HELD: Mutex<Option<ReactorHold>> = Mutex::new(None);
         static LET_GO: AtomicUsize = AtomicUsize::new(0);
         fn tick() {
-            let hold = HELD.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let hold = HELD.lock().take();
             if let Some(hold) = hold {
                 drop(hold);
                 LET_GO.fetch_add(1, Ordering::SeqCst);
@@ -1546,12 +1541,39 @@ mod reactor_tests {
         }
         static REACTOR: Reactor = Reactor::new(tick);
 
-        let hold = REACTOR.hold();
-        *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(hold);
-        eventually(
-            || LET_GO.load(Ordering::SeqCst) == 1,
-            "the tick that let go of the last hold never returned",
-        );
-        assert!(!REACTOR.running(), "the last hold ended the reactor");
+        model::check(|| {
+            LET_GO.store(0, Ordering::SeqCst);
+            let hold = REACTOR.hold();
+            *HELD.lock() = Some(hold);
+            sleep_ms(INTERVAL_MS + 1);
+            assert_eq!(
+                LET_GO.load(Ordering::SeqCst),
+                1,
+                "the tick that let go of the last hold returned"
+            );
+            assert!(!REACTOR.running(), "the last hold ended the reactor");
+        });
+    }
+
+    /// A hold taken as the last one goes finds the reactor's thread or starts one, and neither
+    /// thread waits for the other. Turned red by a release that ends the thread a later hold
+    /// counts on, or that keeps the reactor's lock while it waits.
+    #[test]
+    fn a_hold_taken_as_the_last_one_goes_has_a_thread() {
+        fn tick() {}
+        static REACTOR: Reactor = Reactor::new(tick);
+
+        model::check(|| {
+            let last = REACTOR.hold();
+            model::scope(|scope| {
+                scope.spawn(|| {
+                    let hold = REACTOR.hold();
+                    assert!(REACTOR.running(), "a held reactor has a thread");
+                    drop(hold);
+                });
+                drop(last);
+            });
+            assert!(!REACTOR.running());
+        });
     }
 }

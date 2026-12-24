@@ -101,9 +101,6 @@ default = [
     # Reads of one session from several threads at once (`concurrent-reads`), which the zenoh-c
     # ABI has by default and this engine's runtime does whatever is named.
     "concurrent-reads",
-    # A dial that does not hold the session (`dial-in-flight`), which the zenoh-c ABI has by
-    # default and this engine's runtime does whatever is named.
-    "dial-in-flight",
     # The threads a session starts named by their role (`thread-names`), which the zenoh-c ABI has
     # by default and this engine's runtime does whatever is named.
     "thread-names",
@@ -452,10 +449,6 @@ device-requires = ["unstable-api"]
 tx-expiry-run = []
 tx-fragment-credit = []
 tx-held-wait = []
-# A dial that does not hold the session (`wz-capi-pico/dial-in-flight`): this engine's dials
-# connect on its own tasks whatever is named, as zenoh's do, so the policy's domain holds zenoh's
-# `on`, which a build of zenoh's preset states.
-dial-in-flight = ["wz-session-core/carries-dial-in-flight"]
 # The reader of the address a dial's endpoint writes (`wz-capi-pico/dial-address-reader`): this
 # engine reads its locators with its own parser whatever is named, so the feature only carries the
 # capability's name.

@@ -1347,9 +1347,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(&mut face.replay)
     }
 
-    // Out of line: the one body of every transfer, a link brought up, a redeclare and a paced turn
-    // alike.
-    #[inline(never)]
+    // Out of line where it writes the changes itself: the one body of every transfer, a link brought
+    // up, a redeclare and a paced turn alike. Elsewhere that body is `tell_owed`, and this a call of
+    // it.
+    #[cfg_attr(wz_told_at_once, inline(never))]
     fn transfer(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> TurnEnd {
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
@@ -4892,6 +4893,7 @@ mod tests {
     #[cfg(not(wz_on_use))]
     const ONE_TABLE_BYTES: usize = match wz_session_core::bounded::laid_out_bytes(
         super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
+        false,
     ) {
         Ok(bytes) => bytes,
         Err(refused) => panic!("{}", refused.reason()),

@@ -56,7 +56,7 @@ use crate::config_policy::PolicyStatements;
 use crate::endpoint::Side;
 use crate::ffi::guarded;
 use crate::open_purpose::OpenOf;
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 // The list of the groups the config's rows join, the one value of the open the heap holds here.
 #[cfg(feature = "session-groups")]
 use crate::prelude::*;
@@ -739,7 +739,7 @@ pub(crate) fn resolve_open(
 /// The process pools are sized by the same (`crate::process_pool`).
 ///
 /// The bound is what a table holds, not what the open writes: where the session's tables take
-/// their memory on use (`tables-on-use`, the zenoh-pico preset's `table-memory` axis), a table
+/// their memory on use (`tables-on-use`, the `on-use` option of the `table-memory` axis), a table
 /// opens empty and takes its rows at its first one, so the open writes nothing for it whatever its
 /// bound, as zenoh-pico's open allocates no list of entities.
 pub(crate) const fn opening_limits() -> SessionLimits {
@@ -4999,7 +4999,7 @@ const fn largest_image(regions: &PresetRegions) -> Option<usize> {
     let mut most = 0;
     while let [region, after @ ..] = rest {
         if let Ok(region) = region {
-            match Engine::image_block_layout(region) {
+            match Engine::image_block_layout(region, &opening_limits()) {
                 Some(layout) if layout.align() <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN => {
                     if layout.size() > most {
                         most = layout.size();
@@ -5100,7 +5100,8 @@ mod preset_open_tests {
             .iter()
             .filter_map(|region| region.as_ref().ok())
             .map(|region| {
-                super::Engine::image_block_layout(region).expect("the image lies in memory")
+                super::Engine::image_block_layout(region, &super::opening_limits())
+                    .expect("the image lies in memory")
             })
             .collect();
         assert!(!laid.is_empty(), "the build lays a region out");
@@ -5470,9 +5471,8 @@ mod preset_region_tests {
     }
 
     /// The block each shape of session the build opens takes, by part: the engine's bytes, the
-    /// head and the application's rows ahead of the arena, and the arena's tables and the places
-    /// the engine and this ABI keep beside them; each part by where it starts in the block and the
-    /// page it starts on. What names the pages a process wrote of a session's block
+    /// image's head with the application's rows, and the arena's tables and the places the engine
+    /// and this ABI keep beside them; the keys' blocks count with the head and the rows. What names the pages a process wrote of a session's block
     /// (`docs/size/steps/listener-face-at-open.md`, section 8). Run with `cargo test -p
     /// wz-capi-pico --lib the_block_of_each_shape_by_part_measured -- --ignored --nocapture` under
     /// the features and limits of the build to read.
@@ -5495,7 +5495,7 @@ mod preset_region_tests {
             let (Ok(region), Ok(shape)) = (region, shape) else {
                 continue;
             };
-            let block = super::Engine::image_block_layout(region)
+            let block = super::Engine::image_block_layout(region, &limits)
                 .expect("the image lies in memory")
                 .size();
             let reserved = region.reserved_bytes().expect("the region's bytes");
@@ -5503,14 +5503,11 @@ mod preset_region_tests {
                 .expect("the shape's tables lay out")
                 .reserved_bytes()
                 .expect("the tables' bytes");
-            let arena_at = block - reserved;
             std::println!(
-                "block-part: {shape:?}: block {block} B, {} pages; head and application rows \
-                 {arena_at} B, pages 0-{}; arena {reserved} B from page {}, its tables {tables} B \
-                 and its places {} B",
+                "block-part: {shape:?}: block {block} B, {} pages; head, application rows and \
+                 keys {} B; arena {reserved} B, its tables {tables} B and its places {} B",
                 block.div_ceil(PAGE),
-                arena_at.saturating_sub(1) / PAGE,
-                arena_at / PAGE,
+                block - reserved,
                 reserved - tables,
             );
         }
@@ -6567,10 +6564,7 @@ unsafe fn place_session(
                     #[cfg(feature = "admin-space")]
                     transport: crate::admin_space::TransportEnd::of(
                         reading.group,
-                        #[cfg(not(feature = "listen-set"))]
                         reading.listens.first().map(RowText::written),
-                        #[cfg(feature = "listen-set")]
-                        listens.first().copied(),
                     ),
                 },
                 #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
@@ -8010,14 +8004,14 @@ pub struct zp_send_join_options_t {
 
 /// The defaults [`zp_read_options_default`] writes: not a single read.
 #[cfg(not(feature = "multi-thread"))]
-static READ_DEFAULTS: Defaults = Defaults::of::<zp_read_options_t>(&[]);
+const READ_DEFAULTS: Defaults = defaults!(zp_read_options_t);
 
 /// pico `zp_read_options_default`: `single_read = false`.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &READ_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), READ_DEFAULTS) };
 }
 
 /// pico `zp_read`: read and process what the session's links hold. zenoh-pico's read answers by
@@ -8082,7 +8076,7 @@ pub unsafe extern "C" fn zp_read(
 
 /// The defaults [`zp_send_keep_alive_options_default`] writes.
 #[cfg(not(feature = "multi-thread"))]
-static SEND_KEEP_ALIVE_DEFAULTS: Defaults = Defaults::of::<zp_send_keep_alive_options_t>(&[]);
+const SEND_KEEP_ALIVE_DEFAULTS: Defaults = defaults!(zp_send_keep_alive_options_t);
 
 /// pico `zp_send_keep_alive_options_default`.
 #[cfg(not(feature = "multi-thread"))]
@@ -8091,7 +8085,7 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
     options: *mut zp_send_keep_alive_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &SEND_KEEP_ALIVE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), SEND_KEEP_ALIVE_DEFAULTS) };
 }
 
 /// pico `zp_send_keep_alive`: send a KeepAlive now, on each link that is up. A session with no
@@ -8134,14 +8128,14 @@ pub unsafe extern "C" fn zp_send_keep_alive(
 
 /// The defaults [`zp_send_join_options_default`] writes.
 #[cfg(not(feature = "multi-thread"))]
-static SEND_JOIN_DEFAULTS: Defaults = Defaults::of::<zp_send_join_options_t>(&[]);
+const SEND_JOIN_DEFAULTS: Defaults = defaults!(zp_send_join_options_t);
 
 /// pico `zp_send_join_options_default`.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_send_join_options_default(options: *mut zp_send_join_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &SEND_JOIN_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), SEND_JOIN_DEFAULTS) };
 }
 
 /// pico `zp_send_join`: send a Join now. zenoh-pico sends one only on a multicast or raw-ethernet
@@ -8668,11 +8662,12 @@ const _: () = assert!(
 
 /// The defaults [`z_subscriber_options_default`] writes: with `locality-options-sub` an
 /// `allowed_origin` of `z_locality_default()`, `Z_LOCALITY_ANY`.
-static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(
-    crate::option_defaults::image!(&[
+const SUBSCRIBER_DEFAULTS: Defaults = defaults!(
+    z_subscriber_options_t,
+    &[
         #[cfg(feature = "locality-options-sub")]
         crate::option_defaults::preset!(z_subscriber_options_t, allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY),
-    ]),
+    ]
 );
 
 /// Fill default subscriber options (pico `z_subscriber_options_default`).
@@ -8682,16 +8677,18 @@ static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(
 #[no_mangle]
 pub unsafe extern "C" fn z_subscriber_options_default(options: *mut z_subscriber_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &SUBSCRIBER_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), SUBSCRIBER_DEFAULTS) };
 }
 
 /// The defaults [`z_open_options_default`] writes: with `multi-thread` the read task started and
 /// the lease task not, no task attributes, and no admin space.
-static OPEN_DEFAULTS: Defaults =
-    Defaults::of::<z_open_options_t>(crate::option_defaults::image!(&[
+const OPEN_DEFAULTS: Defaults = defaults!(
+    z_open_options_t,
+    &[
         #[cfg(feature = "multi-thread")]
         crate::option_defaults::preset!(z_open_options_t, auto_start_read_task: bool = true),
-    ]));
+    ]
+);
 
 /// Fill default open options (pico `z_open_options_default`): the read task
 /// starts and the lease task does not (`vendor/zenoh-pico/src/api/api.c` @
@@ -8704,11 +8701,11 @@ static OPEN_DEFAULTS: Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn z_open_options_default(options: *mut z_open_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &OPEN_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), OPEN_DEFAULTS) };
 }
 
 /// The defaults [`z_close_options_default`] writes.
-static CLOSE_DEFAULTS: Defaults = Defaults::of::<z_close_options_t>(&[]);
+const CLOSE_DEFAULTS: Defaults = defaults!(z_close_options_t);
 
 /// Fill default close options (pico `z_close_options_default`).
 ///
@@ -8717,12 +8714,12 @@ static CLOSE_DEFAULTS: Defaults = Defaults::of::<z_close_options_t>(&[]);
 #[no_mangle]
 pub unsafe extern "C" fn z_close_options_default(options: *mut z_close_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &CLOSE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), CLOSE_DEFAULTS) };
 }
 
 /// The defaults [`zp_task_read_options_default`] writes: no task attributes.
 #[cfg(feature = "multi-thread")]
-static TASK_READ_DEFAULTS: Defaults = Defaults::of::<zp_task_read_options_t>(&[]);
+const TASK_READ_DEFAULTS: Defaults = defaults!(zp_task_read_options_t);
 
 /// Fill default read-task options (pico `zp_task_read_options_default`).
 ///
@@ -8732,12 +8729,12 @@ static TASK_READ_DEFAULTS: Defaults = Defaults::of::<zp_task_read_options_t>(&[]
 #[no_mangle]
 pub unsafe extern "C" fn zp_task_read_options_default(options: *mut zp_task_read_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &TASK_READ_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), TASK_READ_DEFAULTS) };
 }
 
 /// The defaults [`zp_task_lease_options_default`] writes: no task attributes.
 #[cfg(feature = "multi-thread")]
-static TASK_LEASE_DEFAULTS: Defaults = Defaults::of::<zp_task_lease_options_t>(&[]);
+const TASK_LEASE_DEFAULTS: Defaults = defaults!(zp_task_lease_options_t);
 
 /// Fill default lease-task options (pico `zp_task_lease_options_default`).
 ///
@@ -8747,7 +8744,7 @@ static TASK_LEASE_DEFAULTS: Defaults = Defaults::of::<zp_task_lease_options_t>(&
 #[no_mangle]
 pub unsafe extern "C" fn zp_task_lease_options_default(options: *mut zp_task_lease_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &TASK_LEASE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), TASK_LEASE_DEFAULTS) };
 }
 
 #[cfg(test)]
@@ -8773,7 +8770,7 @@ mod option_default_tests {
                     want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
                 }
             });
-            let subscriber = defaulted(&SUBSCRIBER_DEFAULTS, |at| {
+            let subscriber = defaulted(SUBSCRIBER_DEFAULTS, |at| {
                 z_subscriber_options_default(at.cast());
             });
             assert_eq!(subscriber, want, "a subscriber hears from anywhere");
@@ -8785,30 +8782,30 @@ mod option_default_tests {
                     want.auto_start_read_task = true;
                 }
             });
-            let open = defaulted(&OPEN_DEFAULTS, |at| z_open_options_default(at.cast()));
+            let open = defaulted(OPEN_DEFAULTS, |at| z_open_options_default(at.cast()));
             assert_eq!(open, want, "the read task started, the lease task not");
 
-            assert!(zero(defaulted(&CLOSE_DEFAULTS, |at| {
+            assert!(zero(defaulted(CLOSE_DEFAULTS, |at| {
                 z_close_options_default(at.cast());
             })));
             #[cfg(not(feature = "multi-thread"))]
             {
-                assert!(zero(defaulted(&READ_DEFAULTS, |at| {
+                assert!(zero(defaulted(READ_DEFAULTS, |at| {
                     zp_read_options_default(at.cast());
                 })));
-                assert!(zero(defaulted(&SEND_KEEP_ALIVE_DEFAULTS, |at| {
+                assert!(zero(defaulted(SEND_KEEP_ALIVE_DEFAULTS, |at| {
                     zp_send_keep_alive_options_default(at.cast());
                 })));
-                assert!(zero(defaulted(&SEND_JOIN_DEFAULTS, |at| {
+                assert!(zero(defaulted(SEND_JOIN_DEFAULTS, |at| {
                     zp_send_join_options_default(at.cast());
                 })));
             }
             #[cfg(feature = "multi-thread")]
             {
-                assert!(zero(defaulted(&TASK_READ_DEFAULTS, |at| {
+                assert!(zero(defaulted(TASK_READ_DEFAULTS, |at| {
                     zp_task_read_options_default(at.cast());
                 })));
-                assert!(zero(defaulted(&TASK_LEASE_DEFAULTS, |at| {
+                assert!(zero(defaulted(TASK_LEASE_DEFAULTS, |at| {
                     zp_task_lease_options_default(at.cast());
                 })));
             }

@@ -483,6 +483,16 @@ impl<F: CellFlag> TxRegion<F> {
         self.ring.first_mark().is_some()
     }
 
+    /// Whether a published frame waits behind one the session still writes. Never in lanes, which
+    /// send each priority's records past the others'.
+    pub fn holds_back(&self) -> bool {
+        #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
+        if let RegionBytes::Lanes(_) = &self.bytes {
+            return false;
+        }
+        self.ring.holds_back()
+    }
+
     /// Whether a frame as long as the longest would be lent now.
     pub fn has_room(&self) -> bool {
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
