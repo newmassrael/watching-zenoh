@@ -367,6 +367,25 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// [`Self::skip_trivia`] where the next byte may begin some, and nothing done where it begins a
+    /// token: what a walk asks for between two tokens, most of which touch.
+    #[inline]
+    pub(crate) fn next_token(&mut self) -> Result<(), Json5Error> {
+        match self.peek() {
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'/') => self.skip_trivia(),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::consume`] past any trivia before `byte`, which begins none itself.
+    #[inline]
+    fn consume_next(&mut self, byte: u8, expected: &'static str) -> Result<(), Json5Error> {
+        if self.peek() != Some(byte) {
+            self.skip_trivia()?;
+        }
+        self.consume(byte, expected)
+    }
+
     /// Whether the next byte starts a number.
     pub fn at_number(&self) -> bool {
         matches!(self.peek(), Some(c) if c == b'-' || c == b'+' || c.is_ascii_digit() || c == b'.')
@@ -395,11 +414,31 @@ impl<'a> Lexer<'a> {
         Err(self.err("a value"))
     }
 
+    /// The name of the next member of an object whose `{` or last `,` was read, past the `:` after
+    /// it to where its value begins, or `None` past the object's `}`.
+    // One body for every walk that reads a member.
+    #[inline(never)]
+    pub fn next_member(&mut self) -> Result<Option<Json5Str<'a>>, Json5Error> {
+        self.next_token()?;
+        match self.peek() {
+            Some(b'}') => {
+                self.advance(1);
+                return Ok(None);
+            }
+            None => return Err(self.err("} closing an object")),
+            _ => {}
+        }
+        let name = self.member_name()?;
+        self.consume_next(b':', ": after a member name")?;
+        self.next_token()?;
+        Ok(Some(name))
+    }
+
     /// A quoted string or a bare ECMAScript-identifier key. The identifier set
     /// is the ASCII one the reference config actually uses; a key needing more
     /// than that must be quoted, which JSON5 always allows.
-    // One body for every walk that reads a member.
-    #[inline(never)]
+    // Within the one walk of a member, whose cursor it moves, rather than a call of its own.
+    #[inline]
     pub fn member_name(&mut self) -> Result<Json5Str<'a>, Json5Error> {
         if self.at_string() {
             return self.string();
@@ -583,28 +622,27 @@ impl<'a> Lexer<'a> {
                 let Some(inner) = max_depth.checked_sub(1) else {
                     return Err(self.err("a shallower value"));
                 };
-                let object = open == b'{';
-                let (close, unclosed, after) = if object {
-                    (b'}', "} closing an object", ", or } after a member")
+                let (close, after) = if open == b'{' {
+                    (b'}', ", or } after a member")
                 } else {
-                    (b']', "] closing an array", ", or ] after an element")
+                    (b']', ", or ] after an element")
                 };
                 self.advance(1);
                 loop {
-                    self.skip_trivia()?;
-                    match self.peek() {
-                        Some(c) if c == close => {
-                            self.advance(1);
+                    if open == b'{' {
+                        if self.next_member()?.is_none() {
                             return Ok(());
                         }
-                        None => return Err(self.err(unclosed)),
-                        _ => {}
-                    }
-                    if object {
-                        self.member_name()?;
+                    } else {
                         self.skip_trivia()?;
-                        self.consume(b':', ": after a member name")?;
-                        self.skip_trivia()?;
+                        match self.peek() {
+                            Some(b']') => {
+                                self.advance(1);
+                                return Ok(());
+                            }
+                            None => return Err(self.err("] closing an array")),
+                            _ => {}
+                        }
                     }
                     self.skip_value(inner)?;
                     self.skip_trivia()?;
@@ -899,6 +937,43 @@ mod tests {
             let refused = lex.member_name().unwrap_err();
             assert_eq!((refused.offset, refused.expected), (0, "a member name"));
             assert_eq!(lex.pos(), 0, "{doc}");
+        }
+    }
+
+    /// A member's name is read with the `:` after it, the lexer left where its value begins, and an
+    /// object's `}` is read as no member; a name with no `:`, a value where a name is due and an
+    /// object left open are each refused by name where they are met. Turned red by a walk that
+    /// leaves the `:` or a blank for the value's reader, or takes the end of the text for an
+    /// object's.
+    #[test]
+    fn a_member_is_read_to_where_its_value_begins() {
+        for (doc, name, rest) in [
+            ("a:1", Some("a"), "1"),
+            (" /**/ 'b c' : // x\n [", Some("b c"), "["),
+            ("$_:}", Some("$_"), "}"),
+            ("} 2", None, " 2"),
+            (" \n}", None, ""),
+        ] {
+            let mut lex = Lexer::new(doc);
+            let read = lex.next_member().unwrap();
+            assert_eq!(read.as_ref().and_then(Json5Str::plain), name, "{doc}");
+            assert_eq!(lex.pos(), doc.len() - rest.len(), "{doc}");
+        }
+        for (doc, offset, expected) in [
+            ("", 0, "} closing an object"),
+            (" // }", 5, "} closing an object"),
+            ("a 1", 2, ": after a member name"),
+            ("a", 1, ": after a member name"),
+            (" 1: 2", 1, "a member name"),
+            ("'a: 1}", 6, "a closing quote"),
+            ("a: /* 1", 3, "*/ closing a block comment"),
+        ] {
+            let refused = Lexer::new(doc).next_member().unwrap_err();
+            assert_eq!(
+                (refused.offset, refused.expected),
+                (offset, expected),
+                "{doc}"
+            );
         }
     }
 
