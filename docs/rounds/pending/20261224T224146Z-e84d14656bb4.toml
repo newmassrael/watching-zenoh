@@ -1,0 +1,42 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A program that asks a session for its links' counts no longer has a row of each link made for it. The question answered one session's one link in about 6,200 instructions, because the door read each link's whole row, wrote the addresses of its ends as text, and threw the text away to add up five numbers.
+
+The session now counts its links itself, in one walk and one hold of its lock. The walk reads, of each face, what the count needs and nothing else: who opened the link, whether both ends told each other their declarations, and what it lost. One body states those facts for the count and for the row that a program asks of one link, so the two cannot differ.
+
+A session that routes is the exception. The other side of a sync is there the router's to say, and the router's tables must not be read with the session held, so its links are counted one peer to a hold. The documents of the question say both. No state of the session at one moment is promised for a session that routes.
+
+The rule of the count (what a role adds to, what a sum does at its largest value, what a count the engine does not keep is) moved from the C door into the port, which every engine and door shares. The door copies the numbers out.
+
+A defect was found under it. Where several links join one face, every row of that face reported the first link's losses, and the count added those once for each link. Each link's losses are now read off that link, by its place in the face.
+
+The session's own id is copied in line where a program asks for it. The call apart cost more than the copy.
+
+What this does not do. The place of a dispatch lane's losses is still read by the walk's cursor where it should be the face's place; that is a defect of its own, with a red test to come first. The question of the losses alone is still answered by the whole count: the reference has a call for that one number, and this library gains none, so what is left to win there is won inside the one call.
+'''
+changes = '''
+- wz-capi-coop src/engine/told.rs: the faces that are counted, the facts of a face in one body, what joined links lost read off each link; src/engine.rs: the count in one hold; src/engine/router_role.rs: the count of a session that routes, a peer to a hold
+- wz-capi-port src/link_facts.rs, src/engine.rs: the counting rule, with its tests
+- wz-capi-pico src/link_facts.rs: the door writes the counts out; the walk of the rows it had is gone, and src/connectivity.rs loses the walk's helper
+- wz-runtime-coop src/faces.rs: the losses of two links summed
+- wz-session-core src/session_actions.rs: one walk finds a link by its place for the reads of a loss; src/session_zid.rs: the padded copy in line
+- wz-capi-core include/zext/links.h and docs/design/zext-session-observability.md: the count is of one moment, but for a session that routes
+- scripts/lib/nondefault_test_legs.toml: the joined links' leg with a priority's band builds link-facts too, so the test of each link's losses has a leg
+- wz-capi-coop tests: joined links whose second link alone loses, a row and the count of the same links, a session that routes
+'''
+verification = '''
+- on ad3e9b2577a, which has main d930f3885dd and the close step 6504f12ae6d in it: wz-capi-coop with every feature, the tests named link_facts, multilink_join, tests::group::, a_close_ and close_mark, 209 passed and two left to their own lanes; wz-capi-port with every feature, link_facts, 6 passed; wz-capi-pico in the form of its link facts leg, link_facts, 11 passed, and the doors' own test over a session, 1 passed
+- on ad3e9b2577a: clippy, all targets and warnings denied, exit 0 for wz-capi-coop with every feature and with link-facts, listen and router; wz-capi-pico in the form of its link facts leg; wz-capi-port with every feature; wz-session-core by default; wz-runtime-coop with every feature; 18 static and ported gates, exit 0
+- the joined links' defect was red first: each_row_of_a_joined_face_says_what_its_own_link_lost failed on the code before its fix, its 23 neighbours passing
+- wz-session-core, the tests named session_zid, 8 passed
+- sizes on ad3e9b2577a against its merge base d930f3885dd, which holds neither this step nor the close under it: the client without threads or a listener, flash +112; the API image, flash +880; the default pico image, flash +856; static memory 0 in all three. The close alone read +152, +928 and +880 on an earlier base, so this step reads as no growth; the two were not measured apart on one base. The images have the question of the links turned off
+- the instructions, read on ad3e9b2577a by the measuring lane against main d930f3885dd, the reference in brackets, with threads and in one thread: the count of the links 6,356 to 474 (987) and 6,157 to 440 (592); the session's own id 68 (75) and 68 (74); the losses alone, which the same call answers, 474 (427) and 440 (263), lost still. The highest stack of a session of one link 8,744 to 5,256 (7,184) with threads and 7,848 to 4,760 (3,528) in one, where the open is the highest now
+- on e84d14656bb, whose two further commits change a test and its leg alone: the leg of the joined links with link-facts in it, 23 passed in 3.2 s, and its clippy and that of the form with link-facts, listen and router, exit 0; 18 static and ported gates, exit 0
+- the leg took 126 s when it first ran that test: a put past a full link waited five seconds of the world's clock, step by step, by the queue's own bound; the test states a tick
+- not run: whole suites, the shipped Windows library's size, any run on a Windows host
+'''
+carry = '''
+- The place of a dispatch lane's losses is read by the walk's cursor, not by the face's place: a red test, then its fix, is the next step of this lane.
+- The bytes the close beside a callback added are owed. Three steps of the size register, none started, take apart the bodies that hold them: S1R-8 (400 to 800), close-P1 (130 to 260) and PR-2 (14 to 174), 544 to 1,234 in all against 880 to 928. Their estimates were made before the change and are to be read again when one is taken.
+- The question of the losses alone still loses, by 47 instructions with threads and 177 in one thread. No call of its own is added for it: the next step takes the walk, the copy and the guard out of the one there is.
+'''
