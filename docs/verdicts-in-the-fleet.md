@@ -266,6 +266,7 @@ the night takes is the second, hosted judgement on main.
 | `fuzz-regress` | nightly | Fzl, the fuzz workspace through clippy (presubmit: the fleet runs it at a landing); Fz, the replay of the seeds and reproducers; `fuzz.yml` fuzzes once a day as well |
 | `footprint` (4 shards) | nightly | F, the codec footprint |
 | `capability-cost` (2 shards) | nightly | C1cs, the sizes of the C ABI builds; it gave its runners to `pico-dll-windows`, which the owner puts ahead of size, so a size red is learned the next night |
+| `differential-coop` | nightly | E19, zenoh on the cooperative engine against upstream's; the postsubmit tier runs it after each landing that moves it |
 | `interop`, `cross-mcu`, `zephyr-mcu`, `zephyr-admin` | nightly | the cross-implementation proofs, the MCU builds and QEMU, the Zephyr images: a push builds for the host only |
 | `feature-gates`, `feature-gates-peel`, `routing-adminspace`, `adminspace-lanes`, `transport-modes`, `isolated-crates`, `tokio-matrices` | nightly | each feature set, transport mode and isolated crate; the defaults run in C1 and C2 |
 | `allfeat-clippy` (6 shards) | nightly | C1bf, clippy at each crate's largest sets; clippy at the defaults stays on the push (C2) |
