@@ -11,7 +11,9 @@ owner = "one-owner"
 # a made text's row and a stated link config stood in the frames that judge every open, 4,424 B
 # deep in the scene of a watcher at 6ea73786120 on one thread. It does not reach the 2,840 that
 # scene is judged by: the reading and the assembling stand at about 4,000 to 4,350 beside it, and
-# ST-8j5 and ST-8j6 take those. The two images that hold a lookup pay 80 for a body of its own.
+# ST-8j5 and ST-8j6 take those. The ask's answer still lies twice in state_input, whose frame grew
+# in the api image, 304 B at main 4eaeb3c1b3 to 368: what the measured form gains is not read yet.
+# The two images that hold a lookup pay 80 for a body of its own.
 # Measured is this step against its parent, both read against main 0d401aa54ed.
 estimate = [0, 100]
 measured = ["nostd=+0", "api=+80", "pdef=+80"]

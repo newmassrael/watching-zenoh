@@ -706,8 +706,13 @@ transport.
 
 **ST-8j4** takes out of the judging what few opens state: the lookup's ask, 448 of `state_input`, the
 row a made text is judged in and the reading of a link config an endpoint states, most of the
-closure's 816 **M**. The judging then stands at about 3,300 **E**, under the reading and the
-assembling, so the open's peak falls to one of those and no further.
+closure's 816 **M**. The judging then stands at about 3,300 to 3,550 **E**, under the reading and the
+assembling, so the open's peak falls to one of those and no further. The ask's answer has not left:
+`state_input` still holds it twice, as the call answers it and as the config's `dial_from`, 240 bytes
+in the api image **M**, where the frame is 368 against 304 at main 4eaeb3c1b3. That image had no 448
+to lose, and its frame grew. Written into the config's own place the answer would leave both, but the
+lookup's refusal would then come after the limits', and a config with both faults would be answered
+another code; ST-8j6 writes it into the work's place, before the limits are judged.
 
 **What reaches 2,840.** All three stand on `place_in`, and its values cannot leave by siblings
 alone: the reading is read by the input, the input by the assembling. They need a place that is not a
