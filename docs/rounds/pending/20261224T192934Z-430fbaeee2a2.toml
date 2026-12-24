@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The second part of AO-engine-tail: the rows of four tables of the engine, the operations' plans, the published lists of the subscribers, the queries whose answers a node waits for and the periodic jobs, leave the engine for one row of the session's arena. The open lays that row out, hands each table its rows and writes no byte of them; each table's head stays in the engine. Where a build lays no tables in the host's pages the rows stay inside the tables, by the same type. The page the row stands on is the open's lane's to choose. By the sizes of the fields the engine's written part goes from six pages to three; no page was read.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine/table_rows.rs (new), build.rs: one type for a table over lent rows and one for the rows of all four, laid in the arena row "engine rows" (ArenaPart::EngineRows) or inline
+- crates/wz-session-core/src/periodic_jobs.rs, after_answer.rs, crates/wz-capi-coop/src/engine/{answered,plan}.rs, engine/push/published.rs: the tables are made over rows handed to them; the hand-kept arrays of unwritten places and their unsafe reads are gone
+- docs/size/steps/listener-face-at-open.md section 8.15; deploy/size-steps: the row AO-engine-rows with its pending record; the logic census places the new file
+'''
+verification = '''
+- wz-capi-coop at d6c73f9c9fb: the tables, their rows, the arena row and the open's unwritten pages in the paged form, 20 passed; the inline form with listen, group and replay-cache, 67 passed; the memory report's rows, 3 passed; the ticker tests 14 passed at 3c9772df45b
+- wz-session-core with replay-cache, periodic_jobs and after_answer: 21 passed at 0bc4ba9cef6
+- clippy with warnings denied at d6c73f9c9fb, exit 0: wz-capi-coop default, all features and the paged form; wz-session-core default and all features
+- Images at d33b31ef097 against main a3c5f5a8c1c, with the two steps this one stands on: nostd -16, pdef -32, api -136 flash, +0 RAM; ship not measured
+- 18 static gates exit 0 at 3e2bf7d371b; the entity holders' verdict is red as it is on main a3c5f5a8c1c, with the same holders
+'''
+carry = '''
+- The pages of a session after it are not read, nor what the one pointer more costs a published list's reader.
+- The third page of the engine's written part goes when the memory report's copy (672 B) and the heads of the replies held leave it.
+- ended_by, the owners' rows and the assertion of the run's 12,288 B are still owed by AO-engine-tail.
+'''
