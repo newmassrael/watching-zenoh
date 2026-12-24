@@ -15,7 +15,7 @@
 
 #[cfg(feature = "link-event-cause")]
 use core::ffi::c_void;
-use wz_session_core::link::LinkCause;
+use wz_session_core::link::{LinkCause, LinkCauseKind};
 
 #[cfg(feature = "link-event-cause")]
 use crate::closures::zext_loaned_link_event_with_cause_t;
@@ -45,24 +45,25 @@ pub struct zext_link_cause_t {
 /// The kind of a link's cause (`ZEXT_LINK_CAUSE_*`).
 pub type zext_link_cause_kind_t = u8;
 /// No cause told.
-pub const ZEXT_LINK_CAUSE_UNSTATED: zext_link_cause_kind_t = 0;
+pub const ZEXT_LINK_CAUSE_UNSTATED: zext_link_cause_kind_t = LinkCauseKind::Unstated as u8;
 /// The far end refused the connection.
-pub const ZEXT_LINK_CAUSE_REFUSED: zext_link_cause_kind_t = 1;
+pub const ZEXT_LINK_CAUSE_REFUSED: zext_link_cause_kind_t = LinkCauseKind::Refused as u8;
 /// The connection was reset or aborted.
-pub const ZEXT_LINK_CAUSE_RESET: zext_link_cause_kind_t = 2;
+pub const ZEXT_LINK_CAUSE_RESET: zext_link_cause_kind_t = LinkCauseKind::Reset as u8;
 /// The link timed out.
-pub const ZEXT_LINK_CAUSE_TIMEOUT: zext_link_cause_kind_t = 3;
+pub const ZEXT_LINK_CAUSE_TIMEOUT: zext_link_cause_kind_t = LinkCauseKind::Timeout as u8;
 /// The network or the host was not reachable.
-pub const ZEXT_LINK_CAUSE_UNREACHABLE: zext_link_cause_kind_t = 4;
+pub const ZEXT_LINK_CAUSE_UNREACHABLE: zext_link_cause_kind_t = LinkCauseKind::Unreachable as u8;
 /// The peer ended the link in order.
-pub const ZEXT_LINK_CAUSE_CLOSED_BY_PEER: zext_link_cause_kind_t = 5;
+pub const ZEXT_LINK_CAUSE_CLOSED_BY_PEER: zext_link_cause_kind_t =
+    LinkCauseKind::ClosedByPeer as u8;
 /// The session ended the link to tell its peer its declarations again, over the next link: a
 /// change of them the link had no room for was made by a sender that could not wait for it.
-pub const ZEXT_LINK_CAUSE_RESYNC: zext_link_cause_kind_t = 6;
+pub const ZEXT_LINK_CAUSE_RESYNC: zext_link_cause_kind_t = LinkCauseKind::Resync as u8;
 /// The session ended the link in order: it sent its peer its Close first.
-pub const ZEXT_LINK_CAUSE_CLOSED_HERE: zext_link_cause_kind_t = 7;
+pub const ZEXT_LINK_CAUSE_CLOSED_HERE: zext_link_cause_kind_t = LinkCauseKind::ClosedHere as u8;
 /// Another failure; its number says which.
-pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = 255;
+pub const ZEXT_LINK_CAUSE_OTHER: zext_link_cause_kind_t = LinkCauseKind::Other as u8;
 
 impl zext_link_cause_t {
     /// `cause` in a struct of this build's size.

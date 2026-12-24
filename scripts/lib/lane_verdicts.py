@@ -30,7 +30,8 @@ has named yet is not keyed.
 ## The plan
 
 `--plan --workflow <file>` runs as the first job of a run. A unit whose K the manifest holds as a pass
-(and does not distrust) is reused, unless drawn for the audit (`audited`, the nights only). A job
+(and does not distrust) is reused, unless drawn for the audit (`audited`, the nights only) or
+repeated: a night runs every unit with a red on record again at its held key (`suspects`). A job
 runs when a unit of it is not reused; a job another job needs, or one with a static matrix, then runs
 whole (its outputs and its instances are one); a job that runs makes every job it needs run; a job
 with no unit (bookkeeping) runs when it needs nothing or a job it needs runs. A dynamic matrix (one
@@ -510,10 +511,30 @@ class Planned(NamedTuple):
 KeyOf = Callable[[Unit], "tuple[str | None, str | None, str]"]
 
 
+def suspects(manifest: Manifest) -> frozenset[str]:
+    """The units with a red at any key the manifest keeps. One that passes at its key now either was
+    repaired or fails now and then, and no reading of the record tells which: only more runs at one
+    key do (docs/design/flake-zero.md 5.3). Its red leaves by `KEEP_DAYS`, and it with it."""
+    return frozenset(str(e["unit"]) for e in manifest.entries.values()
+                     if e.get("verdict", PASS) == FAIL and e.get("unit"))
+
+
+def runs_at(entry: dict | None) -> dict[str, int]:
+    """How many runs passed and failed at an entry's key; one written before they were counted
+    is the one run it names."""
+    if entry is None:
+        return {PASS: 0, FAIL: 0}
+    kept = entry.get("runs")
+    if kept is None:
+        return {PASS: 0, FAIL: 0, entry.get("verdict", PASS): 1}
+    return {word: int(kept.get(word, 0)) for word in (PASS, FAIL)}
+
+
 def decide(found: list[Unit], key_of: KeyOf, manifest: Manifest, audit_day: str | None,
            observe: bool = False) -> list[Planned]:
     """Each unit's plan: `key_of` gives (digest, key, why it has no key)."""
     out = []
+    again = suspects(manifest) if audit_day is not None else frozenset()
     for unit in found:
         digest, key, why = key_of(unit)
         if key is None:
@@ -525,13 +546,17 @@ def decide(found: list[Unit], key_of: KeyOf, manifest: Manifest, audit_day: str 
             out.append(Planned(unit, digest, key, None, False,
                                "distrusted by an audit" if key in manifest.distrusted
                                else f"flaky at this key: run {red.get('run')} failed and run "
-                                    f"{red['flaky'].get('run')} passed, and a pass after a red is no pass"
+                                    f"{red['flaky'].get('run')} passed ({runs_at(red)[FAIL]} of "
+                                    f"{sum(runs_at(red).values())} runs failed), and neither hides the other"
                                if red and red.get("flaky")
                                else f"red at this key in run {red.get('run')}, and a red is judged again" if red
                                else "no pass at this key"))
         elif audit_day is not None and audited(key, audit_day):
             out.append(Planned(unit, digest, key, None, True, f"drawn for the audit: it runs again beside the pass of "
                                f"run {held.get('run')} at {str(held.get('commit', ''))[:12]}"))
+        elif unit.id in again:
+            out.append(Planned(unit, digest, key, None, True,
+                               f"repeated: a red of it is on record, and {runs_at(held)[PASS]} run(s) passed at this key"))
         elif observe:
             out.append(Planned(unit, digest, key, None, False, f"observed: a pass of run {held.get('run')} at this key"))
         else:
@@ -632,20 +657,27 @@ def enter_verdict(entries: dict[str, dict], key: str, fresh: dict | None) -> dic
     - nothing judged drops a pass held at the key (it was not seen again) and keeps a red;
     - a pass at a key that holds a red does not replace it: the red stays, marked `flaky` with the
       run, attempt and commit that passed, and no plan reuses it;
-    - a red replaces what the key held and keeps the key's `flaky` mark."""
+    - a red replaces what the key held, and a key that held a pass is `flaky` with that pass's run:
+      the same inputs were judged both ways, whichever came last;
+    - each verdict is counted in `runs` (`runs_at`)."""
     held = entries.get(key)
     red = held is not None and held.get("verdict", PASS) == FAIL
     if fresh is None:
         if not red:
             entries.pop(key, None)
         return held
-    if red and fresh.get("verdict") == PASS:
-        flaky = held.get("flaky") or {k: fresh.get(k) for k in ("run", "attempt", "commit", "at")}
-        entries[key] = {**held, "flaky": flaky, "used": fresh.get("used") or held.get("used")}
+    runs = runs_at(held)
+    runs[str(fresh["verdict"])] += 1
+    passed = {k: (fresh if red else held or {}).get(k) for k in ("run", "attempt", "commit", "at")}
+    if red and fresh["verdict"] == PASS:
+        entries[key] = {**held, "flaky": held.get("flaky") or passed, "runs": runs,
+                        "used": fresh.get("used") or held.get("used")}
         return held
-    if red and held.get("flaky") and fresh.get("verdict") == FAIL:
-        fresh = {**fresh, "flaky": held["flaky"]}
-    entries[key] = fresh
+    if held is not None and fresh["verdict"] == FAIL:
+        flaky = held.get("flaky") if red else passed
+        if flaky:
+            fresh = {**fresh, "flaky": flaky}
+    entries[key] = {**fresh, "runs": runs}
     return held
 
 
@@ -696,7 +728,7 @@ def record(manifest: Manifest, plan: dict, steps: dict[tuple[str, str], str | No
             distrusted.add(key)
             reds.append(f"audit red: {u['id']} failed in run {run} at {commit[:12]} under the key {key[:12]} that "
                         f"run {held.get('run')} at {str(held.get('commit', ''))[:12]} passed: its declaration leaves "
-                        "out something it reads")
+                        "out something it reads, or it is flaky")
     horizon = now - dt.timedelta(days=KEEP_DAYS)
     entries = {k: v for k, v in entries.items() if _stamp_time(v.get("used") or v.get("at")) >= horizon}
     since = now - dt.timedelta(days=RECORD_DAYS + 1)
@@ -1065,7 +1097,7 @@ def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, r
                                                "matrices": json.dumps(matrices)})
     reused = [p for p in planned if p.reused]
     head = (f"lane-verdicts: {workflow} at {commit[:12]}: {len(planned)} unit(s), {sum(1 for p in planned if p.key)} "
-            f"keyed, {len(reused)} reused, {sum(1 for p in planned if p.audit)} drawn for the audit; "
+            f"keyed, {len(reused)} reused, {sum(1 for p in planned if p.audit)} run again at a held key; "
             f"{len(jobs)} of {len(every)} job(s) run; the plan took {spent:.1f} s")
     lines = [head] if not failed else [f"lane-verdicts: the plan failed ({failed}): every job runs", head]
     lines.append(f"lane-verdicts: seconds by phase: {phases or 'none'}")
@@ -1079,7 +1111,7 @@ def cmd_plan(workflow: str, out: Path, manifest_path: str | None, audit: bool, r
     table = ["", "| unit | reused from run | at commit |", "|---|---|---|"]
     table += [f"| {p.unit.id} | {p.reused.get('run')} | {str(p.reused.get('commit', ''))[:12]} |"
               for p in reused if p.reused] or ["| none | | |"]
-    table += ["", "Units a pass is held for that run again, drawn for the audit:"] + \
+    table += ["", "Units a pass is held for that run again, drawn for the audit or repeated:"] + \
         ([f"- {p.unit.id}: {p.why}" for p in planned if p.audit] or ["- none"])
     table += ["", f"Jobs that do not run: {', '.join(j for j in every if j not in jobs) or 'none'}"]
     table += ["", "Units with no key, which always run:"] + [f"- {n} x {w}" for w, n in sorted(why.items())]
@@ -2865,6 +2897,36 @@ def selftest() -> int:
           and after.pass_of(keys["a/X"]) is None and after.entries[keys["a/X"]]["verdict"] == FAIL, reds)
     again, reds2 = record(after, apd, {("Job A", "Layer X"): "failure"}, {"Job A": "failure"}, "11", 1, now, same)
     check("a red after a red is no audit red: only a pass held at the key is contradicted", not reds2, reds2)
+    # Red if a red over a pass forgets the pass, so a key judged both ways reads as a plain red.
+    check("a red at a key that held a pass is flaky, with the pass's run, and both runs are counted",
+          after.entries[keys["a/X"]].get("flaky", {}).get("run") == "7"
+          and runs_at(after.entries[keys["a/X"]]) == {PASS: 1, FAIL: 1}
+          and again.entries[keys["a/X"]].get("flaky", {}).get("run") == "7"
+          and runs_at(again.entries[keys["a/X"]]) == {PASS: 1, FAIL: 2}, again.entries[keys["a/X"]])
+    first_red, _ = record(Manifest({}, frozenset()), apd, {("Job A", "Layer X"): "failure"}, {"Job A": "failure"},
+                          "10", 1, now, same)
+    check("a red at a key that held nothing is a red and no flake",
+          "flaky" not in first_red.entries[keys["a/X"]]
+          and runs_at(first_red.entries[keys["a/X"]]) == {PASS: 0, FAIL: 1}, first_red.entries)
+    twice, _ = record(everything, apd, {("Job A", "Layer X"): "success"}, {"Job A": "success"}, "10", 1, now, same)
+    check("a pass at a key that held one adds to its count, one written uncounted being one run",
+          runs_at(twice.entries[keys["a/X"]]) == {PASS: 2, FAIL: 0} and "flaky" not in twice.entries[keys["a/X"]],
+          twice.entries[keys["a/X"]])
+    # A unit red at another key and passing at this one: repaired, or failing now and then.
+    calm = next(f"2026-{m:02d}-{d:02d}" for m in range(1, 13) for d in range(1, 29)
+                if not any(audited(k, f"2026-{m:02d}-{d:02d}") for k in (keys["a/X"], keys["c/C"])))
+    moved = Manifest({**everything.entries, "f" * 64: {**held, "unit": "a/X", "verdict": FAIL}}, frozenset())
+
+    def planned_on(manifest: Manifest, day: str | None, unit_id: str) -> Planned:
+        return next(p for p in decide(found, key_of, manifest, day) if p.unit.id == unit_id)
+
+    # Red if a suspect waits for the draw, if a push repeats it, or if a night repeats every unit.
+    check("a night the draw passes over runs a unit with a red on record again, and says its count",
+          planned_on(moved, calm, "a/X").audit and planned_on(moved, calm, "a/X").reused is None
+          and "1 run(s) passed at this key" in planned_on(moved, calm, "a/X").why, planned_on(moved, calm, "a/X"))
+    check("no push repeats it, and no night repeats a unit with no red on record",
+          planned_on(moved, None, "a/X").reused is not None and planned_on(moved, calm, "c/C").reused is not None
+          and planned_on(everything, calm, "a/X").reused is not None)
     # A pass after a red at one key is a flake, never a pass a plan reuses (red-lifecycle.md 8).
     win = keys["w/windows-latest/windows"]
     rpd = plan_doc(red_plan, "x.yml", "12", "d" * 40, {}, uses, night, [], {})
@@ -2890,6 +2952,10 @@ def selftest() -> int:
     # Red if a cancelled run forgets the red, so the pass after it reads as a first pass.
     check("a unit cancelled at a key that held a red keeps the red",
           cut.entries.get(win, {}).get("verdict") == FAIL and cut.entries[win]["run"] == "9", cut.entries.get(win))
+    check("a flaky key's plan says how many of its runs failed",
+          "1 of 2 runs failed" in planned_on(retried, None, "w/windows-latest/windows").why
+          and "2 of 3 runs failed" in planned_on(refailed, None, "w/windows-latest/windows").why,
+          planned_on(refailed, None, "w/windows-latest/windows").why)
     check("the manifest reads back a flaky entry", Manifest.read(retried.text()) == retried)
     finished = [{"id": 5, "status": "completed", "head_branch": "main", "event": "push", "run_attempt": 1,
                  "updated_at": "2026-12-09T03:00:00Z", "head_repository": {"full_name": "o/r"}},

@@ -1,0 +1,41 @@
+title = "each endpoint of an open read once, and handed to the program as written"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.1"
+status = "branch"
+branch = "open-ce-1223"
+change = "I2b10c3b8719486f44db14110b1f8ef0f3b9daa68"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Steps C and E of RL-10's open call, in one change: ReadEndpoints holds the text and the scheme of
+# each row the open takes, and the group's choice, the judgement, the TLS material, the device door
+# and the engine's open source read it. A program's link is opened by the config's own text.
+# The open call's instructions, measured at 783cb3c1e25 by the measuring session, sessions 1 and 2:
+# main bd71270436 69,861 and 69,304, RL-10 68,640 and 68,017, this 59,549 and 60,701; so 9,091 and
+# 7,316 are this step's, estimated 7,300. Its bytes are judged with the whole of 7.3.1.
+# The payback of the stack, dce3e5248b7 and 5448e753ba3: a RowText is its text alone, 16 B, its
+# scheme and whether its text is made told by the text; ReadEndpoints is filled where the caller
+# holds it. Its images at f5ce91e428b, before it was laid on this line, against main 4b5e47a8740:
+# nostd +496, pdef +480, api +416, RAM +0; api's 416 stay owed.
+# Measured at 4a1f8cbe8fb against main 4b5e47a8740 by the measuring session, with what the branch
+# carries beside this step (the RL steps, ST-8's): the one-session stack 6,440 -> 6,000 B, under the
+# reference's 6,624, and two sessions' 9,176 -> 9,240, whose 64 are of the RL steps. The open call's
+# instructions 68,685 -> 59,573 (session 1) and 66,090 -> 60,756 (session 2), the reference's 41,588:
+# 19,168 over in session 2. The wait for the link 199,193 and 136,780, the reference's 102,517: 34,263
+# over in session 2. Opening again, session 2: 3,485,129 -> 1,339,174.
+# What the payback paid: the one-session stack 6,488 -> 6,880 B, over the reference's 6,624
+# (two sessions 9,768, under its 9,776). Read in the nostd image: a RowText is 24 B where the view
+# was a &str of 16, and the row listened on stands beside them, in place_session's frame (920 ->
+# 1,016), read_open's (232 -> 360) and ReadEndpoints::of's own (392). Also owed before RL-10 is
+# complete: receive +33, query +72 and declare +46 instructions, no cause read yet.
+# The whole branch (RL-3 step 1, RL-6 to 4b, RL-10 step 1, RL-12a and this) at 19e4df1ac6f against
+# its merge base bd71270436: nostd +928 (text +800, rodata +144, data.rel.ro -16), pdef +472, api
+# +552, RAM +0 in all three. By symbol this step grows the open's bodies: nostd ReadEndpoints::of
+# +442, checked_view +277, place_session +266 and OpenEndpoints::walk +164, against checked -332,
+# read_open -128, write_made -51 and judge -40.
+deletes = [
+    "dialled_endpoints, listened_endpoint, is_listened_group, is_unpinned_group_endpoint",
+    "tls_config's dial_rows and the device door's own reading of each locator",
+    "open_source's row_text_of",
+    "app_link's begin_at: the address read to an IpLocator and written back",
+]
