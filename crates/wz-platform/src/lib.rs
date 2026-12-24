@@ -12,6 +12,8 @@
 //!   (`os::ThreadSet`), marked without thread-local storage.
 //! - `file`: a file of the host read whole into the heap, a full heap answered, through the host's
 //!   own calls.
+//! - `host_load`: how busy the host's CPUs are and how many threads the process runs, as the host
+//!   says it (`std`).
 //! - [`tls_material`]: the TLS material an open carries, resolved to PEM bytes, which both engines
 //!   build their channels from.
 //! - [`caller_span`]: the tracing span of the code that opens or closes a session, carried across
@@ -43,7 +45,10 @@ extern crate alloc;
 pub mod caller_span;
 #[cfg(all(any(unix, windows), any(feature = "std", feature = "os-sys")))]
 pub mod file;
+#[cfg(feature = "std")]
+pub mod host_load;
 pub mod os;
+pub mod secret_bytes;
 pub mod sync;
 pub mod tls_material;
 

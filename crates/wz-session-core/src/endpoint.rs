@@ -24,10 +24,10 @@ use crate::text_out::{socket_addr_text, PieceOut, SOCKET_ADDR_TEXT_LEN};
 /// the scheme is that build's reader's to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scheme {
-    /// No scheme: no `/` comes before the text's first `#`, or nothing before the first `/`.
+    /// No scheme: the text holds no `/`, or opens with it.
     Unnamed,
     /// A scheme no link of wz or zenoh-pico is named by, among them the text before a `/` that
-    /// only the metadata holds, which zenoh-pico reads as the scheme too.
+    /// only the metadata or the config holds, which zenoh-pico reads as the scheme too.
     Other,
     /// `tcp/`.
     Tcp,
@@ -184,8 +184,8 @@ pub struct EndpointView<'a> {
     /// the locator it opens.
     pub locator: &'a str,
     /// The locator's scheme, the text before its first `/`; where the locator holds none, a `/`
-    /// in the metadata makes the text before it a scheme no link is named by, as zenoh-pico reads
-    /// the scheme before the first `/` of the text ahead of its config.
+    /// in the metadata or the config makes the text before it a scheme no link is named by, as
+    /// zenoh-pico reads the scheme before the first `/` of the text.
     pub scheme: Scheme,
     /// The locator after its first `/`; the whole locator when it names no scheme.
     pub address: &'a str,
@@ -272,7 +272,7 @@ pub fn read_endpoint(endpoint: &str) -> EndpointView<'_> {
     let (locator, metadata, config, tail) = split_tail(endpoint);
     let (scheme, address) = match split_once_byte(locator, b'/') {
         Some((name, address)) => (Scheme::named(name), address),
-        None if metadata.bytes().any(|byte| byte == b'/') => (Scheme::Other, locator),
+        None if endpoint.bytes().any(|byte| byte == b'/') => (Scheme::Other, locator),
         None => (Scheme::Unnamed, locator),
     };
     EndpointView {
@@ -392,9 +392,73 @@ impl EndpointText<'_> {
     }
 }
 
+/// The keys of an endpoint's config whose value is a secret: a private key's PEM, as text or in
+/// base64, and a pre-shared key. The keys that name a private key's file hold a path, which is not
+/// one.
+pub const SECRET_CONFIG_KEYS: [&str; 5] = [
+    "listen_private_key_raw",
+    "listen_private_key_base64",
+    "connect_private_key_raw",
+    "connect_private_key_base64",
+    "psk",
+];
+
+/// An endpoint's text as a log line, an error or a `Debug` form shows it: as it is written, with
+/// the value of each of [`SECRET_CONFIG_KEYS`] replaced by its length in bytes. A key is looked for
+/// after any of the text's separators and not after its `#` alone, since the texts most often
+/// shown are the ones no reader could cut.
+#[derive(Clone, Copy)]
+pub struct ShownEndpoint<'a>(pub &'a str);
+
+impl core::fmt::Display for ShownEndpoint<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut rest = self.0;
+        loop {
+            let secret = rest
+                .split_once('=')
+                .filter(|(name, _)| SECRET_CONFIG_KEYS.contains(&name.trim()));
+            if let Some((name, value)) = secret {
+                let len = value.find(';').unwrap_or(value.len());
+                write!(f, "{name}=<{len} bytes>")?;
+                rest = &value[len..];
+            }
+            let Some(at) = rest.find(['?', '#', ';']) else {
+                return f.write_str(rest);
+            };
+            let (shown, after) = rest.split_at(at.saturating_add(1));
+            f.write_str(shown)?;
+            rest = after;
+        }
+    }
+}
+
+/// Quoted and escaped as a `str`'s `Debug` is.
+impl core::fmt::Debug for ShownEndpoint<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        use core::fmt::Write as _;
+
+        struct Escaped<'a, 'f>(&'a mut core::fmt::Formatter<'f>);
+        impl core::fmt::Write for Escaped<'_, '_> {
+            fn write_str(&mut self, text: &str) -> core::fmt::Result {
+                text.chars().try_for_each(|c| match c {
+                    '\'' => self.0.write_char(c),
+                    c => write!(self.0, "{}", c.escape_debug()),
+                })
+            }
+        }
+
+        f.write_char('"')?;
+        write!(Escaped(f), "{self}")?;
+        f.write_char('"')
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme};
+    use super::{
+        read_endpoint, AddressText, ConfigText, EndpointText, EndpointView, Scheme, ShownEndpoint,
+        SECRET_CONFIG_KEYS,
+    };
     use crate::locator_grammar::split_locator_parts;
     use crate::locator_grammar::{read_link_config, LinkConfigRead, LinkKey, LinkKeys, PairRule};
     use crate::text_out::{FixedText, Overflow, SliceText};
@@ -646,15 +710,16 @@ mod tests {
                 "bt/00:11#x=1",
                 view("bt/00:11", Scheme::Other, "00:11", "", "x=1", true),
             ),
-            // A `/` in the metadata alone makes the text before it a scheme no link has; one in
-            // the config names none.
+            // A `/` past the locator makes the text before it a scheme no link has, as pico cuts
+            // the scheme at the text's first `/` (`vendor/zenoh-pico/src/link/endpoint.c` @
+            // `static z_result_t _z_locator_protocol_from_string(`).
             (
                 "tcp?a/b",
                 view("tcp", Scheme::Other, "tcp", "a/b", "", true),
             ),
             (
                 "tcp#a/b",
-                view("tcp", Scheme::Unnamed, "tcp", "", "a/b", true),
+                view("tcp", Scheme::Other, "tcp", "", "a/b", true),
             ),
             ("/x", view("/x", Scheme::Unnamed, "x", "", "", false)),
             (
@@ -945,6 +1010,59 @@ mod tests {
         assert_eq!(write("#", "tout=10"), "udp/224.0.0.224:7447#tout=10");
         assert_eq!(write("#", "x=1"), "udp/224.0.0.224:7447");
         assert_eq!(write("#", ""), "udp/224.0.0.224:7447");
+    }
+
+    /// Each secret key's value is shown by its length alone, wherever in the text the key stands,
+    /// and what follows it is shown. Turned red by a key left out of [`SECRET_CONFIG_KEYS`], or by
+    /// a walk that looks for a key after the `#` alone.
+    #[test]
+    fn a_shown_endpoint_holds_no_secret() {
+        for key in SECRET_CONFIG_KEYS {
+            for (before, after) in [
+                ("tls/h:7447#", ""),
+                ("tls/h:7447#", ";iface=lo"),
+                ("tls/h:7447#iface=lo;", ";tout=5"),
+                ("tls/h:7447?rel=1#", ""),
+                ("tls/h:7447?", "#iface=lo"),
+                ("tls;", ""),
+                ("", ""),
+            ] {
+                // A separator of another span inside the value is the value's.
+                let text = alloc::format!("{before}{key}=SEC#R?ET={after}");
+                let value = if after.starts_with('#') {
+                    "SEC#R?ET=#iface=lo"
+                } else {
+                    "SEC#R?ET="
+                };
+                let kept = if after.starts_with('#') { "" } else { after };
+                let shown = alloc::format!("{before}{key}=<{} bytes>{kept}", value.len());
+                assert_eq!(alloc::format!("{}", ShownEndpoint(&text)), shown);
+                assert_eq!(
+                    alloc::format!("{:?}", ShownEndpoint(&text)),
+                    alloc::format!("{shown:?}")
+                );
+            }
+        }
+    }
+
+    /// A text with no secret is shown as it is written, a private key's file among them, and its
+    /// `Debug` is the text's own.
+    #[test]
+    fn a_shown_endpoint_with_no_secret_is_the_text() {
+        for text in [
+            "",
+            "tcp/127.0.0.1:7447",
+            "no-slash",
+            "udp/224.0.0.224:7447?rel=0;prio=1-3#iface=lo;join=239.0.0.1",
+            "tls/h:7447#listen_private_key_file=/k.pem;psk_identity=node;connect_private_key=/c",
+            "a=b;;?#\"'\\\n\u{e9}",
+        ] {
+            assert_eq!(alloc::format!("{}", ShownEndpoint(text)), text);
+            assert_eq!(
+                alloc::format!("{:?}", ShownEndpoint(text)),
+                alloc::format!("{text:?}")
+            );
+        }
     }
 
     /// A socket's address is written after its scheme as `Display` writes it, an IPv6 one with

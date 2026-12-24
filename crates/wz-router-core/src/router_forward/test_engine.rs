@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::host_router::{HostDial, HostRouter, HostSide};
 use crate::router_engine::RouterEngine;
-use crate::router_inbound::RouterInbound;
+use crate::router_inbound::{FaceGate, RouterInbound};
 use crate::router_locks::LockCell;
 use crate::session_face::SessionFace;
 use crate::tables_hold::TablesHold;
@@ -39,9 +39,6 @@ impl HostSide for TestHost {
     type OffloadRefused = io::Error;
     #[cfg(feature = "router-multicast-faces")]
     type GroupTx = std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
-
-    // No bound of its own, as a host engine stages what its configuration says.
-    const REASSEMBLY_CHAIN_CAP: usize = usize::MAX;
 
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), io::Error> {
         std::thread::Builder::new()
@@ -136,7 +133,7 @@ pub(crate) trait SessionFaces {
     /// The router's periodic work.
     fn tick(&self);
     /// The wake face `id`'s read waits on, while it is held.
-    fn read_gate(&self, id: FaceId) -> Option<Arc<<Self::Engine as RouterEngine>::Wake>>;
+    fn read_gate(&self, id: FaceId) -> Option<FaceGate<<Self::Engine as RouterEngine>::Wake>>;
     /// What wakes the engine's loop.
     fn wake_signal(&self) -> Option<Arc<<Self::Engine as RouterEngine>::Wake>>;
     /// The engine's loop was woken.
@@ -214,7 +211,7 @@ where
         RouterInbound::tick(self);
     }
 
-    fn read_gate(&self, id: FaceId) -> Option<Arc<L::Wake>> {
+    fn read_gate(&self, id: FaceId) -> Option<FaceGate<L::Wake>> {
         RouterInbound::read_gate(self, id)
     }
 

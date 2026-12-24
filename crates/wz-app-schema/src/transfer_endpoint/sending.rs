@@ -37,7 +37,10 @@ pub struct ReceiverSlot {
     /// The message, by its place.
     message: usize,
     number: u64,
-    node: Node,
+    /// The node it is at, when that is known.
+    node: Option<Node>,
+    /// Whether its node is the one that answers first.
+    learns: bool,
     peer: Peer,
     /// What its machine asked for and is not done.
     owed: Duties,
@@ -70,7 +73,7 @@ impl<'w> MessageSlot<'w> {
 
     /// Let its numbers be those of a message of `class` to `receiver`, and answer its node.
     #[inline]
-    pub(super) fn say(&mut self, receiver: &ReceiverSlot, class: Class) -> Node {
+    pub(super) fn say(&mut self, receiver: &ReceiverSlot, class: Class) -> Option<Node> {
         let moved = match class {
             Class::End => self.whole.len(),
             _ => self.offset,
@@ -108,8 +111,13 @@ impl ReceiverSlot {
 
     /// The node what it is told is put to.
     #[inline]
-    pub(super) fn node(&self) -> Node {
+    pub(super) fn node(&self) -> Option<Node> {
         self.node
+    }
+
+    /// Whether `from` is another node than its own, where its own is the one that answered first.
+    fn is_another_s(&self, from: Option<Node>) -> bool {
+        self.learns && from.is_some() && self.node.is_some() && from != self.node
     }
 
     /// The class of message it is owed.
@@ -231,6 +239,10 @@ impl<'w> Endpoint<'_, 'w> {
         if to.iter().enumerate().any(twice) {
             return Err(SendRefused::SameReceiver);
         }
+        let puts_to_nodes = self.puts_to_nodes();
+        if puts_to_nodes && !self.learns_nodes() && to.iter().any(|one| one.node.is_none()) {
+            return Err(SendRefused::Node);
+        }
         let free = self.receivers.iter().filter(|slot| slot.is_none()).count();
         // With no id, two transfers are told apart by what every message states of them.
         let plan = &self.plan;
@@ -275,6 +287,7 @@ impl<'w> Endpoint<'_, 'w> {
                 message: at,
                 number: one.number,
                 node: one.node,
+                learns: puts_to_nodes && one.node.is_none(),
                 peer,
                 owed,
                 due: None,
@@ -321,6 +334,19 @@ impl<'w> Endpoint<'_, 'w> {
     pub(super) fn cancel_at(&mut self, at: usize) {
         self.drive_all(at, PeerEvent::MessageCancelled);
         self.review(at);
+    }
+
+    /// Whether the protocol puts the messages of a class to one node.
+    fn puts_to_nodes(&self) -> bool {
+        let mut rows = self.plan.classes.iter().flatten();
+        rows.any(|row| row.to == To::Node)
+    }
+
+    /// Whether an answer to an offer put to the key says at which node a receiver is, before
+    /// anything is put to it there.
+    fn learns_nodes(&self) -> bool {
+        let offer = self.plan.class(Class::Offer);
+        offer.is_some_and(|row| row.to == To::Key) && self.plan.class(Class::Answer).is_some()
     }
 
     /// Whether every number of the message at `at` fits its place, the last piece's among them.
@@ -835,7 +861,7 @@ impl<'w> Endpoint<'_, 'w> {
             let Some(receiver) = self.receivers.held(of) else {
                 continue;
             };
-            if receiver.node != node || receiver.peer.is_over() {
+            if receiver.node != Some(node) || receiver.peer.is_over() {
                 continue;
             }
             let at = receiver.message;
@@ -866,7 +892,16 @@ impl<'w> Endpoint<'_, 'w> {
         let by = said_by(message);
         let sent = self.sent_as(message);
         let of = sent.and_then(|at| self.receiver_called(at, by));
-        let receiver = of.and_then(|of| Some((of, self.receivers.held_mut(of)?)));
+        let mut receiver = of.and_then(|of| Some((of, self.receivers.held_mut(of)?)));
+        if let Some((_, receiver)) = &mut receiver {
+            if receiver.is_another_s(heard.from) {
+                self.other_answers = self.other_answers.saturating_add(1);
+                return true;
+            }
+            if receiver.learns && message.class == Class::Answer && !receiver.peer.is_over() {
+                receiver.node = receiver.node.or(heard.from);
+            }
+        }
         let result = message.role(Role::Result);
         let named = result.and_then(|value| self.plan.result_of(value));
         let said = Answered::by(message.class, result.is_some(), named);
@@ -874,7 +909,9 @@ impl<'w> Endpoint<'_, 'w> {
         let state = receiver.as_ref().map(|(_, receiver)| receiver.peer.state());
         // It took a transfer that has moved on without it.
         if message.class == Class::Answer && state.is_none_or(has_moved_on) {
-            let node = heard.from.or(receiver.map(|(_, receiver)| receiver.node));
+            let node = heard
+                .from
+                .or(receiver.and_then(|(_, receiver)| receiver.node));
             if accepted && (sent.is_some() || message.role(Role::Sender).is_some()) {
                 self.turn_away(message, node, sent.is_some());
             }
@@ -884,12 +921,15 @@ impl<'w> Endpoint<'_, 'w> {
             return false;
         };
         let (at, number) = (receiver.message, receiver.number);
-        let node = heard.from.unwrap_or(receiver.node);
+        let node = heard.from.or(receiver.node);
         let event = match (message.class, receiver.peer.state()) {
             (Class::Answer, PeerState::Offering) => {
                 receiver.result = result;
                 receiver.answer = named;
-                if accepted {
+                if accepted && receiver.learns && receiver.node.is_none() {
+                    // Its caller could not say which node it is, so nothing can be put to it.
+                    PeerEvent::PeerGone
+                } else if accepted {
                     receiver.piece = message.role(Role::PieceBytes).filter(|bytes| *bytes != 0);
                     PeerEvent::AnswerAccepted
                 } else if said == Some(Answered::Busy) && receiver.busy < self.options.busy_retries
@@ -926,7 +966,7 @@ impl<'w> Endpoint<'_, 'w> {
         }
         if event == PeerEvent::PeerAborted {
             let says = Says::Accepted;
-            self.say_as_sender(message, Class::AbortAnswer, number, Some(node), says);
+            self.say_as_sender(message, Class::AbortAnswer, number, node, says);
         }
         self.review(at);
         true

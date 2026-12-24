@@ -161,7 +161,7 @@ fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
     {
         let policy = &plan.session_policy;
         Ok(crate::DialFrom::LookedUp(crate::look_up::LookAsk {
-            port: &crate::scout::HOST_LOOKUP,
+            port: crate::scout::HOST_LOOKUP,
             // Each Scout names no asker, as zenoh's client's do.
             scout: wz_capi_port::ScoutAsk::under(
                 (scouting.group, scouting.port),
@@ -905,7 +905,7 @@ mod tests {
             dial_role::<CoopBuild>(mode),
             StatedEndpoints {
                 connect: connect.iter().map(|e| String::from(*e)).collect(),
-                listen: Vec::new(),
+                listen: Default::default(),
             },
             Some(document),
             Original::ZenohC,
@@ -1429,8 +1429,8 @@ mod tests {
             let plan = OpenPlan::resolve::<CoopBuild>(
                 dial_role::<CoopBuild>(Some("peer")),
                 StatedEndpoints {
-                    connect: Vec::new(),
-                    listen: vec![String::from(listen)],
+                    connect: Default::default(),
+                    listen: vec![String::from(listen)].into(),
                 },
                 Some(r#"{ mode: "peer" }"#),
                 Original::ZenohC,
@@ -1763,7 +1763,7 @@ mod tests {
             let crate::DialFrom::LookedUp(ask) = &once.dial_from else {
                 panic!("a client with nothing to dial looks its node up");
             };
-            assert!(core::ptr::eq(ask.port, &crate::scout::HOST_LOOKUP));
+            assert!(ask.port.is(crate::scout::HOST_LOOKUP));
             assert!(
                 ask.asks_again,
                 "zenoh's lookup asks again within its budget"

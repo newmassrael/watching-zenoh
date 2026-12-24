@@ -42,8 +42,8 @@ to, and it is still tied to the tokio engine in these places, each read from the
    `deadline_revised` answer `Arc<tokio::sync::Notify>`, `router_forward.rs:16192`, `:16199`). What
    it carries is otherwise neutral: the records come as the session core's `IterationEvent`
    (`wz-session-core/src/driver_loop.rs:386`).
-2. **The wakers are `tokio::sync::Notify`.** A face's gate (`FaceRuntime::gate_wake`,
-   `router_forward/face_runtime.rs`) and the egress loop's wake (`router_forward/egress.rs:460`, `:481`,
+2. **The wakers are `tokio::sync::Notify`.** A face's gate (`FaceMarks::gate`,
+   `router_forward/face_marks.rs`) and the egress loop's wake (`router_forward/egress.rs:460`, `:481`,
    `:1253`, `:1285`).
 3. **The egress offload is a tokio task or a thread.** A chain of fragments to a slow face is sent off
    the routing thread by `spawn_blocking` on the current runtime or a `std::thread`
@@ -60,7 +60,7 @@ to, and it is still tied to the tokio engine in these places, each read from the
    `PlainRwLock` read by every forwarding thread at once, `route_cache.rs:177`; `at`, a `PlainMutex`,
    `:437`), and `linkstate_routes` computes through it, so neither is free of the engine's locks. Of the engine: `accept_loop` (`FaceId`, `SessionAuth`,
    `DialIntentReceiver`), `multicast_pipeline` (the group's transmit producer, `:2061`, `:4815`),
-   `link_registry`, `session_lifecycle_open::NodeLocators`, `reassembly::REASSEMBLY_CHAIN_CAP`.
+   `link_registry`, `session_lifecycle_open::NodeLocators`.
 7. **The admin rows** are the forwarder's: `admin_sessions` (`:2289`, `:5916`), `admin_subscribers`
    (`:12916`), `admin_queryables` (`:12923`) and the views beside them (`RouterSessionsView`,
    `RouterDeclarationsView`, `RouterSessionDirectory`). They read the tables and name no engine, but

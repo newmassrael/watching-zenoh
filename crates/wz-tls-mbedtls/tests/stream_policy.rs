@@ -646,3 +646,39 @@ fn a_dial_that_cannot_accept_does_not_take_the_port() {
         Err(LinkOpenError::Unsupported)
     ));
 }
+
+/// A counted identity is held by the policy that presents it and by each session of that policy,
+/// and ends with the last of them: a session under way holds it once the policy is gone, and
+/// nothing holds it after that session. A dial that presents no chain holds none. Turned red by a
+/// session that takes no count of the identity it reads (`MbedChannel`), which would read it once
+/// it is freed, or one that keeps it.
+#[cfg(feature = "host-lock")]
+#[test]
+fn a_counted_identity_ends_with_the_last_session_that_presents_it() {
+    use wz_runtime_coop::tls_stream::{ChannelPolicy, Role};
+    use wz_tls_mbedtls::stream::{MbedPolicy, Shared};
+
+    let _library = library();
+    let authority = Authority::new();
+    let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
+    let identity: Shared<Identity> = Arc::new(server.identity());
+    let held = Arc::downgrade(&identity);
+    let policy = MbedPolicy::chain_counted(ChainTrust {
+        identity: Some(identity),
+        roots: Some(roots(&authority)),
+        mutual: false,
+        verify_name: false,
+    });
+    let Ok(client) = policy.open(Role::Client, None) else {
+        panic!("a client session")
+    };
+    assert_eq!(held.strong_count(), 1, "one-way: the client presents none");
+    let Ok(session) = policy.open(Role::Server, None) else {
+        panic!("a server session")
+    };
+    drop(policy);
+    assert_eq!(held.strong_count(), 1, "held by the session under way");
+    drop(session);
+    assert!(held.upgrade().is_none(), "gone with the last session");
+    drop(client);
+}

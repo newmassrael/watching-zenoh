@@ -673,6 +673,12 @@ link-history-gate = [
     "wz-session-core/link-history-gate",
     "wz-capi-port/link-history-gate",
 ]
+# `replay-cache`: what the replay cache of a message asks of the engine: what the program runs once an
+# answer's Final left (`wz_capi_port::SessionApi::after_answer`), and the declaration of one entity
+# told each link ahead of the turns of the link's replay, so what is asked of the peer next is asked
+# of one that holds it (`wz_capi_port::SessionApi::tell_entity_ahead`). Without it the engine keeps
+# no byte of either. Off by default, as zenoh-pico has no replay cache.
+replay-cache = ["query", "queryable", "wz-session-core/replay-cache", "wz-capi-port/replay-cache"]
 
 # `entity-change`: a standing subscriber's origin and a queryable's completeness and origin, read
 # and changed in place (`wz_capi_port::SessionApi::entity_settings`,
@@ -1965,6 +1971,8 @@ tracing = "0.1.41"
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
 # a face's peer declared it, and what a test's stand-in peer sends.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
+# The seeds the simulated world of the tests runs under (`tests::sim`).
+wz-host-test-support = { path = "../wz-host-test-support" }
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"
 # The network a group test enters for itself (`enter_network`): the host's group tests
@@ -2050,6 +2058,7 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 listen-set = "use: A program bounds the handshakes of one address its session listens on apart from those of its other addresses."
+replay-cache = "use: A subscriber that arrives late is given what a publisher last sent, and what the publisher sends while it answers comes behind that answer."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
