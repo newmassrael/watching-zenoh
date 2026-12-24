@@ -15594,7 +15594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 local: &state.engine.local,
                 entropy: &mut state.engine.entropy,
                 clock: &state.engine.session_time,
-                timeouts: state.engine.config.timeouts,
+                timeouts: &state.engine.config.timeouts,
             },
             (
                 PumpPlace {

@@ -4535,7 +4535,14 @@ impl<
     /// ([`MaybeUninit::write`]); one that lends back anything else has written no Router, and no
     /// record is made: `None`, with what it was to be made of dropped. `place` is overwritten
     /// without dropping what it held. The iteration cap of `fields` is a loop's, and not read.
+    ///
+    /// What a driver that holds the record in a row of its own and steps it itself makes it with
+    /// ([`Self::service_due`], [`Self::take_input_now`]): it holds no runtime, and drops the
+    /// record in its place once no step of it is under way.
+    // Always inlined: what the record is made of is written in it from where the caller made it,
+    // and lies whole in no frame on the way.
     #[cfg(feature = "reassembly")]
+    #[inline(always)]
     pub fn with_router_in(
         place: &mut MaybeUninit<Self>,
         fields: PumpFields<C, L, D, K>,
@@ -4584,7 +4591,10 @@ impl<
             LinkSession::init_in(
                 &mut *core::ptr::addr_of_mut!((*at).session)
                     .cast::<MaybeUninit<LinkSession<C, L, D, K>>>(),
-                fields,
+                fields.link,
+                fields.actions,
+                fields.entropy,
+                fields.config.role,
             );
         }
     }
@@ -4668,26 +4678,21 @@ impl<
     /// Build the session IN `place` and lend it: the engine is made in its field and
     /// initialised there, and every other field is written where it lies, so no copy of the
     /// session or of its machine is ever on the stack. `place` is overwritten without dropping
-    /// what it held. The handshake bounds of `fields` are the transport's, which its owner built
-    /// with them, and its iteration cap a loop's: neither is read here.
+    /// what it held. It is handed the session's own parts alone: the handshake bounds of a pump's
+    /// config are the transport's, which its owner built with them, and its iteration cap a loop's.
     ///
     /// Never inlined, for the stack: the engine's initial transition runs in here, and what
     /// the machine calls beneath (the transition sets, the actions, the hash of the initial
     /// sequence number) is on the stack for as long as it runs. Inlined into the caller of a
     /// slot, that caller's frame would be under all of it.
     #[inline(never)]
-    pub fn init_in(place: &mut MaybeUninit<Self>, fields: PumpFields<C, L, D, K>) -> &mut Self {
-        let PumpFields {
-            link,
-            actions,
-            entropy,
-            config,
-        } = fields;
-        let SessionDriveConfig {
-            timeouts: _,
-            role,
-            max_iters: _,
-        } = config;
+    pub fn init_in(
+        place: &mut MaybeUninit<Self>,
+        link: L,
+        actions: SessionHandle<C, D, K>,
+        entropy: EntropyOf<C, D, K>,
+        role: SessionRole,
+    ) -> &mut Self {
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a `Self` (it is `place`), each field is written
         // exactly once below through its own address, and the engine is used only after its
@@ -5327,33 +5332,6 @@ where
         core::ptr::addr_of_mut!((*at)._pinned).write(core::marker::PhantomPinned);
         Ok(task.start_in())
     }
-}
-
-/// [`spawn_session_with_router`] with no task and no loop: the record of the session's link
-/// built in `place`, its Router written by `make_router` in the transport's own field, for a
-/// driver that holds the record in a row of its own and steps it itself
-/// ([`LinkRecord::service_due`], [`LinkRecord::take_input_now`]), so it holds no runtime. The
-/// place is the caller's (a field of the session's region, or a span of its arena), and the caller
-/// drops the record in it once no step of it is under way. `None` when the maker did not build
-/// the Router in its place, with what the record was to be made of dropped.
-/// Out of line, as the task's future is: the record is built in its place, apart from the
-/// caller's frame.
-#[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
-#[inline(never)]
-pub fn place_record_with_router<C, L, R, M, K, D>(
-    place: &mut MaybeUninit<LinkRecord<C, L, D, R, K>>,
-    fields: PumpFields<C, L, D, K>,
-    make_router: M,
-) -> Option<&mut LinkRecord<C, L, D, R, K>>
-where
-    C: ClockSource + 'static,
-    L: SessionDatagramLink + 'static,
-    R: RxReassembly + 'static,
-    M: MakeRouter<R>,
-    K: LockKind,
-    D: BoxedLinkDriver + ?Sized + 'static,
-{
-    LinkRecord::with_router_in(place, fields, |router| make_router.make_in(router))
 }
 
 /// The task a session runs as on the heap profile ([`spawn_session_with_router`]): a future of a
@@ -6669,7 +6647,11 @@ mod wake_budget_tests {
         let now_ms = clock.now_monotonic_ms();
         let peer = actions.new_peer();
         let mut place = alloc::boxed::Box::new(MaybeUninit::uninit());
-        let pump = place_record_with_router(
+        let router = CountedRouter {
+            made: Rc::clone(&made),
+            policy: wz_session_core::policy::SessionPolicy::defaults(),
+        };
+        let pump = LinkRecord::with_router_in(
             &mut *place,
             PumpFields {
                 link: Rc::clone(&link),
@@ -6681,10 +6663,7 @@ mod wake_budget_tests {
                     max_iters: None,
                 },
             },
-            CountedRouter {
-                made: Rc::clone(&made),
-                policy: wz_session_core::policy::SessionPolicy::defaults(),
-            },
+            |place| router.make_in(place),
         )
         .expect("the maker builds the Router in its place");
         assert_eq!(
@@ -6704,7 +6683,7 @@ mod wake_budget_tests {
         );
         let running = Rc::strong_count(&link);
         assert!(running > before, "the pump holds its link");
-        // SAFETY: the record was written in the place by `place_record_with_router`, and the
+        // SAFETY: the record was written in the place by `LinkRecord::with_router_in`, and the
         // borrow of it it handed back is not used again.
         unsafe { place.assume_init_drop() };
         assert!(
@@ -7418,18 +7397,14 @@ mod wake_budget_tests {
         let clock = CoopTime::new(&runtime);
         let (actions, _hold, _key) = held(Null, clock.clone());
         let now_ms = clock.now_monotonic_ms();
-        let fields = PumpFields {
-            link: Rc::new(Recording::default()),
-            actions,
-            entropy: SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
-            config: SessionDriveConfig {
-                timeouts: SessionTimeouts::from_build(),
-                role: SessionRole::Acceptor,
-                max_iters: None,
-            },
-        };
         let mut session_place = MaybeUninit::<LinkSession<Stopped, Rc<Recording>>>::uninit();
-        let session = LinkSession::init_in(&mut session_place, fields);
+        let session = LinkSession::init_in(
+            &mut session_place,
+            Rc::new(Recording::default()),
+            actions,
+            SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
+            SessionRole::Acceptor,
+        );
         let mut transport_place = MaybeUninit::<UnicastTransport<()>>::uninit();
         let transport = UnicastTransport::init_in(
             &mut transport_place,
