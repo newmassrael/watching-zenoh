@@ -40,13 +40,15 @@ use wz_capi_pico::{z_session_loan, zp_batch_start, zp_batch_stop, Z_OK};
 use crate::heard_publisher::{on_a_heard_publisher, put, without_arguments, Heard, PUTS};
 use crate::streams::delivering;
 
-/// The most locked instructions `PUTS` puts of one open window may run: two takes of a count of the
-/// session's holders a put and their two let-goes, and the hold of the link's send half as the
-/// window's batch finds its room.
-const MOST_IN_A_BATCH: usize = 4 * PUTS + 1;
+/// The most locked instructions `PUTS` puts of one open window may run: two takes a put of a count
+/// of the session's holders, and their two let-goes.
+const MOST_IN_A_BATCH: usize = 4 * PUTS;
 
-/// The most the same puts may run sent alone, each with the pass that follows it.
-const MOST_SENT_ALONE: usize = 4 * PUTS;
+/// The most the same puts may run sent alone, each with the pass that follows it: those of a put
+/// and its steps on the counts (eight), and on the words the program's own threads reach beside
+/// the library's calls, which are its transport's table (two takes and two let-goes), its links'
+/// wakes (two) and its time base (two).
+const MOST_SENT_ALONE: usize = 16 * PUTS;
 
 /// The most a run keeps the places of.
 const MOST_KEPT: usize = 1024;
