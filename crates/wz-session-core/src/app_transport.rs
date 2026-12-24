@@ -2106,6 +2106,24 @@ mod tests {
         assert_eq!(held(), alone, "the release lets the row's waker go");
     }
 
+    /// The storage of a lend, which notes that it went.
+    struct Told {
+        _storage: TestSpan,
+        went: Arc<AtomicBool>,
+    }
+
+    impl KeepsStorage for Told {
+        fn into_word(self) -> Option<core::ptr::NonNull<()>> {
+            Some(core::ptr::NonNull::from(Box::leak(Box::new(self))).cast())
+        }
+
+        unsafe fn let_go(word: core::ptr::NonNull<()>) {
+            // SAFETY: the box `into_word` leaked, given back once.
+            let told = unsafe { Box::from_raw(word.as_ptr().cast::<Told>()) };
+            told.went.store(true, Ordering::Release);
+        }
+    }
+
     /// A waiter woken by the end of the last link of a run its session withdrew, in a call of the
     /// program's: the call lets go of the waiter and of the run, or, where one thread alone lets go
     /// of counts ([`ONE_THREAD_LETS_GO`]), of neither, and the library's next settle of both.
@@ -2182,24 +2200,6 @@ mod tests {
     /// there with nothing owed (`AppTransport::take_due`).
     #[test]
     fn a_run_a_program_call_retires_goes_back_by_the_library_in_one_thread() {
-        /// The storage of a lend, which notes that it went.
-        struct Told {
-            _storage: TestSpan,
-            went: Arc<AtomicBool>,
-        }
-
-        impl KeepsStorage for Told {
-            fn into_word(self) -> Option<core::ptr::NonNull<()>> {
-                Some(core::ptr::NonNull::from(Box::leak(Box::new(self))).cast())
-            }
-
-            unsafe fn let_go(word: core::ptr::NonNull<()>) {
-                // SAFETY: the box `into_word` leaked, given back once.
-                let told = unsafe { Box::from_raw(word.as_ptr().cast::<Told>()) };
-                told.went.store(true, Ordering::Release);
-            }
-        }
-
         let queue = Quota::at_most(64);
         let (_calls, transport) = transport();
         let mut session = SessionTransport {
