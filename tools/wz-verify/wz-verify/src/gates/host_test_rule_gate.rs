@@ -2033,7 +2033,7 @@ fn ports() {
 
 #[test]
 fn ports_of_its_own_network() {
-    if wz_codegen_build::enter_network("isolated", "ports", &[]).ran_in_child() { return; }
+    if wz_codegen_build::enter_network("multicast-loopback", &wz_codegen_build::libtest_name!(ports_of_its_own_network), &[]).ran_in_child() { return; }
     let _ = TcpListener::bind("127.0.0.1:7447");
 }
 "#,
