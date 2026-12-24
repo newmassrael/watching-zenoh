@@ -3498,7 +3498,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         not(feature = "session-slot")
     ))]
     fn stream_holds_unread(&self) -> bool {
-        !self.starved() && self.stream_socket().holds_unread()
+        // The stream first: a plain socket holds none, and its link's buffer is not asked.
+        self.stream_socket().holds_unread() && !self.starved()
     }
 
     /// Never: the build links no stream that tells of input it holds.

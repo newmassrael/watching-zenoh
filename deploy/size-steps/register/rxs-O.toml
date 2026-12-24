@@ -1,0 +1,18 @@
+title = "the turn of a marked row asks each fact once, and turns the rows its entries name"
+design = "docs/size/steps/rx-session.md"
+section = "2.18"
+status = "branch"
+branch = "rxs-turn-1224"
+change = "Ic5ea727dbd08d2f779b7cb2812ddd7e6cb6c72f3"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on instructions (note 2.18). Measured with rxs-L1 in the build of threads, 5815e4b3e02 to
+# 90908f6b23e: a receive of 8 B 3,725 to 3,540 and of 64 B 3,747 to 3,562, both under 3,669; of 1,024 B
+# 4,010 to 3,825, over 3,678. The stack of the build of one thread grew 80 B, 7,864 to 7,944: rxs-U's to
+# take back.
+# The images of rxs-K to rxs-S, rxs-L1 and this step together, from main 9abbb284680, flash bytes: nostd
+# 182,803 to 182,803 (+0), pdef 364,143 to 365,359 (+1,216), api 442,688 to 443,536 (+848), ship 543,270 to
+# 544,138 (+868); ram the same in all four. Owed by the replacement.
+deletes = ["the set of rows a marked turn gathered", "the second look at what a row is owed", "the second reading of the session's due"]
+after = ["rxs-S"]
