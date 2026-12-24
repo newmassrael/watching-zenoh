@@ -5520,6 +5520,27 @@
 "wz-capi-pico:files::key_ids:::ecab29a3 time-base" = ""
 "wz-capi-pico:files::key_ids:::ecab29a3 unstable-api" = ""
 
+# The last commit of a lent place (`app-transport-lend`) on a program's own thread, beside a call of
+# the library in a build of one thread (`files::last_commit_beside_a_call::`): it gives back the
+# memory of a session dropped before it (`memory-provider`), under the schedules of the two threads
+# the model checker searches (`model`). Scope `lane`, as the leg of the hand-in is.
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812" = "wz-capi-pico|lane|files::last_commit_beside_a_call::|"
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 -default" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 app-transport-lend" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 config-drive" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 link-tcp" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 link-udp" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 memory-provider" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 model" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 object-pool" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 os-host" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 peer" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 query" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 queryable" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 session-step" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 single-thread" = ""
+"wz-capi-pico:files::last_commit_beside_a_call:::2818c812 time-base" = ""
+
 # The lease a document states (`tests/it/files/lease_door.rs`, `config-document`; `it` needs
 # `object-pool`).
 "wz-capi-pico:files::lease_door:::6775da02" = "wz-capi-pico|hook|files::lease_door::|"
@@ -6955,6 +6976,11 @@
 "wz-open-plan:zenoh_config::wz_member_tests:::19dc3af3" = "wz-open-plan|hook|zenoh_config::wz_member_tests::|"
 "wz-open-plan:zenoh_config::wz_member_tests:::19dc3af3 shared-key-ids" = ""
 "wz-open-plan:zenoh_config::wz_member_tests:::19dc3af3 zenoh-config" = ""
+
+# The ownership kernel where every count is one thread's alone (`one-thread`): its counts are read and
+# written apart, and hold what they hold in every other build.
+"wz-own:*:2245dbd4" = "wz-own|hook||"
+"wz-own:*:2245dbd4 one-thread" = ""
 "wz-packet-socket:*:7ff5b2fa" = "wz-packet-socket|hook||"
 "wz-packet-socket:*:7ff5b2fa tap" = ""
 
@@ -8554,12 +8580,24 @@
 "wz-session-core:app_link_table:::eed4bd40" = "wz-session-core|hook|app_link_table::|"
 "wz-session-core:app_link_table:::eed4bd40 app-link" = ""
 
+# The wakes of the table where a count is one thread's alone to let go of (`wz-own`'s `one-thread`):
+# made in its hold, the waker kept by its row until the session lets the link go.
+"wz-session-core:app_link_table::tests::a_wake_is:f793971e" = "wz-session-core|hook|app_link_table::tests::a_wake_is|"
+"wz-session-core:app_link_table::tests::a_wake_is:f793971e app-link" = ""
+"wz-session-core:app_link_table::tests::a_wake_is:f793971e wz-own/one-thread" = ""
+
 # The transport object in the form whose storage is lent to the program's stack too: a commit of
 # bytes the program was lent a place for is a test no other row builds.
 "wz-session-core:app_transport:::8e093e99" = "wz-session-core|hook|app_transport::|"
 "wz-session-core:app_transport:::8e093e99 app-link-lend" = ""
 "wz-session-core:app_transport:::eed4bd40" = "wz-session-core|hook|app_transport::|"
 "wz-session-core:app_transport:::eed4bd40 app-link" = ""
+
+# The same where a count is one thread's alone to let go of (`wz-own`'s `one-thread`): a call of the
+# program's wakes in the table's hold and leaves what it retired for the library's next.
+"wz-session-core:app_transport:::f793971e" = "wz-session-core|hook|app_transport::|"
+"wz-session-core:app_transport:::f793971e app-link" = ""
+"wz-session-core:app_transport:::f793971e wz-own/one-thread" = ""
 
 # Bytes kept with a write filter's row for an ABI, taken where each policy keeps its keys
 # (`filter-room`): the inline ones', the arena's, the on-use budget's, and the row's. One build.
