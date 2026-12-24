@@ -9832,7 +9832,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         };
         let bits = self.rooms.waits().marks() & marks;
-        let mut due_us = kept_us.min(self.session_due_us());
+        let due_us = kept_us.min(self.session_due_us());
+        let mut links_due = wz_session_core::due_word::LeastDue::NONE;
         for face in self.direct.walked() {
             if !face.words.read.marks.turned() {
                 continue;
@@ -9845,8 +9846,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if face.words.owes.word().end_asked() {
                 return false;
             }
-            due_us = due_us.min(face.word_due_us(self.epoch_us));
+            // Whether the link is established is not asked, as a wait asks it
+            // (`DirectFace::word_due_us`): in its handshake the word holds that one's deadline or
+            // is to be read anew, which is a step's to do, and a link let go of leaves none in it.
+            links_due = links_due.and(&face.words.due_word.0);
         }
+        let due_us = due_us.min(links_due.due_us(self.epoch_us));
         let left_us = core::num::NonZeroU64::new(due_us.saturating_sub(now_us));
         // Only another thread's read moves what was kept since it was read here.
         if left_us.is_none() || (cfg!(feature = "threads") && !self.quiet.stands(kept_us)) {

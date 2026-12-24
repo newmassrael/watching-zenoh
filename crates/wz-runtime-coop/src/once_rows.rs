@@ -363,7 +363,22 @@ impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
     /// Every row in order, each its value once it was made.
     #[inline(always)]
     pub fn rows(&self) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
-        (0..self.count).map(|row| self.get(row))
+        self.first_rows(self.count)
+    }
+
+    /// The first `rows` rows in order, all of them where the table has no more, each its value once
+    /// it was made: the walk steps from row to row, so no row's place is worked out from its number.
+    #[inline(always)]
+    pub fn first_rows(
+        &self,
+        rows: usize,
+    ) -> impl DoubleEndedIterator<Item = Option<&T>> + ExactSizeIterator {
+        BlockWalk {
+            next: self.first.as_ptr(),
+            left: rows.min(self.count),
+            stride: self.stride,
+            _table: PhantomData::<&Self>,
+        }
     }
 
     /// The values made, in the order of their rows.
@@ -405,6 +420,69 @@ impl<T: MarkedRow, const N: usize> BlockRows<T, N> {
         }
     }
 }
+
+/// A walk of a [`BlockRows`]' rows ([`BlockRows::first_rows`]).
+struct BlockWalk<'t, T: MarkedRow, const N: usize> {
+    /// The next row, one of the table's while `left` is not zero.
+    next: *mut u8,
+    /// The rows left to walk, `next` the first of them.
+    left: usize,
+    stride: usize,
+    _table: PhantomData<&'t BlockRows<T, N>>,
+}
+
+impl<'t, T: MarkedRow, const N: usize> BlockWalk<'t, T, N> {
+    /// The value of the row at `at`, once it was made.
+    ///
+    /// # Safety
+    /// `at` is a row of the table walked.
+    #[inline(always)]
+    unsafe fn made(at: *mut u8) -> Option<&'t T> {
+        // SAFETY: a row of the table (the caller's contract) lies in its span, so it is not null,
+        // and its bytes are zero or a row's: read as `BlockRows::get` reads them, for the table's
+        // borrow the walk holds.
+        unsafe {
+            let at = NonNull::new_unchecked(at).cast::<T>();
+            if T::made_at(at) {
+                Some(at.as_ref())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+impl<'t, T: MarkedRow, const N: usize> Iterator for BlockWalk<'t, T, N> {
+    type Item = Option<&'t T>;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.left = self.left.checked_sub(1)?;
+        let at = self.next;
+        // Past the last row the step may leave the span, and no row is read there.
+        self.next = at.wrapping_add(self.stride);
+        // SAFETY: a row was left, and `next` was the first of those left.
+        Some(unsafe { Self::made(at) })
+    }
+
+    #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl<T: MarkedRow, const N: usize> DoubleEndedIterator for BlockWalk<'_, T, N> {
+    #[inline(always)]
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.left = self.left.checked_sub(1)?;
+        let at = self.next.wrapping_add(self.left.wrapping_mul(self.stride));
+        // SAFETY: a row was left, and the last of those left lies as many strides past the first
+        // as there are left with it taken.
+        Some(unsafe { Self::made(at) })
+    }
+}
+
+impl<T: MarkedRow, const N: usize> ExactSizeIterator for BlockWalk<'_, T, N> {}
 
 impl<T: MarkedRow, const N: usize> Drop for BlockRows<T, N> {
     fn drop(&mut self) {
@@ -684,7 +762,8 @@ mod tests {
     /// Rows in the blocks of a span read unmade over their zero bytes, a value is made where its
     /// row lies at the row's first use and kept there, the bytes of each block beside its row
     /// stay as they were, and every value made is dropped once, with the table. Turned red by a
-    /// row read made over zero bytes, by rows laid at another stride (`BlockRows::at`), by a make
+    /// row read made over zero bytes, by rows laid at another stride (`BlockRows::at`), by a walk
+    /// that steps by another or starts elsewhere (`BlockWalk`), by a make
     /// that writes beside its row, by a second make writing a row that holds a value, or by a drop
     /// that skips a made value or drops an unmade one.
     #[test]
@@ -716,6 +795,14 @@ mod tests {
         assert_eq!(table.iter().count(), 1);
         // SAFETY: as above; past the rows `write` is not called.
         assert!(unsafe { table.made(3, |_| unreachable!("past the rows")) }.is_none());
+        // A walk steps the rows from either end, no further than it is asked and than the table.
+        let at = |row: Option<&Marked<'_>>| row.map(core::ptr::from_ref);
+        assert!(table.rows().map(at).eq([None, Some(made), None]));
+        assert!(table.rows().rev().map(at).eq([None, Some(made), None]));
+        assert!(table.first_rows(2).map(at).eq([None, Some(made)]));
+        assert!(table.first_rows(2).rev().map(at).eq([Some(made), None]));
+        assert_eq!(table.first_rows(0).count(), 0, "no row asked");
+        assert_eq!(table.first_rows(9).len(), 3, "no row past the table");
         assert!(
             region[..row_at / 8]
                 .iter()
