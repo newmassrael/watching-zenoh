@@ -179,11 +179,23 @@ pub struct FrameRepeat<'k> {
 }
 
 impl FrameRepeat<'_> {
+    /// Whether the record at the front of `rest` is the Push kept, with whatever payload.
+    #[inline]
+    pub fn begins(&self, rest: &[u8]) -> bool {
+        rest.starts_with(self.front)
+    }
+
     /// The payload of the record at the front of `rest`, where it is the Push kept with another
     /// payload, and the bytes of `rest` after the record.
     #[inline]
     pub fn read<'f>(&self, rest: &'f [u8]) -> Option<(&'f [u8], &'f [u8])> {
-        let after = rest.strip_prefix(self.front)?;
+        self.begins(rest).then(|| self.behind(rest)).flatten()
+    }
+
+    /// [`Self::read`] of a record that [begins](Self::begins) with the Push kept.
+    #[inline]
+    pub fn behind<'f>(&self, rest: &'f [u8]) -> Option<(&'f [u8], &'f [u8])> {
+        let after = rest.get(self.front.len()..)?;
         let (len, width) = match *after.first()? {
             short if short < 0x80 => (usize::from(short), 1),
             _ => {

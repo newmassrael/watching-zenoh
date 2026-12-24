@@ -299,16 +299,23 @@ impl HeapRecord {
     ) -> Option<Self> {
         let sample = records::sample_of(body.keyexpr, body, source_info, Some(timestamp));
         let bytes = Record::bytes(&sample, records::shared_in(body))?;
-        let record = Self(vec![0; bytes.div_ceil(core::mem::size_of::<u64>())].into_boxed_slice());
+        let mut record =
+            Self(vec![0; bytes.div_ceil(core::mem::size_of::<u64>())].into_boxed_slice());
         // SAFETY: the box is as long as the record, laid on its alignment (asserted below), and this
         // record's alone.
-        let written = unsafe { records::write_body(record.at(), bytes, body, &sample) };
+        let written = unsafe { records::write_body(record.at_mut(), bytes, body, &sample) };
         written.then_some(record)
     }
 
-    /// Where the record lies.
+    /// Where the record lies, to read it.
     fn at(&self) -> NonNull<Record> {
         NonNull::from(&*self.0).cast()
+    }
+
+    /// Where the record lies, to write it or let go of what it holds: the place comes from the
+    /// box's own borrow to write, as one that comes from a borrow to read grants no write.
+    fn at_mut(&mut self) -> NonNull<Record> {
+        NonNull::from(&mut *self.0).cast()
     }
 
     /// Call `each` with the sample, read where it lies, as a record in a memory is read.
@@ -326,7 +333,7 @@ impl HeapRecord {
 impl Drop for HeapRecord {
     fn drop(&mut self) {
         // SAFETY: written by [`Self::of`], and read no more.
-        unsafe { Record::let_go(self.at()) };
+        unsafe { Record::let_go(self.at_mut()) };
     }
 }
 

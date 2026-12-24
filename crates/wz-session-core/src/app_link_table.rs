@@ -728,22 +728,31 @@ impl RxRing {
         self.head = 0;
     }
 
-    /// Append `bytes`, which the caller has found room for.
+    /// Append `bytes`, which the caller has found room for: one copy as far as the storage's end,
+    /// and one from its front for what that cuts off.
     // Out of line, as `Self::take_into` is: a datagram is queued and read in three pieces.
     #[inline(never)]
-    fn push(&mut self, bytes: &[u8]) {
+    fn push(&mut self, mut bytes: &[u8]) {
         debug_assert!(bytes.len() <= self.free(), "the caller found room");
-        let capacity = self.capacity();
-        // `head` is within the storage and `len` at most its length, so their sum cannot wrap.
-        let Some(tail) = self.head.wrapping_add(self.len).checked_rem(capacity) else {
-            return;
-        };
-        // The split point is at most `bytes.len()`, so the split is within it.
-        let (to_end, to_front) = bytes.split_at(bytes.len().min(capacity.saturating_sub(tail)));
-        let buf = self.buf.bytes_mut();
-        copy_at(buf, tail, to_end);
-        copy_at(buf, 0, to_front);
-        self.len = self.len.saturating_add(bytes.len());
+        while !bytes.is_empty() {
+            let tail = self.around(self.len);
+            let room = self.buf.bytes_mut().get_mut(tail..).unwrap_or_default();
+            // At most `bytes.len()`, so the split is within it.
+            let (run, rest) = bytes.split_at(bytes.len().min(room.len()));
+            let Some(to) = room.get_mut(..run.len()).filter(|to| !to.is_empty()) else {
+                return;
+            };
+            to.copy_from_slice(run);
+            self.len = self.len.saturating_add(run.len());
+            bytes = rest;
+        }
+    }
+
+    /// Where the byte `n` past the oldest lies, for an `n` of at most the storage's length.
+    fn around(&self, n: usize) -> usize {
+        // `head` is within the storage: the sum cannot wrap, and is less than twice its length.
+        let at = self.head.wrapping_add(n);
+        at.checked_sub(self.capacity()).unwrap_or(at)
     }
 
     /// The oldest `n` bytes held (all of them when fewer are), in at most two runs.
@@ -764,22 +773,26 @@ impl RxRing {
         self.len = self.len.saturating_sub(n);
         self.head = match self.len {
             0 => 0,
-            // `head` is within the storage and `n` at most its length: the sum cannot wrap.
-            _ => self
-                .head
-                .wrapping_add(n)
-                .checked_rem(self.capacity())
-                .unwrap_or(0),
+            _ => self.around(n),
         };
     }
 
     /// Move the oldest bytes into `out`, as many as it holds: how many were moved.
     #[inline(never)]
     fn take_into(&mut self, out: &mut [u8]) -> usize {
-        let (first, second) = self.front(out.len());
-        let n = copy_runs(out, first, second);
-        self.consume(n);
-        n
+        let mut taken = 0usize;
+        while !self.is_empty() {
+            let rest = out.get_mut(taken..).unwrap_or_default();
+            let (run, _) = self.front(rest.len());
+            let n = run.len();
+            let Some(to) = rest.get_mut(..n).filter(|to| !to.is_empty()) else {
+                break;
+            };
+            to.copy_from_slice(run);
+            taken = taken.saturating_add(n);
+            self.consume(n);
+        }
+        taken
     }
 }
 
@@ -801,13 +814,6 @@ fn copy_runs(out: &mut [u8], first: &[u8], second: &[u8]) -> usize {
     to_first.copy_from_slice(first);
     to_second.copy_from_slice(second);
     from_first.saturating_add(from_second)
-}
-
-/// Copy `bytes` into `buf` from `at`, where the caller found room for them.
-fn copy_at(buf: &mut [u8], at: usize, bytes: &[u8]) {
-    if let Some(to) = buf.get_mut(at..at.saturating_add(bytes.len())) {
-        to.copy_from_slice(bytes);
-    }
 }
 
 /// The storage a link of `kind` held to `queue` takes when it is made: the bound, and room
@@ -912,6 +918,34 @@ struct Link {
 }
 
 impl Link {
+    /// [`HeldTable::aim_group`] of this link, a group's, which keeps no destination yet.
+    // Out of line: the read group is a value of its own, and the open of every kind of link would
+    // hold room for it beside the locator the program is handed.
+    #[inline(never)]
+    fn aim(&mut self, locator: &str) {
+        let Ok(read) = crate::group_locator::parse_group_locator(
+            locator,
+            crate::locator_grammar::PairRule::OF_THE_BUILD,
+        ) else {
+            return;
+        };
+        let Some(udp) = read.udp() else {
+            return;
+        };
+        let port = udp.group().port();
+        for address in core::iter::once(udp.group().ip()).chain(udp.joins().iter().copied()) {
+            // A scope is no part of the text a destination is handed in. Written by the core's
+            // address writer, so the image carries no `core::net` text form for it.
+            self.aimed_at.push_str("udp/");
+            self.aimed_at
+                .push_socket_addr(core::net::SocketAddr::new(address, port));
+            self.aimed_at.push(' ');
+        }
+        if let Some(iface) = udp.iface() {
+            self.iface.push_str(iface);
+        }
+    }
+
     /// A link with no handle yet over the storage `rx`, written at `at` field by field: no frame
     /// holds a copy of the whole link, which its locator makes hundreds of bytes.
     ///
@@ -2134,29 +2168,8 @@ impl HeldTable<'_> {
         };
         link.aimed_at.clear();
         link.iface.clear();
-        if link.kind != AppLinkKind::Group {
-            return;
-        }
-        let Ok(read) = crate::group_locator::parse_group_locator(
-            locator,
-            crate::locator_grammar::PairRule::OF_THE_BUILD,
-        ) else {
-            return;
-        };
-        let Some(udp) = read.udp() else {
-            return;
-        };
-        let port = udp.group().port();
-        for address in core::iter::once(udp.group().ip()).chain(udp.joins().iter().copied()) {
-            // A scope is no part of the text a destination is handed in. Written by the core's
-            // address writer, so the image carries no `core::net` text form for it.
-            link.aimed_at.push_str("udp/");
-            link.aimed_at
-                .push_socket_addr(core::net::SocketAddr::new(address, port));
-            link.aimed_at.push(' ');
-        }
-        if let Some(iface) = udp.iface() {
-            link.iface.push_str(iface);
+        if link.kind == AppLinkKind::Group {
+            link.aim(locator);
         }
     }
 
@@ -4221,6 +4234,46 @@ mod tests {
         assert_eq!(rest[..10_000], first[30_000..]);
         assert_eq!(rest[10_000..], second[..]);
         assert_eq!(table.queued_bytes(handle), 0);
+    }
+
+    #[test]
+    fn a_ring_moves_bytes_in_order_wherever_its_end_cuts_them() {
+        const ROOM: usize = 5;
+        for head in 0..ROOM {
+            for (held, more, most) in (0..=ROOM)
+                .flat_map(|held| (0..=ROOM - held).map(move |more| (held, more)))
+                .flat_map(|(held, more)| (0..=ROOM + 1).map(move |most| (held, more, most)))
+            {
+                let case = alloc::format!("head {head}, {held} held, {more} more, {most} read");
+                let mut ring = RxRing::with_capacity(ROOM);
+                ring.head = head;
+                let bytes = pattern(held + more, 1);
+                ring.push(&bytes[..held]);
+                ring.push(&bytes[held..]);
+                assert_eq!(ring.len, held + more, "{case}");
+                let mut out = [0u8; ROOM + 1];
+                let first = ring.take_into(&mut out[..most]);
+                assert_eq!(first, most.min(held + more), "{case}");
+                assert_eq!(out[..first], bytes[..first], "{case}");
+                // What the first read left, and a byte the reads never reach.
+                let mut rest = [0xEEu8; ROOM + 1];
+                let left = ring.take_into(&mut rest);
+                assert_eq!(first + left, held + more, "{case}");
+                assert_eq!(rest[..left], bytes[first..], "{case}");
+                assert!(rest[left..].iter().all(|byte| *byte == 0xEE), "{case}");
+                assert!(ring.is_empty(), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_of_no_storage_moves_nothing() {
+        let mut ring = RxRing::with_capacity(0);
+        ring.push(b"");
+        let mut out = [7u8; 2];
+        assert_eq!(ring.take_into(&mut out), 0);
+        assert_eq!(out, [7, 7]);
+        assert_eq!((ring.head, ring.len), (0, 0));
     }
 
     #[test]
