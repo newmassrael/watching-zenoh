@@ -1,0 +1,19 @@
+title = "what a Request asks held off its frame, and dispatched with no view of it"
+design = "docs/size/steps/fixed-answer-stack.md"
+section = "3"
+status = "branch"
+branch = "zstack-answer"
+change = "I3af222136d85fe576d721f9c6ee7df2fe630fdb4"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "zstack-1224"
+# Step 2 of 4 of QF. It takes nothing off the bound by itself: it lets the callback be called once the
+# view of the Request is gone, which is QF-3. Its bytes are in the one reading QF-1's row states, about
+# +343 of pdef's; the replacement owes them back at its completion.
+estimate = [-100, 350]
+deletes = [
+    "dispatch_lent, fire_lent_query, Fallback and LentQuery: the dispatch over a Request's view",
+    "the pass-through in_frame of the in-place pin",
+]
+adds = []
+after = ["QF-1"]

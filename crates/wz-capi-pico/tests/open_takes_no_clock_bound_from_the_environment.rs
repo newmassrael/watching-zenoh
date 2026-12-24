@@ -9,6 +9,10 @@
 //! by the door where it is no bound the build allows. The bound the clock then runs under is
 //! `coop_node_clock_ask`'s, asked by its own tests. The open runs in a child process of this test
 //! binary, because the variable and the runtime's limits are the process's.
+//!
+//! An executable of its own and no file of `it/files/`: that one reserves its pools before `main`,
+//! which is the process's first object, and in a build with `event-ring` or `clock-source` the first
+//! object takes the runtime's limits, so its tests state none.
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
@@ -37,8 +41,7 @@ use wz_host_test_support::free_port;
 /// Set on the child process: it opens and prints what came of it.
 const CHILD: &str = "WZ_CAPI_PICO_CLOCK_BOUND_CHILD";
 
-const NAME: &str =
-    "files::open_takes_no_clock_bound_from_the_environment::a_program_states_the_clocks_bound_and_the_environment_none";
+const NAME: &str = "a_program_states_the_clocks_bound_and_the_environment_none";
 
 /// A peer listening on a port of its own: what `z_open` answered, and whether a session was made.
 fn open_alone() -> (i8, bool) {
@@ -109,7 +112,6 @@ fn state_the_bound() {
 
 #[test]
 fn a_program_states_the_clocks_bound_and_the_environment_none() {
-    let _program = crate::programs::admit();
     if std::env::var_os(CHILD).is_some() {
         // Before the process's first object, which takes the runtime's limits.
         #[cfg(feature = "config-document")]

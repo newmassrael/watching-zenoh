@@ -232,12 +232,60 @@ int main(void) {
     show_canonize("**/$*$*/temp");
     show_canonize("a/**/*/*/b");
 
+    /* Every text of up to seven bytes over the alphabet that reaches every arm of the
+       validator, put to the view constructor: how many it accepts, and a digest of which. The
+       count is what keyexpr_canon's
+       `the_validator_accepts_exactly_the_texts_that_are_their_own_zenoh_c_canonical_form`
+       holds the validator to; this line holds that count to the real library. */
+    {
+        const char alphabet[] = "a*$/#?";
+        char text[8];
+        unsigned long walked = 0, accepted = 0;
+        uint64_t digest = 1469598103934665603ULL;
+        for (size_t len = 0; len <= 7; len++) {
+            size_t counter[7] = {0};
+            for (;;) {
+                for (size_t i = 0; i < len; i++) text[i] = alphabet[counter[i]];
+                text[len] = 0;
+                walked++;
+                z_view_keyexpr_t v;
+                if (z_view_keyexpr_from_str(&v, text) == 0) {
+                    accepted++;
+                    for (size_t i = 0; i <= len; i++) {
+                        digest ^= (unsigned char)text[i];
+                        digest *= 1099511628211ULL;
+                    }
+                }
+                size_t at = 0;
+                while (at < len && ++counter[at] == sizeof alphabet - 1) counter[at++] = 0;
+                if (at == len) break;
+            }
+        }
+        printf("view_walk.texts=%lu\n", walked);
+        printf("view_walk.accepted=%lu\n", accepted);
+        printf("view_walk.digest=%llu\n", (unsigned long long)digest);
+    }
+
     /* --- keyexpr set relations ------------------------------------------- */
     show_relation("demo/**", "demo/a/b");
     show_relation("demo/a/b", "demo/**");
     show_relation("demo/**", "demo/**");
     show_relation("demo/*", "demo/a");
     show_relation("demo/a", "other/a");
+    /* A verbatim chunk (`@`) is matched only by the same verbatim chunk: no `*` or `**`
+       stands for one, nor does a `$*` inside a chunk. */
+    show_relation("a/@b", "a/@b");
+    show_relation("a/@b", "a/*");
+    show_relation("a/*", "a/@b");
+    show_relation("a/**", "a/@b/c");
+    show_relation("a/@b/**", "a/@b/c");
+    show_relation("@b/**", "@b");
+    show_relation("a/$*", "a/@b");
+    show_relation("**", "@a");
+    show_relation("a/**/c", "a/@b/c");
+    show_relation("a/@b", "a/@c");
+    show_canonize("a/@b/**/*");
+    show_canonize("@a/$*");
     show_relation("demo/*/b", "demo/a/*");
 
     /* --- keyexpr constructors -------------------------------------------- */

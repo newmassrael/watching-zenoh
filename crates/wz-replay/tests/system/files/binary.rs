@@ -634,4 +634,5 @@ fn every_fixture_capture_is_checksum_clean() {
     }
 }
 
+#[path = "../../fixture/mod.rs"]
 mod fixture;

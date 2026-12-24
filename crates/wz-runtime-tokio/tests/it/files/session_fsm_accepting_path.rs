@@ -1190,8 +1190,13 @@ async fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
         "ANTI-VACUITY: offer and merged band must differ"
     );
 
-    // The initiator's InitSyn, from wz's own encoder.
-    let (initiator, mut initiator_engine, initiator_wire) = fresh_setup_recording();
+    // The initiator's InitSyn, from wz's own encoder. Its zid is not the acceptor's, which refuses
+    // an Init of its own.
+    let (initiator, mut initiator_engine, initiator_wire) =
+        fresh_setup_recording_with(SessionInitParams {
+            zid: [0x5A; 4].into(),
+            ..fixture_session_init_params()
+        });
     assert!(initiator.set_qos_offer(true), "qos offer applies");
     initiator.set_qos_link_metadata(narrow);
     initiator_engine.process_event(E::OutboundStart);
@@ -1242,6 +1247,55 @@ async fn the_qos_band_rides_the_cookie_between_init_ack_and_open_syn() {
         narrow,
         "the admitted OpenSyn puts back the merged band the cookie carried"
     );
+}
+
+/// An acceptor refuses the InitSyn of a node of its own zid and answers it with no InitAck: a
+/// session of a node with itself holds no peer
+/// (`io/zenoh-transport/src/unicast/manager.rs` @ `Attempt to establish transport to itself`).
+/// The CONTROL is the same encoder's InitSyn of another zid, answered. Turned red by an Init
+/// admitted without its zid read against the session's.
+#[tokio::test]
+async fn an_init_syn_of_the_acceptors_own_zid_is_refused() {
+    use wz_runtime_tokio::session_glue::DriverLoopOutcome as Outcome;
+
+    let own: [u8; 4] = [0x01; 4];
+    for (zid, itself) in [(own, true), ([0x5A; 4], false)] {
+        let of = |zid: [u8; 4]| SessionInitParams {
+            zid: zid.into(),
+            ..fixture_session_init_params()
+        };
+        let (_initiator, mut initiator_engine, initiator_wire) =
+            fresh_setup_recording_with(of(zid));
+        initiator_engine.process_event(E::OutboundStart);
+        initiator_engine.process_event(E::LinkOpened);
+        let init_syn = initiator_wire
+            .sent
+            .lock()
+            .unwrap()
+            .first()
+            .cloned()
+            .expect("the initiator sent its InitSyn");
+
+        let (actions, mut engine, _recording) = fresh_setup_recording_with(of(own));
+        engine.process_event(E::InboundStart);
+        let mut driver = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn))]);
+        let outcome = poll_and_dispatch_one(&mut driver, &actions, &mut engine).await;
+        assert_eq!(
+            matches!(outcome, Outcome::InitOfOwnZid),
+            itself,
+            "{zid:02x?}: {outcome:?}"
+        );
+        assert_eq!(
+            engine.get_current_state(),
+            if itself { S::Closing } else { S::SentInitAck },
+            "{zid:02x?}"
+        );
+        assert_eq!(
+            actions.trace_snapshot().send_init_ack_with_cookie,
+            u32::from(!itself),
+            "{zid:02x?}: an InitAck answers another node alone"
+        );
+    }
 }
 
 /// R311y813 — an acceptor with NO cookie nonce installed is fail-CLOSED: it

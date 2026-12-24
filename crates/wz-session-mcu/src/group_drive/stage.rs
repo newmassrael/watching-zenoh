@@ -1091,7 +1091,7 @@ mod tests {
                 ..stage.err_form()
             };
             MulticastReplySink::new(Lent(stage), stage.declare_form(), form)
-                .send_reply_parts(parts);
+                .send_reply_parts(&parts);
             let seen = wire.borrow().seen.clone();
             (seen, stage.counts().unwritable_replies(), stage.dropped())
         };

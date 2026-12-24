@@ -7787,9 +7787,9 @@ fn a_faces_place_lies_in_its_row_and_the_block_is_the_row() {
 }
 
 /// A row is made in its front (`PeerRow::MADE_BYTES`), which is under a page: its making writes
-/// nothing of the rooms its link will lie in, which end the row, so a row no link is placed in
-/// takes the page its front lies on and none for its end. Turned red by a part a row's making
-/// writes declared after those rooms, or by a making that writes a room.
+/// nothing of the rooms a dial of its link and its link will lie in, which end the row, so a row
+/// no link is placed in takes the page its front lies on and none for its end. Turned red by a part
+/// a row's making writes declared after those rooms, or by a making that writes a room.
 #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
 #[test]
 fn a_rows_making_writes_its_front_alone() {
@@ -7814,6 +7814,7 @@ fn a_rows_making_writes_its_front_alone() {
             #[cfg(feature = "reassembly-router")]
             None,
         );
+        wz_session_core::peer_row::PeerLocked::write_parts(Row::locked_at(at), false);
         core::slice::from_raw_parts(
             at.cast::<u8>().add(Row::MADE_BYTES),
             bytes - Row::MADE_BYTES,
@@ -7829,9 +7830,8 @@ fn a_rows_making_writes_its_front_alone() {
         offset_of!(Row, body) >= Row::MADE_BYTES,
         "both rooms end the row"
     );
-    const {
-        assert!(Row::MADE_BYTES <= 4096, "a row's front is under a page");
-    }
+    let front = Row::MADE_BYTES;
+    assert!(front <= 4096, "a row's front is {front} B");
 }
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
@@ -7902,6 +7902,44 @@ fn print_the_fields_of_a_face_row() {
         std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
     }
     assert!(fields.iter().all(|(_, at)| *at <= total));
+    type Locked = wz_session_core::peer_row::PeerLocked<
+        FaceRec<
+            wz_runtime_posix::host::Clock,
+            crate::tests::HostLinks,
+            wz_capi_port::PortCallbacks,
+        >,
+    >;
+    let mut parts = std::vec![
+        ("id", offset_of!(Locked, id)),
+        ("life", offset_of!(Locked, life)),
+        ("row", offset_of!(Locked, row)),
+        ("told", offset_of!(Locked, told)),
+        ("up", offset_of!(Locked, up)),
+        ("held", offset_of!(Locked, held)),
+        ("dial", offset_of!(Locked, dial)),
+        ("link", offset_of!(Locked, link)),
+        ("replay", offset_of!(Locked, replay)),
+        ("facts", offset_of!(Locked, facts)),
+        ("ingress", offset_of!(Locked, ingress)),
+        ("lost", offset_of!(Locked, lost)),
+    ];
+    parts.sort_by_key(|(_, at)| *at);
+    let total = size_of::<Locked>();
+    std::println!("the locked part: {total} B");
+    for (index, (name, at)) in parts.iter().enumerate() {
+        let end = parts.get(index + 1).map_or(total, |(_, next)| *next);
+        std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
+    }
+    std::println!(
+        "the read half's column: {} B",
+        size_of::<
+            Column<
+                crate::tests::HostLinks,
+                wz_runtime_posix::host::Clock,
+                wz_capi_port::PortCallbacks,
+            >,
+        >()
+    );
 }
 
 /// A walk of the rows reads a face's marks off its read half.

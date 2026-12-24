@@ -559,6 +559,10 @@ macro_rules! zero_empty {
 /// guarantees (a reference, `NonNull`, a `NonZero` integer), so a field of a region that may hold
 /// a counted handle, a transport or a generated value is one of these instead, and the region's
 /// zeroed block holds none of them.
+///
+/// The flag lies first (`repr(C)`): none is written without a byte of the value's place
+/// ([`Self::write_none`]), so a value that ends what is written as a session opens may lie past it.
+#[repr(C)]
 pub struct ZeroOption<T> {
     held: bool,
     value: core::mem::MaybeUninit<T>,
@@ -577,6 +581,20 @@ impl<T> ZeroOption<T> {
             held: true,
             value: core::mem::MaybeUninit::new(value),
         }
+    }
+
+    /// The bytes ahead of the value's place: the flag's, which alone none is written in.
+    pub const FLAG_BYTES: usize = core::mem::offset_of!(Self, value);
+
+    /// Write none at `at`: the flag alone, the value's place left as it lies.
+    ///
+    /// # Safety
+    /// `at` is valid for writes of a `Self` and aligned for it; what it held is overwritten
+    /// without being dropped.
+    #[inline(always)]
+    pub unsafe fn write_none(at: *mut Self) {
+        // SAFETY: the caller's contract; one field's place is written.
+        unsafe { core::ptr::addr_of_mut!((*at).held).write(false) }
     }
 
     /// Whether a value is held.
@@ -630,6 +648,22 @@ impl<T> ZeroOption<T> {
         }
     }
 
+    /// Let go of the value held where it lies, leaving none.
+    pub fn clear(&mut self) {
+        if core::mem::take(&mut self.held) {
+            // SAFETY: the value is initialised (`held` was set), and `held` is cleared first, so
+            // the value is dropped once.
+            unsafe { self.value.assume_init_drop() }
+        }
+    }
+
+    /// Hold `value`, the value held before let go of where it lay.
+    pub fn put(&mut self, value: T) {
+        self.clear();
+        self.value.write(value);
+        self.held = true;
+    }
+
     /// Hold `value`, answering the value held before.
     pub fn replace(&mut self, value: T) -> Option<T> {
         let before = self.take();
@@ -650,7 +684,7 @@ impl<T> ZeroOption<T> {
 
 impl<T> Drop for ZeroOption<T> {
     fn drop(&mut self) {
-        drop(self.take());
+        self.clear();
     }
 }
 
@@ -7768,6 +7802,51 @@ mod tests {
         );
         assert!(ZeroOption::from(None::<u8>).is_none());
         assert_eq!(ZeroOption::from(Some(3u8)).as_ref(), Some(&3));
+    }
+
+    /// A `ZeroOption` lets go of its value where it lies: `put` of the one held before, `clear` of
+    /// the one held, once. Turned red by a `put` that writes over a value held, or by a `clear`
+    /// that leaves the flag set.
+    #[test]
+    fn a_zero_option_lets_go_of_its_value_where_it_lies() {
+        let (first, second) = (std::rc::Rc::new(1u32), std::rc::Rc::new(2u32));
+        let mut place = ZeroOption::NONE;
+        place.clear();
+        place.put(std::rc::Rc::clone(&first));
+        assert_eq!(std::rc::Rc::strong_count(&first), 2);
+        place.put(std::rc::Rc::clone(&second));
+        assert_eq!(std::rc::Rc::strong_count(&first), 1);
+        assert_eq!(place.as_deref(), Some(&2));
+        place.clear();
+        assert!(place.is_none());
+        assert_eq!(std::rc::Rc::strong_count(&second), 1);
+        drop(place);
+        assert_eq!(std::rc::Rc::strong_count(&second), 1, "dropped once");
+    }
+
+    /// None is written in the flag's bytes alone, which lie ahead of the value's place. Turned red
+    /// by a `write_none` that writes the value's place, or by a flag laid out past it.
+    #[test]
+    fn a_zero_options_none_is_written_ahead_of_its_value() {
+        const LEFT: u8 = 0x5a;
+        type Place = ZeroOption<[u64; 4]>;
+        let mut place = core::mem::MaybeUninit::<Place>::uninit();
+        let at = place.as_mut_ptr();
+        // SAFETY: the place is this test's own, aligned for one; its bytes were all written before
+        // they are read, and it is read as a value only once none is written in it.
+        let (past, none) = unsafe {
+            at.cast::<u8>()
+                .write_bytes(LEFT, core::mem::size_of::<Place>());
+            Place::write_none(at);
+            let past = core::slice::from_raw_parts(
+                at.cast::<u8>().add(Place::FLAG_BYTES),
+                core::mem::size_of::<Place>() - Place::FLAG_BYTES,
+            );
+            (past.iter().all(|byte| *byte == LEFT), (*at).is_none())
+        };
+        assert!(past, "the value's place is left as it lay");
+        assert!(none);
+        assert_eq!(Place::FLAG_BYTES, core::mem::align_of::<u64>());
     }
 
     /// A block of two tables of the lent policy and one of the static policy.

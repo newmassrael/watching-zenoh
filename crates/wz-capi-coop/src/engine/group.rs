@@ -3160,7 +3160,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static> GroupTx<K, C> {
             self.actions.declare_form(),
             wz_session_core::policy::ErrForm::of(&self.actions.params.policy),
         );
-        sink.send_reply_parts(*parts);
+        sink.send_reply_parts(parts);
         sink.queue().1.get()
     }
 
