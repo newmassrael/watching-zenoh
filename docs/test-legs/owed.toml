@@ -31,7 +31,6 @@
 "wz-capi-coop engine::path_tasks::tests::a_refusal_at_any_of_the_tasks_blocks_leaves_nothing_taken" = "listed: asks link-dispatch, link-tasks, std"
 "wz-capi-coop engine::path_tasks::tests::paths_that_ask_no_task_are_given_none" = "listed: asks link-dispatch, link-tasks, std"
 "wz-capi-coop engine::path_tasks::tests::the_tasks_lie_by_kind_and_a_dispatch_task_alone_has_a_lane" = "listed: asks link-dispatch, link-tasks, std"
-"wz-capi-coop look_up::tests::what_arrives_before_a_scout_is_sent_is_no_answer_to_it" = "listed: asks lookup-walk, scout-survey, std"
 "wz-capi-coop open_plan::tests::a_client_that_states_no_endpoint_looks_its_node_up_in_its_walk" = "listed: asks open-plan, scout-survey"
 "wz-capi-coop open_plan::tests::a_documents_future_timestamp_drop_is_the_clock_ask" = "listed: asks open-plan, timestamping"
 "wz-capi-coop open_plan::tests::a_peer_that_connects_to_what_it_finds_holds_the_faces_for_them" = "listed: asks open-plan, scout-autoconnect"
@@ -140,5 +139,4 @@
 "wz-capi-pico tls_config::tests::a_socket_buffer_of_a_tls_locator_ends_no_reading_of_its_material" = "listed: asks link-settings, link-tls, tls-mbedtls"
 "wz-runtime-posix vsock::tests::a_dial_reaches_a_listener_over_the_local_context" = "unlisted: asks !session-slot, vsock"
 "wz-runtime-posix vsock::tests::one_listener_holds_a_port_and_a_dial_to_none_is_refused" = "unlisted: asks !session-slot, vsock"
-"wz-session-core app_transport::tests::a_commit_leaves_a_call_of_the_programs_that_is_due" = "filed by the landing: asks app-link, app-link-lend"
 "zenoh api::session::coop_engine::links::family_tests::a_put_crosses_a_vsock_link_each_way" = "unlisted: asks !engine-tokio, engine-coop, transport_vsock"

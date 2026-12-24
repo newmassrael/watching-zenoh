@@ -2539,8 +2539,8 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     /// hold still, then its end, the aggregated subscribers told as the kept row says of them now.
     /// Once nothing is left of the answer under way, the Interests kept owed are answered in turn,
     /// each from where the session's numbering stood at its read, until one stops where the link
-    /// has no room. Where another send holds the face's place (`held_off`), nothing is written:
-    /// an answer is kept from where it stands. A face the face table no longer holds owes nothing.
+    /// has no room. With no `sink`, another send holding the face's place, nothing is written: an
+    /// answer is kept from where it stands. A face the face table no longer holds owes nothing.
     #[cfg(feature = "interest-answer")]
     pub(super) fn step_link_answer<S: ResponseSink + DeclareReplySink>(
         &mut self,
@@ -2548,14 +2548,11 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         read: Option<&wz_session_core::driver_loop::InPlaceRecord<'_, '_>>,
         owed: &mut super::replay::OwedAnswers,
         keeps: bool,
-        sink: &S,
-        #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
+        sink: Option<&S>,
     ) {
         use super::replay::{answer_link_from, AnswerProgress, OwedAnswers, PutOff};
         use wz_session_core::pubsub::{OnLinkInterest, OnOwedInterest};
         use wz_session_core::wireexpr_resolve::ComposeRoom;
-        #[cfg(not(all(wz_plans, wz_face_places)))]
-        let held_off = false;
         let SessionState {
             faces,
             app,
@@ -2575,14 +2572,14 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         };
         let link = super::link_sets::face_link(set);
         // Nothing of the link is touched without its place, the burst's window among it.
-        let burst = (!held_off).then(|| sink.begin_burst());
+        let burst = sink.map(|sink| (sink, sink.begin_burst()));
         let head = &mut owed.head;
         match read.map(|record| (record, record.interest())) {
             None => {
                 if let Some(under_way) = head.as_mut() {
-                    #[cfg(all(wz_plans, wz_face_places))]
-                    under_way.wait_place(held_off);
-                    if !held_off {
+                    #[cfg(wz_place_waits)]
+                    under_way.wait_place(sink.is_none());
+                    if let Some(sink) = sink {
                         let asked = under_way.asked();
                         let id = asked.id;
                         // What the kept row holds of the aggregated subscribers now decides
@@ -2642,8 +2639,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                             link,
                             sink,
                             head,
-                            #[cfg(all(wz_plans, wz_face_places))]
-                            held_off,
                         )
                     }),
                     app.room.buffer(&mut Default::default()),
@@ -2667,12 +2662,10 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                         link,
                         sink,
                         head,
-                        #[cfg(all(wz_plans, wz_face_places))]
-                        held_off,
                     )
                 }))
         {}
-        if let Some(burst) = burst {
+        if let Some((sink, burst)) = burst {
             sink.end_burst(burst);
         }
         owed.full = owed.head.is_some() && set.peer.subscribers_mut().link_interests_full();
