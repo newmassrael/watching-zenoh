@@ -8494,15 +8494,39 @@ mod reconnect_tx_tests {
     #[cfg(all(feature = "transport-batching", feature = "transport-stats"))]
     #[test]
     fn a_replay_after_a_counted_drain_closes_no_cycle_of_locks() {
-        let (actions, driver) = crate::test_fixtures::recording_actions();
+        use wz_session_core::link::{
+            BoxedLinkDriver, CloseWait, IdleFlush, LinkEnds, LinkKind, LinkSendOutcome,
+        };
+        use wz_session_core::reliability::Reliability;
+
+        /// The recorder under a link that names its ends, which is what the session counts by.
+        struct Named(Arc<crate::test_fixtures::RecordingLinkDriver>);
+        impl BoxedLinkDriver for Named {
+            fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
+                self.0.send_blocking(bytes, reliability)
+            }
+            fn open_blocking(&self) {}
+            fn close(&self, _: CloseWait) {}
+            fn link_ends(&self) -> Option<LinkEnds<'_>> {
+                Some(LinkEnds::named(LinkKind::Unixpipe, "/here", "/there"))
+            }
+        }
+
+        let driver = crate::test_fixtures::recording_driver();
+        let actions = crate::test_fixtures::established_actions(
+            Arc::new(Named(driver.clone())),
+            wz_runtime_tokio_test_support::fixture_session_init_params(),
+        );
         actions.set_auto_batching(true);
         paced_fixture_declarations(&actions, &driver, 1);
-        assert_eq!(
-            actions.flush_staged(),
-            wz_session_core::link::IdleFlush::Drained
+        let uncounted = actions.stats_metrics();
+        assert_eq!(actions.flush_staged(), IdleFlush::Drained);
+        assert_ne!(
+            actions.stats_metrics(),
+            uncounted,
+            "CONTROL: the drain counted its batch"
         );
         let first = driver.frame_count();
-        assert!(first > 0, "CONTROL: the first link was sent the batch");
         reopened(&actions);
         assert_eq!(actions.replay_declarations().expect("replay"), 3);
         actions.flush_staged();
