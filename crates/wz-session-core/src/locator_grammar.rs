@@ -1695,6 +1695,19 @@ pub fn config_value<'a>(config: &'a str, key: &'a str) -> Option<&'a str> {
         .map(|(_, value)| value)
 }
 
+/// The last value a `key=value;...` span gives `key`, as zenoh-pico's reading keeps it
+/// (`vendor/zenoh-pico/src/protocol/config.c` @ `_z_str_intmap_insert(strint, key, p_value);`);
+/// `None` when no pair names it.
+pub fn last_config_value<'a>(config: &'a str, key: &'a str) -> Option<&'a str> {
+    let mut last = config_value(config, key)?;
+    while let Some(later) = span_in(config, last)
+        .and_then(|(_, end)| config_value(config.get(usize::from(end)..)?, key))
+    {
+        last = later;
+    }
+    Some(last)
+}
+
 /// Every key a `key=value;...` span names, in the order written: a pair with no `=` names none.
 /// The one reader of a span's keys, for a reader that checks them against a set with a heap or
 /// without one (an engine's endpoint metadata).
@@ -1898,6 +1911,27 @@ mod tests {
         assert_eq!(value("udp/224.0.0.224:7447#ttl=iface=lo"), None);
         assert_eq!(value("udp/224.0.0.224:7447#ttl#iface=lo"), None);
         assert_eq!(value("udp/224.0.0.224:7447?iface=lo"), None);
+    }
+
+    /// The last value of a key is the one a span ends on, whatever stands between two of them, an
+    /// empty value among them. Turned red by the first value answered, or by a walk that stops at
+    /// an empty one.
+    #[test]
+    fn the_last_value_of_a_key_is_the_one_written_last() {
+        use super::last_config_value;
+        for (config, last) in [
+            ("", None),
+            ("iface=lo", None),
+            ("tout", None),
+            ("tout=5", Some("5")),
+            ("tout=5;tout=6", Some("6")),
+            ("tout=5;iface=lo;tout=6;join=x", Some("6")),
+            ("tout=;tout=6", Some("6")),
+            ("tout=5;tout=", Some("")),
+            ("tout=5;xtout=6", Some("5")),
+        ] {
+            assert_eq!(last_config_value(config, "tout"), last, "{config:?}");
+        }
     }
 
     /// A span's two buffers are read as `u32`s, each the first one written, and a span that states

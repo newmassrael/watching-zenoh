@@ -13,7 +13,9 @@ use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
 use wz_session_core::integer_text::read_c_u32;
 #[cfg(feature = "link-tls-psk")]
 use wz_session_core::locator_directory::LocatorText;
-use wz_session_core::locator_grammar::{endpoint_config, pairs, PairRule, UnknownKey, TOUT_KEY};
+use wz_session_core::locator_grammar::{
+    endpoint_config, last_config_value, PairRule, UnknownKey, TOUT_KEY,
+};
 
 /// What an open asks a locator for, which tells its refusals apart ([`checked`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,9 +175,7 @@ pub(crate) fn checked_view<'a>(
 }
 
 /// The `tout` of `row`, the text the engine is handed of an endpoint of `scheme`, in
-/// milliseconds: the last one written, as zenoh-pico's reading keeps the last of a key
-/// (`vendor/zenoh-pico/src/protocol/config.c` @ `_z_str_intmap_insert(strint, key, p_value);`),
-/// and `None` where it states none or its link reads none. Text that is no whole number, or one past
+/// milliseconds: the last one written, as zenoh-pico keeps it ([`last_config_value`]), and `None` where it states none or its link reads none. Text that is no whole number, or one past
 /// the width, is refused ([`stated_number`]): zenoh-pico waits by what its `strtoul` makes of it
 /// (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
 /// `tout = (uint32_t)strtoul(tout_as_str, NULL, 10);`), the cell
@@ -186,13 +186,7 @@ fn stated_timeout(scheme: Scheme, row: &str) -> Result<Option<u32>, crate::resul
     if !read {
         return Ok(None);
     }
-    let mut stated = None;
-    for (key, value) in pairs(endpoint_config(row)).flatten() {
-        if key == TOUT_KEY {
-            stated = Some(value);
-        }
-    }
-    stated
+    last_config_value(endpoint_config(row), TOUT_KEY)
         .map(|text| stated_number(TOUT_KEY, text, u32::MAX))
         .transpose()
 }
