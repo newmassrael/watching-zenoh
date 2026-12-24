@@ -2391,7 +2391,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         match token.lent {
             #[cfg(feature = "liveliness-get")]
             TokenLent::Token(interest_id) => {
-                let key = token.key.as_str();
+                let key = token.news.sample().keyexpr;
                 self.engine.hand_token(held, face, interest_id, key);
             }
             TokenLent::News => {

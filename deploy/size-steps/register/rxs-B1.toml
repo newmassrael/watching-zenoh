@@ -2,13 +2,13 @@ title = "a frame of repeated Pushes handed in front of the walk: no cursor, no c
 design = "docs/size/steps/receive-walk.md"
 section = "2"
 status = "branch"
-branch = "rxs-b1-1224"
+branch = "rxs-b1-land-1224"
 change = "I1d09a6e65ebdcd256d5300e9cd7ca1d8b093e6ea"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "decl-rx-1223"
 after = ["S2Q-1g"]
-# Judged on instructions and on the lines of code first read a message, estimated (note 1, 4 and 5): 148 of
-# walk_lent's 431 and 16 to 19 lines of its 45. The size images are built without the hand of repeats.
+# Judged on instructions, estimated (note 1 and 5): 148 of walk_lent's 431. No line of the cache is counted
+# (note 5). The size images are built without the hand of repeats.
 estimate = [-30, 0]
 deletes = ["three of the four compiled bodies of PushRepeats::find", "Found, the copy of a kept Push's parts that find answered by"]

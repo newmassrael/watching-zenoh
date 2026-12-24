@@ -73,7 +73,7 @@ other record is read, and a Push read alone is still followed by the question of
 Push it read alone, by the same loop. The answer in front is carried to the walk behind it, which does not ask
 a second time of the same record (`KnowsRepeats`).
 
-## 4. Bytes and lines
+## 4. Bytes
 
 | image | now | after (E) |
 |---|---|---|
@@ -82,18 +82,14 @@ a second time of the same record (`KnowsRepeats`).
 
 RAM 0: no field is added.
 
-| lines of code first read a message | now | after (E) |
-|---|---:|---:|
-| the path's bytes over 64 | 34 | 21 |
-| lines it touches | 45 (M), 50 (D) | 26 to 29 |
-
 ## 5. What this does not reach
 
 - **159 instructions, not the 252 it was asked for**, and 148 of them this step's: the sample's write and the
-  delivery's begin are 11 of the table's, and belong to the step that hands a sample. What is left is work the message needs or that belongs to
-  another row: the call begun and ended on the row, the cell, the delivery and the C call.
-- 16 to 19 lines of the 25 asked for. The receive's first-read lines want 35 off, which this and the unit's
-  closure together reach only if that gives its 15 whole.
+  delivery's begin are 11 of the table's, and belong to the step that hands a sample. What is left is work
+  the message needs or that belongs to another row: the call begun and ended on the row, the cell, the delivery and the C call.
+- **No line of the cache is promised.** A message of 8 B passes 292 lines of code here and 284 in the reference (M,
+  the measuring lane, the threaded build), so lines passed are not the gap: 89% of ours are read again and 76% of
+  its. Why its lines stay longer is not known, and until it is no step is counted in lines.
 - The cell's 33 are a division by a number that is one of a pool's constants, asked once a frame. It is the
   sample's row, not this one.
 - None of it is measured. The figures of the forms after are estimates by the part, off code that exists.
