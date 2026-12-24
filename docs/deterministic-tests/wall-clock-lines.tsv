@@ -109,7 +109,6 @@ crates/wz-runtime-posix/src/windows/ws.rs::tests	2
 crates/wz-runtime-posix/src/ws.rs::tests	2
 crates/wz-runtime-tokio/src/accept_loop.rs::tests	5
 crates/wz-runtime-tokio/src/advanced_publisher/tests.rs	3
-crates/wz-runtime-tokio/src/lib.rs::udp_multicast_config_tests	1
 crates/wz-runtime-tokio/src/link_pipeline.rs::tests	1
 crates/wz-runtime-tokio/src/multicast_pipeline.rs::tests	7
 crates/wz-runtime-tokio/src/router_forward/fanout_io_tests.rs	3
