@@ -272,7 +272,8 @@ const LINKS_OWN: MarkWord = {
 };
 /// Everything a turn of the row serves beside its link's input: the answers and the changes of the
 /// declarations it is owed, the Requests kept, the rest of an Interest's answer, and a wait for
-/// room to end.
+/// room to end. A build in which a face can owe none of them has no such bits.
+#[cfg(any(wz_owes_answers, not(wz_told_at_once), feature = "interest-answer"))]
 const SERVED: MarkWord = {
     let served = 0;
     #[cfg(wz_owes_answers)]
@@ -344,7 +345,14 @@ impl Debts {
     /// which a face that owes nothing is asked nothing more of what it owes.
     #[inline(always)]
     pub(super) fn serves(self) -> bool {
-        self.0 & SERVED != 0
+        #[cfg(any(wz_owes_answers, not(wz_told_at_once), feature = "interest-answer"))]
+        {
+            self.0 & SERVED != 0
+        }
+        #[cfg(not(any(wz_owes_answers, not(wz_told_at_once), feature = "interest-answer")))]
+        {
+            false
+        }
     }
 
     /// Whether the read owes a peer's Interest the rest of its answer
