@@ -1272,3 +1272,110 @@ fn a_config_get_answers_the_default_of_what_the_config_does_not_state() {
         differ.join("\n")
     );
 }
+
+/// The document a config is written as holds what upstream's holds of the members the program
+/// stated: no key material, which upstream keeps out of what it prints, and every other member
+/// with its value.
+///
+/// Turned red by a document that writes a `*_base64` member, and by one that leaves out a member
+/// upstream writes.
+// wz-proves: api-compat-c wz->zenoh-c partial
+#[test]
+#[ignore = "reads the installed zenoh-c oracle; run by run-ci Layer C1cc"]
+fn a_config_document_writes_no_key_material() {
+    let (include, _, _) = zenoh_c_oracle();
+    let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
+    let [wz, reference] = build_arms(&include, dir.path());
+
+    let material = "bm8tb25lLXJlYWRzLXRoaXM=";
+    let mut stated: Vec<(String, String)> = [
+        ("mode", r#""client""#),
+        ("transport/link/tls/root_ca_certificate", r#""ca.pem""#),
+        ("transport/link/tls/connect_private_key", r#""key.pem""#),
+        ("transport/link/tls/enable_mtls", "true"),
+        (
+            "transport/auth/usrpwd",
+            r#"{"user":"wz-user","password":"wz-password"}"#,
+        ),
+        ("routing/peer", r#"{"mode":"linkstate"}"#),
+        ("routing/router/peers_failover_brokering", "true"),
+    ]
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .into();
+    for member in [
+        "connect_certificate_base64",
+        "connect_private_key_base64",
+        "listen_certificate_base64",
+        "listen_private_key_base64",
+        "root_ca_certificate_base64",
+    ] {
+        stated.push((
+            format!("transport/link/tls/{member}"),
+            format!("\"{material}\""),
+        ));
+    }
+    let pairs: Vec<String> = stated
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    let document = |arm: &Arm| -> String {
+        let file = dir.path().join(format!("{}.json5", arm.name));
+        let mut args = vec!["emit", file.to_str().expect("utf-8 path")];
+        args.extend(pairs.iter().map(String::as_str));
+        let out = arm.run(&args);
+        for line in stated
+            .iter()
+            .map(|(key, _)| format!("insert.{key}.rc"))
+            .chain([String::from("to_string.rc")])
+        {
+            assert_eq!(
+                out.get(&line).map(String::as_str),
+                Some("0"),
+                "the {} arm refused {line}",
+                arm.name
+            );
+        }
+        std::fs::read_to_string(&file).expect("the arm wrote its document")
+    };
+    let of_reference = document(&reference);
+    let of_wz = document(&wz);
+    assert!(
+        !of_reference.contains(material),
+        "the premise failed: the real libzenohc writes key material"
+    );
+
+    let members = |text: &str| -> BTreeMap<String, String> {
+        leaves_of(text)
+            .expect("the document splits")
+            .iter()
+            .map(|(path, leaf)| (key_of(path), leaf.clone()))
+            .collect()
+    };
+    let (of_reference, of_wz) = (members(&of_reference), members(&of_wz));
+    let mut written = 0usize;
+    let mut differ = Vec::new();
+    for (key, value) in &stated {
+        for (path, _) in leaves_of(value).expect("the stated value splits") {
+            let mut leaf = key.clone();
+            for step in &path {
+                leaf.push('/');
+                leaf.push_str(&key_of(std::slice::from_ref(step)));
+            }
+            let (want, got) = (of_reference.get(&leaf), of_wz.get(&leaf));
+            written += usize::from(want.is_some());
+            if want != got {
+                differ.push(format!("{leaf}\n  upstream {want:?}\n  wz {got:?}"));
+            }
+        }
+    }
+    assert!(
+        differ.is_empty(),
+        "{} member(s) differ from upstream's document:\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
+    assert!(
+        written >= 4,
+        "upstream wrote {written} of the members stated, so little was compared"
+    );
+}

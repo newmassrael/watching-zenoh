@@ -97,12 +97,23 @@ pub(crate) fn default_at(key: &str) -> Result<DefaultAt, CapacityFull<()>> {
     Ok(DefaultAt::Held(at))
 }
 
+/// The [`UNWRITTEN`] member that `stored` is at or below.
+fn unwritten(stored: &str) -> Option<&'static str> {
+    UNWRITTEN
+        .into_iter()
+        .find(|member| stored == *member || is_below(stored, member))
+}
+
 /// Whether an answer at `key` writes what was stated at `stored`, a key at it or below it: all but
 /// the [`UNWRITTEN`] members below it.
 pub(crate) fn writes(key: &str, stored: &str) -> bool {
-    !UNWRITTEN
-        .iter()
-        .any(|member| is_below(member, key) && (stored == *member || is_below(stored, member)))
+    !unwritten(stored).is_some_and(|member| is_below(member, key))
+}
+
+/// Whether the document of a whole config writes what was stated at `stored`: all but the
+/// [`UNWRITTEN`] members.
+pub(crate) fn document_writes(stored: &str) -> bool {
+    unwritten(stored).is_none()
 }
 
 /// The turn in which a statement at `stored` is placed among others in key order, so that the

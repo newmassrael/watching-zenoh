@@ -28598,6 +28598,14 @@ layer_c1cc_api_compat_c() {
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         --exact "${WZ_TEST_PREFIX}a_config_get_answers_the_default_of_what_the_config_does_not_state"
+    # The same binary's writer: of the members stated, the document holds the ones the real
+    # library's holds, and so no key material.
+    wz_test_args wz-integration-tests zenoh_c_config_document_oracle
+    _runci_leg a-config-document-writes-no-key-material --after capi-c.oracle-coop -- _runci_guarded_test \
+        "C1cc a_config_document_writes_no_key_material" \
+        cargo test -p wz-integration-tests \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        --exact "${WZ_TEST_PREFIX}a_config_document_writes_no_key_material"
     # R311y564 — the DROP-IN CENSUS, the question the corpus report cannot ask.
     # `capi_c_coverage.py` above counts upstream EXAMPLES that link (29 of 29);
     # this counts SYMBOLS the real library defines and wz does not (180 of 568 at
