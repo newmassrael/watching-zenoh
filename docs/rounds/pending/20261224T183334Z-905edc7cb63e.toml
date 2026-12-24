@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Four test files of wz-capi-pico scouted on the host's multicast loopback and waited on its clock. The pico ABI's window and its open's lookup now ask, in a test, a scouting group the test stands up on its own thread: the engine's own scout over one datagram socket, whose socket is the group's. A Scout is answered as it is sent, and a wait passes on the program's time the test holds, so a budget is judged by that time and by the Scouts counted.
+What an open does with the node it finds is the engine's, and is held by its own tests in the simulated world; this ABI is held to handing the engine the policy, the budget and the locators.
+'''
+changes = '''
+- wz-capi-pico: open_scouts_for_a_locator, scout_window_storage, open_dials_the_scouted_node and scout_group left tests/it for src/scout_world.rs, the group and its six tests
+- The two tests that dialled the scouted node over the loopback are gone: wz-capi-coop tests::walk_lookup holds them, a_walk_opens_to_no_node_but_the_one_that_answered and a_lost_node_is_looked_up_again_under_the_policy
+- What was the pico ABI's in them is asked apart: an open goes to the locator the answer names, and a plain session's lookup looks again after a loss
+- src/world_time.rs is the simulated world's time base taken out of sim_world.rs, since a scout needs the time and no world
+- The leg scout-os-host of Layer C1co runs scout_world in the client-only build; two legs hold the module in the scout-storage and scout-mcu forms, in place of three
+'''
+verification = '''
+- scout_world: 6 passed with scout-storage and time-base, 5 in the scout-mcu form, both at the merged tip; 5 in the client-only form of Layer C1co before the merge
+- redial_world, over the time taken out of the world: 7 passed at the merged tip; sim_world: 1 before it
+- clippy of wz-capi-pico, all targets: default and the simulated world's form with scout-storage at the merged tip; the scout-mcu form and two forms nondefault_legs.py forms names before it, all 0
+- The static gates 0 at the merged tip; fact_owner_gate --entities answers 1 and names no type of this change
+- Not run: land_preflight.py and nondefault_legs.py --check (refused to this lane), the syntax of run-ci.sh, Layer C1co itself
+'''
+carry = '''
+- No test of wz-capi-pico opens to a scouted node over a real link any more: a group and a dial over the host's sockets together are asked of the C ABI alone, in wz_capi_c_system files::groups
+- A red of scout_world belongs to this step
+'''
