@@ -8487,6 +8487,63 @@ mod ends_in_the_call;
 // What the log says of a peer's message the session drops with the link kept.
 #[cfg(feature = "query")]
 mod dropped;
+// A read held between its step of a link's end and its look at the loss, for the tests of a send
+// that takes the face's place there.
+#[cfg(all(
+    debug_assertions,
+    feature = "std",
+    any(
+        all(
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            wz_face_places,
+            wz_place_waits
+        ),
+        all(feature = "threads", wz_dial_alone, not(feature = "connectivity"))
+    )
+))]
+mod ended_look {
+    use std::sync::mpsc::{channel, Receiver, Sender};
+
+    /// How long the reads' thread is given to step a link's end, of the host's time.
+    const END_STEPPED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// A read held before its look at a link whose session its step ended
+    /// ([`hold_the_ended_look`]).
+    pub(super) struct EndedLook {
+        ended: Receiver<()>,
+        look: Sender<()>,
+    }
+
+    impl EndedLook {
+        /// Wait until the read stepped the end, the face's send place let go of by that step.
+        pub(super) fn ended(&self) {
+            self.ended
+                .recv_timeout(END_STEPPED_WITHIN)
+                .expect("the read steps the end of the face's link");
+        }
+
+        /// Let the read look at the loss.
+        pub(super) fn goes_on(&self) {
+            let _ = self.look.send(());
+        }
+    }
+
+    /// Hold the next read of the session of `takes` that steps a link's end before its look at
+    /// that loss: where a send that takes the face's place holds it as the face goes. A send that
+    /// holds it before holds the step back for its write (`DirectSink::sends`), so a test that
+    /// held the place until that read returned would wait on itself.
+    pub(super) fn hold_the_ended_look(takes: &crate::engine::Takes) -> EndedLook {
+        let (ended, ends) = channel();
+        let (look, looks) = channel::<()>();
+        takes.before_ended_look.set(Box::new(move || {
+            let _ = ended.send(());
+            let _ = looks.recv();
+        }));
+        EndedLook { ended: ends, look }
+    }
+}
 // A placing left to the dial role's send place, which a send holds: the place is
 // held by the test's thread, which only a build that keeps the dial role's place apart from the
 // session's locks has (`wz_dial_alone`); a lost link dialled again at once needs no departure told
