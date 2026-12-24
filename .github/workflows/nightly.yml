@@ -4391,8 +4391,8 @@ jobs:
       # `scripts/lib/platform_surface_matrix.py` derives, from the pin, which
       # links and host-restricted features upstream serves on each host, and
       # declares the leg this host is owed: the integration-test targets that
-      # exercise each link wz serves here, built once under the union feature
-      # set and run one target at a time on its own deadline, each required to
+      # exercise each link wz serves here, each package's built once under its
+      # union feature set and run one target at a time on its own deadline, each required to
       # pass at least one test.
       #
       # It is `--run`, not `--check`: the static arms run on the Linux jobs (Layer

@@ -13,8 +13,8 @@
 #
 # What it runs is exactly the leg `scripts/lib/platform_surface_matrix.py`
 # declares for the host: the integration-test targets that exercise each link
-# the pin serves there, built once under their union feature set and run one at
-# a time on their own deadline. It is the SAME gate as the `portability` job's
+# the pin serves there, each package's built once under its union feature set and
+# run one at a time on their own deadline. It is the SAME gate as the `portability` job's
 # last step, not a second definition of the leg, so the two cannot disagree
 # about what a host owes. `nightly.yml` stays the proof lane; this one is where a
 # red on a host is read, narrowed (`only`) and, when a target stalls, looked at
