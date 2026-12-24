@@ -350,7 +350,7 @@ fn remove_via(members: &mut BTreeMap<String, Seen>, mid: &str, via: Via) -> bool
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     use wz_host_sync::model::{check_with, now_ns, scope, Search};
 
     // Fixed tokens: these tests never mint one, so they cannot collide.
@@ -369,7 +369,7 @@ mod tests {
                 GroupEvent::LeaseExpired(mid) => format!("expired {mid}"),
                 GroupEvent::NewLeader(mid) => format!("leader {mid}"),
             };
-            sink_log.lock().unwrap().push(line);
+            sink_log.lock().push(line);
         }))
         .unwrap();
         (agg, log)
@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(agg.size(), 2, "face 2 still sees x");
         agg.apply(FACE_B, GroupEvent::LeaseExpired("x".into()));
         assert_eq!(agg.size(), 1);
-        assert_eq!(*log.lock().unwrap(), ["join x", "expired x"]);
+        assert_eq!(*log.lock(), ["join x", "expired x"]);
     }
 
     /// A face going down takes its members with it, and each one that leaves
@@ -401,7 +401,7 @@ mod tests {
         agg.forget(FACE_A);
         let ids: Vec<String> = agg.view().iter().map(|m| m.id().to_owned()).collect();
         assert_eq!(ids, ["b", "me"]);
-        assert_eq!(*log.lock().unwrap(), ["join a", "join b", "expired a"]);
+        assert_eq!(*log.lock(), ["join a", "join b", "expired a"]);
     }
 
     /// A copy that was forgotten cannot add to the union again: an event its
@@ -412,7 +412,7 @@ mod tests {
         agg.forget(FACE_A);
         agg.apply(FACE_A, GroupEvent::Join(Member::new("late")));
         assert_eq!(agg.size(), 1);
-        assert!(log.lock().unwrap().is_empty());
+        assert!(log.lock().is_empty());
     }
 
     /// A removal for a member the union never held is not delivered: C was
@@ -421,7 +421,7 @@ mod tests {
     fn an_unknown_member_leaving_is_silent() {
         let (agg, log) = agg_with_log();
         agg.apply(FACE_A, GroupEvent::Leave("ghost".into()));
-        assert!(log.lock().unwrap().is_empty());
+        assert!(log.lock().is_empty());
     }
 
     /// The leader is upstream's rule over the union, the local member included.

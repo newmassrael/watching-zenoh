@@ -553,6 +553,11 @@ mod payload_names;
 pub mod tree_facts;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod tree_facts_tests;
+// How much of one string or byte string the payload decoders keep. Ungated, as
+// the decoders are.
+pub mod value_limit;
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod value_limit_tests;
 
 // The `cdr` format: a payload in CDR read by a ROS message definition, the
 // `cdr@<package>/msg/<Type>` rule. Private for the reason [`payload_builtin`]

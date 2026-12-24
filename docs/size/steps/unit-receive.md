@@ -140,11 +140,11 @@ machine's step rather than after it, as the control read and a refused unit alre
 ## 6. The steps
 
 1. RXU-1, measured. Its red-making tests: `link_step::tests::the_open_row_read_alone_is_the_tables`
-   (the row the control read asks), and the dispatch's own, `handshake_stray_message` in
-   `wz-runtime-tokio`'s `it` target (each step's message out of its step under each value of the
+   (the row the control read asks), and the dispatch's own, `handshake::handshake_stray_message` in
+   `wz-session-core`'s `it` target (each step's message out of its step under each value of the
    policy, through the real dispatch).
 2. RXU-2, built on RXU-1 and measured with it. Its red-making tests are the gate's through the real dispatch,
-   `session_fsm_driver_loop` in `wz-runtime-tokio`'s `it` target (a forward gap on the reliable
+   `handshake::session_fsm_driver_loop` in `wz-session-core`'s `it` target (a forward gap on the reliable
    channel ends the link only as the policy says, never on the best-effort one), and the
    undecodable batch's.
 3. Closed: what is left is listed in part 3 with its bytes, for a step that would make a piece of

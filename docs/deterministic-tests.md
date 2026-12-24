@@ -5,9 +5,9 @@ Status: in progress, 2026-12-12.
 It states the cause of the flake that started it, the census of
 where tests touch nondeterminism, the target structure, the layer rule and the gate that holds
 it, and the order of the migration. Built: the simulated world and the step tests on it, the gate
-of section 5 with its first table, the seeded schedule (section 3), the dial plans and the stand-in's commands in the world, and the
-moves of the modules section 8 names; the rest is the plan. The table of the system layer and its
-gate (section 5) own which test sits where.
+of section 5, the seeded schedule (section 3), the dial plans and the stand-in's commands in the world, and the
+moves of the modules section 8 names; the rest is the plan. Which test sits where
+is read from the code by the gate of section 5.
 
 The owner's instruction: a flake is to be made impossible by the structure of the test, not
 lowered by retries, longer timeouts or settling sleeps. A unit test is a function of its script
@@ -488,7 +488,11 @@ the system layer's.
 
 **Unit layer** (the default for a module): runs in the simulated world. It names none of
 
-- the wall clock: `Instant::now`, `SystemTime`, `thread::sleep`, `PosixClock`;
+- the wall clock: `Instant::now`, `SystemTime`, `thread::sleep`, `PosixClock`, and an async
+  runtime's clock while it runs: `tokio::time` in a test that does not itself pause it
+  (`start_paused = true`, `time::pause`), or in a function of the module such a test calls. A
+  paused one is virtual time, and moves by what the test's tasks wait for alone: it does not wait
+  for a thread of the subject's, so a test over such a thread is not decided by its pause;
 - the host's sockets: `UdpSocket`, `TcpListener`, `TcpStream`, `PosixLinks`, `host_links(`,
   `PosixTcpDial`, the host stand-in `Router::start`, and the host's Unix sockets and raw
   sockets (`UnixStream`, `UnixListener`, `UnixDatagram`, `socket2::`), and the shared test
@@ -497,9 +501,8 @@ the system layer's.
   takes it;
 - threads of its own: `thread::spawn`, `thread::Builder`, `thread::scope`, and a runtime's
   workers or blocking pool (`spawn_blocking`, `new_multi_thread`, `worker_threads`); a thread
-  the subject starts itself, such as `start_read_task`, is the subject's and not the test's. A
-  runtime's timers are not read: a paused clock (`start_paused`) is virtual time, and the text
-  cannot tell it from a running one, nor read the `flavor` a literal names;
+  the subject starts itself, such as `start_read_task`, is the subject's and not the test's. The
+  `flavor` a literal names is not read;
 - the host's randomness: `PosixEntropy`, `thread_rng`, `rand::random`, `StdRng::from_entropy`,
   `OsRng`, `getrandom`; a generator made from a seed the test names draws the
   same in every run and is not read;
@@ -509,7 +512,8 @@ the system layer's.
   a write there is read by whichever test the schedule puts after it.
 
 **System layer**: a module that needs one of those (real I/O, the host's scheduler, another
-implementation of the protocol) is declared, with the reason, in the gate's table. Within it:
+implementation of the protocol) lives in its crate's `tests/system/`
+(`docs/design/system-test-place.md`). Within it:
 
 - **Register before arrival.** Wait for the event that makes the next step valid (the
   declaration seen, the token held, the interest answered) before sending what depends on it.
@@ -523,7 +527,7 @@ implementation of the protocol) is declared, with the reason, in the gate's tabl
 ## 5. The gate
 
 `tools/wz-verify/wz-verify/src/gates/deterministic_test_layer_gate.rs`, run as
-`scripts/wz-verify.sh deterministic_test_layer_gate` with `--check`, `--selftest` or `--rows`, a
+`scripts/wz-verify.sh deterministic_test_layer_gate` with `--check`, `--selftest` or `--owed`, a
 text read with no build:
 
 - **Population**, derived: every tracked `.rs` file of a covered crate whose path is a test's (a
@@ -557,62 +561,44 @@ text read with no build:
   load-bearing: `tests::admission_heap` names no source and opens its sessions on the host's
   links through the test root's `open_with`, and a read of what a module names alone put it in
   the unit layer.
-- **Table**: `docs/deterministic-tests/system-layer.tsv`, a header and one row per system-layer
-  module: path, kind (`pending`: owed a move to the simulated world; `system`: the host is its
-  subject), the sources it reaches (`clock`, `socket`, `thread`, `random`, `process`,
-  `global`), the reason.
-- **Findings**: a module that reaches a source and has no row; a row for a path that is not a
-  tracked test module of a covered crate, or a second row; a kind, a source list or a reason that
-  does not read; a row that declares a source its module no longer reaches (the row is stale:
-  the module moved, and the source or the row goes) or that leaves out one it reaches; a
-  population of zero modules or a table read as empty (the gate lost its subject). A line that
-  does not read as a row is a finding, never dropped.
-- **Ratchet**: the first table listed every module of `wz-capi-coop` that reached a source the
-  day it was written (47 rows of 50 modules: 40 `pending`, 7 `system`). Every crate is covered
-  since 2026-11-28, and the table took that day a row for each module of the other crates that
-  reached a source (`--rows`: kind `system` in the interoperation suites `wz-integration-tests`
-  and `wz-host-interop-tests`, `pending` elsewhere, the census as the reason), so the gate is
-  green on the day each crate joined and every migration deletes a row. A crate made later is
-  covered from its first file, with no census of its own. A row is never added for a module that
-  is unit-layer today; that rule is the review's: the gate cannot tell a new system-layer module
-  from a unit module that went back to the host. The census rows of `wz-capi-pico` were reviewed
-  the day they landed: 15 are `system` (a raw host stream, a child process, a tty pair, threads at
-  once or under load), the other 40 `pending`, each with what it reaches as its reason. On
-  2026-12-07 `thread::scope` joined the thread source and `wz-session-core` joined
-  `INLINE_CRATES`: nine file modules took a `system` row each, its reason read from the test,
-  six rows took `thread`, and each of the
-  twelve inline test modules of `wz-session-core` that reach a source took a `system` row
-  naming the cross-thread subject or the host clock it measures (184 such modules across every
-  crate, 172 outside it, wait for their crates to join). On 2026-12-10 the inline test modules of
-  every crate joined, with the `global` source and a runtime's workers and the Unix and raw
-  sockets: 267 modules took a row (265 `pending`, each reason naming the seam it is owed a
-  move to; the two of `wz-integration-tests` `system`), and 80 rows took a source they reach.
-  Later that day the shared test support's port pickers joined `socket`: 22 modules took a row
-  and 100 rows took `socket`.
-- **Census**: `--rows` prints to stdout, and writes nothing, a row for each module of the tree
-  that reaches a source and has no row, in the table's form; the table is changed by a commit
-  that adds what it printed.
-- **Wiring**: pre-push gate 1g (`.githooks/pre-push`), on the commit a landing puts on main, so a
-  table the code has left is refused before it lands; and in Layer C0 of `scripts/run-ci.sh` the
-  two legs `deterministic_test_layer_gate.selftest` and `deterministic_test_layer_gate`, the
-  second `--after` the first. Layer C0 alone ran it until 2026-12-10, after the landing, and a
-  change of the needles landed a table with 62 stale sources that no landing was refused for.
+- **Two trees**: where a change lands, the gate reads this tree and the one it stands on (the commit
+  it left main at) with one reader. Main's tip is named to it (`--base`) by the push hook and the
+  check before a submission: it reads no `origin/main` of the clone's own, which may be weeks old
+  and would lay on one item what others landed. A module outside `tests/system/` that reaches a
+  source it did not reach there is a finding, and so is a new one. A module that takes a new name is
+  let through: a crate may have as many new modules that reach the host as it has lost, reaching
+  nothing the lost ones did not. So the modules that are left only fall, and no file records them: a
+  list would be a second record of what the code says, edited beside it by every lane that moves a
+  test. One that was made clean and is still there makes room for none. A crate made later starts at
+  none.
+- **Benches**, by their directory: a file below a `benches/` of its crate measures the clock, which
+  is no source of it; any other is. One that needs a private item stands in a `benches/` among the
+  crate's unit tests, asked for by name (`#[ignore]`). That a bench judges no time is
+  `host_test_rule_gate`'s to hold.
+- **Findings**: beside those, a population of zero modules in either tree (the gate lost its
+  subject) and a named commit this clone does not have. A lane names none: it reads the tree, and
+  its verdict is that tree's alone.
+- **What is left**: `--owed` prints each module that reaches a source outside the place, and which.
+- **Wiring**: pre-push gate 1g (`.githooks/pre-push`), on the commit a landing puts on main; and in
+  Layer C0 of `scripts/run-ci.sh` the two legs `deterministic_test_layer_gate.selftest` and
+  `deterministic_test_layer_gate`, the second `--after` the first.
 - **Selftest**: a fixture tree whose modules each hold one way to reach a source: a needle named
   directly, an item imported from the test root, an item of the root that names another, a type
   whose impl block names one, `super::super` from an inline module, a path in code; and, held
   to reach nothing, a glob inside an inline module, a needle only in a comment or a string, and
-  the CONTROL, an import from the root of an item that reaches nothing. Against a table that
-  declares them it is green; a module with its row taken out, a row for a missing file, a row
-  with no reason, a stale source, a row for a module that reaches nothing, a source left out, an
-  unknown kind or source, a row of three cells and a wrong header are each a finding; an empty
-  population and a table of no row are each refused. A second tree holds the other layouts: a
+  the CONTROL, an import from the root of an item that reaches nothing. Two trees of
+  a crate are judged: the same tree, a module gone or made clean, a module that takes a new name and
+  one in `tests/system/` are green; a new module that reaches the host, one that is an inline test
+  module, a unit module that comes to reach it, a module that reaches one source more, a second
+  module for one gone, a new one beside one made clean, one that moved from another crate, one that
+  takes a file of the place, and a directory whose name only looks like the place are each a
+  finding; an empty population is refused. A second tree holds the other layouts: a
   `tests/it` target whose files take a `crate::` item of a `#[path]` module and a `super::`
   item of a sibling, test targets that share a declared `common` module by `use` and by a path
   in code, a `#[path]` into another crate, and under `src/` a `tests.rs` with a child, a
   `#[path]` test file and a file an inline module declares; each is placed where the compiler
   puts it and reaches what it takes, the CONTROLs (an item that reaches nothing, a root that
-  only declares) reach nothing, and the census gives the interoperation suites kind `system`,
-  another crate `pending`, and no row to a module with one or that reaches nothing. A product
+  only declares) reach nothing. A product
   file of a covered crate holds an inline test module, one behind `cfg(all(test, ..))` and a
   visibility, one inside a plain module, and as CONTROLs a `cfg(not(test))` module, a plain one
   and one in a comment: the three test modules alone are found, each reaches what it names and
@@ -630,6 +616,9 @@ a `path` a `cfg_attr` gives is not walked; an inline `#[cfg(test)] mod tests` in
 file is in the population in every covered crate; and a `cfg` is
 not read, so a source under a `cfg` no lane builds still counts.
 
+What a system-layer module may do on the host it reaches is a second gate's, `host_test_rule_gate`
+(`docs/design/flake-zero.md`, section 5.4): it waits through one guard, and its verdict is no time.
+
 ## 6. Migration order
 
 1. **`tests::step`**: the flake above. The two-thread test stays on the host
@@ -646,11 +635,10 @@ not read, so a source under a `cfg` no lane builds still counts.
    `tests::dial_in_flight`, `tests::queryable`, `tests::congestion`, `tests::get`,
    `tests::direct_receive`, `tests::entity_tables`, `tests::faces`, `tests::arena`,
    `tests::held_keys`, `tests::arena_links` and `tests::app_listen` (section 8),
-   each in a commit that deletes its row of the table. Moved in part, their rows kept: the get of two faces of
+   each in a commit of its own. Moved in part: the get of two faces of
    `tests::face_table`, and the four tests of `tests::redial_heap` that open a session on a
    stand-in (section 8). What is left of each is on the host: the face table's three other tests,
-   and the opens refused over the host's links, whose arena reservations are their subject; so
-   each module keeps its `pending` row, `tests::redial_heap`'s without `thread`. They needed nothing of the world beyond
+   and the opens refused over the host's links, whose arena reservations are their subject. They needed nothing of the world beyond
    what the step tests use. A helper that a module still on the host takes moves to the test
    root with the move of its module (`settle`, `open_under`), so a moved module opens the world's
    session under the same name and keeps no host form beside it. `tests::arena` moved split by
@@ -676,8 +664,7 @@ not read, so a source under a `cfg` no lane builds still counts.
    | `tests::congestion` | built (`Sim::withhold_room`, `Sim::give_room`, `Sim::beside_withheld_room`, on streams; `Sim::tcp_stand_in`); moved |
    | `wz-capi-pico` `connectivity::history_tests` (`an_arrival_held_untold_at_a_declare_is_told_once`, `a_departure_held_untold_at_a_declare_is_told_after_its_arrival`, `a_history_is_one_state_whatever_changes_while_it_is_read`, `a_history_callback_that_reads_the_transports_completes`) | built: the world behind the pico ABI (section 3, `sim_world`), over the program's transport, since the engine's own world is another crate's test module and `z_open` opens no links but the host's and the program's; all four moved. Each session opens with `z_open` and is stepped by the world's turns from the test's thread, and every wait is a count of turns: the hand-out read once the listener of the other plane heard the change, the face gone inside a history's callback by turns the callback makes itself. The K3 test's declaring thread is its subject and stays a thread of the test, its answer awaited under `STALL`, a guard alone. The tests need the program's transport, so they run in a build with `app-transport` (the leg `app-transport` of `scripts/lib/nondefault-tests-gate.sh`, and Layer C1p32's cooperative set), not in the default one. Outside the gate's population (an inline module of a product file, in a crate the gate does not cover yet) |
 
-   Twenty-six of the `pending` modules take the test root's `open`, `open_with` or `until`
-   (the table names what each takes): a simulated pair of those helpers moves the ones among them
+   Twenty-six of the modules owed a move take the test root's `open`, `open_with` or `until`: a simulated pair of those helpers moves the ones among them
    that need no more of the stand-in than a push, a freeze and its tables, the rest once the
    stand-in's commands they send are in the world.
 3. **System layer by nature**, kept there and brought to the rules of section 4: the slow-reader
@@ -687,8 +674,8 @@ not read, so a source under a `cfg` no lane builds still counts.
    `tests/tls_sessions.rs`), `scout/tests.rs`, the two-thread step test, the test root while
    any module needs its host stand-in, and outside this crate the interoperation suites
    (`wz-integration-tests`, `wz-runtime-tokio`'s end-to-end tests), whose past flakes were each
-   a step taken before its precondition arrived. These are the table's `system` rows.
-4. **The gate** of section 5, with its ratchet table. Done.
+   a step taken before its precondition arrived. Each goes to its crate's `tests/system/`.
+4. **The gate** of section 5. Done.
 
 Each migration changes test code only (`#[cfg(test)]` modules, `tests/` targets, this note, the
 table and `docs/zenoh-logic-as-sce-kinds/files.md`): no byte of the library's text and no
@@ -954,17 +941,6 @@ of the wall clock, and a deadline only names a stall (`STALL`).
 | `wz-integration-tests` `it::wz_declared_group_pico_interop` (`the_multicast_node_reassembles_a_put_pico_cuts_into_fragments_and_drops_one_too_long`) | a put past the reassembly slot judged dropped by no `len=5000` line 3 s after two such puts | the node says the chains its reassembly gave up: `GroupState::chains_dropped` counts each `ReassemblyDropped` and each chain a `ReassemblyTimeout` evicts, and `HOST-WZ-GROUP` says it as `chains_dropped=` before `members=`. The test waits until the count is two past what it was before the puts, and a chain given up is never kept after, so the capture is final then. The unit test `the_state_counts_every_chain_its_reassembly_gave_up_and_nothing_else` holds the count. The count is 4 bytes of the group state's `.bss` and one add per chain given up, in the fixed-memory node's group plane only, which the zenoh-pico preset does not link | a put longer than the slot kept; a chain given up and not said |
 | `wz-integration-tests` `it::wz_declared_group_pico_interop` (`the_multicast_node_keeps_the_latest_sample_a_pico_publisher_puts`) | the stranger's key judged absent from the node's samples after a 1.5 s window | the node says the puts no subscription of it took. The subscribers' dispatch (`SubscriberPeer::dispatch_iteration_event`) returns how many of an event's Pushes reached no row (none matched, the key gate refused it, or it was dropped before a match), `SlotObserverOf::dispatch_event` returns that, `GroupState::pushes_untaken` counts it and `HOST-WZ-GROUP` says it as `untaken=` before `members=`. The test reads the count once the node has kept the publisher's second sample, after which the publisher's puts are taken, and waits until it moves: a put of the stranger's reached no subscription, and a put the node had kept would not have moved it. The unit tests `the_slot_fan_says_how_many_pushes_no_subscription_took` (an unmatched key and an undeclared id counted, the matched Push not) and `the_state_counts_every_push_no_subscription_took` hold the count. The count is 4 bytes of the group state's `.bss` and one add per event, in the fixed-memory node's group plane; the dispatch's result is a register on every path that calls it, which the zenoh-pico preset's registry does not read (a compare and an add per Push it receives, unless the optimizer drops the unread result) | a put on a key the node does not subscribe to kept; a put no subscription took and not said |
 | `wz-integration-tests` `it::wz_router_lists_a_pico_multicast_member_in_its_sessions` | the first GET made 600 ms after the admin legs were hosted, for the router's own beacons to come back from the group | the group link counts the datagrams its own send socket sent that it read past (`UdpDriver::own_datagrams_read_past`) and says the first in the log, once for the link (`udp group link from <src>: reads past its own datagrams`); the first GET is made once that line is in the router's capture, so an own beacon has come back and been kept from the session. The unit test `a_link_reads_past_what_its_own_send_socket_sent` holds the count (the own datagram counted, the member's not). Not through the stats registry: its multicast partition is upstream's shape (`MulticastMetrics`), which has no key for a datagram the link read past, and the test's router is built without `transport-stats`. The counter is 8 bytes of the host runtime's UDP driver (`wz-runtime-tokio`), which neither the zenoh-pico preset nor the fixed-memory node links | a router that admits its own beacon |
-
-A stall guard reads the wall clock (`Instant::now`, tokio's too), and the gate counts the read as
-a reach of `clock` whatever the deadline is for. So each module this lane moved onto a guard declares it
-in `system-layer.tsv`: the six of `wz-runtime-tokio` whose subject is a host link (the QUIC stream
-and datagram links, the serial pty, the named pipe, the unix-domain socket, vsock) take a row of
-kind `system` with `clock` alone, their only read of the clock being the guard of an event they
-await; nine `pending` rows over loopback TCP, UDP and WebSocket add `clock` to `socket` for the
-same guard; `it::wz_shm_payload_zenohd_interop` adds `clock` for its guards and the validator
-window it holds. `it::pico_additional_split_wire` and `it::pico_declared_keyexpr_census_witness`
-lost their one sleep when they came to read a relay's recording once it ended, and their rows keep
-`process` alone.
 
 `it::wz_declared_group_pico_interop` keeps no window: its last, the 1.5 s before the stranger's key
 was judged absent, is fenced by the count of the puts no subscription took (the row above). A fence

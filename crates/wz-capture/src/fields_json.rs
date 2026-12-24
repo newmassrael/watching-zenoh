@@ -443,6 +443,11 @@ pub struct FieldsMemory {
     /// digests it holds: another encoding empties it, as another declaration
     /// text does.
     encoding: Option<&'static str>,
+    /// How much of a value the rows it wrote hold
+    /// ([`crate::payload::formats::FormatMap::value_limit`]): under another
+    /// limit a row is another text, so it empties the memory as another
+    /// declaration text does.
+    limit: crate::value_limit::ValueLimit,
     /// The shape of every row this memory writes. Not emptied with the rest when
     /// the declaration text changes.
     trees: Trees,
@@ -947,13 +952,18 @@ fn document_since_judged<W: DocOut>(
     progress: Option<&crate::Progress<'_>>,
     heads: Heads,
 ) -> Option<W::Done> {
-    if memory.key.as_deref() != Some(key) || memory.encoding != Some(W::ENCODING) {
+    let limit = map.map(|m| m.value_limit()).unwrap_or_default();
+    if memory.key.as_deref() != Some(key)
+        || memory.encoding != Some(W::ENCODING)
+        || memory.limit != limit
+    {
         let nodes = core::mem::take(&mut memory.nodes);
         let pairing = core::mem::take(&mut memory.pairing);
         let pairing_work = memory.pairing_work;
         *memory = FieldsMemory {
             key: Some(String::from(key)),
             encoding: Some(W::ENCODING),
+            limit,
             trees: memory.trees,
             nodes,
             pairing,
@@ -11810,6 +11820,7 @@ pub(crate) mod tests {
                 type_hash: None,
                 chosen_by,
                 encoding_schema: Some(String::from("pkg.Reading")),
+                sized: false,
             };
             let refused = crate::payload_decode::PayloadDecoding::Refused {
                 keyexpr: String::from("demo/a"),
@@ -13905,6 +13916,10 @@ pub(crate) mod tests {
                         start: 0,
                         end: 1,
                         typed: None,
+                        size: Some(crate::value_limit::ValueSize {
+                            whole_bytes: 1,
+                            cut: false,
+                        }),
                     }],
                     despite_encoding: None,
                     typed: false,
@@ -13912,6 +13927,7 @@ pub(crate) mod tests {
                     type_hash: None,
                     chosen_by: crate::payload_decode::ChosenBy::Rule,
                     encoding_schema: None,
+                    sized: true,
                 },
                 &mut out,
             );

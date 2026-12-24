@@ -8,7 +8,7 @@
 //! (`io/zenoh-transport/src/unicast/establishment/ext/patch.rs` @
 //! `Ok(min(PatchType::CURRENT, state.patch))`) and pico
 //! (`src/transport/unicast/transport.c`, the InitAck `_patch` cap) do. The in-process witness is
-//! `wz-runtime-tokio`'s `init_ack_patch_level.rs`, which feeds the acceptor InitSyns wz crafted.
+//! `wz-session-core`'s `init_ack_patch_level.rs`, which feeds the acceptor InitSyns wz crafted.
 //!
 //! The stock initiators that VALIDATE the answer (zenoh, and pico with fragmentation on) are the
 //! ones that announce CURRENT, so they never present the low input. The one that does present it,

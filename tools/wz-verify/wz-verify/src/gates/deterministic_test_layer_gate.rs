@@ -2,21 +2,29 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `deterministic-test-layer`: a unit test module reaches no wall clock, no host socket, no
-//! thread of its own, no host randomness and no process; a module that must is a row of the
-//! system layer's table, with its reason.
+//! thread of its own, no host randomness and no process; a test whose subject is the host lives in
+//! its crate's place of the system layer.
 //!
 //! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
-//! deterministic_test_layer_gate`. It is the port of the script of the same name, whose output it
-//! gave byte for byte; that script is deleted, and the rule is this file's.
+//! deterministic_test_layer_gate`.
 //!
 //! # The rule
 //!
 //! A unit test module reaches no wall clock, no host socket, no thread of its own, no host
-//! randomness, no process and no state the tests of its process share; a module that must is a row
-//! of the system layer's table, with its reason (`docs/deterministic-tests.md`, sections 4 and 5). The population is every test file of a
-//! crate with a tracked manifest under `crates/`, read with comments and literal bodies blanked and
-//! placed in the cargo target it is compiled into. A reach from a module not in the table, and a
-//! row for a module that reaches nothing or is gone, are findings.
+//! randomness, no process and no state the tests of its process share
+//! (`docs/deterministic-tests.md`, sections 4 and 5). The population is every test file of a crate
+//! with a tracked manifest under `crates/`, read with comments and literal bodies blanked and placed
+//! in the cargo target it is compiled into.
+//!
+//! Which modules still do is no table's: the code says it. Named the commit a change lands on
+//! (`--base`), the gate reads two trees with one reader, this one and the one it stands on
+//! ([`base_tree`]), and refuses a module that reaches a source here and did not there ([`judge`]),
+//! so those that are left only fall. Named none, it reads this tree and says how many are left.
+//!
+//! A crate's `tests/system/` is the system layer by its place
+//! (`docs/design/system-test-place.md`): a module there may reach the host. What it
+//! may do there is `host_test_rule_gate`'s. A module outside it that takes a file of it by a
+//! `#[path]` reaches what the file reaches, and is refused as any other.
 //!
 //! A product file of a covered crate holds test modules of its own: each outermost
 //! inline module that a `cfg` naming `test` (and not as `not(test)`) compiles only into a test
@@ -30,28 +38,29 @@
 //! not read; the `worker_threads =` beside it, or the builder's `new_multi_thread`, is. A field
 //! of that name starts no worker, and an instant built from the epoch reads no clock.
 //!
+//! The clock of the async runtime is the host's while it runs and no wall clock while it is paused,
+//! so a module that names it reaches the clock by its tests: `tokio::time` in a test that does not
+//! say it pauses it, or in a function of the module such a test calls. A function whose tests are all
+//! paused reads none. A pause says nothing of the threads: a paused clock goes on while a thread of the
+//! product's own is still at work, which this gate does not see.
+//!
 //! A module under `#[cfg(any(miri, clippy))]` is no module of the population: no test binary holds
 //! it, and the interpreter that runs it (Miri) orders its threads by a seed and keeps a clock of
 //! its own, so what it finds it finds in every run. Clippy compiles it, so it stays well formed.
 //!
-//! # Differences from the script
-//!
-//! 1. The population is the corpus's: the tracked files and the untracked ones git does not
-//!    ignore. The script lists `git ls-files -- crates`, tracked files alone, so an untracked
-//!    test module that is not ignored is read here and not there.
-//! 2. Comments and literal bodies are blanked by the language's lexer (`wz_corpus::strip`), not
-//!    by `rust_comments.py`; the cases where the two differ are listed in `wz-corpus`.
-//! 3. A file that is not UTF-8 is read with its invalid bytes replaced, where the script stops
-//!    with a traceback; a corpus that cannot be read ends with
-//!    `deterministic-test-layer: FAIL -- <error>` and exit 1.
+//! A file is read from the disk where the index names it, so a new one is read once it is added; its
+//! comments and literal bodies are blanked by the language's lexer (`wz_corpus::strip`), and bytes
+//! that are not UTF-8 are replaced.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use wz_corpus::argparse::{Arg, Cli, Group};
+use wz_corpus::jobs::par_map;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::{py, Corpus, Literals};
+use wz_corpus::{py, Corpus, Literals, SourceFile};
 
+use crate::base_tree;
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
@@ -59,7 +68,7 @@ pub const READS: Reads = Reads {
     graph: false,
     paths: &[""],
     env: &[],
-    outside: &[],
+    outside: &["the location of the tree", "the tree this one stands on"],
 };
 
 /// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
@@ -71,33 +80,9 @@ pub const SELFTEST_READS: Reads = Reads {
     outside: &[],
 };
 
-/// The system layer's table, relative to the root.
-pub const TABLE: &str = "docs/deterministic-tests/system-layer.tsv";
-
-/// The ratchet of the lines of the lib test modules that read the wall clock or sleep, relative
-/// to the root (`docs/deterministic-tests/counting-tests.md`, section 5): a row per module with
-/// any, holding their count, which a module that moves to the world or the harness lowers.
-pub const CLOCK_TABLE: &str = "docs/deterministic-tests/wall-clock-lines.tsv";
-
-const CLOCK_HEADER: [&str; 2] = ["path", "lines"];
-
-/// The modules of the tests' harness: the simulated world and the host's guard, the one place a
-/// test whose subject is the host's threads reads the wall clock or sleeps. They have no row.
-const HARNESS: [&str; 2] = [
-    "crates/wz-capi-coop/src/tests/sim.rs",
-    "crates/wz-capi-coop/src/tests/host_guard.rs",
-];
-
-/// The crates whose test modules are the interoperation suites: the census gives their modules
-/// kind `system` and every other crate's kind `pending`.
-const SYSTEM_CRATES: [&str; 2] = [
-    "crates/wz-integration-tests",
-    "crates/wz-host-interop-tests",
-];
-const CENSUS_REASON: &str = "census 2026-12-10: reached before the gate read it";
-
-const HEADER: [&str; 4] = ["path", "kind", "sources", "reason"];
-const KINDS: [&str; 2] = ["pending", "system"];
+/// Where a crate keeps its tests of the host, below its directory
+/// (`docs/design/system-test-place.md`): a module there is of the system layer by its path.
+const PLACE: &str = "tests/system/";
 
 /// What a unit test module may not reach, by source, in the order of the script's table; each
 /// needle is read in text with comments and literal bodies blanked.
@@ -110,6 +95,8 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bUNIX_EPOCH.elapsed\b",
             r"\bthread::sleep\b",
             r"\bPosixClock\b",
+            // The guard of the host's tests waits on the wall clock for the module that takes it.
+            r"\bwz_host_test_support::stall\b",
         ],
     ),
     (
@@ -265,17 +252,11 @@ static SELF_PREFIX: LazyLock<Re> =
 static TYPE_PATH: LazyLock<Re> = LazyLock::new(|| re(r"{IDENT}(?:::{IDENT})*", pyre::NONE));
 static RENAME: LazyLock<Re> = LazyLock::new(|| re(r"\s+as\s+{IDENT}$", pyre::NONE));
 static SPACES: LazyLock<Re> = LazyLock::new(|| re(r"\s+", pyre::NONE));
-/// A line that reads the wall clock or sleeps, read with comments and literal bodies blanked.
-static CLOCK_LINE: LazyLock<Re> =
-    LazyLock::new(|| re(r"\bthread::sleep\b|\bInstant::now\b", pyre::NONE));
-
-/// A population of no module or a table of no row: the gate has nothing to judge, which is
-/// never a pass.
-#[derive(Debug, PartialEq, Eq)]
-pub struct LostSubject(String);
-
 /// A set of sources, one bit each in the order of [`SOURCES`].
 type Sources = u8;
+
+/// The bit of the source `clock`, the first of [`SOURCES`].
+const CLOCK: Sources = 1;
 
 fn source_names(set: Sources) -> Vec<&'static str> {
     SOURCES
@@ -302,6 +283,133 @@ fn direct(text: &str) -> Sources {
     set
 }
 
+/// A function's head, from its visibility.
+static FN_HEAD: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"(?:\bpub(?:\([^)]*\))?\s+)?(?:\b(?:async|unsafe|const)\s+)*\bfn\s+({IDENT})[^{;]*\{",
+        pyre::NONE,
+    )
+});
+static TEST_ATTR: LazyLock<Re> = LazyLock::new(|| re(r"#\[\s*(?:{IDENT}::)*test\b", pyre::NONE));
+/// What pauses the clock of the runtime a test runs on, in its attribute or its body, and what
+/// lets it go again.
+static PAUSED: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"\bstart_paused\s*(?:=|\()\s*true\b|\btime::pause\s*\(",
+        pyre::NONE,
+    )
+});
+static RESUMED: LazyLock<Re> = LazyLock::new(|| re(r"\btime::resume\s*\(", pyre::NONE));
+/// The functions of the runtime's clock, by their names in `tokio::time`.
+const RUNTIME_WAITS: &str = "sleep|sleep_until|timeout|timeout_at|interval|interval_at";
+
+/// How a text names the clock of the async runtime: its reads of now, and all its calls.
+struct RuntimeClock {
+    now: Re,
+    any: Re,
+}
+
+impl RuntimeClock {
+    /// By the paths the text writes whole and the names its `use`s bind.
+    fn of(text: &str) -> Self {
+        let mut roots = vec![r"\btokio::time::".to_string()];
+        let mut nows = Vec::new();
+        let mut waits = Vec::new();
+        for tree in USE_DECL.findall(text) {
+            for path in expand_use(&tree) {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                match path[..] {
+                    ["tokio", "time"] => roots.push(r"(?<!:)\btime::".to_string()),
+                    ["tokio", "time", "Instant"] => {
+                        nows.push(r"(?<!:)\bInstant::now\b".to_string())
+                    }
+                    ["tokio", "time", wait] if RUNTIME_WAITS.split('|').any(|w| w == wait) => {
+                        waits.push(format!(r"(?<![:.])\b{wait}\s*\("));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for root in &roots {
+            nows.push(format!(r"{root}Instant::now\b"));
+            waits.push(format!(r"{root}(?:{RUNTIME_WAITS})\b"));
+        }
+        let now = nows.join("|");
+        RuntimeClock {
+            any: Re::new(&format!("{now}|{}", waits.join("|")), pyre::NONE),
+            now: Re::new(&now, pyre::NONE),
+        }
+    }
+}
+
+/// The sources a module's own text reaches: its needles', with the async runtime's clock read by
+/// whether each test pauses it. Paused, it moves by what the test's tasks wait for and is no wall
+/// clock; running, it is the host's, in a test that calls it itself or through a function of the
+/// module. The pause has to stand in the test: a clock paused elsewhere is read as the host's.
+fn of_module(text: &str) -> Sources {
+    if !text.contains("tokio") {
+        return direct(text);
+    }
+    let clock = RuntimeClock::of(text);
+    if !clock.any.is_match(text) {
+        return direct(text);
+    }
+    // Each function by its name, its text with the attributes on it, and where that stands.
+    let functions: Vec<(&str, usize, usize)> = FN_HEAD
+        .finditer(text)
+        .iter()
+        .map(|m| {
+            (
+                m.g(1),
+                attrs_before(text, m.start()),
+                span_end(text, m.end() - 1),
+            )
+        })
+        .collect();
+    let mut plain = String::with_capacity(text.len());
+    let mut at = 0;
+    let mut timed: HashSet<&str> = HashSet::new();
+    let mut running: Vec<(&str, HashSet<&str>)> = Vec::new();
+    let mut helpers: Vec<(&str, HashSet<&str>)> = Vec::new();
+    for &(name, start, end) in &functions {
+        let body = &text[start..end];
+        let paused = PAUSED.is_match(body) && !RESUMED.is_match(body);
+        if paused && start >= at {
+            plain.push_str(&text[at..start]);
+            plain.push_str(&clock.now.sub_str(body, ""));
+            at = end;
+        }
+        if paused {
+            continue;
+        }
+        if clock.any.is_match(body) {
+            timed.insert(name);
+        }
+        if TEST_ATTR.is_match(body) {
+            running.push((name, referred(body)));
+        } else {
+            helpers.push((name, referred(body)));
+        }
+    }
+    plain.push_str(&text[at..]);
+    // A helper of a helper that waits, waits.
+    while let Some(more) = helpers
+        .iter()
+        .find(|(name, names)| !timed.contains(name) && !names.is_disjoint(&timed))
+    {
+        timed.insert(more.0);
+    }
+    let waits = running
+        .iter()
+        .any(|(name, names)| timed.contains(name) || !names.is_disjoint(&timed));
+    let set = direct(&plain);
+    if waits {
+        set | CLOCK
+    } else {
+        set
+    }
+}
+
 /// Whether a path below a crate's directory is a test module's.
 pub fn is_test_path(rel: &str) -> bool {
     let parts: Vec<&str> = rel.split('/').collect();
@@ -318,7 +426,10 @@ pub fn is_test_path(rel: &str) -> bool {
 pub fn owner(path: &str, crates: &[String]) -> String {
     let mut best = "";
     for krate in crates {
-        if path.starts_with(&format!("{krate}/")) && krate.len() > best.len() {
+        let holds = path
+            .strip_prefix(krate.as_str())
+            .is_some_and(|rest| rest.starts_with('/'));
+        if holds && krate.len() > best.len() {
             best = krate;
         }
     }
@@ -332,6 +443,20 @@ pub fn owner(path: &str, crates: &[String]) -> String {
 /// The part of `path` after its crate's directory and the slash.
 fn below<'p>(path: &'p str, krate: &str) -> &'p str {
     path.get(krate.len() + 1..).unwrap_or("")
+}
+
+/// Whether a module is of the system layer by where its file is.
+pub fn in_place(path: &str, crates: &[String]) -> bool {
+    below(path, &owner(path, crates)).starts_with(PLACE)
+}
+
+/// Whether a module is a bench's, by a `benches` directory above it: the crate's, or one among its
+/// unit tests for what only a private item shows. The clock is what it measures, no other source its
+/// subject, and that it judges no time `host_test_rule_gate` holds.
+pub fn in_bench(path: &str, crates: &[String]) -> bool {
+    let krate = owner(path, crates);
+    let (dirs, _) = below(path, &krate).rsplit_once('/').unwrap_or_default();
+    dirs.split('/').any(|dir| dir == "benches")
 }
 
 /// The directory of each manifest below `crates/` that declares a package.
@@ -549,13 +674,9 @@ type Decl = (String, Vec<String>, Option<String>);
 /// blanked; a `#[path]` is read at the same place in the text with only the comments taken
 /// out, which has the same length.
 fn declared<'a>(
-    source: &str,
     text: &str,
     kept: impl FnOnce() -> Result<&'a str, String>,
 ) -> Result<Vec<Decl>, String> {
-    if !MOD_DECL_HINT.is_match(source) {
-        return Ok(Vec::new());
-    }
     let inline: Vec<(usize, usize, String)> = INLINE_MOD
         .finditer(text)
         .iter()
@@ -590,49 +711,129 @@ fn offset(text: &str, part: &str) -> usize {
     part.as_ptr() as usize - text.as_ptr() as usize
 }
 
-/// The files a walk may read: a set of paths of a corpus.
+/// What was read of the files, the modules and the targets of a tree, kept for the tree read after
+/// it: what the two hold alike is read once.
+#[derive(Default)]
+pub(crate) struct Held<'c> {
+    files: Kept<File<'c>>,
+    modules: Kept<Module<'c>>,
+    targets: Kept<Target<'c>>,
+}
+
+type Kept<V> = HashMap<String, Arc<V>>;
+
+/// Each of `asked` by its name: what `held` has of that name where `same` says it was read from the
+/// same, and else a reading of it, which `held` keeps. The readings are made over the workers the
+/// run is given.
+fn read_once<Q: Sync, V: Send + Sync>(
+    held: &mut Kept<V>,
+    asked: Vec<(String, Q)>,
+    same: impl Fn(&V, &Q) -> bool,
+    read: impl Fn(&Q) -> Result<V, String> + Sync,
+) -> Result<BTreeMap<String, Arc<V>>, String> {
+    let fresh: Vec<&(String, Q)> = asked
+        .iter()
+        .filter(|(name, of)| !held.get(name).is_some_and(|had| same(had, of)))
+        .collect();
+    let made = par_map(&fresh, |(name, of)| pyre::reading(name, || read(of)));
+    for ((name, _), value) in fresh.into_iter().zip(made) {
+        held.insert(name.clone(), Arc::new(value?));
+    }
+    Ok(asked
+        .into_iter()
+        .map(|(name, _)| {
+            let value = Arc::clone(&held[&name]);
+            (name, value)
+        })
+        .collect())
+}
+
+/// An inline module: the names of those that hold it and its own, outermost first, and its span
+/// with the attributes on it.
+type Inline = (Vec<String>, usize, usize);
+
+/// One file of a tree: its text, and what the walk of the targets and the population take from it.
+struct File<'c> {
+    file: &'c SourceFile,
+    source: &'c str,
+    decls: Vec<Decl>,
+    /// Its outermost inline test modules ([`inline_test_modules`]).
+    inline: Vec<Inline>,
+}
+
+impl<'c> File<'c> {
+    /// The file read; its text is blanked only where something in it may be read there.
+    fn read(file: &'c SourceFile, source: &'c str) -> Result<Self, String> {
+        let decls = if MOD_DECL_HINT.is_match(source) {
+            let kept = || file.stripped(Literals::Keep).map_err(|e| e.to_string());
+            declared(blanked(file)?, kept)?
+        } else {
+            Vec::new()
+        };
+        let inline = if source.contains("test") && INLINE_MOD.is_match(source) {
+            inline_test_modules(blanked(file)?)
+        } else {
+            Vec::new()
+        };
+        Ok(File {
+            file,
+            source,
+            decls,
+            inline,
+        })
+    }
+}
+
+/// The text of a file with comments and literal bodies blanked.
+fn blanked(file: &SourceFile) -> Result<&str, String> {
+    file.stripped(Literals::Blank).map_err(|e| e.to_string())
+}
+
+/// The files a walk may read, by path.
+#[derive(Default)]
 pub struct Tree<'c> {
-    corpus: &'c Corpus,
-    paths: BTreeSet<String>,
+    files: BTreeMap<String, Arc<File<'c>>>,
 }
 
 impl<'c> Tree<'c> {
-    pub fn new(corpus: &'c Corpus, paths: impl IntoIterator<Item = String>) -> Self {
-        Tree {
-            corpus,
-            paths: paths.into_iter().collect(),
+    /// The files of `corpus` at `paths`, those `held` has of the same text taken from it.
+    pub(crate) fn read(
+        corpus: &'c Corpus,
+        paths: impl IntoIterator<Item = String>,
+        held: &mut Held<'c>,
+    ) -> Result<Self, String> {
+        let mut asked = Vec::new();
+        for path in paths {
+            let file = corpus
+                .file(&path)
+                .ok_or_else(|| format!("{path}: no such file"))?;
+            asked.push((path, (file, file.text().map_err(|e| e.to_string())?)));
         }
+        let files = read_once(
+            &mut held.files,
+            asked,
+            |had, (_, source)| had.source == *source,
+            |(file, source)| File::read(file, source),
+        )?;
+        Ok(Tree { files })
     }
 
-    /// Every file of the corpus.
-    pub fn whole(corpus: &'c Corpus) -> Self {
-        Tree::new(corpus, corpus.files().iter().map(|f| f.path().to_string()))
+    /// Every file of the corpus, read for this tree alone.
+    pub fn whole(corpus: &'c Corpus) -> Result<Self, String> {
+        let paths = corpus.files().iter().map(|f| f.path().to_string());
+        Tree::read(corpus, paths, &mut Held::default())
     }
 
     fn has(&self, path: &str) -> bool {
-        self.paths.contains(path)
-    }
-
-    fn file(&self, path: &str) -> Result<&'c wz_corpus::SourceFile, String> {
-        self.corpus
-            .file(path)
-            .ok_or_else(|| format!("{path}: no such file"))
-    }
-
-    fn source(&self, path: &str) -> Result<&'c str, String> {
-        self.file(path)?.text().map_err(|e| e.to_string())
+        self.files.contains_key(path)
     }
 
     fn blanked(&self, path: &str) -> Result<&'c str, String> {
-        self.file(path)?
-            .stripped(Literals::Blank)
-            .map_err(|e| e.to_string())
-    }
-
-    fn kept(&self, path: &str) -> Result<&'c str, String> {
-        self.file(path)?
-            .stripped(Literals::Keep)
-            .map_err(|e| e.to_string())
+        let read = self
+            .files
+            .get(path)
+            .ok_or_else(|| format!("{path}: no such file"))?;
+        blanked(read.file)
     }
 }
 
@@ -642,9 +843,8 @@ pub type Population<'c> = BTreeMap<String, &'c str>;
 
 /// The population of the files at `paths`, read from the tree.
 pub fn population<'c>(tree: &Tree<'c>, paths: &[String]) -> Result<Population<'c>, String> {
-    paths
-        .iter()
-        .map(|path| Ok((path.clone(), tree.blanked(path)?)))
+    par_map(paths, |path| Ok((path.clone(), tree.blanked(path)?)))
+        .into_iter()
         .collect()
 }
 
@@ -660,7 +860,7 @@ fn under_test_cfg(attrs: &str) -> bool {
 /// test build, found in the file's text with comments and literal bodies blanked: the inline
 /// modules that hold it and its own name, outermost first, and its span with the attributes on
 /// it.
-fn inline_test_modules(text: &str) -> Vec<(Vec<String>, usize, usize)> {
+fn inline_test_modules(text: &str) -> Vec<Inline> {
     let inline: Vec<(usize, usize, &str)> = INLINE_MOD
         .finditer(text)
         .iter()
@@ -703,19 +903,19 @@ fn inline_test_modules(text: &str) -> Vec<(Vec<String>, usize, usize)> {
 /// file's, then each inline module's name, joined by `INLINE_SEP`.
 fn inline_files<'c>(tree: &Tree<'c>, crates: &[String]) -> Result<Population<'c>, String> {
     let mut out = Population::new();
-    for path in &tree.paths {
+    for (path, read) in tree
+        .files
+        .iter()
+        .filter(|(_, read)| !read.inline.is_empty())
+    {
         let krate = owner(path, crates);
         if !crates.contains(&krate) || !path.ends_with(".rs") || is_test_path(below(path, &krate)) {
             continue;
         }
-        let source = tree.source(path)?;
-        if !source.contains("test") || !INLINE_MOD.is_match(source) {
-            continue;
-        }
-        let text = tree.blanked(path)?;
-        for (chain, head, end) in inline_test_modules(text) {
+        let text = blanked(read.file)?;
+        for (chain, head, end) in &read.inline {
             let module = format!("{path}{INLINE_SEP}{}", chain.join(INLINE_SEP));
-            out.insert(module, &text[head..end]);
+            out.insert(module, &text[*head..*end]);
         }
     }
     Ok(out)
@@ -729,9 +929,9 @@ pub fn placements(
     tree: &Tree,
     crates: &[String],
     roots: &[String],
-) -> Result<BTreeMap<String, Vec<Placement>>, String> {
+) -> BTreeMap<String, Vec<Placement>> {
     let mut starts: BTreeSet<String> = roots.iter().cloned().collect();
-    for path in &tree.paths {
+    for path in tree.files.keys() {
         let krate = owner(path, crates);
         if path.ends_with(".rs") && TARGET_ROOT.match_(below(path, &krate)).is_some() {
             starts.insert(path.clone());
@@ -741,7 +941,6 @@ pub fn placements(
     // The modules each file already is in a target: a file that would be in one of them again,
     // or below one of them (a `#[path]` that leads back up its own tree), is not walked twice.
     let mut seen: HashMap<(String, String), Vec<ModPath>> = HashMap::new();
-    let mut decls: HashMap<String, Vec<Decl>> = HashMap::new();
     let mut stack: Vec<(String, String, ModPath, bool)> = starts
         .iter()
         .filter(|root| tree.has(root))
@@ -757,12 +956,6 @@ pub fn placements(
             .entry(path.clone())
             .or_default()
             .insert((unit.clone(), module.clone()));
-        if !decls.contains_key(&path) {
-            let source = tree.source(&path)?;
-            let text = tree.blanked(&path)?;
-            let listed = declared(source, text, || tree.kept(&path))?;
-            decls.insert(path.clone(), listed);
-        }
         let here = py::dirname(&path);
         let own = if owns {
             here.clone()
@@ -770,7 +963,7 @@ pub fn placements(
             let base = py::basename(&path);
             py::join(&here, &base[..base.len() - ".rs".len()])
         };
-        for (name, inline, attr) in &decls[&path] {
+        for (name, inline, attr) in &tree.files[&path].decls {
             let candidates: Vec<(String, bool)> = match attr {
                 Some(attr) => {
                     let base = if inline.is_empty() {
@@ -799,10 +992,10 @@ pub fn placements(
             }
         }
     }
-    Ok(found
+    found
         .into_iter()
         .map(|(path, places)| (path, places.into_iter().collect()))
-        .collect())
+        .collect()
 }
 
 /// `posixpath.join(base, *parts)`.
@@ -874,32 +1067,33 @@ pub fn expand_use(tree: &str) -> Vec<Vec<String>> {
     out
 }
 
-/// One file of the population, as the reach reads it.
+/// One module of the population, as the reach reads it.
 struct Module<'c> {
     text: &'c str,
     items: BTreeMap<String, Vec<(usize, usize)>>,
     mods: Vec<(usize, usize)>,
+    /// What its own text reaches.
+    own: Sources,
 }
 
 impl<'c> Module<'c> {
-    fn new(text: &'c str) -> Self {
+    fn read(text: &'c str) -> Self {
         Module {
             text,
             items: items_of(text),
             mods: inline_mods(text),
+            own: of_module(text),
         }
     }
 }
 
-/// The modules of the population one target holds, each by its module path: the index of the
-/// population's module.
-type Units = BTreeMap<String, HashMap<ModPath, usize>>;
+/// The modules of the population one target holds, by their paths in it.
+type Modules<'c> = BTreeMap<ModPath, Arc<Module<'c>>>;
 
-/// A module of the population where one target puts it.
-struct Place {
-    pop: usize,
-    unit: String,
-    module: ModPath,
+/// A module of the population where its target puts it.
+struct Place<'t, 'c> {
+    at: &'t ModPath,
+    module: &'t Module<'c>,
     /// A path in code that starts at a file module this one declares.
     child_path: Option<Re>,
     imports: Vec<(ModPath, String)>,
@@ -912,7 +1106,7 @@ fn resolve(
     segs: &[String],
     at: &[String],
     depth: usize,
-    modules: &HashMap<ModPath, usize>,
+    modules: &Modules,
 ) -> Option<(ModPath, String)> {
     let head = segs.first()?;
     let (base, rest): (Vec<String>, &[String]) = if head == "crate" {
@@ -952,19 +1146,14 @@ fn resolve(
 
 /// What the imports and paths of a span of a file take from other modules of the population
 /// placed in its target.
-fn refs_in(
-    place: &Place,
-    module: &Module,
-    modules: &HashMap<ModPath, usize>,
-    a: usize,
-    b: usize,
-) -> Vec<(ModPath, String)> {
+fn refs_in(place: &Place, modules: &Modules, a: usize, b: usize) -> Vec<(ModPath, String)> {
     let mut out = Vec::new();
+    let module = place.module;
     let part = &module.text[a..b];
     for m in USE_DECL.finditer(part) {
         let depth = depth_at(&module.mods, a + m.start());
         for segs in expand_use(m.g(1)) {
-            if let Some(hit) = resolve(&segs, &place.module, depth, modules) {
+            if let Some(hit) = resolve(&segs, place.at, depth, modules) {
                 out.push(hit);
             }
         }
@@ -976,7 +1165,7 @@ fn refs_in(
         for m in pattern.finditer(part) {
             let segs: Vec<String> = m.g(1).split("::").map(str::to_string).collect();
             let depth = depth_at(&module.mods, a + m.start());
-            if let Some(hit) = resolve(&segs, &place.module, depth, modules) {
+            if let Some(hit) = resolve(&segs, place.at, depth, modules) {
                 out.push(hit);
             }
         }
@@ -1058,12 +1247,11 @@ fn taken(
     refs: Vec<(ModPath, String)>,
     text: &str,
     names: &HashSet<&str>,
-    modules: &HashMap<ModPath, usize>,
-    pops: &[Module],
+    modules: &Modules,
 ) -> Vec<(ModPath, String)> {
     let mut out = Vec::new();
     for (module, item) in refs {
-        let items = &pops[modules[&module]].items;
+        let items = &modules[&module].items;
         if item == "*" {
             let all: BTreeSet<&str> = items.keys().map(String::as_str).collect();
             for n in named(text, names, &all) {
@@ -1097,55 +1285,42 @@ fn known_crates<'a>(
     }
 }
 
-/// The sources each module of the population reaches, by path. `tree` is every file the walk
-/// of the targets may read, `crates` the covered ones and `roots` the target paths the
-/// manifests name.
-pub fn reach_of(
-    files: &Population,
-    tree: &Tree,
-    crates: Option<&[String]>,
-    roots: &[String],
-) -> Result<BTreeMap<String, Vec<&'static str>>, String> {
-    let known = known_crates(files.keys(), crates);
-    let sorted: Vec<&String> = files.keys().collect();
-    let pops: Vec<Module> = files.values().copied().map(Module::new).collect();
-    let walked = placements(tree, &known, roots)?;
+/// One target as it was read: its modules, and the sources the imports of each reach in it.
+struct Target<'c> {
+    modules: Modules<'c>,
+    reach: BTreeMap<ModPath, Sources>,
+}
 
-    // A place the walk found comes before one read from a path, so a file placed by its path
-    // alone never takes the module of one a declaration placed.
-    let mut units: Units = BTreeMap::new();
-    let mut spots: Vec<(usize, String, ModPath)> = Vec::new();
-    for walk in [true, false] {
-        for (pop, path) in sorted.iter().enumerate() {
-            let found: Vec<Placement> = if walk {
-                walked.get(*path).cloned().unwrap_or_default()
-            } else if walked.contains_key(*path) {
-                Vec::new()
-            } else {
-                derived_place(path, &owner(path, &known), tree)
-                    .into_iter()
-                    .collect()
-            };
-            for (unit, module) in found {
-                let claimed = *units
-                    .entry(unit.clone())
-                    .or_default()
-                    .entry(module.clone())
-                    .or_insert(pop);
-                if claimed == pop {
-                    spots.push((pop, unit, module));
-                }
-            }
+impl<'c> Target<'c> {
+    fn read(modules: &Modules<'c>) -> Self {
+        Target {
+            modules: modules.clone(),
+            reach: imported(modules),
         }
     }
+
+    /// Whether it was read from the modules given, each at the same path.
+    fn holds(&self, modules: &Modules<'c>) -> bool {
+        self.modules.len() == modules.len()
+            && self
+                .modules
+                .iter()
+                .zip(modules)
+                .all(|((at, had), (path, module))| at == path && Arc::ptr_eq(had, module))
+    }
+}
+
+/// The sources the imports of each module of a target reach in it.
+fn imported(modules: &Modules) -> BTreeMap<ModPath, Sources> {
     let mut places: Vec<Place> = Vec::new();
-    for (pop, unit, module) in spots {
-        let modules = &units[&unit];
-        let n = module.len();
+    for (at, module) in modules {
+        // The paths below a module's are one run after it in the order of the map.
         let children: BTreeSet<&String> = modules
-            .keys()
-            .filter(|m| m.len() == n + 1 && m[..n] == module[..])
-            .map(|m| &m[n])
+            .range(at.clone()..)
+            .map(|(path, _)| path)
+            .take_while(|path| path.starts_with(at))
+            .filter(|path| path.len() == at.len() + 1)
+            .filter_map(|path| path.last())
             .collect();
         let child_path = (!children.is_empty()).then(|| {
             let alternatives: Vec<String> = children.iter().map(|c| pyre::escape(c)).collect();
@@ -1158,28 +1333,25 @@ pub fn reach_of(
             )
         });
         let mut place = Place {
-            pop,
-            unit,
+            at,
             module,
             child_path,
             imports: Vec::new(),
         };
-        let module = &pops[pop];
-        let refs = refs_in(&place, module, modules, 0, module.text.len());
-        place.imports = taken(refs, module.text, &referred(module.text), modules, &pops);
+        let refs = refs_in(&place, modules, 0, module.text.len());
+        place.imports = taken(refs, module.text, &referred(module.text), modules);
         places.push(place);
     }
 
-    type Key = (String, ModPath, String);
+    type Key = (ModPath, String);
     let mut keys: HashMap<Key, usize> = HashMap::new();
     let mut reach: Vec<Sources> = Vec::new();
-    let mut edges: Vec<Vec<Key>> = Vec::new();
+    let mut edges: Vec<BTreeSet<Key>> = Vec::new();
     for place in &places {
-        let module = &pops[place.pop];
-        let modules = &units[&place.unit];
+        let module = place.module;
         let imported: BTreeSet<&str> = place.imports.iter().map(|(_, i)| i.as_str()).collect();
         for (name, spans) in &module.items {
-            let key = (place.unit.clone(), place.module.clone(), name.clone());
+            let key = (place.at.clone(), name.clone());
             let text = spans
                 .iter()
                 .map(|(a, b)| &module.text[*a..*b])
@@ -1188,10 +1360,8 @@ pub fn reach_of(
             let refs = referred(&text);
             let mut out: BTreeSet<Key> = BTreeSet::new();
             for (a, b) in spans {
-                let hits = refs_in(place, module, modules, *a, *b);
-                for (m, i) in taken(hits, &text, &refs, modules, &pops) {
-                    out.insert((place.unit.clone(), m, i));
-                }
+                let hits = refs_in(place, modules, *a, *b);
+                out.extend(taken(hits, &text, &refs, modules));
             }
             let others: BTreeSet<&str> = module
                 .items
@@ -1200,22 +1370,18 @@ pub fn reach_of(
                 .filter(|n| n != name)
                 .collect();
             for n in named(&text, &refs, &others) {
-                out.insert((place.unit.clone(), place.module.clone(), n));
+                out.insert((place.at.clone(), n));
             }
             let refer = named(&text, &refs, &imported);
             for (m, i) in &place.imports {
                 if refer.contains(i) {
-                    out.insert((place.unit.clone(), m.clone(), i.clone()));
+                    out.insert((m.clone(), i.clone()));
                 }
             }
             out.remove(&key);
-            let at = *keys.entry(key).or_insert_with(|| {
-                reach.push(0);
-                edges.push(Vec::new());
-                reach.len() - 1
-            });
-            reach[at] = direct(&text);
-            edges[at] = out.into_iter().collect();
+            keys.insert(key, reach.len());
+            reach.push(direct(&text));
+            edges.push(out);
         }
     }
     let edges: Vec<Vec<usize>> = edges
@@ -1235,317 +1401,194 @@ pub fn reach_of(
             }
         }
     }
-
-    let mut result = BTreeMap::new();
-    for (pop, path) in sorted.iter().enumerate() {
-        let mut got = direct(pops[pop].text);
-        for place in places.iter().filter(|p| p.pop == pop) {
-            for (module, item) in &place.imports {
-                let key = (place.unit.clone(), module.clone(), item.clone());
-                if let Some(at) = keys.get(&key) {
-                    got |= reach[*at];
-                }
-            }
-        }
-        result.insert((*path).clone(), source_names(got));
-    }
-    Ok(result)
-}
-
-/// A row of the table: path, kind, sources, reason.
-type Row = (String, String, String, String);
-
-/// The first `n` characters of a text.
-fn head_chars(text: &str, n: usize) -> String {
-    text.chars().take(n).collect()
-}
-
-/// The rows of the table, and a finding for each line that could not be read as one.
-fn parse_table(text: &str) -> (Vec<Row>, Vec<String>) {
-    let mut rows = Vec::new();
-    let mut bad = Vec::new();
-    let mut header_seen = false;
-    for line in py::splitlines(text) {
-        if py::strip(line).is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let cells: Vec<&str> = line.split('\t').map(py::strip).collect();
-        if !header_seen {
-            header_seen = true;
-            if cells != HEADER {
-                bad.push(format!(
-                    "the table's header is not {} (tab-separated): {}",
-                    HEADER.join(" | "),
-                    head_chars(py::strip(line), 120)
-                ));
-            }
-            continue;
-        }
-        if cells.len() != HEADER.len() {
-            bad.push(format!(
-                "a row not read as {} tab-separated cells: {}",
-                HEADER.len(),
-                head_chars(py::strip(line), 120)
-            ));
-            continue;
-        }
-        rows.push((
-            cells[0].to_string(),
-            cells[1].to_string(),
-            cells[2].to_string(),
-            cells[3].to_string(),
-        ));
-    }
-    (rows, bad)
-}
-
-/// What [`judge`] counts of what is placed.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Counts {
-    pub crates: usize,
-    pub modules: usize,
-    pub unit: usize,
-    pub rows: usize,
-    pub pending: usize,
-    pub system: usize,
-}
-
-/// Every finding of a population against the table's text, and the counts of what is placed;
-/// [`LostSubject`] for a population or a table that reads as empty.
-pub fn judge(
-    files: &Population,
-    table_text: &str,
-    tree: &Tree,
-    crates: Option<&[String]>,
-    roots: &[String],
-) -> Result<Result<(Vec<String>, Counts), LostSubject>, String> {
-    let (rows, mut found) = parse_table(table_text);
-    if files.is_empty() || rows.is_empty() {
-        return Ok(Err(LostSubject(format!(
-            "read {} test module(s) and {} table row(s); the gate lost its subject and must not \
-             pass over an empty population",
-            files.len(),
-            rows.len()
-        ))));
-    }
-    let known = known_crates(files.keys(), crates);
-    let reach = reach_of(files, tree, Some(&known), roots)?;
-    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-    for (path, ..) in &rows {
-        *seen.entry(path).or_default() += 1;
-    }
-    for (path, sources) in &reach {
-        if !sources.is_empty() && !seen.contains_key(path.as_str()) {
-            found.push(format!(
-                "`{path}` reaches {} and has no row: move it to the simulated world, or give it \
-                 a row whose reason says why the host is its subject",
-                sources.join(", ")
-            ));
-        }
-    }
-    for (path, n) in &seen {
-        if *n > 1 {
-            found.push(format!("`{path}` has {n} rows; give it one"));
-        }
-        if !reach.contains_key(*path) {
-            found.push(format!(
-                "`{path}` has a row but is not a tracked test module of a crate under crates/"
-            ));
-        }
-    }
-    let names: Vec<&str> = SOURCES.iter().map(|(name, _)| *name).collect();
-    for (path, kind, cell, reason) in &rows {
-        if !KINDS.contains(&kind.as_str()) {
-            found.push(format!(
-                "`{path}`: kind `{kind}` is not one of {}",
-                KINDS.join(", ")
-            ));
-        }
-        if reason.is_empty() {
-            found.push(format!("`{path}`: a row with no reason"));
-        }
-        let declared: Vec<&str> = cell
-            .split(',')
-            .map(py::strip)
-            .filter(|s| !s.is_empty())
-            .collect();
-        let unknown = declared.iter().any(|s| !names.contains(s));
-        if unknown || declared.is_empty() {
-            found.push(format!(
-                "`{path}`: sources `{cell}` are not a list of {}",
-                names.join(", ")
-            ));
-        }
-        let Some(reached) = reach.get(path) else {
-            continue;
-        };
-        let stale: Vec<&str> = declared
-            .iter()
-            .copied()
-            .filter(|s| names.contains(s) && !reached.contains(s))
-            .collect();
-        if !stale.is_empty() {
-            found.push(format!(
-                "`{path}` no longer reaches {}: take it out of the row, and the row out once the \
-                 module reaches nothing",
-                stale.join(", ")
-            ));
-        }
-        let missing: Vec<&str> = reached
-            .iter()
-            .copied()
-            .filter(|s| !declared.contains(s))
-            .collect();
-        if !missing.is_empty() {
-            found.push(format!(
-                "`{path}` reaches {}, which its row does not declare",
-                missing.join(", ")
-            ));
-        }
-    }
-    let counts = Counts {
-        crates: reach
-            .keys()
-            .map(|path| owner(path, &known))
-            .collect::<HashSet<_>>()
-            .len(),
-        modules: reach.len(),
-        unit: reach.values().filter(|s| s.is_empty()).count(),
-        rows: rows.len(),
-        pending: rows.iter().filter(|r| r.1 == "pending").count(),
-        system: rows.iter().filter(|r| r.1 == "system").count(),
-    };
-    Ok(Ok((found, counts)))
-}
-
-/// A table row for each module that reaches a source and has none, by path.
-pub fn census_rows(
-    reach: &BTreeMap<String, Vec<&'static str>>,
-    table_text: &str,
-    crates: &[String],
-) -> Vec<String> {
-    let (rows, _) = parse_table(table_text);
-    let have: HashSet<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    let mut out = Vec::new();
-    for (path, sources) in reach {
-        if !sources.is_empty() && !have.contains(path.as_str()) {
-            let kind = if SYSTEM_CRATES.contains(&owner(path, crates).as_str()) {
-                "system"
-            } else {
-                "pending"
-            };
-            out.push([path.as_str(), kind, &sources.join(","), CENSUS_REASON].join("\t"));
-        }
-    }
-    out
-}
-
-/// Whether a module of the population is a lib test module: one below its crate's `src/`, a file
-/// or an inline module of a product file.
-fn in_lib(path: &str, crates: &[String]) -> bool {
-    below(path, &owner(path, crates)).starts_with("src/")
-}
-
-/// The lines of each lib test module outside the harness that read the wall clock or sleep, by
-/// path, for the modules with any.
-pub fn clock_lines(files: &Population, crates: &[String]) -> BTreeMap<String, usize> {
-    files
+    places
         .iter()
-        .filter(|(path, _)| in_lib(path, crates) && !HARNESS.contains(&path.as_str()))
-        .map(|(path, text)| {
-            let lines = py::splitlines(text)
-                .into_iter()
-                .filter(|line| CLOCK_LINE.is_match(line))
-                .count();
-            (path.clone(), lines)
+        .map(|place| {
+            let taken = place
+                .imports
+                .iter()
+                .filter_map(|import| keys.get(import))
+                .fold(0, |all, at| all | reach[*at]);
+            (place.at.clone(), taken)
         })
-        .filter(|(_, lines)| *lines > 0)
         .collect()
 }
 
-/// Every finding of the lib test modules' clock lines against the ratchet's text: the lines each
-/// module has (`clock_lines`) and the lib test modules there are (`modules`).
-pub fn judge_clock(
-    lines: &BTreeMap<String, usize>,
-    modules: &BTreeSet<&str>,
-    table_text: &str,
-) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut rows: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut header_seen = false;
-    for line in py::splitlines(table_text) {
-        if py::strip(line).is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let cells: Vec<&str> = line.split('\t').map(py::strip).collect();
-        if !header_seen {
-            header_seen = true;
-            if cells != CLOCK_HEADER {
-                found.push(format!(
-                    "the ratchet's header is not {} (tab-separated): {}",
-                    CLOCK_HEADER.join(" | "),
-                    head_chars(py::strip(line), 120)
-                ));
+/// The sources each module of the population reaches, by path. `tree` is every file the walk
+/// of the targets may read, `crates` the covered ones and `roots` the target paths the
+/// manifests name. A module and a target `held` has of the same text are taken from it.
+pub(crate) fn reach_of<'c>(
+    files: &Population<'c>,
+    tree: &Tree,
+    crates: Option<&[String]>,
+    roots: &[String],
+    held: &mut Held<'c>,
+) -> Result<BTreeMap<String, Vec<&'static str>>, String> {
+    let known = known_crates(files.keys(), crates);
+    let modules = read_once(
+        &mut held.modules,
+        files.iter().map(|(p, text)| (p.clone(), *text)).collect(),
+        |had, text| had.text == *text,
+        |text| Ok(Module::read(text)),
+    )?;
+    let walked = placements(tree, &known, roots);
+
+    // A place the walk found comes before one read from a path, so a file placed by its path
+    // alone never takes the module of one a declaration placed.
+    let mut targets: BTreeMap<String, Modules> = BTreeMap::new();
+    let mut spots: Vec<(&str, String, ModPath)> = Vec::new();
+    for walk in [true, false] {
+        for (path, module) in &modules {
+            let found: Vec<Placement> = if walk {
+                walked.get(path).cloned().unwrap_or_default()
+            } else if walked.contains_key(path) {
+                Vec::new()
+            } else {
+                derived_place(path, &owner(path, &known), tree)
+                    .into_iter()
+                    .collect()
+            };
+            for (target, at) in found {
+                let claimed = targets
+                    .entry(target.clone())
+                    .or_default()
+                    .entry(at.clone())
+                    .or_insert_with(|| Arc::clone(module));
+                if Arc::ptr_eq(claimed, module) {
+                    spots.push((path, target, at));
+                }
             }
-            continue;
-        }
-        match (cells.as_slice(), cells.get(1).map(|n| n.parse::<usize>())) {
-            ([path, _], Some(Ok(n))) => rows.entry(path.to_string()).or_default().push(n),
-            _ => found.push(format!(
-                "a ratchet row not read as a path and a count of lines: {}",
-                head_chars(py::strip(line), 120)
-            )),
         }
     }
-    for (path, held) in &rows {
-        if held.len() > 1 {
-            found.push(format!(
-                "`{path}` has {} ratchet rows; give it one",
-                held.len()
-            ));
-            continue;
+    let targets = read_once(
+        &mut held.targets,
+        targets.into_iter().collect(),
+        Target::holds,
+        |modules| Ok(Target::read(modules)),
+    )?;
+    let mut reach: BTreeMap<&str, Sources> = modules
+        .iter()
+        .map(|(path, module)| (path.as_str(), module.own))
+        .collect();
+    for (path, target, at) in &spots {
+        *reach.entry(path).or_default() |= targets[target].reach[at];
+    }
+    Ok(reach
+        .into_iter()
+        .map(|(path, sources)| (path.to_string(), source_names(sources)))
+        .collect())
+}
+
+/// What the test modules of a tree reach, and the crates they are of.
+pub(crate) struct Reached {
+    pub(crate) reach: BTreeMap<String, Vec<&'static str>>,
+    crates: Vec<String>,
+}
+
+impl Reached {
+    /// The reading of a tree; a tree of no test module is refused, since the gate would pass
+    /// everything over it.
+    pub(crate) fn of<'c>(corpus: &'c Corpus, held: &mut Held<'c>) -> Result<Self, String> {
+        Self::below(corpus, "crates", held)
+    }
+
+    /// The reading of the tree below `dir` alone, a crate or a directory of them.
+    pub(crate) fn below<'c>(
+        corpus: &'c Corpus,
+        dir: &str,
+        held: &mut Held<'c>,
+    ) -> Result<Self, String> {
+        let t = tracked(corpus, dir, held)?;
+        if t.files.is_empty() {
+            return Err("read no test module; the gate lost its subject".to_string());
         }
-        let row = held[0];
-        if HARNESS.contains(&path.as_str()) {
-            found.push(format!(
-                "`{path}` is the tests' harness, which reads the clock for the rest and has no row"
-            ));
-            continue;
+        let mut reach = reach_of(&t.files, &t.tree, Some(&t.crates), &t.roots, held)?;
+        for (path, sources) in &mut reach {
+            if in_bench(path, &t.crates) {
+                sources.retain(|source| *source != "clock");
+            }
         }
-        if row == 0 {
-            found.push(format!("`{path}`: a ratchet row of 0 lines; take it out"));
+        Ok(Self {
+            reach,
+            crates: t.crates,
+        })
+    }
+
+    /// The modules that reach the host from outside the system layer's place, each owed a move.
+    pub(crate) fn owed(&self) -> impl Iterator<Item = (&str, &[&'static str])> {
+        self.reach
+            .iter()
+            .filter(|(path, sources)| !sources.is_empty() && !in_place(path, &self.crates))
+            .map(|(path, sources)| (path.as_str(), sources.as_slice()))
+    }
+
+    /// The modules of the unit layer: outside the place, and reaching nothing of the host.
+    fn unit(&self) -> impl Iterator<Item = &str> {
+        self.reach
+            .iter()
+            .filter(|(path, sources)| sources.is_empty() && !in_place(path, &self.crates))
+            .map(|(path, _)| path.as_str())
+    }
+
+    fn placed(&self) -> usize {
+        self.reach
+            .keys()
+            .filter(|path| in_place(path, &self.crates))
+            .count()
+    }
+
+    fn owner(&self, path: &str) -> String {
+        owner(path, &self.crates)
+    }
+}
+
+/// Every module of `here` that is owed a move and was not in `base`, the tree it stands on, both
+/// read by one reader: one that reaches a source it did not, and a new one. A module that takes a
+/// new name in its crate is none: a crate's new modules are let through where as many of its modules
+/// that were owed are gone, and reach nothing those did not. One that is clean now and still there
+/// makes room for none.
+pub(crate) fn judge(here: &Reached, base: &Reached) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut fresh: BTreeMap<String, Vec<(&str, &[&'static str])>> = BTreeMap::new();
+    for (path, sources) in here.owed() {
+        let Some(before) = base.reach.get(path) else {
+            fresh
+                .entry(here.owner(path))
+                .or_default()
+                .push((path, sources));
             continue;
-        }
-        if !modules.contains(path.as_str()) {
+        };
+        let gained: Vec<&str> = sources
+            .iter()
+            .copied()
+            .filter(|source| !before.contains(source))
+            .collect();
+        if !gained.is_empty() {
             found.push(format!(
-                "`{path}` has a ratchet row but is not a lib test module of a crate under crates/"
-            ));
-            continue;
-        }
-        let has = lines.get(path).copied().unwrap_or(0);
-        if has > row {
-            found.push(format!(
-                "`{path}` reads the wall clock or sleeps on {has} line(s), past its row's {row}: \
-                 a wait of the host's goes to the guard (`tests/host_guard.rs`), a count to the \
-                 simulated world"
-            ));
-        } else if has == 0 {
-            found.push(format!(
-                "`{path}` no longer reads the wall clock or sleeps: take its ratchet row out"
-            ));
-        } else if has < row {
-            found.push(format!(
-                "`{path}` reads the wall clock or sleeps on {has} line(s), under its row's {row}: \
-                 lower the row to {has}"
+                "`{path}` reaches {}, which it did not",
+                gained.join(", ")
             ));
         }
     }
-    for (path, has) in lines {
-        if !rows.contains_key(path) {
+    for (krate, modules) in fresh {
+        let gone: Vec<&[&'static str]> = base
+            .owed()
+            .filter(|(path, _)| !here.reach.contains_key(*path) && base.owner(path) == krate)
+            .map(|(_, sources)| sources)
+            .collect();
+        let known = |source: &&str| gone.iter().any(|sources| sources.contains(source));
+        let renamed = modules.len() <= gone.len()
+            && modules.iter().all(|(_, sources)| sources.iter().all(known));
+        if !renamed {
+            let named: Vec<String> = modules
+                .iter()
+                .map(|(path, sources)| format!("`{path}` reaches {}", sources.join(", ")))
+                .collect();
             found.push(format!(
-                "`{path}` reads the wall clock or sleeps on {has} line(s) and has no ratchet row: \
-                 a wait of the host's goes to the guard (`tests/host_guard.rs`), a count to the \
-                 simulated world"
+                "{krate} has {} new module(s) that reach the host outside its {PLACE}, and {} gone: {}",
+                modules.len(),
+                gone.len(),
+                named.join("; ")
             ));
         }
     }
@@ -1554,25 +1597,24 @@ pub fn judge_clock(
 
 /// What the script's `tracked` reads: the population, the paths the walk may read, the covered
 /// crates and the target paths their manifests name.
-struct Tracked<'c> {
-    files: Population<'c>,
-    tree: Tree<'c>,
-    crates: Vec<String>,
-    roots: Vec<String>,
+pub(crate) struct Tracked<'c> {
+    pub(crate) files: Population<'c>,
+    pub(crate) tree: Tree<'c>,
+    pub(crate) crates: Vec<String>,
+    pub(crate) roots: Vec<String>,
 }
 
-fn tracked(corpus: &Corpus) -> Result<Tracked<'_>, String> {
-    let paths: Vec<&str> = corpus
-        .entries()
-        .iter()
-        .filter(|(path, entry)| entry.is_blob() && path.starts_with("crates/"))
-        .map(|(path, _)| path.as_str())
-        .collect();
+pub(crate) fn tracked<'c>(
+    corpus: &'c Corpus,
+    dir: &str,
+    held: &mut Held<'c>,
+) -> Result<Tracked<'c>, String> {
+    let paths = corpus.under(dir);
     let mut manifests: Vec<(&str, &str)> = Vec::new();
     for path in &paths {
         if path.ends_with("/Cargo.toml") {
             let text = corpus.text(path).map_err(|e| e.to_string())?.unwrap_or("");
-            manifests.push((path, text));
+            manifests.push((path.as_str(), text));
         }
     }
     let crates = covered_crates(manifests.iter().copied());
@@ -1580,12 +1622,12 @@ fn tracked(corpus: &Corpus) -> Result<Tracked<'_>, String> {
     let rust: Vec<String> = paths
         .iter()
         .filter(|p| p.ends_with(".rs"))
-        .map(|p| p.to_string())
+        .cloned()
         .collect();
-    let tree = Tree::new(corpus, rust);
+    let tree = Tree::read(corpus, rust, held)?;
     let tests: Vec<String> = tree
-        .paths
-        .iter()
+        .files
+        .keys()
         .filter(|path| {
             let krate = owner(path, &crates);
             covered.contains(krate.as_str()) && is_test_path(below(path, &krate))
@@ -1616,95 +1658,75 @@ fn failed(message: impl std::fmt::Display) -> Report {
     Report::refused(format!("deterministic-test-layer: FAIL -- {message}"))
 }
 
-fn check(corpus: &Corpus) -> Report {
-    let table = match corpus.text(TABLE) {
-        Ok(Some(text)) => text,
-        Ok(None) => return failed(format!("{TABLE} is missing")),
+/// The tree read, and judged against the tree it left `base` at where that is named.
+fn check(cx: &Context, base: Option<&str>) -> Report {
+    let corpus = match cx.corpus() {
+        Ok(corpus) => corpus,
         Err(e) => return failed(e),
     };
-    let t = match tracked(corpus) {
-        Ok(t) => t,
+    let before = match base.map(|named| base_tree::of(cx, named)).transpose() {
+        Ok(before) => before,
         Err(e) => return failed(e),
     };
-    let clock_table = match corpus.text(CLOCK_TABLE) {
-        Ok(Some(text)) => text,
-        Ok(None) => return failed(format!("{CLOCK_TABLE} is missing")),
-        Err(e) => return failed(e),
+    let mut held = Held::default();
+    let here = match Reached::of(corpus, &mut held) {
+        Ok(here) => here,
+        Err(e) => return failed(format!("this tree: {e}")),
     };
-    let (mut found, counts) = match judge(&t.files, table, &t.tree, Some(&t.crates), &t.roots) {
-        Ok(Ok(judged)) => judged,
-        Ok(Err(LostSubject(message))) | Err(message) => return failed(message),
-    };
-    let clock = clock_lines(&t.files, &t.crates);
-    let lib: BTreeSet<&str> = t
-        .files
-        .keys()
-        .filter(|path| in_lib(path, &t.crates))
-        .map(String::as_str)
-        .collect();
-    found.extend(judge_clock(&clock, &lib, clock_table));
     let mut report = Report::default();
-    if !found.is_empty() {
-        report.code = 1;
-        report.err(
-            "deterministic-test-layer: FAIL -- a test module is outside the layer its table says:",
-        );
-        for f in &found {
-            report.err(format!("  - {f}"));
+    let counted = match &before {
+        None => "counted against no tree, which --base names".to_string(),
+        Some((commit, before)) => {
+            let base = match Reached::of(before, &mut held) {
+                Ok(base) => base,
+                Err(e) => return failed(format!("the base {commit}: {e}")),
+            };
+            let found = judge(&here, &base);
+            if !found.is_empty() {
+                report.code = 1;
+                report.err(format!(
+                    "deterministic-test-layer: FAIL -- a test module reaches the host outside the \
+                     system layer's place, and did not at {commit}:"
+                ));
+                for f in &found {
+                    report.err(format!("  - {f}"));
+                }
+                report.err(format!(
+                    "  Move it to the simulated world, a clock that stands, the model checker or a \
+                     seed, or to its crate's {PLACE} where the host is its subject: \
+                     docs/design/system-test-place.md, section 2."
+                ));
+                return report;
+            }
+            format!("{} at {commit}", base.owed().count())
         }
-        report.err(format!(
-            "  The layer rule and the table are docs/deterministic-tests.md sections 4 and 5; a \
-             module moved to the simulated world takes its row out of {TABLE}."
-        ));
-        report.err(format!(
-            "  The ratchet of the wall clock's lines is {CLOCK_TABLE} \
-             (docs/deterministic-tests/counting-tests.md section 5): a module's row only falls."
-        ));
-        return report;
-    }
+    };
     report.out(format!(
-        "deterministic-test-layer: ok -- {} test module(s) of {} crate(s): {} in the unit layer, \
-         {} system-layer row(s) ({} pending a move to the simulated world, {} whose subject is \
-         the host); {} line(s) of {} lib test module(s) read the wall clock or sleep, under the \
-         ratchet",
-        counts.modules,
-        counts.crates,
-        counts.unit,
-        counts.rows,
-        counts.pending,
-        counts.system,
-        clock.values().sum::<usize>(),
-        clock.len()
+        "deterministic-test-layer: ok -- {} test module(s) of {} crate(s): {} in the unit layer, {} \
+         in a crate's {PLACE}, {} owed a move, {counted}",
+        here.reach.len(),
+        here.reach
+            .keys()
+            .map(|path| here.owner(path))
+            .collect::<HashSet<_>>()
+            .len(),
+        here.unit().count(),
+        here.placed(),
+        here.owed().count()
     ));
     report
 }
 
-fn print_census(corpus: &Corpus) -> Report {
-    let t = match tracked(corpus) {
-        Ok(t) => t,
+/// The modules owed a move, each with what it reaches.
+fn print_owed(corpus: &Corpus) -> Report {
+    let here = match Reached::of(corpus, &mut Held::default()) {
+        Ok(here) => here,
         Err(e) => return failed(e),
     };
-    if t.files.is_empty() {
-        return failed("read no test module; the census lost its subject");
-    }
-    let text = match corpus.text(TABLE) {
-        Ok(text) => text.unwrap_or(""),
-        Err(e) => return failed(e),
-    };
-    let reach = match reach_of(&t.files, &t.tree, Some(&t.crates), &t.roots) {
-        Ok(reach) => reach,
-        Err(e) => return failed(e),
-    };
-    let lines = census_rows(&reach, text, &t.crates);
     let mut report = Report::default();
-    for line in &lines {
-        report.out(line);
+    for (path, sources) in here.owed() {
+        report.out(format!("{path}\t{}", sources.join(",")));
     }
-    report.err(format!(
-        "deterministic-test-layer: {} row(s) for module(s) that reach a source and have none in \
-         {TABLE}",
-        lines.len()
-    ));
     report
 }
 
@@ -1952,9 +1974,10 @@ fn sources_of(reach: &BTreeMap<String, Vec<&'static str>>, path: &str) -> Py {
 /// What a module of the fixture crate reaches, by its path below the crate.
 fn reach_cases() -> Vec<Case> {
     let (corpus, paths) = fixture_population();
-    let tree = Tree::new(&corpus, paths.clone());
+    let mut held = Held::default();
+    let tree = Tree::read(&corpus, paths.clone(), &mut held).unwrap_or_default();
     let files = population(&tree, &paths).unwrap_or_default();
-    let reach = reach_of(&files, &tree, None, &[]).unwrap_or_default();
+    let reach = reach_of(&files, &tree, None, &[], &mut held).unwrap_or_default();
     let at = |rel: &str| sources_of(&reach, &format!("{FIXTURE_CRATE}{rel}"));
     vec![
         (
@@ -2020,191 +2043,201 @@ fn reach_cases() -> Vec<Case> {
     ]
 }
 
-const FIXTURE_ROWS: &[(&str, &str)] = &[
-    ("src/tests.rs", "system\tclock,thread\tthe root"),
-    (
-        "src/tests/clocked.rs",
-        "pending\tclock\treads the wall clock",
-    ),
-    ("src/tests/through.rs", "pending\tclock\tthrough the root"),
-    ("src/tests/chained.rs", "pending\tclock\tthrough the root"),
-    (
-        "src/tests/typed.rs",
-        "pending\tthread\tthe stand-in's thread",
-    ),
-    ("src/tests/nested.rs", "pending\tclock\tthrough the root"),
-    ("src/tests/pathed.rs", "pending\tclock\tthrough the root"),
-    (
-        "tests/integration.rs",
-        "system\tsocket\tthe host's sockets are its subject",
-    ),
-    (
-        "tests/qualified.rs",
-        "system\tsocket\tthe host's sockets are its subject",
-    ),
-];
-
-/// The fixture table with each change applied: a row replaced or added, or (None) taken out.
-fn fixture_table(change: &[(&str, Option<&str>)], head: &str) -> String {
-    let mut merged: Vec<(String, String)> = FIXTURE_ROWS
+/// The reading of a tree of one or two crates, each file a path and its text.
+fn fixture_reached(files: &[(&str, &str)]) -> Result<Reached, String> {
+    let manifests = ["crates/a/Cargo.toml", "crates/b/Cargo.toml"];
+    let texts = manifests
         .iter()
-        .map(|(p, r)| (p.to_string(), r.to_string()))
-        .collect();
-    for (path, row) in change {
-        let at = merged.iter().position(|(p, _)| p == path);
-        match (row, at) {
-            (None, Some(at)) => {
-                merged.remove(at);
-            }
-            (None, None) => {}
-            (Some(row), Some(at)) => merged[at].1 = row.to_string(),
-            (Some(row), None) => merged.push((path.to_string(), row.to_string())),
-        }
-    }
-    let mut lines = vec!["# a comment line".to_string(), head.to_string()];
-    lines.extend(
-        merged
-            .iter()
-            .map(|(p, r)| format!("{FIXTURE_CRATE}{p}\t{r}")),
-    );
-    lines.join("\n") + "\n"
+        .map(|path| (*path, "[package]\n"))
+        .chain(files.iter().copied());
+    Reached::of(&Corpus::in_memory(texts), &mut Held::default())
 }
 
-/// The judgement of the fixture crate against tables.
+/// The judgement of a tree against the one it stands on.
 fn judge_cases() -> Vec<Case> {
-    let (corpus, paths) = fixture_population();
-    let tree = Tree::new(&corpus, paths.clone());
-    let files = population(&tree, &paths).unwrap_or_default();
-    let header = HEADER.join("\t");
-    let findings = |text: &str| -> Vec<String> {
-        match judge(&files, text, &tree, None, &[]) {
-            Ok(Ok((found, _))) => found,
-            Ok(Err(LostSubject(message))) | Err(message) => vec![message],
+    const CLOCK: &str = "fn t() {\n    std::time::Instant::now();\n}\n";
+    const BOTH: &str =
+        "fn t() {\n    std::time::Instant::now();\n    std::net::UdpSocket::bind;\n}\n";
+    const QUIET: &str = "fn t() {}\n";
+    const INLINE: &str = "#[cfg(test)]\nmod tests {\n    fn t() {\n        \
+        std::thread::spawn(|| {});\n    }\n}\n";
+    const TAKES: &str = "#[path = \"../system/files/host.rs\"]\nmod host;\n\n\
+        fn t() {\n    host::stamp();\n}\n";
+    const STAMP: &str = "pub fn stamp() {\n    std::time::Instant::now();\n}\n";
+    let (clocked, quiet, new) = (
+        ("crates/a/tests/clocked.rs", CLOCK),
+        ("crates/a/tests/quiet.rs", QUIET),
+        ("crates/a/tests/new.rs", CLOCK),
+    );
+    let placed = ("crates/a/tests/system/files/host.rs", STAMP);
+    let inner_bench = "crates/a/src/tests/benches/cost.rs";
+    let before = [clocked, quiet];
+    let found = |after: &[(&str, &str)]| -> Py {
+        match (fixture_reached(&before), fixture_reached(after)) {
+            (Ok(base), Ok(here)) => Py::strs(&judge(&here, &base)),
+            (Err(why), _) | (_, Err(why)) => Py::s(&why),
         }
     };
-    let has = |change: &[(&str, Option<&str>)], fragment: &str| {
-        Py::Bool(
-            findings(&fixture_table(change, &header))
-                .iter()
-                .any(|f| f.contains(fragment)),
-        )
+    let new_in = |krate: &str, n: usize, gone: usize, named: &str| {
+        Py::strs(&[format!(
+            "{krate} has {n} new module(s) that reach the host outside its tests/system/, and \
+             {gone} gone: {named}"
+        )])
     };
-    let yes = Py::Bool(true);
-    let mut cases = vec![
+    let none = || Py::strs::<&str>(&[]);
+    vec![
+        ("CONTROL: the same tree is green", found(&before), none()),
         (
-            "the declared tree is green",
-            Py::strs(&findings(&fixture_table(&[], &header))),
-            Py::strs::<&str>(&[]),
+            "a module that leaves, or reaches nothing any more, is green",
+            Py::Tuple(vec![found(&[quiet]), found(&[(clocked.0, QUIET), quiet])]),
+            Py::Tuple(vec![none(), none()]),
         ),
         (
-            "a module that reaches a source with no row is a finding",
-            has(
-                &[("src/tests/clocked.rs", None)],
-                "clocked.rs` reaches clock and has no row",
+            "a new module that reaches the host outside the place is refused",
+            found(&[clocked, quiet, new]),
+            new_in("crates/a", 1, 0, "`crates/a/tests/new.rs` reaches clock"),
+        ),
+        (
+            "a new inline test module of a product file is refused as any other",
+            found(&[clocked, quiet, ("crates/a/src/lib.rs", INLINE)]),
+            new_in(
+                "crates/a",
+                1,
+                0,
+                "`crates/a/src/lib.rs::tests` reaches thread",
             ),
-            yes.clone(),
         ),
         (
-            "a row for a file that is not tracked is a finding",
-            has(
-                &[("src/tests/gone.rs", Some("pending\tclock\tgone"))],
-                "gone.rs` has a row but is not a tracked test module",
-            ),
-            yes.clone(),
+            "a unit module that reaches the host is refused",
+            found(&[clocked, (quiet.0, CLOCK)]),
+            Py::strs(&["`crates/a/tests/quiet.rs` reaches clock, which it did not"]),
         ),
         (
-            "a row with no reason is a finding",
-            has(
-                &[("src/tests/clocked.rs", Some("pending\tclock\t"))],
-                "a row with no reason",
-            ),
-            yes.clone(),
+            "a module owed a move that reaches one more source is refused",
+            found(&[(clocked.0, BOTH), quiet]),
+            Py::strs(&["`crates/a/tests/clocked.rs` reaches socket, which it did not"]),
         ),
         (
-            "a stale source is a finding",
-            has(
-                &[("src/tests/clocked.rs", Some("pending\tclock,socket\tr"))],
-                "clocked.rs` no longer reaches socket",
-            ),
-            yes.clone(),
+            "a module in the place may reach the host",
+            found(&[clocked, quiet, placed]),
+            none(),
         ),
         (
-            "a row for a module that reaches nothing is a finding",
-            has(
-                &[("src/tests/quoted.rs", Some("pending\tclock\tr"))],
-                "quoted.rs` no longer reaches clock",
+            "a module outside the place that takes a file of it is refused",
+            found(&[clocked, quiet, placed, ("crates/a/tests/it/main.rs", TAKES)]),
+            new_in(
+                "crates/a",
+                1,
+                0,
+                "`crates/a/tests/it/main.rs` reaches clock",
             ),
-            yes.clone(),
         ),
         (
-            "a source the row leaves out is a finding",
-            has(
-                &[("src/tests/typed.rs", Some("pending\tclock\tr"))],
-                "typed.rs` reaches thread, which its row does not declare",
-            ),
-            yes.clone(),
+            "a bench may read the clock, and nothing else of the host",
+            Py::Tuple(vec![
+                found(&[clocked, quiet, ("crates/a/benches/cost.rs", CLOCK)]),
+                found(&[clocked, quiet, ("crates/a/benches/cost.rs", BOTH)]),
+            ]),
+            Py::Tuple(vec![
+                none(),
+                new_in(
+                    "crates/a",
+                    1,
+                    0,
+                    "`crates/a/benches/cost.rs` reaches socket",
+                ),
+            ]),
         ),
         (
-            "an unknown kind is a finding",
-            has(
-                &[("src/tests/clocked.rs", Some("later\tclock\tr"))],
-                "kind `later` is not one",
-            ),
-            yes.clone(),
+            "a bench among the unit tests is one by its directory, and by no name of its own",
+            Py::Tuple(vec![
+                found(&[clocked, quiet, (inner_bench, CLOCK)]),
+                found(&[clocked, quiet, (inner_bench, BOTH)]),
+                found(&[clocked, quiet, ("crates/a/src/tests/benches.rs", CLOCK)]),
+            ]),
+            Py::Tuple(vec![
+                none(),
+                new_in("crates/a", 1, 0, &format!("`{inner_bench}` reaches socket")),
+                new_in(
+                    "crates/a",
+                    1,
+                    0,
+                    "`crates/a/src/tests/benches.rs` reaches clock",
+                ),
+            ]),
         ),
         (
-            "an unknown source is a finding",
-            has(
-                &[("src/tests/clocked.rs", Some("pending\twall\tr"))],
-                "sources `wall` are not",
+            "a path that only looks like the place is none",
+            found(&[clocked, quiet, ("crates/a/src/tests/system/near.rs", CLOCK)]),
+            new_in(
+                "crates/a",
+                1,
+                0,
+                "`crates/a/src/tests/system/near.rs` reaches clock",
             ),
-            yes.clone(),
         ),
         (
-            "a row of three cells is a finding, not dropped",
-            has(
-                &[("src/tests/clocked.rs", Some("pending\tclock"))],
-                "a row not read as 4",
-            ),
-            yes.clone(),
+            "a module that takes a new name in its crate is green",
+            found(&[quiet, new]),
+            none(),
         ),
         (
-            "a header that is not the table's is a finding",
-            Py::Bool(
-                findings(&fixture_table(&[], "path\tsources\treason"))
-                    .iter()
-                    .any(|f| f.contains("the table's header is not")),
+            "one that takes a new name and reaches one more source is refused",
+            found(&[quiet, (new.0, BOTH)]),
+            new_in(
+                "crates/a",
+                1,
+                1,
+                "`crates/a/tests/new.rs` reaches clock, socket",
             ),
-            yes,
         ),
-    ];
-    let mut lost = Vec::new();
-    let empty = Corpus::in_memory(Vec::<(String, String)>::new());
-    let none = Tree::new(&empty, Vec::new());
-    if matches!(
-        judge(
-            &Population::new(),
-            &fixture_table(&[], &header),
-            &none,
-            None,
-            &[]
+        (
+            "two for one gone are refused",
+            found(&[quiet, new, ("crates/a/tests/second.rs", CLOCK)]),
+            new_in(
+                "crates/a",
+                2,
+                1,
+                "`crates/a/tests/new.rs` reaches clock; `crates/a/tests/second.rs` reaches clock",
+            ),
         ),
-        Ok(Err(_))
-    ) {
-        lost.push("an empty population");
-    }
-    if matches!(
-        judge(&files, &format!("{header}\n"), &tree, None, &[]),
-        Ok(Err(_))
-    ) {
-        lost.push("a table of no row");
-    }
-    cases.push((
-        "an empty population or table is refused, never a pass",
-        Py::strs(&lost),
-        Py::strs(&["an empty population", "a table of no row"]),
-    ));
-    cases
+        (
+            "a module made clean makes no room for a new one",
+            found(&[(clocked.0, QUIET), quiet, new]),
+            new_in("crates/a", 1, 0, "`crates/a/tests/new.rs` reaches clock"),
+        ),
+        (
+            "a module that moves to another crate is new there",
+            found(&[quiet, ("crates/b/tests/clocked.rs", CLOCK)]),
+            new_in(
+                "crates/b",
+                1,
+                0,
+                "`crates/b/tests/clocked.rs` reaches clock",
+            ),
+        ),
+        (
+            "a tree of no test module is refused, never a pass",
+            found(&[]),
+            Py::s("read no test module; the gate lost its subject"),
+        ),
+        (
+            "each module is of the unit layer, of the place or owed a move",
+            match fixture_reached(&[clocked, quiet, placed]) {
+                Ok(here) => Py::Tuple(vec![
+                    Py::strs(&here.unit().collect::<Vec<_>>()),
+                    Py::s(&here.placed().to_string()),
+                    Py::strs(&here.owed().map(|(path, _)| path).collect::<Vec<_>>()),
+                ]),
+                Err(why) => Py::s(&why),
+            },
+            Py::Tuple(vec![
+                Py::strs(&[quiet.0]),
+                Py::s("1"),
+                Py::strs(&[clocked.0]),
+            ]),
+        ),
+    ]
 }
 
 /// The readers of a use tree, an impl head and a test path.
@@ -2293,8 +2326,8 @@ fn placement_cases() -> Vec<Case> {
         .filter(|p| !population.iter().any(|q| q == p))
         .collect();
     let corpus = Corpus::in_memory(LAYOUTS.iter().copied());
-    let tree = Tree::whole(&corpus);
-    let placed = placements(&tree, &crates, &[]).unwrap_or_default();
+    let tree = Tree::whole(&corpus).unwrap_or_default();
+    let placed = placements(&tree, &crates, &[]);
     let it = "crates/wz-integration-tests/tests/";
     let session = "crates/wz-session-core/";
     let pathed = Corpus::in_memory([
@@ -2302,13 +2335,11 @@ fn placement_cases() -> Vec<Case> {
         ("crates/x/check/util.rs", ""),
     ]);
     let pathed_placed = placements(
-        &Tree::whole(&pathed),
+        &Tree::whole(&pathed).unwrap_or_default(),
         &["crates/x".to_string()],
         &["crates/x/check/entry.rs".to_string()],
-    )
-    .unwrap_or_default();
-    let empty = Corpus::in_memory(Vec::<(String, String)>::new());
-    let none = Tree::new(&empty, Vec::new());
+    );
+    let none = Tree::default();
     let derived: Vec<Py> = [
         "tests/it/files/a.rs",
         "tests/it/main.rs",
@@ -2400,9 +2431,10 @@ fn placement_cases() -> Vec<Case> {
 /// What the layouts' test modules reach.
 fn far() -> BTreeMap<String, Vec<&'static str>> {
     let corpus = Corpus::in_memory(LAYOUTS.iter().copied());
-    let tree = Tree::whole(&corpus);
+    let tree = Tree::whole(&corpus).unwrap_or_default();
     let files = population(&tree, &layout_population()).unwrap_or_default();
-    reach_of(&files, &tree, Some(&layout_crates()), &[]).unwrap_or_default()
+    let crates = layout_crates();
+    reach_of(&files, &tree, Some(&crates), &[], &mut Held::default()).unwrap_or_default()
 }
 
 /// What a module reaches through the module tree of its target.
@@ -2467,191 +2499,6 @@ fn layout_reach_cases() -> Vec<Case> {
             "a child of a `tests.rs` takes from it by `super::`",
             at(format!("{session}src/engine/tests/sim.rs")),
             Py::strs(&["clock"]),
-        ),
-    ]
-}
-
-/// The census rows of the layouts.
-fn census_cases() -> Vec<Case> {
-    let it = "crates/wz-integration-tests/tests/";
-    let session = "crates/wz-session-core/";
-    let header = HEADER.join("\t");
-    let census = census_rows(
-        &far(),
-        &format!("{header}\n{it}common/mod.rs\tsystem\tthread\tr\n"),
-        &layout_crates(),
-    );
-    let first = |line: &String| line.split('\t').next().unwrap_or("").to_string();
-    let wanted = [
-        "crates/wz-host-interop-tests/tests/zenohd.rs".to_string(),
-        format!("{it}spawned.rs"),
-        format!("{session}src/engine/tests.rs"),
-    ];
-    let quiet = [
-        format!("{it}common/mod.rs"),
-        format!("{it}it/files/quiet.rs"),
-    ];
-    vec![
-        (
-            "the census gives an interoperation suite kind system and another crate pending",
-            Py::strs(
-                &census
-                    .iter()
-                    .filter(|l| wanted.contains(&first(l)))
-                    .collect::<Vec<_>>(),
-            ),
-            Py::strs(&[
-                format!("crates/wz-host-interop-tests/tests/zenohd.rs\tsystem\tprocess\t{CENSUS_REASON}"),
-                format!("{it}spawned.rs\tsystem\tthread\t{CENSUS_REASON}"),
-                format!("{session}src/engine/tests.rs\tpending\tclock\t{CENSUS_REASON}"),
-            ]),
-        ),
-        (
-            "CONTROL: a module with a row, or that reaches nothing, takes no census row",
-            Py::strs(
-                &census
-                    .iter()
-                    .filter(|l| quiet.contains(&first(l)))
-                    .collect::<Vec<_>>(),
-            ),
-            Py::strs::<&str>(&[]),
-        ),
-    ]
-}
-
-/// The ratchet of the wall clock's lines: what a lib test module counts, and each finding of the
-/// table against the counts.
-fn clock_cases() -> Vec<Case> {
-    let lib = "crates/wz-capi-coop/src/tests/clocked.rs";
-    let quiet = "crates/wz-capi-coop/src/tests/quiet.rs";
-    let inline = "crates/wz-capi-coop/src/engine.rs::tests";
-    let files: Population = [
-        (
-            lib,
-            "fn t() {\n    Instant::now();\n    thread::sleep(d); Instant::now();\n}\n",
-        ),
-        (
-            quiet,
-            "fn q() {\n    let at = Instant;\n    nap::sleep(d);\n}\n",
-        ),
-        (inline, "mod tests {\n    fn i() { thread::sleep(d); }\n}\n"),
-        (
-            "crates/wz-capi-coop/tests/outside.rs",
-            "fn o() { let at = Instant::now(); }\n",
-        ),
-        (HARNESS[0], "fn h() { let at = Instant::now(); }\n"),
-    ]
-    .into_iter()
-    .map(|(path, text)| (path.to_string(), text))
-    .collect();
-    let crates = ["crates/wz-capi-coop".to_string()];
-    let lines = clock_lines(&files, &crates);
-    let modules: BTreeSet<&str> = [lib, quiet, inline].into_iter().collect();
-    let header = CLOCK_HEADER.join("\t");
-    let held = format!("{header}\n{lib}\t2\n{inline}\t1\n");
-    let findings =
-        |rows: &str| judge_clock(&lines, &modules, &format!("# a comment\n{header}\n{rows}"));
-    let has =
-        |rows: &str, fragment: &str| Py::Bool(findings(rows).iter().any(|f| f.contains(fragment)));
-    let yes = Py::Bool(true);
-    vec![
-        (
-            "a lib test module counts each line that reads the wall clock or sleeps once; an \
-             integration test and the harness count nothing",
-            Py::strs(
-                &lines
-                    .iter()
-                    .map(|(path, n)| format!("{path} {n}"))
-                    .collect::<Vec<_>>(),
-            ),
-            Py::strs(&[format!("{inline} 1"), format!("{lib} 2")]),
-        ),
-        (
-            "the ratchet that holds every count is green",
-            Py::strs(&judge_clock(&lines, &modules, &held)),
-            Py::strs::<&str>(&[]),
-        ),
-        (
-            "a module whose lines grew past its row is a finding",
-            has(
-                &format!("{lib}\t1\n{inline}\t1\n"),
-                "on 2 line(s), past its row's 1",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a module with lines and no row is a finding",
-            has(
-                &format!("{lib}\t2\n"),
-                "on 1 line(s) and has no ratchet row",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row above its module's lines is a finding that names the lower row",
-            has(&format!("{lib}\t3\n{inline}\t1\n"), "lower the row to 2"),
-            yes.clone(),
-        ),
-        (
-            "a row for a module that reads nothing of the clock any more is a finding",
-            has(
-                &format!("{lib}\t2\n{inline}\t1\n{quiet}\t1\n"),
-                "take its ratchet row out",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row of zero is a finding",
-            has(
-                &format!("{lib}\t2\n{inline}\t1\n{quiet}\t0\n"),
-                "a ratchet row of 0 lines",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row for the harness is a finding",
-            has(
-                &format!("{lib}\t2\n{inline}\t1\n{}\t1\n", HARNESS[0]),
-                "is the tests' harness",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row for a module that is no lib test module is a finding",
-            has(
-                &format!("{lib}\t2\n{inline}\t1\ncrates/wz-capi-coop/tests/outside.rs\t1\n"),
-                "is not a lib test module",
-            ),
-            yes.clone(),
-        ),
-        (
-            "two rows of one module are a finding",
-            has(
-                &format!("{lib}\t2\n{lib}\t2\n{inline}\t1\n"),
-                "has 2 ratchet rows",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a row whose count is no number is a finding",
-            has(
-                &format!("{lib}\ttwo\n{inline}\t1\n"),
-                "a ratchet row not read as",
-            ),
-            yes.clone(),
-        ),
-        (
-            "a header that is not the ratchet's is a finding",
-            Py::Bool(
-                judge_clock(
-                    &lines,
-                    &modules,
-                    &format!("path\tcount\n{lib}\t2\n{inline}\t1\n"),
-                )
-                .iter()
-                .any(|f| f.contains("the ratchet's header is not")),
-            ),
-            yes,
         ),
     ]
 }
@@ -2732,6 +2579,11 @@ fn needle_cases() -> Vec<Case> {
             "CONTROL: a variant that bears a socket type's name is no socket",
             of("fn t() {\n    let _ = frame_unit(Framing::TcpStream, &[]);\n}\n"),
             Py::strs::<&str>(&[]),
+        ),
+        (
+            "the guard of the host's tests waits on the wall clock for the module that takes it",
+            of("use wz_host_test_support::stall::until;\n"),
+            Py::strs(&["clock"]),
         ),
         (
             "the host's generator is the host's randomness",
@@ -2871,6 +2723,86 @@ fn needle_cases() -> Vec<Case> {
     ]
 }
 
+/// The async runtime's clock, read by whether each test pauses it.
+fn runtime_clock_cases() -> Vec<Case> {
+    let of = |text: &str| Py::strs(&source_names(of_module(text)));
+    let none = || Py::strs::<&str>(&[]);
+    const PAUSED_TEST: &str = "#[tokio::test(start_paused = true)]\nasync fn t() {\n    \
+        let at = tokio::time::Instant::now();\n    tokio::time::sleep(D).await;\n    \
+        assert_eq!(at.elapsed(), D);\n}\n";
+    const HELPER: &str = "async fn until() {\n    tokio::time::sleep(D).await;\n}\n\
+        async fn both() {\n    until().await;\n}\n";
+    const CALLER: &str = "async fn t() {\n    both().await;\n}\n";
+    vec![
+        (
+            "a paused runtime's clock is no wall clock",
+            of(PAUSED_TEST),
+            none(),
+        ),
+        (
+            "the same test without its pause reaches the clock",
+            of(&PAUSED_TEST.replace("(start_paused = true)", "")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a pause said to be off is none",
+            of(&PAUSED_TEST.replace("true", "false")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a test that pauses the clock itself is paused",
+            of(&PAUSED_TEST.replace("(start_paused = true)", "").replace("let at", "tokio::time::pause();\n    let at")),
+            none(),
+        ),
+        (
+            "and one that lets it go again is not",
+            of(&PAUSED_TEST.replace("let at", "tokio::time::resume();\n    let at")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a sleep alone of a running clock reaches it",
+            of("#[tokio::test]\nasync fn t() {\n    tokio::time::sleep(D).await;\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a paused test beside one that is not hides nothing",
+            of(&format!("{PAUSED_TEST}#[tokio::test]\nasync fn u() {{\n    tokio::time::sleep(D).await;\n}}\n")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a running test waits through the module's helpers",
+            of(&format!("{HELPER}#[tokio::test]\n{CALLER}")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "CONTROL: a paused one through the same helpers does not",
+            of(&format!("{HELPER}#[tokio::test(start_paused = true)]\n{CALLER}")),
+            none(),
+        ),
+        (
+            "a name a `use` binds is the runtime's",
+            of("use tokio::time::{sleep, Duration};\n#[tokio::test]\nasync fn t() {\n    sleep(D).await;\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "and its clock is paused with the test",
+            of("use tokio::time::Instant;\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    Instant::now();\n}\n"),
+            none(),
+        ),
+        (
+            "the host's clock in a paused test is the host's",
+            of("use std::time::Instant;\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    \
+                tokio::time::sleep(D).await;\n    Instant::now();\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "CONTROL: a test that never waits reads no clock of a module that does",
+            of(&format!("{HELPER}#[tokio::test]\nasync fn t() {{\n    assert!(true);\n}}\n")),
+            none(),
+        ),
+    ]
+}
+
 /// Every expectation of the selftest, in its order.
 fn cases() -> Vec<Case> {
     let mut all = reach_cases();
@@ -2878,11 +2810,10 @@ fn cases() -> Vec<Case> {
     all.extend(syntax_cases());
     all.extend(placement_cases());
     all.extend(layout_reach_cases());
-    all.extend(census_cases());
-    all.extend(clock_cases());
     all.extend(manifest_cases());
     all.extend(inline_cases());
     all.extend(needle_cases());
+    all.extend(runtime_clock_cases());
     all
 }
 
@@ -2956,7 +2887,7 @@ mod outer {
 }
 "#;
 
-/// The inline test modules of product files, what they reach and how the table judges them.
+/// The inline test modules of product files, and what they reach.
 fn inline_cases() -> Vec<Case> {
     let held = "crates/wz-session-core/src/held.rs";
     let corpus = Corpus::in_memory([
@@ -2967,7 +2898,7 @@ fn inline_cases() -> Vec<Case> {
         ),
         ("crates/wz-other/src/held.rs", INLINE_PRODUCT),
     ]);
-    let tree = Tree::whole(&corpus);
+    let tree = Tree::whole(&corpus).unwrap_or_default();
     let crates = [
         "crates/wz-other".to_string(),
         "crates/wz-session-core".to_string(),
@@ -2976,22 +2907,8 @@ fn inline_cases() -> Vec<Case> {
     let module = |chain: &str| format!("{held}{INLINE_SEP}{chain}");
     let other = |chain: &str| format!("crates/wz-other/src/held.rs{INLINE_SEP}{chain}");
     let tests_text = inline.get(&module("tests")).copied().unwrap_or("");
-    let reach = reach_of(&inline, &tree, Some(&crates[..]), &[]).unwrap_or_default();
-    let header = HEADER.join("\t");
-    let table = format!(
-        "{header}\n{}\tsystem\tthread,process\tits threads are its subject\n{}\tpending\tsocket\t\
-         binds a socket\n{}\tsystem\tthread,process\tthe same\n{}\tpending\tsocket\tthe same\n",
-        module("tests"),
-        module("gated_tests"),
-        other("tests"),
-        other("gated_tests")
-    );
-    let findings = |text: &str| -> Vec<String> {
-        match judge(&inline, text, &tree, None, &[]) {
-            Ok(Ok((found, _))) => found,
-            Ok(Err(LostSubject(message))) | Err(message) => vec![message],
-        }
-    };
+    let mut reads = Held::default();
+    let reach = reach_of(&inline, &tree, Some(&crates[..]), &[], &mut reads).unwrap_or_default();
     let chains: Vec<Py> = tree
         .blanked(held)
         .map(inline_test_modules)
@@ -2999,7 +2916,6 @@ fn inline_cases() -> Vec<Case> {
         .iter()
         .map(|(chain, _, _)| Py::module(chain))
         .collect();
-    let lost_row = format!("{}` reaches socket and has no row", module("gated_tests"));
     vec![
         (
             "each outermost inline test module of a product file of any covered crate is a module, \
@@ -3066,20 +2982,6 @@ fn inline_cases() -> Vec<Case> {
             ]),
         ),
         (
-            "an inline test module is judged against its row",
-            Py::strs(&findings(&table)),
-            Py::strs::<&str>(&[]),
-        ),
-        (
-            "an inline test module that reaches a source with no row is a finding",
-            Py::Bool(
-                findings(&table.replace("gated_tests\t", "gone\t"))
-                    .iter()
-                    .any(|f| f.contains(&lost_row)),
-            ),
-            Py::Bool(true),
-        ),
-        (
             "a scoped thread is a thread of the test's own",
             Py::strs(&source_names(direct(
                 "std::thread::scope(|s| { s.spawn(|| {}); });",
@@ -3119,14 +3021,15 @@ fn selftest() -> Report {
 const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check"),
     Arg::flag(&["--selftest"], "selftest"),
-    Arg::flag(&["--rows"], "rows")
-        .help("print a row for each module that reaches a source and has none"),
+    Arg::flag(&["--owed"], "owed")
+        .help("print each module outside the system layer that reaches a source, and which"),
+    base_tree::ARG,
 ])
 .description(
     "R4730 (no register item) -- a unit test module reaches no wall clock, no host socket, no",
 )
 .groups(&[Group {
-    dests: &["check", "selftest", "rows"],
+    dests: &["check", "selftest", "owed"],
     required: true,
 }]);
 
@@ -3153,11 +3056,14 @@ impl Gate for DeterministicTestLayer {
         Some(SELFTEST_READS)
     }
 
+    /// What the push hook and the check before a submission ask, with the commit they name.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--check", "--base", "HEAD"]]
+    }
+
     fn check(&self, cx: &Context) -> Report {
-        match cx.corpus() {
-            Ok(corpus) => check(corpus),
-            Err(e) => failed(e),
-        }
+        check(cx, None)
     }
 
     fn selftest(&self, _cx: &Context) -> Report {
@@ -3173,13 +3079,13 @@ impl Gate for DeterministicTestLayer {
         if args.flag("selftest") {
             return self.selftest(cx);
         }
-        if args.flag("rows") {
+        if args.flag("owed") {
             return match cx.corpus() {
-                Ok(corpus) => print_census(corpus),
+                Ok(corpus) => print_owed(corpus),
                 Err(e) => failed(e),
             };
         }
-        self.check(cx)
+        check(cx, base_tree::named(&args))
     }
 
     fn cli(&self) -> Cli {
@@ -3219,8 +3125,60 @@ mod tests {
     }
 
     #[test]
-    fn deterministic_test_layer_judges_the_table() {
+    fn deterministic_test_layer_judges_a_tree_against_the_one_it_stands_on() {
         holds(judge_cases());
+    }
+
+    /// A module the change left alone (`hears`) reaches less by one it takes from, so its target is
+    /// read again, and nothing else is.
+    #[test]
+    fn deterministic_test_layer_reads_once_what_two_trees_hold_alike() {
+        const HEARS: &str = "crates/a/tests/it/hears.rs";
+        const DIAL: &str = "crates/a/tests/it/dial.rs";
+        const ALONE: &str = "crates/a/tests/alone.rs";
+        const PRODUCT: &str = "crates/b/src/lib.rs";
+        const INLINE: &str = "crates/b/src/lib.rs::tests";
+        let tree = |dial: &'static str| {
+            Corpus::in_memory([
+                ("crates/a/Cargo.toml", "[package]\n"),
+                ("crates/b/Cargo.toml", "[package]\n"),
+                ("crates/a/tests/it/main.rs", "mod dial;\nmod hears;\n"),
+                (DIAL, dial),
+                (
+                    HEARS,
+                    "use super::dial::dial;\n\nfn t() {\n    dial();\n}\n",
+                ),
+                (ALONE, "fn t() {\n    std::thread::spawn(f);\n}\n"),
+                (PRODUCT, "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n"),
+            ])
+        };
+        let before = tree("pub fn dial() {\n    std::net::UdpSocket::bind;\n}\n");
+        let after = tree("pub fn dial() {}\n");
+        let alone = Reached::of(&after, &mut Held::default()).expect("read alone");
+
+        let mut held = Held::default();
+        let first = Reached::of(&before, &mut held).expect("the first tree");
+        assert_eq!(first.reach[HEARS], ["socket"]);
+        let (files, modules, targets) = (
+            held.files.clone(),
+            held.modules.clone(),
+            held.targets.clone(),
+        );
+        let second = Reached::of(&after, &mut held).expect("the second tree");
+        assert_eq!(second.reach, alone.reach);
+        assert!(second.reach[HEARS].is_empty());
+
+        for path in [HEARS, ALONE, PRODUCT] {
+            assert!(Arc::ptr_eq(&files[path], &held.files[path]), "{path}");
+        }
+        for path in [HEARS, ALONE, INLINE] {
+            assert!(Arc::ptr_eq(&modules[path], &held.modules[path]), "{path}");
+        }
+        assert!(Arc::ptr_eq(&targets[ALONE], &held.targets[ALONE]));
+        assert!(!Arc::ptr_eq(&files[DIAL], &held.files[DIAL]));
+        assert!(!Arc::ptr_eq(&modules[DIAL], &held.modules[DIAL]));
+        let root = "crates/a/tests/it/main.rs";
+        assert!(!Arc::ptr_eq(&targets[root], &held.targets[root]));
     }
 
     #[test]
@@ -3236,16 +3194,6 @@ mod tests {
     #[test]
     fn deterministic_test_layer_reads_reach_through_the_module_tree() {
         holds(layout_reach_cases());
-    }
-
-    #[test]
-    fn deterministic_test_layer_writes_census_rows() {
-        holds(census_cases());
-    }
-
-    #[test]
-    fn deterministic_test_layer_holds_the_ratchet_of_the_wall_clock() {
-        holds(clock_cases());
     }
 
     #[test]
@@ -3289,18 +3237,19 @@ mod tests {
         assert_eq!(
             none.stderr,
             "usage: wz-verify deterministic_test_layer_gate [-h]\n                                               \
-             (--check | --selftest | --rows)\n\
-             wz-verify deterministic_test_layer_gate: error: one of the arguments --check --selftest --rows is required\n"
+             (--check | --selftest | --owed)\n                                               \
+             [--base BASE]\n\
+             wz-verify deterministic_test_layer_gate: error: one of the arguments --check --selftest --owed is required\n"
         );
-        let both = GATE.main(&cx, &["--check".to_string(), "--rows".to_string()]);
+        let both = GATE.main(&cx, &["--check".to_string(), "--owed".to_string()]);
         assert!(both
             .stderr
-            .ends_with("error: argument --rows: not allowed with argument --check\n"));
+            .ends_with("error: argument --owed: not allowed with argument --check\n"));
         let help = GATE.main(&cx, &["-h".to_string()]);
         assert_eq!(help.code, 0);
-        assert!(help.stdout.contains(
-            "  --rows      print a row for each module that reaches a source and has none\n"
-        ));
+        assert!(help
+            .stdout
+            .contains("\n  --owed       print each module outside"));
         assert!(help.stdout.contains("\nR4730 (no register item) -- a unit test module reaches no wall clock, no host\nsocket, no\n"));
     }
 }

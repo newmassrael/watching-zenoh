@@ -110,8 +110,13 @@ pub struct DecodedField {
     pub start: usize,
     /// One past the last byte.
     pub end: usize,
-    /// The value.
+    /// The value: of a `string`, a `bytes` or an unknown length-delimited
+    /// value longer than the limit the reader was given, its first bytes.
     pub value: Value,
+    /// How many bytes such a value has on the wire, from a reader given a limit
+    /// ([`SchemaSet::decode_within`]): more than `value` holds is a value that
+    /// was cut. `None` without a limit and for every other value.
+    pub whole_bytes: Option<usize>,
 }
 
 /// What a field holds, as its type reads it.
@@ -253,7 +258,7 @@ impl<'f, 'a> LinkedSchema<'f, 'a> {
             msgs: &self.linker.msgs,
             enums: &self.linker.enums,
         }
-        .message(Owner::Message(self.root), bytes, 0, 0)
+        .message_within(Owner::Message(self.root), bytes, None)
     }
 }
 
@@ -392,11 +397,29 @@ impl SchemaSet {
         message: SchemaMessage,
         bytes: &[u8],
     ) -> Result<Vec<DecodedField>, WireError> {
+        self.decode_within(message, bytes, None)
+    }
+
+    /// [`Self::decode`], keeping at most `limit` bytes of each `string`,
+    /// `bytes` and unknown length-delimited value, a string's cut at a
+    /// character. The rest of a value is stepped over by its length: it is
+    /// neither copied nor, in a string, checked for being UTF-8.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::decode`]'s, except for a string that stops being UTF-8 past the
+    /// limit, which is not found out.
+    pub fn decode_within(
+        &self,
+        message: SchemaMessage,
+        bytes: &[u8],
+        limit: Option<usize>,
+    ) -> Result<Vec<DecodedField>, WireError> {
         Reader {
             msgs: &self.msgs,
             enums: &self.enums,
         }
-        .message(Owner::Message(message.0), bytes, 0, 0)
+        .message_within(Owner::Message(message.0), bytes, limit)
     }
 }
 
@@ -548,6 +571,20 @@ trait Visit<'b> {
     /// A value of a field the schema knows, at `span`: one per occurrence, and one per element of
     /// a packed run.
     fn known(&mut self, number: u64, spec: &Spec<'_>, item: Item<'b>, span: (usize, usize));
+    /// A `string` value, whose bytes `run` start at `from`: checked whole and told as any other
+    /// value, unless the visitor keeps less of it than that.
+    fn text(
+        &mut self,
+        number: u64,
+        spec: &Spec<'_>,
+        run: &'b [u8],
+        from: usize,
+        span: (usize, usize),
+    ) -> Result<(), WireError> {
+        let text = proto_wire::text(run, from)?;
+        self.known(number, spec, Item::Text(text), span);
+        Ok(())
+    }
     /// A field the schema does not know, or a known number under a wire type its type is never
     /// written with; `raw` indexes `bytes`, the message it was read in.
     fn unknown(&mut self, number: u64, raw: Raw<'b>, span: (usize, usize));
@@ -644,20 +681,20 @@ impl<'s> Reader<'s> {
         }
     }
 
-    /// The fields of one message of `owner`'s type, in `bytes`, which sit at `base` in the bytes
-    /// the reader was handed, as a listing ([`DecodedField`]).
-    fn message(
+    /// The fields of one message of `owner`'s type, `bytes`, as a listing ([`DecodedField`])
+    /// that keeps at most `limit` bytes of a value.
+    fn message_within(
         &self,
         owner: Owner<'s>,
         bytes: &[u8],
-        base: usize,
-        depth: usize,
+        limit: Option<usize>,
     ) -> Result<Vec<DecodedField>, WireError> {
         let mut listing = Listing {
             reader: self,
+            limit,
             open: alloc::vec![Vec::new()],
         };
-        self.walk(owner, bytes, base, depth, &mut listing)?;
+        self.walk(owner, bytes, 0, 0, &mut listing)?;
         Ok(listing.open.pop().unwrap_or_default())
     }
 
@@ -705,8 +742,9 @@ impl<'s> Reader<'s> {
         let blame = |e: WireError| e.inside(|| spec.full_name());
         match (spec.holds, raw) {
             (Holds::Scalar(ScalarKind::String), Raw::Len(a, run)) => {
-                let text = proto_wire::text(run, base + a).map_err(blame)?;
-                visit.known(number, spec, Item::Text(text), span);
+                visit
+                    .text(number, spec, run, base + a, span)
+                    .map_err(blame)?;
             }
             (Holds::Scalar(ScalarKind::Bytes), Raw::Len(_, run)) => {
                 visit.known(number, spec, Item::Bytes(run), span);
@@ -827,10 +865,42 @@ impl<'s> Reader<'s> {
 /// inside, the outermost first.
 struct Listing<'r, 's> {
     reader: &'r Reader<'s>,
+    /// The most bytes kept of one `string`, `bytes` or unknown length-delimited value.
+    limit: Option<usize>,
     open: Vec<Vec<DecodedField>>,
 }
 
 impl Listing<'_, '_> {
+    /// `run` as far as the limit goes.
+    fn kept<'b>(&self, run: &'b [u8]) -> &'b [u8] {
+        match self.limit {
+            Some(limit) => run.get(..limit).unwrap_or(run),
+            None => run,
+        }
+    }
+
+    /// The entry of a field the schema knows, whose value is `whole` bytes long on the wire when
+    /// it is a string or bytes.
+    fn push_known(
+        &mut self,
+        number: u64,
+        spec: &Spec<'_>,
+        item: Item<'_>,
+        whole: Option<usize>,
+        span: (usize, usize),
+    ) {
+        let field = DecodedField {
+            number,
+            name: Some(String::from(spec.name)),
+            ty: Some(self.reader.type_name(spec.holds)),
+            start: span.0,
+            end: span.1,
+            value: self.reader.value_of(spec.holds, item),
+            whole_bytes: self.limit.and(whole),
+        };
+        self.push(field);
+    }
+
     fn push(&mut self, field: DecodedField) {
         if let Some(listing) = self.open.last_mut() {
             listing.push(field);
@@ -840,19 +910,39 @@ impl Listing<'_, '_> {
 
 impl<'b> Visit<'b> for Listing<'_, '_> {
     fn known(&mut self, number: u64, spec: &Spec<'_>, item: Item<'b>, span: (usize, usize)) {
-        let field = DecodedField {
-            number,
-            name: Some(String::from(spec.name)),
-            ty: Some(self.reader.type_name(spec.holds)),
-            start: span.0,
-            end: span.1,
-            value: self.reader.value_of(spec.holds, item),
+        let (item, whole) = match item {
+            Item::Bytes(run) => (Item::Bytes(self.kept(run)), Some(run.len())),
+            item => (item, None),
         };
-        self.push(field);
+        self.push_known(number, spec, item, whole, span);
+    }
+
+    fn text(
+        &mut self,
+        number: u64,
+        spec: &Spec<'_>,
+        run: &'b [u8],
+        from: usize,
+        span: (usize, usize),
+    ) -> Result<(), WireError> {
+        let text = match self.limit {
+            Some(limit) => proto_wire::text_within(run, from, limit)?,
+            None => proto_wire::text(run, from)?,
+        };
+        self.push_known(number, spec, Item::Text(text), Some(run.len()), span);
+        Ok(())
     }
 
     fn unknown(&mut self, number: u64, raw: Raw<'b>, span: (usize, usize)) {
-        self.push(unknown(number, raw, span));
+        let (raw, whole) = match raw {
+            Raw::Len(at, run) => (Raw::Len(at, self.kept(run)), Some(run.len())),
+            raw => (raw, None),
+        };
+        let field = DecodedField {
+            whole_bytes: self.limit.and(whole),
+            ..unknown(number, raw, span)
+        };
+        self.push(field);
     }
 
     fn enter(&mut self, _number: u64, _spec: &Spec<'_>) {
@@ -868,6 +958,7 @@ impl<'b> Visit<'b> for Listing<'_, '_> {
             start: span.0,
             end: span.1,
             value: Value::Message(fields),
+            whole_bytes: None,
         };
         self.push(field);
     }
@@ -1068,6 +1159,7 @@ fn unknown(number: u64, raw: Raw<'_>, span: (usize, usize)) -> DecodedField {
             Raw::Fixed32(v) => Unknown::Fixed32(v),
             Raw::Len(_, run) => Unknown::Len(run.to_vec()),
         }),
+        whole_bytes: None,
     }
 }
 

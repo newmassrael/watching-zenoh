@@ -420,9 +420,29 @@ each function takes at its entry with its return address, and tell what a step m
 | main `4b5e47a8740` | 608 | 592 | 592 | 1,168 | 1,184 |
 | with DRX-2b and DRX-5 | 480 | 480 | 480 | 1,152 | 1,168 |
 | with DRX-6 too (M, `57ad526f25a`) | 480 | 480 | 480 | 896 | 912 |
+| with DRX-7's first form too (M, `13ab1cfc0e5`) | 480 | 480 | 480 | 576 | 592 |
+| with DRX-7 as it is (M, `9cadd7cd0dd`) | 480 | 480 | 480 | 160 | 160 |
 
 DRX-6 against main `399f0a003b8`, bytes of the images (M): nostd 0, pdef -128, api +96, RAM 0 in each. All of
-it is the one body `DirectSink::declare`; no other frame of the chain moved.
+it is the one body `DirectSink::declare`; no other frame of the chain moved. With DRX-7's first form against the
+same main: nostd 0, pdef +32, api +112, RAM 0, so that form alone was +160 in pdef, past its estimate, and +16 in
+api.
+
+**DRX-7 as it is, against main `673a74dc849` (M):** nostd 0, pdef +112, api +80, all of it text, RAM 0 in each. The
+one body of 1,548 is gone; `lend_token` 627, `hand_token` 245, `hand_peer_token` 227 and `declare_token` 178 stand in
+its place beside a `declare` of about 230, and `lend_view` of a Declare holds the choice between them, +200 in api
+and +246 in pdef.
+
+**Every Declare is shallower for it, a token's too (M, the same frames in pdef and api).** Down to the end of
+`dispatch_declare_record`:
+
+| a Declare of | main | DRX-7 as it is |
+|---|---|---|
+| anything but a token | `declare` 912, the planes 640: 1,552 | `declare` 160, the planes 640: 800 |
+| a token | the same | `declare_token` 336, `declare` 160, the planes 640: 1,136 |
+
+The first form was deeper for a token, 1,216 and 1,232 to the end of `declare`. What a token's reading takes, 480 in
+`lend_token`, is left before the planes are entered, and its hands, 208 and 160, stand under `declare_token` alone.
 
 - **What stood twice in `lend_view` was the view**, returned by the codec's read and copied to be handed.
   DRX-5 leaves one, of 168 B.
@@ -431,7 +451,10 @@ it is the one body `DirectSink::declare`; no other frame of the chain moved.
   or the other. Every Declare's hand has both on its frame, though only a token's fills one. DRX-6 leaves
   the news's.
 - `walk_lent` is the receive lane's to write again, and no step of this note changes it.
-- **What is left (D, of that note's frames).** 6,864 B of the 9,816 lie above `walk_lent`, so `walk_lent` and all
+- **Read again by unwinding on main `399f0a003b8` (M, that note's run, a subscriber and a queryable declared):**
+  `walk_lent` 1,056, `lend_view` 528, `declare` 1,232, which ends 9,312 B deep, its callees not counted. The unwinder
+  tells where a function's own frame ends, so each size is read against its caller's.
+- **What is left (D, of that note's first frames).** 6,864 B of the 9,816 lie above `walk_lent`, so `walk_lent` and all
   below it have 1,328 B; they take 2,952. DRX-2b, DRX-5 and DRX-6 take about 400 of it (E, off the size
   images), so about 1,220 stay to go.
 - **The largest is `walk_lent`**: 1,064 B in that note's build and 256 in the pdef image. At 256 about 420 would
@@ -440,8 +463,48 @@ it is the one body `DirectSink::declare`; no other frame of the chain moved.
   the listener's lane's (`AO-rx-stack`). About 870 stay then, and about 60 with `walk_lent` at 256.
 - `dispatch_declare_record`, 624 B in the pdef image, holds a key's room too, 264 B: where a key named by an
   alias and a suffix is composed (`remote.rs`'s `composed`) before the row's block is made and it is copied in.
-- What more `declare` can give is chosen from its slots in the build that note reads, not from these images.
+- **The slots of that build's code (M, by the source line that writes each; before these steps):**
+
+  | body | its frame | what stands there and is no part of a Declare that names no token |
+  |---|---:|---|
+  | `walk_lent` | 1,064 | the hand of a repeated Push, inlined from `push/repeats.rs` and the ABI's callbacks: about 660 |
+  | `DirectSink::declare` | 1,208 | the token's room, 560, and the answer a token is handed to a get as, about 200 |
+  | `lend_view` of a Declare | 616 | the second view, taken by DRX-5 |
+
+- **So DRX-7 gives a token's Declare a frame of its own.** `declare` was to be about 450 after it (E: 1,208 less 560
+  and 200); the size images read 160.
+- **The hand of a repeated Push is the receive lane's**, whose walk it is in. Out of line it leaves `walk_lent`
+  about 400 (E), and costs a repeated Push a call.
+- What the chain comes to, over two pages (E: 6,512 above it, then `walk_lent`, `lend_view` 504, `declare` 450):
+
+  | a Declare of | below `declare` | with `walk_lent` 1,064 | with it 400 |
+  |---|---:|---:|---:|
+  | a Final, which the chain above was read of | 64 | +402 | **-262** |
+  | a subscriber or a queryable, through the plane's `dispatch_declare_record` | 624 and its callees | +962 | +298 |
+
+- **A plane's Declare is deeper than the chain that was read**, which had none come in. Under two pages it
+  needs about 300 more, of `dispatch_declare_record`'s 624 or of what lies above the walk.
+- **The first of it to look at is the room a key is composed in, 264 (D).** The data path composes in its policy's
+  room, which is the session's where the peers' rows are pooled; a declaration is to ask the same one (DRX-8).
 - The page comes back only with the other four chains, so no step here is counted as RAM.
+
+### 5.6 The same frames where one thread does it all
+
+In the build of one thread, session 1's peak in the reference is 2,952 B. The stage of a declare and of a
+recover is 4,232 B deep on main `23e56125455` (M, the measuring lane's chain), and 2,400 of it are three
+bodies of this row, so the other 1,832 are not this row's. **More than 1,280 B are to go**, or the three may
+hold less than 1,120. This is a condition of the row's end beside the instructions.
+
+| body | its frame (M) | why it is large (D, by the line that writes each slot, 5.5) | what goes (E) |
+|---|---:|---|---:|
+| `DirectSink::declare` | 1,216 | a token's room, with the text of its key twice, and the hand of a token are made here for every Declare | 256 by DRX-6; about 500 more with neither room nor hand here |
+| `dispatch_declare_record` | 704 | a key named by an alias and a suffix is composed here, and then copied into its row | 264 |
+| `lend_view` of a Declare | 480 | the view the codec reads, 168 B, is made here and lent; its second copy went with DRX-5 | not read past the view |
+
+- **What is named comes to about 1,020 and is short by about 260.** The rest is to be found in what
+  `lend_view` holds beside the view and in the 440 of `dispatch_declare_record` that are no key.
+- All three are the one fault: a value is made in the frame of a body every Declare passes, for the few that
+  use it, or on its way to the place it is kept in.
 
 ## 6. Steps
 
@@ -469,6 +532,24 @@ so its read stays the one that returns it. Stage B. Measured (5.3): -37 a record
 
 **DRX-6. A peer token's key held once.** `TokenRoom` loses its own key, and the get's claim writes the
 news's (5.5). Judged on the frame of `DirectSink::declare`; no instruction is counted.
+
+**DRX-7. A token's Declare in its own frame.** `declare` holds no room and no hand: one body for every
+Declare. A token's record is read through it by `declare_token`, which gives the room, keeps the hold, and
+hands the token with the dispatch's frame gone (5.5). `lend_token`, `hand_token` and `hand_peer_token` are bodies
+out of line, so their places stand under no other Declare. `SplitWith` goes first, in a commit of its own
+(8). Judged on the frame of `DirectSink::declare`, and on no Declare of another kind costing an instruction
+more. A token's makes one call more.
+
+**DRX-8 (design, not started). A declaration's key composed where the data's is.** `dispatch_declare_view_with_local`
+keeps a `KeyexprBuf` in its frame for a key it seldom composes. The data path composes in its policy's room
+(`Storage::Compose`): the session's one row where the peers' rows are pooled (`ComposeInSession`, of no bytes), the
+frame elsewhere. The declaration asks the same room, so the 264 B go in the pooled forms and no field comes. To be
+met first:
+
+- **No call has the room twice, by its type.** Today `ComposeHold` keeps a second hold out with a mark and a debug
+  assertion, and anyone with the keys can ask. The room is to be a loan out of what the dispatch holds alone,
+  so a declaration and a delivery that both had it in one call would not compile.
+- **A key lent whole takes no hold**, so no Declare pays an instruction for the room.
 
 **DRX-3 is withdrawn.** It was to meet the filters by `KeyFacts` instead of the general relation, on the
 belief that the relation walks both keys whole. It does not (section 3), and `KeyFacts::of` reads the whole
@@ -520,3 +601,71 @@ session's own entities, not of a peer's.
 - The split of `publish_verdicts_at`'s 1,303 below its own 410 between the peers' rows and the
   session's own subscribers is not read. Only the 15 largest bodies of each case are in the table.
 - The simulator's zenoh-pico is not `scripts/pico-compare.sh`'s.
+
+## 8. The one-thread chain, by what holds each byte
+
+5.6 was read on an older main. This is the same chain on `3d42cc1a496`, and what DRX-7 and DRX-8 take of it.
+
+In the one-thread library the first session's deepest call is this chain in three of the measured phases: a
+peer's declarations read, the same read again over a new link, and the entities declared after that. It is
+4,072 B in each (M, main `3d42cc1a496`, before DRX-6). The reference is 3,224 in the first two, so 848 were to go.
+The frames, from the read down, for a subscriber's declaration:
+
+| frame | B (M) | whose |
+|---|---:|---|
+| `Session::walk_read`, `RowRx::take_held`, `StreamFlow::receive`, `OnUnit`'s call | 128, 192, 320, 368 | the link's read |
+| `walk_lent`, `lend_view` of a Declare | 240, 480 | the receive lane |
+| **`DirectSink::declare`** | **1,232** | this note |
+| **`SlotObserverOf::dispatch_declare_record`** | **704** | this note |
+| `RemoteDeclPeer::bind` and what is under it | 408 | not looked at |
+
+Read off that library's code, each slot by the source that writes it (D; the sums are the frames):
+
+| `DirectSink::declare` | B | written for |
+|---|---:|---|
+| the token's room: two key texts; DRX-6 left one, so about 256 less on main (E) | 560 | a token |
+| the reply a token answers a get as, or the news a subscriber is told, and that call's own places | 280 | a token |
+| the key spaces a token's key is read through, that key resolved, the rows lent for both | 144 | a token |
+| the face's split, the sets beside it, the snapshot's claim, the drop of a stale snapshot leg | 96 | any |
+| the saved values of the body | 96 | any |
+| the registers saved, the return address | 56 | any |
+
+| `dispatch_declare_record` | B | written for |
+|---|---:|---|
+| the room a key is composed in; a queryable's extension and a token's spaces lie over it | 264 | a key of an alias and a suffix, or of an id of the session's own |
+| the key spaces, laid from the values below | 80 | an entity |
+| the values the key spaces are laid from, kept apart from them, 8 of them padding | 64 | an entity |
+| what the filters and the verdicts are asked through, the rows lent under an alias | 72 | any |
+| a queryable's extension as it is read | 40 | a queryable |
+| the resolved key | 24 | any |
+| the saved values of the body | 88 | any |
+| the registers saved, the return address, two arguments pushed for `bind` | 72 | any |
+
+- **984 of `declare`'s 1,232 are written for a token alone.** With DRX-6, on `cbb475cae40`, `declare` is 960 (M) in
+  the one-thread and the many-thread library alike, so 712 of them are a token's; `dispatch_declare_record` is 16
+  more than here (M).
+- **264 of `dispatch_declare_record`'s 704 are written for a composed key alone.** Whether a declaration of these
+  phases composes one is not read yet.
+
+**Whether it wins (E).** 4,072 less the 272 of DRX-6 and with those 16 is 3,816. DRX-7 takes the token's 712 and
+gives back at most 32 of saved values: about 3,136, which is 88 under. DRX-8 takes up to 264 more. The phase
+then ends at its next deepest call, which no table names yet.
+
+**With the frames of DRX-7 as it is (E, the size images' laid on that chain):** `declare` is 752 less, so about
+3,064 for a subscriber's or a queryable's, 160 under. A token's stands on `declare_token` too, 416 less than main:
+about 3,400, 176 over until DRX-8 takes its 264.
+
+**The declaring thread of the many-thread library** stands on the same two bodies: its chain is 9,576 B deep, 8,336 to
+the end of `declare`, itself 992 there (M, `b8bb984f012`), where two pages are 8,192. With DRX-7 and DRX-8 it is
+about 440 over (E), and that is the read's above them.
+
+**Why DRX-7's first form was held.** It cost every Declare 81 instructions (M). Of a publisher's four, for each record
+(M): `FaceSets::split_with` +32, its callback +36, `dispatch_declare_record` +47, `lend_view` +5, `declare` -37.
+What stood between the face's lookup and its planes had been written into `declare`, and became bodies of their
+own:
+
+| what stood there | why | now |
+|---|---|---|
+| `split_with` | tells a place that holds another face, and lends the sets beside | kept, written into `with_face`, its one caller |
+| `SplitWith`, a function pointer over a closure | one body for the closure, by a type of its own | deleted: the closure has one caller, and the pointer kept it apart |
+| the Declare's closure | lends the token, then hands the planes the record | kept, written into the split |

@@ -129,12 +129,7 @@ pub(crate) fn checked_view<'a>(
     // (`crate::tls_config::LocatorTls::link_locator`), refused where it names none of the build.
     #[cfg(feature = "link-tls-psk")]
     if crate::tls_config::reads_tls_keys(endpoint) {
-        crate::tls_config::LocatorTls::read_in(
-            endpoint,
-            view,
-            &mut core::mem::MaybeUninit::uninit(),
-        )
-        .link_locator(&mut LocatorText::new())?;
+        transport_named(endpoint, view)?;
     }
     let streams = matches!(view.scheme, Scheme::Tcp | Scheme::Tls);
     let port_zero = matches!(
@@ -153,6 +148,19 @@ pub(crate) fn checked_view<'a>(
     } else {
         Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
     }
+}
+
+/// Whether the transport `endpoint`, of which `view` is the reading, states for its secure link names
+/// one the build has, or the code it is refused with
+/// ([`crate::tls_config::LocatorTls::link_locator`]).
+// Out of line: the endpoint's keys and the locator they name are read into values of their own,
+// which the judgement of an endpoint that states none would hold room for.
+#[cfg(feature = "link-tls-psk")]
+#[inline(never)]
+fn transport_named(endpoint: &str, view: &EndpointView<'_>) -> Result<(), crate::result::ZResult> {
+    crate::tls_config::LocatorTls::read_in(endpoint, view, &mut core::mem::MaybeUninit::uninit())
+        .link_locator(&mut LocatorText::new())
+        .map(|_| ())
 }
 
 /// Whether this build has a link for `scheme`, as zenoh-pico's build has one for each link its

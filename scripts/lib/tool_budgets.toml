@@ -2043,6 +2043,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."zenoh_c_arm_headers.py"]
+mem_mb = 512
+where = "local"
+
+[tool."zenoh_c_arm_headers.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."zenoh_c_census_arm_reach.py"]
 mem_mb = 512
 where = "local"

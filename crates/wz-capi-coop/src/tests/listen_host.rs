@@ -33,15 +33,18 @@ use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
 use super::get::{ask, remote_get};
-use super::host_guard::{until, STALL};
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
 use super::open_with_under;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold};
+use wz_host_test_support::stall::until;
 #[cfg(wz_leaders)]
 use wz_session_core::policy::ConcurrentReads;
 #[cfg(any(wz_leaders, feature = "reassembly-router"))]
 use wz_session_core::policy::SessionPolicy;
+
+/// How long a wait of this file's own may last before the run is called stalled.
+const STALL: Duration = Duration::from_secs(20);
 
 /// A session whose read task is running, closed when it is let go of: a test's session is stepped
 /// by a thread of its own, and one never closed would keep its port and its task.
@@ -1193,7 +1196,7 @@ fn the_one_reader_holds_no_lock_before_the_next_receive() {
 /// whole run, and sits in it once the step the run ended in is done. A callback holds that step
 /// while one thread stops the task and another starts it. CONTROL: the run begun waits for the
 /// seat before the callback returns. The stop returns, and a put made after is heard, on a thread
-/// that is not the first run's. Turned red, as a stall, by a task that reads on past its run
+/// that is not the first run's. Kept waiting for ever by a task that reads on past its run
 /// (`ReaderBody::run`), or by a stand-up that tells no waiting reader (`Seated::drop`).
 #[cfg(all(
     wz_leaders,

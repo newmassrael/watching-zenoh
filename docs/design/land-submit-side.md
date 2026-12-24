@@ -155,10 +155,16 @@ the first one's round descriptor is carried by both, and git keeps its deletion 
 lands before the second. A new round on such a branch is therefore allowed when every descriptor
 already in its tree is carried, the same blob at the same path, by an item the queue holds open.
 A descriptor no open item carries is the round of an item that was returned or never submitted,
-and arguments after `--` would file a second round for the same work: the preflight refuses
-that (`land_preflight.py --check --new-round`), and `bash scripts/land.sh --commit <sha>` with no
-round lands it again, as before. The preflight already reads the open items for step 2, so this costs no second
-read of the queue.
+and arguments after `--` would file a second round for the same work; `bash scripts/land.sh --commit <sha>`
+with no round lands it again, as before. A call that does write a round takes such a descriptor out in
+the commit of its own (`land_preflight.py --ahead`, `rounds_left`), and says its name: the branch gained
+commits since the item came back, so the author tells the whole of it anew. Refused instead, as it
+was, each came back to its author to be taken out by hand: on 2026-12-24 two submissions of 21. What is
+taken out is what the queue's record says, never what a file looks like. A descriptor the merge base with
+main holds came with an item that landed and is not asked about. One whose path an open item holds in another
+text stays and the preflight refuses it (`--check --new-round`), since this branch may hold that item's
+commit, and taken out here the round would be gone from what that item lands. Where the commit of an
+open item cannot be read, or an item ended between the two reads of the queue, the refusal stands too.
 
 **The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
 without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
@@ -213,22 +219,31 @@ whose commit the clone could not fetch is named and not judged, since an item th
 the two reads is such an item.
 
 **The hook's gates it can ask now** (`tip_gates`). The queue judges one candidate at a time, so a
-candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g, 1h, 1j and 1k read
+candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g, 1h, 1j, 1k, 1m and 1n read
 the item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
 refuses the item a gate refuses; each is the hook's own command, which the selftest holds. A range
 starts at the merge base with main, not at its tip, where what main gained since would read as what
-the item removes. Gate 1g reads the whole checkout, so it runs only for an item that moves what it
+the item removes. Gates 1g and 1n read the whole checkout, so each runs only for an item that moves what it
 judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record, a header waiting
 for its round) is what the integrator files on the candidate. A gate that could not judge is said
 and refuses nothing, since the integrator asks it again.
+
+**Gate 0m judges by the landing's scripts** (`landing_checkout`). The integrator makes each merge of the
+item again on the candidate, so by main's merge drivers. Run in the item's checkout it used the drivers
+the branch left main with: two merges whose lock an older driver had written without a dependency were
+git's own merge to that driver, passed before the item was submitted, and were refused on the candidate
+nine minutes into its landing (2026-12-24). So the gate runs in a checkout of its own that holds the
+scripts and bx.toml of git's merge of the item onto main, and links to the rest; and a merge the clone
+kept as passed is kept under the drivers' programs too (`merge_keeps_parents_gate.rule_of`).
 
 **The preflight has an end** (`GATE_SECS`, `MERGE_SECS`). It predicts what the integrator decides, so
 a prediction that has not come costs an item's return at worst, and waiting for it costs every
 submission. The gates start before the queue is read and are ended, with what they started, a fixed
 time later; the merges likewise, since a merge driver may derive a file. What was ended is said in
-one line and refuses nothing. One gate is waited for (`TipGate.waited`): 1j, the capability macros a
-profile turns on with no pending record, which ends by itself in seconds and whose miss was charged
-to the next item that held a record. Only an item ahead that changes a path the item changes is merged: one
+one line and refuses nothing. Three gates end by themselves and are waited for (`TipGate.waited`): 1j, the
+capability macros a profile turns on with no pending record, whose miss was charged to the next item
+that held a record; `model`, the feature models; and 0m, the item's own merges, whose miss is found after
+the candidate is derived and returns every item of it. Only an item ahead that changes a path the item changes is merged: one
 that changes none of them decides neither a conflict nor what is left. What paths do not show, a
 directory one item renames and another adds to, is the integrator's to say. On 2026-12-11, sixteen
 items ahead took 44 of the preflight's 47 seconds; eighteen take one of six.
