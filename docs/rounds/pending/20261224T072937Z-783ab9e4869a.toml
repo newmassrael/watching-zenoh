@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session reads its peer's KeepAlive in every build. A build that named neither the KeepAlive's sender nor its reader, or the sender alone, met the first one its peer sent as a message it cannot read and ended the link. The session's feature now brings the reader, so no selection of features builds such a session.
+'''
+changes = '''
+- crates/wz-session-core/Cargo.toml: session-unicast and transport-keepalive bring codec-keep-alive
+- crates/wz-session-core/src/inbound.rs: a build whose session does not read a KeepAlive does not compile
+- crates/wz-session-mcu/src/dial.rs: a test puts a KeepAlive at each end of an open link in a build that names neither feature
+- crates/wz-session-mcu/src/memory.rs: the network in memory takes a datagram a test wrote
+- crates/wz-session-mcu/Cargo.toml, crates/wz-session-lwip/Cargo.toml: the test builds no longer name the reader
+- scripts/measure-codec-footprint.sh: codec-keep-alive is no codec a session leaves out, so its lane and its floor go
+'''
+verification = '''
+- the tip is bc66078a7f3, over main 3d42cc1a496
+- the four images against the merge base: nostd, pdef, api and ship each +0 bytes of flash and +0 of RAM
+- cargo test of crates/wz-session-mcu with dial alone, by the name dial::tests: exit 0, 5 passed
+- the same run on a branch that does not land, where session-unicast brings no reader: 1 failed, the new test, the dialling end closed by the KeepAlive
+- cargo test of crates/wz-session-lwip in its KeepAlive form, by the name tx_pool_session_tests, on c0a61631d83: exit 0, 1 passed
+- cargo test of crates/wz-session-mcu with its admin space features, by the names admin_node::tests and dial::tests, on 3b7554635be: exit 0, 9 passed
+- clippy with warnings denied, exit 0: crates/wz-session-mcu with dial, all targets, on the tip; crates/wz-session-core on 3b7554635be by default and with all features, all targets, and its library with alloc and session-unicast alone
+- nineteen static gates on the tip: exit 0
+- not run: neutral_basis_gate, witness_boundary_gate, the codec footprint measurement of Layer F, clippy of crates/wz-session-lwip, whose manifest alone changed
+'''
+carry = '''
+- every shipped image named the reader already, so none moves; the defect was in the selections the features allowed
+- no Kconfig symbol names either feature, so the feature table of the session core is the one place that declares it
+- wz-session-core with transport-keepalive and session-multicast and no session-unicast fails clippy on an unused method, transport_tx.rs speaks, in a file this item does not change; no command of scripts/run-ci.sh names that form
+'''
