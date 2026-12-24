@@ -1,0 +1,27 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The six integration files of the zenoh-ext crate opened two sessions over loopback each and asked again and again, with sleeps and timeouts between, until the host had carried what they waited for. Their forty-two tests are thirty-six over sessions of the simulated world, where each reads what it was handed once the world rests, a run is a function of its seed, and the whole of them takes under a second; one more, in the system place, holds that a runtime of the host turns a cache's task. For that the publication cache declares itself apart from the runtime it is spawned on, so a test polls its task by hand. A get is read to its end there, so a lost end of the answers is a red and no wait of its time.
+'''
+changes = '''
+- crates/wz-zenoh-ext/tests/entities/main.rs and its modules: the advanced publisher and subscriber, the group, the querying and fetching subscribers and liveliness, in the world and under each seed
+- crates/wz-zenoh-ext/src/publication_cache.rs: a cache is declared apart from the runtime its task is spawned on
+- crates/wz-zenoh-ext/src/publication_cache/tests.rs: the cache's tests, its task polled between the world's turns
+- crates/wz-zenoh-ext/tests/system/files/publication_cache.rs: the cache's task on the host's runtime
+- crates/wz-zenoh-ext/Cargo.toml: engine-tokio, by which the crate's tests know the engine their sessions run on
+- crates/wz-zenoh/src/api/sim_world.rs: the world's entropy is as visible as the advanced entities' door that names it
+- scripts/lib/nondefault_test_legs.toml: one leg of the whole crate on the cooperative engine takes the place of the group's
+- scripts/lib/reason_citation_gate.py: a citation of upstream's file stays upstream's when a family file of that name is deleted
+'''
+verification = '''
+- at aad47d1f60e, which has main at 1c4cd2d0555 in it: zenoh-ext on the cooperative engine, 48 library, 27 world and 1 system tests passed, the world's in 0.37 seconds
+- at f0bc9aadef8, one commit of tests before it: zenoh-ext with unstable on the default engine, 24 library tests and the system test passed
+- clippy with warnings denied, all targets: the cooperative form at aad47d1f60e; by default, with unstable, and in the form of Layer C1zen with link-history-gate at f0bc9aadef8: exit 0
+- clippy of zenoh at aad47d1f60e in the form of the world's shared-memory leg and with advanced-host on the default engine: exit 0
+- twenty-five defects put in, in two builds: twenty-four were each caught by the test that names it; one, a delete that keeps no given stamp, by none, as before this change
+- the static and the ported gates at aad47d1f60e: exit 0; the entity holders' verdict exits 1 and names no type of this change; the citation gate's selftest: 23 of 23
+- not run: the landing's preflight, which this branch may not run; the size verdict, since the four judged images are the C library's and build no crate this change touches but behind test-support
+'''
+carry = '''
+- A node of the simulated world stamps by the host's clock, so a test there gives the stamps it judges.
+- A task of a publication cache that is never spawned is waited for without an end by the system test, and was not shown red.
+'''
