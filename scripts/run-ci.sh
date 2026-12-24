@@ -30007,8 +30007,8 @@ layer_e17_stats_registry_writes_upstreams_document() {
 #
 #   1. DIFFERENTIAL: the same input to upstream's crate and to wz's gives equal outputs
 #      (`conformance/differential`, and for the `shared-memory` arm, whose types change the
-#      structs the tests build, `conformance/differential-shm`; for the top crate on the
-#      cooperative engine, which its default build does not select, `conformance/differential-coop`).
+#      structs the tests build, `conformance/differential-shm`; the top crate on the cooperative
+#      engine is Layer E19's).
 #   2. THE SWAP: with the patch, an UPSTREAM crate that depends on the family crate and this
 #      graph's own crate meet one type (`conformance/patch-scenario`).
 #   3. ITS CONTROL: the same graph without the patch holds two, so the probe of 2 is not blind
@@ -30245,40 +30245,6 @@ layer_e18_zenoh_family_conformance() {
     _runci_leg shm.zenoh-transport-shm --after shm.group-probe -- _runci_guarded_test "$transport_leg" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
         --test zenoh_transport_shm -- "${shm_group_skip[@]}"
-    # The top crate on the cooperative engine is its own package (`conformance/differential-coop`):
-    # the engine is a feature of the one crate, and the default build `../differential` takes
-    # selects the tokio one. Two members of a group put to each other for every pair of crates, and
-    # a member that falls silent leaves an observer of either crate by its lease, each held to what
-    # upstream's members do.
-    _runci_leg coop.zenoh-group -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's group)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_group
-    # The same package, two peers over a TCP link on the loopback for every pair of crates: a put,
-    # the value of a get and its reply each way, and a liveliness token told, found and gone with
-    # the session that held it, each held to what two upstream peers do.
-    _runci_leg coop.zenoh-unicast -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's peer link)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_unicast
-    # The same package at the edges of two peers' exchanges: a mebibyte in fragments, a slow
-    # subscriber under Block and under Drop, a get's timeout and its four consolidation modes, and a
-    # get in flight across a close of either session, each held to what two upstream peers do.
-    _runci_leg coop.zenoh-edges -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's edges)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_edges
-    # The same package across a router and a lost link: two clients through an upstream router for
-    # every pair of crates (a wz router waits for step T8 of docs/design/tokio-engine-exit.md, 3.9),
-    # two peers the same way, which meet by the router's gossip as upstream's peers do, and a
-    # dialler that loses its listener and links to a new one on the same endpoint, its declarations
-    # reaching it again.
-    _runci_leg coop.zenoh-routed -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's clients through a router)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_routed
-    _runci_leg coop.zenoh-routed-peers -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's peers through a router)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_routed_peers
-    _runci_leg coop.zenoh-relinked -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's relinked dialler)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_relinked
     _runci_leg zenoh-buffers -- _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_buffers
@@ -30298,6 +30264,53 @@ layer_e18_zenoh_family_conformance() {
         cargo test --locked --manifest-path ../conformance/patch-scenario/Cargo.toml --no-fail-fast
     _runci_leg control-graph -- _runci_guarded_test "Layer E18 (the control graph)" \
         cargo test --locked --manifest-path ../conformance/patch-control/Cargo.toml --no-fail-fast
+    _runci_legs_close
+}
+
+# ─── Layer E19 — zenoh on the cooperative engine, against upstream's ───
+#
+# The top crate built on the engine the router, the peers and the C libraries run on, its sessions
+# held to what upstream's hand each other. A lane of its own and not legs of Layer E18: each leg
+# runs in seconds, and beside the interop oracles they were judged once a night, so a landing that
+# broke the engine's outbound side stood on main until then. The postsubmit tier runs this one at
+# main's newest tip after each submission (`scripts/lib/postsubmit_forms.py`). It needs the registry
+# and the host's loopback, which carries the group of `zenoh_group`.
+layer_e19_zenoh_on_the_cooperative_engine() {
+    _runci_legs_open E19 || return 1
+    # The top crate on the cooperative engine is its own package (`conformance/differential-coop`):
+    # the engine is a feature of the one crate, and the default build `../differential` takes
+    # selects the tokio one. Two members of a group put to each other for every pair of crates, and
+    # a member that falls silent leaves an observer of either crate by its lease, each held to what
+    # upstream's members do.
+    _runci_leg zenoh-group -- _runci_guarded_test "Layer E19 (the cooperative engine's group)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_group
+    # The same package, two peers over a TCP link on the loopback for every pair of crates: a put,
+    # the value of a get and its reply each way, and a liveliness token told, found and gone with
+    # the session that held it, each held to what two upstream peers do.
+    _runci_leg zenoh-unicast -- _runci_guarded_test "Layer E19 (the cooperative engine's peer link)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_unicast
+    # The same package at the edges of two peers' exchanges: a mebibyte in fragments, a slow
+    # subscriber under Block and under Drop, a get's timeout and its four consolidation modes, and a
+    # get in flight across a close of either session, each held to what two upstream peers do.
+    _runci_leg zenoh-edges -- _runci_guarded_test "Layer E19 (the cooperative engine's edges)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_edges
+    # The same package across a router and a lost link: two clients through an upstream router for
+    # every pair of crates (a wz router waits for step T8 of docs/design/tokio-engine-exit.md, 3.9),
+    # two peers the same way, which meet by the router's gossip as upstream's peers do, and a
+    # dialler that loses its listener and links to a new one on the same endpoint, its declarations
+    # reaching it again.
+    _runci_leg zenoh-routed -- _runci_guarded_test "Layer E19 (the cooperative engine's clients through a router)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_routed
+    _runci_leg zenoh-routed-peers -- _runci_guarded_test "Layer E19 (the cooperative engine's peers through a router)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_routed_peers
+    _runci_leg zenoh-relinked -- _runci_guarded_test "Layer E19 (the cooperative engine's relinked dialler)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_relinked
     _runci_legs_close
 }
 
@@ -31659,6 +31672,7 @@ run_layer E15 layer_e15_apfull_reconcile_federation_pico || overall=1
 run_layer E16 layer_e16_fs_backend_shares_a_directory_with_upstream || overall=1
 run_layer E17 layer_e17_stats_registry_writes_upstreams_document || overall=1
 run_layer E18 layer_e18_zenoh_family_conformance || overall=1
+run_layer E19 layer_e19_zenoh_on_the_cooperative_engine || overall=1
 run_layer F layer_f_codec_footprint || overall=1
 run_layer Fz layer_fz_fuzz_regress || overall=1
 run_layer Fzl layer_fzl_fuzz_lint || overall=1

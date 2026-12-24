@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tier that compiles main's forms took ten a turn, and nothing measured said ten. It asks now for all that main asked for and the package that waited longest, in the fleet's lowest band. A form is linted only where a lane lints its workspace. The differential of zenoh on the cooperative engine leaves the nightly interop lane for one of its own, which the same turn judges after a landing. The memory held against a tool's budget counted a child that had not yet run its program as a second copy of the tool; it counts that memory once.
+'''
+changes = '''
+- postsubmit_forms.py: a turn asks for the red forms, the ones main's landings asked for and those of the package that waited longest; its counts, clocks and wait are deleted, and it asks for the band `measurement`.
+- leg_forms.py: a form of a workspace no script lints is `cargo check --all-targets`; a red form's error is read from the run that judged it.
+- Layer E19 holds the six cooperative legs of Layer E18, in a hosted job of its own and beside the forms of each turn; `postsubmit.sh --only` judges at the commit bx writes out and needs no checkout.
+- tool_memory.py: a process between its vfork and its exec is its parent's memory (`kcmp`), and a child's command line is read after its memory; the selftest of leg_forms.py, read at 165 MB, holds 53 and keeps its budget of 144 MB.
+'''
+verification = '''
+- The selftests of tool_memory_gate.py (93 cases), postsubmit_forms.py, postsubmit.py, gate_ledger.py, leg_forms.py, queue_forms.py and shape_runner.py pass on the merged tree; 41 changes of the new lines, each made alone, are red or do not end.
+- The static gates pass, and shellcheck reads postsubmit.sh clean.
+- Not run: Layer E19 itself, a turn of `postsubmit.sh --only` against the fleet, and `tool_memory_gate.py --check`.
+'''
+carry = '''
+- The units of an older main that have not started when main moves are still run: bx has no word that ends a set after what runs.
+- The forms of the conformance packages read manifests their units do not name, so each is run twice and its pass is not kept.
+- The timeout of the hosted job of Layer E19, 30 minutes, is read against its first run; its margin gate waits for that run.
+'''

@@ -1311,7 +1311,7 @@ capabilities = ["multicast-loopback"]
 run = "bash -c '. scripts/lib/uring-memlock.sh && uring_raise_memlock $((64 * 1024 * 1024)); cd crates && cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml --test zenoh_transport_shm -- --include-ignored --test-threads=1'"
 capabilities = ["multicast-loopback"]
 
-# coop-group: Layer E18's group scenarios of the top crate on the cooperative engine
+# coop-group: Layer E19's group scenarios of the top crate on the cooperative engine
 # (`conformance/differential-coop`), two members' puts and a silent member's lease, each held to
 # what upstream's members do.
 [commands.coop-group]
@@ -2193,7 +2193,7 @@ local = "never"
 
 # THE FORMS A LANDING REACHES, compiled before it lands (pre-push gate 1l): a unit is one form of
 # `scripts/lib/leg_forms.py`, `cargo clippy --all-targets -- -D warnings` of one package in one
-# feature set, run by `scripts/lib/shape_runner.py` as a preflight unit is. The forms are computed
+# feature set, or its `cargo check` where no lane lints its workspace, run by `scripts/lib/shape_runner.py` as a preflight unit is. The forms are computed
 # from git by the caller, which hands them to the plan as arguments (`nondefault_legs.py forms
 # --judge` before the landing, `queue_forms.py` at the queue's tip and `postsubmit_forms.py` at main's):
 # the plan runs confined, with the candidate's tree and no history. The default plan, with no units, is refused.
