@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The walk of a session's write filters is a body of its own, so a wake whose hold moved no verdict pays for the comparison alone. It was compiled into publish_verdicts_at, whose registers every call then saved, which was one instruction a wake on about two thousand wakes of the relink. The design states what one more session is to be held in: 26 KiB bare and 32 with one subscriber, the pages it holds now by place, and the step that parts the face's row. The four images are measured over main 23e56125455 with the item before this one in them: nostd -48, pdef -7,531, api +760, ship +836 bytes, static RAM 0 on each.
+'''
+changes = '''
+- crates/wz-capi-coop/src/engine.rs: write_verdicts_at holds the walk of the filters, out of line; publish_verdicts_at compares and calls it
+- docs/size/steps/tables-at-open.md: the readings of the relink and their cause, and section 6.8, one more session in 26 KiB and in 32 with a subscriber
+- deploy/size-steps/register: AO-face-head is a new row; AO-link-page takes the rows past the reassembly too; ALLOC-first-rows states its four images
+'''
+verification = '''
+- At bcce5a49ed3: wz-capi-coop with listen, group, memory-rows, commit-rows and host-pages, its named tests with plain_put and let_go among them, 175 passed, 3 ignored
+- At caf8bb0f931, the item this one follows: wz-session-core with all features, its named tests with bundle_tests and periodic_jobs among them, 759 passed
+- At bcce5a49ed3: clippy -D warnings of wz-capi-coop, all targets, in the host-pages form, exit 0
+- At bcce5a49ed3 over main 23e56125455, the size verdict: nostd -48, pdef -7,531, api +760, ship +836 bytes, static RAM 0 on each
+- Not run: the instructions of the relink after this change, the mutations of the new tests, clippy of wz-session-core and wz-capi-pico, a whole test suite
+'''
+carry = '''
+- The relink's instructions over main are to be read by the measurement session at this item's tip.
+- A session more takes 68 KiB and 76 with a subscriber where 26 and 32 are the targets; AO-link-page, AO-engine-tail, AO-image-hot, AO-face-head and AO-rx-stack are the steps to them.
+- The api and ship images stand 760 and 836 bytes over main until ALLOC-2 deletes the on-use form.
+'''
