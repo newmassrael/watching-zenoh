@@ -1432,9 +1432,9 @@ CASES: tuple[Case, ...] = (
               "every program of the library for that one name (docs/size/win-budget/rss.md, R4). "
               "No `critical-section` "
               "implementation: the locks are the host's own calls through `wz-host-sync`"),
-    # The same client in the form the zenoh-pico preset takes once its axis of the moment names
-    # on-use (`tables-on-use`): each table takes its memory at its first row and the open
-    # reserves no arena, the state its one block. Its package, profile, configuration files,
+    # The same client in the form no preset names (`tables-on-use`), read until that form is
+    # deleted (docs/size/steps/tables-at-open.md): each table takes its memory at its first row and
+    # the open reserves no arena, the state its one block. Its package, profile, configuration files,
     # exports and patterns are pico-client-coop-nostd's, and its features differ by the moment
     # alone, so the size ledger steps from that case to this one by `tables-on-use`.
     Case("pico-client-coop-nostd-on-use", "wz-capi-pico", "libwz_capi_pico.so",
@@ -1827,9 +1827,8 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, ADVANCED, CONNECTIVITY, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
                  POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
-                 HANDSHAKE_SIEVE, *COOP_REMOVED),
-         # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
-         require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
+                 HANDSHAKE_SIEVE, ON_USE_ROWS, *COOP_REMOVED),
+         require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          exports=612,
          note="zenoh-pico's default build: the peer role, the multicast transport, the query and "
               "liveliness planes and the multi-threaded arm, with none of wz's extensions. Its "
@@ -5268,10 +5267,9 @@ def cmd_selftest() -> int:
            == tuple(getattr(by_id["pico-default"], name)
                     for name in ("package", "lib", "profile", "cargo_configs")))
     if wz_config.kconfiglib_module() is not None:
-        expect("the control has what the crate's default has, but for the moment its tables take "
-               "their memory, and the digest's door over it",
+        expect("the control has what the crate's default has, and the digest's door over it",
                case_features(by_id["pico-default"]) - case_features(control)
-               == {"default", "tables-on-use"}
+               == {"default"}
                and digest_door(control, case_features(control)))
         built_with = [case_features(by_id[f"pico-peer-all-with-{feature}"])
                       for feature in PEER_ALL_APART]

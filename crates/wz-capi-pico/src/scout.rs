@@ -696,12 +696,13 @@ const SCOUTING_TIMEOUT_DEFAULT_MS_U32: u32 = if SCOUTING_TIMEOUT_DEFAULT_MS > u3
 
 /// The defaults [`z_scout_options_default`] writes: the configuration's scouting timeout and
 /// what it scouts for, by default.
-static SCOUT_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::Defaults::of::<
+const SCOUT_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::defaults!(
     z_scout_options_t,
->(crate::option_defaults::image!(&[
-    crate::option_defaults::preset!(z_scout_options_t, timeout_ms: u32 = SCOUTING_TIMEOUT_DEFAULT_MS_U32),
-    crate::option_defaults::preset!(z_scout_options_t, what: z_what_t = SCOUTING_WHAT_DEFAULT as z_what_t),
-]));
+    &[
+        crate::option_defaults::preset!(z_scout_options_t, timeout_ms: u32 = SCOUTING_TIMEOUT_DEFAULT_MS_U32),
+        crate::option_defaults::preset!(z_scout_options_t, what: z_what_t = SCOUTING_WHAT_DEFAULT as z_what_t),
+    ]
+);
 
 /// Default scout options (pico `z_scout_options_default`) — the same values
 /// pico's config defaults carry, so the options form and the config form agree.
@@ -711,7 +712,7 @@ static SCOUT_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults
 #[no_mangle]
 pub unsafe extern "C" fn z_scout_options_default(options: *mut z_scout_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &SCOUT_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), SCOUT_DEFAULTS) };
 }
 
 /// What a scout reads from a pico config: each key's value, or pico's default for it.
@@ -1223,7 +1224,7 @@ mod tests {
     #[test]
     fn the_scout_default_is_written_by_its_row() {
         // SAFETY: the door fills a struct of its own type.
-        let bytes = crate::option_defaults::defaulted(&SCOUT_DEFAULTS, |at| unsafe {
+        let bytes = crate::option_defaults::defaulted(SCOUT_DEFAULTS, |at| unsafe {
             z_scout_options_default(at.cast());
         });
         // SAFETY: `bytes` holds the struct the door wrote, every field written.

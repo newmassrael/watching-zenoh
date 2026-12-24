@@ -208,9 +208,11 @@ fn send<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCal
         let due_us =
             *due_us.get_or_insert_with(|| now_us.saturating_add(wire.actions.blocking_wait_us()));
         let left_us = due_us.saturating_sub(now_us);
-        // A link that made no room within the wait stands, as in the form whose sends end in
-        // their call (the other `send`).
+        // A link that made no room within the wait is told no change, and what the change given up
+        // on costs is settled by the session's expiry policy, as in the form whose sends end in
+        // their call (`room_waited`): the link stands, or the session closes.
         if left_us == 0 {
+            let _ = wire.actions.settle_blocking_expiry();
             return Sent::Refused;
         }
         // The send made after the wait writes what the link owes before it asks for room.

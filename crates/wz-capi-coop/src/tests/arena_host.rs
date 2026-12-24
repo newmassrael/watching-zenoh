@@ -186,12 +186,12 @@ fn print_where_each_row_of_a_sessions_block_lies() {
     for (role, config) in [("dial", dial), ("listen", listen)] {
         let plan = host_plan(&config).expect("the limits lay an arena out");
         let reserved = plan.reserved_bytes().expect("within the address space");
-        let [head, rows_at, arena_at, block] = crate::engine::image_layout::block_parts(reserved);
+        let [head, arena_at, rows_at, block] = crate::engine::image_layout::block_parts(reserved);
         std::println!(
-            "block {role}: {block} B, {} pages; head {head} B; application rows at {rows_at}, \
-             {} B; arena at {arena_at}, {reserved} B",
+            "block {role}: {block} B, {} pages; head {head} B; arena at {arena_at}, {reserved} B; \
+             application rows from {rows_at} and the keys, {} B",
             block.div_ceil(PAGE),
-            arena_at - rows_at,
+            block - rows_at,
         );
         let mut at = arena_at;
         for row in plan.rows() {
@@ -208,6 +208,12 @@ fn print_where_each_row_of_a_sessions_block_lies() {
             );
             at += span;
         }
+        let keys = config.limits.key_arena_bytes();
+        std::println!(
+            "block-row: {role} session keys to {block}, {keys} bytes, pages {}-{}",
+            (block - keys) / PAGE,
+            (block - 1) / PAGE,
+        );
     }
 }
 
@@ -370,8 +376,8 @@ mod resident {
 
     /// The bytes of the whole pages of each of the rows `parts` names and the bytes of them that
     /// are resident, a pair for each in the order named, once [`listening`] is opened over
-    /// `memory`. The arena is the block's last bytes, after the session's image
-    /// (`image::take_block`), each row at the offset the plan lays it out at, in the plan's order
+    /// `memory`. The arena lies in the block after the session's image (`image::arena_at`), the
+    /// application's rows and its keys past it, each row at the offset the plan lays it out at, in the plan's order
     /// (`Laid`): every row ahead of a table counts, the endpoint texts the open writes among them.
     fn pages_once_opened(memory: &'static Recorded, parts: &[&str]) -> Vec<(usize, usize)> {
         let plan = host_plan(&listening()).expect("the build's limits lay an arena out");
@@ -397,7 +403,11 @@ mod resident {
             memory.block[1].load(Ordering::SeqCst),
         );
         let page = pages::page_bytes();
-        let mut at = base + block - reserved;
+        assert!(
+            Engine::arena_at() + reserved <= block,
+            "the arena lies in the block"
+        );
+        let mut at = base + Engine::arena_at();
         let mut read = std::vec![None; parts.len()];
         for row in plan.rows() {
             let span = row.span().expect("within the address space");
@@ -553,9 +563,8 @@ mod resident {
     fn print_resident(phase: &str, plan: &ArenaPlan, memory: &Recorded) {
         let reserved = plan.reserved_bytes().expect("within the address space");
         let block = memory.block[1].load(Ordering::SeqCst);
-        // The arena is the block's last bytes, its rows lent one after another in the plan's
-        // order (`TableLender`).
-        let mut at = block.saturating_sub(reserved);
+        // The arena lies past the image, its rows lent one after another in the plan's order.
+        let mut at = Engine::arena_at();
         let rows: Vec<(usize, usize)> = plan
             .rows()
             .map(|row| {

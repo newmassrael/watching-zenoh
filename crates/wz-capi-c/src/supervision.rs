@@ -142,61 +142,73 @@ mod tests {
         EXPIRED_COUNT.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// The supervisor is the process's, so the tests that drive it take turns.
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Drive the supervisor on the model's clock, which moves only where `doors` sleeps, one test
+    /// after another, as a process runs one simulation at a time. Every test here does: the
+    /// supervisor counts from the clock it was first read on.
+    fn on_the_models_clock(doors: impl FnOnce() + Send + 'static) {
+        wz_host_sync::model::simulate(doors);
+    }
 
     #[test]
     fn a_checkpoint_the_build_does_not_have_is_invalid_and_a_missing_one_has_no_state() {
-        let _turn = SERIAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(wz_capi_c_supervision_start(255, 1000), Z_EINVAL);
-        assert_eq!(wz_capi_c_supervision_feed(255), Z_EINVAL);
-        assert_eq!(wz_capi_c_supervision_stop(255), Z_EINVAL);
-        assert_eq!(
-            wz_capi_c_supervision_state(255),
-            WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT
-        );
+        on_the_models_clock(|| {
+            assert_eq!(wz_capi_c_supervision_start(255, 1000), Z_EINVAL);
+            assert_eq!(wz_capi_c_supervision_feed(255), Z_EINVAL);
+            assert_eq!(wz_capi_c_supervision_stop(255), Z_EINVAL);
+            assert_eq!(
+                wz_capi_c_supervision_state(255),
+                WZ_CAPI_C_SUPERVISION_NO_SUCH_CHECKPOINT
+            );
+        });
     }
 
     #[test]
     fn a_started_checkpoint_is_armed_and_stopped_by_the_program() {
-        let _turn = SERIAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(wz_capi_c_supervision_start(0, 60_000), Z_OK);
-        assert_eq!(wz_capi_c_supervision_state(0), WZ_CAPI_C_SUPERVISION_ARMED);
-        assert_eq!(wz_capi_c_supervision_healthy(), 1);
-        assert_eq!(wz_capi_c_supervision_feed(0), Z_OK);
-        assert_eq!(wz_capi_c_supervision_stop(0), Z_OK);
-        assert_eq!(
-            wz_capi_c_supervision_state(0),
-            WZ_CAPI_C_SUPERVISION_DISARMED
-        );
+        on_the_models_clock(|| {
+            assert_eq!(wz_capi_c_supervision_start(0, 60_000), Z_OK);
+            assert_eq!(wz_capi_c_supervision_state(0), WZ_CAPI_C_SUPERVISION_ARMED);
+            assert_eq!(wz_capi_c_supervision_healthy(), 1);
+            assert_eq!(wz_capi_c_supervision_feed(0), Z_OK);
+            assert_eq!(wz_capi_c_supervision_stop(0), Z_OK);
+            assert_eq!(
+                wz_capi_c_supervision_state(0),
+                WZ_CAPI_C_SUPERVISION_DISARMED
+            );
+        });
     }
 
+    /// A checkpoint whose deadline has come and that was not fed expires at the next look and not
+    /// before it, and the hook runs once however often the program looks. Turned red by a deadline
+    /// that comes a millisecond early or late, or a hook run at every look.
     #[test]
     fn a_checkpoint_that_is_not_fed_expires_once_and_runs_the_hook_once() {
-        let _turn = SERIAL
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        EXPIRED_COUNT.store(0, Ordering::SeqCst);
-        // SAFETY: a hook safe to call from this thread, no context.
-        let rc =
-            unsafe { wz_capi_c_supervision_set_hook(Some(counts_an_expiry), std::ptr::null_mut()) };
-        assert_eq!(rc, Z_OK);
-        assert_eq!(wz_capi_c_supervision_start(1, 1), Z_OK);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        assert_eq!(wz_capi_c_supervision_check(), Z_OK);
-        assert_eq!(wz_capi_c_supervision_check(), Z_OK);
-        assert_eq!(
-            EXPIRED_COUNT.load(Ordering::SeqCst),
-            1,
-            "the hook runs once for an expiry, however often the program checks"
-        );
-        assert_eq!(wz_capi_c_supervision_healthy(), 0);
-        assert_eq!(wz_capi_c_supervision_stop(1), Z_OK);
-        // SAFETY: clearing the hook.
-        unsafe { wz_capi_c_supervision_set_hook(None, std::ptr::null_mut()) };
+        on_the_models_clock(|| {
+            EXPIRED_COUNT.store(0, Ordering::SeqCst);
+            // SAFETY: a hook safe to call from this thread, no context.
+            let rc = unsafe {
+                wz_capi_c_supervision_set_hook(Some(counts_an_expiry), std::ptr::null_mut())
+            };
+            assert_eq!(rc, Z_OK);
+            assert_eq!(wz_capi_c_supervision_start(1, 30), Z_OK);
+            wz_host_sync::sleep_ms(29);
+            assert_eq!(wz_capi_c_supervision_check(), Z_OK);
+            assert_eq!(
+                EXPIRED_COUNT.load(Ordering::SeqCst),
+                0,
+                "a millisecond is left"
+            );
+            wz_host_sync::sleep_ms(1);
+            assert_eq!(wz_capi_c_supervision_check(), Z_OK);
+            assert_eq!(wz_capi_c_supervision_check(), Z_OK);
+            assert_eq!(
+                EXPIRED_COUNT.load(Ordering::SeqCst),
+                1,
+                "the hook runs once for an expiry, however often the program checks"
+            );
+            assert_eq!(wz_capi_c_supervision_healthy(), 0);
+            assert_eq!(wz_capi_c_supervision_stop(1), Z_OK);
+            // SAFETY: clearing the hook.
+            unsafe { wz_capi_c_supervision_set_hook(None, std::ptr::null_mut()) };
+        });
     }
 }

@@ -365,6 +365,136 @@ fn the_final_waits_a_turn_after_a_declaration_told_ahead_took_the_last_burst() {
     });
 }
 
+/// Assert that `peer` was told each subscriber of `live` once, where the session keeps what its
+/// peer was told, or at least once, and the one Final behind them all.
+#[cfg(feature = "replay-cache")]
+fn told_whole(peer: &StandIn, live: &[u64], when: &str) {
+    let (told, finals) = read(peer);
+    let mut heard = told.clone();
+    heard.sort_unstable();
+    if cfg!(wz_told_at_once) {
+        heard.dedup();
+    }
+    let mut all = live.to_vec();
+    all.sort_unstable();
+    assert_eq!(heard, all, "{when}: each of {live:?} in {told:?}");
+    assert_eq!(finals, final_at(told.len() + 1), "{when}: the Final last");
+}
+
+/// On, a declaration told ahead at any millisecond of the replay, whichever it is, once or twice,
+/// with the session's step at that instant before it or after it, and the Final counted in a burst
+/// or not, leaves the peer told every subscriber and then the Final, once each. The CONTROL is
+/// that the writes at the first instant and at the last find the replay under way and over. Turned
+/// red by a write that takes a turn and arms none after it (`Session::look`), one told again in its
+/// turn, or a Final that goes ahead of a declaration left.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn an_entity_told_ahead_at_any_instant_leaves_every_subscriber_told_and_the_final_last() {
+    let last = INTERVAL_MS * (KEYS.len() as u64 + 1);
+    for final_in_burst in [
+        DeclarationSyncFinalInBurst::Off,
+        DeclarationSyncFinalInBurst::On,
+    ] {
+        let Some((policy, limits)) = snapshots(DeclarationSyncPacing::On, final_in_burst) else {
+            continue;
+        };
+        each_seed(|seed| {
+            for case in 0..(last + 1) * KEYS.len() as u64 * 4 {
+                let (at, rest) = (
+                    case / (KEYS.len() as u64 * 4),
+                    case % (KEYS.len() as u64 * 4),
+                );
+                let (target, stepped, twice) = (rest as usize / 4, rest & 1 != 0, rest & 2 != 0);
+                let sim = Sim::new(seed);
+                let (peer, engine, live, rows) = relinked(&sim, policy, limits);
+                // Each turn due before the instant is taken when it falls due.
+                let mut now = 0;
+                while now < at {
+                    sim.rest(&engine);
+                    let on = INTERVAL_MS.min(at - now);
+                    sim.advance_ms(on);
+                    now += on;
+                }
+                if stepped {
+                    sim.rest(&engine);
+                }
+                let told_before = read(&peer).0.len();
+                if at == 0 {
+                    assert!(told_before < KEYS.len(), "CONTROL: under way");
+                } else if at == last && stepped {
+                    assert_eq!(told_before, KEYS.len(), "CONTROL: over");
+                }
+                for _ in 0..=usize::from(twice) {
+                    assert_eq!(engine.tell_entity_ahead(rows[target]), Ok(()));
+                }
+                sim.rest(&engine);
+                for _ in 0..KEYS.len() + 2 {
+                    sim.advance_ms(INTERVAL_MS);
+                    sim.rest(&engine);
+                }
+                told_whole(
+                    &peer,
+                    &live,
+                    &std::format!("{at} ms, key {target}, stepped {stepped}, twice {twice}"),
+                );
+            }
+        });
+    }
+}
+
+/// The declaration told ahead beside the turn another thread takes, every schedule of the two run
+/// by the model checker.
+#[cfg(all(feature = "replay-cache", feature = "threads", feature = "model"))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+    use wz_capi_port::SessionDrive;
+    use wz_host_sync::model::scope;
+
+    /// A declaration told ahead on one thread as another steps the session at a due turn leaves the
+    /// peer told every subscriber once and then the Final, in every schedule of the two. The
+    /// CONTROL is that the search ran both ways: the turn's declaration told before the one ahead of
+    /// it, and after. Turned red by a turn or a write that reads what the peer was told outside the
+    /// session's lock, or one of the two that leaves the replay with no turn armed.
+    #[test]
+    fn a_declaration_told_ahead_beside_a_due_turn_leaves_every_subscriber_told() {
+        let Some((policy, limits)) =
+            snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::On)
+        else {
+            return;
+        };
+        let orders: Arc<Mutex<BTreeSet<bool>>> = Arc::default();
+        let into = orders.clone();
+        every_schedule(move |sim| {
+            let (peer, engine, live, rows) = relinked(sim, policy, limits);
+            sim.rest(&engine);
+            assert_eq!(read(&peer).0, live[..1], "CONTROL: one a turn");
+            sim.advance_ms(INTERVAL_MS);
+            scope(|threads| {
+                let ahead = threads.spawn(|| engine.tell_entity_ahead(rows[2]));
+                SessionDrive::step_once(&*engine, 0)
+                    .expect("a session without its read task steps");
+                assert_eq!(ahead.join(), Ok(()));
+            });
+            sim.rest(&engine);
+            let told = read(&peer).0;
+            into.lock().unwrap().insert(told.get(1) == Some(&live[2]));
+            for _ in 0..KEYS.len() + 2 {
+                sim.advance_ms(INTERVAL_MS);
+                sim.rest(&engine);
+            }
+            told_whole(&peer, &live, "beside a due turn");
+        });
+        assert_eq!(
+            orders.lock().unwrap().len(),
+            2,
+            "CONTROL: the write came first in some schedules and the turn in others"
+        );
+    }
+}
+
 /// A declaration is told ahead while its entity stands and its session is open: undeclared, and
 /// closed, the session refuses it by name and its peer is told nothing for it. The CONTROL is the
 /// entity told while it stood. Turned red by a `Session::tell_entity_ahead` that answers a row of

@@ -73,6 +73,10 @@ pub struct Json5Str<'a> {
     escaped: bool,
 }
 
+/// Room for a string of `N` bytes decoded ([`Json5Str::text_in`]), of which nothing but the count
+/// is written until one is.
+pub type TextRoom<const N: usize> = heapless::String<N>;
+
 impl<'a> Json5Str<'a> {
     /// The raw source bytes, escapes unresolved.
     pub fn raw(&self) -> &'a [u8] {
@@ -83,6 +87,22 @@ impl<'a> Json5Str<'a> {
     /// escape; `None` for one that has to be decoded ([`Self::decode_into`]).
     pub fn plain(&self) -> Option<&'a str> {
         (!self.escaped).then_some(self.raw)
+    }
+
+    /// The decoded text, for a reader that matches it against texts it knows: where it lies in
+    /// the source, or decoded into `room`, handed empty, for one written with an escape. `None`
+    /// for one decoded past `room`.
+    // One body for every text a reader matches.
+    #[inline(never)]
+    pub fn text_in<'r, const N: usize>(&self, room: &'r mut TextRoom<N>) -> Option<&'r str>
+    where
+        'a: 'r,
+    {
+        if let Some(plain) = self.plain() {
+            return Some(plain);
+        }
+        self.decode_into(room).ok()?;
+        Some(room.as_str())
     }
 
     /// Whether this came from a bare identifier rather than a quoted string.
@@ -729,6 +749,24 @@ mod tests {
             Lexer::new("name: 1").member_name().unwrap().plain(),
             Some("name")
         );
+    }
+
+    /// The text a reader matches is where the source holds it, whatever the room, for a string
+    /// written with no escape, and is decoded into the room for one with an escape, which has to
+    /// fit it. Turned red by a text with no escape copied or held to the room, or by one that
+    /// does not fit cut short.
+    #[test]
+    fn a_text_to_match_takes_room_only_where_it_holds_an_escape() {
+        let doc = "'longer than the room'";
+        let mut room = TextRoom::<4>::new();
+        let plain = Lexer::new(doc).string().unwrap();
+        let text = plain.text_in(&mut room).unwrap();
+        assert_eq!(text.as_ptr(), doc[1..].as_ptr());
+        assert_eq!(text, "longer than the room");
+        let fits = Lexer::new("'\\u0061bcd'").string().unwrap();
+        assert_eq!(fits.text_in(&mut room), Some("abcd"));
+        let past = Lexer::new("'\\u0061bcde'").string().unwrap();
+        assert_eq!(past.text_in(&mut TextRoom::<4>::new()), None);
     }
 
     /// A string is refused at the escape it does not know, wherever the text before it ends, at

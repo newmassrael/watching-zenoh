@@ -143,7 +143,7 @@ use crate::abi::{z_loaned_keyexpr_t, z_moved_bytes_t};
 use crate::door_links::DoorLinks;
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::wire_key_of;
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::pubsub::{z_loaned_sample_t, SampleCell, SampleMarshal, SampleParts};
 use crate::refusal::{refusal_code, Door};
 use crate::reply_keyexpr::{parameters_has_anyke, z_reply_keyexpr_t};
@@ -983,9 +983,7 @@ pub(crate) const DEFAULT_GET_CONGESTION: crate::qos::z_congestion_control_t =
 
 /// The defaults [`z_get_options_default`] writes: a get's shape at pico's defaults, the moved
 /// fields null.
-static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(crate::option_defaults::image!(
-    &shape_defaults!(z_get_options_t)
-));
+const GET_DEFAULTS: Defaults = defaults!(z_get_options_t, &shape_defaults!(z_get_options_t));
 
 /// Fill default get options (pico `z_get_options_default`,
 /// `src/api/api.c:1723-1741`).
@@ -998,7 +996,7 @@ static GET_DEFAULTS: Defaults = Defaults::of::<z_get_options_t>(crate::option_de
 #[no_mangle]
 pub unsafe extern "C" fn z_get_options_default(options: *mut z_get_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &GET_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), GET_DEFAULTS) };
 }
 
 /// The effective timeout for a get, applying pico's `0 → default` rewrite
@@ -3670,7 +3668,7 @@ mod tests {
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            let get = defaulted(&GET_DEFAULTS, |at| z_get_options_default(at.cast()));
+            let get = defaulted(GET_DEFAULTS, |at| z_get_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_get_options_t| {
                 want.consolidation = z_query_consolidation_t {
                     mode: Z_CONSOLIDATION_MODE_AUTO,
@@ -3686,7 +3684,7 @@ mod tests {
             });
             assert_eq!(get, want, "pico's get defaults");
 
-            let querier = defaulted(&QUERIER_DEFAULTS, |at| z_querier_options_default(at.cast()));
+            let querier = defaulted(QUERIER_DEFAULTS, |at| z_querier_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_querier_options_t| {
                 want.consolidation = z_query_consolidation_t {
                     mode: Z_CONSOLIDATION_MODE_AUTO,
@@ -3702,7 +3700,7 @@ mod tests {
             });
             assert_eq!(querier, want, "pico's querier defaults");
 
-            let querier_get = defaulted(&QUERIER_GET_DEFAULTS, |at| {
+            let querier_get = defaulted(QUERIER_GET_DEFAULTS, |at| {
                 z_querier_get_options_default(at.cast());
             });
             let want = zeroed_with(|_: &mut z_querier_get_options_t| {});
@@ -3714,7 +3712,7 @@ mod tests {
                     z_liveliness_get_options_default, z_liveliness_get_options_t,
                     LIVELINESS_GET_DEFAULTS,
                 };
-                let liveliness = defaulted(&LIVELINESS_GET_DEFAULTS, |at| {
+                let liveliness = defaulted(LIVELINESS_GET_DEFAULTS, |at| {
                     assert_eq!(z_liveliness_get_options_default(at.cast()), Z_OK);
                 });
                 let want = zeroed_with(|_: &mut z_liveliness_get_options_t| {});
