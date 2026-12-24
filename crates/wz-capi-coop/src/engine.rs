@@ -14792,6 +14792,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "listen")]
     fn remove_face(&mut self, at: usize) {
+        #[cfg(feature = "gossip")]
+        if let Some(id) = self.faces.get(at).map(|place| place.id) {
+            self.engine.gossip_dial_ended(id);
+        }
         // A face still owed its departure untold or its lost link's tokens keeps its place, with
         // its tables, until it is owed nothing.
         #[cfg(any(feature = "connectivity", feature = "liveliness"))]

@@ -56,6 +56,19 @@ fn peer(
     dial: Option<&str>,
     gossip: Option<GossipAsk>,
 ) -> (HandedSession, String) {
+    let (session, mut bound) = peer_on(sim, last, id, 1, dial, gossip);
+    (session, bound.pop().expect("one port is bound"))
+}
+
+/// [`peer`] listening on `ports` ports, with the endpoint of each.
+fn peer_on(
+    sim: &Sim,
+    last: u8,
+    id: u8,
+    ports: usize,
+    dial: Option<&str>,
+    gossip: Option<GossipAsk>,
+) -> (HandedSession, Vec<String>) {
     let at = host(last);
     let engine = sim.open_ip_on(
         at,
@@ -70,12 +83,10 @@ fn peer(
                 dial.map(|endpoint| vec![endpoint.to_owned()])
                     .unwrap_or_default(),
             )
-            .listen(vec![format!("tcp/{at}:0")]),
+            .listen(vec![format!("tcp/{at}:0"); ports]),
     );
-    let endpoint = crate::tests::listened(&engine)
-        .pop()
-        .expect("one port is bound");
-    (sim.hand(engine), endpoint)
+    let bound = crate::tests::listened(&engine);
+    (sim.hand(engine), bound)
 }
 
 /// A hub that gossips and two peers, B and C, that each dial it alone and gossip under `b` and
@@ -249,6 +260,78 @@ fn a_peer_told_of_a_node_at_an_endpoint_it_dials_holds_one_face_to_it() {
             "seed {seed:#x}: what B puts reaches the session once"
         );
     });
+}
+
+/// A peer told of B, which listens on two ports, dials it at the other where the dial it began
+/// ends before the node is reached: here the network cuts the first in its handshake. Where that
+/// one is cut too, B named no other, and it is not dialled again until gossip names it anew, as
+/// upstream goes through a node's locators once (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `for locator in locators {`). The session listens on nothing, so B dials it nowhere. Turned red
+/// by a gossip that forgets the node with the dial that ended, or that dials it at every locator
+/// again.
+#[test]
+fn a_node_told_of_is_dialled_at_its_next_locator_once_where_a_dial_ends() {
+    each_locator_of_a_node_told_of_is_dialled_once(|config| config);
+}
+
+/// What the test above says of a session, for one whose configuration `stated` states more of.
+pub(super) fn each_locator_of_a_node_told_of_is_dialled_once(
+    stated: impl Fn(CoopConfig) -> CoopConfig,
+) {
+    for cuts in [1, 2] {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let (_hub, hub_at) = peer(&sim, 2, 0xa1, None, shipped());
+            let (b, b_at) = peer_on(&sim, 3, 0xb2, 2, Some(&hub_at), shipped());
+            let b_at: Vec<SocketAddr> = b_at
+                .iter()
+                .map(|at| at.strip_prefix("tcp/").expect("a tcp endpoint"))
+                .map(|at| at.parse().expect("an address"))
+                .collect();
+            sim.turns_until("B to hold the hub", || b.faces_up() == 1);
+            let session = sim.hand(
+                sim.open_ip_on(
+                    host(4),
+                    client_config()
+                        .with(|config| {
+                            stated(CoopConfig {
+                                whatami: WhatAmI::Peer,
+                                zid: config_zid(0xc3),
+                                gossip: shipped(),
+                                ..config
+                            })
+                        })
+                        .dial(vec![hub_at]),
+                ),
+            );
+            let made = || -> Vec<usize> {
+                b_at.iter()
+                    .map(|at| sim.dialled(host(4), *at).made)
+                    .collect()
+            };
+            let mut cut = Vec::new();
+            for dials in 1..=cuts {
+                sim.turns_until("the session to dial B", || {
+                    made().iter().sum::<usize>() == dials
+                });
+                assert_eq!(session.faces_up(), 1, "CONTROL: B is not reached yet");
+                let at = b_at
+                    .iter()
+                    .find(|at| !cut.contains(*at) && sim.dialled(host(4), **at).made == 1)
+                    .expect("dialled at a locator of its own");
+                sim.end_stream_at(sim.dialled_from(host(4), *at).expect("the stream dialled"));
+                cut.push(*at);
+            }
+            if cuts == 1 {
+                sim.turns_until("the session to hold B", || {
+                    session.faces_up() == 2 && b.faces_up() == 2
+                });
+            }
+            sim.turns_to_rest();
+            assert_eq!(made(), [1, 1], "each locator of B's once");
+            assert_eq!(session.faces_up(), 3 - cuts, "the hub, and B where reached");
+        });
+    }
 }
 
 /// What the reads of a listening peer that gossips under `gossip` allocate while the face of a

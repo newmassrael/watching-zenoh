@@ -5207,6 +5207,18 @@ mod node_autoconnect {
         });
     }
 
+    /// The peer the node's router names is dialled at its next locator where the dial at the one
+    /// before ended, and at each once, as a peer that does not route dials it: the session keeps the
+    /// locators the router named that no dial was begun to. Turned red by a router's node the
+    /// session forgets with the dial that ended.
+    #[test]
+    fn a_peer_node_dials_the_peer_its_router_names_at_each_locator_once() {
+        crate::tests::gossip::each_locator_of_a_node_told_of_is_dialled_once(|config| CoopConfig {
+            node: Some(node_ask()),
+            ..config
+        });
+    }
+
     /// A peer that dials the nodes it is told of, B, dials the node, which dials nobody: the
     /// node's router names it where its port is reached in the list it sends A, which A passes
     /// on to B. Turned red by a router that names no locator of the node

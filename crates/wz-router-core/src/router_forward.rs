@@ -5199,6 +5199,7 @@ router_entry_points! { on_tables:
     fn client_queryables_seen(&self) -> usize;
     fn north_interested(&self, keyexpr: &str) -> Vec<Zid>;
     fn enable_autoconnect_into(&self, policy: AutoConnect, tx: L::DialQueue);
+    fn name_rest_to_dial(&self, zid: &[u8], last: usize);
     fn enable_autoconnect(&self, policy: AutoConnect) -> L::DialDrain;
     fn set_query_timeout(&self, timeout: Duration);
     fn router_links_info(&self) -> LinksInfo;
@@ -6431,14 +6432,41 @@ impl<
             if !autoconnect.should_autoconnect(*zid, whatami) {
                 continue;
             }
-            if let Some(tx) = L::guard(&self.dial_tx).as_ref() {
-                // Unbounded, so this never blocks the sync ingest; an Err means
-                // the drive loop is gone (shutdown) and the intent is dropped.
-                if L::dial(tx, zid.as_slice().to_vec(), locators.to_vec()) {
-                    L::with(&self.pending_dials, |pending_dials| {
-                        pending_dials.insert(*zid)
-                    });
-                }
+            self.queue_dial(zid, locators);
+        }
+    }
+
+    /// Name the node `zid` to dial again, at the last `last` of its locators: the dial at the one
+    /// before them ended without reaching it, and upstream goes through all of a node's locators
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `for locator in locators {`). Read off the first
+    /// graph that holds locators of the node; a node no graph holds any longer is not named.
+    pub fn name_rest_to_dial(&self, zid: &[u8], last: usize) {
+        let Ok(zid) = Zid::try_from(zid) else {
+            return;
+        };
+        let held = self
+            .tables
+            .hats
+            .iter()
+            .filter_map(|(region, _)| self.plane(region)?.node_locators(&zid))
+            .find(|locators| !locators.is_empty());
+        if let Some(locators) = held {
+            let rest = &locators[locators.len() - last.min(locators.len())..];
+            if !rest.is_empty() {
+                self.queue_dial(&zid, rest);
+            }
+        }
+    }
+
+    /// Hand the host the node `zid` to dial at `locators`.
+    fn queue_dial(&self, zid: &Zid, locators: &[String]) {
+        if let Some(tx) = L::guard(&self.dial_tx).as_ref() {
+            // Unbounded, so this never blocks the sync ingest; an Err means
+            // the drive loop is gone (shutdown) and the intent is dropped.
+            if L::dial(tx, zid.as_slice().to_vec(), locators.to_vec()) {
+                L::with(&self.pending_dials, |pending_dials| {
+                    pending_dials.insert(*zid)
+                });
             }
         }
     }
@@ -20653,6 +20681,50 @@ mod tests {
             seen.contains(&zid(0xDD).as_slice().to_vec()),
             "the DISCOVERED node is dialled, not the face it arrived on: {seen:?}"
         );
+    }
+
+    /// A node whose dial ended is named again at the last of its locators the host asks for, in
+    /// their order: none where none is left, every one where more are asked for than it has, and
+    /// nothing for a node no graph holds. Turned red by an answer that names every locator again.
+    #[test]
+    fn a_node_whose_dial_ended_is_named_at_the_locators_left() {
+        use wz_routing_graph::AutoConnectStrategy;
+
+        let at = ["tcp/10.0.0.187:1", "tcp/10.0.0.187:2", "tcp/10.0.0.187:3"];
+        let fwd = RouterForwarder::new(zid(0x01));
+        let rx = fwd.enable_autoconnect(AutoConnect::new(
+            zid(0x01),
+            wz_codecs::whatami::WhatAmIMatcher::empty().router().peer(),
+            AutoConnectStrategy::Always,
+        ));
+        let (a_r, _s1) = face(zid(0xAA), WIRE_ROUTER);
+        fwd.register(FaceId(0), &a_r);
+        let oam = build_linkstate_oam_owned(&list(vec![
+            entry(0, 1, 0x01, &[]),
+            entry_with_locators(12, 5, 0xDD, &[1], &at),
+            entry(1, 5, 0xAA, &[0, 12]),
+        ]))
+        .expect("build oam");
+        forward_one(&fwd, FaceId(0), NetworkMessage::Oam(oam));
+        let named = || -> Vec<Vec<String>> {
+            core::iter::from_fn(|| rx.try_recv().ok())
+                .filter(|dial| dial.zid == zid(0xDD).as_slice())
+                .map(|dial| dial.locators)
+                .collect()
+        };
+        assert_eq!(named(), [at], "CONTROL: as it is discovered");
+        for (last, left) in [
+            (0, None),
+            (1, Some(&at[2..])),
+            (2, Some(&at[1..])),
+            (9, Some(&at[..])),
+        ] {
+            fwd.name_rest_to_dial(zid(0xDD).as_slice(), last);
+            let left: Vec<&[&str]> = left.into_iter().collect();
+            assert_eq!(named(), left, "the last {last}");
+        }
+        fwd.name_rest_to_dial(zid(0xEE).as_slice(), 1);
+        assert!(rx.try_recv().is_err(), "no graph holds the node");
     }
 
     /// A node that was first named WITHOUT locators is dialled when they arrive. Upstream checks
