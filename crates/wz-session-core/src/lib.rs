@@ -2101,6 +2101,11 @@ mod unit_skeleton;
 #[cfg(feature = "dissect")]
 pub mod dissect;
 
+// The same messages read from their first bytes, for a reader that shows the
+// start of a large payload and must not pay for its end.
+#[cfg(feature = "dissect")]
+pub mod unit_front;
+
 // The field tree as a selector's path sees it, and the declared shape of every
 // tree [`dissect`] can produce.
 #[cfg(feature = "dissect")]

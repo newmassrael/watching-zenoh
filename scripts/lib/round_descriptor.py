@@ -52,11 +52,18 @@ the line of the key's prose. The queue's integrator knows an item by the paths i
 descriptor is a path of one item, and what it shows the item's author is the action's last
 lines, so the lines stand last and each names its descriptor. Whether a descriptor is refused
 does not depend on the others beside it, which is what lets the integrator find the item by
-running the filing over fewer of them (bx RFC 0134, 4.3).
+running the filing over fewer of them (bx RFC 0134, 4.3). The one exception is a change of the inventory that
+meets another's: the later of the two files is refused, and named.
 
 A written descriptor is read back by the same reader `emit` uses and compared with
 what was given; one that does not read back as written is removed and refused, so
 `write` never leaves a file `file-round.sh` would file differently.
+
+THE INVENTORY'S CHANGES TRAVEL THE SAME WAY, in a file of their own beside the rounds
+(`<slug>.inventory.toml`, `inventory_edits.py` states its form), and `append` takes both. What is
+refused of an edit is refused with the rounds: every file is judged before the first write, and where
+the store does not take what was judged, a round or an edit, its files are put back as they were. The
+citations of the text an edit writes are asked of the candidate's tree with the rounds' prose.
 
 Exit 0 ok; 1 the descriptor is not a round; 2 usage.
 """
@@ -76,10 +83,14 @@ from typing import Callable
 # and the hosted floor is 3.10 (`python_floor_lint.py`). Named by this file's own directory, since
 # the callers run it isolated (`python3 -I`), which leaves the script's directory off the path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inventory_edits  # noqa: E402
+from toml_lines import line_of  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
 
 #: The one door a round is appended through, and what judges its ids and prose first.
 APPEND = Path(__file__).resolve().parents[1] / "append-round.sh"
+#: The store the rounds and the edits go to, and its ledger's segments beside it.
+STORE = Path(__file__).resolve().parents[2] / "docs" / ".atomic" / "workspace.atomic.json"
 
 PROSE_KEYS = ("decision", "changes", "verification", "carry")
 KEYS = ("impact",) + PROSE_KEYS
@@ -151,37 +162,6 @@ def emit(path: Path, outdir: Path) -> str:
     return ",".join(i.strip() for i in data["impact"])
 
 
-#: The line a key of the descriptor begins on, with the quote its text runs to when it is one that
-#: may hold line ends.
-_ENTRY = re.compile(r"""(\w+)\s*=\s*('''|\"""\")?""")
-
-
-def line_of(text: str, key: str, nth: int = 1) -> int:
-    """The line of the descriptor `text` holding line `nth` of `key`'s prose, as `emit` writes it:
-    the text of a `'''` string less the empty lines before it. A string on one line is on its key's."""
-    lines = text.split("\n")
-    until: str | None = None
-    for at, line in enumerate(lines, 1):
-        if until is not None:
-            if until in line:
-                until = None
-            continue
-        entry = _ENTRY.match(line)
-        if entry is None:
-            continue
-        quote, rest = entry[2], line[entry.end():]
-        if entry[1] != key:
-            until = quote if quote and quote not in rest else None
-            continue
-        if not quote:
-            return at
-        first = at if rest else at + 1
-        while not rest and first < len(lines) and not lines[first - 1]:
-            first += 1
-        return first + nth - 1
-    return 1
-
-
 def ask_append(args: list[str], said: Callable[[str], None], script: Path = APPEND,
                env: dict[str, str] | None = None) -> int:
     """Run `append-round.sh` with `args`: each line it says, as it says it, and the status it ends with."""
@@ -198,18 +178,83 @@ _NO_SECTION = re.compile(r"append-round: FAIL impact ref names no section: '(.+)
 _NOT_TAKEN = re.compile(r"append-round: FAIL the store did not take Round ([0-9]+)")
 
 
+def ask_store(args: list[str], root: Path, env: dict[str, str] | None = None) -> tuple[int, str]:
+    """One of the store's primitives, by its one door: the status it ends with, and what it says."""
+    run = subprocess.run(["mnemosyne-cli", *args], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         text=True, encoding="utf-8", errors="replace", env=env)
+    return run.returncode, run.stdout
+
+
+class Kept:
+    """The files of the store as they are now, to be put back where what follows is not all taken."""
+
+    def __init__(self, store: Path) -> None:
+        self._store = store
+        self._files = {path: path.read_bytes() for path in self._there()}
+
+    def _there(self) -> list[Path]:
+        return [path for path in (self._store, *self._store.parent.glob("ledger/*")) if path.is_file()]
+
+    def put_back(self) -> None:
+        for path in self._there():
+            if path not in self._files:
+                path.unlink()
+        for path, held in self._files.items():
+            if not path.is_file() or path.read_bytes() != held:
+                path.write_bytes(held)
+
+
+def _edit(edits: list[inventory_edits.Edit], store: Path, mutate: Callable[[list[str]], tuple[int, str]],
+          say: Callable[[str], None]) -> list[str]:
+    """Give the store the edits, judged already: what it did not take, by the line of the last edit of
+    that entry."""
+    before = json.loads(store.read_text(encoding="utf-8"))["inventory_entries"]
+    after, refused = inventory_edits.applied(before, edits)
+    if refused:
+        return refused
+    last = {edit.id: edit for edit in edits}
+    for entry_id, args in inventory_edits.calls(before, after):
+        status, said = mutate(args)
+        if status != 0:
+            for line in said.splitlines():
+                say(line)
+            return [f"{last[entry_id].at('id')}: the store did not take `{entry_id}`"]
+    now = json.loads(store.read_text(encoding="utf-8"))["inventory_entries"]
+    return [f"{last[entry_id].at('id')}: the store holds `{entry_id}` otherwise than it was given"
+            for entry_id in last if now.get(entry_id) != after[entry_id]]
+
+
 def append(paths: list[Path], first: int | None, say: Callable[[str], None],
-           ask: Callable[[list[str], Callable[[str], None]], int] = ask_append) -> bool:
+           ask: Callable[[list[str], Callable[[str], None]], int] = ask_append, store: Path = STORE,
+           mutate: Callable[[list[str]], tuple[int, str]] | None = None) -> bool:
     """Give the rounds of `paths` to `append-round.sh` in one call, to be filed from ledger round
-    `first` on, or judged alone when it is None; whether nothing was refused. A descriptor that is no
-    round leaves the others judged and none filed."""
+    `first` on, and the inventory's edits among them to the store after it; judged alone when `first`
+    is None. Whether nothing was refused: a file that is refused leaves the others judged and none filed."""
+    if mutate is None:
+        def mutate(args: list[str]) -> tuple[int, str]:
+            return ask_store(args, STORE.parents[2])
+    rounds = [path for path in paths if not path.name.endswith(inventory_edits.SUFFIX)]
     refused: list[str] = []
+    edits: list[inventory_edits.Edit] = []
+    for path in paths:
+        if path not in rounds:
+            found, words = inventory_edits.read(path)
+            edits += found
+            refused += words
+    if edits:
+        try:
+            held = json.loads(store.read_text(encoding="utf-8"))
+            refused += inventory_edits.applied(held["inventory_entries"], edits, set(held["sections"]))[1]
+        except (OSError, ValueError, KeyError) as err:
+            refused.append(f"the store's inventory cannot be read: {err!r}")
     asked: list[str] = []
     citing: dict[str, list[Path]] = {}
     with tempfile.TemporaryDirectory() as tmp:
-        # `<n>/<key>.txt` is a prose file of the nth descriptor.
-        prose = re.compile(re.escape(tmp) + r"/([0-9]+)/(\w+)\.txt(?::([0-9]+))?")
-        for at, path in enumerate(paths):
+        #: Where each text file of `tmp` comes from, by its name there: the file, the key and the line of
+        #: its table (0 of a round's).
+        texts: dict[str, tuple[Path, str, int]] = {}
+        prose = re.compile(re.escape(tmp) + r"/([0-9]+/\w+\.txt)(?::([0-9]+))?")
+        for at, path in enumerate(rounds):
             outdir = Path(tmp) / str(at)
             try:
                 impact = emit(path, outdir)
@@ -218,41 +263,60 @@ def append(paths: list[Path], first: int | None, say: Callable[[str], None],
                 continue
             for section in dict.fromkeys(i.removeprefix("§") for i in impact.split(",")):
                 citing.setdefault(section, []).append(path)
+            texts |= {f"{at}/{key}.txt": (path, key, 0) for key in PROSE_KEYS}
             if first is not None:
                 asked += ["--entry-id", f"Round {first + at}"]
             for name, key in ROUND_ARGS.items():
                 asked += [name, impact if key == "impact" else str(outdir / f"{key}.txt")]
+        for at, edit in enumerate(edits, len(rounds)):
+            key, text = edit.written()
+            if text:
+                name = f"{at}/{key}.txt"
+                texts[name] = (edit.path, key, edit.table)
+                (Path(tmp) / name).parent.mkdir()
+                (Path(tmp) / name).write_text(text + "\n", encoding="utf-8")
+                asked += ["--reason-file", str(Path(tmp) / name)]
 
-        def at_line(path: Path, key: str, nth: int = 1) -> str:
-            return f"{path}:{line_of(path.read_text(encoding='utf-8'), key, nth)}"
+        def at_line(path: Path, key: str, nth: int = 1, table: int = 0) -> str:
+            return f"{path}:{line_of(path.read_text(encoding='utf-8'), key, nth, table)}"
 
         def named(m: re.Match[str]) -> str:
-            path = paths[int(m[1])]
-            if m[3] is None:
-                return f"{path} ({m[2]})"
-            return f"{at_line(path, m[2], int(m[3]))} ({m[2]} line {m[3]})"
+            path, key, table = texts[m[1]]
+            if m[2] is None:
+                return f"{path} ({key})"
+            return f"{at_line(path, key, int(m[2]), table)} ({key} line {m[2]})"
 
         def said(line: str) -> None:
             shown = prose.sub(named, line)
             say(shown)
             finding = prose.match(line.lstrip(" -"))
-            if finding and finding[3] is not None:
+            if finding and finding[2] is not None:
                 refused.append(shown.lstrip(" -"))
             elif section := _NO_SECTION.fullmatch(line):
                 refused.extend(f"{at_line(path, 'impact')} (impact): names no section: '{section[1]}'"
                                for path in citing.get(section[1], []))
             elif entry := _NOT_TAKEN.fullmatch(line):
                 if first is not None:
-                    refused.append(f"{paths[int(entry[1]) - first]}: the store did not take it")
+                    refused.append(f"{rounds[int(entry[1]) - first]}: the store did not take it")
 
-        if asked:
-            check = ["--check-only"] if first is None or refused else []
-            before = len(refused)
-            status = ask(check + asked, said)
-            if status != 0 and len(refused) == before:
-                refused.append(f"append-round.sh ended {status} and named no descriptor; its own words are above")
-            elif status == 0:
-                del refused[before:]
+        filing = first is not None and not refused
+        kept = Kept(store) if filing else None
+        try:
+            if asked:
+                check = [] if filing and rounds else ["--check-only"]
+                before = len(refused)
+                status = ask(check + asked, said)
+                if status != 0 and len(refused) == before:
+                    refused.append(f"append-round.sh ended {status} and named no descriptor; its own words are above")
+                elif status == 0:
+                    del refused[before:]
+            if filing and edits and not refused:
+                refused += _edit(edits, store, mutate, say)
+            if not refused:
+                kept = None
+        finally:
+            if kept is not None:
+                kept.put_back()
     if refused:
         say(f"round_descriptor: REFUSED; of {len(paths)} descriptor(s):")
         for line in refused:
@@ -490,15 +554,34 @@ def _selftest_write(root: Path) -> tuple[int, int]:
 
 
 #: What stands for the store: two sections, and a line for each entry it takes (its id, its decision and
-#: its impact ids), but the entry the file `full` names.
+#: its impact ids), but the entry the file `full` names; an entry it takes is a segment more and a store
+#: that reads otherwise. An inventory primitive writes what its flags say, and an entry the file `deaf`
+#: names it says it took and does not.
 _STORE = """#!/bin/bash
 if [ "$1" = query ]; then
     printf 'a/b\\nc/d\\n'
     exit 0
 fi
+[ "$(cat "$FX/full" 2>/dev/null)" != "$3" ] || { echo "no room"; exit 1; }
+case "$1" in *-inventory-*) echo "$*" >>"$FX/told"; exec python3 -I "$FX/inventory.py" "$FX" "$@" ;; esac
 [ "$1 $2 $4 ${12}" = "append-changelog-entry --entry-id --decision-file --impact" ] || exit 9
-[ "$(cat "$FX/full" 2>/dev/null)" != "$3" ] || exit 1
 echo "$3|$(cat "$5")|${13}" >>"$FX/filed"
+[ ! -e "$FX/docs/.atomic" ] || { echo >>"$FX/docs/.atomic/workspace.atomic.json"; echo x >"$FX/docs/.atomic/ledger/$3"; }
+"""
+_INVENTORY = """import json, pathlib, sys
+root, verb, *rest = sys.argv[1:]
+store = pathlib.Path(root, "docs/.atomic/workspace.atomic.json")
+given = dict(zip(rest[::2], rest[1::2]))
+entry_id = given.pop("--id")
+data = json.loads(store.read_text())
+rows = data["inventory_entries"]
+if (entry_id in rows) == (verb == "add-inventory-entry"):
+    sys.exit(1)
+keys = {"--status": "status", "--reason": "reason", "--source": "source", "--section": "section_ref"}
+row = rows.setdefault(entry_id, {})
+if not pathlib.Path(root, "deaf").exists():
+    row.update({keys[flag]: value for flag, value in given.items()})
+store.write_text(json.dumps(data))
 """
 #: What stands for the gates' binary: one refuses each line that holds its name, as the gates say one.
 _GATES = """gate="$1"
@@ -611,6 +694,105 @@ def _selftest_append(root: Path) -> tuple[int, int]:
     arm("of several rounds, one with no --impact is refused",
         status == 1 and "  1 of 2 round(s) name one." in heard, heard)
 
+    def edit(name: str, text: str) -> Path:
+        path = root / f"{name}{inventory_edits.SUFFIX}"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def change(entry: str, old: str, new: str) -> str:
+        return f"[[inventory_set]]\nid = \"{entry}\"\nreason_old = '''{old}'''\nreason_new = '''\n{new}\n'''\n"
+
+    def new(entry: str) -> str:
+        return f"[[inventory_add]]\nid = \"{entry}\"\nstatus = \"active\"\nreason = \"OPEN.\"\nsection = \"c/d\"\n"
+
+    (root / "inventory.py").write_text(_INVENTORY, encoding="utf-8")
+    at = root / "docs" / ".atomic" / "workspace.atomic.json"
+    (at.parent / "ledger").mkdir(parents=True)
+    held = json.dumps({"sections": {"a/b": {}, "c/d": {}}, "inventory_entries": {
+        "debt-a": {"status": "active", "source": "s", "reason": "OPEN: one, two."}}})
+
+    def files() -> list[str]:
+        return sorted(p.name for p in at.parent.rglob("*") if p.is_file())
+
+    def give(paths: list[Path], first: int | None) -> tuple[bool, list[str], dict, list[str], list[str]]:
+        """Whether it passed, what it said, the inventory after it, what each primitive was given and how
+        often each gate was asked, of a store as it was made."""
+        for name in ("filed", "asked", "told"):
+            (root / name).write_text("", encoding="utf-8")
+        for path in at.parent.rglob("*"):
+            if path.is_file():
+                path.unlink()
+        at.write_text(held, encoding="utf-8")
+        (at.parent / "ledger" / "segment-0001.json").write_text("{}", encoding="utf-8")
+        said: list[str] = []
+        ok = append(paths, first, said.append,
+                    lambda args, say: ask_append(args, say, root / "scripts" / "append-round.sh", env), at,
+                    lambda args: ask_store(args, root, env))
+        return (ok, said, json.loads(at.read_text(encoding="utf-8"))["inventory_entries"],
+                (root / "told").read_text().splitlines(), (root / "asked").read_text().splitlines())
+
+    pays = edit("pays", change("debt-a", "two", "2") + new("debt-b"))
+    also = edit("qays", change("debt-a", "one", "1"))
+    after = {"debt-a": {"status": "active", "source": "s", "reason": "OPEN: 1, 2."},
+             "debt-b": {"status": "active", "reason": "OPEN.", "section_ref": "c/d"}}
+    ok, said, rows, told, asked = give([three[0], pays, also, three[1]], 7)
+    filed = (root / "filed").read_text().splitlines()
+    # Red when a file of edits takes a round's number, or two files' edits of one entry lose one.
+    arm("edits are applied beside the rounds, which are numbered without them", ok and rows == after
+        and [line.split("|")[0] for line in filed] == ["Round 7", "Round 8"] and len(told) == 2, (said, rows, filed, told))
+    arm("the gates are asked once, of the rounds' prose and the edits' texts together", asked == [
+        "upstream_citation_anchor_gate 11", "tree_citation_gate 11", "round_prose_shape 6"], asked)
+    ok, said, rows, told, asked = give([pays, also], 7)
+    arm("edits with no round are judged by the gates of prose and applied", ok and rows == after and asked == [
+        "upstream_citation_anchor_gate 3", "tree_citation_gate 3"], (said, rows, asked))
+    ok, said, rows, told, asked = give([three[0], pays, also], None)
+    arm("a check of edits writes nothing", ok and "debt-b" not in rows and not told
+        and not (root / "filed").read_text() and at.read_text(encoding="utf-8") == held, (said, rows, told))
+
+    late = edit("rate", new("debt-c") + change("debt-a", "two", "II"))
+    ok, said, rows, told, _ = give([three[0], pays, late], 7)
+    arm("of two files that change one part the second is refused, and nothing is filed", not ok and said[-1] == (
+        f"  {late}:8 (reason_old): this text is not in the reason of `debt-a` as the edits before this one leave it: "
+        "read it again") and len(said) - said.index("round_descriptor: REFUSED; of 3 descriptor(s):") == 2
+        and at.read_text(encoding="utf-8") == held and not told and not (root / "filed").read_text(), said)
+    cited = edit("cited", new("debt-c") + change("debt-a", "two", "2\nSee tree_citation_gate."))
+    ok, said, rows, told, _ = give([three[0], cited], 7)
+    arm("a citation of a new reason that does not hold is refused by its line", not ok and said[-1] == (
+        f"  {cited}:11 (reason_new line 2): refused by tree_citation_gate") and at.read_text(encoding="utf-8") == held, said)
+    apart = edit("apart", new("debt-b").replace("c/d", "c/e"))
+    ok, said, *_ = give([apart], None)
+    arm("a section the store lacks is refused of an edit", not ok
+        and said[-1] == f"  {apart}:5 (section): names no section: 'c/e'", said)
+    ok, said, *_ = give([edit("shape", "impact = []\n"), broken], 7)
+    arm("a file of edits that is none is refused beside a descriptor that is none", not ok and len(said) == 3
+        and "and nothing else" in said[1] and "is missing" in said[2], said)
+
+    (root / "full").write_text("Round 8", encoding="utf-8")
+    ok, said, rows, _, _ = give([*three, pays], 7)
+    # Red when the round before the one that was not taken stays, in the store or as a segment.
+    arm("where a round is not taken the store's files are what they were", not ok
+        and (root / "filed").read_text().startswith("Round 7|") and at.read_text(encoding="utf-8") == held
+        and files() == ["segment-0001.json", "workspace.atomic.json"], (said, files()))
+    (root / "full").write_text("debt-b", encoding="utf-8")
+    ok, said, rows, _, _ = give([three[0], pays], 7)
+    arm("nor does an edit the store does not take leave the round before it", not ok and "no room" in said
+        and said[-1] == f"  {pays}:8 (id): the store did not take `debt-b`" and at.read_text(encoding="utf-8") == held
+        and files() == ["segment-0001.json", "workspace.atomic.json"], (said, files()))
+    (root / "full").unlink()
+    (root / "deaf").touch()
+    ok, said, rows, _, _ = give([pays], 7)
+    arm("an entry the store says it took and holds otherwise is refused", not ok and any(
+        f"{pays}:2 (id): the store holds `debt-a` otherwise" in line for line in said)
+        and at.read_text(encoding="utf-8") == held, said)
+    (root / "deaf").unlink()
+    ok, said, rows, _, _ = give([three[0], pays], 7)
+    arm("CONTROL: the same call files both once the store takes them", ok and "debt-b" in rows
+        and files() == ["Round 7", "segment-0001.json", "workspace.atomic.json"], (said, files()))
+    at.write_text("{", encoding="utf-8")
+    said = []
+    ok = append([pays], None, said.append, lambda args, say: 0, at)
+    arm("a store that cannot be read refuses the edits", not ok and "inventory cannot be read" in said[-1], said)
+
     text = "impact = [\"a\"]\ndecision = '''\n\n\nchanges = 1\nb\n'''\nchanges = '''x\ny'''\ncarry = \"z\"\n"
     got = [line_of(text, "decision", 2), line_of(text, "changes"), line_of(text, "changes", 2),
            line_of(text, "carry"), line_of(text, "impact")]
@@ -625,11 +807,15 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[:2] == ["append", "--check"]:
         return 0 if append([Path(a) for a in argv[2:]], None, lambda line: print(line, flush=True)) else 1
     if len(argv) >= 4 and argv[:2] == ["append", "--first"] and re.fullmatch("[1-9][0-9]*", argv[2]):
-        paths, first = [Path(a) for a in argv[3:]], int(argv[2])
-        if not append(paths, first, lambda line: print(line, flush=True)):
+        paths, number = [Path(a) for a in argv[3:]], int(argv[2])
+        if not append(paths, number, lambda line: print(line, flush=True)):
             return 1
-        for at, path in enumerate(paths):
-            print(f"round_descriptor: {path} is ledger round {first + at}")
+        for path in paths:
+            if path.name.endswith(inventory_edits.SUFFIX):
+                print(f"round_descriptor: {path} is in the inventory")
+            else:
+                print(f"round_descriptor: {path} is ledger round {number}")
+                number += 1
         return 0
     if len(argv) >= 2 and argv[0] == "write":
         try:

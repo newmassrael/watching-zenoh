@@ -126,14 +126,11 @@ pub(in crate::engine) fn lend_session<
     let (runtime, local) = tables
         .made(clock.clone())
         .ok_or_else(|| heap_refused(RuntimeTables::ROWS.reserved_bytes()))?;
+    let rooms_at = OwnPlaced::<LinkRooms<L::Waits>>::vacant()?;
     let places = OpenPlaces {
-        rooms_at: OwnPlaced::<LinkRooms<L::Waits>>::vacant()?,
+        // SAFETY: the write leaves the whole admission in the allocation taken for it.
         #[cfg(feature = "link-admission")]
-        admission_at: OwnPlaced::<Admission<C>>::vacant()?,
-        #[cfg(feature = "link-admission")]
-        admission,
-        #[cfg(feature = "listen")]
-        port_rows: ListenRows::counted(plan.transport().port_rows()),
+        admission: unsafe { OwnPlaced::<Admission<C>>::vacant()?.fill(|at| at.write(admission)) },
         runtime,
         local,
     };
@@ -238,7 +235,7 @@ pub(in crate::engine) fn lend_session<
     }
     // The ABI's tables are counted and take each place of their own as the ABI fills them.
     let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(counts.kinds);
-    let TransportTables {
+    let crate::arena::TransportTables {
         links: source,
         #[cfg(feature = "group")]
             groups: group_buffers,
@@ -303,14 +300,11 @@ pub(in crate::engine) fn lend_session<
     let mut held = OpenHold {
         places: core::mem::ManuallyDrop::new(places),
         beside: core::mem::ManuallyDrop::new(LentBeside {
-            #[cfg(feature = "group")]
-            groups: group_buffers,
             #[cfg(all(
                 not(any(feature = "listen", feature = "group")),
                 feature = "reassembly-router"
             ))]
             router,
-            room_places,
             #[cfg(wz_gossip_rows)]
             gossip: None,
         }),
@@ -325,12 +319,14 @@ pub(in crate::engine) fn lend_session<
     links
         .lend_heap_wake()
         .map_err(|bytes| OpenError::from(heap_refused(bytes)))?;
-    let waits = session_waits(links, handles)?;
+    let rooms = session_rooms(links, rooms_at, room_places, handles)?;
     // The links are told the rows the session takes before they are lent anything, so the
     // program's transport, the one stack that keeps a table of them, takes its room once.
     #[cfg(feature = "app-transport")]
     links.count_rows(plan.links(), crate::arena::ports_of(config));
     lend_links(links, source);
+    #[cfg(feature = "group")]
+    links.lend_groups(group_buffers);
     // The texts of the endpoints, each read and written once into the row the plan counted for
     // it, before anything is bound or dialled. Admitted at the start, so only the memory the rows
     // are taken of at a role's first text can refuse them.
@@ -381,6 +377,8 @@ pub(in crate::engine) fn lend_session<
         faces,
         #[cfg(feature = "group")]
         groups: group_table,
+        #[cfg(feature = "listen")]
+        port_rows: ListenRows::counted(plan.transport().port_rows()),
         #[cfg(wz_leaders)]
         claim_room,
         #[cfg(wz_engine_tables)]
@@ -389,16 +387,12 @@ pub(in crate::engine) fn lend_session<
         wait_rows,
         #[cfg(feature = "connectivity")]
         watchers,
-        waits,
+        rooms,
     })
 }
 
 /// What the lend's hold hands back as it is given up ([`OpenHold::let_go`]).
-type HeldParts<L, C, Abi> = (
-    SharedClaim<Session<L, C, Abi>>,
-    LentBeside,
-    OpenPlaces<L, C>,
-);
+type HeldParts<L, C, Abi> = (SharedClaim<Session<L, C, Abi>>, LentBeside, OpenPlaces<C>);
 
 /// The lend's hold, where the tables take their memory on use, of the parts [`lend_session`]
 /// wrote where the engine is kept and of what it made beside them: the parts made over the written
@@ -408,7 +402,7 @@ type HeldParts<L, C, Abi> = (
 struct OpenHold<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     /// Let go of first on a refusal, as what the open makes after the lend was: the runtime holds
     /// a count of the block it lies in.
-    places: core::mem::ManuallyDrop<OpenPlaces<L, C>>,
+    places: core::mem::ManuallyDrop<OpenPlaces<C>>,
     /// Let go of next on a refusal, before the parts written in place.
     beside: core::mem::ManuallyDrop<LentBeside>,
     /// The engine's place: written in part, so let go of as a claim, which drops nothing of it.

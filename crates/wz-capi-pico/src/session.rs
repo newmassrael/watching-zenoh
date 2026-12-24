@@ -486,19 +486,22 @@ fn pico_socket_timeout(limits: &SessionLimits) -> u32 {
     u32::try_from(limits.pico_socket_timeout_ms()).unwrap_or(u32::MAX)
 }
 
+/// How long one endpoint is given to complete the handshake: pico's `Z_TRANSPORT_CONNECT_TIMEOUT`
+/// (`PICO_CONNECT_TIMEOUT_MS`), one deadline over both of its receives.
+fn pico_open_timeout_ms(limits: &SessionLimits) -> u64 {
+    limits.pico_connect_timeout_ms() as u64
+}
+
 /// How long the cooperative engine's session machine gives a handshake, as the open's snapshot
-/// `limits` holds the two bounds: an inbound link's whole handshake is pico's
+/// `limits` holds the bound: an inbound link's whole handshake is pico's
 /// `Z_TRANSPORT_ACCEPT_TIMEOUT` (`PICO_ACCEPT_TIMEOUT_MS`), as the tokio engine's
-/// `pico_accept` reads it, and a dialled one's its `Z_TRANSPORT_CONNECT_TIMEOUT`
-/// (`PICO_CONNECT_TIMEOUT_MS`), one deadline over both of its receives, so the session machine
-/// holds the handshake to the bound the open holds the endpoint to and to no shorter one. The
-/// other windows are the machine's own.
+/// `pico_accept` reads it. A dialled one's is the open's ([`pico_open_timeout_ms`]). The other
+/// windows are the machine's own.
 fn pico_session_timeouts(
     limits: &SessionLimits,
 ) -> wz_session_core::session_timeouts::SessionTimeouts {
     wz_session_core::session_timeouts::SessionTimeouts {
         accepting_inactivity_ms: limits.pico_accept_timeout_ms() as u64,
-        opening_ms: limits.pico_connect_timeout_ms() as u64,
         ..wz_session_core::session_timeouts::SessionTimeouts::from_build()
     }
 }
@@ -6380,7 +6383,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             // Built in the dialect below (`pico_link_policy`).
             tx_queue,
             timeouts: pico_session_timeouts(limits),
-            open_timeout_ms: limits.pico_connect_timeout_ms() as u64,
+            open_timeout_ms: pico_open_timeout_ms(limits),
             redial_ms: reconnect.map(|(wait, _)| wait),
             reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
             dial_from,
@@ -9401,13 +9404,13 @@ mod build_numbers {
         );
     }
 
-    /// `PICO_CONNECT_TIMEOUT_MS` with nothing stated: each open of an endpoint, and the
-    /// handshake the session machine holds, is bounded by the build's time.
+    /// `PICO_CONNECT_TIMEOUT_MS` with nothing stated: each open of an endpoint, its handshake
+    /// within it, is bounded by the build's time.
     #[test]
     fn pico_connect_timeout_ms_with_nothing_stated_holds_the_builds_value() {
         let limits = SessionLimits::defaults();
         let build = caps::PICO_CONNECT_TIMEOUT_MS as u64;
-        assert_eq!(pico_session_timeouts(&limits).opening_ms, build);
+        assert_eq!(pico_open_timeout_ms(&limits), build);
     }
 
     /// `PICO_CONNECT_TIMEOUT_MS` stated: each open of an endpoint, and its handshake, is bounded
@@ -9418,7 +9421,7 @@ mod build_numbers {
         stated(
             |limits| limits.select_pico_connect_timeout_ms(value),
             |limits| {
-                assert_eq!(pico_session_timeouts(&limits).opening_ms, value as u64);
+                assert_eq!(pico_open_timeout_ms(&limits), value as u64);
             },
         );
     }
