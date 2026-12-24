@@ -14,9 +14,9 @@
 
 use core::mem::size_of;
 
-#[cfg(wz_preset_regions)]
+#[cfg(all(wz_preset_regions, not(wz_config_lays_out)))]
 use core::alloc::Layout;
-#[cfg(wz_preset_regions)]
+#[cfg(all(wz_preset_regions, not(wz_config_lays_out)))]
 use wz_capi_coop::arena::{ArenaRefused, PlanShape, ShapeRegion};
 
 /// The record's layout, which its reader checks first.
@@ -58,7 +58,7 @@ const fn record() -> [[u64; ROW]; ROWS] {
 }
 
 /// Write the entries of the build's regions at the front of `rows`: how many.
-#[cfg(wz_preset_regions)]
+#[cfg(all(wz_preset_regions, not(wz_config_lays_out)))]
 const fn written(rows: &mut [[u64; ROW]]) -> u64 {
     let mut free = rows;
     let mut count: u64 = 0;
@@ -89,13 +89,13 @@ const fn written(rows: &mut [[u64; ROW]]) -> u64 {
     count
 }
 
-/// None in a build whose every session is laid out from its config: the door plans those.
-#[cfg(not(wz_preset_regions))]
+/// None in a build whose config may lay its session out: the door plans those.
+#[cfg(not(all(wz_preset_regions, not(wz_config_lays_out))))]
 const fn written(_: &mut [[u64; ROW]]) -> u64 {
     0
 }
 
-#[cfg(wz_preset_regions)]
+#[cfg(all(wz_preset_regions, not(wz_config_lays_out)))]
 const fn entry(
     stack: u64,
     shape: &Result<PlanShape, ArenaRefused>,
@@ -127,7 +127,11 @@ const fn entry(
 }
 
 /// The bytes of `block`, the alignment of a region's base for it and the bytes of that region.
-#[cfg(all(wz_preset_regions, feature = "object-pool-region"))]
+#[cfg(all(
+    wz_preset_regions,
+    not(wz_config_lays_out),
+    feature = "object-pool-region"
+))]
 const fn placed(block: Layout) -> (usize, usize, usize) {
     match crate::session_region::region_for(block) {
         Some((bytes, align)) => (block.size(), align, bytes),
@@ -136,7 +140,11 @@ const fn placed(block: Layout) -> (usize, usize, usize) {
 }
 
 /// See the twin of a build that takes a region.
-#[cfg(all(wz_preset_regions, not(feature = "object-pool-region")))]
+#[cfg(all(
+    wz_preset_regions,
+    not(wz_config_lays_out),
+    not(feature = "object-pool-region")
+))]
 const fn placed(block: Layout) -> (usize, usize, usize) {
     (block.size(), block.align(), 0)
 }
@@ -184,7 +192,11 @@ mod tests {
         assert!(pools > 0, "the build's counts make pools");
         assert_eq!(align, crate::process_pool::SLOT_ALIGN as u64);
         assert_eq!(sessions, wz_session_core::caps::HELD_SESSIONS as u64);
-        assert_eq!(entries > 0, cfg!(wz_preset_regions), "{entries}");
+        assert_eq!(
+            entries > 0,
+            cfg!(all(wz_preset_regions, not(wz_config_lays_out))),
+            "{entries}"
+        );
         let past = rows.iter().skip(entries as usize).chain([&[0; ROW]]);
         assert!(past.flatten().chain(&rest).all(|word| *word == 0));
     }
@@ -192,7 +204,7 @@ mod tests {
     /// The first entry over the host's links that admits a config's session states what the door
     /// plans of it, and the test says the block, which is what the build's open takes. Turned red by
     /// a record of another block than the open asks.
-    #[cfg(all(wz_preset_regions, feature = "link-tcp"))]
+    #[cfg(all(wz_preset_regions, not(wz_config_lays_out), feature = "link-tcp"))]
     #[test]
     fn the_record_states_the_block_the_door_plans() {
         use super::super::tests::{asked, loaned};

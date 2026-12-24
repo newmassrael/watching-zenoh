@@ -4614,6 +4614,7 @@ dependencies = [
  "wz-runtime-tokio-test-support",
  "wz-storage-volumes",
  "wz-workload",
+ "zenoh",
 ]
 
 [[package]]
@@ -5147,6 +5148,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5157,6 +5159,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "socket2",
+ "wz-test-panics",
 ]
 
 [[package]]
@@ -5372,6 +5375,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "wz-capture",
+ "wz-host-test-support",
  "wz-session-core",
 ]
 
@@ -5443,7 +5447,6 @@ dependencies = [
  "foldhash 0.1.5",
  "getrandom 0.2.17",
  "hashbrown 0.15.5",
- "parking_lot",
  "sce-forge-runtime",
  "siphasher",
  "tracing",
@@ -5513,6 +5516,7 @@ dependencies = [
  "wz-codegen-build",
  "wz-dgram-dest",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-runtime-coop",
  "wz-session-core",
 ]
@@ -5825,6 +5829,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "wz-test-panics"
+version = "0.1.0"
 
 [[package]]
 name = "wz-tls-mbedtls"

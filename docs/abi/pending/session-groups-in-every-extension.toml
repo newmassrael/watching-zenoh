@@ -1,6 +1,0 @@
-summary = '''
-The profiles that turn every extension on carry `session-groups` too: one session in several
-groups, each a row its config states beside the group its listen key names (`zext_config_group`).
-'''
-change = "addition"
-turns_on = ["session-groups"]

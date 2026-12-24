@@ -27,6 +27,9 @@ use core::ptr::{addr_of_mut, NonNull};
 #[cfg(feature = "advanced")]
 use wz_node_time::node_clock::NodeHlcRef;
 
+#[cfg(wz_limits_told)]
+use wz_session_core::limit_binding::Quota;
+#[cfg(wz_limits_told)]
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{EntityKeyDeclaration, SessionPolicy};
 use wz_session_core::policy_binding::{Bound, PolicyValue};
@@ -88,22 +91,10 @@ pub(crate) struct PicoSessionExt {
         )
     ))]
     pub(crate) policy: SessionPolicy,
-    /// The session limits the session runs under, as its open resolved them: what the door that
-    /// reports the session's facts reads the bound of a querier from, in a build that has it
-    /// (`ext_interface`'s capabilities and `query`).
-    #[cfg(all(
-        feature = "query",
-        any(
-            feature = "e2e-sender",
-            feature = "e2e-receiver",
-            feature = "e2e-supervision",
-            feature = "instance-key",
-            feature = "message-catalog",
-            feature = "replay-cache",
-            feature = "transfer-endpoint"
-        )
-    ))]
-    pub(crate) limits: SessionLimits,
+    /// What the door that reports the session's facts tells of the limits its open resolved, in a
+    /// build that has it (`ext_interface`'s capabilities and `query`).
+    #[cfg(wz_limits_told)]
+    pub(crate) limits: LimitsTold,
     /// The sets of links of the config the session was opened from and the entities of its
     /// closed key set that name them (`crate::link_table`).
     #[cfg(feature = "entity-link-table")]
@@ -158,6 +149,27 @@ impl ExtRefused {
     }
 }
 
+/// What the door of a session's facts tells of the limits its open resolved: the numbers themselves,
+/// as the limits stay where the session's engine keeps them.
+#[cfg(wz_limits_told)]
+#[derive(Clone, Copy)]
+pub(crate) struct LimitsTold {
+    /// The gets one querier of the session may have under way.
+    pub(crate) querier_max_pending_queries: Quota,
+    /// The samples a replay may ask of one key.
+    pub(crate) replay_depth_max: Quota,
+}
+
+#[cfg(wz_limits_told)]
+impl LimitsTold {
+    pub(crate) fn of(limits: &SessionLimits) -> Self {
+        Self {
+            querier_max_pending_queries: limits.querier_max_pending_queries(),
+            replay_depth_max: limits.replay_depth_max(),
+        }
+    }
+}
+
 /// What the open hands a session's state to be made of ([`PicoSessionExt::make_in`]): its role
 /// and identity, the snapshots its open resolved, and what the config states of it apart.
 pub(crate) struct ExtParts<'a> {
@@ -168,9 +180,9 @@ pub(crate) struct ExtParts<'a> {
     /// The policies the session runs under, read where the open holds them and copied into the
     /// state only where a door reads them.
     pub(crate) policy: &'a SessionPolicy,
-    /// The session limits the session runs under, copied into the state only where a door reads
-    /// them.
-    pub(crate) limits: &'a SessionLimits,
+    /// What the door of the session's facts tells of its limits.
+    #[cfg(wz_limits_told)]
+    pub(crate) limits: LimitsTold,
     /// The sets of links the entities of the closed key set name.
     #[cfg(feature = "entity-link-table")]
     pub(crate) entity_sets: crate::link_table::EntitySets,
@@ -186,7 +198,7 @@ pub(crate) struct ExtParts<'a> {
 impl PicoSessionExt {
     /// Make the state of the session `parts` names where it lies, at `at`: over the faces of
     /// `engine`, the engine that runs it, with the connectivity plane. Each part is written once
-    /// into its field, so the state, its limits among it, is never a value on the open's stack.
+    /// into its field, so the state is never a value on the open's stack.
     ///
     /// The session holds a node clock where [`holds_node_clock`] says so, and it
     /// STAMPS whatever the role, which is pico's: a pico session's timestamps come
@@ -211,6 +223,7 @@ impl PicoSessionExt {
             mode,
             zid,
             policy,
+            #[cfg(wz_limits_told)]
             limits,
             #[cfg(feature = "entity-link-table")]
             entity_sets,
@@ -223,20 +236,6 @@ impl PicoSessionExt {
         // with it apart from the handle, and in the session's own state otherwise.
         #[cfg(not(wz_session_value))]
         let time = crate::last_timestamp::SessionTime::new();
-        // The limits are read by the door that reports the session's facts alone.
-        #[cfg(not(all(
-            feature = "query",
-            any(
-                feature = "e2e-sender",
-                feature = "e2e-receiver",
-                feature = "e2e-supervision",
-                feature = "instance-key",
-                feature = "message-catalog",
-                feature = "replay-cache",
-                feature = "transfer-endpoint"
-            )
-        )))]
-        let _ = limits;
         #[cfg(wz_session_value)]
         let time = crate::session_value::TimeHold::of(
             crate::session_value::SessionValue::keep_in(engine).ok_or(ExtRefused::NoRoom)?,
@@ -280,18 +279,7 @@ impl PicoSessionExt {
                     )
                 ))]
                     policy: _,
-                #[cfg(all(
-                    feature = "query",
-                    any(
-                        feature = "e2e-sender",
-                        feature = "e2e-receiver",
-                        feature = "e2e-supervision",
-                        feature = "instance-key",
-                        feature = "message-catalog",
-                        feature = "replay-cache",
-                        feature = "transfer-endpoint"
-                    )
-                ))]
+                #[cfg(wz_limits_told)]
                     limits: _,
                 #[cfg(feature = "entity-link-table")]
                     entity_sets: _,
@@ -336,19 +324,8 @@ impl PicoSessionExt {
                 )
             ))]
             addr_of_mut!((*at).policy).write(*policy);
-            #[cfg(all(
-                feature = "query",
-                any(
-                    feature = "e2e-sender",
-                    feature = "e2e-receiver",
-                    feature = "e2e-supervision",
-                    feature = "instance-key",
-                    feature = "message-catalog",
-                    feature = "replay-cache",
-                    feature = "transfer-endpoint"
-                )
-            ))]
-            addr_of_mut!((*at).limits).write(*limits);
+            #[cfg(wz_limits_told)]
+            addr_of_mut!((*at).limits).write(limits);
             #[cfg(feature = "entity-link-table")]
             addr_of_mut!((*at).entity_sets).write(entity_sets);
             #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
@@ -456,7 +433,6 @@ mod heapless_tests {
     use super::{ExtParts, PicoSessionExt};
     use core::mem::MaybeUninit;
     use core::ptr::NonNull;
-    use wz_session_core::limits::SessionLimits;
     use wz_session_core::policy::SessionPolicy;
     use wz_session_core::WhatAmI;
 
@@ -467,7 +443,6 @@ mod heapless_tests {
     #[test]
     fn a_sessions_state_without_the_advanced_plane_is_made_with_the_heap_full() {
         let mut place = MaybeUninit::<PicoSessionExt>::uninit();
-        let limits = SessionLimits::defaults();
         let made = crate::test_heap::refused(|| {
             // SAFETY: the place is a `PicoSessionExt`'s, aligned for it.
             unsafe {
@@ -477,7 +452,10 @@ mod heapless_tests {
                         mode: WhatAmI::Client,
                         zid: &[0x2d; 16],
                         policy: &SessionPolicy::defaults(),
-                        limits: &limits,
+                        #[cfg(wz_limits_told)]
+                        limits: super::LimitsTold::of(
+                            &wz_session_core::limits::SessionLimits::defaults(),
+                        ),
                         #[cfg(feature = "entity-link-table")]
                         entity_sets: crate::link_table::EntitySets::default(),
                         #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]

@@ -914,7 +914,9 @@ mod in_place_tests {
         assert_eq!(a.0, IngestOutcome::Refused(RefuseReason::PoolExhausted));
         quiescent(&heap, &pooled);
 
-        let timeout = mcu_reassembly_config(&SessionPolicy::defaults()).reassembly_timeout_ms;
+        // The chains began somewhere in the millisecond 0, so their window has passed at the end of
+        // the one it names.
+        let timeout = mcu_reassembly_config(&SessionPolicy::defaults()).reassembly_timeout_ms + 1;
         assert_eq!(heap.sweep(timeout), MCU_REASSEMBLY_SLOTS);
         assert_eq!(pooled.sweep(timeout), MCU_REASSEMBLY_SLOTS);
         quiescent(&heap, &pooled);
@@ -1846,11 +1848,10 @@ mod tests {
         let mut reasm = mcu_reassembly(&SessionPolicy::defaults());
         reasm.ingest(frag(1, 1, b"partial"), MASK, 0, |_| {});
         assert_eq!(reasm.active_chains(), 1);
-        // Before the deadline: nothing reclaimed.
-        assert_eq!(reasm.sweep(499), 0);
+        // The clock at 500 may be less than 500 ms past the fragment.
+        assert_eq!(reasm.sweep(500), 0);
         assert_eq!(reasm.active_chains(), 1);
-        // At/after the 500 ms deadline: the chain is reclaimed.
-        assert_eq!(reasm.sweep(500), 1);
+        assert_eq!(reasm.sweep(501), 1);
         assert_eq!(reasm.active_chains(), 0);
     }
 
@@ -1891,7 +1892,7 @@ mod tests {
             IngestOutcome::Begun
         );
         assert_eq!(
-            router.sweep(window),
+            router.sweep(window + 1),
             1,
             "CONTROL: the best-effort chain ends at the window"
         );

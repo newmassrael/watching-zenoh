@@ -207,6 +207,7 @@
       "owners": ["ci.yml:ci"],
       "readers": [
         "ci.yml:capture-shard",
+        "ci.yml:differential-coop",
         "ci.yml:session-planes",
         "ci.yml:session-observer",
         "nightly.yml:nondefault",
