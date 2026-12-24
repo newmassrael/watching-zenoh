@@ -56,8 +56,8 @@ use wz_capi_pico::closures::{
 use wz_capi_pico::event_log::*;
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK};
 use wz_capi_pico::supervision::*;
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{stated, Reader};
+use wz_host_test_support::fed_input::units;
 
 /// Make a config and drop it once for the process: its first object, which opens the ring.
 fn first_object() {

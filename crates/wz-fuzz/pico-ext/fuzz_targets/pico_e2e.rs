@@ -43,8 +43,8 @@ use wz_capi_pico::e2e_verdict::*;
 use wz_capi_pico::result::{
     ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
 };
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
+use wz_host_test_support::fed_input::units;
 
 /// The senders a receiver bound to its slots is handed, for the keying that binds them.
 static BOUND: [u64; 3] = [0x0007_A100, 0x0007_B200, 0x0C0A_1234];

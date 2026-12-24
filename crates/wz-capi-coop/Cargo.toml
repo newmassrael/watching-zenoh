@@ -1966,12 +1966,15 @@ stamp-received = ["node-clock", "wz-node-time/codec-push"]
 model = ["std", "wz-host-sync/model", "wz-runtime-coop/model"]
 
 [dev-dependencies]
+# The far end's handshake that opens the session `tests/fuzz_coop_read.rs` feeds.
+wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
 # The spans a session opens under `tracing-spans`, read by a test's own subscriber.
 tracing = "0.1.41"
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
 # a face's peer declared it, and what a test's stand-in peer sends.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
-# The seeds the simulated world of the tests runs under (`tests::sim`).
+# The seeds the simulated world of the tests runs under (`tests::sim`), and the clock and the
+# allocation count of a session a test feeds (`tests/fuzz_coop_read.rs`).
 wz-host-test-support = { path = "../wz-host-test-support" }
 # The serial wire of `tests/host_serial.rs`: two pty pairs whose masters the test pumps.
 libc = "0.2"
