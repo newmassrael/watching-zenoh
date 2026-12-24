@@ -5532,12 +5532,15 @@ pub(crate) struct Again {
 #[cfg(all(wz_send_waits, not(wz_one_link)))]
 impl Again {
     /// What a pass made for the faces `faces` alone is handed, standing in no line, as a send
-    /// whose wait is spent stands in none.
-    #[cfg(feature = "link-times")]
+    /// whose wait is spent stands in none, and one that has not begun to wait.
+    #[cfg(any(feature = "link-times", all(feature = "gossip", not(wz_told_at_once))))]
     const fn outside_the_lines(faces: DroppedOn) -> Self {
+        #[cfg(not(any(wz_send_legs, feature = "link-times")))]
+        let _ = faces;
         Self {
+            #[cfg(any(wz_send_legs, feature = "link-times"))]
             faces,
-            #[cfg(wz_plans)]
+            #[cfg(all(feature = "link-times", wz_plans))]
             alone: true,
             #[cfg(wz_behind_waiters)]
             line: Line {
@@ -17200,7 +17203,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The waits for room a publish that finds the session held asks. Compiled where its
-    /// readers are: the tests of a full group's stage over the program's transport, in both forms
+    /// readers are: the tests of a full group's stage, in both forms
     /// of the engine's calls, where a held session waits for room on a group whose driver holds
     /// the frame its socket refused (`tests::group_congested`, under `tx-held-wait` and
     /// `multicast-send-hold`).
@@ -17208,7 +17211,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         feature = "group",
-        feature = "app-transport",
         wz_held_waits,
         feature = "multicast-send-hold"
     ))]
@@ -17219,7 +17221,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How many messages the session put on its groups were dropped for want of room on the group's
     /// link: `None` in a build whose links count none (`transport-stats`). Compiled where its
     /// readers are, as [`Self::rooms`] is.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    #[cfg(all(test, feature = "std", feature = "group"))]
     pub(crate) fn group_congestion_drops(&self) -> Option<usize> {
         #[cfg(feature = "transport-stats")]
         {
@@ -17844,20 +17846,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn link_polls(&self) -> usize {
         self.lock().0.engine.link_polls.get()
-    }
-
-    /// Whether a read of the session waits on its wake now (`direct::RowWake::reader_waits`):
-    /// what a test that has a put meet a waiting read waits for, rather than a time it guesses
-    /// the read takes to reach its wait. Built where that test is (`tests::group`).
-    #[cfg(all(
-        test,
-        feature = "group",
-        feature = "app-transport",
-        feature = "threads",
-        wz_tx_coalesce
-    ))]
-    pub(crate) fn a_read_waits_on_the_wake(&self) -> bool {
-        self.readers_waiting.load(Ordering::Acquire) > 0
     }
 
     /// How often the faces' tables were handed out to a write since the open

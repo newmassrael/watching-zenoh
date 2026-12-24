@@ -941,6 +941,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held.0.engine.router_tick_us = 0;
         held.0.engine.routed_matches = Some(Arc::clone(&role.matches));
         held.0.quiet_replays();
+        // No list the session's gossip owed holds back the sends the router makes from here.
+        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+        let _ = self.note_owing(&mut held.0);
         #[cfg(feature = "liveliness")]
         Self::count_standing_tokens(
             &role,

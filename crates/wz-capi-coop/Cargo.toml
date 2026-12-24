@@ -1973,8 +1973,10 @@ model = ["std", "wz-host-sync/model", "wz-runtime-coop/model"]
 [dev-dependencies]
 # The far end's handshake that opens the session `tests/fuzz_coop_read.rs` feeds.
 wz-session-wire-fixtures = { path = "../wz-session-wire-fixtures" }
-# The spans a session opens under `tracing-spans`, read by a test's own subscriber.
+# The spans a session opens under `tracing-spans`, read by a test's own subscriber, and the span
+# a session is opened in, which its owner's turns run in; the registry gives those their ids.
 tracing = "0.1.41"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 # A peer's declarations, built apart from the session's writer: what a test hands the engine as
 # a face's peer declared it, and what a test's stand-in peer sends.
 wz-session-core-test-support = { path = "../wz-session-core-test-support" }
