@@ -5553,8 +5553,8 @@ enum BarePut {
     Sent(ZResult),
     /// Not sent: no plan stands for it, or none did as it was asked.
     NoPlan,
-    /// Not asked as it is: a put with no payload or one of several pieces, or one of a publisher
-    /// whose writes carry more than their payload.
+    /// Not asked as it is: a put with no payload, or one of a publisher whose writes carry more
+    /// than their payload.
     NotBare,
 }
 
@@ -5572,7 +5572,7 @@ unsafe fn bare_put(
     payload: *mut z_moved_bytes_t,
 ) -> BarePut {
     // SAFETY: the caller's.
-    let Some(run) = unsafe { held_payload(payload) }.and_then(ByteBuf::flat) else {
+    let Some(held) = (unsafe { held_payload(payload) }) else {
         return BarePut::NotBare;
     };
     // SAFETY: the caller's.
@@ -5580,7 +5580,10 @@ unsafe fn bare_put(
         on_plan(publisher, |engine, publisher, facts| {
             // What the publisher carries is read only once no plan of a put of a payload alone
             // stands: one of a publisher whose writes carry more never does.
-            let sent = engine.publish_kept(publisher.id(), run, facts);
+            let sent = match held.flat() {
+                Some(run) => engine.publish_kept(publisher.id(), run, facts),
+                None => put_pieces(engine, publisher.id(), held, facts),
+            };
             Some(sent.ok_or_else(|| {
                 PublisherBits(facts.word().load(Ordering::Relaxed)).fills(SampleKind::Put)
             }))
@@ -5598,6 +5601,18 @@ unsafe fn bare_put(
         Some(Err(true)) => BarePut::NotBare,
         Some(Err(false)) | None => BarePut::NoPlan,
     }
+}
+
+/// [`bare_put`]'s send of a payload of several pieces, each read where it lies.
+// Out of line: the walk of the pieces is no part of the frame a put of one piece goes through.
+#[inline(never)]
+fn put_pieces(
+    engine: &crate::session::EngineHold,
+    filter: wz_capi_port::FilterId,
+    held: &ByteBuf,
+    facts: &FilterFacts,
+) -> Option<Result<usize, FanoutError>> {
+    held.lend_run(|run| engine.publish_kept_own(filter, run, facts, &WriteOwn::NONE))
 }
 
 /// The payload a put moves in, read where the program holds it; `None` for a null place or one that

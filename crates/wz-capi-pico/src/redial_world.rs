@@ -534,8 +534,9 @@ fn moved(bytes: &[u8]) -> z_moved_bytes_t {
 
 /// A publisher's put with no options is sent from the plan its publisher kept once a put of it was
 /// heard, spends its payload, and is heard as one with the default options is, which goes from the
-/// plan too. One with no payload is refused, and sends nothing. Turned red by a bare put that
-/// keeps its payload, is sent twice, or never reaches its plan.
+/// plan too. One of several pieces is sent from the plan at the door as one of one piece is. One
+/// with no payload is refused, and sends nothing. Turned red by a bare put that keeps its payload,
+/// is sent twice, or never reaches its plan, or by one of several pieces left to the family.
 #[test]
 fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
     use crate::pubsub::send_rows::kept;
@@ -621,6 +622,38 @@ fn a_bare_put_of_a_publisher_is_sent_from_its_plan_and_spends_its_payload() {
             sent + 2,
             "the put with the default options, not the one with no payload"
         );
+
+        // The delete leaves its own row as the last the family's body was handed.
+        assert_eq!(
+            crate::pubsub::z_publisher_delete(loaned, core::ptr::null()),
+            Z_OK
+        );
+        let handed = crate::pubsub::send_rows::handed();
+        let mut pieces = moved(b"ab");
+        let mut writer: crate::serde::z_owned_bytes_writer_t = core::mem::zeroed();
+        assert_eq!(crate::serde::z_bytes_writer_empty(&mut writer), Z_OK);
+        let into = crate::serde::z_bytes_writer_loan_mut(&mut writer);
+        for piece in [&mut pieces, &mut moved(b"cd")] {
+            assert_eq!(crate::serde::z_bytes_writer_append(into, piece), Z_OK);
+        }
+        crate::serde::z_bytes_writer_finish(
+            core::ptr::from_mut(&mut writer).cast(),
+            &mut pieces._this,
+        );
+        let held = crate::bytes::bytes_ref(core::ptr::from_ref(&pieces._this).cast());
+        assert_eq!(held.map(|bytes| bytes.pieces()), Some(2), "two pieces");
+        assert_eq!(
+            crate::pubsub::z_publisher_put(loaned, &mut pieces, core::ptr::null()),
+            Z_OK
+        );
+        assert!(pieces._this.handle.is_null(), "the payload is spent");
+        assert_eq!(kept(), sent + 4, "the delete and the pieces from the plan");
+        assert_eq!(
+            crate::pubsub::send_rows::handed(),
+            handed,
+            "the pieces at the door, not by the family's body"
+        );
+        world.turns_until("the pieces", || heard.load(Ordering::SeqCst) == before + 4);
         crate::pubsub::z_publisher_drop(crate::pubsub::z_publisher_move(&mut publisher));
     }
     world.end([dialling, listening]);
