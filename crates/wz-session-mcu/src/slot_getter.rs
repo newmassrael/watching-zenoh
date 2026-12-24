@@ -508,6 +508,10 @@ where
         self.ask_due();
     }
 
+    fn takes_asks(&self) -> bool {
+        self.inner.takes_asks()
+    }
+
     /// Answers the record beside it and asks nothing: the record lies on the receive, and the
     /// request would be written on top of it. A query that is due is left to the next
     /// `AppWake`, which the drive loop raises at the top of its next step.

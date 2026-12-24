@@ -330,7 +330,7 @@ fn answered(failure: Option<Failure>, write: Write, accept: bool) -> (ZResult, u
 /// pico ABI's client opens at `send-without-link = refuse`. The CONTROL is each write on a link
 /// that takes it, answered `Z_OK` and heard by the listening session's subscriber (a get by
 /// nobody, as nothing answers its key). Turned red by a write whose unicast link took nothing
-/// answered as one sent (`leg_outcome` reading a link that is down as one the publish skips, or
+/// answered as one sent (`leg_failure` reading a link that is down as one the publish skips, or
 /// `leg_sent` reading a send its link lost as taken), a get whose request its link lost answered
 /// as one that reached nobody (`face_took`), a flush that answers `Z_OK` whatever its link's
 /// write came to (`SessionLinkActions::flushed`, `batch_door`), or a flush that waits on a link

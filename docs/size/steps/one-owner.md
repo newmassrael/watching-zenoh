@@ -506,7 +506,7 @@ the row names the structure that deletes it. Bytes are api / client / peer.
 | session | 15,337 / 4,166 / 6,851 | 8 rows: 4,480..14,225 / 530..4,975 / 4,480..14,225 | `ONE-session` 10,857 / 3,636 / 2,371 | the engine's `Session` fields beside the core's state and the door's place of the session (unclaimed: engine 12,314 / 4,579 / 5,588, door 7,117 / 3,109 / 4,835) |
 | group (and scout) | 22,954 / 0 / 0 | 13 rows: 25,500..34,345 / 6,300..7,842 / 6,300..7,842 | `ONE-group` 3,432 / 0 / 4,292 | covered by the folded rows; the row's own part is the scout's residual (the scout a read of the group's peer row: unclaimed door 943 / 0 / 938, core 1,040 / 0 / 1,036) |
 | query | 17,850 / 0 / 0 | 14 rows: 9,850..18,350 / 0..0 / 0..0 | `ONE-query` 8,000 / 0 / 0 | the door's order of a get and its copies of a query and the engine's get (unclaimed: engine 10,493, door 8,024, core 9,664) |
-| subscriber | 5,250 / 1,683 / 3,099 | 0 rows: 0..0 / 0..0 / 0..0 | `ONE-sub` 5,250 / 1,683 / 3,099 | the hand-out's three walks one walk of the relation (unclaimed: core 5,094 / 1,954 / 2,541, door 2,222 / 1,826 / 2,120, engine 561 / 1,249 / 1,303) |
+| subscriber | 5,250 / 1,683 / 3,099 | 0 rows: 0..0 / 0..0 / 0..0 | `ONE-sub` withdrawn | none: the hand-out is one walk already, and the gap is other entities' bodies and the features the image builds (6.2) |
 | interest | 8,485 / 0 / 0 | 1 rows: 0..0 / 0..0 / 0..0 | `ONE-interest` 8,485 / 0 / 0 | the engine's replay and told view beside the core's told column (unclaimed: engine 8,078, core 4,488) |
 
 Three entities are not ONE rows; their rows stay with their lanes, and what those leave is named
@@ -574,7 +574,7 @@ needed are gone. No step leaves an old holder beside the new one at its completi
 | 4 | `ONE-group` | group | 11,489 / 0 / 0 | 3,432 to 4,292 | `G0-L`, `G0-L2`, `G0-L3`, `G0-f`, `G0-g`, `G0-lt`, `G0-o`, `G0-r`, `G0-s1`, `G0-s1b`, `G0-s2`, `G0-s3`, `OL-6c` |
 | 5 | `ONE-session` | session | 12,414 / 5,468 / 8,302 | 2,371 to 10,857 | `OI-7`, `OI-8`, `OI-R2`, `PF-2`, `PF-4`, `cfg-L1`, `close-P1`, `irb-R2` |
 | 6 | `ONE-query` | query | 22,105 / 0 / 0 | 8,000 | `AX-2b`, `AX-7`, `F5-1r`, `F5-2g`, `F5-2r`, `F5-2t`, `F5-4`, `F5-6`, `F5-7`, `F5-8`, `GO-3`, `S4-query`, `qa-Q5a`, `qa-Q5b` |
-| 7 | `ONE-sub` | subscriber | 6,508 / 4,451 / 5,141 | 1,683 to 5,250 |  |
+| 7 | `ONE-sub` | subscriber | 2,610 / 1,520 / 1,574 | withdrawn |  |
 | 8 | `ONE-interest` | interest | 9,099 / 2,951 / 3,250 | 8,485 | `S4-liveliness` |
 
 The codec (+18,583) is not an entity: it is the rule that the wire is read and written in place,
@@ -595,7 +595,31 @@ folded rows' low estimates leave of the gap (5.2).
 - `ONE-session`: `Session::assemble`, `place_session`, `Session::close`, `PicoSessionHandle`, `EngineState`: 12,414 / 5,468 / 8,302 B linked today (api / client / peer).
 - `ONE-group`: `StepReads::take`, `Session::group_life`, `DirectSink::retract_member`, `MulticastDispatcher::meet_join_seated`, `Session::next_group_member`, `GroupNotes::tell_member`: 11,489 / 0 / 0 B linked today (api / client / peer).
 - `ONE-query`: `Session::get_on`, `order_get`, `Session::hand_reply`, `send_reply`, `Session::retire_gets_by`, `Session::reply_query`, `z_owned_query_t::keep_copy`, `Session::run_peer_queryable`, `SessionTables::take_get`, `DirectSink::request`, `SessionTables::settle_leg`: 22,105 / 0 / 0 B linked today (api / client / peer).
-- `ONE-sub`: `Session::hand_lent_push_held`, `read_control_in_place`, `SampleParts::write_kept`, `SubscriberPlace::write_listener`: 6,508 / 4,451 / 5,141 B linked today (api / client / peer).
+- `ONE-sub`: withdrawn. Read line by line against zenoh-pico's
+  (`vendor/zenoh-pico/src/session/subscription.c` @ `z_result_t _z_trigger_subscriptions_impl(`),
+  the hand-out of the four judged images is one walk already: the key resolved and the rows
+  reached pinned under the lock into a room on the stack (`Session::pin_walk`), where zenoh-pico
+  takes a counted list on the heap; the lock let go and each subscriber called
+  (`Session::call_pinned`) with the one sample lent where its frame lies, where zenoh-pico moves
+  the decoded body into a sample and copies it for every subscriber but the last. No image builds
+  the hand-out apart from the lock or the runs (`wz_pushes_apart`, `wz_push_runs`), and the C
+  library lends only (`rx-lent-only`), so no owned projection is built either.
+  `docs/size/steps/deliver-one-hand-out.md` reads the same. Three of the four bodies the row
+  named are other entities' work: `read_control_in_place` (2,163 / 1,336 / 1,972) reads the
+  control messages of a link, no sample (`ONE-link`); `SubscriberPlace::write_listener`
+  (556 / 489 / 489) is the declaration's one write, under zenoh-pico's already (`ONE-decl`);
+  `SampleParts::write_kept` (1,179 / 1,106 / 1,106) is the kept copy of a sample, the value's
+  (`ONE-value-1` closed it). With those, `push_face` and `string_array_push` taken out, the
+  subscriber reads 7,043 / 4,245 / 4,792 against 5,041 / 4,633 / 4,633: the client under its
+  target, the peer 159 over. The api image's over is what its build adds:
+  the deliveries' bodies of a build with threads (774 B) are kept by `deliver-one-hand-out.md`
+  3.4, and `Session::hand_lent_push_held` reads 2,046 B against the client's 1,621 (explain
+  lines of 2026-12-21): the payload's share of its receive buffer where the count is atomic
+  (`multi-thread`, +173), the source info and the echo of the session's own sample
+  (`unstable-api`, +216), the Put and Del a Request carries (+98), the frame those add (+108),
+  less what the client inlines that the api image calls (-322), and the key's and the plan's
+  lines (+152). zenoh-pico does each of that work in bodies of its own (the payload slice's count,
+  `_z_source_info_decode`, the Request's Put in `src/session/rx.c`), so none is a body to delete.
 - `ONE-interest`: `Telling::read_row`, `tell_rows`, `send_change`, `Replays::transfer`, `retracted`, `write_end`: 9,099 / 2,951 / 3,250 B linked today (api / client / peer) (the api image only: the client and the peer are
   under zenoh-pico's interest bytes already).
 - `ONE-value-1`: `Moved`, `Flat`, `read_moved_bytes`, `Moved::joined_for_send` (259 / 259 / 259 B). The

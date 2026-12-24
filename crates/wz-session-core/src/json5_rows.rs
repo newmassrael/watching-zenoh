@@ -27,6 +27,16 @@ impl From<Json5Error> for Refused {
     }
 }
 
+/// Past the trivia where the next byte may begin some, and nothing done where it begins a token:
+/// what a walk asks for between two tokens, most of which touch.
+#[inline]
+fn next_token(lex: &mut Lexer<'_>) -> Result<(), Refused> {
+    match lex.peek() {
+        Some(b' ' | b'\t' | b'\r' | b'\n' | b'/') => Ok(lex.skip_trivia()?),
+        _ => Ok(()),
+    }
+}
+
 /// The first reading of a member: a second one is refused.
 pub fn first(seen: &mut bool) -> Result<(), Refused> {
     if core::mem::replace(seen, true) {
@@ -47,7 +57,7 @@ pub fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 
 /// The name of the next member of an open object, past its `:`, or `None` past the object's `}`.
 pub fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused> {
-    lex.next_token()?;
+    next_token(lex)?;
     match lex.peek() {
         Some(b'}') => {
             lex.bump();
@@ -57,8 +67,12 @@ pub fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refu
         _ => {}
     }
     let name = lex.member_name()?;
-    lex.consume_next(b':', ": after a member name")?;
-    lex.next_token()?;
+    // A `:` begins no trivia, so only another byte is asked whether it does.
+    if lex.peek() != Some(b':') {
+        lex.skip_trivia()?;
+    }
+    lex.consume(b':', ": after a member name")?;
+    next_token(lex)?;
     Ok(Some(name))
 }
 
@@ -78,7 +92,7 @@ pub fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
 
 /// Whether an open list has another element, `false` past its `]`.
 pub fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
-    lex.next_token()?;
+    next_token(lex)?;
     match lex.peek() {
         Some(b']') => {
             lex.bump();
@@ -95,7 +109,7 @@ pub fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 }
 
 fn after(lex: &mut Lexer<'_>, close: u8) -> Result<(), Refused> {
-    lex.next_token()?;
+    next_token(lex)?;
     match lex.peek() {
         Some(b',') => {
             lex.bump();

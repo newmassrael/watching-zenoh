@@ -16664,18 +16664,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub fn note_requests(&self, event: &crate::driver_loop::IterationEvent<'_, '_>) {
         if let crate::driver_loop::IterationEvent::InPlace(record) = event {
-            if let Some(request) = record.request() {
-                let (id, suffix, sender_mapping) =
-                    crate::wireexpr_resolve::id_suffix_and_space_viewed(&request.keyexpr.body);
+            if let Some((rid, key)) = record.request_key() {
                 self.with_facts(|facts| {
                     let from_router = facts.handshake.peer_whatami == Some(0);
-                    facts.link_keys.note_request(
-                        request.rid,
-                        id,
-                        suffix,
-                        sender_mapping,
-                        from_router,
-                    )
+                    facts
+                        .link_keys
+                        .note_request(rid, key.id, key.suffix, key.senders, from_router)
                 });
             }
         }

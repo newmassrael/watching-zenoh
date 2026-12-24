@@ -1,0 +1,11 @@
+title = "step 1 of 5: a stream row's queue as two places, one lent to the program's stack while the session reads the other"
+design = "docs/size/steps/link-reads-into-the-place.md"
+section = "5"
+status = "branch"
+branch = "ao-lend-1224"
+change = "I81d000230b67c4b331ddf4d302cc469471afdb27"
+families = []
+cases = ["*"]
+owner = "ao-1222"
+estimate = [0, 0]
+deletes = ["a stream's use of RxRing (push, take_into, grow_for), in a build with the capability"]
