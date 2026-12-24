@@ -83,6 +83,17 @@ impl wz_capi_port::EngineCallbacks for PicoCallbacks {
     // A build with no connectivity listener watches its faces through sinks alone.
     #[cfg(not(feature = "connectivity"))]
     type FaceListeners = ();
+
+    #[cfg(feature = "replay-cache")]
+    fn run_after(after: wz_capi_port::AfterRun) {
+        let mut after = Some(after);
+        // A C function: nothing unwinds out of it into this frame.
+        crate::ffi::InCallback::run(|| {
+            if let Some(after) = after.take() {
+                after.run();
+            }
+        });
+    }
 }
 
 /// A subscriber's callback as the engine's row holds it. A C program's closure is the one form of

@@ -4720,31 +4720,56 @@ mod lent_handshake {
         assert_eq!(again[2], sent[1], "as the very bytes that went out");
     }
 
-    /// The lend-only Close is handed to its link as its two bytes, header and reason, which the
-    /// link keeps as its last write: it asks no slot, so a link whose slot is too short for it
-    /// still takes it, and nothing is refused. Turned red by a Close written into a lent slot
-    /// (`send_control_lent`), which the short slot refuses.
+    /// Whether the build writes a link's Close in its ring's record, as every frame of it is
+    /// (`TxRoute::send_unframed`), and not as bytes the link takes as its last write.
+    #[cfg(feature = "codec-close")]
+    const CLOSE_IN_RECORD: bool = cfg!(all(
+        wz_ring_place,
+        not(feature = "fragment-pacing"),
+        not(feature = "carries-close-tells-peers")
+    ));
+
+    /// The slots a Close asks its link for: one of its two bytes where it is written in the
+    /// ring's record, and none where the link takes its bytes.
+    #[cfg(feature = "codec-close")]
+    fn asks_of_a_close() -> &'static [usize] {
+        if CLOSE_IN_RECORD {
+            &[2]
+        } else {
+            &[]
+        }
+    }
+
+    /// The lend-only Close leaves as its two bytes, header and reason, by the door its build
+    /// writes a link's own messages by ([`CLOSE_IN_RECORD`]). A link whose slot is too short for it
+    /// still takes the bytes handed to it, and is sent nothing where the Close is written in the
+    /// slot. Turned red by a Close that takes the other door of the two.
     #[cfg(feature = "codec-close")]
     #[test]
-    fn a_lent_close_carries_its_reason_and_asks_no_slot() {
+    fn a_lent_close_carries_its_reason_by_its_builds_door() {
         for width in [512, 1] {
             let link = LendingLink::of_width(width);
             let (actions, _binding) = opener(&link);
             actions.write_close_on_this_link(0x02);
+            assert_eq!(
+                *link.asked.lock().expect("the asks"),
+                asks_of_a_close(),
+                "slot of {width}"
+            );
+            assert_eq!(actions.tx_refusals().no_slot, 0);
             let sent = link.sent.lock().expect("the sends");
+            if CLOSE_IN_RECORD && width < 2 {
+                assert!(sent.is_empty(), "a record too short is sent with nothing");
+                continue;
+            }
             assert_eq!(sent.len(), 1, "slot of {width}");
             assert_eq!(sent[0][0] & 0x1F, wz_codecs::wire_const::T_MID_CLOSE);
             assert_eq!(&sent[0][1..], &[0x02], "the reason, and nothing after it");
-            assert!(
-                link.asked.lock().expect("the asks").is_empty(),
-                "no slot asked"
-            );
-            assert_eq!(actions.tx_refusals().no_slot, 0);
         }
     }
 
     /// A lend-only session taken down at once (`close_for_capacity`) tells the peer why, as every
-    /// profile does: the Close's two bytes go to the link as its last write, no slot asked.
+    /// profile does: the Close's two bytes leave by the door of its build ([`CLOSE_IN_RECORD`]).
     /// Turned red by a lend-only build that sends no Close there.
     #[cfg(all(feature = "codec-close", feature = "transport-keepalive"))]
     #[test]
@@ -4760,10 +4785,7 @@ mod lent_handshake {
             &[crate::close_reason::CloseReason::Unresponsive as u8],
             "the reason the node gives a session it cannot serve"
         );
-        assert!(
-            link.asked.lock().expect("the asks").is_empty(),
-            "no slot asked"
-        );
+        assert_eq!(*link.asked.lock().expect("the asks"), asks_of_a_close());
     }
 }
 
@@ -4996,10 +5018,10 @@ mod lent_frame_refusal {
 
     /// A put written from the head its publisher's plain way made leaves as the frame its parts
     /// make, for a QoS byte that rides and the one that does not, and its parts' writer does not
-    /// run; a head that does not name the key (another declaration) is not written, so the frame
-    /// is still the key's own, written from its parts. Turned red by a head written for a key it
-    /// does not name, by a head whose bytes differ from the writer's, or by a head the send is
-    /// handed and does not write.
+    /// run but for a put shorter than the head's word; a head that does not name the key (another
+    /// declaration) is not written, so the frame is still the key's own, written from its parts.
+    /// Turned red by a head written for a key it does not name, by a head whose bytes differ from
+    /// the writer's, or by a head the send is handed and does not write.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_put_written_from_its_head_is_the_frame_its_parts_make() {
@@ -5014,23 +5036,29 @@ mod lent_frame_refusal {
             crate::named_key::Prefix::of(id, "home/head"),
         )
         .expect("a key under its declaration");
+        // A put shorter than its head's word is the direct writer's, and a longer one its head's
+        // one run: each payload with how often that writer runs.
+        const PAYLOADS: [(&[u8], usize); 2] = [(b"v", 1), (b"a payload", 0)];
         let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
-        for qos in [
+        for (qos, (payload, direct)) in [
             crate::sample::QosLevel::DEFAULT,
             crate::sample::QosLevel::from_raw(0x1a),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|qos| PAYLOADS.map(|of| (qos, of)))
+        {
             let meta = crate::metadata::PushMetadata {
                 qos: Some(qos),
                 ..Default::default()
             };
             let with_head = |head| super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(b"v"),
+                value: crate::byte_run::RunRef::of(payload),
                 meta: &meta,
                 head,
             };
             let parts =
-                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+                one_frame(&|actions| actions.send_plain_put_qos(key, payload, Some(qos), send));
             let own = crate::lent_push::PutHead::new(7, qos).expect("a declared id");
             assert!(with_head(Some(own)).takes_head(key), "qos {:#04x}", qos.raw);
             let before = runs();
@@ -5045,7 +5073,12 @@ mod lent_frame_refusal {
                 "the head of the key, qos {:#04x}",
                 qos.raw
             );
-            assert_eq!(runs(), before, "the head is written, not the parts");
+            assert_eq!(
+                runs() - before,
+                direct,
+                "the head's writer, {} payload bytes",
+                payload.len()
+            );
             let other = crate::lent_push::PutHead::new(8, qos).expect("a declared id");
             assert!(
                 !with_head(Some(other)).takes_head(key),
@@ -5128,9 +5161,9 @@ mod lent_frame_refusal {
     }
 
     /// A Put sent from the head its link kept leaves as the frame its parts make, for a QoS byte
-    /// that rides and the one that does not, and its parts' writer does not run. Turned red by a
-    /// kept send whose tail writes another byte than the one send of its parts, or one that
-    /// writes the parts.
+    /// that rides and the one that does not, and its parts' writer does not run but for a put
+    /// shorter than the head's word. Turned red by a kept send whose tail writes another byte than
+    /// the one send of its parts, or one that writes the parts.
     #[cfg(feature = "storage-profile")]
     #[test]
     fn a_kept_put_is_the_frame_its_parts_make() {
@@ -5146,23 +5179,29 @@ mod lent_frame_refusal {
             crate::named_key::Prefix::of(id, "home/head"),
         )
         .expect("a key under its declaration");
+        // A put shorter than its head's word is the direct writer's, and a longer one its head's
+        // one run: each payload with how often that writer runs.
+        const PAYLOADS: [(&[u8], usize); 2] = [(b"v", 1), (b"a payload", 0)];
         let runs = || crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get);
-        for qos in [
+        for (qos, (payload, direct)) in [
             crate::sample::QosLevel::DEFAULT,
             crate::sample::QosLevel::from_raw(0x1a),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|qos| PAYLOADS.map(|of| (qos, of)))
+        {
             let meta = crate::metadata::PushMetadata {
                 qos: Some(qos),
                 ..Default::default()
             };
             let parts = super::super::PushParts {
                 kind: crate::sample::SampleKind::Put,
-                value: crate::byte_run::RunRef::of(b"v"),
+                value: crate::byte_run::RunRef::of(payload),
                 meta: &meta,
                 head: crate::lent_push::PutHead::new(7, qos),
             };
             let plain =
-                one_frame(&|actions| actions.send_plain_put_qos(key, b"v", Some(qos), send));
+                one_frame(&|actions| actions.send_plain_put_qos(key, payload, Some(qos), send));
             let before = runs();
             assert_eq!(
                 one_frame(&|actions| {
@@ -5171,7 +5210,7 @@ mod lent_frame_refusal {
                         .send_kept(
                             key,
                             &kept,
-                            crate::byte_run::RunRef::of(b"v"),
+                            crate::byte_run::RunRef::of(payload),
                             send,
                             PushAsk::Send(EgressAsk::Admission),
                         )
@@ -5181,7 +5220,12 @@ mod lent_frame_refusal {
                 "qos {:#04x}",
                 qos.raw
             );
-            assert_eq!(runs(), before, "the kept head is written, not the parts");
+            assert_eq!(
+                runs() - before,
+                direct,
+                "the head's writer, {} payload bytes",
+                payload.len()
+            );
         }
     }
 
@@ -5271,6 +5315,65 @@ mod lent_frame_refusal {
             }
             assert_eq!(frames(windowed, &headed), parts, "in a window {windowed}");
         }
+    }
+
+    /// Puts too long to share a batch are each laid once in a stream of them: the batch a put does
+    /// not fit is told so by the put's length, and the put is laid in the next one. Turned red by a
+    /// full batch that lays the put out to find it does not fit, which leaves the same frames.
+    #[cfg(all(feature = "transport-batching", not(feature = "transport-stats")))]
+    #[test]
+    fn a_stream_of_long_puts_lays_each_of_them_once() {
+        let id = crate::wire_key::MappedId::new(7).expect("not zero");
+        let key = crate::named_key::NamedKey::under(
+            "home/head",
+            crate::named_key::Prefix::of(id, "home/head"),
+        )
+        .expect("a key under its declaration");
+        let meta = crate::metadata::PushMetadata::default();
+        let link = DryLink::of_width(4096, true);
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        actions.enter_established();
+        let laid = || {
+            (
+                crate::lent_push::HEAD_RUNS.with(core::cell::Cell::get),
+                crate::lent_push::WRITER_RUNS.with(core::cell::Cell::get),
+            )
+        };
+        const PUTS: usize = 8;
+        // Within the batch `params` negotiates, which would leave a longer put in fragments, and
+        // past what a batch holding another of it has left.
+        const LONG: &[u8] = &[0x5a; 900];
+        let before = laid();
+        actions.batch_start().expect("a window");
+        for _ in 0..PUTS {
+            let parts = super::super::PushParts {
+                kind: crate::sample::SampleKind::Put,
+                value: crate::byte_run::RunRef::of(LONG),
+                meta: &meta,
+                head: crate::lent_push::PutHead::new(7, crate::sample::QosLevel::DEFAULT),
+            };
+            assert!(parts.takes_head(key), "written from its head");
+            assert_eq!(
+                actions.send_push_qos(
+                    key,
+                    parts,
+                    super::super::SendAs {
+                        reliable: true,
+                        express: false,
+                        priority: Priority::DEFAULT,
+                    },
+                    crate::session_actions::EgressAsk::Admission
+                ),
+                Some(Ok(()))
+            );
+        }
+        actions.batch_stop().expect("the window's end");
+        let frames = link.sent.lock().expect("the sends").len();
+        assert_eq!(frames, PUTS, "CONTROL: no two puts share a batch");
+        assert_eq!(laid(), (before.0 + PUTS, before.1), "{frames} frames");
     }
 
     /// A head whose QoS byte is not the put's is not written: the put leaves with its own QoS, as
@@ -6223,31 +6326,6 @@ mod chain_cut_without_a_stop_fragment {
         let (handed, paths) = read(&whole, false);
         assert!(handed.is_empty(), "nothing is read with no stage lent");
         assert!(paths.iter().all(|path| *path == DatagramPath::RouterHeld));
-    }
-
-    /// A chain past the reassembly cap leaves nothing, and the number the message's frame took
-    /// is given back: the cap is asked once the first fragment's write has measured the message,
-    /// before that fragment leaves. Turned red by the cap taken out of the chain (the chain
-    /// leaves), or by a number minted for the first fragment before the cap is asked (the next
-    /// frame on SN 1).
-    #[test]
-    fn a_chain_past_the_reassembly_cap_leaves_nothing_and_gives_its_number_back() {
-        let link = CuttingLink::new(usize::MAX, usize::MAX);
-        let actions = session(&link);
-        let long = chain_len(&actions);
-        actions.set_max_reassembly_bytes(long / 2);
-        assert_eq!(
-            put(&actions, long),
-            Some(Err(SendWireError::ExceedsReassemblyCap))
-        );
-        assert_eq!(link.held(), 0, "nothing of the chain left");
-        assert_eq!(put(&actions, 1), Some(Ok(())));
-        let sent = link.sent.lock().expect("the sends");
-        assert_eq!(sent.len(), 1, "only the next put reached the link");
-        assert_eq!(
-            sent[0][1], 0,
-            "the next frame carries the number the chain gave back"
-        );
     }
 }
 
@@ -10358,6 +10436,117 @@ mod link_stamps {
         assert_eq!(written(), before + 2);
     }
 
+    /// The ticks end at whole intervals from the establishment however late each is judged, as the
+    /// peer's lease ends at whole windows from it: judged a millisecond late every time, the ticks
+    /// of two lease windows still end inside them. A judge a whole tick late begins the next where
+    /// it stands, so no tick is owed for the silence it slept through. Turned red by a tick that
+    /// begins where its judge came to it (`drive::take_keepalive_due` ending it at `now_ms`), whose
+    /// lateness adds up until the lease ends first.
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn keepalive_ticks_judged_late_end_at_whole_intervals_still() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        let (actions, _link, interval) = keeping_alive();
+        let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+        let deadline = || crate::drive::keepalive_wake_deadline(&*actions);
+        let lease = actions.adopted_lease_ms();
+        let ticks = 2 * lease / interval;
+        for tick in 1..=ticks {
+            assert_eq!(deadline(), Some(tick * interval), "tick {tick}");
+            assert_eq!(check(tick * interval + 1), K::Emitted, "tick {tick}");
+        }
+        assert!(
+            ticks * interval <= 2 * lease,
+            "CONTROL: the last of them ends inside the second window"
+        );
+        let slept = (ticks + 3) * interval + 1;
+        assert_eq!(check(slept), K::Emitted, "one for the ticks slept through");
+        assert_eq!(
+            deadline(),
+            Some(slept + interval),
+            "and the next from there"
+        );
+    }
+
+    /// Every lease window of a silent link holds as many KeepAlives as its lease is divided by,
+    /// however late in a tick the judge comes, over leases of several lengths and divisions: a
+    /// judge's lateness moves its own KeepAlive and none after it. The windows are counted from the
+    /// establishment, each up to its end, as the peer's `once-a-lease` counts them; the first, which
+    /// holds the opening tick's KeepAlive before it, is not counted. Judged a whole tick late each
+    /// time, every other tick is slept through, and a window still holds one. Turned red by a tick
+    /// that begins where its judge came to it (`drive::take_keepalive_due`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn a_lease_window_holds_its_keepalives_however_late_each_tick_is_judged() {
+        use crate::lease::KeepAliveCheckOutcome as K;
+        use crate::session_init_params::{KeepAliveConf, LeaseBasis};
+        const WINDOWS: u64 = 12;
+        for per_lease in [3u8, 4] {
+            for lease in [100u64, 1_000, 10_000, 10_001, 30_000] {
+                let link = alloc::sync::Arc::new(super::CountingLink::default());
+                #[cfg(wz_ring_place)]
+                link.lends.store(true, core::sync::atomic::Ordering::SeqCst);
+                let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> =
+                    link.clone();
+                let mut params = super::params();
+                params.lease_ms = lease;
+                params.keep_alive = KeepAliveConf {
+                    per_lease: per_lease.into(),
+                    basis: LeaseBasis::Own,
+                };
+                let interval = lease / u64::from(per_lease);
+                for late in (0..interval)
+                    .step_by((interval / 40).max(1) as usize)
+                    .chain([interval - 1, interval])
+                {
+                    let actions = super::SessionLinkActions::<
+                        super::PlainRuntime,
+                        super::StillClock,
+                    >::new_generic(
+                        sink.clone(), params.clone(), super::StillClock
+                    )
+                    .expect("the heap has room");
+                    actions.enter_established();
+                    actions.link.arm_keepalive();
+                    let check = |now_ms| crate::drive::check_keepalive_deadline(&*actions, now_ms);
+                    assert_eq!(actions.keepalive_interval_ms(), interval, "CONTROL");
+                    assert_eq!(check(late), K::Emitted, "the opening tick");
+                    assert_eq!(
+                        crate::drive::keepalive_wake_deadline(&*actions),
+                        Some(if late < interval {
+                            interval
+                        } else {
+                            late + interval
+                        }),
+                        "the tick after the opening one begins at the establishment, or at a \
+                         judge a whole tick late"
+                    );
+                    let mut held = [0u64; WINDOWS as usize];
+                    loop {
+                        let due = crate::drive::keepalive_wake_deadline(&*actions)
+                            .expect("the worker runs");
+                        let now = due + late;
+                        let window = (now - 1) / lease;
+                        if window >= WINDOWS {
+                            break;
+                        }
+                        assert_eq!(check(now), K::Emitted, "the line is silent");
+                        held[window as usize] += 1;
+                    }
+                    let least = if late < interval {
+                        u64::from(per_lease)
+                    } else {
+                        1
+                    };
+                    assert!(
+                        held[1..].iter().all(|&held| held >= least),
+                        "lease {lease} by {per_lease}, judged {late} ms late: {held:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A frame the session sent once established, before its opening tick was judged, is speech
     /// in that tick: no KeepAlive goes with it, as the frame reset the peer's lease. Turned red by
     /// an opening tick that sends whatever the line said in it.
@@ -10397,7 +10586,7 @@ mod link_stamps {
         assert_eq!(
             actions.link.stamps().keepalive_tick_at,
             Some(interval),
-            "the next tick starts at the check"
+            "the next tick starts where it ended"
         );
         assert_eq!(
             check(2 * interval - 1),
@@ -10984,27 +11173,15 @@ mod keep_alive_pace {
         (actions, link, interval)
     }
 
-    /// A clock that reads one instant, for a send the test stamps at it.
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    struct SentAt(u64);
-
-    #[cfg(feature = "carries-keep-alive-after-send")]
-    impl crate::transport_tx::SendClock for SentAt {
-        fn now_ms(&self) -> u64 {
-            self.0
-        }
-    }
-
     /// A frame handed to the bundle's link by the session's route, its clock read as `at`.
     #[cfg(feature = "carries-keep-alive-after-send")]
     fn send_at(
         actions: &super::SessionLinkActions<super::PlainRuntime, super::StillClock>,
         at: u64,
     ) {
-        let clock = SentAt(at);
         let mut route = actions.route();
         if route.clock.is_some() {
-            route.clock = Some(&clock);
+            route.clock = Some(crate::transport_tx::SendClock::over(&at, |at| *at));
         }
         super::hand_frame(
             &route,
@@ -12998,7 +13175,6 @@ mod group_tx_tests {
         GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         }
@@ -13015,7 +13191,7 @@ mod group_tx_tests {
     /// A group's limits are read off its parameters: the frame budget its batch leaves past the
     /// compression header, the ring its resolution names, its conduits and its compression, and
     /// no bound on a chain. Turned red by a field of
-    /// `GroupTxLimits::of_group` read off another parameter, or by a bound set on a chain.
+    /// `GroupTxLimits::of_group` read off another parameter.
     #[test]
     fn a_groups_limits_are_read_off_its_parameters() {
         let params = crate::multicast_params::MulticastParams {
@@ -13040,7 +13216,6 @@ mod group_tx_tests {
             "the batch less the compression header"
         );
         assert_eq!(limits.sn_mask, crate::sn::mask_from_res(0x01));
-        assert_eq!(limits.max_reassembly_bytes, usize::MAX);
         assert!(limits.qos, "the group runs a conduit per priority");
         assert!(limits.compresses, "the group compresses its batches");
     }
@@ -16576,7 +16751,6 @@ mod link_place {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };
@@ -18159,7 +18333,6 @@ mod sent_whole_lend {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };
@@ -18386,7 +18559,6 @@ mod ring_lend {
         let limits = GroupTxLimits {
             frame_budget: 1024,
             sn_mask: crate::sn::mask_from_res(2),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         };

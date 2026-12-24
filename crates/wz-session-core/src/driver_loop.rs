@@ -225,18 +225,18 @@ pub enum DriverLoopOutcome {
     /// and its acceptor on an unknown cookie.
     HandshakeStrayRejected,
     /// The same message under `handshake-stray-message = ignore` (or `ignore-and-replay`, for a
-    /// message that repeats no answered step), or an InitAck wider than the offer, which `fail`
-    /// answers by its own name: dropped before it is admitted or merged, and the step goes on
-    /// waiting for its own message under the deadline it had. An open session under either value
-    /// drops a late handshake message by this name too.
+    /// message that repeats no answered step, or an Init other than the one answered), or an
+    /// InitAck wider than the offer, which `fail` answers by its own name: dropped before it is
+    /// admitted or merged, and the step goes on waiting for its own message under the deadline it
+    /// had. An open session under either value drops a late handshake message by this name too.
     HandshakeStrayIgnored,
     /// Under `handshake-stray-message = ignore-and-replay`, the peer repeated the step this
     /// side's last establishment answer answered, and the held answer went out again as it was
     /// first sent; the step goes on waiting under the deadline it had.
     HandshakeStrayReplayed,
-    /// The same repeat, with no answer held to send again (it was longer than the
-    /// `HELD_ANSWER_MAX` a `session-slot` build holds, or the link took no slot for it): the
-    /// message is dropped as under `ignore`, and this names that the replay did not happen.
+    /// The same repeat, with no answer held to send again (it, or the Init it answers, was longer
+    /// than the `HELD_ANSWER_MAX` a `session-slot` build holds, or the link took no slot for it):
+    /// the message is dropped as under `ignore`, and this names that the replay did not happen.
     HandshakeStrayNotReplayed,
     /// An Init carried this node's own zid, so the link would join the node to itself: the
     /// dispatcher has injected `FramingError`, and the session closes with `CloseReason::Invalid`

@@ -226,7 +226,7 @@ pub trait OwnMappingSpace {
     fn append_own_mapping(
         &self,
         id: crate::wire_id::ExprId,
-        out: &mut dyn KeyexprOut,
+        out: &mut KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         let literal = self.resolve_own_mapping(id)?;
         Some(out.push_str(&literal))
@@ -238,7 +238,7 @@ pub trait OwnMappingSpace {
     fn append_own_mapping(
         &self,
         id: crate::wire_id::ExprId,
-        out: &mut dyn KeyexprOut,
+        out: &mut KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>>;
 }
 
@@ -253,7 +253,7 @@ impl OwnMappingSpace for HashMap<crate::wire_id::ExprId, String> {
     fn append_own_mapping(
         &self,
         id: crate::wire_id::ExprId,
-        out: &mut dyn KeyexprOut,
+        out: &mut KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         self.get(&id).map(|literal| out.push_str(literal))
     }
@@ -501,7 +501,7 @@ impl<'a, Key: KeyBacking, Len: crate::bounded::KeyLength, Rows: crate::slot_map:
     fn append(
         &self,
         id: crate::wire_id::ExprId,
-        out: &mut dyn KeyexprOut,
+        out: &mut KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         match *self {
             Self::Handle(own) => own.append_own_mapping(id, out),
@@ -535,7 +535,7 @@ impl<P: Storage> OwnMappingSpace for OwnSpace<'_, P> {
     fn append_own_mapping(
         &self,
         id: crate::wire_id::ExprId,
-        out: &mut dyn KeyexprOut,
+        out: &mut KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         self.0.append(id, out)
     }
@@ -752,7 +752,7 @@ impl<P: Storage> OwnMappingSpace for PeerSpaceView<'_, P> {
     fn append_own_mapping(
         &self,
         id: crate::wire_id::ExprId,
-        out: &mut dyn KeyexprOut,
+        out: &mut KeyexprOut<'_>,
     ) -> Option<Result<(), crate::bounded::CapacityFull<()>>> {
         self.get(&id).map(|literal| out.push_str(literal))
     }
@@ -1086,28 +1086,100 @@ pub const KEYEXPR_BUF_IS_FIXED: bool =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyexprPastBound;
 
-/// Where a keyexpr is composed: a [`KeyexprBuf`] of whichever storage policy holds it, in the
-/// delivering call's frame or in a row of a table or a session ([`ComposeRoom`]). The resolvers
-/// write through it, so one resolver serves every buffer, and a buffer whose capacity is fixed
-/// refuses a key past it ([`KeyexprPastBound`]).
-pub trait KeyexprOut {
-    /// Append `text`; refused, the buffer left as it was, where it does not fit.
-    fn push_str(&mut self, text: &str) -> Result<(), crate::bounded::CapacityFull<()>>;
-    /// Empty the buffer.
-    fn clear(&mut self);
-    /// What the buffer holds.
-    fn as_str(&self) -> &str;
+/// Where a keyexpr is composed: a buffer in the delivering call's frame, or a row of a table or a
+/// session ([`ComposeRoom`]). The resolvers write through it, so one resolver serves every buffer,
+/// and a buffer whose capacity is fixed refuses a key past it ([`KeyexprPastBound`]).
+pub enum KeyexprOut<'k> {
+    /// A buffer that grows, where the build's [`KeyexprBuf`] is one.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "bounded-heapless"),
+        not(feature = "session-fixed-storage")
+    ))]
+    Buf(&'k mut KeyexprBuf),
+    /// A row of the static policy.
+    Row(&'k mut KeyexprRow),
+    /// No row: every key is refused.
+    #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+    Refuses,
 }
 
-impl<P: Storage> KeyexprOut for BoundedString<{ caps::MAX_KEYEXPR_BYTES }, P> {
-    fn push_str(&mut self, text: &str) -> Result<(), crate::bounded::CapacityFull<()>> {
-        BoundedString::push_str(self, text)
+impl<'k> KeyexprOut<'k> {
+    /// Append `text`; refused, the buffer left as it was, where it does not fit.
+    pub fn push_str(&mut self, text: &str) -> Result<(), crate::bounded::CapacityFull<()>> {
+        match self {
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "bounded-heapless"),
+                not(feature = "session-fixed-storage")
+            ))]
+            Self::Buf(buf) => buf.push_str(text),
+            Self::Row(row) => row.push_str(text),
+            #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+            Self::Refuses => Err(crate::bounded::CapacityFull(())),
+        }
     }
-    fn clear(&mut self) {
-        BoundedString::clear(self);
+
+    /// Empty the buffer.
+    pub fn clear(&mut self) {
+        match self {
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "bounded-heapless"),
+                not(feature = "session-fixed-storage")
+            ))]
+            Self::Buf(buf) => buf.clear(),
+            Self::Row(row) => row.clear(),
+            #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+            Self::Refuses => {}
+        }
     }
-    fn as_str(&self) -> &str {
-        BoundedString::as_str(self)
+
+    /// What the buffer holds.
+    pub fn as_str(&self) -> &str {
+        match self {
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "bounded-heapless"),
+                not(feature = "session-fixed-storage")
+            ))]
+            Self::Buf(buf) => buf.as_str(),
+            Self::Row(row) => row.as_str(),
+            #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+            Self::Refuses => "",
+        }
+    }
+
+    /// What the buffer holds, for as long as it is lent.
+    pub fn into_str(self) -> &'k str {
+        match self {
+            #[cfg(all(
+                feature = "alloc",
+                not(feature = "bounded-heapless"),
+                not(feature = "session-fixed-storage")
+            ))]
+            Self::Buf(buf) => buf.as_str(),
+            Self::Row(row) => row.as_str(),
+            #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
+            Self::Refuses => "",
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "alloc",
+    not(feature = "bounded-heapless"),
+    not(feature = "session-fixed-storage")
+))]
+impl<'k> From<&'k mut KeyexprBuf> for KeyexprOut<'k> {
+    fn from(buf: &'k mut KeyexprBuf) -> Self {
+        Self::Buf(buf)
+    }
+}
+
+impl<'k> From<&'k mut KeyexprRow> for KeyexprOut<'k> {
+    fn from(row: &'k mut KeyexprRow) -> Self {
+        Self::Row(row)
     }
 }
 
@@ -1126,7 +1198,7 @@ pub trait ComposeRoom<K>: Default {
     type Frame: Default;
 
     /// The buffer a key is composed in: `frame`, or the row this room holds.
-    fn buffer<'a>(&'a mut self, keys: &K, frame: &'a mut Self::Frame) -> &'a mut dyn KeyexprOut;
+    fn buffer<'a>(&'a mut self, keys: &K, frame: &'a mut Self::Frame) -> KeyexprOut<'a>;
 }
 
 /// The growable and the static policy compose in the delivering call's frame: a key past
@@ -1134,8 +1206,8 @@ pub trait ComposeRoom<K>: Default {
 impl<K> ComposeRoom<K> for () {
     type Frame = KeyexprBuf;
 
-    fn buffer<'a>(&mut self, _keys: &K, frame: &'a mut KeyexprBuf) -> &'a mut dyn KeyexprOut {
-        frame
+    fn buffer<'a>(&mut self, _keys: &K, frame: &'a mut KeyexprBuf) -> KeyexprOut<'a> {
+        frame.into()
     }
 }
 
@@ -1152,8 +1224,8 @@ pub struct ComposeInline {
 impl<K> ComposeRoom<K> for ComposeInline {
     type Frame = ();
 
-    fn buffer(&mut self, _keys: &K, _frame: &mut ()) -> &mut dyn KeyexprOut {
-        &mut self.row
+    fn buffer(&mut self, _keys: &K, _frame: &mut ()) -> KeyexprOut<'_> {
+        KeyexprOut::Row(&mut self.row)
     }
 }
 
@@ -1207,9 +1279,9 @@ impl ComposeRoom<crate::key_arena::LentKeys> for ComposeInSession {
         &mut self,
         keys: &crate::key_arena::LentKeys,
         frame: &'a mut ComposeHold,
-    ) -> &'a mut dyn KeyexprOut {
+    ) -> KeyexprOut<'a> {
         crate::key_arena::take_room(keys, frame);
-        frame
+        frame.out()
     }
 }
 
@@ -1236,17 +1308,14 @@ impl ComposeHold {
         Self(Some(room))
     }
 
-    /// The row, while this hold has it.
-    fn row(&self) -> Option<&KeyexprRow> {
-        // SAFETY: `take`'s contract keeps the room alive, and its mark keeps every other hold out
-        // of the row while this one has it.
-        self.0.map(|room| unsafe { &*room.as_ref().row.get() })
-    }
-
-    /// The row to write, while this hold has it.
-    fn row_mut(&mut self) -> Option<&mut KeyexprRow> {
-        // SAFETY: as `Self::row`; the borrow of the hold is exclusive.
-        self.0.map(|room| unsafe { &mut *room.as_ref().row.get() })
+    /// The row to compose in while this hold has it; one that refuses every key with none.
+    pub fn out(&mut self) -> KeyexprOut<'_> {
+        match self.0 {
+            // SAFETY: `take`'s contract keeps the room alive, its mark keeps every other hold out of
+            // the row while this one has it, and the borrow of the hold is exclusive.
+            Some(room) => KeyexprOut::Row(unsafe { &mut *room.as_ref().row.get() }),
+            None => KeyexprOut::Refuses,
+        }
     }
 }
 
@@ -1257,24 +1326,6 @@ impl Drop for ComposeHold {
             // SAFETY: `take`'s contract keeps the room alive while the hold is.
             unsafe { room.as_ref() }.taken.set(false);
         }
-    }
-}
-
-#[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
-impl KeyexprOut for ComposeHold {
-    fn push_str(&mut self, text: &str) -> Result<(), crate::bounded::CapacityFull<()>> {
-        match self.row_mut() {
-            Some(row) => KeyexprOut::push_str(row, text),
-            None => Err(crate::bounded::CapacityFull(())),
-        }
-    }
-    fn clear(&mut self) {
-        if let Some(row) = self.row_mut() {
-            KeyexprOut::clear(row);
-        }
-    }
-    fn as_str(&self) -> &str {
-        self.row().map_or("", KeyexprOut::as_str)
     }
 }
 
@@ -1314,7 +1365,7 @@ pub fn id_and_suffix_view<'k, D: WireexprLentStorage>(
 pub fn resolve_wireexpr_view<'k, 'f: 'k, D: WireexprLentStorage, P: Storage, O: Storage>(
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     resolve_wireexpr_view_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
@@ -1334,7 +1385,7 @@ pub fn resolve_wireexpr_view_over<
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix) = id_and_suffix_view(body);
     let arm = match body {
@@ -1360,7 +1411,7 @@ pub fn resolve_wireexpr_view_held_over<
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     if let WireexprVariantIn::WireexprLocal(_) = body {
         let (id, suffix) = id_and_suffix_view(body);
@@ -1396,7 +1447,7 @@ pub fn id_suffix_and_space_viewed<'f>(
 pub fn resolve_wireexpr_viewed<'k, 'f: 'k, P: Storage, O: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     resolve_wireexpr_viewed_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
@@ -1407,7 +1458,7 @@ pub fn resolve_wireexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Stora
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     use wz_codecs::wireexpr::WireexprViewVariant as V;
     let body = match body {
@@ -1423,7 +1474,7 @@ pub fn resolve_wireexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, T: Stora
 pub fn resolve_wireexpr_viewed_held<'k, 'f: 'k, P: Storage, O: Storage>(
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     resolve_wireexpr_viewed_held_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
@@ -1439,7 +1490,7 @@ pub fn resolve_wireexpr_viewed_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: 
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     resolve_viewed_parts_held_over(&ViewedParts::of(body), spaces, own, out)
 }
@@ -1535,7 +1586,7 @@ pub fn resolve_viewed_parts_held_over<'k, 'f: 'k, P: Storage, O: Storage, T: Sto
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<(&'k str, Option<&'k crate::key_arena::KeyRef>)>, KeyexprPastBound> {
     if parts.id == 0 {
         return Ok(parts.suffix.map(|text| (text, None)));
@@ -1584,7 +1635,7 @@ pub fn resolve_viewed_parts_held_planned<'k, 'f: 'k, P: Storage, O: Storage, T: 
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<HeldPlanned<'k>>, KeyexprPastBound> {
     // A build that keeps no plan finds none: its lookup is the one the general resolve makes.
     if <P::PlanPresence as crate::session_tables::Presence>::KEPT
@@ -1627,7 +1678,7 @@ pub fn resolve_viewed_parts_copied<'f, P: Storage, O: Storage, T: Storage>(
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'_, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &mut dyn KeyexprOut,
+    out: KeyexprOut<'_>,
 ) -> Result<Option<KeyAt<'f>>, KeyexprPastBound> {
     if parts.id == 0 {
         return Ok(parts.suffix.map(KeyAt::Frame));
@@ -1655,7 +1706,7 @@ pub fn resolve_viewed_parts_planned<'f, 's, P: Storage, O: Storage, T: Storage>(
     parts: &ViewedParts<'f>,
     spaces: MappingSpaces<'s, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &mut dyn KeyexprOut,
+    mut out: KeyexprOut<'_>,
 ) -> Result<Option<KeyAtPlanned<'f, 's>>, KeyexprPastBound> {
     // A build that keeps no plan finds none: its lookup is the one the general resolve makes.
     if <P::PlanPresence as crate::session_tables::Presence>::KEPT
@@ -1687,7 +1738,7 @@ pub fn resolve_viewed_parts_planned<'f, 's, P: Storage, O: Storage, T: Storage>(
 pub fn resolve_wireexpr_into<'k, S: WireexprStorage, P: Storage, O: Storage>(
     body: &'k WireexprOwnedVariant<S>,
     spaces: MappingSpaces<'k, P, O>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     resolve_wireexpr_into_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
@@ -1698,7 +1749,7 @@ pub fn resolve_wireexpr_into_over<'k, S: WireexprStorage, P: Storage, O: Storage
     body: &'k WireexprOwnedVariant<S>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix) = id_and_suffix(body);
     let arm = match body {
@@ -1716,7 +1767,7 @@ pub fn resolve_plain_parts<'k, P: Storage, O: Storage>(
     id: crate::wire_id::ExprId,
     suffix: Option<&'k str>,
     spaces: MappingSpaces<'k, P, O>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     resolve_plain_parts_over(
         sender_mapping,
@@ -1736,7 +1787,7 @@ pub fn resolve_plain_parts_over<'k, P: Storage, O: Storage, T: Storage>(
     suffix: Option<&'k str>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let arm = if sender_mapping {
         Space::Peer
@@ -1765,7 +1816,7 @@ fn resolve_parts<'k, P: Storage, O: Storage, T: Storage>(
     suffix_opt: Option<&'k str>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     // The pair is lent whole, as it lies, and not copied into a value of the resolver's: a copy
@@ -1797,7 +1848,7 @@ fn resolve_rows<
     suffix_opt: Option<&'k str>,
     pair: &PairRows<'k, P, IK, IL, IR>,
     apart: Option<&OwnSpaceRepr<'_, AK, AL, AR>>,
-    out: &'k mut dyn KeyexprOut,
+    mut out: KeyexprOut<'k>,
     home: KeyHome,
 ) -> Result<Option<&'k str>, KeyexprPastBound>
 where
@@ -1815,8 +1866,8 @@ where
     let ours = match arm {
         Space::Peer => None,
         Space::Own | Space::Declared => match &pair.own {
-            Some(installed) => installed.append(id, out),
-            None => apart.and_then(|apart| apart.append(id, out)),
+            Some(installed) => installed.append(id, &mut out),
+            None => apart.and_then(|apart| apart.append(id, &mut out)),
         },
     };
     let ours = match ours {
@@ -1849,8 +1900,7 @@ where
     if let Some(suffix) = suffix_opt {
         out.push_str(suffix).map_err(|_| KeyexprPastBound)?;
     }
-    let out: &'k dyn KeyexprOut = out;
-    Ok(Some(out.as_str()))
+    Ok(Some(out.into_str()))
 }
 
 /// Where a caller of [`resolve_parts`] lets the key it is answered lie.
@@ -1983,7 +2033,7 @@ pub fn resolve_declared_keyexpr<S: WireexprStorage, P: Storage, O: Storage>(
 pub fn resolve_declared_keyexpr_into<'k, S: WireexprStorage, P: Storage, O: Storage>(
     body: &'k WireexprOwnedVariant<S>,
     spaces: MappingSpaces<'k, P, O>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     resolve_declared_keyexpr_into_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
@@ -2000,7 +2050,7 @@ pub fn resolve_declared_keyexpr_into_over<
     body: &'k WireexprOwnedVariant<S>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix(body);
     resolve_parts(
@@ -2020,7 +2070,7 @@ pub fn resolve_declared_keyexpr_into_over<
 pub fn resolve_declared_keyexpr_view<'k, 'f: 'k, D: WireexprLentStorage, P: Storage, O: Storage>(
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     resolve_declared_keyexpr_view_over(body, spaces, None::<&OwnSpace<'_, O>>, out)
 }
@@ -2038,7 +2088,7 @@ pub fn resolve_declared_keyexpr_view_over<
     body: &WireexprVariantIn<Lent<'f, D>>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     let (id, suffix_opt) = id_and_suffix_view(body);
     resolve_parts(
@@ -2059,7 +2109,7 @@ pub fn resolve_declared_keyexpr_viewed_over<'k, 'f: 'k, P: Storage, O: Storage, 
     body: &wz_codecs::wireexpr::WireexprViewVariant<'f>,
     spaces: MappingSpaces<'k, P, O>,
     own: Option<&OwnSpace<'_, T>>,
-    out: &'k mut dyn KeyexprOut,
+    out: KeyexprOut<'k>,
 ) -> Result<Option<&'k str>, KeyexprPastBound> {
     use wz_codecs::wireexpr::WireexprViewVariant as V;
     let body = match body {
@@ -2187,20 +2237,20 @@ mod bounded_space_tests {
         let spaces = MappingSpaces::from(&peer).with_own_space(&own);
         let mut out = KeyexprBuf::new();
         assert_eq!(
-            resolve_wireexpr_into(&sender_mapped(7, None), spaces, &mut out),
+            resolve_wireexpr_into(&sender_mapped(7, None), spaces, (&mut out).into()),
             Ok(Some("peers/space/temp"))
         );
         assert_eq!(
-            resolve_wireexpr_into(&receiver_mapped(7, None), spaces, &mut out),
+            resolve_wireexpr_into(&receiver_mapped(7, None), spaces, (&mut out).into()),
             Ok(Some("ours/space/temp")),
             "M=0 names OUR space; the peer's literal here is the wrong-space read"
         );
         assert_eq!(
-            resolve_wireexpr_into(&sender_mapped(7, Some("/in")), spaces, &mut out),
+            resolve_wireexpr_into(&sender_mapped(7, Some("/in")), spaces, (&mut out).into()),
             Ok(Some("peers/space/temp/in"))
         );
         assert_eq!(
-            resolve_wireexpr_into(&receiver_mapped(7, Some("/in")), spaces, &mut out),
+            resolve_wireexpr_into(&receiver_mapped(7, Some("/in")), spaces, (&mut out).into()),
             Ok(Some("ours/space/temp/in"))
         );
     }
@@ -2226,28 +2276,28 @@ mod bounded_space_tests {
         let mut out = KeyexprBuf::new();
         for spaces in [unagreed, unagreed.with_key_table(false)] {
             assert_eq!(
-                resolve_wireexpr_into(&sender_mapped(id, None), spaces, &mut out),
+                resolve_wireexpr_into(&sender_mapped(id, None), spaces, (&mut out).into()),
                 Ok(None),
                 "a link that did not agree the table"
             );
             assert_eq!(
-                resolve_wireexpr_into(&receiver_mapped(id, None), spaces, &mut out),
+                resolve_wireexpr_into(&receiver_mapped(id, None), spaces, (&mut out).into()),
                 Ok(None),
                 "a link that did not agree the table"
             );
         }
         let spaces = unagreed.with_key_table(true);
         assert_eq!(
-            resolve_wireexpr_into(&sender_mapped(id, None), spaces, &mut out),
+            resolve_wireexpr_into(&sender_mapped(id, None), spaces, (&mut out).into()),
             Ok(Some(key))
         );
         assert_eq!(
-            resolve_wireexpr_into(&receiver_mapped(id, None), spaces, &mut out),
+            resolve_wireexpr_into(&receiver_mapped(id, None), spaces, (&mut out).into()),
             Ok(Some(key))
         );
         let composed = std::format!("{key}/in");
         assert_eq!(
-            resolve_wireexpr_into(&sender_mapped(id, Some("/in")), spaces, &mut out),
+            resolve_wireexpr_into(&sender_mapped(id, Some("/in")), spaces, (&mut out).into()),
             Ok(Some(composed.as_str()))
         );
         let mut declared: PeerAliases<Static> = Static::ids();
@@ -2260,7 +2310,7 @@ mod bounded_space_tests {
             .expect("the table has room");
         let spaces = MappingSpaces::from(&declared).with_key_table(true);
         assert_eq!(
-            resolve_wireexpr_into(&sender_mapped(id, None), spaces, &mut out),
+            resolve_wireexpr_into(&sender_mapped(id, None), spaces, (&mut out).into()),
             Ok(Some("peers/own")),
             "the peer's own declaration of the id goes before the table"
         );
@@ -2278,7 +2328,7 @@ mod bounded_space_tests {
         spaces: MappingSpaces<'k, Static>,
         out: &'k mut KeyexprBuf,
     ) -> Result<Option<(&'k str, bool)>, KeyexprPastBound> {
-        resolve_viewed_parts_held_over(&parts, spaces, None::<&OwnSpace<'_, Static>>, out)
+        resolve_viewed_parts_held_over(&parts, spaces, None::<&OwnSpace<'_, Static>>, out.into())
             .map(|found| found.map(|(text, held)| (text, held.is_some())))
     }
 
@@ -2406,16 +2456,16 @@ mod bounded_space_tests {
         assert!(!spaces.has_own());
         let mut out = KeyexprBuf::new();
         assert_eq!(
-            resolve_wireexpr_into(&receiver_mapped(7, None), spaces, &mut out),
+            resolve_wireexpr_into(&receiver_mapped(7, None), spaces, (&mut out).into()),
             Ok(None),
             "id 7 IS in the peer's table; reading it for M=0 is the defect"
         );
         assert_eq!(
-            resolve_wireexpr_into(&sender_mapped(7, None), spaces, &mut out),
+            resolve_wireexpr_into(&sender_mapped(7, None), spaces, (&mut out).into()),
             Ok(Some("peers/space/temp"))
         );
         assert_eq!(
-            resolve_wireexpr_into(&sender_mapped(9, None), spaces, &mut out),
+            resolve_wireexpr_into(&sender_mapped(9, None), spaces, (&mut out).into()),
             Ok(None),
             "an id the peer never declared"
         );
@@ -2424,7 +2474,7 @@ mod bounded_space_tests {
             receiver_mapped(0, Some("home/temp")),
         ] {
             assert_eq!(
-                resolve_wireexpr_into(&literal, spaces, &mut out),
+                resolve_wireexpr_into(&literal, spaces, (&mut out).into()),
                 Ok(Some("home/temp"))
             );
         }
@@ -2445,22 +2495,34 @@ mod bounded_space_tests {
 
         let only_ours = MappingSpaces::from(&empty).with_own_space(&own);
         assert_eq!(
-            resolve_declared_keyexpr_into(&sender_mapped(7, Some("/inner")), only_ours, &mut out),
+            resolve_declared_keyexpr_into(
+                &sender_mapped(7, Some("/inner")),
+                only_ours,
+                (&mut out).into()
+            ),
             Ok(Some("ours/space/temp/inner"))
         );
         let only_theirs = MappingSpaces::from(&peer);
         assert_eq!(
-            resolve_declared_keyexpr_into(&receiver_mapped(7, None), only_theirs, &mut out),
+            resolve_declared_keyexpr_into(
+                &receiver_mapped(7, None),
+                only_theirs,
+                (&mut out).into()
+            ),
             Ok(Some("peers/space/temp"))
         );
         let disagreeing = MappingSpaces::from(&peer).with_own_space(&own);
         assert_eq!(
-            resolve_declared_keyexpr_into(&sender_mapped(7, None), disagreeing, &mut out),
+            resolve_declared_keyexpr_into(&sender_mapped(7, None), disagreeing, (&mut out).into()),
             Ok(None)
         );
         let both_agree = MappingSpaces::from(&peer).with_own_space(&same);
         assert_eq!(
-            resolve_declared_keyexpr_into(&sender_mapped(7, Some("/x")), both_agree, &mut out),
+            resolve_declared_keyexpr_into(
+                &sender_mapped(7, Some("/x")),
+                both_agree,
+                (&mut out).into()
+            ),
             Ok(Some("peers/space/temp/x"))
         );
     }
@@ -2483,29 +2545,41 @@ mod bounded_space_tests {
         ] {
             let mut out = KeyexprBuf::new();
             assert_eq!(
-                resolve_wireexpr_into(&sender_mapped(7, suffix), only_theirs, &mut out),
+                resolve_wireexpr_into(&sender_mapped(7, suffix), only_theirs, (&mut out).into()),
                 Ok(Some(theirs))
             );
             let mut out = KeyexprBuf::new();
             assert_eq!(
-                resolve_declared_keyexpr_into(&receiver_mapped(7, suffix), only_theirs, &mut out),
+                resolve_declared_keyexpr_into(
+                    &receiver_mapped(7, suffix),
+                    only_theirs,
+                    (&mut out).into()
+                ),
                 Ok(Some(theirs)),
                 "the declared scope reads the peer's space whatever arm the decoder pinned"
             );
             let mut out = KeyexprBuf::new();
             assert_eq!(
-                resolve_wireexpr_into(&receiver_mapped(7, suffix), only_ours, &mut out),
+                resolve_wireexpr_into(&receiver_mapped(7, suffix), only_ours, (&mut out).into()),
                 Ok(Some(ours_text))
             );
             let mut out = KeyexprBuf::new();
             assert_eq!(
-                resolve_declared_keyexpr_into(&sender_mapped(7, suffix), only_ours, &mut out),
+                resolve_declared_keyexpr_into(
+                    &sender_mapped(7, suffix),
+                    only_ours,
+                    (&mut out).into()
+                ),
                 Ok(Some(ours_text)),
                 "and ours, whatever arm the decoder pinned"
             );
             let mut out = KeyexprBuf::new();
             assert_eq!(
-                resolve_declared_keyexpr_into(&sender_mapped(7, suffix), neither, &mut out),
+                resolve_declared_keyexpr_into(
+                    &sender_mapped(7, suffix),
+                    neither,
+                    (&mut out).into()
+                ),
                 Ok(None),
                 "an id neither space holds"
             );
@@ -2556,7 +2630,7 @@ mod bounded_space_tests {
             let mut out = KeyexprBuf::new();
             out.push_str("stale/key").expect("fits");
             assert_eq!(
-                resolve_viewed_parts_copied(&asked, spaces, own.as_ref(), &mut out),
+                resolve_viewed_parts_copied(&asked, spaces, own.as_ref(), (&mut out).into()),
                 Ok(Some(KeyAt::Out))
             );
             assert_eq!(out.as_str(), key);
@@ -2569,7 +2643,7 @@ mod bounded_space_tests {
             senders: true,
         };
         assert_eq!(
-            resolve_viewed_parts_copied(&literal, spaces, own_space.as_ref(), &mut out),
+            resolve_viewed_parts_copied(&literal, spaces, own_space.as_ref(), (&mut out).into()),
             Ok(Some(KeyAt::Frame("home/temp")))
         );
         for nothing in [
@@ -2584,7 +2658,7 @@ mod bounded_space_tests {
                     &nothing,
                     spaces,
                     None::<&OwnSpace<'_, Static>>,
-                    &mut out
+                    (&mut out).into()
                 ),
                 Ok(None)
             );
@@ -2606,12 +2680,12 @@ mod bounded_space_tests {
         let long = core::str::from_utf8(&long).expect("ascii");
         let mut out = KeyexprBuf::new();
         assert_eq!(
-            resolve_plain_parts(true, 7, Some(long), spaces, &mut out),
+            resolve_plain_parts(true, 7, Some(long), spaces, (&mut out).into()),
             Err(KeyexprPastBound)
         );
         let mut out = KeyexprBuf::new();
         assert_eq!(
-            resolve_plain_parts(true, 7, Some("/in"), spaces, &mut out),
+            resolve_plain_parts(true, 7, Some("/in"), spaces, (&mut out).into()),
             Ok(Some("peers/space/temp/in"))
         );
     }
@@ -2629,12 +2703,12 @@ mod bounded_space_tests {
         for sender_mapping in [true, false] {
             let mut out = BoundedString::<{ caps::MAX_KEYEXPR_BYTES }, Static>::new_static();
             assert_eq!(
-                resolve_plain_parts(sender_mapping, 7, Some(long), spaces, &mut out),
+                resolve_plain_parts(sender_mapping, 7, Some(long), spaces, (&mut out).into()),
                 Err(KeyexprPastBound)
             );
             let mut out = KeyexprBuf::new();
             assert_eq!(
-                resolve_plain_parts(sender_mapping, 7, Some("/in"), spaces, &mut out),
+                resolve_plain_parts(sender_mapping, 7, Some("/in"), spaces, (&mut out).into()),
                 Ok(Some(if sender_mapping {
                     "peers/space/temp/in"
                 } else {
@@ -2659,7 +2733,7 @@ mod bounded_space_tests {
                     &parts,
                     spaces,
                     None::<&OwnSpace<'_, Static>>,
-                    &mut out
+                    (&mut out).into()
                 ),
                 Err(KeyexprPastBound)
             );

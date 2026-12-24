@@ -40,9 +40,6 @@ impl HostSide for TestHost {
     #[cfg(feature = "router-multicast-faces")]
     type GroupTx = std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
 
-    // No bound of its own, as a host engine stages what its configuration says.
-    const REASSEMBLY_CHAIN_CAP: usize = usize::MAX;
-
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), io::Error> {
         std::thread::Builder::new()
             .name(String::from("wz-test-offload"))

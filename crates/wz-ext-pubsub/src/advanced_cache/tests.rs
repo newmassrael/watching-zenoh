@@ -979,8 +979,7 @@ fn a_cache_in_the_arena_replies_its_newest_samples_oldest_first() {
 }
 
 /// A cache lets go of its own samples alone: a put of a cache with nothing of its own to let go
-/// of is refused, before it is sent, when the arena is full of another cache's samples, which all
-/// stay; a put of the cache that fills the table lets its own oldest go. A cache retracted gives
+/// of goes on unkept when the arena is full of another cache's samples, which all stay; a put of the cache that fills the table lets its own oldest go. A cache retracted gives
 /// its blocks back to the others. Turned red by a put that takes another cache's blocks, or a
 /// retraction that leaves its samples' blocks taken.
 #[test]
@@ -992,8 +991,8 @@ fn a_cache_never_loses_a_sample_to_another_caches_put() {
     }
     assert_eq!(
         rows_put(&second, &mut span, 10, plain_body(10)),
-        Err(PublishError::ExceedsCacheRoom),
-        "nothing of its own to let go of"
+        Ok(()),
+        "nothing of its own to let go of, and the put goes on"
     );
     assert_eq!(
         sns(&rows_answered(&first, &mut span, None)),
@@ -1056,7 +1055,7 @@ fn an_admitted_room_stands_until_it_is_kept_or_withdrawn() {
         .expect("a block free");
     assert_eq!(
         second.check_room(span.table(), &plain_body(1)),
-        Err(PublishError::ExceedsCacheRoom),
+        Ok(CacheRoom::unreserved()),
         "the one free block is admitted to the first cache's put"
     );
     first.withdraw(span.table(), room);
@@ -1064,19 +1063,36 @@ fn an_admitted_room_stands_until_it_is_kept_or_withdrawn() {
     assert_eq!(rows_put(&second, &mut span, 1, plain_body(1)), Ok(()));
 }
 
-/// A sample longer than the arena holds is refused and nothing is let go for it. Turned red by an
-/// admission that lets the cache's samples go for a sample that can never fit.
+/// A sample longer than the arena holds is admitted with no room by a cache that lets its oldest go,
+/// so its put goes on unkept, and refused by one that refuses new samples; neither lets anything go
+/// for it. Turned red by an admission that lets the cache's samples go for a sample that can never
+/// fit, or that answers both policies alike.
 #[test]
-fn a_sample_past_the_arena_is_refused() {
+fn a_sample_past_the_arena_is_kept_by_no_cache_and_refused_by_one_that_refuses() {
     let mut span = Span::of(QUEUE + 3 * PLAIN);
     let rows = declared(&mut span, 4);
     assert_eq!(rows_put(&rows, &mut span, 0, plain_body(0)), Ok(()));
     let long = [0u8; 2048];
+    assert_eq!(rows_put(&rows, &mut span, 1, numbered_body(&long)), Ok(()));
+    assert_eq!(rows.live(span.table()), 1, "nothing went for it");
+    assert_eq!(sns(&rows_answered(&rows, &mut span, None)), vec![0]);
+
+    let mut span = Span::of(QUEUE + 3 * PLAIN);
+    let refusing = CacheRows::declare(
+        CacheConfig {
+            max_samples: 4,
+            ..CacheConfig::default()
+        },
+        Overflow::RefuseNew,
+        span.table(),
+    )
+    .expect("the arena has a block free");
+    assert_eq!(rows_put(&refusing, &mut span, 0, plain_body(0)), Ok(()));
     assert_eq!(
-        rows.check_room(span.table(), &numbered_body(&long)),
+        refusing.check_room(span.table(), &numbered_body(&long)),
         Err(PublishError::ExceedsCacheRoom)
     );
-    assert_eq!(rows.live(span.table()), 1, "nothing went for it");
+    assert_eq!(refusing.live(span.table()), 1, "nothing went for it");
 }
 
 /// A cache that is data of its publisher's row keeps its newest samples of its depth in the table
@@ -1374,7 +1390,7 @@ fn lent_bytes_too_short_or_misaligned_make_no_cache() {
 
 /// A cache in lent bytes is the cache an arena holds, reached through its memory: the same
 /// depth lets the same oldest go, the same query is answered with the same replies, and a sample
-/// past its bytes is refused as the rows refuse one past theirs. Turned red by a keep that
+/// past its bytes takes no room as one past the rows' takes none. Turned red by a keep that
 /// takes another room than the rows', or an answer that reads another queue or another reply QoS.
 #[test]
 fn a_lent_cache_keeps_and_answers_as_the_rows_of_an_arena_do() {
@@ -1415,11 +1431,11 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_an_arena_do() {
     let long = [0u8; 4096];
     assert_eq!(
         rows.check_room(span.table(), &numbered_body(&long)),
-        Err(PublishError::ExceedsCacheRoom)
+        Ok(CacheRoom::unreserved())
     );
     assert_eq!(
         lent.cache.check_room(&numbered_body(&long)),
-        Err(PublishError::ExceedsCacheRoom)
+        Ok(CacheRoom::unreserved())
     );
 }
 
