@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Before it lands, a change is compiled in the forms its lines reach. A line that compiles wherever it stands can still break a form that holds one side of what it touches and leaves the other off: an import, a method or a field nobody reads there, a use of what is not made there, an argument its function does not take there, a match one arm short. Such reds reached main or returned a batch. The forms a candidate's cut left out were said to be compiled after the landing, but each landing was cut again on its own, so a form could be left out of both with no word of it.
+'''
+changes = '''
+- leg_forms.py asks for the forms that make a name the change touched and read it nowhere, and for those that read it and do not make it; what stood so before the change, and a pub item no one here reads, asks for nothing.
+- It asks for the forms where a call and the function it calls differ by an argument under a cfg, and for each cfg inside a touched function both on and off.
+- A condition no form of its package answers is asked of the forms of the packages that depend on it.
+- These forms rank with those of the moved places, and every form past a cut is named with its command.
+- red_life.py --forms asks for every form of each landing, not for those past a cut of its own.
+'''
+verification = '''
+- leg_forms.py --selftest and red_life.py --selftest pass.
+- Eight cases of these shapes: with the new rules off the forms taken leave out the one that breaks in each, and with them on it is taken.
+- Each new rule turned alone is red, but the early stop of the search for the function around a line, which changes the time and not the answer.
+- Not run: the forms of a real landing, so neither the number of forms added nor the time the choice takes is measured.
+'''
+carry = '''
+- The forms a real landing is given, before and after, and the seconds the choice takes, are read from the first landings' records.
+'''
