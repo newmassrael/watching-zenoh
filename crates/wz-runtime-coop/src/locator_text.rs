@@ -109,25 +109,6 @@ pub enum NamedLink {
 }
 
 impl NamedLink {
-    /// Whether the link names its peer by the address it dials, so that no host name is dialled
-    /// over it ([`DialRefused::PeerNamedByAddress`]): a `ws/` request names that address as its
-    /// host. A `tls/` channel is not one: its dial is handed the endpoint it dials
-    /// (`crate::stream_link::DialPeer`) and checks the certificate against the name written, at
-    /// whichever address the name resolved to, as zenoh-pico's does.
-    pub fn names_peer_by_address(self) -> bool {
-        match self {
-            NamedLink::Ip(_) => false,
-            #[cfg(feature = "ws")]
-            NamedLink::Ws => true,
-            // Its TLS handshake is handed the name written, as a `tls/` channel's is.
-            #[cfg(feature = "quic")]
-            NamedLink::Quic(_) => false,
-            // Its keys are its endpoint's and name no host.
-            #[cfg(feature = "dtls")]
-            NamedLink::Dtls => false,
-        }
-    }
-
     /// The locator of this link at `at`.
     pub fn locator(self, at: SocketAddr) -> Locator {
         match self {
@@ -190,10 +171,11 @@ impl<'a> NamedHost<'a> {
 /// address reader refused would reach an address after all. A label's length, its `-` and the
 /// bytes it is made of are the resolver's to judge, as zenoh-pico leaves them.
 ///
-/// A name read is refused before any resolver is asked where no dial of it reaches the host
-/// written: for a link that names its peer by the address it dials, whatever the network
-/// ([`DialRefused::PeerNamedByAddress`]), and on a platform without a resolver
-/// ([`DialRefused::NoResolver`]).
+/// A name read is refused before any resolver is asked on a platform without a resolver, where no
+/// dial of it reaches the host written ([`DialRefused::NoResolver`]). A link that names its peer to
+/// the server (a `tls/` or `quic/` handshake, a `ws/` request) is handed the endpoint it dials
+/// (`crate::stream_link::DialPeer`) and names the host written, at whichever address the name
+/// resolved to.
 ///
 /// Without `dial-address-reader` a network that resolves is handed every host the text names,
 /// as [`read_dial_host`] reads it, and the reader of addresses reads for a network without a
@@ -211,7 +193,6 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
         Ok(at) => Ok(DialTarget::At(link.locator(at))),
         Err(DialRefused::BadAddress) => match named_host(link, &parts) {
             None => Err(DialRefused::BadAddress),
-            Some(_) if link.names_peer_by_address() => Err(DialRefused::PeerNamedByAddress),
             Some(_) if !resolves => Err(DialRefused::NoResolver),
             Some(name) => Ok(DialTarget::Named(name)),
         },
@@ -230,12 +211,16 @@ pub fn read_dial_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>
 /// Refused before the resolver: a scheme no link here carries and a `#config` part no link here
 /// reads ([`DialRefused::Unsupported`]), as [`read_dial_target`] refuses them; no port, a port of
 /// 0 or past 65535, no host, and a host past [`HOST_NAME_MAX`] bytes or with a 0 byte, which the
-/// resolver's buffer would not hold or would read shorter ([`DialRefused::BadAddress`]); and a
-/// name over a link that names its peer by the address it dials
-/// ([`DialRefused::PeerNamedByAddress`]), a name being a host whose last label opens with a letter,
-/// as [`read_dial_target`] tells one. A host the resolver answers no address for is the dial's
-/// refusal of a link the other end did not take, as a name's is.
+/// resolver's buffer would not hold or would read shorter ([`DialRefused::BadAddress`]). A host the
+/// resolver answers no address for is the dial's refusal of a link the other end did not take, as a
+/// name's is.
 pub fn read_dial_host(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
+    read_host(endpoint, false)
+}
+
+/// The host `endpoint` names, handed to the resolver as written: a dial's ([`read_dial_host`]) and
+/// a listener's ([`read_listen_target`]), whose port of 0 (`any_port`) is the stack's to choose.
+fn read_host(endpoint: &str, any_port: bool) -> Result<DialTarget<'_>, DialRefused> {
     let (link, parts) = match reading(endpoint, true) {
         Reading::Read(read) => return read.map(DialTarget::At),
         Reading::Ip(link, parts, _) => (link, parts),
@@ -244,11 +229,8 @@ pub fn read_dial_host(endpoint: &str) -> Result<DialTarget<'_>, DialRefused> {
         return Err(DialRefused::Unsupported);
     }
     let (host, port) = parts.host_port().ok_or(DialRefused::BadAddress)?;
-    if port == 0 || host.len() > HOST_NAME_MAX || host.bytes().any(|b| b == 0) {
+    if (port == 0 && !any_port) || host.len() > HOST_NAME_MAX || host.bytes().any(|b| b == 0) {
         return Err(DialRefused::BadAddress);
-    }
-    if link.names_peer_by_address() && is_host_name(host.as_bytes()) {
-        return Err(DialRefused::PeerNamedByAddress);
     }
     Ok(DialTarget::Named(NamedHost { host, port, link }))
 }
@@ -446,21 +428,24 @@ fn metadata_malformed(metadata: &str) -> bool {
         && config_extent(metadata, LinkKeys::NONE, PairRule::OF_THE_BUILD).malformed
 }
 
-/// The host a text to listen on names, where [`parse_listen_locator`] finds no address in it:
-/// the name the network's resolver answers the addresses of, and its port, 0 for one the stack
-/// chooses. `None` for a text that names no host as a dial's names one ([`NamedHost::is_name`]),
-/// and for one whose reading left a part no listener honours. A link that names its peer by the
-/// address it dials is listened on as any other: no peer is named by a listener.
-#[cfg(feature = "listen-host-names")]
-pub fn read_listen_host(endpoint: &str) -> Option<NamedHost<'_>> {
-    let Reading::Ip(link, parts, _) = reading(endpoint, true) else {
-        return None;
-    };
-    if parts.tail {
-        return None;
+/// What the text of a port to listen on names over a network that `resolves` host names or not.
+/// Over one that does, in a build that listens on names (`listen-host-names`), every host is handed
+/// to the resolver as a dial's is ([`read_dial_host`]), an address as well as a name and a port of 0
+/// with it: zenoh-pico's listen hands each to `getaddrinfo`
+/// (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `if (getaddrinfo(s_address, s_port, &hints, &ep->_iptcp) != 0) {`), and zenoh's to its own
+/// resolver (`io/zenoh-link-commons/src/lib.rs` @ `pub async fn get_ip_addrs(`), so the listener
+/// links no reader of addresses. Otherwise the text names an address alone
+/// ([`parse_listen_locator`]). The listener and the door that says what a config asks of a device
+/// read a text by this one, so neither takes what the other refuses.
+// Always inlined, so a stack's constant picks the reader, as [`dial_reader`]'s callers pick one.
+#[inline(always)]
+pub fn read_listen_target(endpoint: &str, resolves: bool) -> Result<DialTarget<'_>, DialRefused> {
+    if cfg!(feature = "listen-host-names") && resolves {
+        read_host(endpoint, true)
+    } else {
+        parse_listen_locator(endpoint).map(DialTarget::At)
     }
-    let (host, port) = parts.host_port()?;
-    is_host_name(host.as_bytes()).then_some(NamedHost { host, port, link })
 }
 
 /// An endpoint's text, read for a stack that opens IPv6 links when `IPV6` is true; `opens` for
@@ -1234,28 +1219,62 @@ mod tests {
         }
     }
 
-    /// A text to listen on names its host by name where it names no address, at the port it states
-    /// or at 0 for one the stack chooses; an address, a number a C resolver would read as one, no
-    /// port and a part no listener honours name none. Turned red by a reader that refuses port 0,
-    /// as a dial's does, or hands on what is no name.
+    /// A text to listen on hands the resolver the host it writes, an address as well as a name, at
+    /// the port it states or at 0 for one the stack chooses; no port, no host, a host the resolver's
+    /// buffer does not hold and a part no listener honours hand it nothing. Turned red by a reader
+    /// that refuses port 0, as a dial's does, or by one that keeps `127.1` from the resolver.
     #[cfg(feature = "listen-host-names")]
     #[test]
     fn a_text_to_listen_on_names_its_host_at_any_port() {
-        let named = |text| read_listen_host(text).map(|name| (name.host(), name.port()));
+        let named = |text| match read_listen_target(text, true) {
+            Ok(DialTarget::Named(name)) => Some((name.host(), name.port())),
+            _ => None,
+        };
         assert_eq!(named("tcp/localhost:0"), Some(("localhost", 0)));
         assert_eq!(named("tls/node.lab:7447"), Some(("node.lab", 7447)));
+        assert_eq!(named("tcp/127.1:0"), Some(("127.1", 0)));
+        assert_eq!(named("tcp/127.0.0.1:0"), Some(("127.0.0.1", 0)));
+        assert_eq!(named("tcp/[::1]:0"), Some(("::1", 0)));
+        #[cfg(feature = "ws")]
+        assert_eq!(named("ws/localhost:0"), Some(("localhost", 0)));
         // An empty part is one zenoh-pico's rule reads nothing of and zenoh's honours none of.
         let pico = PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop;
         assert_eq!(named("tcp/localhost:0#"), pico.then_some(("localhost", 0)));
+        let long = std::format!("tcp/{}:0", "h".repeat(HOST_NAME_MAX + 1));
         for none in [
-            "tcp/127.0.0.1:0",
-            "tcp/[::1]:0",
-            "tcp/127.1:0",
             "tcp/localhost",
             "tcp/:0",
+            "tcp/local\0host:0",
             "nolink/localhost:0",
+            &long,
         ] {
-            assert_eq!(named(none), None, "{none}");
+            assert_eq!(named(none), None, "{none:?}");
+        }
+    }
+
+    /// A listener's text over a network without a resolver, and in a build that listens on
+    /// addresses alone, is read by the reader of addresses. Turned red by a name handed on where
+    /// nothing answers one.
+    #[test]
+    fn a_host_to_listen_on_is_read_only_where_a_resolver_answers_it() {
+        let name = "tcp/localhost:7447";
+        std::assert_eq!(
+            read_listen_target(name, false),
+            Err(DialRefused::BadAddress)
+        );
+        std::assert_eq!(
+            read_listen_target(name, true).is_ok(),
+            cfg!(feature = "listen-host-names")
+        );
+        std::assert_eq!(
+            read_listen_target("tcp/127.0.0.1:0", false),
+            parse_listen_locator("tcp/127.0.0.1:0").map(DialTarget::At)
+        );
+        for resolves in [false, true] {
+            std::assert_eq!(
+                read_listen_target("nolink/localhost:0", resolves),
+                Err(DialRefused::Unsupported)
+            );
         }
     }
 
@@ -1430,21 +1449,31 @@ mod tests {
         }
     }
 
-    /// A WebSocket dial reads an address as the IP schemes do, and refuses a host name by the
-    /// reason its request names the address it reached. Turned red
-    /// by a `ws/` name handed to the resolver, or a `ws/` address opened as another link.
-    #[cfg(all(feature = "ws", feature = "dial-address-reader"))]
+    /// A WebSocket dial reads an address as the IP schemes do, and a host name as they do too, a
+    /// `ws/` link opened at each address the resolver answers, as upstream's link takes a name
+    /// (`io/zenoh-links/zenoh-link-ws/src/lib.rs` @ `match tokio::net::lookup_host(`). Turned red
+    /// by a `ws/` name refused over a network that resolves, or a `ws/` end opened as another link.
+    #[cfg(feature = "ws")]
     #[test]
-    fn a_ws_dial_reads_an_address_and_refuses_a_host_name() {
+    fn a_ws_dial_reads_an_address_and_a_host_name() {
         let at = SocketAddr::from(([127, 0, 0, 1], 7447));
         std::assert_eq!(
-            read_dial_target("ws/127.0.0.1:7447", true),
+            read_dial_address("ws/127.0.0.1:7447"),
             Ok(DialTarget::At(Locator::ws(at)))
         );
         std::assert_eq!(
-            read_dial_target("ws/localhost:7447", true),
-            Err(DialRefused::PeerNamedByAddress)
+            read_dial_address("ws/localhost:7447"),
+            Err(DialRefused::NoResolver)
         );
+        for reads_addresses in [true, false] {
+            let read = dial_reader(true, reads_addresses);
+            let Ok(DialTarget::Named(name)) = read("ws/localhost:7447") else {
+                panic!("reads addresses {reads_addresses}: a ws host name is the resolver's");
+            };
+            std::assert_eq!((name.host(), name.port()), ("localhost", 7447));
+            std::assert_eq!(name.locator(at), Locator::ws(at));
+        }
+        std::assert_eq!(dial_host_name("ws/localhost:7447"), Some("localhost"));
     }
 
     /// Why a `?metadata` span with no pair is refused: its form, in a build that reads one or reads
@@ -1858,9 +1887,10 @@ mod tests {
     }
 
     /// What upstream's WebSocket link does not read is refused, never dropped: a config key no
-    /// preset's link reads, a host name, a port of 0 to dial, another scheme that starts with the
-    /// same letters; a metadata key no reader knows is passed over, as upstream's endpoint passes
-    /// it. Turned red by a reader that opens the link and loses what the text asked for.
+    /// preset's link reads, a port of 0 to dial, another scheme that starts with the same letters; a
+    /// host name is no address, and the dial's reader alone reads it; a metadata key no reader knows
+    /// is passed over, as upstream's endpoint passes it. Turned red by a reader that opens the link
+    /// and loses what the text asked for.
     #[cfg(feature = "ws")]
     #[test]
     fn a_ws_text_upstream_would_not_read_is_refused() {
@@ -2719,7 +2749,6 @@ mod tests {
             ..QuicStreams::DEFAULT
         };
         std::assert_eq!(name.link(), NamedLink::Quic(streams.into()));
-        std::assert!(!name.link().names_peer_by_address());
         #[cfg(not(feature = "quic-datagram"))]
         std::assert_eq!(
             read_dial_target("quic/router.example:7447?rel=0", true),

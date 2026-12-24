@@ -32,7 +32,8 @@ consequences:
 
   It reuses the existing stores rather than stating their keys a second time. The zenohd routers
   are declared with `store = "oracle"`: `scripts/lib/oracle_store.py` keys them (pinned version,
-  digest of `build-zenohd.sh`), builds them under its lock, and copies them into the tree.
+  toolchain and the steps of `zenohd_recipe.json` that make each), builds them under its lock, and
+  copies them into the tree.
 - **B. Content-addressed store.** A fixture kept by this program lives at
   `<oracle store>/fixtures/<name>/<key>/`. The key is the sha256 of a manifest of its inputs, so
   every worktree and every bx slot of a machine shares it (`bx.toml` `[view] shared`).
@@ -64,7 +65,7 @@ consequences:
 | Fixture | Kept by | Recipe and inputs | Products | Read by |
 |---|---|---|---|---|
 | `zenoh-pico` | fixture store | `build-zenoh-pico-cli.sh`, `install-mbedtls.sh`, `vendored-oracle.sh`, `artifact-root.sh`; `vendor/zenoh-pico` state; cc, cmake, tar; CC, CFLAGS, LDFLAGS | `target/zenoh-pico-cli{,-mcdecl,-reth,-nofrag}`, `target/zenoh-pico-build{,-st,-default,-local,-mcdecl,-reth,-nofrag,-integration}`, `target/mbedtls` | the pico resolvers of wz-integration-tests, `zenoh_pico_build_root` and `mbedtls_prefix` (wz-codegen-build); lanes C1bp, C1cc, C1cd, C1co, Epico, Ewire, Ero, E, E2, E5, E6*, E7*, E8*, E9 to E15, M, Z, the link-QoS lane |
-| `zenohd` | oracle store | `build-zenohd.sh` with `oracle_store.py`, `oracle_pin_gate.py`, `ensure_zenohd_at_pin.py`, `upstream_release_distance.py`, `upstream_releases.json` | `target/zenohd/zenohd`, plus the plugins and examples a source build installs beside it | `zenohd_binary`, the example and plugin resolvers, the capi-c example resolvers; lanes Ewirez, M, Z, E5z, C1cd, Qa, Qza, Qzp; `mcu-speed.sh` |
+| `zenohd` | oracle store | `build-zenohd.sh` with `oracle_store.py`, `zenohd_recipe.json`, `zenohd_recipe.py`, `oracle_pin_gate.py`, `ensure_zenohd_at_pin.py`, `upstream_release_distance.py`, `upstream_releases.json` | `target/zenohd/zenohd`, plus the plugins and examples a source build installs beside it | `zenohd_binary`, the example and plugin resolvers, the capi-c example resolvers; lanes Ewirez, M, Z, E5z, C1cd, Qa, Qza, Qzp; `mcu-speed.sh` |
 | `zenohd-unixpipe`, `-vsock`, `-shm`, `-stats` | oracle store | the same, with `ZENOHD_<VARIANT>=1` | `target/zenohd-<variant>/zenohd` | their resolvers; Layer Z legs. vsock declines only on a host without `vsock_loopback` |
 | `sce-codegen` | oracle store (`sce_codegen_store_entry`) | `build-sce.sh`, `sce-codegen-oracle.sh`, `artifact-root.sh` | located by `sce_codegen_binary` (the store entry, else the checkout's build) | `link_emitter_b6.rs`; codegen build scripts (`sce_codegen_ensure`) |
 | RocksDB engine | `rocksdb_engine.py` store | `build-rocksdb-engine.sh` | the store entry | the non-default test legs; already per machine |

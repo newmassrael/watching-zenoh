@@ -1203,6 +1203,31 @@ where
         )
     }
 
+    #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+    fn resolves_on(&self, carrier: LinkCarrier) -> bool {
+        match self {
+            Self::Both(both) if !BothStacks::<A, B>::rides_program(carrier) => {
+                both.system.resolves()
+            }
+            _ => self.resolves(),
+        }
+    }
+
+    #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+    fn resolve_on(
+        &self,
+        carrier: LinkCarrier,
+        name: &crate::locator_text::NamedHost<'_>,
+        found: &mut [core::net::SocketAddr],
+    ) -> usize {
+        match self {
+            Self::Both(both) if !BothStacks::<A, B>::rides_program(carrier) => {
+                both.system.resolve(name, found)
+            }
+            _ => self.resolve(name, found),
+        }
+    }
+
     #[cfg(feature = "link-settings")]
     fn open_listener_on(
         &self,
@@ -3124,6 +3149,30 @@ mod tests {
                 Err(Refusal::Link(LinkOpenError::Refused))
             ));
             assert_eq!(ASKED.get(), 1, "the program's resolver is asked once");
+        }
+
+        /// A listener's host is read and resolved for the stack its endpoint states, as a dial's is.
+        /// Turned red by a listener of the system's stack read as the program's would be.
+        #[cfg(feature = "listen-host-names")]
+        #[test]
+        fn a_listeners_host_is_resolved_by_the_stack_its_endpoint_states() {
+            use crate::locator_text::{read_listen_target, DialTarget};
+            let links = both();
+            let text = "tcp/router.example:0";
+            assert!(!links.resolves_on(LinkCarrier::System));
+            assert!(links.resolves_on(LinkCarrier::Program));
+            let Ok(DialTarget::Named(name)) = read_listen_target(text, true) else {
+                panic!("a host to listen on: {text}");
+            };
+            let mut found = [AT; 2];
+            assert_eq!(
+                links.resolve_on(LinkCarrier::System, &name, &mut found),
+                0,
+                "the system's stack has no resolver"
+            );
+            assert_eq!(ASKED.get(), 0);
+            assert_eq!(links.resolve_on(LinkCarrier::Program, &name, &mut found), 1);
+            assert_eq!(ASKED.get(), 1);
         }
     }
 }
