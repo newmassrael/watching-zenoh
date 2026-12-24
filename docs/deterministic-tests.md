@@ -503,7 +503,9 @@ the system layer's.
   workers or blocking pool (`spawn_blocking`, `new_multi_thread`, `worker_threads`); a thread
   the subject starts itself, such as `start_read_task`, is the subject's and not the test's. The
   `flavor` a literal names is not read;
-- the host's randomness: `PosixEntropy`, `rand::`, `OsRng`, `getrandom`;
+- the host's randomness: `PosixEntropy`, `thread_rng`, `rand::random`, `StdRng::from_entropy`,
+  `OsRng`, `getrandom`; a generator made from a seed the test names draws the
+  same in every run and is not read;
 - processes: `Command::new`;
 - state every test of the process shares: `env::set_var`, `env::remove_var`,
   `set_current_dir`, `static mut`. libtest runs a binary's tests on threads of one process, so
