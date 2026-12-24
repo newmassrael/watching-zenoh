@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A publisher limited to a set of links keeps its bare put as any publisher does, in the builds that keep a put with the faces its take reached: those faces are the set's. No table is added.
+- A build that keeps a put on its publisher's row still keeps none for a set, since such a plan sends to every face. A publisher addressed to one node keeps none either: its put must say whether it reached the node.
+'''
+changes = '''
+- wz-capi-coop: the decision of a bare put plans it for a set where the kept put names its faces; a publisher with no set and a build without sets are unchanged
+- wz-capi-coop: five tests: the puts of a set reach its faces alone and all but the first are sent as kept, the kept put goes with a link of the set and is made anew when it is back, a link that comes up outside the set is sent none, a set of no face reaches nobody, and a set of one group is sent on that group alone
+- wz-session-core: the row's plan says why a put addressed to a node keeps none
+- inventory: two debts, registered and not repaid: pico configuration keys accepted and read by no open, and a row's copies of what its link holds
+'''
+verification = '''
+- the five tests, and the one before them on a publisher's set, pass where each face has its own send place and where the faces share the send lock, also on the tip merged with main; the two of them that build there pass where the plan lies on the row
+- defects put in and taken out again: the old condition, a plan on the row for a set, a kept put never forgotten, and a put kept for some of the groups in either form each turn at least one test red
+- clippy of every target of wz-capi-coop in those three forms and of wz-session-core, warnings denied: rc 0; the static gates: rc 0, but the entity holders' verdict, which is red on main
+- the nostd, api and pdef images: flash and RAM unchanged
+- not run: the workspace lanes; the cost of the put before and after, which no cell measures yet
+'''
+carry = '''
+- the cost of a bare put on a set of links waits for its cell in the comparison of public calls
+- a publisher addressed to one node decides each bare put anew
+'''
