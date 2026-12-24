@@ -568,28 +568,22 @@ impl Shapes {
     /// `text` read as a file of items, or, failing that, as the statements a file that another
     /// `include!`s holds; the error names the line the grammar stopped at.
     pub fn parse(text: &str) -> Result<Shapes, String> {
-        let mut reader = Reader {
-            text,
-            ..Reader::default()
-        };
         let read = match syn::parse_file(text) {
-            Ok(file) => {
-                if !cfg::requires_test(&file.attrs) {
-                    reader.shapes.file_cfg = cfg::predicates(&file.attrs);
-                    reader.visit_file(&file);
-                }
-                Ok(())
-            }
+            Ok(file) => Ok(Shapes::of_file(text, &file)),
             Err(file_error) => {
                 let stmts = TokenStream::from_str(text)
                     .ok()
                     .and_then(|tokens| syn::Block::parse_within.parse2(tokens).ok());
                 match stmts {
                     Some(stmts) => {
+                        let mut reader = Reader {
+                            text,
+                            ..Reader::default()
+                        };
                         for stmt in &stmts {
                             reader.visit_stmt(stmt);
                         }
-                        Ok(())
+                        Ok(reader.shapes)
                     }
                     None => Err(format!(
                         "line {}: {file_error}",
@@ -601,7 +595,20 @@ impl Shapes {
         // Every offset is a byte offset now; the thread's map from spans to the text is let go
         // of, as `Syntax::parse` lets it go.
         proc_macro2::extra::invalidate_current_thread_spans();
-        read.map(|()| reader.shapes)
+        read
+    }
+
+    /// What [`Shapes::parse`] reads of `text`, whose file is `file`.
+    pub(crate) fn of_file(text: &str, file: &syn::File) -> Shapes {
+        let mut reader = Reader {
+            text,
+            ..Reader::default()
+        };
+        if !cfg::requires_test(&file.attrs) {
+            reader.shapes.file_cfg = cfg::predicates(&file.attrs);
+            reader.visit_file(file);
+        }
+        reader.shapes
     }
 }
 

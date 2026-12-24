@@ -69,6 +69,7 @@ pub(in crate::engine) fn lend_session<
         ))]
         config,
         limits,
+        counts,
         texts,
         judged,
         #[cfg(feature = "reassembly-router")]
@@ -80,6 +81,7 @@ pub(in crate::engine) fn lend_session<
         tables,
         clock,
         handles,
+        // Where the tables take their memory on use no block is taken before the config is read.
     } = asks;
     // The texts of the endpoints, counted against the rows the plan counts for each role before the
     // open takes anything, and the first text the judgement before the open's frame refused, each
@@ -160,10 +162,7 @@ pub(in crate::engine) fn lend_session<
     // Each plain table is counted as the plan counts its rows and takes them at its first row,
     // none of them in the state.
     #[cfg(feature = "queryable")]
-    let tables = PlacedTables::counted(crate::arena::of_limits!(
-        crate::arena::held_queries,
-        limits
-    )?);
+    let tables = PlacedTables::counted(counts.held_queries);
     // A row for each set the plan counts, each face's place made as its first link that names a
     // wait is placed (`LinkRooms::make`).
     let room_places = RoomPlaces::counted(plan.face_sets()).map_err(ArenaRefused::from)?;
@@ -203,7 +202,6 @@ pub(in crate::engine) fn lend_session<
             tables,
         )
     }?;
-    let kinds = crate::arena::of_limits!(crate::arena::abi_rows, limits)?;
     // What makes each face's row: the table of faces is written where the session keeps it below,
     // each of its places the locked part of its face's row, made at its place's first face, the
     // groups' members' rows taken at the first member.
@@ -212,7 +210,7 @@ pub(in crate::engine) fn lend_session<
     let held = crate::held_memory::HeldMemory::of::<Abi>(
         state.block_bytes(),
         plan,
-        kinds,
+        counts,
         limits,
         registry::App::<Abi>::decl_watcher_rows(limits).map_err(ArenaRefused::Lend)?,
         core::mem::size_of::<direct::DirectFace<L, C, Abi>>(),
@@ -232,12 +230,12 @@ pub(in crate::engine) fn lend_session<
         AppHold::count_at(
             NonNull::new_unchecked(addr_of_mut!((*core).app)),
             keys,
-            crate::arena::of_limits!(crate::arena::table_rows, limits)?,
+            *counts.tables,
             limits,
         )?;
     }
     // The ABI's tables are counted and take each place of their own as the ABI fills them.
-    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(&kinds);
+    let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::counted(counts.kinds);
     let crate::arena::TransportTables {
         links: source,
         #[cfg(feature = "group")]

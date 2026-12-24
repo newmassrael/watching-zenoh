@@ -754,7 +754,8 @@ impl OpenSource for Written {
         for (row, text) in rows.iter_mut().zip(self.dial) {
             *row = RowText::of(text);
         }
-        open(OpenInput::of(self.config, &limits, rows, &[]))
+        let mut config = core::mem::MaybeUninit::uninit();
+        open(OpenInput::of(self.config, &mut config, &limits, rows, &[]))
     }
 }
 
