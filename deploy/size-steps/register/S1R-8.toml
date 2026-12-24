@@ -1,7 +1,6 @@
 title = "the session's end is the life's Close to each face"
 design = "docs/size/steps/s1-link-life-owner.md"
 section = "8.9"
-status = "not-started"
 families = ["peers"]
 cases = ["*"]
 owner = "s1life-1212"

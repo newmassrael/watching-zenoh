@@ -4,7 +4,8 @@ Status: design, 2026-12-10. Step **rem-P7** of the register (`deploy/size_regist
 "one read turn", `docs/design/sessions-remainder.md` 4b) is taken by this lane; its first step,
 **close-D1**, is built on `99a352ecbd` and measured (section 3). Families `peers` and `open-close` (the close),
 `read-turn` (the wait). Section 5 (**close-P1**, the drain a policy, off in the zenoh-pico
-preset) is a design of lane `unit-receive`, 2026-12-18: nothing of it is built or measured.
+preset) is a design of lane `unit-receive`, 2026-12-18, withdrawn on 2026-12-25: nothing of it is
+built.
 
 ## 1. The reading
 
@@ -76,7 +77,14 @@ withdrawn.
 The read turn's own bytes (`session_turn`, `pump`, `link_wait`'s dues) are read by line after
 close-D1 is measured, against `sessions-remainder.md` 4b's table, and their steps written here.
 
-## 5. close-P1: the drain a policy, off in the zenoh-pico preset
+## 5. close-P1: the drain a policy, off in the zenoh-pico preset (withdrawn)
+
+Withdrawn on 2026-12-25. The off form's one difference on the wire is that a peer may never read the
+last bytes a program put (5.2). That is zenoh-pico's defect and no choice of a preset: wz keeps the
+promise and never the defect (owner 2026-12-24, `docs/capi-pico-differential.md` 4.5). The cell
+`z_close 0 scene-peer-unread` of `deploy/capi-pico-differential/cells.toml` holds both answers and
+names its test. The bytes of the drain are the price of the delivery; what follows is kept as the
+reading it was made from.
 
 The CLOSE work of the links job is over zenoh-pico's by 683 / 609 / 555 B (api / client / peer,
 `links-map.md` 4.3), and no step owns it. The core's defaults are zenoh-pico's (owner ruling

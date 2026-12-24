@@ -198,10 +198,17 @@ No spike was made: the only new shape is one body over the same calls, whose byt
 from the frames already; a spike of the record whose clears would go is WW-ROW's, whose steps
 (R3b, R4) are measured in their rows.
 
+### 6.4 Withdrawn (2026-12-25)
+
+The one walk of E3 and E4 does not hold any more: the close waits for its peers with no lock held and
+ends the rows only after it let go of them, so a program's other calls go on while it waits. The walk
+that tells and drains and the walk that ends the rows are apart by that order. Without the one walk the
+table above leaves `lose_link` folded into `remove_face`, 14 B at most, which is no step.
+
 ## 7. The register
 
-- PR-2 goes to this lane (the coordinating session's ruling of 2026-12-18); its estimate is read
-  again by section 6.3 and its `deletes` keep the end's own bodies: the send place's protocol
+- PR-2 went to this lane (the coordinating session's ruling of 2026-12-18) and is withdrawn
+  (section 6.4); its estimate was read again by section 6.3 and its `deletes` kept the end's own bodies: the send place's protocol
   (S) is the place's (WW-ROW-R4, site-W1), and the layers' clears (E2) stay bodies of their own
   while their other callers do.
 - No row is made for the dialling or the placing (section 4): the dialling does not lose, the placing
