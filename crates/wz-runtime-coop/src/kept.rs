@@ -409,6 +409,23 @@ pub struct SharedClaim<T> {
 #[repr(transparent)]
 pub struct SharedPlace<T>(core::mem::MaybeUninit<Held<T>>);
 
+impl<T> SharedPlace<T> {
+    /// Where the value of the place at `place` is written: the place a claim of it answers
+    /// ([`SharedClaim::value`]), for an owner that writes a part of the value before the place is
+    /// claimed. The claim writes its head alone, so what was written of the value stands. Nothing is
+    /// read or written here.
+    ///
+    /// # Safety
+    /// `place` lies inside memory its caller may address, aligned for a `SharedPlace<T>`; nothing
+    /// of it need be written.
+    pub unsafe fn value_in(place: NonNull<Self>) -> NonNull<T> {
+        let held = place.cast::<Held<T>>();
+        // SAFETY: the caller's: the value's place lies inside the held one's, so it is not null; no
+        // reference to the unwritten value is made.
+        unsafe { NonNull::new_unchecked(ptr::addr_of_mut!((*held.as_ptr()).value)) }
+    }
+}
+
 impl<T> SharedClaim<T> {
     /// The memory of one held `T`, or `None` when the heap refuses it.
     pub fn try_new() -> Option<Self> {

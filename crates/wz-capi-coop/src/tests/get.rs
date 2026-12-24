@@ -2694,10 +2694,7 @@ fn a_tokens_get_of_a_build_without_them_is_refused_as_not_built() {
             &wz_capi_port::GetOrder::plain(
                 "demo/g/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Tokens {
-                    timeout_ms: 0,
-                    told: wz_session_core::reply_sink::DeadlineTold::Silent,
-                },
+                wz_capi_port::GetOf::tokens(0, wz_session_core::reply_sink::DeadlineTold::Silent),
             ),
             None,
             callback,

@@ -2843,9 +2843,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// Take on the rows `laid` laid out and every sum of them, as this plan would have laid them
-    /// out itself, listing as many of its listed rows as this plan lists: a plan of one form read
-    /// in another, as a test compares a region's plan with one an open laid out. Built where its
-    /// readers are, the host's tests (`crate::tests`, `std`).
+    /// out itself, listing as many of its listed rows as this plan lists, and counting none where it
+    /// lists none ([`Self::keep_row`]): a plan of one form read in another, as a test compares a
+    /// region's plan with one an open laid out. Built where its readers are, the host's tests
+    /// (`crate::tests`, `std`).
     #[cfg(all(test, feature = "std", feature = "runtime-plan"))]
     pub(crate) fn take_on<const LAID: usize>(&mut self, laid: &ArenaPlan<LAID>) {
         let ArenaPlan {
@@ -2867,7 +2868,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         };
         let taken = Self {
             rows,
-            len: *len,
+            len: if ROWS == 0 { 0 } else { *len },
             head: *head,
             body: *body,
             refused: *refused,
@@ -5563,6 +5564,17 @@ pub trait ArenaMemory: Sync {
         self.reserve(layout).map(|block| (block, None))
     }
 
+    /// Whether an open may ask this memory for its session's block before it knows the block's size
+    /// (`Session::take_ahead`), and for another where that was not it, the first given back as the
+    /// open ends: a memory of pages, of which a block's untouched ones cost nothing. Any other is
+    /// asked once, for the size the session's config came to, so a memory with a bound is never
+    /// asked for more than it was planned for. A memory that says so gives its blocks zero
+    /// ([`Self::reserves_zeroed`]). `false` unless the memory says so.
+    #[cfg(feature = "host-pages")]
+    fn takes_ahead(&self) -> bool {
+        false
+    }
+
     /// The memory each link over a program's transport takes its queues of as it takes its row,
     /// where this memory gives each link its own: the open then reserves the rows of the links'
     /// table and no queue (`ArenaPlan::reserved_over`), and a link refused a block is refused
@@ -5632,6 +5644,11 @@ impl ArenaMemory for HostPages {
     }
 
     fn reserves_zeroed(&self) -> bool {
+        true
+    }
+
+    #[cfg(feature = "host-pages")]
+    fn takes_ahead(&self) -> bool {
         true
     }
 
@@ -6008,6 +6025,7 @@ impl SessionArena {
             bytes,
             #[cfg(wz_rows_late)]
             false,
+            None,
             memory,
         )?;
         Ok(Self::over(tail))

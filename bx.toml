@@ -1782,6 +1782,24 @@ outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pendin
 when = ["deploy/opcount-ratchet/pending/*.json"]
 cache = true
 
+# THE COUNTS A LANDING MAY RAISE (scripts/lib/held_counts.py): what the tree owes is counted by its gates
+# and a landing that raises a count of main's is refused. An item that must raise one carries a row that
+# says how many more and why, and the filing writes deploy/counts/raised.toml whole with the rows of the
+# candidate, so the table holds one landing's and a row main holds is spent. Run only where a candidate
+# carries a row; the last three inputs are its reader of this file and the memory it is held to.
+[actions.counts-file]
+run = "python3 -I scripts/lib/held_counts.py --file-pending"
+inputs = [
+    "deploy/counts/**",
+    "scripts/lib/held_counts.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["deploy/counts/raised.toml", "deploy/counts/pending/*.toml"]
+when = ["deploy/counts/pending/*.toml"]
+cache = true
+
 # UP TO WHEN MAIN'S HOSTED RUNS WERE READ (scripts/lib/hosted_artifacts.py): GitHub keeps what a run
 # left for the tree for days and then lists it no more, so main says up to when a landing has read it. An
 # item that carries what it read carries a mark of from when up to when, and the filing moves the row of
@@ -1904,6 +1922,7 @@ inputs = [
     "scripts/lib/pe_facts.py",
     "scripts/lib/pico_host_ceiling.py",
     "scripts/lib/pico_windows_package.py",
+    "scripts/lib/pico_windows_recorded.py",
     "scripts/lib/pinning_layout.py",
     "scripts/lib/plan_store.py",
     "scripts/lib/profile_input.py",
@@ -2238,7 +2257,7 @@ local = "never"
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
 # reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
-# nothing reads what it writes, so it has no order with them; `opcount-file` and `hosted-read` have none either.
+# nothing reads what it writes, so it has no order with them; `opcount-file`, `counts-file` and `hosted-read` have none either.
 # `census-shards` reads the timings `test-sets` files, so it runs after it.
 #
 # `feature-models` writes the models the machines import, so `regen-codegen` runs after it, and
@@ -2300,7 +2319,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
-                  "opcount-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
+                  "opcount-file", "counts-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
                   "test-legs-owed"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
@@ -2662,10 +2681,17 @@ paths  = [
     "deploy/zephyr-capi-pico/rust/Cargo.lock",
     "deploy/zephyr-pico-compare/rust/Cargo.lock",
     "deploy/zephyr-tls-loopback/rust/Cargo.lock",
+    "docs/formal/transport/TransportChart.tla",
+    "docs/formal/transport/TransportChartAssumptions.tla",
+    "docs/formal/transport/TransportChartFlat.tla",
+    "docs/formal/transport/TransportChartLeaseClose.tla",
+    "docs/formal/transport/TransportChartLeaseCloseAssumptions.tla",
+    "docs/formal/transport/TransportChartLeaseCloseFlat.tla",
     "docs/size/README.md",
     "examples/pinned-library/Cargo.lock",
     "oracles/Cargo.lock",
     "scripts/lib/lane_forms_derived.toml",
+    "sources/features/wz-session-core.scxml",
     "tools/wz-verify/Cargo.lock",
     "xtask/Cargo.lock",
 ]

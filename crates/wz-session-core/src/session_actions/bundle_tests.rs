@@ -15810,6 +15810,92 @@ mod room_ask {
         );
     }
 
+    /// A session whose owner holds its sends back answers a put, and a promise of room, as one its
+    /// link has no room for, though it has: refused to a sender that tries, and settled as any
+    /// spent wait to one whose wait is spent. The CONTROL is the same put once the sends are let
+    /// go. Turned red by a put that passes the hold, or one refused as on a link that went.
+    #[cfg(all(feature = "codec-linkstate", feature = "pubsub-qos"))]
+    #[test]
+    fn a_put_on_a_session_that_holds_its_sends_finds_no_room() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::new(true);
+        let actions = session_expiring(&link, true);
+        let put = || actions.send_plain_put_qos(key(), b"v", Some(block), SEND);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.hold_sends(true);
+        assert!(
+            actions.sends_held() && actions.sends_open(),
+            "held, not closed"
+        );
+        assert_eq!(put(), Some(Err(SendWireError::NoRoom)));
+        assert!(actions.take_room_refused(), "the put is its sender's again");
+        assert!(
+            matches!(
+                actions.try_reserve_wire_room(true, Priority::DEFAULT),
+                Ok(None)
+            ),
+            "no room is promised"
+        );
+        assert!(
+            matches!(
+                actions.try_reserve_wire_frames(true, Priority::DEFAULT, 2),
+                Ok(None)
+            ),
+            "nor a chain's"
+        );
+        actions.set_room_ask(RoomAsk::Spent);
+        assert_eq!(put(), Some(Err(SendWireError::Expired)), "its expiry");
+        assert!(link.sent().is_empty(), "nothing left");
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.hold_sends(false);
+        assert_eq!(put(), Some(Ok(())), "CONTROL: let go");
+        assert_eq!(link.sent().len(), 1);
+    }
+
+    /// A chain that left in part before the sends were held goes on to its end, as its peer reads
+    /// nothing else on its lane until it did. Turned red by a hold that stops it, behind which no
+    /// list could leave either.
+    #[cfg(all(
+        feature = "codec-linkstate",
+        feature = "tx-kept-chain",
+        feature = "transport-fragmentation",
+        feature = "pubsub-qos"
+    ))]
+    #[test]
+    fn a_chain_begun_before_the_hold_goes_on() {
+        let block = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::first_only(false);
+        let actions = session_expiring(&link, true);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.set_chain_sender(7);
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let payload = alloc::vec![0x5a; budget + 16];
+        let put = || actions.send_plain_put_qos(key(), &payload, Some(block), SEND);
+        assert_eq!(put(), Some(Err(SendWireError::NoRoom)));
+        assert_eq!(link.sent().len(), 1, "the first fragment alone");
+        actions.hold_sends(true);
+        link.free();
+        actions.set_chain_sender(8);
+        assert_eq!(
+            put(),
+            Some(Err(SendWireError::NoRoom)),
+            "CONTROL: another sender's is held"
+        );
+        actions.set_chain_sender(7);
+        assert_eq!(put(), Some(Ok(())));
+        assert_eq!(link.sent().len(), 2, "the rest of the chain");
+    }
+
     /// A chain of fragments longer than its lane holds is sent on a session that tries as on one
     /// that waits: a send that may not wait cannot send one however much room the link has.
     /// Turned red by the probe's `Dispatched::Chain` answered as a send that left (nothing

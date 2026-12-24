@@ -318,9 +318,9 @@ fn a_query_is_called_for_once_the_receive_has_returned() {
 
 /// A query that ends its datagram has it taken once: its link passes over the datagram, which
 /// lies where it was lent until the query is handed, and no second lend of it finds nothing left.
-/// The CONTROL is the same world over links that do not say the datagram lies on: each query is
+/// The CONTROL is the same world over links that do not leave the datagram there: each query is
 /// lent twice, and costs one receive more. Turned red by a take that keeps a datagram it read to
-/// its end (`SessionDatagramLink::leaves_lent`, `InputTurn::ends_datagram`).
+/// its end (`SessionDatagramLink::leave_lent`, `InputTurn::ends_datagram`).
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]
 fn a_query_that_ends_its_datagram_has_it_taken_once() {
@@ -872,10 +872,7 @@ fn each_lent_record_looks_its_face_up_once() {
             &wz_capi_port::GetOrder::plain(
                 "demo/snap/**",
                 &WireKey::literal(),
-                wz_capi_port::GetOf::Tokens {
-                    timeout_ms: 0,
-                    told: DeadlineTold::Reply,
-                },
+                wz_capi_port::GetOf::tokens(0, DeadlineTold::Reply),
             ),
             None,
             ReplyCallback::shared(move |_: &ReplyRef<'_>| {

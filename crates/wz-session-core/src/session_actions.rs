@@ -241,7 +241,12 @@ pub struct OutOfBand<R: SessionRuntime> {
     /// `wait_before_close` (`io/zenoh-transport/src/unicast/universal/tx.rs` @
     /// `tl.pipeline.mark_disabled();`); this is what the send gate reads for it. Outside
     /// `state`, because every data send reads it and none needs the requests with it.
+    #[cfg(not(feature = "codec-linkstate"))]
     congestion_close_ordered: crate::send_gate::Latch<R::Flag>,
+    /// The same latch, which here also holds the data sends back behind a topology list the
+    /// session's owner owes the peer ([`SessionLinkActions::hold_sends`]).
+    #[cfg(feature = "codec-linkstate")]
+    congestion_close_ordered: crate::send_gate::HoldingLatch<R::Word>,
     /// Whether a request is staged (`OutOfBandState::any`), written under `state`'s hold by every
     /// raise and take as it lets go, and read with no hold: what a drive loop asks at every step
     /// (`Self::staged`), which then takes no lock while nothing is staged.
@@ -334,7 +339,7 @@ impl<R: SessionRuntime> OutOfBand<R> {
     fn new() -> Self {
         Self {
             state: R::new_local(OutOfBandState::default()),
-            congestion_close_ordered: crate::send_gate::Latch::new(),
+            congestion_close_ordered: Default::default(),
             any: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
         }
     }
@@ -11592,7 +11597,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // its gate first opens and read where the frame is written, off the link it leaves by
         // (`TxRoute::push`): the gate is all a send asks here.
         let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
-        if !self.sends_open() {
+        #[cfg(not(feature = "codec-linkstate"))]
+        let (open, stands_back) = (self.sends_open(), false);
+        // One held back behind the owner's list is answered below as one with no room.
+        #[cfg(feature = "codec-linkstate")]
+        let (open, stands_back) = {
+            let (open, held) = self.sends_open_or_held();
+            (open, held && !reserved && !self.goes_on_with_a_chain())
+        };
+        if !open {
             // R2825 — no link can take it: upstream's `no-link` drop.
             #[cfg(feature = "transport-stats")]
             self.drop_for_no_link(priority, _count.class());
@@ -11888,27 +11901,34 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             group: crate::transport_tx::RouteGroup::of_message(of_group),
             ..route
         };
-        let pushed = route.push(
-            take,
-            crate::transport_tx::PushOn {
-                priority,
-                held,
-                reserved,
-                #[cfg(not(feature = "transport-qos"))]
-                express: qos.is_express(),
-                #[cfg(feature = "link-loss-detail")]
-                control: message_priority == Priority::Control,
-                #[cfg(feature = "transport-lowlatency")]
-                lean,
-            },
-            &mut crate::transport_tx::FrameEmit {
-                class: crate::transport_tx::FrameClass::of(wire_reliability),
-                deadline,
-                #[cfg(not(feature = "tx-lend-only"))]
-                worst_case_payload,
-            },
-            encode_body,
-        );
+        let push = || {
+            route.push(
+                take,
+                crate::transport_tx::PushOn {
+                    priority,
+                    held,
+                    reserved,
+                    #[cfg(not(feature = "transport-qos"))]
+                    express: qos.is_express(),
+                    #[cfg(feature = "link-loss-detail")]
+                    control: message_priority == Priority::Control,
+                    #[cfg(feature = "transport-lowlatency")]
+                    lean,
+                },
+                &mut crate::transport_tx::FrameEmit {
+                    class: crate::transport_tx::FrameClass::of(wire_reliability),
+                    deadline,
+                    #[cfg(not(feature = "tx-lend-only"))]
+                    worst_case_payload,
+                },
+                encode_body,
+            )
+        };
+        let pushed = if stands_back {
+            Pushed::Written(Ok(PushOutcome::Congested))
+        } else {
+            push()
+        };
         #[cfg(feature = "alloc")]
         let held_dropped = matches!(pushed, Pushed::NotTaken);
         #[cfg(feature = "alloc")]
@@ -13332,6 +13352,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if self.congestion_close_ordered() || !self.session_send_available() {
             return Err(SendWireError::TransportUnavailable);
         }
+        #[cfg(feature = "codec-linkstate")]
+        if self.sends_held() {
+            return Ok(None);
+        }
         let priority = self.conduit_priority(priority);
         let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
         Ok(self
@@ -13729,6 +13753,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<Option<crate::link::RoomPermit>, SendWireError> {
         if self.congestion_close_ordered() || !self.session_send_available() {
             return Err(SendWireError::TransportUnavailable);
+        }
+        #[cfg(feature = "codec-linkstate")]
+        if self.sends_held() {
+            return Ok(None);
         }
         let priority = self.conduit_priority(priority);
         let reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
@@ -16769,6 +16797,47 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[cfg(wz_data_send)]
     pub fn sends_open(&self) -> bool {
         !self.congestion_close_ordered() && self.session_send_available()
+    }
+
+    /// Hold this session's data sends back, or let them go: what an owner that owes the peer a
+    /// topology list does until its link takes the list, so no message overtakes it. A send made
+    /// meanwhile is one its link has no room for, but for one whose chain left in part or whose
+    /// room was promised, which began before the list was owed. The sends of every link the
+    /// session aggregates are held.
+    #[cfg(all(feature = "codec-linkstate", wz_data_send))]
+    pub fn hold_sends(&self, held: bool) {
+        self.core.out_of_band.congestion_close_ordered.hold(held);
+    }
+
+    /// Whether this session's data sends are held back ([`Self::hold_sends`]).
+    #[cfg(all(feature = "codec-linkstate", wz_data_send))]
+    pub fn sends_held(&self) -> bool {
+        self.core.out_of_band.congestion_close_ordered.read().held
+    }
+
+    /// Whether a data send goes out now ([`Self::sends_open`]) and whether it is held back
+    /// ([`Self::hold_sends`]), read as one word.
+    #[cfg(all(feature = "codec-linkstate", wz_data_send))]
+    #[inline(always)]
+    fn sends_open_or_held(&self) -> (bool, bool) {
+        let order = self.core.out_of_band.congestion_close_ordered.read();
+        (!order.raised && self.session_send_available(), order.held)
+    }
+
+    /// Whether the message sent now goes on with a chain a send place keeps for its sender
+    /// ([`Self::set_chain_sender`]).
+    #[cfg(all(feature = "codec-linkstate", wz_data_send))]
+    #[cold]
+    #[inline(never)]
+    fn goes_on_with_a_chain(&self) -> bool {
+        #[cfg(feature = "tx-kept-chain")]
+        {
+            self.keeps_chain_for(self.chain_sender())
+        }
+        #[cfg(not(feature = "tx-kept-chain"))]
+        {
+            false
+        }
     }
 
     /// Whether a write this link failed is answered to its caller as the failed send it is, as the

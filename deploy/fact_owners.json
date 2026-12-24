@@ -669,8 +669,7 @@
       "sites": [
         "GossipRows.faces",
         "GossipRows.nodes",
-        "GossipRows.owed",
-        "OwedSpace._bytes"
+        "GossipRows.owed"
       ]
     },
     {
@@ -1085,6 +1084,7 @@
     "wz-capi-coop::arena::TransportTables.cells",
     "wz-capi-coop::engine::CoopConfig.groups",
     "wz-capi-coop::engine::ToPublish::DroppedOn.faces",
+    "wz-capi-coop::engine::gossip::held::OwedSpace._bytes",
     "wz-capi-coop::engine::open::region::FormBeside.cells",
     "wz-capi-coop::engine::open::region::StateTables.cache",
     "wz-capi-coop::engine::push::atomic::Asked.held",
