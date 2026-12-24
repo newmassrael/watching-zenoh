@@ -1,0 +1,8 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"E7c linkstate-interop :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_adminspace_linkstate_interop::wz_router_hat_federates_admin_linkstate_across_two_routers" = ""
+"E7c linkstate-interop :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_adminspace_linkstate_interop::wz_router_hat_reports_declaration_sources_per_tier_across_two_routers" = ""

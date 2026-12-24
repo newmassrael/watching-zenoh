@@ -1,0 +1,11 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"Layer E16 (fs_shared_dir_a_delete_by_wz_is_seen_by_upstream) :: wz-integration-tests|tests/it/main.rs|files::wz_fs_backend_shares_a_directory_with_upstream::fs_shared_dir_a_delete_by_wz_is_seen_by_upstream" = ""
+"Layer E16 (fs_shared_dir_a_file_nobody_put_reads_the_same_through_both) :: wz-integration-tests|tests/it/main.rs|files::wz_fs_backend_shares_a_directory_with_upstream::fs_shared_dir_a_file_nobody_put_reads_the_same_through_both" = ""
+"Layer E16 (fs_shared_dir_a_prefix_conflict_laid_down_by_one_side_is_read_by_the_other) :: wz-integration-tests|tests/it/main.rs|files::wz_fs_backend_shares_a_directory_with_upstream::fs_shared_dir_a_prefix_conflict_laid_down_by_one_side_is_read_by_the_other" = ""
+"Layer E16 (fs_shared_dir_a_value_upstream_wrote_is_served_by_wz_with_its_encoding_and_timestamp) :: wz-integration-tests|tests/it/main.rs|files::wz_fs_backend_shares_a_directory_with_upstream::fs_shared_dir_a_value_upstream_wrote_is_served_by_wz_with_its_encoding_and_timestamp" = ""
+"Layer E16 (fs_shared_dir_a_value_wz_wrote_is_served_by_upstream_with_its_encoding_and_timestamp) :: wz-integration-tests|tests/it/main.rs|files::wz_fs_backend_shares_a_directory_with_upstream::fs_shared_dir_a_value_wz_wrote_is_served_by_upstream_with_its_encoding_and_timestamp" = ""
