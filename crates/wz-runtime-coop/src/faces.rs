@@ -1460,12 +1460,13 @@ impl ReadFacts {
 
     /// The facts as one word, written at once.
     fn word(self) -> u32 {
-        u32::from(self.established) * READ_ESTABLISHED
-            | u32::from(self.holds_input) * READ_HOLDS_INPUT
-            | u32::from(self.waits_for_buffer) * READ_WAITS_FOR_BUFFER
-            | u32::from(self.waits_for_room) * READ_WAITS_FOR_ROOM
-            | u32::from(self.reads_stopped) * READ_STOPPED
-            | u32::from(self.peer_closed) * READ_PEER_CLOSED
+        // Each bit is a product, so no fact is a branch.
+        u32::from(self.established).wrapping_mul(READ_ESTABLISHED)
+            | u32::from(self.holds_input).wrapping_mul(READ_HOLDS_INPUT)
+            | u32::from(self.waits_for_buffer).wrapping_mul(READ_WAITS_FOR_BUFFER)
+            | u32::from(self.waits_for_room).wrapping_mul(READ_WAITS_FOR_ROOM)
+            | u32::from(self.reads_stopped).wrapping_mul(READ_STOPPED)
+            | u32::from(self.peer_closed).wrapping_mul(READ_PEER_CLOSED)
             // The byte of the mask, so nothing is cut off: the session's words of its reasons fit it.
             | ((self.close_word & READ_CLOSE_MASK) as u32) << READ_CLOSE_SHIFT
     }
