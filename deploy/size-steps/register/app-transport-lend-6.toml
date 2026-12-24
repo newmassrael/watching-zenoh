@@ -1,0 +1,14 @@
+title = "step 6, after the five: a let go settles the one place it read and looks for no row twice"
+design = "docs/size/steps/link-reads-into-the-place.md"
+section = "7"
+status = "branch"
+branch = "ao-lend-7-1224"
+change = "Ibc865b172f9131cfe0f30dd9dfbe328661c73100"
+families = []
+cases = ["*"]
+owner = "ao-1222"
+# About 40 instructions a message received over a program's stream (E). The capability is off in
+# every image of the verdict, which the step leaves at 0.
+estimate = [0, 0]
+after = ["app-transport-lend-5"]
+deletes = ["the settle of the place no read or loan ended", "the second search for a link's row at every let go"]

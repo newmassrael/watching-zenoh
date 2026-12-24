@@ -791,15 +791,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that waits takes the room only once those answers left, since the reader asks the link once
     /// a pass and a send that waits beside it would take each room the link makes.
     ///
-    /// No pass of a build of each face's own place that neither plans its writes nor promises
-    /// room asks it: that build's one walk, a put's, reads what the face owes off the face
-    /// ([`Self::passes_over_owing`]).
-    #[cfg(all(
-        wz_send_waits,
-        not(wz_one_link),
-        any(feature = "push", not(wz_send_lock)),
-        any(not(wz_face_places), wz_plans, wz_promises)
-    ))]
+    /// No pass of a build of each face's own place that plans no write, promises no room and
+    /// writes no get's request after its take asks it: that build's one walk, a put's, reads
+    /// what the face owes off the face ([`Self::passes_over_owing`]).
+    #[cfg(wz_passes_over)]
     #[inline(always)]
     pub(super) fn passes_over(
         &self,
@@ -876,13 +871,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// A build that keeps no answer for its link's room sends each as it is made, and one whose
     /// sends drop behind no wait reads none.
-    #[cfg(all(
-        wz_send_waits,
-        not(wz_one_link),
-        any(feature = "push", not(wz_send_lock)),
-        any(not(wz_face_places), wz_plans, wz_promises),
-        not(all(wz_behind_waiters, feature = "queryable"))
-    ))]
+    #[cfg(all(wz_passes_over, not(all(wz_behind_waiters, feature = "queryable"))))]
     fn owed_first(&self, _at: usize) -> bool {
         false
     }

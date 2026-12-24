@@ -211,7 +211,9 @@ does not yet hold it:
   not judged again unless `--again` asks.
 - **Some units.** `scripts/postsubmit.sh --only <unit>[,<unit>...]` judges the units named at the
   newest tip of main, through the same steps and into the same store, and writes no record of the
-  tip. It is how a lane whose runs cost hours is judged by hand: Layer Vasan's parts are verdicts
+  tip. bx writes the commit out (`--at`), so it needs no checkout of its own: the forms' turn
+  (`scripts/lib/postsubmit_forms.py`) runs it after each landing for the lanes it names. It is
+  also how a lane whose runs cost hours is judged by hand: Layer Vasan's parts are verdicts
   of their own (`runci_plan.VERIFY_PARTED`), so `--only Vasan` runs the parts whose inputs moved
   and a red one leaves the others their green.
 - **Selection.** A tip's run selects every D and E lane of G(tip), both tiers, whose digest holds

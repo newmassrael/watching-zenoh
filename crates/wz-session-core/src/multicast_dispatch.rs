@@ -1560,6 +1560,14 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.takes_asks()
     }
 
+    fn ask_place(&mut self) -> Option<&mut crate::driver_loop::AskPlace> {
+        self.sink.ask_place()
+    }
+
+    fn hand_asked(&mut self) {
+        self.sink.hand_asked();
+    }
+
     fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
         self.sink.fragment(fragment)
     }

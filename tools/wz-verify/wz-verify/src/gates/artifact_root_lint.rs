@@ -78,7 +78,7 @@ const EXEMPT: &[Exemption] = &[
     ),
     (
         "scripts/run-ci.sh",
-        Some("wz_packet_socket-[a-f0-9]+"),
+        Some("wz_packet_socket_system-[a-f0-9]+"),
         "parses cargo's own output for the test executable's name by its suffix, which is the same under a root; the next line puts the root in front of it",
     ),
     (
