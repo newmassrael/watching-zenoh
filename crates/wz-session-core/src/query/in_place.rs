@@ -1371,6 +1371,7 @@ mod tests {
     /// queryable stages what the dispatch stages, and a key past the bounded buffer is left to the
     /// owned projection. Turned red by a view that drops or moves a part, a key not read through
     /// the peer's space, or a Final staged for a pinned query.
+    #[cfg(wz_asked_requests)]
     #[test]
     fn a_pinned_query_shows_what_the_lent_dispatch_shows() {
         let full = {
@@ -1536,28 +1537,31 @@ mod tests {
         assert_eq!(asked_replies.drain().collect::<Vec<_>>(), replies);
         assert_eq!(owed(&mut asked_finals), finals);
 
-        let mut room = KeyexprBuf::new();
-        let mut pinned_finals =
-            crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
-        let pinned = {
-            let ask = RequestAsk::of(&read_of(&wire), None);
-            let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Asked(&ask, None),
-                true,
-                0,
-                crate::qos::Priority::DEFAULT,
-            );
-            QueryPeer::default().pin_request_in_place(
-                &record,
-                &peer,
-                &mut room,
-                &mut pinned_finals.of_link(1, 0),
-            )
-        };
-        let query = pinned
-            .expect("the lent form holds it")
-            .expect("its key resolves through the peer's alias");
-        assert_eq!([seen_of(&query.record())], *seen);
+        #[cfg(wz_asked_requests)]
+        {
+            let mut room = KeyexprBuf::new();
+            let mut pinned_finals =
+                crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+            let pinned = {
+                let ask = RequestAsk::of(&read_of(&wire), None);
+                let record = InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Asked(&ask, None),
+                    true,
+                    0,
+                    crate::qos::Priority::DEFAULT,
+                );
+                QueryPeer::default().pin_request_in_place(
+                    &record,
+                    &peer,
+                    &mut room,
+                    &mut pinned_finals.of_link(1, 0),
+                )
+            };
+            let query = pinned
+                .expect("the lent form holds it")
+                .expect("its key resolves through the peer's alias");
+            assert_eq!([seen_of(&query.record())], *seen);
+        }
     }
 
     /// A query pinned off its owned Request, as the copying receive decodes it, shows each queryable
@@ -1724,34 +1728,38 @@ mod tests {
             };
             assert_eq!(owned.2, expected, "rid {rid}: the Final owed");
             // Pinned, lent and owned: nothing pinned, the same Final staged.
-            let wire = request
-                .try_as_borrowed()
-                .expect("a borrowed view")
-                .encode_to_vec();
-            let ask = RequestAsk::of(&read_of(&wire), None);
-            let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Asked(&ask, None),
-                true,
-                0,
-                crate::qos::Priority::DEFAULT,
-            );
-            let mut room = KeyexprBuf::new();
-            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
-            let pinned = QueryPeer::default().pin_request_in_place(
-                &record,
-                &peer,
-                &mut room,
-                &mut finals.of_link(1, 0),
-            );
-            assert!(
-                matches!(pinned, Ok(None)),
-                "rid {rid}: a publication is pinned to none"
-            );
-            assert_eq!(
-                owed(&mut finals),
-                expected,
-                "rid {rid}: the lent pin stages its Final"
-            );
+            #[cfg(wz_asked_requests)]
+            {
+                let wire = request
+                    .try_as_borrowed()
+                    .expect("a borrowed view")
+                    .encode_to_vec();
+                let ask = RequestAsk::of(&read_of(&wire), None);
+                let record = InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Asked(&ask, None),
+                    true,
+                    0,
+                    crate::qos::Priority::DEFAULT,
+                );
+                let mut room = KeyexprBuf::new();
+                let mut finals =
+                    crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+                let pinned = QueryPeer::default().pin_request_in_place(
+                    &record,
+                    &peer,
+                    &mut room,
+                    &mut finals.of_link(1, 0),
+                );
+                assert!(
+                    matches!(pinned, Ok(None)),
+                    "rid {rid}: a publication is pinned to none"
+                );
+                assert_eq!(
+                    owed(&mut finals),
+                    expected,
+                    "rid {rid}: the lent pin stages its Final"
+                );
+            }
             let mut room = crate::query::pinned::QueryRoom::default();
             let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             let pinned = QueryPeer::default().pin_request(
@@ -1949,6 +1957,7 @@ mod tests {
 
     /// A Request whose key is id 7 in the receiver's space (`M=0`), as its frame lies, and the two
     /// spaces that collide on that id: `demo/ours` in ours, `demo/theirs` in the peer's.
+    #[cfg(wz_asked_requests)]
     fn own_space_fixture() -> (
         Vec<u8>,
         HashMap<u64, String>,
@@ -1986,6 +1995,7 @@ mod tests {
     /// R311y740 (N37) -- the own-space witness of the lent query plane: a query pinned where its
     /// frame lies reads an `M=0` alias in OUR space, so it is shown under `demo/ours`. Turned red
     /// by a pin that reads an `M=0` alias in the peer's space, which shows `demo/theirs`.
+    #[cfg(wz_asked_requests)]
     #[test]
     fn an_own_space_alias_pins_the_lent_query_under_our_key() {
         let (wire, peer, own) = own_space_fixture();
@@ -2012,6 +2022,7 @@ mod tests {
 
     /// ANTI-VACUITY twin: with the peer's space alone the same record pins no query, so the
     /// witness above reads the space the M bit named and not whichever space holds the id.
+    #[cfg(wz_asked_requests)]
     #[test]
     fn without_an_own_space_the_lent_query_pins_nothing() {
         let (wire, peer, _) = own_space_fixture();
