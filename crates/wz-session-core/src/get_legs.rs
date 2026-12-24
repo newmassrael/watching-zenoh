@@ -124,6 +124,11 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
     pub fn words(&self) -> &[u64] {
         rows_of(&self.owed)
     }
+
+    /// Narrow the links' legs of the column to those `asks` keeps ([`narrowed`]).
+    pub fn narrow(&mut self, first: bool, asks: impl FnMut(usize) -> bool) -> bool {
+        narrowed(rows_of_mut(&mut self.owed), first, asks)
+    }
 }
 
 /// What one face's send of a get's request noted in an issue's [`LegNotes`].
@@ -219,6 +224,28 @@ impl<const WORDS: usize> LegNotes<WORDS> {
     pub fn given_back(&self, planned: &OwedLegs<WORDS, 0>) -> OwedLegs<WORDS, 0> {
         planned.less(&self.took().less(&self.passed()))
     }
+}
+
+/// Narrow the places `words` names, in place and in their order, by `asks`: to every place it
+/// answers `true` of, or, where `first`, to the first such place alone and to none fewer where it
+/// answers so of none. Whether one place was chosen so.
+pub(crate) fn narrowed(
+    words: &mut [u64],
+    first: bool,
+    mut asks: impl FnMut(usize) -> bool,
+) -> bool {
+    let mut from = 0;
+    while let Some(at) = first_bit_from(words, from) {
+        from = at.wrapping_add(1);
+        if asks(at) == first {
+            if first {
+                words.fill(0);
+                return set_bit(words, at);
+            }
+            let _ = clear_bit(words, at);
+        }
+    }
+    false
 }
 
 /// Set the bit of place `at` in `owed`: whether it was clear and has a word there.
