@@ -5055,10 +5055,11 @@ impl<
 
     /// Hand the session one unit of input through `turn`, when the link has one: the datagram the
     /// link lends, read where the link holds it and its records dispatched one at a time, each
-    /// outcome reported as it happens. An established session's sink that reads on
-    /// ([`EventSink::reads_on`]) is handed the next whole unit the link holds as well, in the same
-    /// lend, at the walk's one reading of the clock, up to `most` units: a link's buffer holds more
-    /// small units than one face's turn may take. How many units were handed.
+    /// outcome reported as it happens. An established session is handed the next whole unit the link
+    /// holds as well, in the same lend, at the walk's one reading of the clock, up to `most` units:
+    /// a link's buffer holds more small units than one face's turn may take. Its sink says at each
+    /// whether it reads on ([`EventSink::reads_on`]), and one it does not read on to stays in the
+    /// link. How many units were handed.
     fn take_input<R: RxReassembly, F: EventSink>(
         &mut self,
         turn: &mut InputTurn<'_, R>,
@@ -5081,6 +5082,12 @@ impl<
         }
         let mut units = 0_usize;
         link.lend(OnUnit::new(&mut |unit: &[u8]| {
+            // Asked of a unit the link found and not after the one before it: most takes find one
+            // unit, and those ask nothing.
+            if units != 0 && !on_event.reads_on() {
+                link.keep();
+                return;
+            }
             units = units.wrapping_add(1);
             // Whether another record is taken is the session's sink's to say; whether the
             // datagram stays where it lies is the link's, read once for the datagram.
@@ -5100,7 +5107,7 @@ impl<
                 link.keep();
                 return;
             }
-            if runs && units < most && on_event.reads_on() {
+            if runs && units < most {
                 link.read_on();
             }
         }));
@@ -7633,7 +7640,7 @@ mod wake_budget_tests {
         use core::cell::Cell;
         use core::sync::atomic::{AtomicU64, Ordering};
 
-        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::driver_loop::{EventSink, IterationEvent};
         use wz_session_core::handshake_encode::encode_keep_alive;
         use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
         use wz_session_core::reliability::Reliability;
@@ -7765,6 +7772,114 @@ mod wake_budget_tests {
                 "a flooded session takes a unit at every step, and a silent one none"
             );
             at
+        }
+
+        /// A link that holds some whole units, each a KeepAlive of the peer's, and hands the next in
+        /// the same receive where it is asked to, as a stream's buffer does.
+        struct Whole {
+            left: Cell<usize>,
+            on: Cell<bool>,
+            kept: Cell<bool>,
+        }
+
+        impl SessionDatagramLink for Whole {
+            fn service(&self) {}
+
+            fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+                let lent = self.left.get() != 0;
+                while self.left.get() != 0 {
+                    self.on.set(false);
+                    self.kept.set(false);
+                    f(&encode_keep_alive());
+                    if self.kept.get() {
+                        break;
+                    }
+                    self.left.set(self.left.get() - 1);
+                    if !self.on.get() {
+                        break;
+                    }
+                }
+                lent
+            }
+
+            fn keeps_input(&self) -> bool {
+                true
+            }
+
+            fn keep(&self) {
+                self.kept.set(true);
+            }
+
+            fn read_on(&self) {
+                self.on.set(true);
+            }
+        }
+
+        /// A sink that counts how often it is asked whether it reads on, and answers `on`.
+        struct Asked {
+            on: bool,
+            asks: Cell<usize>,
+        }
+
+        impl EventSink for Asked {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {}
+
+            fn reads_on(&self) -> bool {
+                self.asks.set(self.asks.get() + 1);
+                self.on
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        /// One take of an established session over a link holding `held_units` units, by a sink that
+        /// answers `on`, up to `most`: how many units it took, how many the link holds still, and
+        /// how often the sink was asked.
+        fn taken(held_units: usize, most: usize, on: bool) -> (usize, usize, usize) {
+            let now_us = Arc::new(AtomicU64::new(START_US));
+            let runtime = CoopRuntime::try_new(Moved(now_us)).expect("the heap has room");
+            let clock = CoopTime::new(&runtime);
+            let (actions, _hold, _key) = held(super::Null, clock);
+            let link = Rc::new(Whole {
+                left: Cell::new(held_units),
+                on: Cell::new(false),
+                kept: Cell::new(false),
+            });
+            let config = SessionDriveConfig {
+                timeouts: SessionTimeouts::from_build(),
+                role: SessionRole::Initiator,
+                max_iters: None,
+            };
+            let mut pump = SessionPump::try_new(
+                runtime,
+                Rc::clone(&link),
+                actions,
+                SessionEntropy::try_new(Counting(0)).expect("the heap has room"),
+                config,
+            )
+            .expect("the heap has room");
+            pump.record.session.engine.process_event(E::InitAckReceived);
+            pump.record.session.engine.process_event(E::OpenAckReceived);
+            assert!(pump.is_established(), "CONTROL: a take of several units");
+            let mut sink = Asked {
+                on,
+                asks: Cell::new(0),
+            };
+            let units = pump.take_input_now(START_US / 1_000, most, &mut sink);
+            (units, link.left.get(), sink.asks.get())
+        }
+
+        /// A take asks its sink whether it reads on at the units behind its first alone: one that
+        /// finds one unit asks nothing, one the sink does not read on to stays in the link
+        /// uncounted, and the bound ends a take with no question. Turned red by a take that asks
+        /// after each unit, that counts or hands over the unit its sink refused, or that lets it go
+        /// (`LinkSession::take_input`).
+        #[test]
+        fn a_take_asks_its_sink_at_the_units_behind_its_first_alone() {
+            assert_eq!(taken(1, 32, true), (1, 0, 0), "one unit asks nothing");
+            assert_eq!(taken(3, 32, true), (3, 0, 2), "every unit held");
+            assert_eq!(taken(3, 32, false), (1, 2, 1), "the refused one stays");
+            assert_eq!(taken(3, 2, true), (2, 1, 1), "the bound");
         }
 
         /// Turned red by a step that hands the session's timers the time only when it found no

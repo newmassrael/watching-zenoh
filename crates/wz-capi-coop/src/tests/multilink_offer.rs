@@ -14,9 +14,9 @@
 #![cfg(all(feature = "listen", feature = "connectivity"))]
 
 use super::client_config;
-use super::sim::SEEDS;
 use super::transport_mode::{tapped_exchange_between, two_sessions_exchange_puts};
 use crate::{CoopConfig, SessionMaxLinks};
+use wz_host_test_support::seeds::SEEDS;
 
 /// The client's config, holding up to `max_links` links to a peer.
 pub(super) fn holding(max_links: usize) -> crate::tests::Stated {

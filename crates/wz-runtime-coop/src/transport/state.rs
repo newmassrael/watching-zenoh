@@ -20,7 +20,7 @@ use wz_session_core::bounded::SeqsGrow;
 use wz_session_core::group_locator::{parse_group_locator, GroupLocator, PairRule};
 use wz_session_core::link::SessionRuntime;
 #[cfg(feature = "link-admission")]
-use wz_session_core::link_admission::LinkAdmission;
+use wz_session_core::link_admission::PlacedAdmission;
 #[cfg(feature = "link-settings")]
 use wz_session_core::link_settings::{LinkCarrier, LinkSettings, LinkStatements};
 use wz_session_core::peer_row::PeerLocked;
@@ -352,7 +352,7 @@ pub struct TransportState<T: TransportFaces> {
     /// runs (`install_placed_link_admission`, `link-admission`): a handle of the admission the
     /// engine owns, which it drops after every link's actions and task.
     #[cfg(feature = "link-admission")]
-    pub admission: PlacedRef<dyn LinkAdmission>,
+    pub admission: PlacedAdmission,
     /// The key-wire form of each link the session opens: the session's, and the one stated for an
     /// endpoint apart from it (`key-wire-forms`).
     #[cfg(feature = "key-wire-forms")]
