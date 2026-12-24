@@ -112,8 +112,10 @@ fn a_client_reaches_a_peer_over_a_unix_socket_until_it_closes() {
 #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
 #[test]
 fn a_client_reaches_a_peer_over_vsock() {
+    use crate::session::locator_of;
+
     let peer = listening("vsock/VMADDR_CID_LOCAL:VMADDR_PORT_ANY", &[]);
-    let at = format!("vsock/VMADDR_CID_LOCAL:{}", port_of(&peer));
+    let at = locator_of(&peer);
     a_put_crosses(&dialled(&at, &[]), &peer, "wz/links/vsock", 9);
 }
 
