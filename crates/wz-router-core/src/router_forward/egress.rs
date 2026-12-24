@@ -565,6 +565,9 @@ pub(super) struct Credit<L: RouterEngine> {
     /// The faces that hold at least one message, so that a pass over them does not visit the
     /// faces that hold none (a router holds thousands).
     holding: L::Lock<HashSet<FacePlace>>,
+    /// Room for the faces of one pass over [`holding`](Self::holding), kept from pass to pass: a
+    /// full destination has one at every message, which would take a block each. A leaf.
+    pass: L::Lock<Vec<FacePlace>>,
     /// Messages held now, over every destination.
     held: Gauge,
     /// What they cost together, in bytes: the pool the router's budget is spent from.
@@ -622,6 +625,7 @@ impl<L: RouterEngine> Default for Credit<L> {
         Self {
             gated: GatedFaces::default(),
             holding: L::mutex(HashSet::new()),
+            pass: L::mutex(Vec::new()),
             held: Gauge::new(),
             held_bytes: Gauge::new(),
             budget: EgressBudget::default(),
@@ -634,6 +638,28 @@ impl<L: RouterEngine> Default for Credit<L> {
             #[cfg(test)]
             between_hold_and_gate: L::mutex(None),
         }
+    }
+}
+
+impl<L: RouterEngine> Credit<L> {
+    /// The faces that hold messages now, in the room kept for it. A pass that finds another at it
+    /// takes room of its own.
+    fn faces_holding(&self) -> Vec<FacePlace> {
+        let mut pass = L::with(&self.pass, std::mem::take);
+        pass.clear();
+        L::with(&self.holding, |holding| {
+            pass.extend(holding.iter().copied())
+        });
+        pass
+    }
+
+    /// Keep the room of a pass that ended for the next, the larger where there are two.
+    fn keep_room(&self, mut pass: Vec<FacePlace>) {
+        L::with(&self.pass, |kept| {
+            if kept.capacity() < pass.capacity() {
+                std::mem::swap(kept, &mut pass);
+            }
+        });
     }
 }
 
@@ -1249,12 +1275,10 @@ impl<
         if self.credit.held.get() == 0 {
             return;
         }
-        let holding: Vec<FacePlace> = L::with(&self.credit.holding, |holding| {
-            holding.iter().copied().collect()
-        });
+        let holding = self.credit.faces_holding();
         let faces = &self.tables.faces;
         let mut lessened = false;
-        for place in holding {
+        for &place in &holding {
             let id = place.id;
             let Some(state) = faces.at(place) else {
                 L::with(&self.credit.holding, |holding| holding.remove(&id));
@@ -1262,6 +1286,7 @@ impl<
             };
             lessened |= self.drain_destination(id, state.runtime);
         }
+        self.credit.keep_room(holding);
         // Only a pass after which a destination holds less can have brought it under its
         // threshold.
         if lessened {
@@ -1429,12 +1454,10 @@ impl<
             return;
         }
         let now = (self.clock)();
-        let holding: Vec<FacePlace> = L::with(&self.credit.holding, |holding| {
-            holding.iter().copied().collect()
-        });
+        let holding = self.credit.faces_holding();
         let faces = &self.tables.faces;
         let mut closed_any = false;
-        for place in holding {
+        for &place in &holding {
             let id = place.id;
             let Some(state) = faces.at(place) else {
                 continue;
@@ -1471,6 +1494,7 @@ impl<
             let _ = state.runtime.actions.settle_blocking_expiry();
             closed_any = true;
         }
+        self.credit.keep_room(holding);
         if closed_any {
             self.release_gates();
         }
