@@ -210,17 +210,29 @@ The ring stays for datagrams. A build without the capability is unchanged.
 
 Receive, Ir a message, at 377c806f10f. What this step takes is the two copies of section 1 and the
 part of `AppStreamSocket::try_read` around them: 142 a message and the bytes are M there, on an older
-main, and 216 in all is E. The targets are by this step alone.
+main, and 216 in all is E. Read body by body later, the bodies its four steps delete from a message's way
+came to 488 at 8 B and 704 at 1,024 B (sums of M, on an older main), and the three that run instead,
+`hold_stream`, `commit_place` and `let_go_stream`, to 322, read off their code (E). The targets are by
+this step alone, less the first and with the second. The ones written here before took the 216 alone, and
+were 40 to 75 lower.
 
 | build | payload | now (M) | target (E) |
 |---|---:|---:|---:|
-| threads | 8 B | 3,465 | 3,250 |
-| threads | 64 B | 3,487 | 3,270 |
-| threads | 1,024 B | 3,747 | 3,290 |
-| threads | 1,024 B less 64 B | 260 | at most 20 |
-| one thread | 8 B | 4,851 | 4,635 |
-| one thread | 64 B | 4,873 | 4,655 |
-| one thread | 1,024 B | 5,089 | 4,675 |
+| threads | 8 B | 3,465 | 3,300 |
+| threads | 64 B | 3,487 | 3,311 |
+| threads | 1,024 B | 3,747 | 3,365 |
+| threads | 1,024 B less 64 B | 260 | about 54 |
+| one thread | 8 B | 4,851 | 4,685 |
+| one thread | 64 B | 4,873 | 4,697 |
+| one thread | 1,024 B | 5,089 | 4,707 |
+
+The 54 left of the payload's length is the length read in two bytes on the path of a repeated Push, which
+is not the place's.
+
+**The let go, cheaper (built, not measured).** As the four steps built it, it settled both places after
+every read and looked for the link's row a second time to ask whether the row goes. Only the place just
+read can have gone free, and the link already found says whether it is done; the row is looked for again
+only where it goes. About 40 less a message on each row above (E).
 
 The comparison build, whose figures are kept with its runs, wins one of the three with threads, 1,024 B,
 which this step is to turn. It wins all three with one thread there; what became of those since is below.
@@ -252,19 +264,19 @@ and are not to be summed over rows.
 | the turn of the row: what it asks when nothing is owed | 130 to 180 (E) | 22299b8a538, with threads | one word a row (ST-RX3-1 to ST-RX3-3) | on a branch, not measured | the same, until it lands |
 | **the front (F)**: the walk of the extensions 309, `pin_walk` 177, `MsgPutView` 146, `read_push` 136, `KeyFacts::of` 112 | 880 (M) | 904b84d5d7c | the kept Push of one thread (rxs-F1s) | landed, after 377c806f10f | none for a message that repeats the front of the last; all of it for one that does not, or without `push-runs` |
 | the rest of the whole read that a repeat does not run | 925 (M, the difference) | 43226dc9b13 | the same step | the same | the same; its bodies are not named by any count |
-| the hand-in and the link's read: the two copies of section 1 and around them | 216 (E) | 377c806f10f | this step | built, not measured | the lent place in the program |
+| the hand-in and the link's read: the two copies of section 1 and around them, less the bodies that run instead | 166 (E) | 377c806f10f | this step | built, not measured | the lent place in the program |
 
 The front's step is measured: 4,850 with `push-runs` off and 3,045 with it on (M, 43226dc9b13). The first is
 the 4,851 of the table above, so the two readings are of one path. So, for a build of one thread:
 
 | payload | `push-runs` off (M) | on | on, with this step (E) |
 |---|---:|---:|---:|
-| 8 B | 4,851 | 3,045 (M) | 2,830 |
-| 64 B | 4,873 | 3,070 (E) | 2,850 |
-| 1,024 B | 5,089 | 3,285 (E) | 2,870 |
+| 8 B | 4,851 | 3,045 (M) | 2,880 |
+| 64 B | 4,873 | 3,070 (E) | 2,894 |
+| 1,024 B | 5,089 | 3,327 (E) | 2,945 |
 
 The two E of the middle column add to 3,045 what the payload costs with it off, 22 and 238: the copies, which
-a repeat pays as any message does. With it on the three cells are won by the front's step alone (E for two of
+a repeat pays as any message does; and at 1,024 B 44 more, a repeat's read of the longer length. With it on the three cells are won by the front's step alone (E for two of
 them), and this step widens it. With it off they are lost, and neither this step nor ST-RX3 turns them: what
 is left there is the whole read's, about 430 of it in the generated walk of a chain of one entry.
 
