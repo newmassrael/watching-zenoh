@@ -1,6 +1,5 @@
 seq = 4024
 id = "bc74506ea469"
-order = 4025
 
 [submit]
 commit = "b74d443305d6b66602ff0f4ed9b91a1bf4a605fb"
@@ -8,3 +7,7 @@ base = "e898d61c5861ea2c7ed7230843afc2120e72e5bb"
 machine = "mf977c53d872e"
 at = 1798152981
 after = [4013]
+
+[cancel]
+by = "mf977c53d872e"
+at = 1798155599
