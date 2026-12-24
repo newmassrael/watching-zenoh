@@ -121,6 +121,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::payload::formats::{PayloadField, TypedValue};
+use crate::value_limit::{ValueLimit, ValueSize};
 
 /// Where a walk stopped, and why, in the shape `crate::payload` already uses.
 pub(crate) type CborErr = (usize, &'static str);
@@ -424,7 +425,10 @@ use path_builder::{Path, Segment};
 /// kind and no value: a container's members are the rows below it, a tag's
 /// item is the row below it, and an indefinite string is walked chunk by chunk
 /// and never held whole.
-fn typed_reading(kind: CborKind, form: KeyForm<'_>) -> TypedValue {
+///
+/// Bytes keep what `limit` leaves of them; a text already holds no more than
+/// that ([`Walk::string_body`]).
+fn typed_reading(kind: CborKind, form: KeyForm<'_>, limit: ValueLimit) -> TypedValue {
     use crate::proto_decode_json::{bytes_json, float_json, integer_json, text_json};
     let (ty, json) = match (kind, form) {
         (CborKind::Unsigned | CborKind::Negative, KeyForm::Int(v)) => {
@@ -434,7 +438,9 @@ fn typed_reading(kind: CborKind, form: KeyForm<'_>) -> TypedValue {
         (CborKind::Unsigned | CborKind::Negative | CborKind::Float, _) => ("number", None),
         (CborKind::Text, KeyForm::Text(text)) => ("string", Some(text_json(text))),
         (CborKind::Text, _) => ("string", None),
-        (CborKind::Bytes, KeyForm::Bytes(bytes)) => ("bytes", Some(bytes_json(bytes))),
+        (CborKind::Bytes, KeyForm::Bytes(bytes)) => {
+            ("bytes", Some(bytes_json(limit.of_bytes(bytes).0)))
+        }
         (CborKind::Bytes, _) => ("bytes", None),
         (CborKind::Array, _) => ("array", None),
         (CborKind::Map, _) => ("map", None),
@@ -499,26 +505,41 @@ struct Head {
 
 /// Is `bytes` one well-formed CBOR data item, and nothing after it?
 pub(crate) fn scan_cbor(bytes: &[u8]) -> Result<CborSummary, CborErr> {
-    scan(bytes, None).map(|(summary, _)| summary)
+    scan(bytes, None, ValueLimit::NONE).map(|(summary, _)| summary)
 }
 
 /// The same walk, with the rows.
+#[cfg(test)]
 pub(crate) fn walk_cbor(bytes: &[u8]) -> Result<Vec<PayloadField>, CborErr> {
+    walk_cbor_within(bytes, ValueLimit::NONE)
+}
+
+/// The same walk, with the rows, each string and byte string kept as far as
+/// `limit` goes ([`crate::value_limit`]).
+pub(crate) fn walk_cbor_within(
+    bytes: &[u8],
+    limit: ValueLimit,
+) -> Result<Vec<PayloadField>, CborErr> {
     let emit = Emit {
         fields: Vec::new(),
         path: Path::from(CBOR_ROOT_PATH),
     };
-    let (_, emit) = scan(bytes, Some(emit))?;
+    let (_, emit) = scan(bytes, Some(emit), limit)?;
     Ok(emit.expect("the walk was handed an emitter").fields)
 }
 
-fn scan(bytes: &[u8], emit: Option<Emit>) -> Result<(CborSummary, Option<Emit>), CborErr> {
+fn scan(
+    bytes: &[u8],
+    emit: Option<Emit>,
+    limit: ValueLimit,
+) -> Result<(CborSummary, Option<Emit>), CborErr> {
     let mut s = Walk {
         b: bytes,
         i: 0,
         depth: 0,
         max_depth: 0,
         emit,
+        limit,
     };
     let (top, _) = s.item()?;
     if s.i != s.b.len() {
@@ -543,6 +564,9 @@ struct Walk<'a> {
     depth: usize,
     max_depth: usize,
     emit: Option<Emit>,
+    /// How much of a string or a byte string is kept. Lifted while a map key is
+    /// walked: a key names a path and has to be whole.
+    limit: ValueLimit,
 }
 
 /// The reserved additional-information values, named once.
@@ -633,13 +657,21 @@ impl<'a> Walk<'a> {
             start: 0,
             end: 0,
             typed: None,
+            size: None,
         });
         Some(at)
     }
 
     /// Write the reserved row, now that the item's extent, rendering and
     /// typed reading are known.
-    fn fill(&mut self, slot: Option<usize>, start: usize, value: String, typed: TypedValue) {
+    fn fill(
+        &mut self,
+        slot: Option<usize>,
+        start: usize,
+        value: String,
+        typed: TypedValue,
+        size: Option<ValueSize>,
+    ) {
         let Some(slot) = slot else { return };
         let end = self.i;
         let Some(e) = self.emit.as_mut() else { return };
@@ -650,6 +682,7 @@ impl<'a> Walk<'a> {
             start,
             end,
             typed: Some(typed),
+            size,
         };
     }
 
@@ -678,6 +711,7 @@ impl<'a> Walk<'a> {
             // offset because that is the byte a reader has to look at.
             return Err((start, "a break outside an indefinite-length item"));
         }
+        let mut size = None;
         let (kind, form, value) = match h.major {
             0 => (
                 CborKind::Unsigned,
@@ -691,11 +725,13 @@ impl<'a> Walk<'a> {
                 (CborKind::Negative, KeyForm::Int(v), format!("negative {v}"))
             }
             2 => {
-                let (form, value) = self.string_body(&h, start, false)?;
+                let (form, value, whole) = self.string_body(&h, start, false)?;
+                size = whole;
                 (CborKind::Bytes, form, value)
             }
             3 => {
-                let (form, value) = self.string_body(&h, start, true)?;
+                let (form, value, whole) = self.string_body(&h, start, true)?;
+                size = whole;
                 (CborKind::Text, form, value)
             }
             4 => {
@@ -725,32 +761,44 @@ impl<'a> Walk<'a> {
             // bytes is the one outcome this crate refuses everywhere else.
             _ => return Err((start, "a major type outside 0-7")),
         };
-        self.fill(slot, start, value, typed_reading(kind, form));
+        self.fill(
+            slot,
+            start,
+            value,
+            typed_reading(kind, form, self.limit),
+            size,
+        );
         Ok((kind, form))
     }
 
     /// Major 2 and 3. `text` selects the UTF-8 requirement and the rendering.
+    ///
+    /// Bytes are answered whole whatever the limit, because a tag 24 around them
+    /// is walked into; a text is answered as far as the limit goes and not read
+    /// past it. An indefinite-length string has no value to cut and no size.
     fn string_body(
         &mut self,
         h: &Head,
         start: usize,
         text: bool,
-    ) -> Result<(KeyForm<'a>, String), CborErr> {
+    ) -> Result<(KeyForm<'a>, String, Option<ValueSize>), CborErr> {
         if !h.indefinite {
             let len =
                 usize::try_from(h.arg).map_err(|_| (start, "a length wider than this host"))?;
             let at = self.i;
             let raw = self.take(len)?;
             if !text {
-                return Ok((KeyForm::Bytes(raw), format!("bytes {len} byte(s)")));
+                return Ok((
+                    KeyForm::Bytes(raw),
+                    format!("bytes {len} byte(s)"),
+                    self.limit.of_bytes(raw).1,
+                ));
             }
-            let s = core::str::from_utf8(raw).map_err(|e| {
-                (
-                    at + e.valid_up_to(),
-                    "not UTF-8, which RFC 8949 §3.1 requires",
-                )
-            })?;
-            return Ok((KeyForm::Text(s), format!("text {s:?}")));
+            let (s, size) = self
+                .limit
+                .of_utf8(raw)
+                .map_err(|valid| (at + valid, "not UTF-8, which RFC 8949 §3.1 requires"))?;
+            return Ok((KeyForm::Text(s), format!("text {s:?}"), size));
         }
         // RFC 8949 §3.2.3 — the chunks of an indefinite-length string must
         // themselves be DEFINITE strings of the SAME major type. A nested
@@ -790,6 +838,7 @@ impl<'a> Walk<'a> {
         Ok((
             KeyForm::Opaque,
             format!("{word} {total} byte(s), indefinite"),
+            None,
         ))
     }
 
@@ -984,6 +1033,7 @@ impl<'a> Walk<'a> {
             start,
             end,
             typed: None,
+            size: None,
         });
     }
 
@@ -1098,7 +1148,9 @@ impl<'a> Walk<'a> {
         });
         let describing = scratch.is_some();
         self.emit = scratch;
+        let limit = core::mem::take(&mut self.limit);
         let walked = self.item();
+        self.limit = limit;
         let scratch = self.emit.take();
         self.emit = saved;
         let (_, form) = walked?;

@@ -24,7 +24,8 @@ pub fn utf8_prefix(run: &[u8], max: usize) -> Result<&str, usize> {
     match core::str::from_utf8(read) {
         Ok(text) => Ok(text),
         Err(e) if cut && e.error_len().is_none() => {
-            core::str::from_utf8(&read[..e.valid_up_to()]).map_err(|e| e.valid_up_to())
+            let whole = read.get(..e.valid_up_to()).unwrap_or_default();
+            core::str::from_utf8(whole).map_err(|e| e.valid_up_to())
         }
         Err(e) => Err(e.valid_up_to()),
     }

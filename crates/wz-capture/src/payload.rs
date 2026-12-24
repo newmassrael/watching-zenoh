@@ -59,6 +59,8 @@ use alloc::vec::Vec;
 
 use wz_codecs::encoding_ids::ENCODING_ID_TO_STR;
 
+use crate::value_limit::{ValueLimit, ValueSize};
+
 /// R311y914 — the CBOR walk's two public types, named from HERE.
 ///
 /// `crate::payload_cbor` is private for the same reason `crate::payload_builtin`
@@ -426,6 +428,73 @@ struct Emit {
     /// Read by [`Scanner::fill`] the moment that container's row is written,
     /// which is the only point at which it is about that container.
     members: usize,
+    /// How much of a string's row is written.
+    limit: ValueLimit,
+}
+
+/// How many bytes the character `content` holds at `at` is spelled in, and how
+/// many it has in UTF-8. `content` is what a JSON string holds between its
+/// quotes, which the scanner has already found well-formed; an escaped
+/// surrogate pair is one character, and an escaped half with no other half
+/// counts as the three bytes of its code point.
+fn json_character(content: &str, at: usize) -> (usize, usize) {
+    let bytes = content.as_bytes();
+    let unit = |at: usize| {
+        content
+            .get(at..at + 6)
+            .and_then(|escape| escape.strip_prefix("\\u"))
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+    };
+    match (bytes[at], unit(at)) {
+        (b'\\', Some(0xd800..=0xdbff)) => match unit(at + 6) {
+            Some(0xdc00..=0xdfff) => (12, 4),
+            _ => (6, 3),
+        },
+        (b'\\', Some(code)) => (6, char::from_u32(code).map_or(3, char::len_utf8)),
+        (b'\\', None) => (2, 1),
+        (lead, _) => {
+            let width = match lead {
+                0x00..=0x7f => 1,
+                0xc0..=0xdf => 2,
+                0xe0..=0xef => 3,
+                _ => 4,
+            };
+            (width, width)
+        }
+    }
+}
+
+/// The source text of the JSON string `raw`, quotes included, cut to the
+/// characters `limit` keeps, and the string's size: its length is the UTF-8
+/// length of the text it spells, not of its spelling. Cut between two
+/// characters as the source spells them, so an escape is never cut in two.
+fn json_string_within(
+    raw: &str,
+    limit: ValueLimit,
+) -> (alloc::borrow::Cow<'_, str>, Option<ValueSize>) {
+    let (Some(max), Some(content)) = (
+        limit.max(),
+        raw.strip_prefix('"').and_then(|raw| raw.strip_suffix('"')),
+    ) else {
+        return (raw.into(), None);
+    };
+    let (mut at, mut whole) = (0usize, 0usize);
+    let mut kept: Option<(usize, usize)> = None;
+    while at < content.len() {
+        let (spelled, bytes) = json_character(content, at);
+        if kept.is_none() && whole + bytes > max {
+            kept = Some((at, whole));
+        }
+        at += spelled;
+        whole += bytes;
+    }
+    match kept {
+        None => (raw.into(), limit.size(whole, whole)),
+        Some((end, bytes)) => (
+            alloc::format!("\"{}\"", &content[..end]).into(),
+            limit.size(whole, bytes),
+        ),
+    }
 }
 
 /// R311y909 — the root of a JSON field path.
@@ -620,11 +689,21 @@ fn scan_json(bytes: &[u8]) -> Result<JsonSummary, ScanErr> {
 /// collision. R311y909 shipped this as a caveat and registered it; the reason it
 /// had to close rather than stay a caveat is that the rows were distinguishable
 /// only by their SPANS, and a declaration cannot read a span.
-pub(crate) fn walk_json(bytes: &[u8]) -> Result<alloc::vec::Vec<formats::PayloadField>, ScanErr> {
+///
+/// # Under a limit
+///
+/// A string longer than `limit` keeps its first characters
+/// ([`crate::value_limit`]). The document is read to its end all the same: JSON
+/// states no length, and a string ends where its closing quote is found.
+pub(crate) fn walk_json(
+    bytes: &[u8],
+    limit: ValueLimit,
+) -> Result<alloc::vec::Vec<formats::PayloadField>, ScanErr> {
     let emit = Emit {
         fields: alloc::vec::Vec::new(),
         path: alloc::string::String::from(JSON_ROOT_PATH),
         members: 0,
+        limit,
     };
     let (_, emit) = scan(bytes, Some(emit))?;
     Ok(emit.expect("the walk was handed an emitter").fields)
@@ -675,6 +754,7 @@ impl<'a> Scanner<'a> {
             start: 0,
             end: 0,
             typed: None,
+            size: None,
         });
         Some(at)
     }
@@ -693,6 +773,10 @@ impl<'a> Scanner<'a> {
         // character -- the guarantee `Self::t` documents.
         let raw: &'a str = &self.t[start..end];
         let Some(e) = self.emit.as_mut() else { return };
+        let (raw, size) = match kind {
+            JsonKind::String => json_string_within(raw, e.limit),
+            _ => (raw.into(), None),
+        };
         let value = match kind {
             JsonKind::Object => alloc::format!("object {} member(s)", e.members),
             JsonKind::Array => alloc::format!("array {} element(s)", e.members),
@@ -709,7 +793,8 @@ impl<'a> Scanner<'a> {
             value,
             start,
             end,
-            typed: Some(json_typed(kind, raw)),
+            typed: Some(json_typed(kind, &raw)),
+            size,
         };
     }
 
@@ -2748,6 +2833,7 @@ pub mod formats {
     use alloc::vec::Vec;
 
     use crate::rule_list::RuleList;
+    use crate::value_limit::{ValueLimit, ValueSize};
 
     /// One field a format decoder recovered, with the bytes it came from.
     ///
@@ -2790,6 +2876,11 @@ pub mod formats {
         /// grammar, wrong exactly where the wire hides the type (a `sint32`, a
         /// `double`, a packed run).
         pub typed: Option<TypedValue>,
+        /// How long a string or byte string is whole, and whether `value` and
+        /// `typed` hold less of it than that: from a decoder given a limit
+        /// ([`PayloadFormat::decode_within`]). `None` without a limit, and for
+        /// a value that is neither.
+        pub size: Option<ValueSize>,
     }
 
     /// What a decoder that knows a field's type made of it.
@@ -2910,6 +3001,24 @@ pub mod formats {
         ) -> Result<Vec<PayloadField>, PayloadFormatError> {
             let _ = messages;
             self.decode(payload)
+        }
+
+        /// [`Self::decode_declared`], keeping at most `limit` of each string and
+        /// byte string and saying each one's size ([`PayloadField::size`]).
+        ///
+        /// Every format this crate ships reads under the limit
+        /// ([`crate::value_limit`]). The default reads each value whole and
+        /// says no size, which is a truthful answer from a format written
+        /// before there was a limit: its rows carry nothing that calls a value
+        /// cut. A default for the reason [`Self::encodings`] gives.
+        fn decode_within(
+            &self,
+            payload: &[u8],
+            messages: &MessagePaths<'_>,
+            limit: ValueLimit,
+        ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+            let _ = limit;
+            self.decode_declared(payload, messages)
         }
 
         /// R311y873 — the ENCODINGS this format is for, by their table name in
@@ -3474,6 +3583,10 @@ pub mod formats {
         /// message of a channel says where pieces of another message stand, and
         /// the key's own rule may still read it.
         transfer_rules: RuleList<TransferBinding>,
+        /// How much of one string or byte string is read, which is no
+        /// declaration: the caller says it of the documents it asks for, and
+        /// no text of the map's carries it.
+        value_limit: ValueLimit,
     }
 
     /// R311y726 — a handle to ONE declaration installed in a [`FormatMap`].
@@ -3723,7 +3836,7 @@ pub mod formats {
         Ok(())
     }
 
-    fn require_keyexpr(pattern: &str) -> Result<(), FormatMapError> {
+    pub(crate) fn require_keyexpr(pattern: &str) -> Result<(), FormatMapError> {
         wz_session_core::keyexpr_canon::validate_keyexpr(pattern)
             .map_err(|why| FormatMapError::NotAKeyexpr(pattern.to_owned(), why))?;
         if pattern.contains('*') && !cfg!(feature = "filter-wildcards") {
@@ -3752,7 +3865,19 @@ pub mod formats {
                 transfer_protocols: Vec::new(),
                 key_tables: Vec::new(),
                 transfer_rules: RuleList::default(),
+                value_limit: ValueLimit::NONE,
             }
+        }
+
+        /// Read at most `limit` of each string and byte string of the payloads
+        /// this map's rules decode.
+        pub fn limit_values(&mut self, limit: ValueLimit) {
+            self.value_limit = limit;
+        }
+
+        /// The limit the payloads are read under.
+        pub fn value_limit(&self) -> ValueLimit {
+            self.value_limit
         }
 
         /// R311y726 — every declaration installed, rules first, each with the
@@ -5921,6 +6046,7 @@ mod format_map_tests {
             Ok(alloc::vec![PayloadField {
                 path: alloc::string::String::from(self.0),
                 name: None,
+                size: None,
                 value: alloc::format!("{} byte(s)", payload.len()),
                 start: 0,
                 end: payload.len(),
