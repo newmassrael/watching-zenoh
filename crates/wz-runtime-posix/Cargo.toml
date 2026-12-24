@@ -106,6 +106,9 @@ path = "tests/system/main.rs"
 # any object it takes, reached or not.
 [dev-dependencies]
 critical-section = { version = "1", features = ["std"] }
+# A dialled `udp/` link of the tests is held as a link socket (`udp_link::LinkSocket`), as a build
+# that listens on `udp/` holds it: what the kernel refuses is read through it.
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["udp-listen"] }
 # The tests open sockets at every value of a policy (`tcp-keepalive`), which `policy-selection`
 # keeps in its domain for the test build; a build without it holds the build's value alone
 # (`PolicyValue::in_build`).
