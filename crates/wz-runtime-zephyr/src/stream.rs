@@ -38,11 +38,12 @@ use wz_session_core::session_init_params::{TcpConnection, TcpMss};
 use wz_session_core::transport_refusal::LinkOpenError;
 use zephyr_sys::errno::EINPROGRESS;
 use zephyr_sys::socket::{
-    accept, bind, connect, getpeername, getsockname, getsockopt, listen, poll, recv, send,
-    setsockopt, shutdown, PollFd, SockLen, IPPROTO_TCP, MSG_DONTWAIT, POLLIN, POLLOUT, SHUT_WR,
-    SOCK_STREAM, SOL_SOCKET, SO_ERROR, SO_KEEPALIVE, SO_REUSEADDR, TCP_NODELAY,
+    accept, bind, connect, getpeername, getsockname, listen, recv, shutdown, PollFd, SockLen,
+    IPPROTO_TCP, MSG_DONTWAIT, POLLIN, POLLOUT, SHUT_WR, SOCK_STREAM, SOL_SOCKET, SO_ERROR,
+    SO_KEEPALIVE, SO_REUSEADDR, TCP_NODELAY,
 };
 
+use crate::calls::{getsockopt, poll, send, setsockopt};
 use crate::net::{
     name_of, open_socket, wz_net_errno, wz_net_set_nonblocking, RawAddr, ZephyrNetError,
 };
@@ -610,57 +611,26 @@ impl StreamListen for ZephyrTcpListener {
     }
 }
 
-// On a host the socket calls bind to the C library's of the same names, and its numbers for a
-// poll's events and a send that does not wait are Zephyr's, so a stream is tested over a host
-// connection's descriptor.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    use std::io::Read;
-    use std::os::fd::IntoRawFd;
-    use std::sync::mpsc;
-    use std::time::Duration;
+    use crate::calls::in_memory::{end_connect, keeps_alive, last_poll, make_room, stream};
 
-    /// A connection over the host's loopback: this crate's socket over the dialling end's
-    /// descriptor, which it closes, and the accepted end.
-    fn pair() -> (ZephyrTcpSocket, std::net::TcpStream) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-        let at = listener.local_addr().expect("bound");
-        let dialled = std::net::TcpStream::connect(at).expect("a connection");
-        let (accepted, _) = listener.accept().expect("accepted");
-        let local = dialled.local_addr().expect("named");
-        let fd = dialled.into_raw_fd();
-        let socket = ZephyrTcpSocket {
+    /// A connected socket of the stack in memory with `room` bytes of room, which it closes.
+    fn connected(room: usize) -> ZephyrTcpSocket {
+        let fd = stream(room, false);
+        ZephyrTcpSocket {
             fd,
-            local,
-            peer: at,
+            local: SocketAddr::from(([192, 0, 2, 1], 40_123)),
+            peer: SocketAddr::from(([192, 0, 2, 2], 7447)),
             readable: AtomicBool::new(false),
             _close: crate::fd::FdClose::new(fd),
-        };
-        (socket, accepted)
+        }
     }
 
-    /// Whether `SO_KEEPALIVE` is on for `fd`, as the stack reports it.
-    fn keepalive_of(fd: c_int) -> bool {
-        let mut on: c_int = 0;
-        let mut len = size_of::<c_int>() as SockLen;
-        // SAFETY: `on` and `len` are live and writable, and `len` is `on`'s size.
-        let rc = unsafe {
-            zephyr_sys::socket::getsockopt(
-                fd,
-                SOL_SOCKET,
-                SO_KEEPALIVE,
-                &mut on as *mut c_int as *mut c_void,
-                &mut len,
-            )
-        };
-        assert_eq!(rc, 0, "the stack reports the option");
-        on != 0
-    }
-
-    /// `tcp-keepalive` at each of its values, on a stack that takes the option (a host's, as an
-    /// image built with `CONFIG_NET_TCP_KEEPALIVE` is): `on` keeps the connection alive and
+    /// `tcp-keepalive` at each of its values, on a stack that takes the option (as an image built
+    /// with `CONFIG_NET_TCP_KEEPALIVE` does): `on` keeps the connection alive and
     /// `os-default` leaves the stack's own, which keeps none; a value the build's domain leaves
     /// out is read as the build's. Turned red by a `keep_alive` that sets nothing, or one that
     /// sets the option at `os-default`.
@@ -673,18 +643,16 @@ mod tests {
             } else {
                 TcpKeepalive::DEFAULT == TcpKeepalive::On
             };
-            let (socket, _peer) = pair();
+            let socket = connected(0);
             assert_eq!(keep_alive(socket.fd, keepalive), Ok(()), "{keepalive:?}");
-            assert_eq!(keepalive_of(socket.fd), on, "{keepalive:?}");
+            assert_eq!(keeps_alive(socket.fd), on, "{keepalive:?}");
         }
     }
 
     /// A dial keeps the sockets it opens alive as the session's `tcp-keepalive` states, and a
-    /// dial no session stated one for keeps the build's. The socket's own option, which a host's
-    /// stack takes, is `a_stream_keeps_alive_as_the_value_it_was_given`'s; a dial cannot be made
-    /// over a host's sockets, whose address families number otherwise than Zephyr's. Turned red
-    /// by a dial that holds no value of its own (one that keeps the build's whatever the session
-    /// states).
+    /// dial no session stated one for keeps the build's. The socket's own option is
+    /// `a_stream_keeps_alive_as_the_value_it_was_given`'s. Turned red by a dial that holds no
+    /// value of its own (one that keeps the build's whatever the session states).
     #[test]
     fn a_dial_holds_the_keepalive_its_session_states() {
         assert_eq!(ZephyrTcpDial::default(), ZephyrTcpDial::DEFAULT);
@@ -703,7 +671,7 @@ mod tests {
     /// connection, or one that reports an MSS its stack never gave.
     #[test]
     fn a_stream_names_its_connection_with_no_mss_read() {
-        let (socket, _peer) = pair();
+        let socket = connected(0);
         assert_eq!(
             socket.tcp_connection(),
             Some(TcpConnection {
@@ -713,69 +681,45 @@ mod tests {
         );
     }
 
-    /// A write takes what the stack has room for and returns: against a peer that reads nothing
-    /// the stack fills, a write then takes nothing and says so, and a wait for room runs its time.
-    /// Once the peer reads, the wait finds room and a write takes bytes again. Turned red by a
-    /// write that waits until the stack took every byte (`ZephyrTcpSocket::write`), which never
-    /// returns here, and by a wait for room that answers room at once (`wait_writable`).
+    /// A write takes what the stack has room for and returns: of two chunks the second is taken in
+    /// part, a write against the full stack then takes nothing and says so, and a wait for room asks
+    /// for it for its whole time. Once the peer reads, the wait finds room and a write takes bytes
+    /// again. Turned red by a write that waits until the stack took every byte
+    /// (`ZephyrTcpSocket::write`), which the stack in memory refuses, and by a wait for room that
+    /// answers room at once (`wait_writable`).
     #[test]
     fn a_write_takes_what_the_stack_has_room_for_and_waits_for_none() {
-        let (socket, mut peer) = pair();
-        let (done, filled) = mpsc::channel();
-        std::thread::spawn(move || {
-            let chunk = [0x5a_u8; 64 * 1024];
-            let mut taken = 0usize;
-            for _ in 0..4_096 {
-                match socket.write(&chunk) {
-                    Ok(0) => break,
-                    Ok(n) => taken += n,
-                    Err(e) => panic!("the write failed: {e:?}"),
-                }
-            }
-            let full = socket.write(&chunk).expect("a full stack is no failure");
-            let waited = socket.wait_writable(20_000);
-            done.send((socket, taken, full, waited))
-                .expect("the test waits");
-        });
-        let (socket, taken, full, waited) = filled
-            .recv_timeout(Duration::from_secs(10))
-            .expect("every write returned without waiting");
-        assert!(taken > 0, "the stack took bytes before it filled");
-        assert_eq!(full, 0, "a full stack takes nothing");
-        assert_eq!(waited, (false, 20_000), "no room within the wait");
-
-        let mut sink = std::vec![0u8; 256 * 1024];
-        let mut read = 0usize;
-        while read < taken {
-            read += peer.read(&mut sink).expect("the peer reads");
-        }
-        assert!(socket.wait_writable(5_000_000).0, "room once the peer read");
-        assert!(
-            socket.write(b"after").expect("a write") > 0,
-            "and a write takes bytes"
+        let socket = connected(10);
+        let chunk = [0x5a_u8; 8];
+        assert_eq!(socket.write(&chunk), Ok(8));
+        assert_eq!(socket.write(&chunk), Ok(2), "what there was room for");
+        assert_eq!(socket.write(&chunk), Ok(0), "a full stack takes nothing");
+        assert_eq!(socket.wait_writable(20_000), (false, 20_000));
+        assert_eq!(
+            last_poll(),
+            Some((std::vec![(socket.fd, POLLOUT)], 20)),
+            "the wait for room is the stack's, of the time it was given"
         );
+
+        make_room(socket.fd, 100);
+        assert_eq!(socket.wait_writable(20_000), (true, 0), "the peer read");
+        assert_eq!(socket.write(b"after"), Ok(5));
     }
 
     /// A connection begun without waiting is under way while its socket has no room, and has ended
-    /// once it has, `SO_ERROR` read clear for one made. A filled stream stands for one being made: a
-    /// host's address families number otherwise than Zephyr's, which keeps this test from a connect.
-    /// Turned red by a `connect_ended` that answers without asking for room.
+    /// once it has: `SO_ERROR` clear for one made, and the error for one refused. Turned red by a
+    /// `connect_ended` that answers without asking for room, or that reads no error.
     #[test]
     fn a_connection_begun_ends_once_its_socket_has_room() {
-        let (socket, mut peer) = pair();
-        let chunk = [0x5a_u8; 64 * 1024];
-        let mut taken = 0usize;
-        while let Ok(n @ 1..) = socket.write(&chunk) {
-            taken += n;
-        }
+        let socket = connected(0);
         assert_eq!(connect_ended(socket.fd), Ok(false), "no room: under way");
-        let mut sink = std::vec![0u8; 256 * 1024];
-        let mut read = 0usize;
-        while read < taken {
-            read += peer.read(&mut sink).expect("the peer reads");
-        }
-        assert!(socket.wait_writable(5_000_000).0, "room once the peer read");
+        make_room(socket.fd, 1);
         assert_eq!(connect_ended(socket.fd), Ok(true), "made, not refused");
+        end_connect(socket.fd, 111);
+        assert_eq!(
+            connect_ended(socket.fd),
+            Err(ZephyrNetError::ConnectEnded(111))
+        );
     }
 
     /// A connect that failed is refused as one the other end did not take, worth a later

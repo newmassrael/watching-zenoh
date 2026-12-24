@@ -71,7 +71,7 @@ mod tokio_window {
         drive_window, HelloList, HelloRecord, ScoutOutcome, ScoutParams, ScoutWindow, ScoutedHello,
     };
     use wz::runtime_tokio::session_glue::SessionZid;
-    use wz::runtime_tokio::UdpDriver;
+    use wz::runtime_tokio::{LinkDriver, UdpDriver};
 
     use super::{Heard, SurveyAsk, Surveyed};
     use crate::args::ScoutSocketArgs;
@@ -88,6 +88,17 @@ mod tokio_window {
         on_hello: impl FnMut(Heard),
     ) -> Result<Surveyed, String> {
         let mut driver = bind_window(ask.socket.socket(), &ask.socket).await?;
+        Ok(ask_over(&mut driver, zid, ask, on_started, on_hello).await)
+    }
+
+    /// The window of `ask` over `driver`, the sockets it asks by.
+    async fn ask_over(
+        driver: &mut impl LinkDriver,
+        zid: SessionZid,
+        ask: &SurveyAsk,
+        on_started: impl FnOnce(),
+        on_hello: impl FnMut(Heard),
+    ) -> Surveyed {
         let mut window = ScoutWindow::new(ScoutParams {
             what: ask.what,
             zid: Some(zid),
@@ -102,12 +113,11 @@ mod tokio_window {
             on_hello,
             said: 0,
         };
-        let outcome =
-            drive_window(&mut driver, &mut window, &mut record, &clock, None, TICK_MS).await;
-        Ok(match outcome {
+        let outcome = drive_window(driver, &mut window, &mut record, &clock, None, TICK_MS).await;
+        match outcome {
             Some(ScoutOutcome::LinkLost(cause)) => Surveyed::Lost(format!("{cause:?}")),
             _ => Surveyed::Closed,
-        })
+        }
     }
 
     /// The addresses a window asks by, each an ask socket pinned to it, and whether it asks on
@@ -208,6 +218,12 @@ mod tokio_window {
 
     #[cfg(test)]
     mod tests {
+        use std::cell::RefCell;
+        use std::io;
+        use std::time::Duration;
+
+        use wz::runtime_tokio::{LinkEvent, LostCause, Reliability, RxFrame, TxFrame};
+
         use super::*;
 
         /// A document that names `interface` asks by each address it names, a name read by the
@@ -297,6 +313,98 @@ mod tokio_window {
             assert_eq!(record.said, 2);
             drop(record);
             assert_eq!(heard, ["11", "22"]);
+        }
+
+        /// A scouting group in memory: what was asked of it, and what it answers with.
+        #[derive(Default)]
+        struct Group {
+            asked: Vec<Vec<u8>>,
+            answers: std::collections::VecDeque<LinkEvent>,
+        }
+
+        impl LinkDriver for Group {
+            async fn open(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+
+            async fn send(&mut self, frame: &TxFrame<'_>, _: Reliability) -> io::Result<()> {
+                self.asked.push(frame.bytes.to_vec());
+                Ok(())
+            }
+
+            async fn close(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+
+            /// The answers there are, and then silence.
+            async fn poll_event(&mut self) -> LinkEvent {
+                match self.answers.pop_front() {
+                    Some(answer) => answer,
+                    None => std::future::pending().await,
+                }
+            }
+        }
+
+        /// What the role heard of `group` in a window of three seconds, and how the window ended.
+        async fn surveyed(group: &mut Group) -> (Vec<String>, Surveyed) {
+            let ask = SurveyAsk {
+                what: 0b010,
+                socket: ScoutSocketArgs::default(),
+                timeout_ms: 3_000,
+            };
+            let said = RefCell::new(Vec::new());
+            let end = ask_over(
+                group,
+                [0x7e].into(),
+                &ask,
+                || said.borrow_mut().push("started".to_owned()),
+                |hello| said.borrow_mut().push(hello.line()),
+            )
+            .await;
+            (said.into_inner(), end)
+        }
+
+        /// A window asks once, for the roles named and as the session's zid, reports every node
+        /// that answers rather than the first, and closes when its time has passed. Turned red by a
+        /// window that ends at its first Hello, asks for other roles, or has another length.
+        #[tokio::test(start_paused = true)]
+        async fn a_window_reports_every_node_that_answers_until_its_time_has_passed() {
+            let hello = |zid| LinkEvent::Rx(RxFrame::new(vec![0x02, 0x09, 0x01, zid]));
+            let mut group = Group {
+                answers: [hello(0x11), hello(0x22)].into(),
+                ..Group::default()
+            };
+            let opened = tokio::time::Instant::now();
+            let (said, end) = surveyed(&mut group).await;
+            assert_eq!(opened.elapsed(), Duration::from_millis(3_000));
+            assert_eq!(
+                said,
+                [
+                    "started",
+                    "hello zid=11 whatami=peer locators=none",
+                    "hello zid=22 whatami=peer locators=none",
+                ]
+            );
+            assert_eq!(end, Surveyed::Closed);
+            // [S_MID_SCOUT][version][cbyte: what, a zid of one byte follows][zid]
+            assert_eq!(group.asked, [[0x01, 0x09, 0b010 | 0x08, 0x7e]]);
+        }
+
+        /// A window whose link is lost ends then, and says why.
+        #[tokio::test(start_paused = true)]
+        async fn a_window_whose_link_is_lost_ends_with_the_reason() {
+            let mut group = Group {
+                answers: [LinkEvent::Lost {
+                    cause: LostCause::OsError(0),
+                }]
+                .into(),
+                ..Group::default()
+            };
+            let opened = tokio::time::Instant::now();
+            let (said, end) = surveyed(&mut group).await;
+            assert_eq!(opened.elapsed(), Duration::ZERO);
+            assert_eq!(said, ["started"]);
+            assert_eq!(end, Surveyed::Lost("OsError(0)".to_owned()));
         }
     }
 }
