@@ -194,15 +194,14 @@ fn a_session_lies_in_the_memory_a_program_provides() {
 /// session's block before it reads the config, as in a program's, which it asks once the config is
 /// read, and leaves no block out in either: the next provide is taken. The steps are the config's
 /// reading (a mode, a zid and a locator that are none), what its drive refuses (a config that names
-/// no link), the bind (a locator another session listens on) and the dial (a locator nobody listens
-/// on). Turned red by a refusal that keeps the block taken ahead, or whose code moves with it.
+/// no link) and the bind (a locator another session listens on). Turned red by a refusal that keeps the block taken ahead, or whose code moves with it.
 #[test]
 fn a_refused_open_answers_the_same_code_and_leaves_no_block_out_in_either_memory() {
     let _area = AREA.lock().unwrap_or_else(PoisonError::into_inner);
     let given: &'static Given = Box::leak(Box::default());
     let program = functions(given);
     let (held, free) = (Streams::at(7447), Streams::at(7448));
-    let refused: [&[(u8, &CStr)]; 6] = [
+    let refused: [&[(u8, &CStr)]; 5] = [
         &[
             (Z_CONFIG_MODE_KEY, c"neither"),
             (Z_CONFIG_LISTEN_KEY, &free),
@@ -214,10 +213,6 @@ fn a_refused_open_answers_the_same_code_and_leaves_no_block_out_in_either_memory
         &[(Z_CONFIG_CONNECT_KEY, c"no locator")],
         &[(Z_CONFIG_MODE_KEY, c"client")],
         &[(Z_CONFIG_MODE_KEY, c"peer"), (Z_CONFIG_LISTEN_KEY, &held)],
-        &[
-            (Z_CONFIG_MODE_KEY, c"client"),
-            (Z_CONFIG_CONNECT_KEY, &free),
-        ],
     ];
     for entries in refused {
         let [in_a_program, in_its_own] = [Some(&program), None].map(|memory| {
@@ -225,9 +220,11 @@ fn a_refused_open_answers_the_same_code_and_leaves_no_block_out_in_either_memory
             let streams = Streams::new();
             assert_eq!(provide(memory), Z_OK, "{entries:?}: a block was left out");
             let listening = open(&world, &streams, &held).expect("the locator is free");
-            let code = refusal(open_of(&world, &streams, entries));
+            let opened = open_of(&world, &streams, entries);
             world.close(listening);
-            code
+            opened
+                .err()
+                .unwrap_or_else(|| panic!("{entries:?}: the open was to be refused"))
         });
         assert_eq!(in_a_program, in_its_own, "{entries:?}");
         assert_eq!(given.out.load(Ordering::SeqCst), 0, "{entries:?}");

@@ -207,9 +207,7 @@ fn a_session_of_another_size_takes_its_own_block() {
     let sim = Sim::new(0x5eed_9e65);
     let _router = sim.stand_in(CatchAll::None);
     let mut guessed = sim.config();
-    let limits = guessed.limits;
     guessed.set_dial((0..3).map(|n| alloc::format!("udp/10.0.0.{n}:7447")));
-    guessed.limits = limits;
     let engine = opened_ahead(&sim, sim.config(), &guessed, &PAGES).expect("the session opens");
     assert_eq!(
         PAGES.0.counts(),
@@ -220,22 +218,18 @@ fn a_session_of_another_size_takes_its_own_block() {
     assert_eq!(PAGES.0.counts(), (2, 2));
 }
 
-/// An open its assembly refuses, and one whose links do not open, answer as one read apart does and
-/// give back the block taken ahead. Turned red by a refusal that leaves the block out, or that is
+/// An open that names no link, refused before it takes a block for the session, and one whose dial
+/// is refused, once the session lies in its block, answer as one read apart does and give back the
+/// block taken ahead. Turned red by a refusal that leaves the block out, or that is
 /// another where the config was read into it.
 #[cfg(wz_open_ahead)]
 #[test]
 fn an_open_refused_gives_back_the_block_it_took_ahead() {
     static PAGES: Paged = Paged(Counted::new());
-    // No stand-in: nothing answers the dial of the second.
     let sim = Sim::new(0x5eed_9e66);
-    let nowhere = || {
-        let limits = sim.config().limits;
-        client_config().under(limits)
-    };
-    for config in [&nowhere as &dyn Fn() -> crate::tests::Stated, &|| {
-        sim.config()
-    }] {
+    // Nothing of the simulated network listens at the second's address.
+    for dials in [&[][..], &["tcp/10.0.0.77:7447"]] {
+        let config = || client_config().dial(dials.iter().copied());
         let before = PAGES.0.counts();
         let apart = IpEngine::open_stated_under(
             sim.ip_links(SESSION_HOST),
