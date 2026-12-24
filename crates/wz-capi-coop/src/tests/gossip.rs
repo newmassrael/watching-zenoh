@@ -708,6 +708,61 @@ fn a_list_refused_for_room_holds_its_link_as_its_write_ends() {
     });
 }
 
+/// A list told on a face whose paced replay waits for its next turn takes none of the replay's: with
+/// the clock standing still A, told one of M's three subscribers, is told of C and of no other
+/// subscriber, and of the next one where its turn is due. Turned red by a write that goes on from
+/// the list into the replay (`Replays::tell_owed`), or by a list that waits for the replay's turn
+/// (`Replays::owing_faces`).
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn a_list_told_beside_a_paced_replay_takes_no_turn_of_it() {
+    use super::declaration_pace::{snapshots, INTERVAL_MS};
+    use super::CatchAll;
+    use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
+    let paced = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
+    let Some((policy, limits)) = paced else {
+        // A build whose domain is one value paces nothing.
+        return;
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            gossip: told_of_every_node(),
+            ..config
+        });
+        let config = config.listen(vec![format!("tcp/{}:0", host(2))]);
+        let m = sim.open_handed_under(host(2), config.under(limits), policy);
+        for _ in 0..3 {
+            hearing(&m);
+        }
+        let m_at = crate::tests::listened(&m).pop().expect("one port is bound");
+        let m_at = m_at.strip_prefix("tcp/").expect("a tcp endpoint");
+        let m_at = m_at.parse().expect("an address");
+        let peer_of_m = |last, zid| {
+            sim.tcp_stand_in_dialling_with(host(last), m_at, zid, WhatAmI::Peer, CatchAll::None)
+        };
+        let a = peer_of_m(3, 0xb2);
+        let told = || a.seen(|seen| seen.subscribers.len());
+        sim.turns_until("M to hold A", || m.faces_up() == 1);
+        sim.turns_to_rest();
+        assert_eq!(told(), 1, "seed {seed:#x}: CONTROL: the replay is paced");
+        sim.record_writes_from(host(2));
+        let _c = peer_of_m(4, C_ZID);
+        sim.turns_until("M to hold C", || m.faces_up() == 2);
+        sim.turns_to_rest();
+        assert!(
+            first_of(&sim.recorded_writes()[0], &[C_ZID; 4]).is_some(),
+            "seed {seed:#x}: A is told of C at once"
+        );
+        assert_eq!(told(), 1, "seed {seed:#x}: and of nothing before its turn");
+        sim.advance_ms(INTERVAL_MS);
+        sim.turns_to_rest();
+        assert_eq!(told(), 2, "seed {seed:#x}: the next in its turn");
+    });
+}
+
 /// A put M's own reader makes, from a callback of the sample it read, waits for no room and yet
 /// goes behind the list A is owed: it writes the list and asks again, since the reader that would
 /// write it is the one that waits. Turned red by a send of the reader refused before the list is
