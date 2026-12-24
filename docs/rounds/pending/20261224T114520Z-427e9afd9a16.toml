@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The tests of the tokio engine's group sockets and of its link registry's race ran on the host's sockets and threads, in an engine that is to leave. Each of them was compared by its body with a test of the engines that stay; where one was missing it was written there, and then the tokio test was deleted. Twenty tests of the group socket configuration and one of the link race are gone. The posix group link now marks the traffic class where its sockets are laid, so the class an endpoint states is a part of the link's plan and is held by a test of that plan, and the coop engine turns a group's endpoint into its socket configuration in one function that opens nothing. The race of links for one node is searched by the model checker over every order of three links instead of being run on threads.
+'''
+changes = '''
+- wz-runtime-posix multicast: SocketConfig carries dscp under host-multicast with multicast-locator-keys, and lay_link_told marks the sending socket; three new tests hold the class, the IPv6 interface pinned by name and a scouting socket that goes on past a refused membership
+- wz-capi-coop host_group: config_of makes a group's socket configuration from its endpoint and the session's policies; a new test holds each key
+- wz-runtime-coop runtime_impl: links_that_race_for_one_node_admit_exactly_one searches the link registry's race under the model checker
+- wz-runtime-tokio: udp_multicast_config_tests (20 tests) and link_registry's test module (1) are deleted
+- scripts/run-ci.sh: the two C1q legs that ran only deleted tests are gone, so their labels stop with them
+- upstream_citation_anchor_gate: the budgets of rootless citations fall with the citations of the deleted tests
+'''
+verification = '''
+- wz-runtime-posix, features host-multicast and multicast-locator-keys: the 4 named tests, 4 passed
+- wz-runtime-coop, the features of its existing searches leg: the race, 1 passed; wz-capi-coop with group-host: the configuration test, 1 passed
+- each deleted test's twin was shown red by a defect put in the code it holds, on branches that do not land: 19 named posix cases, 2 of wz-capi-coop and the race; the one that stayed green is the unjudged CONTROL, which has no defect of its own to show
+- clippy of all targets with warnings denied, exit 0: wz-runtime-posix in three feature forms, wz-runtime-coop, wz-capi-coop, wz-runtime-tokio with its group features
+- size of nostd, api and pdef against the merge base 377c806f10f, measured at 83e6d02393a: flash and ram +0 each; the commits after it change test text and one gate; the ship image was not measured
+- the static gates exit 0; fact_owner_gate --entities exits 1 on its list of names held twice, to which this adds none
+- the landing preflight exits 0; its arms gate did not end in 15 s, so that gate has no answer here
+'''
+carry = '''
+- the other test modules of wz-runtime-tokio that reach the host are taken in later items, each compared with the engines that stay before it is deleted
+'''
