@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A config's document was read into a copy of the config's statements, which was moved back where it was taken, and the reading wrote defaults over rows made empty. It is read where the config keeps its document now: what the config held of one is taken out first and put back where the new one is refused, at any step, so a refused document leaves the config as it was.
+'''
+changes = '''
+- crates/wz-capi-pico/src/config_policy.rs: apply_document takes what is held out and puts it back on a refusal; take_document reads, judges and writes in place; judge_document and write_document read the config's own statements
+- deleted: the copy of a config's statements that a document was read into, and its move back; the defaults DocumentRows::read wrote over rows made empty
+- test added: a_held_document_outlives_one_whose_values_find_no_room
+'''
+verification = '''
+- size: nostd +0, api +0, pdef +0, RAM +0, read at afc374b68b6, which held this step beside another of +0; not measured again on this base, as none of the three images builds the document's door
+- clippy with -D warnings, --all-targets, exit 0, at 7ff1079bf38: wz-capi-pico with config-document
+- tests passed, at 7ff1079bf38: 33 of wz-capi-pico with config-document named document
+- the static gates, exit 0; fact_owner_gate --entities lists the names held twice that main holds
+- not run: the full suites, the feature legs, mutations
+'''
+carry = '''
+- the instructions are not measured; estimated 1,000 less of two sessions' calls in the package forms
+'''
