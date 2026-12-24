@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A put that states a priority or an express of its own is sent from its publisher's kept head. It is the first tip of LC-9's step after O-0, in which every write of a publisher goes the way its bare put goes. The head up to the key, which a take kept by the publisher's own levels, is lent with the levels the put states laid over it, so such a put makes no options and takes nothing of the session; the kept plan stays the publisher's, and the bare put after it rides by the publisher's levels. A put whose options state nothing goes the same way. What a put states beside its levels, a time stamp, an encoding, an attachment, several pieces, and a delete, still goes the general way and is the second tip, which is to delete that way's own writer after a head. The images grow by a little until then.
+'''
+changes = '''
+- crates/wz-session-core/src/qos.rs: OwnLevels, the levels one write states over its entity's; empty in a build whose writes state none
+- crates/wz-session-core: KeptHead::riding lends a kept head with other levels; PlainPutParams::send says how a put rides
+- crates/wz-capi-port: FilteredWrite::Bare and SessionApi::publish_kept take the write's own levels
+- crates/wz-capi-coop/src/engine/push: a kept put rides by the levels it states, is dropped or waits by them, and plans for its publisher's
+- crates/wz-capi-pico: a publisher's put goes from the plan where it states its levels alone or its options state nothing; the statement door and the plain door share one body
+- crates/wz-capi-coop/src/tests/link_sets.rs: the bare put main added takes the levels argument
+- deploy/size-steps/register/LC-9P1a.toml: the step, its images' bytes and the tip that pays them
+'''
+verification = '''
+- On the tip merged with main 1c4cd2d0555, code of 282bdfe936d, named tests, all passed: wz-capi-coop with a place per face 93, with the send lock 49, by default with link sets 71; wz-capi-pico with its publication options 28; clippy of wz-capi-coop by default, all targets, warnings denied, exit 0
+- At aa9ec9b5575, before main was merged, all passed: wz-capi-coop with one lock 92, with one link 28, with kept group puts 2; clippy exit 0 for wz-capi-coop with all features, with the send lock and shared memory, with groups and session counts, and for wz-capi-core, wz-capi-pico, wz-capi-port, wz-capi-c and wz-session-core
+- At 5691f5cb421, the group's own-levels test turned by hand and on no thread: wz-capi-coop with kept group puts 2, passed
+- At c23a7e7a895, whose wz-session-core and wz-capi-core are the same: wz-session-core 14 and wz-capi-core 1, passed
+- Turned red on the code of aa9ec9b5575 by a kept put that ignores the levels it states: exactly two tests, the wait for room as the put says and the put of its own levels sent from its publisher's plan
+- Size of aa9ec9b5575 against its merge base a3c5f5a8c1c, flash: pico-client-coop-nostd +16, pico-default +32, pico-api-coop-nostd +96, the DLL +32; RAM +0 in each; the size verdict exits 1 as they grow
+- The static gates and those of tools/wz-verify exit 0 on the merged tip; the entity-holders verdict of fact_owner_gate exits 1 on names held twice
+- Not run: the whole suites; the images after main was merged; the form of one link that listens; the throughput and the counts of the step on the measuring machine
+'''
+carry = '''
+- The four images grow by 16, 32, 96 and 32 bytes; the second tip, which sends the rest of what a write brings from the kept head, is to delete the general way's writer after a head, PushForm::Head, and pay them
+- Threads, sent on end, main 1c4cd2d0555 before this step, over the compared stack's throughput: a priority 0.539 at 8 B and 0.653 at 64 B, an express 0.868 and 0.858. Not measured with the step yet; each is to reach 1
+- A put with a link report goes the general way still; it follows on the second tip
+'''
