@@ -466,6 +466,11 @@ enum Command {
     /// [`Command::Push`] stamped with a time by the router.
     #[cfg(feature = "push")]
     PushStamped(&'static str, &'static [u8]),
+    /// Push `.1` on the key, or delete the key where there is none, with the attachment `.2` where
+    /// there is one. Sent only by the tests of the runs of Pushes (`tests::push_runs`), and compiled
+    /// where they are.
+    #[cfg(wz_push_runs)]
+    PushAttached(&'static str, Option<&'static [u8]>, Option<&'static [u8]>),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -2173,6 +2178,26 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self
                     .actions
                     .send_push_with_meta_literal(key, value, true, &meta);
+            }
+            #[cfg(wz_push_runs)]
+            Command::PushAttached(key, value, attachment) => {
+                use wz_session_core::push_build::{
+                    build_push_del_literal_with_meta, build_push_literal_with_meta,
+                };
+                let meta = wz_session_core::metadata::PushMetadata {
+                    attachment,
+                    ..Default::default()
+                };
+                let push = match value {
+                    Some(value) => build_push_literal_with_meta(key, value, &meta),
+                    None => build_push_del_literal_with_meta(key, &meta),
+                }
+                .expect("a publication");
+                let _ = self.actions.send_network_message(
+                    NetworkMessage::Push(Box::new(push)),
+                    true,
+                    false,
+                );
             }
             #[cfg(feature = "push")]
             Command::PushReceiverAlias(id, value) => {
@@ -8070,6 +8095,15 @@ mod router_group;
 // A peer found by the engine's own scout over the host's loopback multicast.
 #[cfg(feature = "scout-answer")]
 mod scout_answer;
+// Which peer a query that states no target is asked of, in the simulated world of the listener's
+// tests.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod best_matching;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",
