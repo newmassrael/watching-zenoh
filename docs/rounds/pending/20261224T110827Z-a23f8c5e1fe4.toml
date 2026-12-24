@@ -1,0 +1,30 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Push a link's read keeps is known again by its bytes up to its Put's header, that byte among them, and what lies behind it is read of each record: the time, the encoding, the payload. Until now it was known by its bytes up to its payload's length, so a Put with a time or an encoding was never known and was read whole each time. What changes in length from one record to the next, a time's digits or an attachment's size, lies behind the bytes compared, so no compare passes over it. A record is a repeat only where its front, its channel and its priority are the kept one's. It is read whole, by the read there was, where its Put carries any extension (an attachment, a source, the mark of shared memory, a stack of times, one not known), where a number is not written shortest, where it is cut at any byte, where a clock's id is past sixteen bytes, where its key is on an id of our own space or heard by more than one subscriber, or where its key and front are past 88 bytes. The one found last is compared first, so a publisher's Pushes are each known by one compare. The build of one thread hands repeats by the same body: push-runs no longer asks for threads. These are steps rxs-F1 and rxs-F1s of the receiving session's structural replacement.
+'''
+changes = '''
+- crates/wz-session-core/src/pubsub/repeated_push.rs: RepeatedPush keeps its key and its front in one room of 88 bytes, the key once where the front holds it; FrameRepeat::behind and FrameRepeat::payload read what is behind the front by the codecs' own readers
+- crates/wz-capi-coop/src/engine/push/repeats.rs: PushRepeats::find compares the one found last first; a stretch reads each payload once; its places are bytes
+- crates/wz-capi-coop/src/engine.rs, open/region.rs, push/receive.rs: the handle of the links' receive pool lies once in the session (RxShares), not in each link, each kept face and the locked half
+- crates/wz-capi-coop/Cargo.toml, build.rs, crates/wz-capi-pico/Cargo.toml, deploy/Kconfig.capabilities, deploy/wz-config.toml, configs/profiles: push-runs stands without threads, and the one-thread twins of the profiles that name it carry it
+- tools/wz-verify fact_owner_gate, deploy/fact_owners.json: two holders gone, the ceiling at 147
+- docs/size/steps/rx-session.md 2.21 and 2.23, deploy/size-steps rows rxs-F1, rxs-F1s, rxs-V and rxs-W: what a front is, what a link holds byte by byte, and the design of the one tail
+'''
+verification = '''
+- Engine tests on 4155e39429a, main 377c806f10f merged: the build of one thread with push-runs ran 144; with threads and push-runs, no default feature, ran 233, 1 ignored; none failed
+- Engine tests with every feature on 424a7aea746, before the last merge of main: ran 498, 3 ignored, none failed
+- wz-session-core --all-features, repeated_push, pubsub::in_place, app_link, due_word and lent_repeats on c0cf0315b0c: ran 151, none failed
+- cargo clippy --all-targets -D warnings, exit 0: wz-session-core --all-features and wz-capi-coop of one thread on 424a7aea746; wz-capi-coop default on the tip
+- Images from main a7f89afbc80 to 43226dc9b13, flash: nostd +0, pdef -112, api -80, ship -8; ram the same
+- Instructions in the build of threads, 69c8dff1743 to 43226dc9b13: a Put with a time 5,335 to 3,762 where the reference takes 3,986, sixteen of them 39,272 to 15,875 where it takes 25,121; cells lost 101 to 82
+- In the build of one thread, push-runs off to on at 43226dc9b13: a receive of 8 bytes 4,850 to 3,045 where the reference takes 4,286, sixteen 40,722 to 6,663 where it takes 18,656; cells lost 128 to 101
+- Static gates on 4155e39429a: 19 exit 0; the entity holders are red as before
+- Not run: a mutation of the front, the last place found or the one room
+'''
+carry = '''
+- With push-runs on, the build of one thread loses two cells it won: an attachment, 5,502 to 5,812 where the reference takes 5,563, and a batch of deletes with options, 52,396 to 53,515 where it takes 52,768. A message that can be no repeat is looked for all the same; rxs-V reads the attachment as a repeat and tells the others by their first byte.
+- The memory an open takes is one page more, 200,704 to 204,800 bytes. Which place passed the page is not known yet.
+- A payload of 1,024 bytes, whose length is two bytes, is 38 to 68 instructions over the reference with threads.
+- An encoding a publisher names is under the reference by half a percent: the next steps hold it there.
+- The entity holders are red as before.
+'''
