@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A lane said which of its legs failed only when its ledger closed. A job cut by its time limit, or by a machine that went away, left a red of a whole lane with no leg's name, though most of its legs had been judged; and a step the workflow lets fail is given a green conclusion, so its red legs were seen by nobody.
+
+A ledger now says each leg as it begins and as it ends, one line each, as it happens. The red sheriff reads those words where a step's own conclusion is no verdict: a step cut while it ran, and one that is allowed to fail. A leg that failed is a red of that name. A leg that began and never ended, or that is declared and has no word, has no verdict; the row names it, and the step stays red from the first cut, so no leg waits two days unknown before it counts.
+'''
+changes = '''
+- scripts/run-ci.sh: _runci_legs_say and _runci_legs_say_end say began, passed, failed, declined and skipped, at a width of one and above.
+- scripts/lib/leg_words.py: the one reader of those lines; runci_plan.py keeps none of its own.
+- scripts/lib/red_life.py: a cut step and one that may fail are read by their legs' words, and the evidence names the legs with no verdict.
+- scripts/lib/lane_decline_read.py and its port: a leg's word is not work the lane did.
+- docs/design/red-lifecycle.md sections 10a and 13 say what is read and what is still not.
+'''
+verification = '''
+- The selftests of runci_plan, red_life, red_lanes, postsubmit and lane_decline_read: each exit 0.
+- cargo test of wz-verify: lane_decline_read 8 of 8, retired_script_gate 6 of 6, and each of the two over this repository by name, 1 passed.
+- cargo clippy of wz-verify, all targets, warnings denied: exit 0.
+- The eighteen static gates a lane runs before it reports: each exit 0.
+- Not run: the ledger's own selftest, _runci_legs_selftest, whose arms this changes. Layer C0 judges it first.
+'''
+carry = '''
+- Layers Vcov, Vtsan, Vasan and Vmiri judge many units in one command of scripts/verify.sh, which says one word for all: a cut there names no unit yet.
+- verdict_ledger.py does not read the words yet.
+- _runci_legs_selftest was not run on this change; the first verdict on its arms is Layer C0's.
+- The ledger's selftest is a function of run-ci.sh and only Layer C0 can run it. It builds nothing, so it could be an arm of a module the test runner runs by name; where it goes is undecided.
+'''
