@@ -2914,9 +2914,13 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         };
         let conduits = &self.tx.conduits;
         // A send that ends in its call is made under its transport's lock: no other sender is
-        // inside the conduit, and a flush that is lets go once it has written. A probe's one try
-        // is the first try of a take that tries until the lock is free.
-        let wait = R::SENDS_END_IN_CALL || matches!(take, ConduitTake::Wait);
+        // inside the conduit, and a flush that is lets go once it has written. It takes the
+        // conduit by the call that answers no refusal, so its build compiles no second try.
+        if R::SENDS_END_IN_CALL {
+            return conduits.with_conduit(on.priority, |batch| write(batch, &mut emit.deadline));
+        }
+        // A probe's one try is the first try of a take that tries until the lock is free.
+        let wait = matches!(take, ConduitTake::Wait);
         let held_drop = match take {
             ConduitTake::Try(held_drop) => Some(held_drop),
             _ => None,

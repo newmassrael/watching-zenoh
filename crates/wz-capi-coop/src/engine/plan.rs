@@ -32,6 +32,7 @@ use wz_session_core::caps;
 use wz_session_core::session_tables::DeclaredRow;
 
 use super::replay::Told;
+use super::table_rows::{EngineTable, TableRows};
 
 /// The entries one plan holds at most, as many as a face's word has bits for: an operation's own
 /// message to the faces and its changes' to the groups (an undeclaration's retraction and those of
@@ -338,7 +339,7 @@ pub(super) struct PlanSlot<'r> {
     room: &'r PlanRoom,
     slot: usize,
     /// Written by the take that made this hold.
-    plan: &'r UnsafeCell<MaybeUninit<Plan>>,
+    plan: &'r PlanPlace,
     /// Whether a write refused the plan's declaration that fails whole (`Plan::whole`), noted by
     /// the slot's holder as it writes the legs and read by it once they are written.
     refused_whole: Cell<bool>,
@@ -389,12 +390,17 @@ pub(super) enum OnFull {
     Block(Option<u64>),
 }
 
+/// The place of a slot's plan.
+pub(super) type PlanPlace = UnsafeCell<MaybeUninit<Plan>>;
+/// The places of a room's plans, which the engine's open hands the room's maker.
+pub(super) type PlanRows = TableRows<PlanPlace, { caps::PLAN_SLOTS }>;
+
 /// The session's plans, one slot each, and the one wait object of the session's writers: what a
 /// writer whose face's turn has not come, or an operation that found no slot free, waits on.
 pub(super) struct PlanRoom {
     /// Each written as an operation takes its slot ([`Self::take`]) and read by that slot's holder
     /// alone, so the open writes none and a slot no operation took yet holds no page.
-    plans: [UnsafeCell<MaybeUninit<Plan>>; caps::PLAN_SLOTS],
+    plans: EngineTable<PlanPlace, { caps::PLAN_SLOTS }>,
     /// One bit for each slot of the session's own value, set while it is free.
     free: AtomicU64,
     /// How often a ticket advanced or a slot came free while a writer waited, under its lock: a
@@ -414,20 +420,26 @@ unsafe impl Sync for PlanRoom {}
 unsafe impl Send for PlanRoom {}
 
 impl PlanRoom {
-    /// A room of `slots` free slots, at most the build's, made in `at` with its lock and wait
-    /// object where they stay.
+    /// A room of `slots` free slots, at most the build's, over `places`, made in `at` with its lock
+    /// and wait object where they stay.
     ///
     /// # Safety
     /// `at` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
     /// without being dropped. The room is not moved from `at` until it is dropped there.
-    pub(super) unsafe fn init_at(at: NonNull<Self>, slots: usize) {
+    pub(super) unsafe fn init_at(at: NonNull<Self>, places: PlanRows, slots: usize) {
         let at = at.as_ptr();
         let slots = slots.clamp(1, caps::PLAN_SLOTS);
         let free = (0..slots).fold(0u64, |free, slot| free | (1 << slot));
         // SAFETY: `at` is valid for writes of a `Self` that stays there (the caller's contract),
-        // so each field is too, and each is written once but the plans, which are left unwritten,
-        // a value of theirs.
+        // so each field is too, and each is written once; a slot's place counts as held with its
+        // plan left unwritten, a value of it.
         unsafe {
+            let plans = addr_of_mut!((*at).plans);
+            plans.write(places.table());
+            for _ in 0..slots {
+                let place = (*plans).push_in_place(|_| {});
+                debug_assert!(place.is_some(), "a place for each slot");
+            }
             addr_of_mut!((*at).free).write(AtomicU64::new(free));
             os::mutex_in(NonNull::new_unchecked(addr_of_mut!((*at).moves)), |moves| {
                 moves.write(0)
@@ -627,7 +639,13 @@ mod tests {
     fn room(slots: usize) -> Box<PlanRoom> {
         let mut place = Box::<PlanRoom>::new_uninit();
         // SAFETY: the box's place is aligned for a room, holds none and does not move.
-        unsafe { PlanRoom::init_at(NonNull::from(&mut *place).cast(), slots) };
+        unsafe {
+            PlanRoom::init_at(
+                NonNull::from(&mut *place).cast(),
+                TableRows::for_a_test(0xa5),
+                slots,
+            )
+        };
         // SAFETY: written whole above.
         unsafe { place.assume_init() }
     }
@@ -643,8 +661,8 @@ mod tests {
 
     /// A room made over other bytes writes none of its plans, and a take writes the plan it takes,
     /// empty, and no other's: the bytes of a slot nobody took are those the place held, and nothing
-    /// of them is read from a plan taken. Turned red by a making that writes a plan, by a take that
-    /// leaves one of its plan's words as it was, or by a word of the room left unwritten.
+    /// of them is read from a plan taken. Turned red by a making that writes a plan lent to it, by a
+    /// take that leaves one of its plan's words as it was, or by a word of the room left unwritten.
     #[test]
     fn a_room_writes_a_plan_as_its_slot_is_taken_and_not_before() {
         const OTHER: u8 = 0xa5;
@@ -652,9 +670,21 @@ mod tests {
         // SAFETY: the box's place is valid for writes of its size.
         unsafe { place.as_mut_ptr().write_bytes(OTHER, 1) };
         // SAFETY: the box's place is aligned for a room, holds none and does not move.
-        unsafe { PlanRoom::init_at(NonNull::from(&mut *place).cast(), caps::PLAN_SLOTS) };
+        unsafe {
+            PlanRoom::init_at(
+                NonNull::from(&mut *place).cast(),
+                TableRows::for_a_test(OTHER),
+                caps::PLAN_SLOTS,
+            )
+        };
         // SAFETY: every field is written but the plans, which a room holds unwritten.
         let room = unsafe { place.assume_init() };
+        // A room that holds its plans itself was handed no place of them to leave as it was.
+        #[cfg(not(wz_rows_apart))]
+        for plan in room.plans.iter() {
+            // SAFETY: the plan's place, which no hold is on, is valid for writes of its size.
+            unsafe { plan.get().write_bytes(OTHER, 1) };
+        }
         let untouched = |slot: usize| {
             let plan = room.plans[slot].get().cast::<u8>();
             (0..core::mem::size_of::<Plan>()).all(|at| {

@@ -200,14 +200,9 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
         let read = |plane: &str, kept: (i64, i64)| {
             println!("{count} {plane}: {} blocks, {} bytes", kept.0, kept.1);
             assert!(kept.0 > 0, "{plane}: a declaration is held in blocks");
-            // A token is kept once more, among what the router told, and so is a future interest.
-            let most = if plane.starts_with("token") || plane.starts_with("future") {
-                3
-            } else {
-                2
-            };
+            // What a mesh or a face was told of a key stands on the key's one text too.
             assert!(
-                count < 512 || kept.0 <= most * count as i64,
+                count < 512 || 2 * kept.0 <= 3 * count as i64,
                 "{plane}: {} blocks for {count}: a declaration on a key of its own is its text and \
                  rows",
                 kept.0
@@ -270,6 +265,28 @@ fn what_the_tables_keep_of_the_heap_by_what_they_hold() {
                     suffix: &key(n),
                 })
             }),
+        );
+    }
+
+    // What a node of a mesh declared is told by the mesh and not by a face, so its table is read
+    // alone, on a tree of its own.
+    for count in COUNTS {
+        let mut keys = KeyTree::new(RemoteKeyHasher::new(0x4ea9_0001, 0x4ea9_0002));
+        let mut table: LinkstatepeerInterest<()> = LinkstatepeerInterest::new(&mut keys);
+        let texts: Vec<String> = (0..count).map(key).collect();
+        let ((), kept) = kept_by(|| {
+            for text in &texts {
+                assert!(table.register(&mut keys, text, zid(0x07), ()));
+            }
+        });
+        println!(
+            "{count} subscriber(s) of a mesh: {} blocks, {} bytes",
+            kept.0, kept.1
+        );
+        assert!(
+            count < 512 || 2 * kept.0 <= 3 * count as i64,
+            "{} blocks for {count} of a mesh",
+            kept.0
         );
     }
 
