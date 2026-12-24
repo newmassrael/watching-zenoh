@@ -852,7 +852,8 @@ fi
 # It is the last gate and is not asked where one above refused. It takes minutes and they take
 # seconds, and the queue is held until the hook ends: on 2026-12-24 a candidate of twenty items was
 # compiled in 30 forms for 13 minutes before a gate of a few seconds refused it. Every other gate has
-# spoken by then, and a form that compiled is kept, so the next candidate asks only what it changes.
+# spoken by then. The integrator starts the same command beside this hook (`[land.ahead]` of bx.toml,
+# word for word: `push_verdict_gate.py`), and what it compiled in this judging is not compiled here.
 if [[ $pushes_main -eq 1 ]]; then
     if ((prepush_refused > 0)); then
         echo "pre-push: [gate 1l] ${prepush_refused} gate(s) above refused this push, so its forms were" >&2
