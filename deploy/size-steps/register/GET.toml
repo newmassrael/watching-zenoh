@@ -14,4 +14,9 @@ owner = "get-1222"
 # Steps: GET-S1, GET-S1b and GET-S3 (entry), GET-S2 and GET-S4 (register), GET-X (executor,
 # through l3-W2 and RD-1-P2), GET-T (send, through LC-7's send_on_place). The read and the decode
 # are the receive-decode lane's.
+# The stack of one thread, on the asking side of the open's case: the get's own stage stands at 3,656 B,
+# and the replacement is finished only when it stands under 2,952, zenoh-pico's. What it is made of:
+# marshal_reply 592 (a whole SampleRef and a whole ReplyMarshal made in the frame, then lent),
+# retire_gets_by 448 (a TakenGet answered by value, with the ended gets beside it), call_pinned 416
+# (every arm's hand and the guards of the call in one frame).
 deletes = ["get::state_defaults, stated_by's QueryAsk, write_query, lend_value, COMPOSED", "querier ask_into's copy into QueryAsk", "wz_capi_coop GetAsked", "PendingGetAsk as the issue's copy", "GetSend's request cells", "Session::issue_order and ask_legs as two bodies", "settle_pass and end_pass on a wake of one row", "step_owed's tests the wait's answer decides"]

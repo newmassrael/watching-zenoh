@@ -1,0 +1,8 @@
+title = "a call on a repeated Push begun with no locked count"
+design = "docs/size/steps/receive-hand.md"
+section = "5"
+status = "withdrawn"
+reason = "a row written anew writes its latch whole and by no atomic store (Latched::new), so a raise or a lowering that arrives after it was let go races with that write and takes from the new row's count"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "get-1222"
