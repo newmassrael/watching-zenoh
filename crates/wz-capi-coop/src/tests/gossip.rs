@@ -525,7 +525,6 @@ struct Told {
     a_end: SocketAddr,
 }
 
-#[cfg(not(wz_told_at_once))]
 fn told_of_every_node() -> Option<GossipAsk> {
     let mut policy = GossipPolicy::shipped(WhatAmI::Peer);
     policy.multihop = true;
@@ -572,11 +571,9 @@ impl Told {
 }
 
 /// The byte C's zid is four of.
-#[cfg(not(wz_told_at_once))]
 const C_ZID: u8 = 0xc3;
 
 /// Where `bytes` first stand in `written`.
-#[cfg(not(wz_told_at_once))]
 fn first_of(written: &[u8], bytes: &[u8]) -> Option<usize> {
     written.windows(bytes.len()).position(|at| at == bytes)
 }
@@ -621,6 +618,37 @@ fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
             told.heard.lock().unwrap().as_slice(),
             [b"after-room".to_vec()],
             "seed {seed:#x}: once"
+        );
+    });
+}
+
+/// A new face hears the list before what the session tells it, its declarations first of all: M
+/// holds A and a subscriber when C comes up, and M's stream to C names A before the subscriber's
+/// key. Turned red by a look that leaves the list for the session's next turn, past the replay it
+/// makes itself (`Session::carry_lists`), or by a replay written ahead of the list
+/// (`Replays::tell_owing`).
+#[test]
+fn a_new_face_hears_the_list_before_the_sessions_declarations() {
+    const A_ZID: u8 = 0xb2;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (m, m_at) = peer(&sim, 2, 0xa1, None, told_of_every_node());
+        hearing(&m);
+        let (_a, _) = peer(&sim, 3, A_ZID, Some(&m_at), told_of_every_node());
+        sim.turns_until("M to hold A", || m.faces_up() == 1);
+        sim.turns_to_rest();
+        sim.record_writes_from(host(2));
+        let (_c, _) = peer(&sim, 4, C_ZID, Some(&m_at), told_of_every_node());
+        sim.turns_until("M to hold C", || m.faces_up() == 2);
+        sim.turns_to_rest();
+        let written = sim.recorded_writes();
+        // A's stream was made first, so C's is the last.
+        let to_c = written.last().expect("M wrote to C");
+        let list = first_of(to_c, &[A_ZID; 4]).expect("C is told of A");
+        let declared = first_of(to_c, b"demo/gossip/**").expect("C is told of the subscriber");
+        assert!(
+            list < declared,
+            "seed {seed:#x}: the subscriber at byte {declared} overtook the list at {list}"
         );
     });
 }
