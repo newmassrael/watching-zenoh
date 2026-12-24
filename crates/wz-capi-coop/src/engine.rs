@@ -17252,7 +17252,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the write filter `id` holds back, as its word was last published, and what the
     /// verdicts were last published at stands: what a test of a let-go reads. Under the lock,
     /// uncounted as a take.
-    #[cfg(all(feature = "push", test))]
+    #[cfg(all(feature = "push", test, feature = "std"))]
     pub(crate) fn verdict_published(&self, id: FilterId) -> (Option<bool>, bool) {
         let held = self.lock();
         let core = &held.0;
