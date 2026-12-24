@@ -48,7 +48,11 @@ owner = "ao-rx-look-1224"
 # was nostd 0, pdef -960, api -848, so the row stands at +48, -528, -576. The growth is look_life's
 # and tell_group's own frames (pdef 377, api 163), the step's answer (108, 115) and say_declared
 # (34, 105), less transfer's body; the finished row pays it. The DLL's image is not measured.
+# Read merged with the declaration receive lane's b8bb984f012: the first face and ten faces touch the
+# third page by no chain; the Declare's alone is left, declare's lower end at 8,336 (144 B over, and
+# its callees). A handshake message's chain walked under read_control stood behind the placing, 16 B
+# over; the read writes into its caller's place since, read_control 720 to 624.
 # The row closes only when every chain is under.
 estimate = [-64, 64]
-deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire", "FaceRead::walk_beside's hand by value", "GroupPump::open_join's GroupRecords by value", "JoinFacts' MulticastParams made anew each join", "diag::__write's Record in each writer's frame", "Told's whole copy"]
+deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire", "FaceRead::walk_beside's hand by value", "GroupPump::open_join's GroupRecords by value", "JoinFacts' MulticastParams made anew each join", "diag::__write's Record in each writer's frame", "Told's whole copy", "read_control's answer by value through the dispatch and the chain's judge"]
 after = ["AO"]

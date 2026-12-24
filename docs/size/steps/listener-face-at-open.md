@@ -946,6 +946,25 @@ Read a third time with those in: the send does not touch the third page. Two cha
 A chain the run did not take is not shown to be under: the two that hang on a lease or a join are
 read when these two are.
 
+Read a fourth time, merged with the declaration receive lane's two steps (`b8bb984f012`). A reading
+holds the first touch of the page and lets the page go for a moment after it, so a chain that comes
+right behind another is hidden by it. With the placing off the page, one behind it showed:
+
+| chain | frames, B | crosses in | past two pages |
+|---|---|---|---|
+| a handshake message's chain walked | `receive` 336 > the unit's hand 384 > `control_unit` 272 > `read_control_in_place` 320 > `read_control` 720 > `walk_chain_with` 304 > `admit_judged` 80 | `admit_judged`, to 8,208 | 16 B and its callees |
+| a Declare taken | the unit's hand 384 > `walk_lent` 48 > `walk_behind_front` 256 > `lend_view` 528 > `DirectSink::declare` 992 | `declare`, to 8,336 | 144 B and its callees |
+
+- The control read answered what it read by value: the arm to the dispatch, the dispatch to the
+  chain's judge, the judge to the read and the read to its caller, who had a place for it all along.
+  Each arm writes the message in that place. `read_control` 720 to 624 B, 144 B of code less, and
+  `read_control_in_place` as it was with 12 B of code more. Writing it in a place of the read's own
+  was tried first and took nothing (736 B): it stood under the walk just as the copies had.
+
+With that in, the first face and the ten faces reach the third page by no chain at all: no touch was
+met in either stage, so none is hidden there. The Declare's is the one left in this run. The deepest
+byte of the whole run is at 9,576, some 1,240 B under `declare`'s lower end, by a callee not read.
+
 ### 8.15 The engine's fields the open writes, in two pages (`AO-engine-tail`)
 
 A design, of which nothing is built. The field sizes are those `print_the_parts_of_a_sessions_image`
