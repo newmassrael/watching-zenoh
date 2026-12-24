@@ -972,10 +972,16 @@ fn a_declaration_the_link_left_is_counted_and_one_it_took_is_not() {
     let moves = engine.link_moves();
     world.net.take_only(SUBJECT, 0);
     engine.undeclare_entity(token);
+    assert_eq!(
+        engine.link_moves(),
+        moves,
+        "one the link holds the bytes of"
+    );
+    let _token = lives(engine);
     assert_ne!(engine.link_moves(), moves, "one the link left");
     world.net.take_again(SUBJECT);
-    world.settles("CONTROL: the peer to hear it go", |_| {
-        *watched.lock().unwrap() == [true, false]
+    world.settles("CONTROL: the peer to hear both", |_| {
+        *watched.lock().unwrap() == [true, false, true]
     });
 }
 
