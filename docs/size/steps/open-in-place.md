@@ -626,7 +626,7 @@ config is dropped before the block it lies in: the holder of the block counts it
 image's, and lets go last.
 
 By the frames of the pdef image **M**: the open's own body 1,128 to 816 in two frames (184 and 632),
-the assembly 688 to 504 (with ST-8c), the reading 376 to 424. In the single-threaded package form the
+the assembly 496 to 504, the reading 376 to 424. In the single-threaded package form the
 body's 3,136 less the 1,168, with the thin frame, is about 2,170 **E**. What the reading still holds
 in the open's frame, 616, and the links' parts are the next step's, and so are the locators, read
 once for the guess and once for the open.
