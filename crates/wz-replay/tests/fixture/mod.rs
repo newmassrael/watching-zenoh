@@ -155,7 +155,7 @@ fn tcp_packet_reverse(seq: u32, payload: &[u8]) -> Vec<u8> {
 
 // R311y886 (open-debt item 357) — the local `checksum` is gone; the RFC 1071
 // sum lives in `wz-packet-fixtures` now. This file's copy was byte-identical to
-// `wz-analyze/tests/binary.rs`'s, which is the state a shared answer is worth
+// `wz-analyze/tests/system/files/binary.rs`'s, which is the state a shared answer is worth
 // having: two copies that agree today and one edit away from not.
 
 /// One reply under `demo/a` carrying five bytes.

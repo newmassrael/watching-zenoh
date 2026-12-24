@@ -1768,6 +1768,7 @@ inputs = [
     "deploy/opcount-ratchet/**",
     "scripts/lib/opcount_lowered.py",
     "scripts/lib/hosted_artifacts.py",
+    "scripts/lib/row_table.py",
     "scripts/lib/opcount_ratchet.py",
     "scripts/host-bench/opcount_agree.py",
     "scripts/lib/wz_config.py",
@@ -1776,6 +1777,26 @@ inputs = [
 ]
 outputs = ["deploy/opcount-ratchet/lowered.json", "deploy/opcount-ratchet/pending/*.json"]
 when = ["deploy/opcount-ratchet/pending/*.json"]
+cache = true
+
+# UP TO WHEN MAIN'S HOSTED RUNS WERE READ (scripts/lib/hosted_artifacts.py): GitHub keeps what a run
+# left for the tree for days and then lists it no more, so main says up to when a landing has read it. An
+# item that carries what it read carries a mark of from when up to when, and the filing moves the row of
+# deploy/hosted-read/read.toml by each mark that starts where the row stands and deletes the marks, so
+# the row counts nothing an item that never landed read. Run only where a candidate carries a mark; the
+# last three inputs are the memory it is held to.
+[actions.hosted-read]
+run = "python3 -I scripts/lib/hosted_artifacts.py --file-pending"
+inputs = [
+    "deploy/hosted-read/**",
+    "scripts/lib/hosted_artifacts.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/wz_config.py",
+    "scripts/lib/tool_memory.py",
+    "scripts/lib/tool_budgets.toml",
+]
+outputs = ["deploy/hosted-read/read.toml", "deploy/hosted-read/pending/*.txt"]
+when = ["deploy/hosted-read/pending/*.txt"]
 cache = true
 
 # THE SIZE REGISTER'S VIEW (scripts/lib/size_register_gate.py, "The view"): docs/size/README.md is
@@ -2166,7 +2187,7 @@ local = "never"
 # sources, whole; it reads nothing another derive writes, and only a candidate that changes what it
 # reads pays for it (bx RFC 0024, 4.5d).
 # `size-view` writes the size register's view whole; it reads nothing another derive writes and
-# nothing reads what it writes, so it has no order with them; `opcount-file` has none either.
+# nothing reads what it writes, so it has no order with them; `opcount-file` and `hosted-read` have none either.
 # `census-shards` reads the timings `test-sets` files, so it runs after it.
 #
 # `feature-models` writes the models the machines import, so `regen-codegen` runs after it, and
@@ -2224,7 +2245,7 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
-                  "opcount-file", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links"]
+                  "opcount-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"

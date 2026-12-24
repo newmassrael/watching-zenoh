@@ -162,14 +162,14 @@ fn no_aliases() -> hashbrown::HashMap<u64, String> {
 /// The payload length of each reply written, and what the bound refused, of a dispatch that
 /// writes through a pass held to the build's bound.
 fn written(
-    dispatch: impl FnOnce(&mut ReplyPass<&mut dyn FnMut(ReplyParts<'_>)>),
+    dispatch: impl FnOnce(&mut ReplyPass<&mut dyn FnMut(&ReplyParts<'_>)>),
 ) -> (Vec<usize>, ReplyRefusals) {
     let mut lengths = Vec::new();
-    let mut keep = |parts: ReplyParts<'_>| lengths.push(parts.bounded_lengths().0);
+    let mut keep = |parts: &ReplyParts<'_>| lengths.push(parts.bounded_lengths().0);
     let refusals = {
         let mut pass = ReplyPass::new(
             ReplyBounds::BUILD,
-            &mut keep as &mut dyn FnMut(ReplyParts<'_>),
+            &mut keep as &mut dyn FnMut(&ReplyParts<'_>),
         );
         dispatch(&mut pass);
         pass.refusals()

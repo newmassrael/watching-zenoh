@@ -38,6 +38,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/opcount_lowered.py --file-pending
       the instruction counts a lane read below their rows (opcount_ratchet.LOWERED), whole, and the
       pending receipts it files and deletes (opcount_lowered.PENDING, `*.json`).
+  python3 -I scripts/lib/hosted_artifacts.py --file-pending
+      up to when main's hosted runs were read (hosted_artifacts.READ), whole, and the marks it
+      files and deletes (hosted_artifacts.PENDING, `*.txt`).
   python3 -I scripts/lib/size_register_gate.py --write-view
       the size register's view (size_register_gate.VIEW), whole: the register rendered, which
       no item commits.
@@ -100,6 +103,7 @@ import capi_abi_baseline_gate  # noqa: E402
 import crossimpl_links  # noqa: E402
 import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
+import hosted_artifacts  # noqa: E402
 import opcount_lowered  # noqa: E402
 import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
@@ -122,6 +126,7 @@ SIZE_VIEW_RUN = size_register_gate.WRITE_VIEW_RUN
 SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
+HOSTED_READ_RUN = hosted_artifacts.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 GENERATE_RUN = derived_merge.GENERATE_RUN
 TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
@@ -335,6 +340,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
         return writes([(crossimpl_links.RECORD.as_posix(), IN_PLACE)])
     if run.strip() == OPCOUNT_FILE_RUN:
         return writes([(opcount_lowered.LOWERED, WHOLE), (f"{opcount_lowered.PENDING}/*.json", CONSUMED)])
+    if run.strip() == HOSTED_READ_RUN:
+        return writes([(hosted_artifacts.READ, WHOLE), (f"{hosted_artifacts.PENDING}/*.txt", CONSUMED)])
     if run.strip() == TRANSPORT_MODELS_RUN:
         return transport_models_writes(read(Path(TRANSPORT_MODELS)))
     if run.strip() == REGEN_RUN:
@@ -682,6 +689,10 @@ def selftest() -> int:
     expect("the instruction counts' filing writes the lowered rows whole, not the table, and consumes the receipts",
            lowering == {"deploy/opcount-ratchet/lowered.json": WHOLE, "deploy/opcount-ratchet/pending/*.json": CONSUMED},
            lowering)
+    read_up = writes_of(HOSTED_READ_RUN, read)
+    # Red if a mark is read as a file that stays: every later landing would move the row by it again.
+    expect("the hosted runs' filing writes up to when they were read whole and consumes the marks",
+           read_up == {"deploy/hosted-read/read.toml": WHOLE, "deploy/hosted-read/pending/*.txt": CONSUMED}, read_up)
     regen = "cargo run --release --manifest-path xtask/Cargo.toml -- regen\n"
     expect("the regeneration writes what is under the xtask's directory, whole",
            regen_writes(regen, 'const OUT: &str = "gen";\n') == {"gen/**": WHOLE},
