@@ -10,9 +10,16 @@ owner = "router-swap-1223"
 after = ["NFC-3a"]
 # Step 3 of 4 of the replacement node-on-first-client, its part b, judged with the replacement
 # finished. What it takes back is heap a face of a node, 4 blocks and 512 bytes to 1 and 64 beside
-# the first of its region (the note, section 10), and 4 bytes a face in a kept route where the face's
+# the first of its region (the note, section 10), and 8 bytes a face in a kept route where the face's
 # id, tier, zid and a counted reference were 40. A delivery counts no reference and reads no closed
 # mark. No image of the verdict carries a router.
+# A route names a seat by its address. The runs of seats are `FaceSeats::runs`, each made once and
+# taken out by nothing: they go with the last version of the tables, or the last seat not given back.
+# The write that takes a face out takes its seat out of every route the tables keep, and the seat is
+# given on after `TablesHold::synchronize`. A route kept for an alias stands longer, and is served by
+# the memo it was read from alone.
+# Instructions at 54b36282f2f and at 572300bfae9: router_hot_path_cost 72,083 and 71,788,
+# router_congested_fanout_cost 219,272 and 217,482.
 deletes = [
   "HeldFace and SendFace, a face's identity copied into each route, and FaceRuntime's closed mark",
   "FaceRuntime and FaceMarks as blocks of their own, and FaceTable's words of tier bits",

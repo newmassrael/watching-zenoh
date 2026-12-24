@@ -743,7 +743,7 @@ The reading below rules out (d), and (c) was built. It is replaced by a rule tha
 reads no mark: the route names each face by the seat its runtime lies in
 (`router_forward/face_seats.rs`), and a seat is no other face's until no read that began before the
 face left is held, which `deregister` waits for already. A route is then of the version it is read
-from and of no later one, 4 bytes a face, and there is no runtime to close
+from and of no later one, 8 bytes a face, and there is no runtime to close
 (`docs/design/node-on-first-client.md`, section 5). What stands of (c):
 
 - What a delivery reads of a face, its id, tier, routing zid and session, is fixed from `register` to

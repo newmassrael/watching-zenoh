@@ -441,7 +441,10 @@ first client, as memory is taken at the open alone.
    What a face is at run time (`FaceRuntime`) lies in a seat (`router_forward/face_seats.rs`), and the
    face's row of a version, a kept route and an alias's leg name the seat by where it is, 8 bytes, so
    that a Put reads each destination in one load. A face is found by its id once a frame, and what
-   is kept to find it again (a frame's run, what is held, a gate) keeps where its row lies too. A
+   is kept to find it again (a frame's run, what is held, a gate) keeps where its row lies too. An
+   address of a seat stays good: a run of seats is made once and goes with the last version of the
+   tables. A put costs no more than before the seats: `router_hot_path_cost` 71,788 instructions
+   where it was 72,083, and `router_congested_fanout_cost` 217,482 where it was 219,272. A
    seat is not one with the row: under `snapshot` a row has a copy a version, and what every version
    writes has one. The seats are made in runs, each twice as long as the one before, so the first
    eight faces take one block and nobody waits for a seat to move. Section 5 says when one is given
