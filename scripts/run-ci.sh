@@ -10322,6 +10322,14 @@ layer_c1ay_cargo_test_router_hat() {
         _c1ay_cargo build -p wz-ap-demo --features router-connect-reconcile --quiet
     _runci_leg build-ap-demo.adminspace-router-linkstate -- \
         _c1ay_cargo build -p wz-ap-demo --features adminspace-router-linkstate --quiet
+    # Both engines in one build: Cargo unifies the router core's features over the two, so the
+    # tokio engine must answer every item the cooperative one's features declare. The demo is the
+    # program that builds both; the second form turns the router core's features on by themselves,
+    # as another crate of a build does, beside a tokio engine whose own are off.
+    _runci_leg build-ap-demo.engine-coop.routing-peer -- \
+        _c1ay_cargo build -p wz-ap-demo --features engine-coop,routing-peer --quiet
+    _runci_leg clippy-runtime-tokio-alltargets.routing-router-hat.unified-router-core -- \
+        _c1ay_cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat,wz-router-core/router-multicast-faces,wz-router-core/transport-shm --quiet -- -D warnings
     _runci_legs_close
 }
 
