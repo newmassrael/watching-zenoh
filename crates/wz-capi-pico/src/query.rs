@@ -77,7 +77,8 @@ pub use crate::lent_query::*;
 
 // The enum-typed option fields (`z_congestion_control_t`, `z_priority_t`) are in
 // `crate::qos`. Both are documented "Deprecated: ignored, taken from query" on the
-// reply options (`~/zenoh-pico/include/zenoh-pico/api/types.h:318-321`), so the reply
+// reply options, `z_query_reply_options_t` (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+// `} z_query_reply_options_t;`), so the reply
 // options below carry them for layout only.
 use crate::qos::{z_congestion_control_t, z_priority_t};
 
@@ -910,7 +911,8 @@ crate::abi::impl_boxed_element!(
 ///
 /// `{ bool complete; }` — the `allowed_origin` field exists only under
 /// `Z_FEATURE_LOCAL_QUERYABLE`, which pico defaults to **0**
-/// (`~/zenoh-pico/CMakeLists.txt:353`), so the default-config layout is this
+/// (`vendor/zenoh-pico/cmake/feature_config.cmake` @
+/// `set(Z_FEATURE_LOCAL_QUERYABLE 0 CACHE STRING "Toggle local queriables")`), so the default-config layout is this
 /// one. Mirroring pico's api.c feature gates rather than its header is the rule
 /// here: the header declares fields/ops unconditionally, the gates decide what a
 /// default build actually has.
@@ -1879,7 +1881,10 @@ pub(crate) mod tests {
     /// anywhere but the final location.
     /// pico's `_anyke` is a SELECTOR PARAMETER, not a wire field, and the
     /// boundary rules are what make it a parse rather than a substring search.
-    /// Ported from `~/zenoh-pico/src/utils/query_params.c:46-70`.
+    /// Ported from `vendor/zenoh-pico/src/utils/query_params.c` @
+    /// `bool _z_parameters_has_anyke(const char *parameters, size_t parameters_len) {`; what a
+    /// program sees of the flag end to end is held to the real `libzenohpico.so` by
+    /// `pico_accept_replies_twice_and_diff.rs`.
     #[test]
     fn anyke_parses_with_picos_parameter_boundary_rules() {
         assert!(parameters_has_anyke(b"_anyke"));

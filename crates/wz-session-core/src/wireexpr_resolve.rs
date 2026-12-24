@@ -1530,6 +1530,32 @@ impl<'f> ViewedParts<'f> {
         }
     }
 
+    /// The key these parts name in `spaces`, by the rule of [`resolve_wireexpr_viewed`]: for a
+    /// reader that holds the parts and no longer the wireexpr they were read off.
+    pub fn resolve<'k, P: Storage, O: Storage>(
+        &self,
+        spaces: MappingSpaces<'k, P, O>,
+        out: KeyexprOut<'k>,
+    ) -> Result<Option<&'k str>, KeyexprPastBound>
+    where
+        'f: 'k,
+    {
+        let arm = if self.senders {
+            Space::Peer
+        } else {
+            Space::Own
+        };
+        resolve_parts(
+            arm,
+            self.id,
+            self.suffix,
+            spaces,
+            None::<&OwnSpace<'_, O>>,
+            out,
+            KeyHome::Lent,
+        )
+    }
+
     /// The key a sender's declaration is kept under ([`crate::wire_id::sender_peer_key`]) when
     /// these parts name one by its id alone: an id `sender` declared, in its own space, with no
     /// suffix, which names one key for as long as the sender's aliases do not change. `None` for

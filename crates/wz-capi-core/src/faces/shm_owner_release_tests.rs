@@ -17,7 +17,7 @@ use wz_runtime_tokio_test_support::{
 use wz_session_core::inbound::InboundFrame;
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
 use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
-use wz_shm_host::shm_buffer::IssuedBuffer;
+use wz_shm_host::shm_buffer::{reference_state, IssuedBuffer, ReferenceState};
 // Named here, not through `super`: the module's own import of it is the multicast group's.
 use wz_session_core::qos::{CongestionControl, Priority};
 
@@ -191,7 +191,7 @@ fn put_while_the_plane_is_held(
     let mut chunk = IssuedBuffer::alloc(BYTES.len()).expect("a POSIX segment");
     chunk.write(BYTES);
     let chunk = Arc::new(chunk);
-    let owner = Arc::downgrade(&chunk);
+    let descriptor = chunk.descriptor();
     let before = face.resp_driver.snapshot().sends.len();
     link.arm();
     let opener = OpenOnDrop(Arc::clone(link));
@@ -219,7 +219,13 @@ fn put_while_the_plane_is_held(
         let _observer = shared.local.observer().guard();
         link.open();
         let returned = returned_rx.recv_timeout(watch).is_ok();
-        (returned, owner.upgrade().is_some())
+        // Asked of the chunk's own header and not of the `Arc` it was given up in, which a put may
+        // take the chunk out of.
+        let held = matches!(
+            reference_state(&descriptor),
+            Some(ReferenceState::Held(references)) if references > 0
+        );
+        (returned, held)
     };
     drop(opener);
     let answer = putter.join().expect("the putting thread ends");

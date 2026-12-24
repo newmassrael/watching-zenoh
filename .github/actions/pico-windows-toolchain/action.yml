@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# What a hosted Windows runner builds the pico C library with: the target directory, the pinned Rust
+# toolchain, python, the pinned Kconfig interpreter, and the pinned CMake and MSVC toolset. The package
+# action (.github/actions/pico-windows-package) and the Platform workflow's size jobs, which build the
+# same libraries beside zenoh-pico, run it, so none of them reads a library of another toolchain.
+name: pico Windows toolchain
+description: Prepare a Windows runner to build the pico C library as its package is built
+runs:
+  using: composite
+  steps:
+    # Every cargo build of the job writes under one short directory among the job's temporary files,
+    # not under the checkout: the deepest file a build writes, the MSBuild state of a CMake check under
+    # the OUT_DIR of a crate that builds C with CMake (wz-tls-mbedtls), lies about 200 characters below
+    # the target directory, and MSBuild cannot write a path past Windows' limit of 260 (FTK1011). A
+    # pinning repository's own target directory, nested in this checkout, passed it. The job's later
+    # steps build in it too, so the size readings reuse the package's build. pico_windows_package.py
+    # refuses a target directory past the limit before it builds, and its selftest holds this one to a
+    # margin below it.
+    - name: the cargo target directory of the job
+      shell: bash
+      run: echo "CARGO_TARGET_DIR=$(cygpath -w "$RUNNER_TEMP/cargo")" >> "$GITHUB_ENV"
+
+    - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+      shell: bash
+      run: bash scripts/lib/rust-toolchain-pinned.sh
+
+    - name: Set up Python (the packager and the configuration reader are python)
+      uses: actions/setup-python@v5
+      with:
+        python-version-file: .github/python-version
+
+    # The packager resolves the profile with the pinned Kconfig interpreter.
+    - name: The pinned Kconfig interpreter
+      uses: ./.github/actions/kconfig-interpreter
+
+    # Every build of the package and of the size readings after it is made with one MSVC toolset and
+    # one CMake (pico_windows_package.py MSVC_TOOLSET, CMAKE_VERSION). The compiler of that toolset is the
+    # image's, which moves on its own: both sides of a size reading are compiled by it, and a ceiling
+    # row is compared with a reading of the same one. The CMake is installed by version and hash ahead of the image's on PATH; the image's default MSVC
+    # toolset is held to the pin, since the C a crate's build script compiles uses the default one.
+    - name: the pinned CMake and MSVC toolset
+      shell: bash
+      run: |
+        python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt
+        python scripts/lib/pico_windows_package.py --pinned-toolchain

@@ -28,7 +28,9 @@
 //! and a made one no refusal; a split refused before any piece hands the callback none and uses no
 //! transfer number, one that is not hands it the pieces it reports sending, each under the number
 //! the sender said came next, and one its callback stopped names the piece that did not go; the
-//! pools a call reserves are given back by the release that follows; an encoding's text and schema lengths are zero exactly where their pointers are null,
+//! payload bytes stated for the object pools are taken wherever the counts beside them are, and
+//! reported whole once reserved; the pools a call reserves are given back by the release that
+//! follows; an encoding's text and schema lengths are zero exactly where their pointers are null,
 //! its schema lies in the text it was made from, and its text is one of the library's table; a
 //! region's state is read only from a head the library wrote or the head it refused.
 
@@ -303,7 +305,7 @@ fn pools(a: &mut Reader) {
     for field in fields.iter_mut() {
         *field = usize::from(a.u16() % 64);
     }
-    // A count of payload bytes is refused unless the fuzzer leaves it out.
+    // The fuzzer states a payload arena or none.
     let keep_payload = a.u8() & 1 == 1;
     if !keep_payload {
         counts.payload_bytes = 0;
@@ -333,10 +335,28 @@ fn pools(a: &mut Reader) {
             "object_pool_bytes refused with {rc} and wrote {bytes} bytes"
         );
     }
-    if counts.payload_bytes != 0 {
+    // The payload bytes are the arena's, laid beside the pools of the same counts without it.
+    let mut without = 0usize;
+    // SAFETY: both are live.
+    let bare = unsafe {
+        zext_object_pool_storage_size(
+            &zext_object_pool_counts_t {
+                payload_bytes: 0,
+                ..counts
+            },
+            &mut without,
+        )
+    };
+    if bare == Z_OK {
         assert_eq!(
-            rc, Z_EINVAL,
-            "object_pool_bytes took a count of payload bytes"
+            rc, Z_OK,
+            "object_pool_bytes refused pools it takes with no arena for {} payload bytes",
+            counts.payload_bytes
+        );
+        assert!(
+            bytes >= without,
+            "object_pool_bytes asked {bytes} bytes with an arena of {} and {without} with none",
+            counts.payload_bytes
         );
     }
     if rc != Z_OK || bytes > POOL_BYTES || before != Z_OK {
@@ -375,6 +395,15 @@ fn pools(a: &mut Reader) {
         "the pools object_pool_bytes measured at {bytes} bytes were refused"
     );
     read_pools();
+    let mut arena: zext_object_pool_kind_t = unsafe { core::mem::zeroed() };
+    arena.struct_size = core::mem::size_of::<zext_object_pool_kind_t>();
+    // SAFETY: `arena` is live, its size its own.
+    let read = unsafe { zext_object_pool_get_kind(ZEXT_OBJECT_POOL_KIND_PAYLOAD, &mut arena) };
+    assert_eq!(
+        (read, arena.slots),
+        (Z_OK, counts.payload_bytes),
+        "the payload arena reserved is not of the bytes stated"
+    );
     assert_eq!(
         zext_object_pool_release(),
         Z_OK,
