@@ -25,8 +25,9 @@ typedef struct zext_receive_place_t {
   size_t struct_size;  /* sizeof this struct, set by the program */
   uint8_t *data;       /* where to receive; NULL: no place is lent */
   size_t len;          /* the most bytes the stack may write there */
-  zext_link_t link;    /* the link it was lent on */
   void *_transport;    /* the library's */
+  zext_link_t link;    /* the link the bytes are for: the one it was lent on */
+  uint64_t _loan;      /* the library's */
 } zext_receive_place_t;
 
 /* Lend the place the next bytes of link are received into. */
@@ -41,7 +42,14 @@ z_result_t zext_transport_receive_commit(zext_receive_place_t *place,
 ```
 
 Both are declared under `ZEXT_FEATURE_APP_TRANSPORT_LEND`, the capability `app-transport-lend`,
-which selects `app-transport` and is off unless a build names it.
+which selects `app-transport` and is off unless a build names it. The fields leave no padding on
+either pointer width.
+
+**`link` is the program's to write before a commit, from the first version on.** `lend` and
+`commit` write the link the place was lent on; `commit` finds the loan by `_loan` and reads
+`link` as the link the bytes are for. In this version no place is lent for more than one link, so
+any other value is refused with `Z_EINVAL`, nothing taken and the loan ended. A version that lends
+for a listening socket admits the links accepted on it there, and changes no promise.
 
 `commit` takes no transport: the place names it, so a loan can be ended after the program let go of
 its own reference (section 4).
@@ -51,7 +59,8 @@ its own reference (section 4).
 | a place, the bytes taken | `Z_OK` | `Z_OK`, and the next place |
 | both places of the link hold unread bytes | `ZEXT_ERR_LINK_FULL`; `drained` follows | `Z_OK`, `data` NULL; `drained` follows |
 | `len` 0 | | `Z_OK`, the place given back, `data` NULL and no `drained` |
-| `len` over the lent length | | `Z_EINVAL`, nothing taken, the loan ended |
+| `len` over the lent length | | `Z_EINVAL`, nothing taken, the loan ended and the link failed: the stack wrote past the place |
+| `link` is not the one lent on | | `Z_EINVAL`, nothing taken, the loan ended |
 | a loan of the link is out | `Z_EINVAL`, the loan stands | |
 | a place that names no loan (never lent, ended before) | | `Z_EINVAL`; `ZEXT_ERR_NULL` where `data` is NULL |
 | the link not up yet | `ZEXT_ERR_LINK_NOT_OPEN` | |
@@ -60,7 +69,14 @@ its own reference (section 4).
 | a listener, a datagram link, a group (section 5) | `ZEXT_ERR_LINK_KIND` | |
 
 Every answer of `commit` to a standing loan ends it. `zext_transport_received` on a link with a
-loan out is refused with `Z_EINVAL`: its bytes would pass those the stack is receiving.
+loan out is refused with `Z_EINVAL` and takes nothing: its bytes would pass those the stack is
+receiving.
+
+**When to ask again.** After `data` NULL with `Z_OK`, and after `ZEXT_ERR_LINK_FULL`, one
+`drained` is owed, and it is the one signal needed. Whether a place is free and whether the
+program is owed `drained` are read and written in one hold: the answer that finds no place marks
+the link in the hold it was read in, and the release that frees one takes the mark in the hold it
+frees in. So no place goes free between the two unseen. This is the model's first property.
 
 ## 3. Header text
 
@@ -103,37 +119,81 @@ loan out is refused with `Z_EINVAL`: its bytes would pass those the stack is rec
    reader's last read of a place is seen by the stack through the reader's release and the next
    loan. The stack writes and the session reads with no lock held, always in different places.
    A build of one thread runs the same body.
-4. **Nothing is allocated after the open**, and nothing is called back from either function but
+4. **The mark.** A commit raises the link's mark in the transport's word (`ReadyWord`) where a
+   received call raises it, after the bytes and under the same lock, and a read lowers it only when
+   neither place holds anything unread. A step that looks at the mark alone
+   (`Session::stands_quiet`) would else leave a committed message until its next deadline.
+5. **Nothing is allocated after the open**, and nothing is called back from either function but
    `drop(context)`.
 
 ## 5. Where the place lies
 
 A stream link holds two receive buffers today: its row's queue (`APP_LINK_QUEUE_BYTES`) and the
-link's own (`STREAM_RX_CAPACITY`). They become the row's **two places**, each the lesser of the two
-sizes, which holds a whole batch. The program's stack fills one while the session reads the other.
-No page is made for a loan, and a link reserves no more than today.
+link's own (`STREAM_RX_CAPACITY`). They become the row's one block, and a stream's block is **two
+places** of half of it each. The program's stack fills one while the session reads the other. No
+page is made for a loan, and a link reserves what it does today: a datagram link's block is its
+queue and its link's buffer, as they are now.
 
-- A place read to its end goes free at the link's next receive, as a batch is read where it lies
-  until then today.
+**Why half of the sum.** With C the bound and B the link's buffer, a place is (C + B) / 2. An empty
+queue owes any call of up to C (THE RECEIVE BOUND), and the default C, 262,144, is over B, 65,537:
+places of the lesser size would refuse such a call for good. At its worst the session holds the part
+of a batch, at most B, at the front of one place; what is free then is C + B less the part, at least
+C, so a call refused as full fits after its `drained`. The call is written behind the part first
+and then into the other place, which keeps the order.
+
+**How often a batch is cut.** A stack whose peer sends without a pause fills each place to its end,
+which cuts at most one batch: of batches of b bytes with their length, b / P are cut, and a cut one
+is copied whole, its part moved and its rest behind it.
+
+| build | P | b | batches a place | cut, and so copied |
+|---|---:|---:|---:|---:|
+| the zenoh-pico preset, C 2,050 | 33,793 | 2,050 | 16.5 | 6.1 % |
+| the default, C 262,144, longest batch | 163,840 | 65,537 | 2.5 | 40 % |
+| the default, one message of 1,024 B a batch | 163,840 | about 1,060 | 155 | 0.6 % |
+
+Today every byte is copied twice. A receive that holds whole batches cuts none.
+
+**Why not one ring.** A batch that crosses a ring's end is not in one piece either and is copied to
+be parsed, so the ring saves no copy; and its next place is always behind the last bytes, so a link
+whose session keeps up would walk new cache lines through the whole block where two fronts stay in
+the same few.
+
+**Where the next bytes go.** The front of the other place where it is free; else behind what this
+place holds, where a batch and its length fit; else nowhere, and `drained` is owed.
+
+- A place read to its end goes free **at the end of the receive that read it**, once its callback
+  returned, as a pool's buffer goes back there today (`RxRegion::idle`), not at the next receive: a
+  link whose session keeps up would else find its second place still taken at every other commit,
+  and pay a commit, a `drained` and a lend for each message. It stays taken while a batch in it is
+  kept for the next receive (`Asked::Keep`) or a payload shares its bytes, and goes free when the
+  last of these lets go.
 - A batch cut at a place's end: the part is moved to that place's front, and the rest is copied
-  behind it from the other place's front. Only a cut batch is copied, and once. The part cannot be
-  moved ahead into the next place, as that one is lent, and being written, before the session has
-  found the cut.
+  behind it from the other place's front. The part cannot be moved ahead into the next place, as
+  that one is lent, and being written, before the session has found the cut. No part is moved while
+  the room behind it is lent.
 - The program that hands bytes in by `zext_transport_received` keeps its function and its answers.
   In a build with this capability its bytes are copied into a place, one copy where there were two.
+
+**A session with no bound** (`Quota::UNBOUNDED`). Its queue grows today, and no body that grows
+is kept beside the places. Its places are B each, and a call past what is free answers full, which
+the header allows on any link and says what the program does then. What changes is one call longer
+than both places: it was taken, and is refused with `Z_EINVAL` as a call past the bound is, so such
+a session has a bound of 131,074 bytes a call in a build with this capability.
 
 **Datagrams are not in this step.** A listener's place would have to hold the longest datagram, and
 a listener's row holds no buffer today, so each would be a new 65,535 B. The bound of a datagram
 link also counts bytes, and two places would hold two datagrams where the queue holds as many as
-fit. The names do not shut them out: `link` is in the struct, and a datagram's link and its
-`zext_datagram_meta_t` would be read from fields added at its end.
+fit. The names do not shut them out: `link` is written before the commit (section 2), and a
+datagram's source and destination would be read from fields added at the struct's end.
 
 ## 6. What is deleted
 
 In the build with the capability, in the step that adds it, with no old form beside the new:
 
 - a stream's use of `RxRing` (`push`, `take_into`, `grow_for`) and `HeldTable::read_stream`'s copy;
-- the receive buffer an app stream link claims of its own (`AppLinks::begin`, the accept's twin);
+- the receive buffer an app link claims of its own (`AppLinks::begin`, the accept's twin): the
+  refusal of a session with no room, which the claim gave before the program was asked, is the row's
+  (`HeldTable::take_row`), before it still;
 - the copy in `AppStreamSocket::try_read`.
 
 The ring stays for datagrams. A build without the capability is unchanged.
@@ -164,16 +224,19 @@ The ring stays for datagrams. A build without the capability is unchanged.
    out for each promise (a row freed with a loan out; a second loan; a loan ended by a close).
 5. The ABI record.
 
-Tests: commit after the link's close; the session's close and `drop` with a loan out, in both
+Tests, the first in the model too: no place goes free with the program told full and owed nothing;
+messages one at a time cost one commit each and no `drained`; receives that fill each place to its
+end, with the bytes copied counted against the table of section 5; commit after the link's close; the session's close and `drop` with a loan out, in both
 orders; a write into the place after the close, under the address checker; both places full, then
 `drained` and a loan; the two length bytes cut between places, and a batch over three receives;
 `len` 0 and past the lent length; a second loan; `zext_transport_received` with a loan out; and the
 table's lock schedules with the reader, the stack and the close on three threads.
 
-## 9. To be read before the first line
+## 9. What the receive's body holds to
 
-- Whether every stream link's bytes are read by `stream_link`'s receive alone, so the place can be
-  its buffer; that body and what follows `turn_marked` are another lane's.
-- A session with no bound (`Quota::UNBOUNDED`) grows its queue today. Two places do not grow: such a
-  link would answer full. Which programs state no bound is to be read.
-- The block of a session whose memory the program provides: that its give-back waits for the count.
+A stream's bytes are read by `StreamFlow::receive` alone. Four paths of it use the buffer: the
+opening of a WebSocket, a handshake read through a buffer shorter than it (`handshake-sieve`), the
+move of the unread bytes to a pool's buffer (`keep_pool`), and `input_held`, which must tell of
+bytes in the second place.
+
+To be read still: the block of a session whose memory the program provides: that its give-back waits for the count.
