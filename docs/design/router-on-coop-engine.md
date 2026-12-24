@@ -42,8 +42,8 @@ to, and it is still tied to the tokio engine in these places, each read from the
    `deadline_revised` answer `Arc<tokio::sync::Notify>`, `router_forward.rs:16192`, `:16199`). What
    it carries is otherwise neutral: the records come as the session core's `IterationEvent`
    (`wz-session-core/src/driver_loop.rs:386`).
-2. **The wakers are `tokio::sync::Notify`.** A face's gate (`FaceMarks::gate`,
-   `router_forward/face_marks.rs`) and the egress loop's wake (`router_forward/egress.rs:460`, `:481`,
+2. **The wakers are `tokio::sync::Notify`.** A face's gate (`FaceMark::gate`,
+   `face_marks.rs`) and the egress loop's wake (`router_forward/egress.rs:460`, `:481`,
    `:1253`, `:1285`).
 3. **The egress offload is a tokio task or a thread.** A chain of fragments to a slow face is sent off
    the routing thread by `spawn_blocking` on the current runtime or a `std::thread`

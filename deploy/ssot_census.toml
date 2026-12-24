@@ -38,7 +38,7 @@
 
 [totals.type_twin]
 items = 407
-bytes = 239479
+bytes = 239295
 
 [[type_twin]]
 key = "name:LinkBody"
@@ -116,7 +116,7 @@ why = "one compound name in 2 crates, 0 member(s) in common"
 [[type_twin]]
 key = "name:FaceTable"
 count = 2
-bytes = 435
+bytes = 251
 linked = { api = 3771, client = 1335, peer = 3095 }
 images = ["api", "client", "peer"]
 sites = [
