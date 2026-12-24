@@ -2262,7 +2262,9 @@ impl AskPlace {
     /// As [`Self::under_walk`]; and the host is asked to hand what waits here, or the place is
     /// dropped, before the datagram's link is next asked to receive or let go of: a datagram its
     /// link keeps ([`LentDatagram::kept`](crate::drive::LentDatagram::kept)) lies unwritten until
-    /// then, and a Query of any other never waits.
+    /// then, as does one its link need not lend again
+    /// ([`DatagramReader::ends`](crate::drive::DatagramReader::ends)), and a Query of any other never
+    /// waits.
     pub const unsafe fn after_take() -> Self {
         Self {
             #[cfg(wz_asked_requests)]

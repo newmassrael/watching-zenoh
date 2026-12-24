@@ -1497,6 +1497,11 @@ impl SessionDatagramLink for SimEnd {
         WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
     }
 
+    // The buffer is the end's own, written by a receive alone.
+    fn leaves_lent(&self) -> bool {
+        self.keeps_input()
+    }
+
     // The buffer is written by a receive alone, so what a receive lent lies there until the next.
     fn lends_until_next_receive(&self) -> bool {
         true

@@ -1249,6 +1249,33 @@ impl DatagramReader {
         }
     }
 
+    /// Whether the dispatch of the datagram last lent, `len` bytes long, stopped at its end, where
+    /// its last record is a Query left for the host
+    /// ([`EventSink::ask_place`](crate::driver_loop::EventSink::ask_place)): the stop is then let
+    /// go of, for a link whose datagram lies unwritten until that Query is handed and need not lend
+    /// it again. Never of a batch inflated into a buffer of the reader's own, which the reader keeps
+    /// for as long as the stop stands, nor with no allocator.
+    #[inline]
+    pub fn ends(&mut self, len: usize) -> bool {
+        #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+        if self.inflated.is_some() {
+            return false;
+        }
+        #[cfg(feature = "alloc")]
+        {
+            let ends = self.resume.at == Some((len, None));
+            if ends {
+                self.resume.at = None;
+            }
+            ends
+        }
+        #[cfg(not(feature = "alloc"))]
+        {
+            let _ = len;
+            false
+        }
+    }
+
     /// Whether the dispatch of the datagram last lent stopped at a reliable fragment that waits
     /// for a chain buffer (`DatagramPath::FragmentHeld`): its link keeps the datagram, and the
     /// input is for reading again once a chain gives its buffer back, not at once. Never, with no
