@@ -16730,7 +16730,7 @@ layer_c1bw_analyze_cli() {
     }
     _c1bw_binary_set() {
         local listing
-        listing="$(_c1bw_cargo test -p wz-analyze --test binary -- --list 2>/dev/null)" \
+        listing="$(_c1bw_cargo test -p wz-analyze --test wz_analyze_system -- --list 2>/dev/null)" \
             || { echo "  C1bw FAIL: the binary-level tests did not list"; return 1; }
         _c1bw_pinned "$listing" "from the binary test target" \
             the_binary_decrypts_a_capture_given_a_key_log_on_the_command_line \
@@ -16929,7 +16929,7 @@ layer_c1by_replay_engine() {
     }
     _c1by_binary_set() {
         local listing
-        listing="$(_c1by_cargo test -p wz-replay --test wz_replay_binary -- --list 2>/dev/null)" \
+        listing="$(_c1by_cargo test -p wz-replay --test wz_replay_system -- --list 2>/dev/null)" \
             || { echo "  C1by FAIL: the binary tests did not list"; return 1; }
         _c1by_pinned "$listing" "from the wz-replay binary target" \
             a_capture_yields_a_plan_naming_its_keyexpr_and_its_payload_length \

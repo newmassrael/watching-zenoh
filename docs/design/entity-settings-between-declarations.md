@@ -70,9 +70,8 @@ message or a new door.
   itself, never widened to the peers; any rule tying congestion control to the platform's blocking
   wait.
 - **Measurement.** Bytes a link carries for one change of a publisher's priority, counted outside
-  both sessions by a relay on the TCP link between a dialling session and a listening one (the
-  relay of `wz_host_test_support::stream_relay`; keep-alives left out, each batch counted with its
-  two-byte length): the live door, `zext_publisher_set_settings`, 0 bytes each way; undeclaring
+  both sessions by a relay on the TCP link between a dialling session and a listening one
+  (keep-alives left out, each batch counted with its two-byte length): the live door, `zext_publisher_set_settings`, 0 bytes each way; undeclaring
   the publisher and declaring it again, 56 bytes from the dialling session and 0 back; one put
   after the change, the control that the relay counts, 14 bytes. The test
   `a_live_settings_change_sends_nothing_where_declaring_again_does` (`crates/wz-capi-pico`,

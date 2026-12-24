@@ -15,9 +15,6 @@ use std::sync::Mutex;
 // The one wait of a test on the host for an event of the code under test.
 pub mod stall;
 
-// A relay that keeps both byte streams of the connection it carries.
-pub mod stream_relay;
-
 // The time of a simulated world, which stands still until the test moves it.
 pub mod still_clock;
 
