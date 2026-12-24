@@ -17,7 +17,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4.10"
-wz-fuzz-ingress-common = { path = "../ingress-common" }
+wz-host-test-support = { path = "../../wz-host-test-support" }
+wz-session-wire-fixtures = { path = "../../wz-session-wire-fixtures" }
 # The runtime's critical sections in a program of one thread, as a host test binary takes them:
 # critical-section's std implementation.
 critical-section = { version = "1", features = ["std"] }

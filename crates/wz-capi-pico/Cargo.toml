@@ -295,7 +295,11 @@ os-host = [
 # It brings no `scout`, as pico's two switches are apart: a peer answers no Scout and connects to
 # no node it was not told of, so a build without `scout` has the same peer, whose open that names
 # no locator is refused as pico's is (`_Z_ERR_SCOUT_NO_RESULTS`).
-peer = ["wz-capi-coop?/listen"]
+#
+# A listener's endpoint names its host or its address, as pico hands every host to `getaddrinfo`
+# (`listen-host-names`); over a platform without a resolver it names an address, and the image
+# links nothing for a name.
+peer = ["wz-capi-coop?/listen", "wz-capi-coop?/listen-host-names"]
 # `multicast-transport` (`Z_FEATURE_MULTICAST_TRANSPORT` with `Z_FEATURE_LINK_UDP_MULTICAST`,
 # open-debt item 913): `z_open` with a `listen` endpoint `udp/<group>:<port>#iface=<if>` joins
 # that group as the session's one transport, as pico's listen of a UDP endpoint with an

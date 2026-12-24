@@ -621,6 +621,71 @@ fn a_subscriber_that_finds_no_id_left_is_refused_and_lets_its_sink_go() {
     });
 }
 
+/// The session numbers its declarations of every kind from the one space of upstream's entity id,
+/// and hands out the last id there is; from then on each kind is refused for want of one, its
+/// callback let go of, where a count that wrapped would hand out an id a standing entity holds. The
+/// CONTROL is the subscriber that took the last id, which stands. Turned red by a space that ends
+/// before its last id or starts again after it (`EntityIds::next`), or by a kind declared under no
+/// id of the space.
+#[test]
+fn a_session_hands_out_its_last_id_and_then_refuses_every_kind() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, SessionLimits::defaults());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let let_go = || dropped.load(Ordering::SeqCst);
+        engine.entity_ids_from(Some(u32::MAX));
+        let last = declare_subscriber(&engine, "demo/last/s", &dropped).expect("the last id");
+        assert_eq!(engine.entity_id_of(last), Some(u32::MAX));
+
+        assert_eq!(
+            declare_subscriber(&engine, "demo/last/s2", &dropped),
+            Err(Refusal::NoEntityId)
+        );
+        assert_eq!(let_go(), 1);
+        #[cfg(feature = "queryable")]
+        {
+            let before = let_go();
+            assert_eq!(
+                declare_queryable(&engine, "demo/last/q", &dropped),
+                Err(Refusal::NoEntityId)
+            );
+            assert_eq!(let_go(), before + 1);
+        }
+        #[cfg(feature = "liveliness")]
+        {
+            let before = let_go();
+            assert_eq!(
+                declare_liveliness_subscriber(&engine, "demo/last/l", &dropped),
+                Err(Refusal::NoEntityId)
+            );
+            assert_eq!(let_go(), before + 1);
+            assert_eq!(
+                engine
+                    .declare_entity_on_wire(
+                        "demo/last/t",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::token(()),
+                    )
+                    .map(|declared| declared.id),
+                Err(Refusal::NoEntityId)
+            );
+        }
+        assert_eq!(
+            filter(&engine, FilterPlane::Subscribers, "demo/last/p"),
+            Err(Refusal::NoEntityId)
+        );
+        assert_eq!(engine.next_entity_id(), None, "a spent space stays spent");
+        assert_eq!(
+            engine.entity_id_of(last),
+            Some(u32::MAX),
+            "CONTROL: it stands"
+        );
+    });
+}
+
 /// One kind of the session's own declarations with a callback, as the tests of its id and of the
 /// order of its refusals declare it: the limit of its table, its declaration with a sink that
 /// counts its drop; every kind is undeclared by the one undeclaration, given the row the

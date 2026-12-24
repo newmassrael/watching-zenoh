@@ -19,7 +19,8 @@ libfuzzer-sys = "0.4.10"
 wz-capi-coop = { path = "../../wz-capi-coop", features = ["queryable", "runtime-plan"] }
 # The target's subscriber is its own closure (`shared-sinks`).
 wz-capi-port = { path = "../../wz-capi-port", default-features = false, features = ["shared-sinks"] }
-wz-fuzz-ingress-common = { path = "../ingress-common" }
+wz-host-test-support = { path = "../../wz-host-test-support" }
+wz-session-wire-fixtures = { path = "../../wz-session-wire-fixtures" }
 wz-runtime-coop = { path = "../../wz-runtime-coop", default-features = false }
 wz-session-core = { path = "../../wz-session-core", default-features = false }
 

@@ -4725,6 +4725,10 @@ layer_c0_test_discipline() {
     # The postsubmit tier of scripts/postsubmit.sh, which runs lanes and so is run by no lane: its
     # plan, its tip record and its outcomes, judged on literals.
     _runci_leg postsubmit.selftest -- python3 scripts/lib/postsubmit.py --selftest
+    # That tier's part of main's forms, which compiles in the fleet and so is run by no lane: a turn's
+    # order, what a kept verdict answers, whom a red is charged to and what it says of a hole, over a
+    # fixture repository with a fleet that stands in for the machines.
+    _runci_leg postsubmit_forms.selftest -- python3 scripts/lib/postsubmit_forms.py --selftest
     # What the postsubmit tier keeps of each tip's images (scripts/lib/measure_tier.py), which
     # measures in the fleet and so is run by no lane: its readings of the reports and the gates'
     # outputs, and its keys and inheritance over a fixture repository with a run it hands in. Its
@@ -6200,8 +6204,12 @@ layer_c0_test_discipline() {
     # makes a half copy read as stale, pruning and the source view against a
     # temporary store; `check` derives this tree's layout and reads no binary, so
     # it grades the same on a host with no oracle as on one with four.
-    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py selftest
-    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py check
+    # Before it, what an oracle is made of (scripts/lib/zenohd_recipe.json): the steps a build runs
+    # are the steps in the store's key, and build-zenohd.sh holds no command that makes a product.
+    _runci_leg zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --selftest
+    _runci_leg zenohd_recipe.check --after zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --check
+    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py --selftest
+    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py --check
     # The test fixtures (scripts/lib/fixtures.py): the store, its keys and the networks on a tree the
     # selftest makes, then the declaration held to this tree, and every test's door to a network of
     # its own to naming its test, which is how the planner gives that test's lane the stack.
@@ -6515,7 +6523,9 @@ layer_c0_test_discipline() {
 #   * leg_filter_gate -- a leg's test filter (a row of the non-default table, a
 #     literal filter of a `_runci_guarded_test` call here) names a test or a module
 #     the tree's sources define. A filter whose test was removed selects nothing,
-#     and only the leg's judge said so, when the leg ran, at night. A text read.
+#     and only the leg's judge said so, when the leg ran, at night. And the other way: each
+#     test only a feature build compiles is selected by a leg, or is a row of
+#     docs/test-legs/owed.toml, which the landing writes. A text read.
 #   * lock_form_gate -- each wire and memory capability of the cooperative engine is tested in
 #     each form its locks take: each face's send place, the session's send lock, one thread.
 #     Every leg of shared memory named the first form, and three tests that failed under the
@@ -20387,17 +20397,11 @@ _runci_zenoh_c_fixture() {
     fi
 }
 
-# A zenohd product a lane reads is absent although the lane asked for its fixture. Only a router
-# built from crates.io (ZENOHD_FORCE_CRATES_IO=1, a choice of the caller's) lacks the plugins and
-# examples by design, so there the absence is a decline with that reason; anywhere else the
-# declaration and the recipe disagree, which fails the lane.
+# A zenohd product a lane reads is absent although the lane asked for its fixture: the declaration
+# and the recipe disagree, which fails the lane.
 _zenohd_fixture_lacks() {
-    if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
-        _z_unavailable "$1 (ZENOHD_FORCE_CRATES_IO=1: a crates.io zenohd carries no plugin and no example)" || return 1
-        return 0
-    fi
     echo "  FAIL — $1 is absent although its zenohd fixture was asked for" \
-         "(scripts/lib/fixtures.toml and scripts/build-zenohd.sh disagree, or a variable names it)" >&2
+         "(scripts/lib/fixtures.toml and scripts/lib/zenohd_recipe.json disagree, or a variable names it)" >&2
     return 1
 }
 
@@ -26190,8 +26194,7 @@ layer_z_zenohd_interop() {
     # R311y392 — wz <-> zenohd UNIXPIPE cross-impl, BOTH directions (leg a: wz
     # dials zenohd's UnicastPipeListener; leg b: zenohd's UnicastPipeClient dials
     # wz's multi-client acceptor). Needs a UNIXPIPE-ENABLED zenohd — a SEPARATE
-    # source-only oracle (stock zenohd omits transport_unixpipe; crates.io cannot
-    # add it), built via `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` to
+    # oracle (stock zenohd omits transport_unixpipe), built via `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` to
     # target/zenohd-unixpipe/. Gated on its presence: a job that provisioned it runs
     # the legs; absent + WZ_Z_REQUIRE => FAIL (the proof must run in the required
     # job, ci.yml provisions it), absent otherwise => skip. The demo carries
@@ -26277,10 +26280,7 @@ layer_z_zenohd_interop() {
         _runci_leg zenohd-vsock.present -- _zenohd_fixture_lacks "the vsock zenohd ($zenohd_vsock)"
     fi
     # R311y501 (§5.26) — wz's REST bridge vs the REAL zenoh-plugin-rest. Needs
-    # the REST plugin cdylib, which only a SOURCE build produces (as for the
-    # storage-manager plugin below). MUST precede that leg: its plugin-absent
-    # branch `return 0`s out of the whole lane, so anything after it is dead on
-    # a crates.io-only zenohd.
+    # the REST plugin cdylib.
     #
     # --test-threads=1 for per-zenohd isolation, as every other leg in this
     # lane.
@@ -26314,13 +26314,11 @@ layer_z_zenohd_interop() {
         _runci_leg rest-plugin.present -- _zenohd_fixture_lacks "the REST plugin ($rest_plugin)"
     fi
     # R311wo (A10) — wz<->zenohd storage-manager REPLICATION interop. Needs the
-    # storage-manager plugin cdylib (built + installed by build-zenohd.sh from a
-    # checkout); SKIP if absent (a crates.io-only zenohd has no plugin .so).
+    # storage-manager plugin cdylib, which its fixture makes.
     local plugin="${WZ_STORAGE_MANAGER_SO:-$WZ_ARTIFACTS/target/zenohd/libzenoh_plugin_storage_manager.so}"
     _z_storage_manager() {
         [[ -f "$plugin" ]] && return 0
-        _zenohd_fixture_lacks "the storage-manager plugin ($plugin)" || return 1
-        _runci_leg_absent
+        _zenohd_fixture_lacks "the storage-manager plugin ($plugin)"
     }
     _runci_leg storage-manager -- _z_storage_manager
     wz_test_args wz-integration-tests wz_zenohd_storage_replication
@@ -30384,10 +30382,6 @@ _qa_zenohd_prereqs() {
         return 1
     fi
     if [[ ! -f "$(dirname "$zenohd")/libzenoh_plugin_rest.so" ]]; then
-        # Only a crates.io router (ZENOHD_FORCE_CRATES_IO=1, the caller's choice) has no plugin.
-        if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
-            _qa_unavailable "$label" "the REST plugin is not beside a crates.io zenohd" && return 10 || return 1
-        fi
         echo "  $label FAIL — the REST plugin is not beside $zenohd although its fixture was asked for" >&2
         return 1
     fi
