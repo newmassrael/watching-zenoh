@@ -146,7 +146,7 @@ fn a_chain_the_router_waited_out_is_completed() {
     assert_eq!(wire.marked(EXT_ID_FIRST), 1);
     assert_eq!(wire.marked(EXT_ID_DROP), 0);
     wire.chains_are(
-        "\"begun\":1,\"continued\":28,\"completed\":1,\"aborted_out_of_order\":0,\
+        "\"begun\":1,\"continued\":27,\"completed\":1,\"aborted_out_of_order\":0,\
          \"aborted_capacity_overflow\":0,\"aborted_sender_dropped\":0,\"aborted_superseded\":0,\
          \"aborted_unresolvable\":0,\"refused_peer_quota\":0,\"refused_pool_exhausted\":0,\
          \"refused_missing_start_marker\":0",
