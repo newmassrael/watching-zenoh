@@ -154,14 +154,35 @@ pub trait Runtime: Send + Sync + 'static {
     /// For a caller that must not block on a lock whose holder may be waiting for THAT
     /// caller: the link's writer flushing the frames the session has open, while a sender
     /// holds one conduit's lock and waits for the writer to make room, which is a wait
-    /// neither can end. The default blocks, as [`Self::with_mutex_mut`] does and for the
-    /// profiles it is right for: a single-task profile has no other holder to find the
-    /// mutex held by, so its answer is always `Some`. A profile with real threads
-    /// overrides it.
+    /// neither can end. [`Self::take_mutex_mut`] that does not wait, which is where a profile
+    /// says how it tries.
     fn try_with_mutex_mut<T, U>(mutex: &Self::Mutex<T>, f: impl FnOnce(&mut T) -> U) -> Option<U>
     where
         T: Send + 'static,
     {
+        Self::take_mutex_mut(mutex, false, f)
+    }
+
+    /// [`Self::with_mutex_mut`] where `wait`, [`Self::try_with_mutex_mut`] otherwise, for a
+    /// caller that learns at run time whether it waits: `None`, and `f` not run, only where it
+    /// does not wait and someone else holds the mutex.
+    ///
+    /// An override names `f` at one place, the lock taken either way before it: a closure two
+    /// places call is a function of its own, with a frame and what it captured handed over in
+    /// memory.
+    ///
+    /// The default waits, for the profiles it is right for: a single-task profile has no other
+    /// holder to find the mutex held by, so its answer is always `Some`. A profile with real
+    /// threads overrides it.
+    fn take_mutex_mut<T, U>(
+        mutex: &Self::Mutex<T>,
+        wait: bool,
+        f: impl FnOnce(&mut T) -> U,
+    ) -> Option<U>
+    where
+        T: Send + 'static,
+    {
+        let _ = wait;
         Some(Self::with_mutex_mut(mutex, f))
     }
 
