@@ -3543,7 +3543,7 @@ mod routed_namespace {
     #[test]
     fn a_routing_nodes_namespace_is_its_sessions_face_alone() {
         assert_eq!(
-            routed_under(crate::tests::sim::SEEDS[0], None),
+            routed_under(wz_host_test_support::seeds::SEEDS[0], None),
             Heard3 {
                 b_under: vec![sample(UNDER, b"c-under")],
                 b_bare: vec![sample(KEY, b"c"), sample(KEY, b"hub")],
@@ -3658,7 +3658,7 @@ mod routed_namespace {
         }
 
         assert_eq!(
-            asked_under(crate::tests::sim::SEEDS[0], None),
+            asked_under(wz_host_test_support::seeds::SEEDS[0], None),
             [vec![sample("demo/asked/c", b"c")], Vec::new()],
             "CONTROL: a hub under no namespace"
         );
@@ -3685,8 +3685,8 @@ mod routed_shared_memory {
     use wz_session_core::query_options::QueryOptions;
     use wz_shm_host::shm_buffer::IssuedBuffer;
 
-    use crate::tests::sim::SEEDS;
     use crate::SessionShm;
+    use wz_host_test_support::seeds::SEEDS;
 
     /// The bytes the routing session writes into the buffer it puts or asks with.
     const IN_BUFFER: &[u8] = b"in shared memory";
@@ -4481,7 +4481,7 @@ fn a_node_opens_under_every_key_wire_form() {
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};
     use wz_session_core::shared_key_ids::{KeyIds, KeyIdsAtOpen};
 
-    let sim = Sim::new(super::sim::SEEDS[0]);
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
     let dictionary = || Arc::new(KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"));
     let opens = |form: KeyWireForm, key_ids: OpenKeyIds| {
         let mut policy = SessionPolicy::defaults();

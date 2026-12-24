@@ -268,7 +268,7 @@ impl QueryPeer {
             value,
             attachment,
         } = room;
-        let keyexpr = match resolve_wireexpr_into(&request.keyexpr.body, spaces, composed) {
+        let keyexpr = match resolve_wireexpr_into(&request.keyexpr.body, spaces, composed.into()) {
             Ok(keyexpr) => keyexpr,
             // Past the bounded buffer the key is still routed, composed as a string of its own.
             Err(KeyexprPastBound) => {
@@ -569,16 +569,17 @@ mod tests {
         );
     }
 
-    /// A query's pin takes, in one hold and in the table's order, every queryable it reaches:
-    /// with room for two calls of the three rows on its key it pins the first two and leaves the
-    /// walk at the third, which the next pin begins with, a row declared since at a later place
-    /// with it; a pin from the table's end takes nothing. The CONTROL is the row on another key,
-    /// which no pin takes. Turned red by a pin that stops at the first row reached (the walk of
-    /// one call at a time), by one that leaves the walk past the row it had no room for, or by one
-    /// that takes a row the query does not reach. The last pin is made into rows written only as
+    /// The pins of one query's walk take, in the table's order, every queryable the query reached
+    /// where the first pin stopped: with room for two calls of the three rows on its key that pin
+    /// takes the first two and leaves the walk at the third, which the next pin takes, passing a
+    /// row declared since; a pin from the table's end takes nothing. The CONTROL is the row on
+    /// another key, which no pin takes. Turned red by a pin that stops at the first row reached
+    /// (the walk of one call at a time), by one that leaves the walk past the row it had no room
+    /// for, by one that takes a row the query does not reach, or by a walk not fenced where its
+    /// first pin stopped (`SessionTables::pin`). The last pin is made into rows written only as
     /// calls are put (`bounded::PinnedCalls`), the engine's room: it takes the same rows.
     #[test]
-    fn a_querys_pin_takes_every_queryable_it_reaches_in_one_hold() {
+    fn a_walk_of_pins_takes_every_queryable_the_first_saw_and_none_declared_since() {
         use crate::bounded::{BoundedVec, Static};
         use crate::locality::Locality;
         use crate::session_tables::{KeyForm, PinReach};
@@ -624,8 +625,8 @@ mod tests {
         );
         assert_eq!(
             rest.iter().copied().collect::<alloc::vec::Vec<_>>(),
-            [4, 5],
-            "the next pin begins with the row the first had no room for"
+            [4],
+            "the next pin takes the row the first had no room for and passes the one declared since"
         );
         let mut none = BoundedVec::<u32, 4, Static>::new_static();
         assert!(

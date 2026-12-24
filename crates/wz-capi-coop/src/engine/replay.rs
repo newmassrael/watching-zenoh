@@ -1136,6 +1136,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(feature = "group")]
         {
+            // The row is read for a group's words alone: a session that joined none reads it not.
+            if crate::engine::groups_of(&self.faces)
+                .joins()
+                .next()
+                .is_none()
+            {
+                return;
+            }
             let tables = super::tables(&self.app);
             if let Some(delta) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) {
                 // An entity declared on a set is told to the groups its links admit alone.
@@ -1987,32 +1995,56 @@ struct Met<'t> {
     origin: Locality,
 }
 
-/// Where an Interest's answer goes, in its own terms: a linked peer's face or a group. The scan
-/// and its order are [`answer_interest`]'s; what a row is told as, and what ends the answer, are
-/// the reach's.
+/// Where an Interest's answer goes, which decides the declarations it is told of by their links.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
-trait InterestAnswer {
+#[derive(Clone, Copy)]
+enum AnswerReach {
+    /// The face of the linked peer whose link this is.
+    #[cfg(feature = "interest-answer")]
+    Link(FaceLink),
+    /// The group in this row of the session's list of groups.
+    #[cfg(feature = "group")]
+    Group(usize),
+}
+
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+impl AnswerReach {
     /// Whether a declaration whose links are `links` is told where the answer goes.
-    fn reaches(&self, links: RowLinks) -> bool;
-    /// Whether the Interest's key meets `key`.
-    fn meets(&self, key: &str) -> bool;
-    /// The key expression declared as `id` on `key`, which the answer reaches: told nowhere
-    /// unless the reach answers key expressions.
-    fn keyexpr(&mut self, _id: ExprId, _key: &str) {}
-    /// An entity the answer reaches and the Interest's key meets.
-    fn entity(&mut self, met: Met<'_>);
-    /// What follows the last row: what the answer gathered, then the Interest's `DeclareFinal`.
-    fn end(&mut self);
-    /// Whether the last row handed, or the end, found no room where the answer goes, which stops
-    /// the answer there to go on later. A reach that never stops answers `false`.
-    fn stopped(&self) -> bool {
-        false
+    fn reaches(self, links: RowLinks) -> bool {
+        match self {
+            #[cfg(feature = "interest-answer")]
+            Self::Link(link) => links.admits(link),
+            #[cfg(feature = "group")]
+            Self::Group(row) => super::link_sets::reaches_group(links, row),
+        }
     }
 }
 
-/// Answer an Interest from the session's tables through `to`: the one walk of what a peer is told
-/// of the rows that stand (`SessionTables::next_declared`), from the place `from`, the key
-/// expressions first, since an entity's answer may name one, then the entities one kind after
+/// One step of an Interest's answer ([`InterestAnswer`]).
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+enum AnswerStep<'a> {
+    /// The key expression declared as the id on the key, which the answer reaches: told a group's
+    /// member alone, as a linked peer's answer carries each entity's key whole.
+    #[cfg(feature = "group")]
+    Keyexpr(ExprId, &'a str),
+    /// An entity the answer reaches, told where the Interest's key meets its own.
+    Entity(Met<'a>),
+    /// What follows the last row: what the answer gathered, then the Interest's `DeclareFinal`.
+    End,
+}
+
+#[cfg(any(feature = "interest-answer", feature = "group"))]
+wz_session_core::thin_fn_mut! {
+    /// An Interest's answer in the terms of where it goes, a linked peer's face or a group: the
+    /// scan and its order are [`answer_interest`]'s, and what a row is told as, and what ends the
+    /// answer, are this one's. Whether the step found no room where the answer goes, which stops
+    /// the answer there to go on later.
+    struct InterestAnswer: FnMut(step: AnswerStep<'_>) -> bool;
+}
+
+/// Answer an Interest from the session's tables through `to`, which goes where `reach` says: the
+/// one walk of what a peer is told of the rows that stand (`SessionTables::next_declared`), from
+/// the place `from`, the key expressions first, since an entity's answer may name one, then the entities one kind after
 /// another, each row `to` reaches handed to it in that order, then its end; the write filters'
 /// Interests answer none. So an answer and a face's replay reach the wire in one order, as
 /// zenoh-pico's answer and its push to a new peer do. An entity numbered `made_from` or later was
@@ -2020,13 +2052,14 @@ trait InterestAnswer {
 /// when it read the Interest, as a whole answer written there does, and the FUTURE half of the
 /// Interest tells the rest; `None` where the session had no id left to number a later one by. The
 /// one body of a linked peer's answer and a group member's. Where `to` stopped
-/// (`InterestAnswer::stopped`): the place the walk found the row it stopped at from, to be handed
+/// ([`InterestAnswer`]): the place the walk found the row it stopped at from, to be handed
 /// again, or past the last row, where only the end is left; `None` once it ended. A place keeps
 /// its row while rows before it go and come, so an answer that stopped goes on from that row.
 #[cfg(any(feature = "interest-answer", feature = "group"))]
 fn answer_interest<Abi: EngineCallbacks>(
     tables: &super::CoopTables<Abi>,
-    to: &mut dyn InterestAnswer,
+    reach: AnswerReach,
+    mut to: InterestAnswer<'_>,
     from: usize,
     made_from: Option<EntityId>,
 ) -> Option<usize> {
@@ -2037,7 +2070,7 @@ fn answer_interest<Abi: EngineCallbacks>(
         let mut said: Option<Delta<'_>> = None;
         let found = tables.next_declared(
             &mut at,
-            |links| to.reaches(links),
+            |links| reach.reaches(links),
             Telling::AsMade,
             |table, _| table != ToldTable::Filters,
             &mut said,
@@ -2045,8 +2078,9 @@ fn answer_interest<Abi: EngineCallbacks>(
         if found.is_none() {
             break;
         }
-        match said {
-            Some(Delta::Keyexpr(id, key)) => to.keyexpr(id, key),
+        let stopped = match said {
+            #[cfg(feature = "group")]
+            Some(Delta::Keyexpr(id, key)) => to.call(AnswerStep::Keyexpr(id, key)),
             Some(Delta::Entity {
                 kind,
                 id,
@@ -2056,8 +2090,8 @@ fn answer_interest<Abi: EngineCallbacks>(
                 #[cfg(feature = "group")]
                 origin,
                 ..
-            }) if made_from.is_none_or(|made_from| id < made_from) && to.meets(key.text()) => {
-                to.entity(Met {
+            }) if made_from.is_none_or(|made_from| id < made_from) => {
+                to.call(AnswerStep::Entity(Met {
                     kind,
                     id,
                     key: key.text(),
@@ -2065,16 +2099,15 @@ fn answer_interest<Abi: EngineCallbacks>(
                     complete,
                     #[cfg(feature = "group")]
                     origin,
-                });
+                }))
             }
-            _ => {}
-        }
-        if to.stopped() {
+            _ => false,
+        };
+        if stopped {
             return Some(here);
         }
     }
-    to.end();
-    to.stopped().then_some(at)
+    to.call(AnswerStep::End).then_some(at)
 }
 
 /// Answer a group member's Interest, `asked`, on the group `answering` names, through `replies`:
@@ -2112,7 +2145,9 @@ pub(super) fn answer_member<Abi: EngineCallbacks>(
         replies,
         refused: false,
     };
-    match answer_interest(tables, &mut answer, progress.from, progress.made_from) {
+    let reach = AnswerReach::Group(answering.row);
+    let to = InterestAnswer::over(&mut answer, MemberAnswer::step);
+    match answer_interest(tables, reach, to, progress.from, progress.made_from) {
         Some(from) => {
             progress.from = from;
             false
@@ -2152,13 +2187,19 @@ impl MemberAnswer<'_, '_> {
 }
 
 #[cfg(feature = "group")]
-impl InterestAnswer for MemberAnswer<'_, '_> {
-    fn reaches(&self, links: RowLinks) -> bool {
-        super::link_sets::reaches_group(links, self.answering.row)
-    }
-
-    fn meets(&self, key: &str) -> bool {
-        self.asked.meets(key)
+impl MemberAnswer<'_, '_> {
+    /// Tell `step` ([`InterestAnswer`]).
+    fn step(&mut self, step: AnswerStep<'_>) -> bool {
+        match step {
+            AnswerStep::Keyexpr(id, key) => self.keyexpr(id, key),
+            AnswerStep::Entity(met) => {
+                if self.asked.meets(met.key) {
+                    self.entity(met);
+                }
+            }
+            AnswerStep::End => self.end(),
+        }
+        self.refused
     }
 
     fn keyexpr(&mut self, id: ExprId, key: &str) {
@@ -2209,10 +2250,6 @@ impl InterestAnswer for MemberAnswer<'_, '_> {
             },
             self.answering.form.get(),
         ));
-    }
-
-    fn stopped(&self) -> bool {
-        self.refused
     }
 }
 
@@ -2287,13 +2324,14 @@ pub(super) fn answer_link<
 ) -> (bool, Option<AnswerProgress>) {
     let mut answer = LinkAnswer {
         asked,
-        link,
         sink,
         met: progress.met,
         sent: Ok(()),
         told_kept: false,
     };
-    let from = answer_interest(tables, &mut answer, progress.from, progress.made_from)
+    let to = InterestAnswer::over(&mut answer, LinkAnswer::<'_, '_, S>::step);
+    let reach = AnswerReach::Link(link);
+    let from = answer_interest(tables, reach, to, progress.from, progress.made_from)
         .filter(|_| answer.sent == Err(wz_session_core::send_wire_error::SendWireError::NoRoom));
     (
         answer.told_kept,
@@ -2734,7 +2772,6 @@ impl OwedAnswer {
 #[cfg(feature = "interest-answer")]
 struct LinkAnswer<'a, 'k, S: wz_session_core::response_sink::DeclareReplySink + ?Sized> {
     asked: &'a LinkInterest<'k>,
-    link: FaceLink,
     sink: &'a S,
     met: AnswerMet,
     /// What its last send came to.
@@ -2753,11 +2790,21 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_
 }
 
 #[cfg(feature = "interest-answer")]
-impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswer
-    for LinkAnswer<'_, '_, S>
-{
-    fn reaches(&self, links: RowLinks) -> bool {
-        links.admits(self.link)
+impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> LinkAnswer<'_, '_, S> {
+    /// Tell `step` ([`InterestAnswer`]). A linked peer's Interest is answered with no key
+    /// expression: each entity's answer carries its key whole.
+    fn step(&mut self, step: AnswerStep<'_>) -> bool {
+        match step {
+            #[cfg(feature = "group")]
+            AnswerStep::Keyexpr(..) => {}
+            AnswerStep::Entity(met) => {
+                if self.meets(met.key) {
+                    self.entity(met);
+                }
+            }
+            AnswerStep::End => self.end(),
+        }
+        self.sent.is_err()
     }
 
     fn meets(&self, key: &str) -> bool {
@@ -2839,10 +2886,6 @@ impl<S: wz_session_core::response_sink::DeclareReplySink + ?Sized> InterestAnswe
             self.met.told |= TOLD_TOKENS;
         }
         let _ = self.took(sink.send_declare_final_reply(asked.id));
-    }
-
-    fn stopped(&self) -> bool {
-        self.sent.is_err()
     }
 }
 
@@ -4559,7 +4602,6 @@ mod tests {
                     false,
                 ),
                 (SendWireError::TransportUnavailable, false),
-                (SendWireError::ExceedsReassemblyCap, false),
                 (SendWireError::FragmentTxBudgetExhausted, false),
                 (SendWireError::Expired, false),
             ] {
@@ -4606,7 +4648,7 @@ mod tests {
     /// reply, each declaration told once, the Final last and once; one refused at its Final goes
     /// on with the Final alone. The CONTROL is the same ask answered whole at once. Turned red by
     /// an answer that writes past a refusal or sends its Final after one
-    /// (`MemberAnswer::stopped`), by one that goes on from its first row or past the refused
+    /// (`MemberAnswer::step`), by one that goes on from its first row or past the refused
     /// reply (`answer_member`'s progress), or by a kept ask that asks another key or other kinds
     /// (`OwedAnswer::member_ask`).
     #[cfg(all(feature = "group", not(wz_on_use)))]

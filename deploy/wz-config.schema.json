@@ -1197,6 +1197,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "unwritable-reply": {
+              "description": "What a session does with a reply whose own bytes its codec cannot write: a field past its protocol bound, or a timestamp whose id names no clock.",
+              "enum": [
+                "refuse",
+                "answer-err"
+              ],
+              "default": "refuse",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "request-target": {
               "description": "Whether the Request of a get carries the target its asker states.",
               "enum": [

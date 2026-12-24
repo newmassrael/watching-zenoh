@@ -150,7 +150,6 @@
 "axis_reachable wz-router-core session-extauth" = ""
 "axis_reachable wz-router-core shared-key-ids" = ""
 "axis_reachable wz-router-core std" = ""
-"axis_reachable wz-router-core transport-fragmentation" = ""
 "axis_reachable wz-router-core transport-shm" = ""
 "axis_reachable wz-router-core transport-stats" = ""
 
@@ -1149,7 +1148,6 @@
 "off_axis wz-router-core session-extauth" = ""
 "off_axis wz-router-core shared-key-ids" = ""
 "off_axis wz-router-core std" = ""
-"off_axis wz-router-core transport-fragmentation" = ""
 "off_axis wz-router-core transport-shm" = ""
 "off_axis wz-router-core transport-stats" = ""
 "off_axis wz-runtime-coop" = "the no_std runtime: reached through the facade's `runtime-coop`, so the facade row above is where a consumer-facing probe would sit"

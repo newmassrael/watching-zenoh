@@ -1,7 +1,0 @@
-summary = '''
-Under replay-serve-holds-sends on, what a replay publisher held while it answered goes out behind
-the answer's final, where it went out before it, so what a peer reads behind the final is live. A
-library of the additional features built apart asks this of the core through
-zext_interface_after_answer, which zext_spi.h adds.
-'''
-change = "addition"
