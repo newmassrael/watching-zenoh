@@ -239,16 +239,6 @@ where
         self.links.lend_heap_wake()
     }
 
-    // A `dtls/` dial is the stack's own; the IP links it wraps are told.
-    #[cfg(feature = "dial-in-flight")]
-    fn dial_in_flight(&mut self, in_flight: bool) {
-        self.links.dial_in_flight(in_flight);
-    }
-
-    fn hold_dials_to(&mut self, wait_ms: u64) {
-        self.links.hold_dials_to(wait_ms);
-    }
-
     // A DTLS link is a datagram link, which reads no handshake through; the links it wraps are
     // told.
     #[cfg(feature = "handshake-sieve")]

@@ -38,9 +38,10 @@
 //! starts from. Its limits are a layer of the resolution under the document's
 //! (`crate::policy_document`), present only in a build whose file states one.
 
+use crate::joined_names;
 use crate::limit_binding::{LimitEntry, LimitIds, LimitValue};
 use crate::limits::{RUNTIME_LIMITS, SESSION_LIMITS};
-use crate::policy::{Original, DECLARED_PROFILES, POLICIES};
+use crate::policy::{Original, DECLARED_PROFILES, POLICIES, PROFILE_COUNT, PROFILE_ROWS};
 use crate::policy_binding::{names_value, Binding, LimitKind, PolicyEntry};
 use crate::policy_document::{PolicySet, Profile, Statement};
 
@@ -97,13 +98,23 @@ pub enum DepartureWhy {
     BuiltOtherwise,
 }
 
+/// A profile as it is declared: a row the build is compiled from, which no image holds. What a
+/// session reads is the [`Profile`] made of it ([`placed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeclaredProfile {
+    /// The profile's id, as a document names it.
+    pub id: &'static str,
+    /// The values the profile states, by the build's table ([`PolicySet::declared`]).
+    pub statements: PolicySet,
+}
+
 /// The profile of one original, and why this build leaves it out, where it does.
 #[derive(Clone, Copy, Debug)]
 pub struct OriginalProfile {
     /// The original.
     pub original: Original,
     /// The profile, named by the original's id.
-    pub profile: Profile,
+    pub profile: DeclaredProfile,
     /// The first policy the build cannot hold at the original's own value; `None` where the
     /// build holds the profile.
     pub departure: Option<Departure>,
@@ -170,18 +181,18 @@ pub const fn held_count(originals: &[OriginalProfile]) -> usize {
 }
 
 /// A profile that names nothing: what a slot of [`joined`]'s table holds before it is written.
-const NO_PROFILE: Profile = Profile {
+const NO_PROFILE: DeclaredProfile = DeclaredProfile {
     id: "",
     statements: PolicySet::new(),
 };
 
-/// The table of every profile the build holds: `declared`, then each of `originals` the build
+/// The rows of every profile the build holds: `declared`, then each of `originals` the build
 /// holds, then `built`. A length other than theirs together fails the build.
 pub const fn joined<const N: usize>(
-    declared: &[Profile],
+    declared: &[DeclaredProfile],
     originals: &[OriginalProfile],
-    built: &[Profile],
-) -> [Profile; N] {
+    built: &[DeclaredProfile],
+) -> [DeclaredProfile; N] {
     let held = declared
         .len()
         .saturating_add(held_count(originals))
@@ -191,7 +202,7 @@ pub const fn joined<const N: usize>(
         "the table of profiles is not as long as what it holds"
     );
     let mut table = [NO_PROFILE; N];
-    let mut free: &mut [Profile] = &mut table;
+    let mut free: &mut [DeclaredProfile] = &mut table;
     free = place_each(free, declared);
     let mut rest = originals;
     while let [one, tail @ ..] = rest {
@@ -205,7 +216,10 @@ pub const fn joined<const N: usize>(
 }
 
 /// `from` written into the first slots of `free`, as many as it has room for: the slots left.
-const fn place_each<'t>(free: &'t mut [Profile], from: &[Profile]) -> &'t mut [Profile] {
+const fn place_each<'t>(
+    free: &'t mut [DeclaredProfile],
+    from: &[DeclaredProfile],
+) -> &'t mut [DeclaredProfile] {
     match (from, free) {
         ([one, tail @ ..], [slot, after @ ..]) => {
             *slot = *one;
@@ -213,6 +227,53 @@ const fn place_each<'t>(free: &'t mut [Profile], from: &[Profile]) -> &'t mut [P
         }
         (_, free) => free,
     }
+}
+
+/// The table a session reads of `rows`: each profile by its place, which its id is read by
+/// ([`id_at`]). More rows than a place counts fail the build.
+pub const fn placed<const N: usize>(rows: &[DeclaredProfile; N]) -> [Profile; N] {
+    let mut table = [Profile::at(0, PolicySet::new()); N];
+    let mut free: &mut [Profile] = &mut table;
+    let mut rest: &[DeclaredProfile] = rows;
+    let mut at: u8 = 0;
+    while let ([slot, after @ ..], [one, tail @ ..]) = (free, rest) {
+        assert!(at < u8::MAX, "the profiles are more than a place counts");
+        *slot = Profile::at(at, one.statements);
+        at = at.saturating_add(1);
+        free = after;
+        rest = tail;
+    }
+    table
+}
+
+/// The ids of `rows`, in their order.
+const fn ids_of<const N: usize>(rows: &[DeclaredProfile; N]) -> [&'static str; N] {
+    let mut ids = [""; N];
+    let mut free: &mut [&'static str] = &mut ids;
+    let mut rest: &[DeclaredProfile] = rows;
+    while let ([slot, after @ ..], [one, tail @ ..]) = (free, rest) {
+        *slot = one.id;
+        free = after;
+        rest = tail;
+    }
+    ids
+}
+
+/// The id of each profile of the build, in the order of its table.
+const IDS: [&str; PROFILE_COUNT] = ids_of(&PROFILE_ROWS);
+
+/// The ids as one text ([`joined_names`]).
+const ID_BYTES: [u8; joined_names::text_len(&IDS)] = joined_names::text_of(&IDS);
+const ID_TEXT: &str = joined_names::as_text(&ID_BYTES);
+
+/// Where each id ends in [`ID_TEXT`].
+const ID_ENDS: [u16; PROFILE_COUNT] = joined_names::ends_of(&IDS);
+
+/// The id of the profile at `at` of the build's table; empty past the last. Out of line: one body
+/// for every reader of a profile's id.
+#[inline(never)]
+pub(crate) const fn id_at(at: u8) -> &'static str {
+    joined_names::name_at(ID_TEXT, &ID_ENDS, at as usize)
 }
 
 /// Whether `a` and `b` are the same text, in a constant.
@@ -264,7 +325,7 @@ const fn same_text(a: &str, b: &str) -> bool {
 /// );
 /// ```
 pub const fn names_a_core_profile(id: &str) -> bool {
-    let mut declared: &[Profile] = &DECLARED_PROFILES;
+    let mut declared: &[DeclaredProfile] = &DECLARED_PROFILES;
     while let [one, tail @ ..] = declared {
         if same_text(one.id, id) {
             return true;
@@ -593,7 +654,10 @@ mod tests {
                 continue;
             }
             held += 1;
-            assert_eq!(Profile::find(id), Some(&one.profile));
+            assert_eq!(
+                Profile::find(id).map(|held| (held.id(), held.statements)),
+                Some((id, one.profile.statements))
+            );
             for base in bases {
                 let overrides = Overrides {
                     profile: Profile::find(id),
@@ -698,16 +762,16 @@ mod tests {
             PROFILES.len(),
             declared + held_count(&ORIGINAL_PROFILES) + BUILD_PROFILES.len()
         );
-        assert_eq!(PROFILES.get(..declared), Some(&DECLARED_PROFILES[..]));
-        let held: [Profile; 1] = [Profile {
+        assert_eq!(PROFILE_ROWS.get(..declared), Some(&DECLARED_PROFILES[..]));
+        let held: [DeclaredProfile; 1] = [DeclaredProfile {
             id: "held",
             statements: PolicySet::new(),
         }];
-        let left: [Profile; 1] = [Profile {
+        let left: [DeclaredProfile; 1] = [DeclaredProfile {
             id: "left",
             statements: PolicySet::new(),
         }];
-        let built: [Profile; 1] = [Profile {
+        let built: [DeclaredProfile; 1] = [DeclaredProfile {
             id: "built",
             statements: PolicySet::new(),
         }];
@@ -728,20 +792,34 @@ mod tests {
                 departure: None,
             },
         ];
-        let table: [Profile; 3] = joined(&DECLARED_PROFILES[..1], &fixtures, &built);
+        let table: [DeclaredProfile; 3] = joined(&DECLARED_PROFILES[..1], &fixtures, &built);
         assert_eq!(
             table.map(|profile| profile.id),
             ["standard", "held", "built"]
         );
         for (at, one) in originals.enumerate() {
-            assert_eq!(PROFILES.get(declared + at), Some(&one.profile));
+            assert_eq!(PROFILE_ROWS.get(declared + at), Some(&one.profile));
         }
+    }
+
+    /// Each profile a session reads is the row declared at its place, by its id and its values, and
+    /// a place past the last has no id. Turned red by a place counted from another start, or by an
+    /// id cut at another profile's end.
+    #[test]
+    fn each_profile_of_the_table_is_the_row_declared_at_its_place() {
+        assert_eq!(PROFILES.len(), PROFILE_ROWS.len());
+        for (held, row) in PROFILES.iter().zip(&PROFILE_ROWS) {
+            assert_eq!(held.id(), row.id);
+            assert_eq!(held.statements, row.statements, "{}", row.id);
+        }
+        let last = u8::try_from(PROFILES.len()).expect("a place counts the profiles");
+        assert_eq!(id_at(last), "");
     }
 
     #[test]
     #[should_panic(expected = "the table of profiles is not as long as what it holds")]
     fn a_table_of_another_length_than_its_profiles_is_refused() {
-        let _: [Profile; 2] = joined(&DECLARED_PROFILES[..1], &[], &[]);
+        let _: [DeclaredProfile; 2] = joined(&DECLARED_PROFILES[..1], &[], &[]);
     }
 
     #[test]
@@ -970,10 +1048,10 @@ mod tests {
     #[test]
     fn a_core_profile_records_no_when_built_statement_as_not_applied() {
         for profile in PROFILES.iter() {
-            if BUILD_PROFILES.iter().any(|built| built.id == profile.id) {
+            if BUILD_PROFILES.iter().any(|built| built.id == profile.id()) {
                 continue;
             }
-            assert!(profile.unapplied().is_empty(), "{}", profile.id);
+            assert!(profile.unapplied().is_empty(), "{}", profile.id());
         }
     }
 

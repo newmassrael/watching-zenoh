@@ -843,9 +843,9 @@ fn a_publisher_is_asked_after_its_link_is_told_the_subscriber() {
         z_closure_sample, z_closure_sample_move, z_declare_subscriber, z_loaned_sample_t,
         z_owned_closure_sample_t, z_owned_subscriber_t, z_subscriber_move, z_undeclare_subscriber,
     };
+    let _program = crate::programs::admit();
     unsafe extern "C" fn unheard(_: *const z_loaned_sample_t, _: *mut c_void) {}
 
-    let _program = crate::programs::admit();
     let key = KEY.to_str().expect("a key");
     for pacing in [c"on", c"off"] {
         let world = World::new();

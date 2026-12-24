@@ -371,6 +371,11 @@ impl KeyTree {
         (walk.heads <= most).then_some(walk.found)
     }
 
+    /// Every node that heads something.
+    pub(crate) fn heads(&self) -> Vec<Place> {
+        self.meeting(ANY_CHUNKS, usize::MAX).unwrap_or_default()
+    }
+
     pub(crate) fn walk<'q>(&self, keyexpr: &'q str, most: usize) -> Walk<'_, 'q> {
         let mut walk = Walk {
             tree: self,

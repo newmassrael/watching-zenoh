@@ -62,6 +62,8 @@ use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
+#[cfg(feature = "query")]
+use super::pinned::GetHand;
 use super::pinned::Walk;
 #[cfg(feature = "queryable")]
 use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply};
@@ -1619,7 +1621,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(receive);
         drop(held);
         if let Some(call) = call {
-            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
+            self.call_get(GetHand::Reply(&reply, call));
         }
         self.end_gets(ended);
     }
@@ -1680,12 +1682,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keyexpr: &keyexpr,
                 token_id,
             };
-            self.call_pinned(
-                Some(&mut calls),
-                true,
-                Walk::Token(sample, None, None),
-                false,
-            );
+            self.call_pinned(&mut calls, true, Walk::Token(sample, None, None), false);
         }
     }
 
@@ -1747,7 +1744,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = held.0.hand().admit_routed_token(get, &reply);
         drop(held);
         if let Some(call) = call {
-            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
+            self.call_get(GetHand::Reply(&reply, call));
         }
     }
 
@@ -1964,12 +1961,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
             };
-            self.call_pinned(
-                Some(&mut calls),
-                true,
-                Walk::Sample(&record, &mut fan),
-                false,
-            );
+            self.call_pinned(&mut calls, true, Walk::Sample(&record, &mut fan), false);
             if whole {
                 return;
             }

@@ -346,6 +346,21 @@ fn main() {
         println!("cargo:rustc-cfg=wz_link_parks");
     }
     println!("cargo:link_parks={}", u8::from(link_parks));
+
+    // Whether batches of several priorities are written in one ring of their link's, whose records
+    // leave in the order they were lent: a batch a window holds open then stands before every frame
+    // of a more urgent conduit lent after it, so a send that may not wait for that window asks
+    // its link (`BoxedLinkDriver::tx_held_back`) and sends the batches in front
+    // (`TxRoute::send_batches_before`). Said to the runtime crates (`links`) too, whose links answer.
+    println!("cargo:rustc-check-cfg=cfg(wz_bands_share_ring)");
+    let bands_share_ring = on("CARGO_FEATURE_TRANSPORT_TX_LEND")
+        && on("CARGO_FEATURE_TRANSPORT_QOS")
+        && on("CARGO_FEATURE_TRANSPORT_BATCHING")
+        && data_send;
+    if bands_share_ring {
+        println!("cargo:rustc-cfg=wz_bands_share_ring");
+    }
+    println!("cargo:bands_share_ring={}", u8::from(bands_share_ring));
     println!(
         "cargo:many_records={}",
         u8::from(!(batch_ring && link_batches <= 1))

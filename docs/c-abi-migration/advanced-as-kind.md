@@ -502,9 +502,8 @@ deleted instead, and a reach borrows the place under one of the engine's holds o
 **Owed.** The twin reading 10.8 made S5's condition has not been taken for S5b (10.8).
 
 Tests, each red without the hold it names: `the_finisher_runs_once_with_the_last_hold`
-(`wz-capi-port`); `the_place_is_let_go_of_once_by_the_last_of_concurrent_releases`,
-`a_gets_end_after_its_columns_row_went_reaches_a_standing_place` and
-`a_jobs_run_after_its_columns_row_went_reaches_a_standing_place` (`wz-capi-core`);
+(`wz-capi-port`); `the_place_is_let_go_of_once_by_the_last_of_concurrent_releases`
+(`wz-capi-core`);
 `a_gets_end_after_its_row_went_reaches_a_standing_place` and
 `a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place` (`wz-capi-coop`);
 `a_background_subscriber_is_freed_once_with_its_engine` (`wz-ext-pubsub`).
