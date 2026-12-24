@@ -107,9 +107,10 @@ use pipe_pair::GroupPair;
 use pipe_pair::put;
 use pipe_pair::{
     close_window, count_panics, get, mark_calling_thread, open_window, payload, put_delivered,
-    reply_closure, view, wait_for, Injecting, Pair, Seen, ANSWERED_GET_TIMEOUT_MS,
-    CONGESTION_BLOCK, DATA_KEY, LIVE_ALLOCATIONS, PANICS, WAIT_BOUND,
+    reply_closure, view, Injecting, Pair, Seen, ANSWERED_GET_TIMEOUT_MS, CONGESTION_BLOCK,
+    DATA_KEY, LIVE_ALLOCATIONS, PANICS,
 };
+use wz_host_test_support::stall::until;
 
 #[global_allocator]
 static ALLOCATOR: Sited = Sited;
@@ -2014,10 +2015,9 @@ impl Replay {
             Z_OK,
             "a frame is recorded and put"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a replay cache's put did not cross within {WAIT_BOUND:?}"
-        );
+        until("a replay cache's put to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     unsafe fn drop_all(mut self) {
@@ -2080,14 +2080,10 @@ impl Advanced {
     /// write filter sends nothing until the dialler has heard the subscriber's declaration, which
     /// crosses the pipe after the declaration returns: a put made before then is taken (`Z_OK`)
     /// and sent nowhere, as pico's is, and the history the subscriber asked for as it was declared
-    /// held nothing yet. Each put is given a moment to cross before the next, so one in flight is
-    /// not followed by another the round would hear later.
+    /// held nothing yet.
     unsafe fn converge(&self, counts: &pipe_pair::Counts) {
         use wz_capi_pico::advanced::{ze_advanced_publisher_loan, ze_advanced_publisher_put};
-        const EACH: Duration = Duration::from_millis(50);
-        let heard = counts.heard.load(Ordering::SeqCst);
-        let tries = WAIT_BOUND.as_millis() / EACH.as_millis();
-        let crossed = (0..tries).any(|_| {
+        pipe_pair::put_until_heard("an advanced put to cross", counts, 50, || {
             let mut bytes = payload();
             assert_eq!(
                 ze_advanced_publisher_put(
@@ -2098,9 +2094,7 @@ impl Advanced {
                 Z_OK,
                 "an advanced put is taken"
             );
-            wait_for(EACH, || counts.heard.load(Ordering::SeqCst) > heard)
         });
-        assert!(crossed, "no advanced put crossed within {WAIT_BOUND:?}");
     }
 
     /// An advanced subscriber of the listening session on `ADVANCED_KEY`, its history on, which
@@ -2145,10 +2139,9 @@ impl Advanced {
             Z_OK,
             "an advanced put is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "an advanced put did not cross within {WAIT_BOUND:?}"
-        );
+        until("an advanced put to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Undeclare the advanced subscriber and declare its successor, whose history asks the
@@ -2165,11 +2158,9 @@ impl Advanced {
         );
         let heard = pair.counts.heard.load(Ordering::SeqCst);
         self.subscriber = Self::subscriber(pair);
-        assert!(
-            wait_for(WAIT_BOUND, || pair.counts.heard.load(Ordering::SeqCst)
-                > heard),
-            "a history did not cross within {WAIT_BOUND:?}"
-        );
+        until("a history to cross", || {
+            pair.counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     unsafe fn drop_both(mut self) {
@@ -2705,21 +2696,17 @@ impl Bench {
             Z_OK,
             "the watched peer declares a subscriber"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || TOLD.declared.load(Ordering::SeqCst)
-                > declared),
-            "a declaration was not told to the watch within {WAIT_BOUND:?}"
-        );
+        until("a declaration to be told to the watch", || {
+            TOLD.declared.load(Ordering::SeqCst) > declared
+        });
         assert_eq!(
             wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber)),
             Z_OK,
             "the watched peer retracts its subscriber"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || TOLD.undeclared.load(Ordering::SeqCst)
-                > undeclared),
-            "an undeclaration was not told to the watch within {WAIT_BOUND:?}"
-        );
+        until("an undeclaration to be told to the watch", || {
+            TOLD.undeclared.load(Ordering::SeqCst) > undeclared
+        });
         zext_declaration_listener_drop(zext_declaration_listener_move(&mut watch));
         assert!(watch._handle.is_null(), "a dropped watch holds none");
         assert_eq!(
@@ -2825,11 +2812,9 @@ impl Bench {
             Z_OK,
             "a querier's get is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-                > over),
-            "a querier's get did not end within {WAIT_BOUND:?}"
-        );
+        until("a querier's get to end", || {
+            counts.gets_over.load(Ordering::SeqCst) > over
+        });
         assert!(
             counts.replies.load(Ordering::SeqCst) > replies,
             "a querier's get between open sessions is answered"
@@ -2850,10 +2835,9 @@ impl Bench {
             Z_OK,
             "a publisher's put is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a publisher's put did not cross within {WAIT_BOUND:?}"
-        );
+        until("a publisher's put to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Open the dialler's batch window, put twice in it and stop it, and wait for the listener to
@@ -2872,11 +2856,9 @@ impl Bench {
             );
         }
         assert_eq!(wz_capi_pico::session::zp_batch_stop(session), Z_OK);
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst)
-                >= heard + 2),
-            "the window's puts did not cross within {WAIT_BOUND:?}"
-        );
+        until("the window's puts to cross", || {
+            counts.heard.load(Ordering::SeqCst) >= heard + 2
+        });
     }
 
     /// Put from the dialler with an encoding that carries a schema, the encoding made for the put as
@@ -2904,10 +2886,9 @@ impl Bench {
             Z_OK,
             "a put with an encoding is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put with an encoding did not cross within {WAIT_BOUND:?}"
-        );
+        until("a put with an encoding to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Put from the dialler with a timestamp the program minted from the session's clock, as a
@@ -2936,10 +2917,9 @@ impl Bench {
             Z_OK,
             "a put with a timestamp is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put with a timestamp did not cross within {WAIT_BOUND:?}"
-        );
+        until("a put with a timestamp to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Put from the dialler on the key it names by its declaration of a prefix and the rest, and
@@ -2958,10 +2938,9 @@ impl Bench {
             Z_OK,
             "a put on a key made from a declaration is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put on a key made from a declaration did not cross within {WAIT_BOUND:?}"
-        );
+        until("a put on a key made from a declaration to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Delete on the key the listener hears and wait for it to hear the delete.
@@ -2978,10 +2957,9 @@ impl Bench {
             Z_OK,
             "a delete is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a delete did not cross within {WAIT_BOUND:?}"
-        );
+        until("a delete to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Declare a publisher and undeclare it, on the listening session: the dialler holds the
@@ -3012,10 +2990,9 @@ impl Bench {
             Z_OK,
             "a put is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put did not cross within {WAIT_BOUND:?}"
-        );
+        until("a put to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Put a sample the session may drop, as a put of the default options is, and do not wait for
@@ -3056,11 +3033,9 @@ impl Bench {
             Z_OK,
             "a get is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-                > over),
-            "a get did not end within {WAIT_BOUND:?}"
-        );
+        until("a get to end", || {
+            counts.gets_over.load(Ordering::SeqCst) > over
+        });
         assert!(
             counts.replies.load(Ordering::SeqCst) > replies,
             "a get between open sessions is answered"
@@ -3136,11 +3111,9 @@ impl Bench {
             Z_OK,
             "a liveliness get is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-                > over),
-            "a liveliness get did not end within {WAIT_BOUND:?}"
-        );
+        until("a liveliness get to end", || {
+            counts.gets_over.load(Ordering::SeqCst) > over
+        });
         let found = counts.replies.load(Ordering::SeqCst) > replies;
         if answers {
             assert!(
@@ -4017,11 +3990,9 @@ impl Doors {
             Z_OK,
             "a get is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-                > over),
-            "a get did not end within {WAIT_BOUND:?}"
-        );
+        until("a get to end", || {
+            counts.gets_over.load(Ordering::SeqCst) > over
+        });
         assert!(
             counts.replies.load(Ordering::SeqCst) > replies,
             "a reply tells the node of the link it came over"
@@ -4092,10 +4063,9 @@ impl Doors {
             Z_OK,
             "a put of the publisher is taken with its attachment"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put with the publisher's attachment did not cross within {WAIT_BOUND:?}"
-        );
+        until("a put with the publisher's attachment to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Ask the listener's queryable with a reply channel placed in the program's storage, wait for
@@ -4138,10 +4108,7 @@ impl Doors {
             counts.struct_size = std::mem::size_of::<zext_channel_counts_t>();
             zext_channel_reply_get_counts(channel, &mut counts) == Z_OK && counts.closed
         };
-        assert!(
-            wait_for(WAIT_BOUND, closed),
-            "a get did not close its channel within {WAIT_BOUND:?}"
-        );
+        until("a get to close its channel", closed);
         let mut taken = 0usize;
         loop {
             let mut reply: wz_capi_pico::z_owned_reply_t = std::mem::zeroed();
@@ -4186,11 +4153,9 @@ impl Doors {
             "a message is put in pieces"
         );
         assert!(result.sent > 1, "the message is cut into pieces");
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst)
-                >= heard + result.sent),
-            "the pieces did not cross within {WAIT_BOUND:?}"
-        );
+        until("the pieces to cross", || {
+            counts.heard.load(Ordering::SeqCst) >= heard + result.sent
+        });
     }
 
     /// Put the long message through the transfer sender on the publisher, and wait for the
@@ -4216,11 +4181,9 @@ impl Doors {
             "a message is put as a transfer"
         );
         assert!(result.sent > 1, "the message is cut into segments");
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst)
-                >= heard + result.sent),
-            "the frames did not cross within {WAIT_BOUND:?}"
-        );
+        until("the frames to cross", || {
+            counts.heard.load(Ordering::SeqCst) >= heard + result.sent
+        });
     }
 
     /// Ask the listening session's admin space for its document of its session from the dialling
@@ -4246,11 +4209,9 @@ impl Doors {
             Z_OK,
             "a get of the admin space is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-                > over),
-            "a get of the admin space did not end within {WAIT_BOUND:?}"
-        );
+        until("a get of the admin space to end", || {
+            counts.gets_over.load(Ordering::SeqCst) > over
+        });
         assert!(
             counts.replies.load(Ordering::SeqCst) > replies,
             "the admin space answers its document of the session"
@@ -4286,11 +4247,9 @@ impl Doors {
             Z_OK,
             "a get told its end is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-                > over),
-            "a get told its end did not end within {WAIT_BOUND:?}"
-        );
+        until("a get told its end to end", || {
+            counts.gets_over.load(Ordering::SeqCst) > over
+        });
         assert!(counts.replies.load(Ordering::SeqCst) > replies);
         assert_eq!(
             GETS_ENDED.load(Ordering::SeqCst),
@@ -4339,11 +4298,9 @@ impl Doors {
             (1, 0, wz_capi_pico::publication::ZEXT_SEND_SENT),
             "the get's one send is reported"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-                > over),
-            "a reported get did not end within {WAIT_BOUND:?}"
-        );
+        until("a reported get to end", || {
+            counts.gets_over.load(Ordering::SeqCst) > over
+        });
         assert!(counts.replies.load(Ordering::SeqCst) > replies);
     }
 
@@ -4392,11 +4349,9 @@ impl Doors {
             Z_OK,
             "a get is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-                > over),
-            "a get did not end within {WAIT_BOUND:?}"
-        );
+        until("a get to end", || {
+            counts.gets_over.load(Ordering::SeqCst) > over
+        });
         assert!(counts.replies.load(Ordering::SeqCst) > replies);
         assert_eq!(
             REQUEST_IDS_READ.load(Ordering::SeqCst),
@@ -6145,7 +6100,7 @@ impl Open {
     }
 }
 
-/// Whether every closure made with a context of `counts` was dropped within the bound.
+/// Wait until every closure made with a context of `counts` is dropped.
 #[cfg(any(
     feature = "multicast-transport",
     feature = "link-tcp",
@@ -6157,10 +6112,16 @@ impl Open {
         feature = "multi-thread"
     )
 ))]
-fn closures_dropped(counts: &pipe_pair::Counts) -> bool {
-    wait_for(WAIT_BOUND, || {
-        counts.made.load(Ordering::SeqCst) == counts.dropped.load(Ordering::SeqCst)
-    })
+fn await_closures(counts: &pipe_pair::Counts) {
+    until("every closure to be dropped", || {
+        let dropped = counts.dropped.load(Ordering::SeqCst);
+        let made = counts.made.load(Ordering::SeqCst);
+        assert!(
+            dropped <= made,
+            "a closure is dropped once: {dropped} of {made}"
+        );
+        dropped == made
+    });
 }
 
 /// Put on the group from its sending member and wait until the receiving member's subscriber hears
@@ -6175,10 +6136,9 @@ unsafe fn group_put_and_hear(group: &GroupPair) {
         Z_OK,
         "a put on the group is taken"
     );
-    assert!(
-        wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-        "a put on the group was not heard within {WAIT_BOUND:?}"
-    );
+    until("a put on the group to be heard", || {
+        counts.heard.load(Ordering::SeqCst) > heard
+    });
 }
 
 /// Close a group pair: whether every closure was dropped. Its transports are released by its
@@ -6187,7 +6147,8 @@ unsafe fn group_put_and_hear(group: &GroupPair) {
 fn close_group(group: GroupPair) -> (bool, bool) {
     let counts = std::sync::Arc::clone(&group.counts);
     drop(group);
-    (closures_dropped(&counts), true)
+    await_closures(&counts);
+    (true, true)
 }
 
 /// Two members of one group whose sending one writes to it alone, by a publisher of its own and by
@@ -6242,10 +6203,9 @@ impl GroupWrites {
             publisher,
         };
         #[cfg(all(feature = "config-policy", feature = "publication-fallback"))]
-        assert!(
-            wait_for(WAIT_BOUND, || writes.put_to_receiver()),
-            "the sending member did not hold the receiving one within {WAIT_BOUND:?}"
-        );
+        until("the sending member to hold the receiving one", || {
+            writes.put_to_receiver()
+        });
         writes
     }
 
@@ -6275,10 +6235,9 @@ impl GroupWrites {
             }
             other => unreachable!("{other:?} runs on its own stage's pair"),
         }
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put on the group was not heard within {WAIT_BOUND:?}"
-        );
+        until("a put on the group to be heard", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Put to the receiving member, which no link reaches, falling back to the group that holds
@@ -6366,20 +6325,18 @@ unsafe fn group_send_held(group: &GroupPair) {
         Z_OK,
         "a put on the full group is taken"
     );
-    assert!(
-        wait_for(WAIT_BOUND, || group.refused().1 > refused),
-        "the full socket was not offered the put's frame within {WAIT_BOUND:?}"
-    );
+    until("the full socket to be offered the put's frame", || {
+        group.refused().1 > refused
+    });
     assert_eq!(
         counts.heard.load(Ordering::SeqCst),
         heard,
         "a frame the full socket refused did not leave"
     );
     group.free_senders_socket();
-    assert!(
-        wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-        "the held frame did not leave within {WAIT_BOUND:?} of the socket's room"
-    );
+    until("the held frame to leave past the socket's room", || {
+        counts.heard.load(Ordering::SeqCst) > heard
+    });
 }
 
 /// Join `ROW_GROUP` by a group row of the config, beside what its listen key joins.
@@ -6500,10 +6457,9 @@ unsafe fn put_by_a_declared_key(pair: &Pair) {
         Z_OK,
         "a put is taken"
     );
-    assert!(
-        wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-        "a put by a key named whole did not cross within {WAIT_BOUND:?}"
-    );
+    until("a put by a key named whole to cross", || {
+        counts.heard.load(Ordering::SeqCst) > heard
+    });
     assert_eq!(
         z_undeclare_keyexpr(session, z_keyexpr_move(&mut declared)),
         Z_OK,
@@ -6565,10 +6521,9 @@ unsafe fn pair_put_and_hear(pair: &Pair) {
         Z_OK,
         "a put is taken"
     );
-    assert!(
-        wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-        "a put did not cross within {WAIT_BOUND:?}"
-    );
+    until("a put to cross", || {
+        counts.heard.load(Ordering::SeqCst) > heard
+    });
 }
 
 /// Two sessions over the host's sockets on the loopback, the listening one's subscriber counting
@@ -6658,22 +6613,17 @@ impl SocketPair {
             !driven,
             "a build without the program's drive drives no dialler"
         );
-        let deadline = std::time::Instant::now() + WAIT_BOUND;
-        let heard = pair.counts.heard.load(Ordering::SeqCst);
-        while pair.counts.heard.load(Ordering::SeqCst) == heard {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "no put crossed {endpoint:?} within {WAIT_BOUND:?}"
-            );
+        let what = format!("a put to cross {endpoint:?}");
+        pipe_pair::put_until_heard(what, &pair.counts, 10, || {
             let mut bytes = payload();
             let _ = put(&pair.dialler, &mut bytes);
-            pair.idle(Duration::from_millis(10));
-        }
+            pair.step_driven();
+        });
         pair
     }
 
-    /// Let `span` pass, the dialler stepped through it when the program drives it.
-    unsafe fn idle(&self, span: Duration) {
+    /// Step the dialler when the program drives it.
+    unsafe fn step_driven(&self) {
         #[cfg(all(
             feature = "config-drive",
             feature = "session-step",
@@ -6682,15 +6632,12 @@ impl SocketPair {
         if self.driven {
             use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
             let mut report = zext_session_step_report_t::default();
-            let millis = u32::try_from(span.as_millis()).unwrap_or(u32::MAX);
             assert_eq!(
-                zext_session_step(z_session_loan(&self.dialler), millis, &mut report),
+                zext_session_step(z_session_loan(&self.dialler), 10, &mut report),
                 Z_OK,
                 "the driven dialler is stepped"
             );
-            return;
         }
-        std::thread::sleep(span);
     }
 
     /// A session whose config states `endpoint` under `key` and is given `given`.
@@ -6737,10 +6684,9 @@ impl SocketPair {
             });
             return;
         }
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put over the system's sockets did not cross within {WAIT_BOUND:?}"
-        );
+        until("a put over the system's sockets to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Close both sessions: whether every closure was dropped. The sockets are the system's, so
@@ -6756,7 +6702,8 @@ impl SocketPair {
         pipe_pair::close(dialler);
         wz_capi_pico::z_undeclare_subscriber(wz_capi_pico::z_subscriber_move(&mut subscriber));
         pipe_pair::close(listener);
-        (closures_dropped(&counts), true)
+        await_closures(&counts);
+        (true, true)
     }
 }
 
@@ -6813,10 +6760,9 @@ fn log_and_hand_on() {
     let logged = LOGGED.load(Ordering::SeqCst);
     wz_session_core::diag_warn!(target: LOG_TARGET, "record {}", logged);
     wz_session_core::diag::flush();
-    assert!(
-        wait_for(WAIT_BOUND, || LOGGED.load(Ordering::SeqCst) > logged),
-        "the sink was not handed the record within {WAIT_BOUND:?}"
-    );
+    until("the sink to be handed the record", || {
+        LOGGED.load(Ordering::SeqCst) > logged
+    });
 }
 
 /// Close the pair, then set no sink: whether the pair's closures were dropped and the sink was
@@ -7076,11 +7022,9 @@ unsafe fn deliver_to_itself(pair: &Pair) {
         Z_OK,
         "a get of the session's own queryables is taken"
     );
-    assert!(
-        wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-            > over),
-        "a get of the session's own queryable did not end within {WAIT_BOUND:?}"
-    );
+    until("a get of the session's own queryable to end", || {
+        counts.gets_over.load(Ordering::SeqCst) > over
+    });
     assert!(
         counts.replies.load(Ordering::SeqCst) > replies,
         "the session's own queryable answers"
@@ -7093,14 +7037,14 @@ unsafe fn open_behaved_tls() -> SocketPair {
     open_tls_with(&|config| behaviours(config))
 }
 
-/// How long a put waits for room before the link it waits on is taken to be full: far past the
-/// time a put with room takes.
+/// The looks of a wait, a pause of its own between two, over which no put is taken before the link
+/// the puts wait on is taken to be full: far past the time a put with room takes.
 #[cfg(all(
     feature = "tls-mbedtls",
     feature = "session-step",
     feature = "multi-thread"
 ))]
-const STALLED: Duration = Duration::from_millis(20);
+const STALLED_LOOKS: usize = 20;
 
 /// What the putting thread of `TlsHeld` shares with the rounds.
 #[cfg(all(
@@ -7167,10 +7111,9 @@ impl TlsHeld {
             .expect("the putting thread starts");
         // The thread's own start takes a block of the heap for its name, which is no part of what
         // the rounds are counted for: past its first put it has taken it.
-        assert!(
-            wait_for(WAIT_BOUND, || feed.taken.load(Ordering::SeqCst) > 0),
-            "the putting thread took no put within {WAIT_BOUND:?}"
-        );
+        until("the putting thread's first put", || {
+            feed.taken.load(Ordering::SeqCst) > 0
+        });
         Self {
             pair,
             feed,
@@ -7183,19 +7126,13 @@ impl TlsHeld {
     unsafe fn read_held(&self) {
         let counts = &self.pair.counts;
         let feed = &*self.feed;
-        let deadline = std::time::Instant::now() + WAIT_BOUND;
-        let (mut seen, mut since) = (feed.taken.load(Ordering::SeqCst), std::time::Instant::now());
-        while since.elapsed() < STALLED {
-            std::thread::sleep(Duration::from_millis(1));
+        let (mut seen, mut still) = (feed.taken.load(Ordering::SeqCst), 0);
+        until("the puts to fill the link", || {
             let now = feed.taken.load(Ordering::SeqCst);
-            if now != seen {
-                (seen, since) = (now, std::time::Instant::now());
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the puts did not fill the link within {WAIT_BOUND:?}"
-            );
-        }
+            still = if now == seen { still + 1 } else { 0 };
+            seen = now;
+            still > STALLED_LOOKS
+        });
         let heard = counts.heard.load(Ordering::SeqCst);
         step_until(&self.pair.listener, || {
             feed.taken.load(Ordering::SeqCst) > seen && counts.heard.load(Ordering::SeqCst) > heard
@@ -7609,10 +7546,9 @@ impl TimeBasePair {
             pipe.accept_beside(),
             "the listener takes the link past the place"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || pipe.beside_closed() > closed),
-            "the link past MAX_ACCEPT_PENDING was not closed within {WAIT_BOUND:?}"
-        );
+        until("the link past MAX_ACCEPT_PENDING to be closed", || {
+            pipe.beside_closed() > closed
+        });
     }
 }
 
@@ -7643,10 +7579,9 @@ impl TimeBasePair {
         let pipe = &self.pair.pipe;
         let refused = pipe.listens_refused();
         self.advance_by(LISTEN_AGAIN_NS);
-        assert!(
-            wait_for(WAIT_BOUND, || pipe.listens_refused() > refused),
-            "the session did not listen again within {WAIT_BOUND:?}"
-        );
+        until("the session to listen again", || {
+            pipe.listens_refused() > refused
+        });
     }
 }
 
@@ -7690,6 +7625,35 @@ const REDIAL_PASSED_NS: u64 = 1_001_000_000;
     feature = "link-facts"
 ))]
 const EXPIRY_TAIL: Duration = Duration::from_millis(10);
+
+/// The end of an expired link, said by a wait for it with where the link is.
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+struct Ending<'a>(&'a TimeBasePair);
+
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts"
+))]
+impl std::fmt::Display for Ending<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let pipe = &self.0.pair.pipe;
+        write!(
+            f,
+            "the expired link to end: paired {}, links up {:?}, sends carried nowhere {:?}, \
+             program time {} ns",
+            pipe.paired(),
+            // SAFETY: both sessions of the pair are open while it is borrowed.
+            unsafe { self.0.links_up() },
+            pipe.swallowed(),
+            PROGRAM_NS.load(Ordering::SeqCst)
+        )
+    }
+}
 
 #[cfg(all(
     feature = "lease-expiry-close",
@@ -7762,22 +7726,13 @@ impl TimeBasePair {
         self.advance_by(LEASE_PASSED_NS);
         // A session that wrote its Close lets the link go once its closing window has passed on
         // the same clock, which the program moves on until both have.
-        let ended = wait_for(WAIT_BOUND, || {
+        until(Ending(self), || {
             let ended = !pipe.paired() && self.links_up() == (0, 0);
             if !ended {
                 self.advance_by(CLOSING_STEP_NS);
             }
             ended
         });
-        assert!(
-            ended,
-            "the expired link did not end within {WAIT_BOUND:?}: paired {}, links up {:?}, \
-             sends carried nowhere {:?}, program time {} ns",
-            pipe.paired(),
-            self.links_up(),
-            pipe.swallowed(),
-            PROGRAM_NS.load(Ordering::SeqCst)
-        );
         std::thread::sleep(EXPIRY_TAIL);
     }
 
@@ -7822,10 +7777,9 @@ impl TimeBasePair {
             Z_OK,
             "a put to the listener's slot is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put to the listener's slot did not cross within {WAIT_BOUND:?}"
-        );
+        until("a put to the listener's slot to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// The links up: those the dialler dialled, and those the listener accepted.
@@ -8273,10 +8227,9 @@ impl Stated {
             Z_OK,
             "a put with its statements is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put with its statements did not cross within {WAIT_BOUND:?}"
-        );
+        until("a put with its statements to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
     }
 
     /// Put with a priority of its own, addressed to the listening session and reported, and wait
@@ -8377,11 +8330,9 @@ impl Stated {
             Z_OK,
             "a get addressed to the listener is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.gets_over.load(Ordering::SeqCst)
-                > over),
-            "a get addressed to the listener did not end within {WAIT_BOUND:?}"
-        );
+        until("a get addressed to the listener to end", || {
+            counts.gets_over.load(Ordering::SeqCst) > over
+        });
         assert!(
             counts.replies.load(Ordering::SeqCst) > replies,
             "the listener a get is addressed to answers it"
@@ -8736,23 +8687,22 @@ unsafe fn put_and_step(pair: &Pair) {
     });
 }
 
-/// Step `session` until `done`, at most `WAIT_BOUND`.
+/// Step `session` until `done`.
 #[cfg(all(feature = "session-step", feature = "multi-thread"))]
 unsafe fn step_until(session: &wz_capi_pico::z_owned_session_t, done: impl Fn() -> bool) {
     use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
-    let deadline = std::time::Instant::now() + WAIT_BOUND;
-    while !done() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "a step did not bring it within {WAIT_BOUND:?}"
-        );
+    until("what a step brings", || {
+        if done() {
+            return true;
+        }
         let mut report = zext_session_step_report_t::default();
         assert_eq!(
             zext_session_step(z_session_loan(session), 1, &mut report),
             Z_OK,
             "a step is taken"
         );
-    }
+        false
+    });
 }
 
 /// Window `index` of `round`: the warm-up and the counted rounds.
@@ -9059,10 +9009,9 @@ fn frames_of_a_whole_batch_cross_links_held_to_the_least_bound() {
             Z_OK,
             "a short put is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put of one short frame crosses"
-        );
+        until("a put of one short frame to cross", || {
+            counts.heard.load(Ordering::SeqCst) > heard
+        });
         let bound = least_link_bound();
         let length = (bound + bound / 2)
             .min(wz_session_core::caps::PICO_FRAG_MAX_BYTES.saturating_sub(BATCH_HEADROOM));
@@ -9082,9 +9031,9 @@ fn frames_of_a_whole_batch_cross_links_held_to_the_least_bound() {
             Z_OK,
             "a long put is taken"
         );
-        assert!(
-            wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
-            "a put of frames that each fill the receiving link's queue crosses"
+        until(
+            "a put of frames that each fill the receiving link's queue to cross",
+            || counts.heard.load(Ordering::SeqCst) > heard,
         );
         let (balanced, dropped) = pair.close();
         assert!(balanced, "every closure the library was handed is dropped");
