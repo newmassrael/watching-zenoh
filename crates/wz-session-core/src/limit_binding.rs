@@ -1173,6 +1173,17 @@ impl<S: LimitIds> LimitEntry<S> {
         }
     }
 
+    /// The place in `table` of the limit whose id is `id`: the one search of a table by an id at run
+    /// time. An id of another length is passed over by the byte of its row that holds it.
+    // One body for every reader of a snapshot's table, rather than the walk copied into each.
+    #[inline(never)]
+    pub fn place_in(table: &[Self], id: &str) -> Option<usize> {
+        let len = u8::try_from(id.len()).ok()?;
+        table
+            .iter()
+            .position(|entry| entry.row.id_len == len && entry.is_named(id))
+    }
+
     /// Whether a stage after the build may select `value`, in a constant too: `Ok` where
     /// [`Self::select`] would take it, else why it would not. A limit no machine reads from the
     /// snapshot is not asked here; [`Self::read_from_snapshot`] answers for it.

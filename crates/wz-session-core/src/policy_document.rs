@@ -279,21 +279,16 @@ impl PolicySet {
 
     /// The build's policy whose id is `policy`, and the byte the set holds its value in.
     fn row_of(&mut self, policy: &str) -> Option<(&'static PolicyEntry, &mut u8)> {
-        POLICIES
-            .iter()
-            .zip(self.values.iter_mut())
-            .find(|(entry, _)| entry.is_named(policy))
+        let place = PolicyEntry::place_in(&POLICIES, policy)?;
+        Some((POLICIES.get(place)?, self.values.get_mut(place)?))
     }
 
     /// The id of the value the set states for the policy whose id is `policy`, which is the
     /// build's own; `None` when it states none.
     pub fn value_of(&self, policy: &str) -> Option<&'static str> {
-        let (entry, held) = POLICIES
-            .iter()
-            .zip(self.values.iter())
-            .find(|(entry, _)| entry.is_named(policy))?;
-        let place = usize::from(*held).checked_sub(1)?;
-        entry.values().get(place)
+        let row = PolicyEntry::place_in(&POLICIES, policy)?;
+        let place = usize::from(*self.values.get(row)?).checked_sub(1)?;
+        POLICIES.get(row)?.values().get(place)
     }
 
     /// The first policy at or after `from` in [`POLICIES`] the set states, by its place there, and
@@ -513,15 +508,14 @@ impl LimitSet {
     /// slice.
     pub fn state<'a>(&mut self, statement: LimitStatement<'a>) -> Result<(), Reason<'a>> {
         let limit = statement.limit;
-        let Some((index, entry)) = SESSION_LIMITS
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.is_named(limit))
-        else {
+        let Some(index) = LimitEntry::place_in(&SESSION_LIMITS, limit) else {
             return Err(Reason::UnknownLimit { limit });
         };
-        let (Some((word, bit)), Some(integer)) = (Self::bit(index), self.integers.get_mut(index))
-        else {
+        let (Some(entry), Some((word, bit)), Some(integer)) = (
+            SESSION_LIMITS.get(index),
+            Self::bit(index),
+            self.integers.get_mut(index),
+        ) else {
             return Err(Reason::UnknownLimit { limit });
         };
         let (Some(stated), Some(unbounded)) =
@@ -542,10 +536,7 @@ impl LimitSet {
 
     /// The value the set states for the limit whose id is `limit`; `None` when it states none.
     pub fn value_of(&self, limit: &str) -> Option<LimitValue> {
-        SESSION_LIMITS
-            .iter()
-            .position(|entry| entry.is_named(limit))
-            .and_then(|index| self.held(index))
+        LimitEntry::place_in(&SESSION_LIMITS, limit).and_then(|index| self.held(index))
     }
 
     /// Whether the set states nothing.
@@ -772,11 +763,8 @@ impl Provenance {
     /// Where the value of the policy whose id is `policy` came from, or `None` for an id that
     /// names no policy.
     pub fn origin(&self, policy: &str) -> Option<Origin> {
-        POLICIES
-            .iter()
-            .zip(self.origins)
-            .find(|(entry, _)| entry.is_named(policy))
-            .map(|(_, origin)| origin)
+        let place = PolicyEntry::place_in(&POLICIES, policy)?;
+        self.origins.get(place).copied()
     }
 
     /// Each policy with the origin of its value, in the order of the generated `POLICIES`.
@@ -1654,10 +1642,8 @@ fn select_policy<'a>(
     statement: &Statement<'a>,
 ) -> Result<usize, Reason<'a>> {
     let (policy, value) = (statement.policy, statement.value);
-    let Some((index, entry)) = table
-        .iter()
-        .enumerate()
-        .find(|(_, entry)| entry.is_named(policy))
+    let Some((index, entry)) =
+        PolicyEntry::place_in(table, policy).and_then(|index| Some((index, table.get(index)?)))
     else {
         return Err(Reason::UnknownPolicy { policy, value });
     };
@@ -1708,19 +1694,11 @@ enum FoundLimit {
 impl FoundLimit {
     /// Where the limit whose id is `id` is, or `None` for an id the build has no limit of.
     fn find(id: &str) -> Option<Self> {
-        if let Some((index, entry)) = SESSION_LIMITS
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.is_named(id))
-        {
-            return Some(Self::Session(index, entry));
+        if let Some(index) = LimitEntry::place_in(&SESSION_LIMITS, id) {
+            return Some(Self::Session(index, SESSION_LIMITS.get(index)?));
         }
-        if let Some((index, entry)) = RUNTIME_LIMITS
-            .iter()
-            .enumerate()
-            .find(|(_, entry)| entry.is_named(id))
-        {
-            return Some(Self::Runtime(index, entry));
+        if let Some(index) = LimitEntry::place_in(&RUNTIME_LIMITS, id) {
+            return Some(Self::Runtime(index, RUNTIME_LIMITS.get(index)?));
         }
         CAPACITY_LIMITS
             .iter()
@@ -3159,9 +3137,12 @@ mod tests {
         fn finds<S: crate::limit_binding::LimitIds>(table: &[LimitEntry<S>]) {
             for (at, entry) in table.iter().enumerate() {
                 let id = entry.id();
-                let found = |asked: &str| table.iter().position(|entry| entry.is_named(asked));
+                let found = |asked: &str| LimitEntry::place_in(table, asked);
                 assert_eq!(found(id), Some(at), "{id}");
                 assert_eq!(found(&alloc::format!("{id}_")), None, "{id}");
+                // As long as the id by the byte a row counts in, and 256 longer.
+                let long = alloc::format!("{id}{}", "_".repeat(256));
+                assert_eq!(found(&long), None, "{id}");
                 assert!(!entry.is_named(&id[1..]) && !entry.is_named(&id[..id.len() - 1]));
                 assert!(!entry.is_named(""), "{id}");
             }

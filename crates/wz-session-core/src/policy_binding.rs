@@ -1122,6 +1122,17 @@ impl PolicyEntry {
             && strip_name(self.field.names().as_bytes(), id.as_bytes()).is_some()
     }
 
+    /// The place in `table` of the policy whose id is `id`: the one search of a table by an id at
+    /// run time. An id of another length is passed over by the byte of its row that holds it.
+    // One body for every reader, rather than the walk copied into each.
+    #[inline(never)]
+    pub fn place_in(table: &[Self], id: &str) -> Option<usize> {
+        let len = u8::try_from(id.len()).ok()?;
+        table
+            .iter()
+            .position(|entry| entry.id_len == len && entry.is_named(id))
+    }
+
     /// The ids of the policy's values, in the declaration's order ([`PolicyValue::IDS`]).
     pub const fn values(&self) -> ValueNames {
         ValueNames {
@@ -1652,10 +1663,18 @@ mod tests {
     /// in a constant too, and is named by its id alone: not by a part of it nor by more.
     #[test]
     fn every_row_reads_its_names_back_by_place_and_by_id() {
-        for entry in crate::policy::POLICIES.iter() {
+        let table = &crate::policy::POLICIES;
+        assert_eq!(PolicyEntry::place_in(table, ""), None);
+        for (row, entry) in table.iter().enumerate() {
             let (id, values) = (entry.id(), entry.values());
             assert!(!id.is_empty() && !values.is_empty(), "{id}");
             assert!(entry.is_named(id));
+            assert_eq!(PolicyEntry::place_in(table, id), Some(row), "{id}");
+            // One of the id's length and none of its first letter, and one past what a row counts.
+            let other = std::format!("#{}", &id[1..]);
+            assert_eq!(PolicyEntry::place_in(table, &other), None, "{id}");
+            let long = std::format!("{id}{}", "x".repeat(256));
+            assert_eq!(PolicyEntry::place_in(table, &long), None, "{id}");
             assert!(!entry.is_named(&id[..id.len() - 1]), "{id}");
             assert!(!entry.is_named(&std::format!("{id}x")), "{id}");
             assert!(!entry.is_named(&std::format!("{id}\0")), "{id}");
