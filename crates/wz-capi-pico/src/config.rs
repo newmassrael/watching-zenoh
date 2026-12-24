@@ -1218,6 +1218,9 @@ impl ConfigState {
     /// earlier value: the one place a value enters a config, so no door records one unjudged. A
     /// build without it records the key as any other, as zenoh-pico's config holds a key its open
     /// does not read.
+    // Out of line: the door inserts into the config it is handed or into the one it makes of a null
+    // one, and each inlined carried the walk of the rows.
+    #[inline(never)]
     pub(crate) fn insert(&mut self, key: u8, value: &str) -> ZResult {
         #[cfg(feature = "config-limits")]
         if key == crate::config_limits::ZEXT_CONFIG_LIMITS_KEY {
