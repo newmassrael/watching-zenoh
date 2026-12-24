@@ -1228,7 +1228,14 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
             .map(|place| &mut *place.row)
     }
 
-    fn split_with(&mut self, face: HeldFace, mut with: SplitWith<'_>) -> bool {
+    // Written into its one caller (`ControlParts::with_face`), as the body `with` is written into it:
+    // a frame for either is one more call for every Declare read.
+    #[inline(always)]
+    fn split_with(
+        &mut self,
+        face: HeldFace,
+        with: impl FnOnce(&mut FaceRow, OtherFaces<'_>),
+    ) -> bool {
         // Read where the table answered it: the places beside are no copy a record pays for.
         let mut split = self.split_mut(face.at());
         let Some((place, beside)) = &mut split else {
@@ -1252,7 +1259,7 @@ impl<Rec: RowParts> FaceSets for FaceTable<Rec> {
             let _ = beside;
             NoOtherPeers
         };
-        with.call(&mut place.row, others);
+        with(&mut place.row, others);
         true
     }
 
@@ -1330,13 +1337,6 @@ wz_session_core::thin_fn_mut! {
     pub(super) struct OnRetracting: FnMut(at: usize, set: &mut FaceRow) -> bool;
 }
 
-wz_session_core::thin_fn_mut! {
-    /// What [`FaceSets::split_with`] hands the set of one face, to write, and the sets beside it,
-    /// to read: a thin callback, so a closure handed to it is one body in the image and not a
-    /// second copy behind a vtable's `call_once`.
-    pub(super) struct SplitWith: FnMut(set: &mut FaceRow, others: OtherFaces<'_>);
-}
-
 /// The face table as a dispatch reaches it: each face's row at its place, found by the face's place
 /// and id ([`HeldFace`]), and the faces held beside it. A face whose place is kept for its
 /// departure untold holds no row any walk or lookup reads.
@@ -1351,7 +1351,11 @@ pub(super) trait FaceSets {
 
     /// Hand `with` the set of the face `face` names, to write, and the sets of the other faces
     /// the table holds, to read: whether that face holds its place, `with` not run where not.
-    fn split_with(&mut self, face: HeldFace, with: SplitWith<'_>) -> bool;
+    fn split_with(
+        &mut self,
+        face: HeldFace,
+        with: impl FnOnce(&mut FaceRow, OtherFaces<'_>),
+    ) -> bool;
 
     /// The key face `id` is found by while the table holds it: one that finds no set for a face it
     /// does not hold.
@@ -1690,14 +1694,14 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
     /// of the faces beside it, looked up as `face_set` looks a set up: whether the face
     /// table holds the face, `with` not run where not.
     ///
-    /// Written into its caller, as the lookup is a call of the face table's and `with` the body that
-    /// call runs: a frame of its own between the two is one more call for every record dispatched.
+    /// Written into its caller, as the lookup is written into it and `with` into the lookup
+    /// (`FaceSets::split_with`): a frame between any two is one more call for every record dispatched.
     #[inline(always)]
     fn with_face(
         &mut self,
         face: HeldFace,
         written: bool,
-        mut with: impl FnMut(
+        with: impl FnOnce(
             &mut App<Abi>,
             &mut DispatchDelivery<Abi>,
             &mut FaceRow,
@@ -1713,16 +1717,13 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             self.delivery.counts.face_lookups += 1;
         }
         let (faces, app, delivery) = (&mut *self.faces, &mut *self.app, &mut *self.delivery);
-        faces.split_with(
-            face,
-            SplitWith::new(&mut |set, others| {
-                #[cfg(feature = "liveliness-get")]
-                let mut asks = SnapshotAsks::default();
-                #[cfg(not(feature = "liveliness-get"))]
-                let mut asks = NoRequesters;
-                with(app, delivery, set, &mut asks, others)
-            }),
-        )
+        faces.split_with(face, |set, others| {
+            #[cfg(feature = "liveliness-get")]
+            let mut asks = SnapshotAsks::default();
+            #[cfg(not(feature = "liveliness-get"))]
+            let mut asks = NoRequesters;
+            with(app, delivery, set, &mut asks, others)
+        })
     }
 
     /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
@@ -1759,7 +1760,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
         &mut self,
         face: HeldFace,
         declare: wz_session_core::driver_loop::LentDeclare<'_, '_, '_>,
-        #[cfg(feature = "liveliness")] mut token: Option<&mut TokenRoom>,
+        #[cfg(feature = "liveliness")] token: Option<&mut TokenRoom>,
     ) {
         #[cfg(feature = "declarations-synced-event")]
         let was_final = declarations_final(&*self.faces, face);
@@ -1771,7 +1772,7 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
             // The token is read under the lookup the planes are handed, so the Declare looks
             // its face up once.
             #[cfg(feature = "liveliness")]
-            if let Some(token) = token.as_deref_mut() {
+            if let Some(token) = token {
                 token.lent = lend_token(
                     app,
                     set,
@@ -1922,7 +1923,9 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 /// key of `room`'s news (`TokenLent::Token`), and any other token bound or unbound is news for the
 /// liveliness subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a token
 /// whose interest a pending get names. Called with a token's record alone.
+// Out of line: written into the entry, its places would stand on the stack of every declaration.
 #[cfg(feature = "liveliness")]
+#[inline(never)]
 fn lend_token<Abi: EngineCallbacks>(
     app: &App<Abi>,
     set: &mut FaceRow,
@@ -3823,7 +3826,11 @@ pub(super) mod test_faces {
             held.then(|| unsafe { &mut **self.sets[face.at()].assume_init_mut() })
         }
 
-        fn split_with(&mut self, face: HeldFace, mut with: SplitWith<'_>) -> bool {
+        fn split_with(
+            &mut self,
+            face: HeldFace,
+            with: impl FnOnce(&mut FaceRow, OtherFaces<'_>),
+        ) -> bool {
             if self.ids.get(face.at()) != Some(&Some(face.id())) {
                 return false;
             }
@@ -3847,7 +3854,7 @@ pub(super) mod test_faces {
                 None => return false,
             };
             // SAFETY: a held place holds a whole set.
-            with.call(unsafe { set.assume_init_mut() }, others);
+            with(unsafe { set.assume_init_mut() }, others);
             true
         }
 

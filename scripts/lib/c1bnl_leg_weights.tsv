@@ -836,6 +836,7 @@ wz-session-core:ext_admit::tests::the_chain_hook:93a632b5 0  # wz-session-core -
 wz-session-core:extshm::tests:::114ae5fa 0  # wz-session-core --features <2> extshm::tests::
 wz-session-core:face::tests::a_gathered_face_says_what_its_link_said_beyond_its_row:0cdccddd 0  # wz-session-core --features <2> face::tests::a_gathered_face_says_what_its_link_said_beyond_its_row
 wz-session-core:face_listener_rows::tests:::ee502be6 0  # wz-session-core --features <1> face_listener_rows::tests::
+wz-session-core:files::handshake:::0e26ada1 0  # wz-session-core --features <24> files::handshake::
 wz-session-core:group_locator:::4bf4d7a9 0  # wz-session-core --features <15> group_locator::
 wz-session-core:handed:::a443a241 0  # wz-session-core --features <1> handed::
 wz-session-core:handshake_encode:::41cdb491 0  # wz-session-core --features <12> handshake_encode::
