@@ -659,20 +659,57 @@ run's budget:
 | the face's row, the first of them | 3,800 | `AO-face-head`, a step of this replacement |
 | all | 12,200 | |
 
-88 B are to spare, so the budget is a bound a test holds and not a hope: the run's length is read off
-the layout of the build's own form, and a part that passes its share turns it red. What the face's
+88 B are to spare inside the three pages, and the place that yields more is named: *the page the
+receive buffer and the transmit slot start in*. The two starts lie 2,080 B apart, and a handshake
+message, the longest either writes at an open, takes some 300 B more, an estimate until its bound is
+read. So about 1,700 B of that page lie ahead of the two, and `AO-link-page` lays the buffers right
+behind the face's row: a run that passes its third page ends there and takes no page. Neither page
+of the stack yields one, as its deepest path fills both, and no other page of a bare session does.
+
+The budget is held where the block is laid out, by an assertion the build evaluates, and by no table:
+each step brings the assertion of its part with it, as before the step its part is over. The open's
+rows are `AO-link-page`'s: 2,920 B as read at e1337a9d137, the claims and the admission's rows among
+them, 320 of them the runtime's, which the build's own limits size, so the assertion is on the 2,600
+beside it. That is 20 B over the share above, taken from the 88.
+
+What the face's row is to be laid behind stands in the way until this step too: 38,096 B of the
+program's objects (the advanced publishers', subscribers' and caches' places, written by their first
+user) lie between the places the open writes and the first face's row. They go behind the buffers. What the face's
 row writes with zeros is not read yet and is the first task of `AO-face-head`; past 3,800 B, the
 places of the program's objects (808 B) are the next to leave the run.
 
-**What must be gone for 32.** A subscriber may take two pages. The first declaration writes one page
-of the block, the tables' slots and the keys (6.6). The engine's rows it uses, a slot of the plans
-and the lists published, are to lie in one page, the first past the run. 24 and 8 are 32, with none
-to spare, so a third page is a refusal: the lists' heads are the run's, and their rows and the plans'
-last slot start the page after it.
+**What must be gone for 32.** Read at e1337a9d137, a subscriber on the second session takes two pages
+of the block: the one its row and key lie in, 507 B from first to last, and one of the state for a
+single byte, at 11,984 of the block, past every field the open writes. It writes a few of the
+engine's rows too, on pages the open holds today. So the place that yields a page here is named as
+well: *the page of the first declaration*, of which about 3,500 B are free. The byte joins the
+state's heads (`AO-image-hot`), and the engine's rows a first declaration writes, once
+`AO-engine-tail` has taken them off the run, lie on that page and not on one of their own. Then a
+subscriber takes one page, 28 KiB of the 32, and the fourth is the margin.
 
 Every figure of this section but the 18 pages and their bytes is an estimate. Nothing here allocates
 past the open: each place is in the open's one block. The order is `AO-link-page`, `AO-engine-tail`,
 `AO-image-hot`, `AO-face-head`, with `AO-rx-stack` apart from them, and the pages are read after each.
+
+### 6.9 The first session, and what a process makes once
+
+The first session may take 64 KiB bare and 72 with a subscriber, where main reads 128 and 148 and
+this form 120 and 128. One session more takes 68 of the 120, so 52 KiB are the process's and made
+once; main's are 52 as well, and the target leaves 38. They are what no step above touches: with one
+session at the 24 KiB of 6.8 the first would stand at 76.
+
+| made once | KiB | bytes written | what takes it off |
+|---|---:|---:|---|
+| the object pools' region: its head, the first free block's page and one byte at its end | 12 | 600 | the three on one page: 8 KiB |
+| the place of an engine's row, a mapping of its own | 4 | not read | on the pools' page, or in the session's block: 4 KiB |
+| the heap, a `malloc` arena, the library's own data and the rest | 36 | not taken apart | read by place first |
+| all | 52 | | 12 KiB, so 40 |
+
+24 and 40 are 64, the target with nothing to spare, and 68 with a subscriber of one page. The first
+two rows are read from the test's process, the third is what is left of the measured 52. The two that
+are named are one step, `AO-process-page`: the pools' region starts with one page that holds its head,
+the head of its payload's free list, the mark at its end and the first engine's row. What the 36 hold
+is read by place at 17b10ac82a9 before the step is built, as a page of margin has to come from them.
 
 ## 7. The steps
 
