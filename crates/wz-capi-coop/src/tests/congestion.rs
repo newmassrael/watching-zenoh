@@ -2624,18 +2624,30 @@ mod stalled_link {
                 let sent = publisher.takes.prepared.load(SeqCst);
                 let params = publish(read).plain_put_params().expect("a plain put");
                 let facts = crate::tests::facts_of(QosLevels::of_plain(&params));
+                let started = sim.clock().now_us();
                 let answer = publisher.publish_kept(filter, b"second", facts);
+                let took_us = sim.clock().now_us() - started;
                 assert!(answer.is_some(), "a kept put stands (seed {seed:#x})");
                 assert_eq!(
                     publisher.takes.prepared.load(SeqCst) - sent,
                     1,
                     "CONTROL: the put is sent as kept (seed {seed:#x})"
                 );
+                let waits = kept == CongestionControl::Block;
                 assert_eq!(
-                    rested_with_room(&sim, &publisher),
-                    kept == CongestionControl::Drop,
-                    "kept as {kept:?}, read as {read:?}: {answer:?} (seed {seed:#x})"
+                    (took_us >= CLOSE_WAIT_US, took_us < NOT_HELD_US),
+                    (waits, !waits),
+                    "kept as {kept:?}, read as {read:?}: {answer:?} in {took_us} us \
+                     (seed {seed:#x})"
                 );
+                if waits {
+                    sim.steps_until_closed(&publisher, "the session to close after the wait");
+                } else {
+                    assert!(
+                        rested_with_room(&sim, &publisher),
+                        "a dropped put leaves the session open (seed {seed:#x})"
+                    );
+                }
             }
         });
     }
