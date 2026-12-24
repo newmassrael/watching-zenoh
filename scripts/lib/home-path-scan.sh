@@ -152,7 +152,7 @@ wz_home_path_files() {
         return 1
     fi
 
-    local scanned=0 found=0 f hits
+    local scanned=0 found=0 f hits n
     for f in "$@"; do
         [[ -n "$f" ]] || continue
         if [[ ! -f "$f" ]]; then
@@ -166,7 +166,9 @@ wz_home_path_files() {
         if (( hits > 0 )); then
             found=$((found + hits))
             echo "  $label FAIL: '$f' names this machine's home directory on $hits line(s)" >&2
-            grep -anF "$HOME" "$f" | cut -d: -f1 | sed 's/^/    line /' >&2
+            while IFS=: read -r n _; do
+                echo "    $f:$n: names this machine's home directory" >&2
+            done < <(grep -anF "$HOME" "$f")
         fi
     done
 

@@ -952,7 +952,7 @@ pub mod config {
 #[doc(hidden)]
 #[cfg(all(feature = "test-support", not(feature = "engine-tokio")))]
 pub mod test_support {
-    pub use crate::api::sim_world::{Node, World};
+    pub use crate::api::sim_world::{Node, Wire, WireListener, World};
 }
 
 /// The helpers `internal` re-exports reach a caller by the paths the ecosystem crate names, and they

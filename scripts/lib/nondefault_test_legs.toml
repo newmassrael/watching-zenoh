@@ -6917,6 +6917,10 @@
 # later, which no stack of the workspace makes yet, is compiled only with it, and so are the
 # test sockets that post (`stream_link::tests`, `udp_link::tests`). NOT YET MEASURED.
 #
+# `placed-reads` joins: a stream that holds its input in places of its own, read there by its
+# link, is compiled only with it, and so is the test stream that holds some
+# (`stream_link::tests`). NOT YET MEASURED.
+#
 # `posted-writes` joins: a write a stream leaves standing on its stack from the record of its
 # link's ring, taken from there once it completes, is compiled only with it, and so is the test
 # stream whose writes stand (`stream_link::tests`). NOT YET MEASURED.
@@ -6954,6 +6958,7 @@
 "wz-runtime-coop:*:d530eef8 link-interfaces" = ""
 "wz-runtime-coop:*:d530eef8 listen" = ""
 "wz-runtime-coop:*:d530eef8 peer-cert-names" = ""
+"wz-runtime-coop:*:d530eef8 placed-reads" = ""
 "wz-runtime-coop:*:d530eef8 posted-reads" = ""
 "wz-runtime-coop:*:d530eef8 posted-writes" = ""
 "wz-runtime-coop:*:d530eef8 reassembly" = ""
@@ -6973,6 +6978,11 @@
 "wz-runtime-coop:*:d530eef8 unixpipe" = ""
 "wz-runtime-coop:*:d530eef8 unixsock-stream" = ""
 "wz-runtime-coop:*:d530eef8 ws" = ""
+
+# The same with a place of a stream's storage lent to the program's stack (`app-link-lend`): the row's
+# queue is two places, read where they lie, so every test of the links runs in both forms.
+"wz-runtime-coop:app_link:::8e093e99" = "wz-runtime-coop|hook|app_link::|"
+"wz-runtime-coop:app_link:::8e093e99 app-link-lend" = ""
 
 # The links over a transport the program supplies (`app_link::`): a dial, a listener and its
 # accepted streams and sources, a datagram that goes whole or not at all, a group joined, read
@@ -8248,6 +8258,11 @@
 # module's path. NOT YET MEASURED.
 "wz-session-core:address_text::tests:::912fb12d" = "wz-session-core|hook|address_text::tests::|"
 "wz-session-core:address_text::tests:::912fb12d host-address-text" = ""
+
+# The same with a place of a stream's storage lent to the program's stack (`app-link-lend`): the row's
+# queue is two places, read where they lie, so every test of the table runs in both forms.
+"wz-session-core:app_link_table:::8e093e99" = "wz-session-core|hook|app_link_table::|"
+"wz-session-core:app_link_table:::8e093e99 app-link-lend" = ""
 
 # The links of a transport the program supplies: the table and its lifecycle machine
 # (`app_link_table::`) and the transport object both engines read (`app_transport::`), each
