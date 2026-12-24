@@ -963,6 +963,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-rest/src/lib.rs` | S10 | |
 | `crates/wz-rest/src/sse.rs` | S10 | |
 | `crates/wz-router-core/src/client_store.rs` | S5 | |
+| `crates/wz-router-core/src/declared_rows.rs` | S5 | |
 | `crates/wz-router-core/src/face.rs` | S4 | |
 | `crates/wz-router-core/src/face_io.rs` | S4 | |
 | `crates/wz-router-core/src/future_interest.rs` | S4 | |
