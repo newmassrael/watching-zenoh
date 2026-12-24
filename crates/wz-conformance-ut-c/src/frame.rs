@@ -22,7 +22,7 @@ impl Frames {
         Self::default()
     }
 
-    /// The next whole frame, its length taken off; none when the stream has no more for now (a
+    /// The next whole frame, its length taken off; none when the stream has no more to read (a
     /// read that would block or timed out), the bytes read so far kept for the next call. A
     /// stream that ends, or a length past [`MESSAGE_LIMIT`], is an error.
     pub fn next(&mut self, stream: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
