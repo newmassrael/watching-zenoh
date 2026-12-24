@@ -23,21 +23,33 @@ fn lend_links(links: &mut impl CoopLinks, records: crate::arena::LinkSource) {
     links.lend_cells(cells);
 }
 
-/// The layout of the block an open takes for its session's image with an arena of `reserved` bytes
-/// after its rows, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function of
-/// the engine's types and the region's bytes, so a build that lays its images out when it is
-/// compiled sizes each block by the very layout the open asks for.
+/// The layout of the block an open under `limits` takes for its session's image whose plan sums to
+/// `reserved` bytes, as [`lend_session`] takes it (`crate::image::take_with_arena`): one function
+/// of the engine's types, the region's bytes and the keys' ([`past_arena`]), so a build that lays
+/// its images out when it is compiled sizes each block by the very layout the open asks for.
 pub(in crate::engine) const fn image_block_layout<
     L: CoopLinks + 'static,
     C: ClockSource + Clone + 'static,
     Abi: EngineCallbacks,
 >(
     reserved: usize,
+    limits: &SessionLimits,
 ) -> Option<core::alloc::Layout> {
+    let Some(past) = past_arena::<Abi>(limits) else {
+        return None;
+    };
     crate::image::block_layout::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
-        app_row_bytes::<Abi>(),
-        reserved,
+        past, reserved,
     )
+}
+
+/// The bytes an open under `limits` takes past its arena: the application's rows and right past them
+/// the blocks of the session's keys, which no plan counts. `None` past the address space.
+const fn past_arena<Abi: EngineCallbacks>(limits: &SessionLimits) -> Option<usize> {
+    match wz_session_core::bounded::Arena::span(limits.key_arena_bytes()) {
+        Some(keys) => AfterArena::<Abi>::BYTES.checked_add(keys),
+        None => None,
+    }
 }
 
 /// Judge, before the open takes anything, that the span its plan laid out for the faces' table
@@ -126,6 +138,7 @@ pub(in crate::engine) fn lend_session<
     #[cfg(not(feature = "app-transport"))]
     let reserved = plan.reserved_bytes();
     let reserved = reserved.ok_or(ArenaRefused::TooLarge)?;
+    let past = past_arena::<Abi>(limits).ok_or(ArenaRefused::TooLarge)?;
     // The texts of the endpoints, counted against the rows the plan counts for each role before the
     // open takes anything, and the first text the judgement before the open's frame refused, each
     // answered in the order the open writes them, with nothing to give back.
@@ -147,19 +160,19 @@ pub(in crate::engine) fn lend_session<
     let late = rows_kept < RegistryRegion::<FaceRec<C, L, Abi>, Abi>::LATE_ROOM;
     // The session's image, the one block the open takes, zeroed: its state (the region the build
     // lays out, which holds the registry and the key space's state), the place its engine is written in,
-    // the rows its application's half's description sizes after it and the arena of what the open
-    // sizes at run time after them. The state's owner, the engine's claim and the arena each hold a
-    // count of the block, so a refusal below gives it back once its last holder of them lets go,
-    // whichever order they go in.
+    // the arena of what the open sizes at run time after it and last the rows its application's half's
+    // description sizes and the keys' blocks, as the open writes none of them. The state's owner, the engine's
+    // claim and the arena each hold a count of the block, so a refusal below gives it back once its
+    // last holder of them lets go, whichever order they go in.
     let (
         Taken {
             state,
             engine: claim,
         },
-        app_rows,
+        after_arena,
         tail,
     ) = crate::image::take_with_arena::<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>(
-        app_row_bytes::<Abi>(),
+        past,
         reserved,
         #[cfg(wz_rows_late)]
         late,
@@ -306,25 +319,22 @@ pub(in crate::engine) fn lend_session<
     let claim_room = unsafe {
         direct::ClaimRoom::<L, C, Abi>::laid(&laid, plan.places().claims_at(), plan.face_sets())
     };
+    // The application's rows, and the keys' blocks from where they end.
+    // SAFETY: the image was taken with the rows' bytes and the keys' after its arena, on a span's
+    // alignment, so both lie in the block.
+    let (app_rows, key_blocks) = unsafe {
+        let rows = AfterArena::<Abi>::rows_in(after_arena);
+        (rows, rows.add(app_row_bytes::<Abi>()))
+    };
     // SAFETY: the block is a zeroed state (`StateLayout`) this open alone reaches; it neither moves
     // nor goes back before the registry and every key of it are let go of, being held after them
     // by what this hands back and then by the session's state; the application's half's rows are
-    // the image's, after its head, of the bytes its description lays out, which stand as long; the
-    // keys' blocks are the span the plan laid out for them (`ArenaPlan::lay_keys`), of the
-    // arena the image holds, which stands as long.
-    let keys = unsafe {
-        StateLayout::place(
-            state.as_ptr(),
-            limits,
-            app_rows,
-            laid.span(
-                plan.keys_at(limits.key_arena_bytes()),
-                limits.key_arena_bytes(),
-            ),
-        )
-    };
+    // the image's, after its arena, of the bytes its description lays out, which stand as long; the
+    // keys' blocks are the bytes the limits count for them (`past_arena`), past the rows in the
+    // same block.
+    let keys = unsafe { StateLayout::place(state.as_ptr(), limits, app_rows, key_blocks) };
     // Where the memory commits its pages in parts, the rows are committed here, before any table
-    // adds one: every page before and after them was as the block was taken.
+    // adds one, and what lies past them: every page before them was as the block was taken.
     #[cfg(wz_rows_late)]
     if let Some((block, account)) = state.late() {
         let rows_at = (app_rows.as_ptr() as usize).wrapping_sub(block.as_ptr() as usize);
@@ -334,7 +344,7 @@ pub(in crate::engine) fn lend_session<
             RegistryRegion::commit_rows(
                 StateRegion::registry_at(state.as_ptr()),
                 (block, account),
-                rows_at,
+                (rows_at, state.block_bytes()),
                 rows_kept,
             )
         };
@@ -398,13 +408,13 @@ pub(in crate::engine) fn lend_session<
     // a face first takes the place.
     #[cfg(wz_face_spans)]
     let sets = {
-        let (pools_at, pools_bytes) = plan.session().pools_at();
         wz_session_core::peer_tables::lay_peer_pools(
             &laid,
-            pools_at,
-            pools_bytes,
+            plan.session().directory_at(),
+            plan.session().pools_at(),
             keys,
             plan.peers().pools,
+            crate::arena::ROWS_BESIDE,
         );
         registry::Sets::laid(
             &laid,
@@ -525,6 +535,7 @@ pub(in crate::engine) fn lend_session<
             addr_of_mut!((*engine_at).memory),
             state.block_bytes(),
             plan,
+            limits.key_arena_bytes(),
             #[cfg(feature = "app-transport")]
             per_link.is_some(),
             #[cfg(wz_rows_late)]
@@ -610,8 +621,8 @@ mod tests {
     #[test]
     fn a_faces_table_past_its_planned_span_is_refused_before_the_take() {
         let mut plan = ArenaPlan::vacant();
-        plan.lay_face_rows(64);
         let sets = plan.peers().sets();
+        plan.lay_face_rows(sets, 64);
         assert!(sets > 0, "CONTROL: the plan counts a set");
         assert_eq!(plan.session().face_rows_at().1, 64 * sets);
         assert_eq!(admit_face_rows(&plan, 64), Ok(()));
