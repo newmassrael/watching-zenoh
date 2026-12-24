@@ -8,13 +8,16 @@
 //!
 //! A row states the struct's size in this build, the least `struct_size` a program may declare
 //! for a struct it sizes (`crate::sized_in`), and the struct's bytes at their defaults as far as
-//! the last field whose default is a value of its own ([`image!`]). The compiler composes those
+//! the last field whose default is a value of its own ([`defaults!`]). The compiler composes those
 //! bytes from the fields each struct sets, each where it lies ([`preset!`]), so a `false`, a `0`
 //! and a null are zero bytes and every other default, a named level or a count of one, is the
 //! preset's. The writer copies the image once and zeroes the rest of the struct: what a default
 //! holds is known when the crate is compiled, and a call pays one copy for it whatever the row
-//! sets. A default is then data: no door holds a writer of its own, and in the pico ABI `scripts/lib/pico_option_field_reader_gate.py` refuses an `*_options_default`
-//! door whose body writes a field itself or hands its struct to anything but this writer.
+//! sets. A default is then data, and data of no address: the row's three lengths and its bytes lie
+//! in one constant, so a shared library reads it where it is mapped and the loader writes nothing
+//! for it. No door holds a writer of its own, and in the pico ABI
+//! `scripts/lib/pico_option_field_reader_gate.py` refuses an `*_options_default` door whose body
+//! writes a field itself or hands its struct to anything but this writer.
 
 use core::ffi::c_void;
 use core::mem::size_of;
@@ -89,7 +92,7 @@ const fn reach(offset: usize, set: &[Preset]) -> usize {
     end
 }
 
-/// The length of the image [`image!`] composes of `within` and `set`: one past the last byte any
+/// The length of the image [`defaults!`] composes of `within` and `set`: one past the last byte any
 /// of them lays.
 pub(crate) const fn extent(within: &[(usize, &[Preset])], set: &[Preset]) -> usize {
     let mut end = reach(0, set);
@@ -123,7 +126,7 @@ const fn lay_set<const N: usize>(image: &mut [u8; N], offset: usize, set: &[Pres
     }
 }
 
-/// The `N` bytes [`image!`] composes: zero, each set of `within` laid at its offset, then `set`
+/// The `N` bytes [`defaults!`] composes: zero, each set of `within` laid at its offset, then `set`
 /// laid over them.
 pub(crate) const fn lay<const N: usize>(within: &[(usize, &[Preset])], set: &[Preset]) -> [u8; N] {
     let mut image = [0; N];
@@ -136,50 +139,116 @@ pub(crate) const fn lay<const N: usize>(within: &[(usize, &[Preset])], set: &[Pr
     image
 }
 
-/// The bytes of an options struct's defaults for its row ([`Defaults::of`]), composed when the
-/// crate is compiled: zero, the set of each struct it embeds laid at that struct's offset
+/// The row of the options struct `$options` ([`Defaults`]), its bytes composed when the crate is
+/// compiled: zero, the set of each struct it embeds laid at that struct's offset
 /// (`within [(offset, SET), ..]`), then its own set over them, as far as the last byte any of them
 /// lays. An embedded struct is so defaulted as its own door writes it, and the outer struct states
-/// what it holds otherwise over that.
-macro_rules! image {
-    (within [$($within:expr),* $(,)?], $set:expr) => {{
+/// what it holds otherwise over that. `sized` before the struct's name says the program sizes it.
+macro_rules! defaults {
+    (@lay $of:ident $options:ty, within [$($within:expr),* $(,)?], $set:expr) => {{
         const WITHIN: &[(usize, &[$crate::option_defaults::Preset])] = &[$($within),*];
         const SET: &[$crate::option_defaults::Preset] = $set;
-        const IMAGE: [u8; $crate::option_defaults::extent(WITHIN, SET)] =
-            $crate::option_defaults::lay(WITHIN, SET);
-        &IMAGE
+        static LAID: $crate::option_defaults::Laid<
+            { $crate::option_defaults::extent(WITHIN, SET) },
+        > = $crate::option_defaults::Laid::$of::<$options>($crate::option_defaults::lay(
+            WITHIN, SET,
+        ));
+        $crate::option_defaults::Defaults::laid(&LAID)
     }};
-    ($set:expr) => {
-        $crate::option_defaults::image!(within [], $set)
+    (@lay $of:ident $options:ty, $set:expr) => {
+        $crate::option_defaults::defaults!(@lay $of $options, within [], $set)
+    };
+    (@lay $of:ident $options:ty) => {
+        $crate::option_defaults::defaults!(@lay $of $options, within [], &[])
+    };
+    (sized $options:ty $(, $($image:tt)+)?) => {
+        $crate::option_defaults::defaults!(@lay sized $options $(, $($image)+)?)
+    };
+    ($options:ty $(, $($image:tt)+)?) => {
+        $crate::option_defaults::defaults!(@lay of $options $(, $($image)+)?)
     };
 }
 
-pub(crate) use image;
+pub(crate) use defaults;
 
-/// What the `*_default` door of one options struct writes ([`write_defaults`]).
-pub(crate) struct Defaults {
+/// A row as it lies in the image: its lengths, then its bytes, and no address.
+#[repr(C)]
+pub(crate) struct Laid<const N: usize> {
     /// The struct's size in this build.
-    pub(crate) size: usize,
+    pub(crate) size: u16,
     /// For a struct the program sizes, the least `struct_size` it may declare: the defaults then go
     /// no further than the size it declares and keep that size, and a struct declared shorter is
-    /// written nothing. None for pico's structs, which this build's header sizes.
-    pub(crate) base: Option<usize>,
-    /// The struct's bytes at their defaults as far as the last byte a default lays ([`image!`]);
-    /// every byte past them is zero.
-    pub(crate) image: &'static [u8],
+    /// written nothing. Zero for pico's structs, which this build's header sizes.
+    pub(crate) base: u16,
+    /// The length of `image`, which a reader of the row by its head alone does not know.
+    pub(crate) len: u16,
+    /// The struct's bytes at their defaults as far as the last byte a default lays; every byte past
+    /// them is zero.
+    pub(crate) image: [u8; N],
 }
 
-impl Defaults {
+impl<const N: usize> Laid<N> {
     /// The defaults of a struct of type `T`: `image`, and zero past it.
-    pub(crate) const fn of<T>(image: &'static [u8]) -> Self {
-        assert!(
-            image.len() <= size_of::<T>(),
-            "a default lies within its struct"
-        );
+    pub(crate) const fn of<T>(image: [u8; N]) -> Self {
+        assert!(N <= size_of::<T>(), "a default lies within its struct");
         Self {
-            size: size_of::<T>(),
-            base: None,
+            size: length(size_of::<T>()),
+            base: 0,
+            len: length(N),
             image,
+        }
+    }
+}
+
+/// `bytes` as a row holds a length.
+pub(crate) const fn length(bytes: usize) -> u16 {
+    assert!(
+        bytes <= u16::MAX as usize,
+        "an options struct is shorter than 64 KiB"
+    );
+    bytes as u16
+}
+
+/// What the `*_default` door of one options struct writes ([`write_defaults`]): the place of its
+/// row, made by [`defaults!`], whatever the length of its bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Defaults(*const Laid<0>);
+
+impl Defaults {
+    /// The row at `laid`. The pointer is made of the whole row, so it reaches the row's bytes.
+    pub(crate) const fn laid<const N: usize>(laid: &'static Laid<N>) -> Self {
+        Self(ptr::from_ref(laid).cast())
+    }
+
+    /// The row's lengths.
+    const fn lengths(self) -> &'static Laid<0> {
+        // SAFETY: `laid` alone makes the pointer, of a static row, whose lengths lie first
+        // (`repr(C)`) whatever its `N`.
+        unsafe { &*self.0 }
+    }
+
+    /// The struct's size in this build.
+    pub(crate) const fn size(self) -> usize {
+        self.lengths().size as usize
+    }
+
+    /// The least `struct_size` of a struct the program sizes, none for one this build sizes.
+    pub(crate) const fn base(self) -> Option<usize> {
+        match self.lengths().base {
+            0 => None,
+            base => Some(base as usize),
+        }
+    }
+
+    /// The struct's bytes as far as its last default.
+    pub(crate) const fn image(self) -> &'static [u8] {
+        // SAFETY: `laid` made the pointer of a static `Laid<N>` whole, whose `len` is `N`; its
+        // image lies at the same offset for every `N`, being bytes.
+        unsafe {
+            core::slice::from_raw_parts(
+                ptr::addr_of!((*self.0).image).cast(),
+                self.lengths().len as usize,
+            )
         }
     }
 }
@@ -194,15 +263,15 @@ impl Defaults {
 /// `options` is null or points at a struct of the type `row` was written for, writable for the
 /// row's size or, for a struct the program sizes, for its `struct_size`. No alignment is assumed.
 #[inline(never)]
-pub(crate) unsafe fn write_defaults(options: *mut c_void, row: &'static Defaults) {
+pub(crate) unsafe fn write_defaults(options: *mut c_void, row: Defaults) {
     #[cfg(test)]
     rows::wrote(row);
     if options.is_null() {
         return;
     }
     let at = options.cast::<u8>();
-    let (span, declared) = match row.base {
-        None => (row.size, None),
+    let (span, declared) = match row.base() {
+        None => (row.size(), None),
         Some(base) => {
             // SAFETY: the caller's: `struct_size` is the first word, read alone since the struct
             // may be shorter than this build's.
@@ -210,16 +279,17 @@ pub(crate) unsafe fn write_defaults(options: *mut c_void, row: &'static Defaults
             if declared < base {
                 return;
             }
-            (declared.min(row.size), Some(declared))
+            (declared.min(row.size()), Some(declared))
         }
     };
     // A struct grows only at its end, so a program's ends where a field of this build's does, and
     // the image cut at its size lays no field in part.
-    let laid = row.image.len().min(span);
+    let image = row.image();
+    let laid = image.len().min(span);
     // SAFETY: `span` bytes are writable at `at` (the caller's), and the image is read no further
     // than its length.
     unsafe {
-        ptr::copy_nonoverlapping(row.image.as_ptr(), at, laid);
+        ptr::copy_nonoverlapping(image.as_ptr(), at, laid);
         ptr::write_bytes(at.add(laid), 0, span.saturating_sub(laid));
         if let Some(declared) = declared {
             at.cast::<usize>().write_unaligned(declared);
@@ -231,26 +301,19 @@ pub(crate) unsafe fn write_defaults(options: *mut c_void, row: &'static Defaults
 /// the program sizes declaring that size), once the test has seen the door hand the one writer
 /// `row` and write nothing past the struct. In test builds alone.
 #[cfg(test)]
-pub(crate) fn defaulted(
-    row: &'static Defaults,
-    door: impl FnOnce(*mut c_void),
-) -> std::vec::Vec<u8> {
+pub(crate) fn defaulted(row: Defaults, door: impl FnOnce(*mut c_void)) -> std::vec::Vec<u8> {
     let past = 16;
-    let mut bytes = std::vec![0xAAu8; row.size + past];
-    if row.base.is_some() {
-        bytes[..size_of::<usize>()].copy_from_slice(&row.size.to_ne_bytes());
+    let mut bytes = std::vec![0xAAu8; row.size() + past];
+    if row.base().is_some() {
+        bytes[..size_of::<usize>()].copy_from_slice(&row.size().to_ne_bytes());
     }
     door(bytes.as_mut_ptr().cast());
-    assert_eq!(
-        rows::last(),
-        ptr::from_ref(row),
-        "the door writes by its own row"
-    );
+    assert_eq!(rows::last(), Some(row), "the door writes by its own row");
     assert!(
-        bytes[row.size..].iter().all(|byte| *byte == 0xAA),
+        bytes[row.size()..].iter().all(|byte| *byte == 0xAA),
         "the door writes no further than its struct"
     );
-    bytes.truncate(row.size);
+    bytes.truncate(row.size());
     bytes
 }
 
@@ -262,15 +325,15 @@ pub(crate) mod rows {
     use core::cell::Cell;
 
     std::thread_local! {
-        static LAST: Cell<*const Defaults> = const { Cell::new(core::ptr::null()) };
+        static LAST: Cell<Option<Defaults>> = const { Cell::new(None) };
     }
 
-    pub(super) fn wrote(row: &'static Defaults) {
-        LAST.with(|last| last.set(row));
+    pub(super) fn wrote(row: Defaults) {
+        LAST.with(|last| last.set(Some(row)));
     }
 
-    /// The row a default was last written by, null before any.
-    pub(crate) fn last() -> *const Defaults {
+    /// The row a default was last written by, none before any.
+    pub(crate) fn last() -> Option<Defaults> {
         LAST.with(Cell::get)
     }
 }
@@ -304,27 +367,32 @@ mod tests {
         preset!(Plain, period: u64 = 0x0102_0304_0506_0708),
     ];
 
-    static PLAIN: Defaults = Defaults::of::<Plain>(image!(PLAIN_SET));
+    const PLAIN: Defaults = defaults!(Plain, PLAIN_SET);
 
-    static ON_ALONE: Defaults = Defaults::of::<Plain>(image!(&[preset!(Plain, on: bool = true)]));
+    const ON_ALONE: Defaults = defaults!(Plain, &[preset!(Plain, on: bool = true)]);
 
-    static ZEROES: Defaults = Defaults::of::<Plain>(&[]);
+    const ZEROES: Defaults = defaults!(Plain);
 
-    static GROWN: Defaults = Defaults {
-        base: Some(size_of::<usize>()),
-        ..Defaults::of::<Grown>(image!(&[
+    const GROWN: Defaults = {
+        const SET: &[Preset] = &[
             preset!(Grown, level: u8 = 7),
             preset!(Grown, depth: u32 = 1),
-        ]))
+        ];
+        static LAID: Laid<{ extent(&[], SET) }> = Laid {
+            base: length(size_of::<usize>()),
+            ..Laid::of::<Grown>(lay(&[], SET))
+        };
+        Defaults::laid(&LAID)
     };
 
-    static OUTER: Defaults = Defaults::of::<Outer>(image!(
+    const OUTER: Defaults = defaults!(
+        Outer,
         within[(core::mem::offset_of!(Outer, inner), PLAIN_SET)],
         &[
             preset!(Outer, inner.on: bool = false),
             preset!(Outer, flag: bool = true),
         ]
-    ));
+    );
 
     fn plain_of(bytes: &[u8]) -> Plain {
         // SAFETY: `bytes` holds a `Plain`'s bytes, each field written.
@@ -336,18 +404,14 @@ mod tests {
     #[test]
     fn a_row_zeroes_the_struct_and_lays_its_fields() {
         // SAFETY: the door hands the writer a buffer of the row's size and more.
-        let bytes = defaulted(&PLAIN, |at| unsafe { write_defaults(at, &PLAIN) });
+        let bytes = defaulted(PLAIN, |at| unsafe { write_defaults(at, PLAIN) });
         let plain = plain_of(&bytes);
         assert!(plain.on);
         assert_eq!(plain.count, 0, "a field the row does not set is zero");
         assert_eq!(plain.period, 0x0102_0304_0506_0708);
         // SAFETY: NULL is let be.
-        unsafe { write_defaults(core::ptr::null_mut(), &PLAIN) };
-        assert_eq!(
-            rows::last(),
-            ptr::from_ref(&PLAIN),
-            "NULL options are the row's too"
-        );
+        unsafe { write_defaults(core::ptr::null_mut(), PLAIN) };
+        assert_eq!(rows::last(), Some(PLAIN), "NULL options are the row's too");
     }
 
     /// A row's image runs to its last default, and every byte of the struct past it, padding too,
@@ -356,20 +420,32 @@ mod tests {
     #[test]
     fn an_image_runs_to_its_last_default_and_the_bytes_past_it_are_zeroed() {
         assert_eq!(
-            PLAIN.image.len(),
+            PLAIN.image().len(),
             core::mem::offset_of!(Plain, period) + size_of::<u64>()
         );
-        assert_eq!(ON_ALONE.image, [1]);
-        assert!(ZEROES.image.is_empty());
-        for row in [&ON_ALONE, &ZEROES] {
+        assert_eq!(ON_ALONE.image(), [1]);
+        assert!(ZEROES.image().is_empty());
+        for row in [ON_ALONE, ZEROES] {
             // SAFETY: the door hands the writer a buffer of the row's size and more.
             let bytes = defaulted(row, |at| unsafe { write_defaults(at, row) });
             assert!(
-                bytes[row.image.len()..].iter().all(|byte| *byte == 0),
+                bytes[row.image().len()..].iter().all(|byte| *byte == 0),
                 "every byte past the image is zero"
             );
-            assert_eq!(plain_of(&bytes).on, ptr::eq(row, &ON_ALONE));
+            assert_eq!(plain_of(&bytes).on, row == ON_ALONE);
         }
+    }
+
+    /// A row holds its lengths and its bytes side by side and nothing else. Turned red by a row that
+    /// holds an address, or by a reader that takes a length from another row's place.
+    #[test]
+    fn a_row_is_its_three_lengths_and_its_bytes() {
+        assert_eq!(size_of::<Laid<0>>(), 6);
+        assert_eq!(size_of::<Laid<10>>(), 16);
+        assert_eq!((PLAIN.size(), PLAIN.base()), (size_of::<Plain>(), None));
+        assert_eq!(GROWN.size(), size_of::<Grown>());
+        assert_eq!(GROWN.base(), Some(size_of::<usize>()));
+        assert_ne!(ON_ALONE, ZEROES, "each row has a place of its own");
     }
 
     /// An embedded struct is defaulted by its own set, and the outer row states over it. Turned
@@ -377,7 +453,7 @@ mod tests {
     #[test]
     fn an_embedded_struct_takes_its_own_set_under_the_outer_one() {
         // SAFETY: the door hands the writer a buffer of the row's size and more.
-        let bytes = defaulted(&OUTER, |at| unsafe { write_defaults(at, &OUTER) });
+        let bytes = defaulted(OUTER, |at| unsafe { write_defaults(at, OUTER) });
         let inner = plain_of(&bytes);
         assert!(!inner.on, "the outer struct's statement wins");
         assert_eq!(
@@ -394,7 +470,7 @@ mod tests {
         let word = size_of::<usize>();
         let depth_at = core::mem::offset_of!(Grown, depth);
         // SAFETY: the door hands the writer a buffer of the row's size and more.
-        let whole = defaulted(&GROWN, |at| unsafe { write_defaults(at, &GROWN) });
+        let whole = defaulted(GROWN, |at| unsafe { write_defaults(at, GROWN) });
         assert_eq!(
             whole[..word],
             size_of::<Grown>().to_ne_bytes(),
@@ -407,7 +483,7 @@ mod tests {
             let mut bytes = std::vec![0xAAu8; size_of::<Grown>()];
             bytes[..word].copy_from_slice(&declared.to_ne_bytes());
             // SAFETY: the buffer holds the whole struct, more than it declares.
-            unsafe { write_defaults(bytes.as_mut_ptr().cast(), &GROWN) };
+            unsafe { write_defaults(bytes.as_mut_ptr().cast(), GROWN) };
             assert_eq!(
                 bytes[..word],
                 declared.to_ne_bytes(),

@@ -17,6 +17,8 @@
 /// its field and writes it there, in a function of its own (`name => |field| write(field)`), so
 /// that what it holds while it does is released before the next field is made. Two values made
 /// in one function were two slots of its frame, however the statements were cut.
+#[doc(hidden)]
+#[macro_export]
 macro_rules! write_fields {
     (
         $at:expr, $ty:ident {

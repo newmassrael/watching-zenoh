@@ -1,0 +1,13 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1s :: wz-runtime-tokio-multicast-tests|src/lib.rs|tests::multicast_dispatch_event_fires_declared_subscriber" = ""
+"C1s :: wz-runtime-tokio-multicast-tests|src/lib.rs|tests::multicast_send_network_message_routes_push_to_channel" = ""
+"C1s :: wz-runtime-tokio-multicast-tests|src/lib.rs|tests::multicast_session_publish_enqueues_one_put_push" = ""
+"C1s :: wz-runtime-tokio-multicast-tests|src/lib.rs|tests::multicast_session_publish_loops_back_to_declared_subscriber" = ""
+"C1s test-runtime-tokio-multicast-tests :: wz-runtime-tokio-multicast-tests|src/lib.rs|tests::multicast_dispatch_event_fires_declared_subscriber" = ""
+"C1s test-runtime-tokio-multicast-tests :: wz-runtime-tokio-multicast-tests|src/lib.rs|tests::multicast_send_network_message_routes_push_to_channel" = ""
+"C1s test-runtime-tokio-multicast-tests :: wz-runtime-tokio-multicast-tests|src/lib.rs|tests::multicast_session_publish_enqueues_one_put_push" = ""
+"C1s test-runtime-tokio-multicast-tests :: wz-runtime-tokio-multicast-tests|src/lib.rs|tests::multicast_session_publish_loops_back_to_declared_subscriber" = ""

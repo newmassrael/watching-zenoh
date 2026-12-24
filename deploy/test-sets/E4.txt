@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"E4 peer-reject-without-feature :: wz-integration-tests|tests/it/main.rs|files::wz_peer_reject_without_feature::wz_peer_without_feature_rejects_with_exit_2" = ""
+"E4 router-reject-without-feature :: wz-integration-tests|tests/it/main.rs|files::wz_router_reject_without_feature::wz_router_without_feature_rejects_with_exit_2" = ""

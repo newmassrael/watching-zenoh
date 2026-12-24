@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! A multicast group of the simulated world: the joiner that joins a session's group over the
+//! world's datagram sockets, and the session it is given to. A member has the two sockets a host
+//! gives one: a receiver on the group's port of its host, which the world's network hands each
+//! datagram another host sends the group, and a sender on a port of its own, whose address a
+//! member is known by. The session's links are otherwise the engine's own over the world's sockets,
+//! so one session holds a face of a port it listens on beside its group, and its reads wait on both
+//! as they do on a host.
+
+use std::net::{IpAddr, SocketAddr};
+
+use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+use wz_runtime_coop::group_transport::{
+    GroupBuffer, GroupHalves, GroupJoiner, GroupOptions, GroupReceive, GroupSocket, GroupTransport,
+    JoinedGroup, OverGroup, RxBytes, SplitGroup,
+};
+use wz_runtime_coop::ip_stack::IpLinks;
+use wz_runtime_coop::session_drive::WaitOn;
+use wz_runtime_coop::stream_link::NoDial;
+use wz_runtime_coop::udp_link::DatagramSocket;
+use wz_session_core::group_locator::GroupLocator;
+use wz_session_core::transport_refusal::LinkOpenError;
+use wz_session_core::WhatAmI;
+
+use super::sim::{SeededEntropy, SetClock, Sim, SimTcpDial, SimUdpSocket};
+use super::{client_config, config_zid};
+use crate::{CoopConfig, EngineHold, Session};
+
+/// The group every member of the world joins.
+const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
+
+/// The half that sends to the group.
+pub(super) struct Sender {
+    socket: SimUdpSocket,
+    group: SocketAddr,
+}
+
+impl GroupTransport for Sender {
+    fn open(&mut self) -> bool {
+        true
+    }
+
+    fn close(&mut self) {}
+
+    fn service(&self) {}
+
+    fn carrier_up(&self) -> bool {
+        true
+    }
+
+    fn send_to_group(&mut self, datagram: &[u8]) {
+        let _ = self.socket.send_to(self.group, datagram);
+    }
+
+    fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        false
+    }
+
+    fn group_addr(&self) -> Option<SocketAddr> {
+        Some(self.group)
+    }
+}
+
+impl GroupSocket<SimUdpSocket> for Sender {
+    fn open_link<O: OverGroup<SimUdpSocket>>(
+        self,
+        _holds: bool,
+        over: O,
+    ) -> Result<(), LinkOpenError> {
+        over.stack(self.socket, self.group)
+    }
+}
+
+impl SplitGroup for Sender {
+    type Receive = Receiver;
+}
+
+/// The half that receives, its socket let go of at its close.
+pub(super) struct Receiver {
+    socket: Option<SimUdpSocket>,
+    buf: Vec<u8>,
+}
+
+impl GroupReceive for Receiver {
+    fn recv_with(&mut self, f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+        let Self { socket, buf } = self;
+        let Some(Ok(Some(got))) = socket.as_ref().map(|socket| socket.try_recv(buf)) else {
+            return false;
+        };
+        f(&buf[..got.len], got.from);
+        true
+    }
+
+    fn input_wait(&self) -> Option<WaitOn> {
+        self.socket.as_ref().and_then(DatagramSocket::input_wait)
+    }
+
+    fn close(&mut self) {
+        self.socket = None;
+    }
+}
+
+/// Joins the groups of a session on `host`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct WorldGroups {
+    host: IpAddr,
+}
+
+impl<L: RxBytes> GroupJoiner<L> for WorldGroups {
+    type Transport = Sender;
+
+    fn join(
+        &self,
+        group: &GroupLocator,
+        _options: GroupOptions,
+        _rx: GroupBuffer<L>,
+        joined: &JoinedGroup<'_>,
+    ) -> Result<GroupHalves<Sender>, LinkOpenError> {
+        let group = group.udp().ok_or(LinkOpenError::Unsupported)?.group();
+        if joined.port_of(false)?.is_none() {
+            joined.keep(group.port());
+        }
+        let bound = |port| {
+            SimUdpSocket::bind(SocketAddr::new(self.host, port))
+                .map_err(|_| LinkOpenError::AddressInUse)
+        };
+        let receiver = bound(group.port())?;
+        receiver.receive_group(group);
+        Ok(GroupHalves {
+            transport: Sender {
+                socket: bound(0)?,
+                group,
+            },
+            receive: Receiver {
+                socket: Some(receiver),
+                buf: vec![0; usize::from(u16::MAX)],
+            },
+        })
+    }
+}
+
+/// The engine's own IP links over the world's sockets (`Sim::ip_links`), joining groups there.
+type MemberLinks = <<IpLinks<
+    SimUdpSocket,
+    SimTcpDial,
+    NoDial,
+    WorldGroups,
+    crate::LinkCount,
+> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<SeededEntropy>;
+
+/// The engine of a session that joins the world's group.
+pub(super) type MemberEngine = Session<MemberLinks, SetClock>;
+
+/// A peer of id `id` on `host` of `sim` that dials nothing and joins [`GROUP`], beaconing a
+/// second apart, its config tuned by `tune` before the open.
+pub(super) fn open_member(
+    sim: &Sim,
+    host: IpAddr,
+    id: u8,
+    tune: impl FnOnce(&mut crate::tests::Stated),
+) -> EngineHold<MemberEngine> {
+    let mut config = client_config()
+        .with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(id),
+            ..config
+        })
+        .joining(vec![GroupJoin {
+            endpoint: GROUP.to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 1_000,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
+        }]);
+    tune(&mut config);
+    let policy = crate::engine::resolve_policy(&config);
+    let links: MemberLinks = IpLinks::new(host, SimTcpDial::on(host))
+        .counted_by::<crate::LinkCount>()
+        .waited_by_owner()
+        .with_groups(WorldGroups { host })
+        .closed()
+        .drawing();
+    sim.open_over(links, host, config, policy, crate::OpenKeyIds::none())
+        .expect("the member joins the world's group")
+}

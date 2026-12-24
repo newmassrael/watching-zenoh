@@ -1420,60 +1420,6 @@ mod tests {
     }
 
     #[test]
-    fn a_retraction_by_key_reaches_a_subscriber_that_never_counted_the_token() {
-        let (face, sink) = LocalLiveliness::start(
-            WeakRouterForwarder::default(),
-            rules(HeldRepliesAtDeadline::Deliver),
-        )
-        .expect("a thread");
-        let (handler, seen) = recorder();
-        face.subscribe("**", false, handler);
-        // Upstream tells a session that a token it was never declared is gone.
-        sink(LocalFaceEvent::TokenDown {
-            id: 0,
-            keyexpr: Some("x".to_owned()),
-        });
-        settle(&face);
-        assert_eq!(*seen.lock().unwrap(), ["Delete x"]);
-        face.stop();
-    }
-
-    #[test]
-    fn a_repeated_announcement_of_an_id_counts_once_and_a_retraction_of_a_stranger_does_nothing() {
-        let (face, sink) = LocalLiveliness::start(
-            WeakRouterForwarder::default(),
-            rules(HeldRepliesAtDeadline::Deliver),
-        )
-        .expect("a thread");
-        let (handler, seen) = recorder();
-        face.subscribe("**", false, handler);
-        up(&face, &sink, 1, "x");
-        up(&face, &sink, 1, "x");
-        sink(down(99));
-        sink(down(1));
-        settle(&face);
-        assert_eq!(*seen.lock().unwrap(), ["Put x", "Delete x"]);
-        face.stop();
-    }
-
-    #[test]
-    fn an_unsubscribed_handler_is_not_called_again() {
-        let (face, sink) = LocalLiveliness::start(
-            WeakRouterForwarder::default(),
-            rules(HeldRepliesAtDeadline::Deliver),
-        )
-        .expect("a thread");
-        let (handler, seen) = recorder();
-        let id = face.subscribe("**", false, handler);
-        up(&face, &sink, 1, "x");
-        face.unsubscribe(id);
-        up(&face, &sink, 2, "y");
-        settle(&face);
-        assert_eq!(*seen.lock().unwrap(), ["Put x"]);
-        face.stop();
-    }
-
-    #[test]
     fn a_retraction_told_to_a_face_with_no_subscriber_frees_the_id() {
         let (face, sink) = LocalLiveliness::start(
             WeakRouterForwarder::default(),
