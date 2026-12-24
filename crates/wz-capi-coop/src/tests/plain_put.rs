@@ -133,6 +133,84 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
     });
 }
 
+/// On a session that delivers to none of its own subscribers, a write filter and a matching listener
+/// asked to count them count none, and a plain put one of them would want is held back: read by a
+/// build without `local-subscriber` and by one whose policy is off (`tests::local`).
+#[cfg(feature = "key-matching-listener")]
+pub(super) fn counts_none_of_the_sessions_own(seed: u64) {
+    let sim = Sim::new(seed);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_ip(sim.config());
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let into = told.clone();
+    engine
+        .declare_matching_listener(
+            FilterPlane::Subscribers,
+            "demo/l/x",
+            wz_capi_port::MatchingSink::shared(move |_| {
+                into.fetch_add(1, Ordering::SeqCst);
+            }),
+            true,
+        )
+        .expect("a session with rows left declares");
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/l/x",
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some("demo/l/x"),
+                aggregate: false,
+            }),
+            Locality::Any,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    sim.reads_until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+
+    engine
+        .declare_entity_on_wire(
+            "demo/l/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                wz_capi_port::SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
+            ),
+        )
+        .expect("a session with ids left declares");
+    assert_eq!(
+        told.load(Ordering::SeqCst),
+        0,
+        "a listener counting the session's own is told no match"
+    );
+    assert!(
+        engine.write_filter_active(filter),
+        "a filter counting the session's own is opened by none of them"
+    );
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        engine.put_plain_filtered(filter, b"v", &params),
+        FilteredPut::Suppressed,
+        "a plain put nothing the filter counts wants is held back"
+    );
+}
+
+/// A build without `local-subscriber`, zenoh-pico's default, counts none of the session's own
+/// subscribers where a filter or a listener asks to. Turned red by a count read off what was asked
+/// alone (`delivers_own`).
+#[cfg(all(feature = "key-matching-listener", not(feature = "local-subscriber")))]
+#[test]
+fn a_build_without_local_subscriber_counts_none_of_the_sessions_own() {
+    each_seed(counts_none_of_the_sessions_own);
+}
+
 /// A put with options of a publisher reads its write filter's word before any take: held back, it
 /// takes the session not at all and sends nothing; let through, each takes it once and is sent.
 /// A session whose `local-subscriber` policy is off, as upstream's, takes it no more to find its

@@ -1497,19 +1497,13 @@ fn a_timestamped_sample_held_for_the_history_takes_no_memory() {
 #[cfg(feature = "std")]
 #[test]
 fn a_state_lock_its_holder_panicked_in_is_taken_again() {
-    let lock = std::sync::Arc::new(StateLock::new(State::new(
-        owned_samples(|_| {}),
-        MissHandlers::default(),
-    )));
+    let lock = StateLock::new(State::new(owned_samples(|_| {}), MissHandlers::default()));
     drop(lock_state(&lock));
-    let holder = {
-        let lock = std::sync::Arc::clone(&lock);
-        std::thread::spawn(move || {
-            let _guard = lock_state(&lock);
-            panic!("the holder panics with the state locked");
-        })
-    };
-    assert!(holder.join().is_err(), "the holder panicked");
+    let holder = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        let _guard = lock_state(&lock);
+        panic!("the holder panics with the state locked");
+    }));
+    assert!(holder.is_err(), "the holder panicked");
     assert!(lock.try_lock().is_some(), "the unwind let the lock go");
     drop(lock_state(&lock));
 }

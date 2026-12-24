@@ -213,3 +213,34 @@ fn a_gets_notes_fold_once_into_what_it_owes() {
         "CONTROL: an issue no link took gives every leg back"
     );
 }
+
+/// The places a set names are narrowed where they lie: to every one the caller keeps, or to the
+/// first of them alone, and where that one is asked for and none is kept the set stands as it was.
+/// The places lie in two words. Turned red by a choice that leaves a place beside the one chosen, or
+/// by one that empties a set it chose nothing of.
+#[test]
+fn a_set_is_narrowed_to_the_places_kept_or_to_the_first_alone() {
+    let all = {
+        let mut all = OwedLegs::<2, 0>::NONE;
+        for at in [1, 5, 63, 64, 90] {
+            assert_eq!(all.owe(at, LegOwes::Final), Some(1));
+        }
+        all
+    };
+    for (first, kept, chosen, left) in [
+        (false, &[5, 64][..], false, &[5, 64][..]),
+        (false, &[], false, &[]),
+        (true, &[64, 90], true, &[64]),
+        (true, &[1], true, &[1]),
+        (true, &[], false, &[1, 5, 63, 64, 90]),
+    ] {
+        let mut set = all;
+        assert_eq!(set.narrow(first, |at| kept.contains(&at)), chosen);
+        assert!(
+            core::iter::successors(set.next_owed(0), |at| set.next_owed(at + 1))
+                .eq(left.iter().copied()),
+            "first {first}, kept {kept:?}: {:?}",
+            set.words()
+        );
+    }
+}

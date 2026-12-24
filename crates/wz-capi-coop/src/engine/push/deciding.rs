@@ -114,9 +114,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A bare put of the row's way, where no group the session joined is sent it the general
         // way, is sent from the plan while it stands, and plans the way once it is sent otherwise.
-        // A plan sends to every face, so a put whose filter sends it only to the faces whose peers
-        // declared a match (`write-filter-scope = link`) is not planned and not sent from a plan.
-        // A plan sends to every face, too, so a publisher limited to a set is not planned either.
+        // A put whose filter sends it only to the faces whose peers declared a match
+        // (`write-filter-scope = link`) is not planned and not sent from a plan: a match moves with
+        // what the peers declare. A row's plan sends to every face, so a publisher limited to a set
+        // plans only where a take keeps the put with the faces it reached (`HeldPuts::keep`), which
+        // are the set's.
         // A plan names the key by its declaration: it is kept only from a put named so
         // (`Self::keep_plan`), which every face was told (`Self::leg_of`), and forgotten as the
         // links move (`Declarations::publish_verdicts_at`), so a face not told it finds none standing.
@@ -130,7 +132,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (PutBy::Bare(..), Some(row))
                     if row.plane() == Plane::Subscribers
                         && key.matching.is_none()
-                        && link_sets::states_no_set(row.links())
+                        && (cfg!(wz_prepared_puts) || link_sets::states_no_set(row.links()))
                         && key.ungated() =>
                 {
                     #[cfg(feature = "group")]

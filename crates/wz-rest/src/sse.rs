@@ -41,7 +41,7 @@ const CHANNEL_CAP: usize = 1024;
 
 /// The SSE response head: `200`, `text/event-stream`, no `Content-Length` (the
 /// body is open-ended, delimited by connection close), CORS.
-const SSE_HEADERS: &[u8] = b"HTTP/1.1 200 OK\r\n\
+pub(crate) const SSE_HEADERS: &[u8] = b"HTTP/1.1 200 OK\r\n\
 Content-Type: text/event-stream\r\n\
 Cache-Control: no-cache\r\n\
 Access-Control-Allow-Origin: *\r\n\

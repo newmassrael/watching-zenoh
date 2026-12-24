@@ -45,8 +45,8 @@ each closing and reopening.
           "since":   "YYYY-MM-DD",    the day the row was written
           "note":    "..."            optional
           "owner":   "..."            optional: who repays it (a lane, a session)
-          "source":  "hosted"         optional: "hosted", "postsubmit" or "land" (a form compiled
-                                      right after its landing, `red_life.py --forms`), who
+          "source":  "hosted"         optional: "hosted", "postsubmit" or "land" (a form of main
+                                      the tier compiled, `postsubmit_forms.py`), who
                                       judged it red
           "evidence": {               optional: where it was seen red first
             "run": 123, "job": "...", "unit": "<hosted unit id>", "line": "<first failing line>",

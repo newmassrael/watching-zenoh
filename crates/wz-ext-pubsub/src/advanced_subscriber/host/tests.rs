@@ -7,9 +7,11 @@
 //! host does with it: the entities and the order they are declared and retracted in, the get each
 //! trigger issues, what ends a get, and what a teardown stops.
 
+use std::convert::Infallible;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Barrier, Mutex, Weak};
+use std::sync::{Arc, Barrier, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::TokenRef;
@@ -114,9 +116,26 @@ struct GetRecord {
     /// The node the get was addressed to and where it was asked.
     #[cfg(feature = "link-history-gate")]
     addressed: (Option<SessionZid>, Locality),
-    legs: Vec<Arc<Mutex<Option<Arc<ReplyCallback>>>>>,
+    legs: Vec<Arc<Mutex<Option<Arc<GetCallback>>>>>,
     owner: Option<wz_capi_port::GetsOwner>,
-    callback: Weak<ReplyCallback>,
+    callback: Weak<GetCallback>,
+    /// Hangs up once the callback was let go of.
+    over: Arc<Mutex<mpsc::Receiver<Infallible>>>,
+}
+
+/// The one callback of a get: let go of in its fields' order, the callback, then the end of a line
+/// nothing is sent on, whose hanging up tells a waiting cancellation that the callback is gone.
+struct GetCallback {
+    callback: ReplyCallback,
+    _line: mpsc::Sender<Infallible>,
+}
+
+impl Deref for GetCallback {
+    type Target = ReplyCallback;
+
+    fn deref(&self) -> &ReplyCallback {
+        &self.callback
+    }
 }
 
 /// A get's callback as the script holds it for a column that owns the get: let go of in its fields'
@@ -166,6 +185,8 @@ pub(crate) struct Script {
     /// The columns attached, by the row's word: walked under the column's own lock, as an engine
     /// walks them.
     columns: Mutex<Vec<(u64, Arc<ScriptColumn>)>>,
+    /// Told as a column leaves `columns`.
+    column_gone: Condvar,
     /// The columns' places whose walks a thread makes now, by that thread, read
     /// apart from `columns`, whose entry the row's retraction takes out while a walk holds it.
     walking: Mutex<Vec<(usize, std::thread::ThreadId)>>,
@@ -322,7 +343,7 @@ impl Script {
     }
 
     /// A share of the callback of leg `leg` of get `get`, as a call of it that runs holds one.
-    fn calling(&self, get: usize, leg: usize) -> Arc<ReplyCallback> {
+    fn calling(&self, get: usize, leg: usize) -> Arc<GetCallback> {
         let slot = Arc::clone(&self.gets.lock().unwrap()[get].legs[leg]);
         let callback = slot.lock().unwrap().clone();
         callback.expect("the leg stands")
@@ -577,6 +598,7 @@ impl wz_capi_port::SessionApi for Script {
                 .position(|(bits, _)| *bits == row.bits())
                 .map(|at| columns.swap_remove(at))
         };
+        self.column_gone.notify_all();
         drop(column);
         let id = row.as_id();
         let token = self.tokens.lock().unwrap().iter().any(|t| Some(*t) == id);
@@ -705,7 +727,11 @@ impl wz_capi_port::SessionApi for Script {
             None => callback,
         };
         // The get's callback goes with its last share: a get of no leg is over as this returns.
-        let callback = Arc::new(callback);
+        let (line, over) = mpsc::channel();
+        let callback = Arc::new(GetCallback {
+            callback,
+            _line: line,
+        });
         let kept = Arc::downgrade(&callback);
         let mut legs = Vec::new();
         for _ in 0..*self.legs.lock().unwrap() {
@@ -727,6 +753,7 @@ impl wz_capi_port::SessionApi for Script {
             legs,
             owner,
             callback: kept,
+            over: Arc::new(Mutex::new(over)),
         });
         Ok(count)
     }
@@ -740,7 +767,7 @@ impl wz_capi_port::SessionApi for Script {
         });
         let wait = wait && !held_here;
         self.cancels.lock().unwrap().push(wait);
-        let (forgotten, ending): (Vec<Arc<ReplyCallback>>, Vec<Weak<ReplyCallback>>) = {
+        let (forgotten, ending): (Vec<Arc<GetCallback>>, Vec<_>) = {
             let gets = self.gets.lock().unwrap();
             let of_owner: Vec<&GetRecord> =
                 gets.iter().filter(|get| get.owner == Some(owner)).collect();
@@ -750,15 +777,15 @@ impl wz_capi_port::SessionApi for Script {
                     .flat_map(|get| get.legs.iter())
                     .filter_map(|slot| slot.lock().unwrap().take())
                     .collect(),
-                of_owner
-                    .iter()
-                    .map(|get| Weak::clone(&get.callback))
-                    .collect(),
+                of_owner.iter().map(|get| Arc::clone(&get.over)).collect(),
             )
         };
         drop(forgotten);
-        while wait && ending.iter().any(|callback| callback.strong_count() != 0) {
-            std::thread::sleep(Duration::from_millis(1));
+        if wait {
+            for over in ending {
+                // Nothing is ever sent, so what is received is the hanging up.
+                let _ = over.lock().unwrap().recv();
+            }
         }
     }
 
@@ -1241,9 +1268,7 @@ fn an_in_flight_recovery_get_at_the_undeclare_ends_once_and_hands_nothing_after(
 
     // The teardown waits for the call the test holds, so it runs on a thread of its own.
     let tearing_down = std::thread::spawn(move || drop(subscriber));
-    while !retracted(&script, part) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wait_until_retracted(&script, part);
     call.call(&(reply(1, 11)).record());
     assert!(!script.get_over(0), "CONTROL: the call still holds the get");
     drop(call);
@@ -1329,6 +1354,17 @@ fn retracted(script: &Script, part: Part) -> bool {
         .unwrap()
         .iter()
         .any(|(bits, _)| *bits == part.bits())
+}
+
+/// Wait until another thread's teardown has [`retracted`] `part`.
+fn wait_until_retracted(script: &Script, part: Part) {
+    let columns = script.columns.lock().unwrap();
+    let _gone = script
+        .column_gone
+        .wait_while(columns, |columns| {
+            columns.iter().any(|(bits, _)| *bits == part.bits())
+        })
+        .unwrap();
 }
 
 /// A recovering subscriber whose own sample callback undeclares it, handing it to `teardown`

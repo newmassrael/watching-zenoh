@@ -3007,7 +3007,10 @@ struct HeadPut<'a> {
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl HeadPut<'_> {
-    fn write_wire(&self, out: &mut crate::tx_buf::Layout<'_>) -> Result<(), CodecError> {
+    fn write_wire(
+        &self,
+        out: &mut crate::tx_buf::Layout<'_>,
+    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         self.head.write(out, &self.value)
     }
 }
@@ -3022,7 +3025,10 @@ struct HeadWrite<'a> {
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl HeadWrite<'_> {
-    fn write_wire(&self, out: &mut crate::tx_buf::Layout<'_>) -> Result<(), CodecError> {
+    fn write_wire(
+        &self,
+        out: &mut crate::tx_buf::Layout<'_>,
+    ) -> Result<(), sce_forge_runtime::codec::CodecError> {
         let HeadPut { head, value } = self.put;
         head.write_body(out, self.body.kind, value, &self.body.metadata(None))
     }
@@ -3575,15 +3581,6 @@ impl<R: SessionRuntime, T: TimeSource> ResponseSink for SessionLinkActions<R, T>
         qos: crate::sample::QosLevel,
     ) {
         self.send_response_final(request_id, qos);
-    }
-
-    // The holder of the answer route, a trait object, reaches the face's own hold through it.
-    fn hold_replies(&self) -> bool {
-        SessionLinkActions::hold_replies(self)
-    }
-
-    fn release_replies(&self, raised: bool) {
-        let _ = SessionLinkActions::release_replies(self, raised);
     }
 
     // The replies of a drain and the `Final` that ends them leave as one frame. The window is

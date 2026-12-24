@@ -138,56 +138,6 @@ fn view_parameters<'f>(query: &QueryView<'f>) -> Option<&'f [u8]> {
     }
 }
 
-/// What a queryable is shown of `query` read in place, each field under the
-/// gate the owned projection reads it under. The shareable forms are `None`:
-/// the bytes are the link's, lent for the call, and a queryable that keeps them
-/// copies them.
-///
-/// The attachment, the source info and the value are read off the entries the Query's view keeps of
-/// its chain, each the last of its identity, and the bytes they hand out stay in the frame: what is
-/// answered borrows the frame and nothing of `query`, so it outlives the view.
-///
-/// The timestamp stack is the Request's, read off its chain by [`RequestAsk::of`] as the owned path
-/// reads it, and shown beside these where the query is handed on.
-#[cfg(feature = "request-query")]
-fn lent_projection<'f>(query: &QueryView<'f>) -> QueryProjection<'f> {
-    #[cfg(any(
-        feature = "query-attachment",
-        all(feature = "alloc", feature = "query-value")
-    ))]
-    use crate::ext_view::ExtEntryBytes;
-    QueryProjection {
-        parameters: view_parameters(query),
-        // The view keeps this entry by its whole identity, so it is asked for its bytes alone.
-        #[cfg(feature = "query-attachment")]
-        attachment: query
-            .attachment
-            .as_option()
-            .and_then(ExtEntryBytes::plain_zbuf_in),
-        #[cfg(not(feature = "query-attachment"))]
-        attachment: None,
-        #[cfg(feature = "query-source-info")]
-        source_info: crate::sample::extract_source_info_in(query.source_info.as_option()),
-        #[cfg(not(feature = "query-source-info"))]
-        source_info: None,
-        // A build with no heap does not project a query's value (its encoding is an
-        // owned hint), nor a value or attachment held as shareable bytes.
-        #[cfg(all(feature = "alloc", feature = "query-value"))]
-        plain_value: query
-            .value
-            .as_option()
-            .and_then(ExtEntryBytes::value_parts_in),
-        #[cfg(all(feature = "alloc", not(feature = "query-value")))]
-        plain_value: None,
-        #[cfg(feature = "alloc")]
-        shared_value: None,
-        #[cfg(feature = "alloc")]
-        attachment_shared: None,
-        #[cfg(feature = "pubsub-ts-stack")]
-        ts_stack: None,
-    }
-}
-
 /// What a Request read in place asks, each part a value of its own or a range of the frame: the
 /// view it was read by may go once this is read, so what a queryable is handed under holds this and
 /// not the view. The key is held as the parts its wireexpr carries, an id and a suffix, and read
@@ -211,10 +161,20 @@ pub(crate) struct RequestAsk<'f> {
     query: Option<AskedQuery<'f>>,
 }
 
-/// The Query of a [`RequestAsk`].
+/// The Query of a [`RequestAsk`]: what a queryable is shown of it, each field under the gate the
+/// owned projection reads it under, and none of the shareable forms, whose bytes are the link's,
+/// lent for the call. Read off the entries the Query's view keeps of its chain, each the last of its
+/// identity, the bytes stay in the frame: it borrows the frame and nothing of the view, so it
+/// outlives it.
 #[cfg(feature = "request-query")]
 struct AskedQuery<'f> {
-    shown: QueryProjection<'f>,
+    parameters: Option<&'f [u8]>,
+    attachment: Option<&'f [u8]>,
+    source_info: Option<crate::sample::SourceInfo>,
+    /// None in a build with no heap, which projects no query's value (its encoding is an owned
+    /// hint).
+    #[cfg(all(feature = "alloc", feature = "query-value"))]
+    plain_value: Option<crate::encoding::ValueParts<'f>>,
     /// Whether the value is a list of slices, which the lent form does not represent.
     sliced: bool,
     /// The stack the nodes recorded on the Request, decoded off the entry its reader kept into a
@@ -233,15 +193,51 @@ impl core::fmt::Debug for RequestAsk<'_> {
 }
 
 #[cfg(feature = "request-query")]
-impl AskedQuery<'_> {
+impl<'f> AskedQuery<'f> {
+    /// The Query `query` of `request`.
+    fn of(query: &QueryView<'f>, request: &RequestView<'f>) -> Self {
+        #[cfg(any(
+            feature = "query-attachment",
+            all(feature = "alloc", feature = "query-value")
+        ))]
+        use crate::ext_view::ExtEntryBytes;
+        #[cfg(not(feature = "pubsub-ts-stack"))]
+        let _ = request;
+        Self {
+            parameters: view_parameters(query),
+            // The view keeps this entry by its whole identity, so it is asked for its bytes alone.
+            #[cfg(feature = "query-attachment")]
+            attachment: query
+                .attachment
+                .as_option()
+                .and_then(ExtEntryBytes::plain_zbuf_in),
+            #[cfg(not(feature = "query-attachment"))]
+            attachment: None,
+            #[cfg(feature = "query-source-info")]
+            source_info: crate::sample::extract_source_info_in(query.source_info.as_option()),
+            #[cfg(not(feature = "query-source-info"))]
+            source_info: None,
+            #[cfg(all(feature = "alloc", feature = "query-value"))]
+            plain_value: query
+                .value
+                .as_option()
+                .and_then(ExtEntryBytes::value_parts_in),
+            sliced: has_sliced_value(query),
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: crate::ts_stack::read_ts_stack(request.ts_stack.as_option()),
+        }
+    }
+
     /// What a queryable is shown of the Query, for one dispatch.
     fn shown(&self) -> QueryProjection<'_> {
         QueryProjection {
-            parameters: self.shown.parameters,
-            attachment: self.shown.attachment,
-            source_info: self.shown.source_info.clone(),
-            #[cfg(feature = "alloc")]
-            plain_value: self.shown.plain_value,
+            parameters: self.parameters,
+            attachment: self.attachment,
+            source_info: self.source_info.clone(),
+            #[cfg(all(feature = "alloc", feature = "query-value"))]
+            plain_value: self.plain_value,
+            #[cfg(all(feature = "alloc", not(feature = "query-value")))]
+            plain_value: None,
             #[cfg(feature = "alloc")]
             shared_value: None,
             #[cfg(feature = "alloc")]
@@ -253,27 +249,10 @@ impl AskedQuery<'_> {
 }
 
 impl<'f> RequestAsk<'f> {
-    /// What the Query of `read` asks, for a host it is handed to once its view is let go of:
-    /// `None` for a Request that carries none, whose body its reader reads off the view, and for
-    /// one the lent form does not represent, which its view alone says.
+    /// Whether the Request's body is a Query.
     #[cfg(wz_asked_requests)]
-    #[inline(always)]
-    pub(crate) fn of_query(
-        read: &RequestRead<'f>,
-        effective_qos: Option<crate::sample::QosLevel>,
-    ) -> Option<Self> {
-        match &read.view.body {
-            RequestViewVariant::CodecZenohQuery(query) if !has_sliced_value(query) => {
-                Some(Self::of(read, effective_qos))
-            }
-            _ => None,
-        }
-    }
-
-    /// The QoS its replies and its Final carry.
-    #[cfg(all(wz_asked_requests, feature = "alloc"))]
-    pub(crate) fn qos(&self) -> crate::sample::QosLevel {
-        self.qos
+    pub(crate) fn carries_query(&self) -> bool {
+        self.query.is_some()
     }
 
     /// The Request's id and its key, as the parts it carries.
@@ -311,7 +290,21 @@ impl<'f> RequestAsk<'f> {
     }
 
     /// What `read` asks, under `effective_qos` where the host's ingress gave the record one.
-    fn of(read: &RequestRead<'f>, effective_qos: Option<crate::sample::QosLevel>) -> Self {
+    pub(crate) fn of(
+        read: &RequestRead<'f>,
+        effective_qos: Option<crate::sample::QosLevel>,
+    ) -> Self {
+        let mut ask = Self::envelope(read, effective_qos);
+        ask.read_query(read);
+        ask
+    }
+
+    /// What the envelope of `read` asks ([`Self::of`]), its body's Query not read yet
+    /// ([`Self::read_query`]).
+    pub(crate) fn envelope(
+        read: &RequestRead<'f>,
+        effective_qos: Option<crate::sample::QosLevel>,
+    ) -> Self {
         let request = &read.view;
         let (target, carried) = read_envelope_extensions(request);
         #[cfg(not(feature = "request-query"))]
@@ -325,16 +318,20 @@ impl<'f> RequestAsk<'f> {
             #[cfg(feature = "request-query")]
             target,
             #[cfg(feature = "request-query")]
-            query: match &request.body {
-                RequestViewVariant::CodecZenohQuery(query) => Some(AskedQuery {
-                    shown: lent_projection(query),
-                    sliced: has_sliced_value(query),
-                    #[cfg(feature = "pubsub-ts-stack")]
-                    ts_stack: crate::ts_stack::read_ts_stack(request.ts_stack.as_option()),
-                }),
-                _ => None,
-            },
+            query: None,
         }
+    }
+
+    /// Read what the Query of `read` asks beside its envelope, where its body is one: written where
+    /// the envelope lies, so a reader that keeps the ask somewhere holds no second one of it.
+    #[inline(always)]
+    pub(crate) fn read_query(&mut self, read: &RequestRead<'f>) {
+        #[cfg(feature = "request-query")]
+        if let RequestViewVariant::CodecZenohQuery(query) = &read.view.body {
+            self.query = Some(AskedQuery::of(query, &read.view));
+        }
+        #[cfg(not(feature = "request-query"))]
+        let _ = read;
     }
 }
 
@@ -569,8 +566,10 @@ impl QueryPeer {
         Ok(())
     }
 
-    /// Read the Request `record` lends for a walk that hands its query to each queryable it reaches
-    /// with no lock held ([`PinnedQuery`]), by the rules of `Self::dispatch_request_in_place`:
+    /// Read what the Request of `record` asks, handed so
+    /// ([`EventSink::takes_asks`](crate::driver_loop::EventSink::takes_asks)), for a walk that
+    /// hands its query to each queryable it reaches with no lock held ([`PinnedQuery`]), by the
+    /// rules of `Self::dispatch_request_in_place`:
     /// the key resolved through `peer_keyexpr_table` and borrowed where it lies, the frame or the
     /// peer's literal, and composed into `room`, an empty buffer, only where an alias and a suffix
     /// join; every other part read where the frame lies. The query borrows the frame and nothing of
@@ -594,20 +593,16 @@ impl QueryPeer {
         OS: crate::bounded::Storage,
         S: RequestFinals,
     {
-        let read;
         #[cfg(wz_asked_requests)]
         let asked = record.asked();
         #[cfg(not(wz_asked_requests))]
-        let asked = None;
-        let ask = match asked {
-            Some(ask) => ask,
-            None => {
-                let Some(request) = record.request_read() else {
-                    return Ok(None);
-                };
-                read = RequestAsk::of(request, record.effective_qos());
-                &read
-            }
+        let asked: Option<&RequestAsk<'f>> = None;
+        let Some(ask) = asked else {
+            debug_assert!(
+                record.request_read().is_none(),
+                "a host that pins its queries takes a Request as what it asks"
+            );
+            return Ok(None);
         };
         // A Query and a publication arrive owing a Final, by one arrival and one reading of the
         // key; any other body owes nothing and is pinned to none.
@@ -620,7 +615,7 @@ impl QueryPeer {
         let accept = ask.query.as_ref().map(|query| {
             crate::reply_acceptance::ReplyKeyExpr::from_parameter_bytes_in(
                 self.reply_keys,
-                query.shown.parameters,
+                query.parameters,
             )
         });
         let Some(arrival) = Arrival::asked(&mut *pending_final_rids, ask.rid, accept, qos) else {
@@ -653,11 +648,10 @@ impl QueryPeer {
             }
         };
         // A pinned query is handed its value and attachment borrowed, never as ranges.
-        let projection = &query.shown;
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if super::request_past_bounds(
-            projection.parameters,
-            projection.attachment,
+            query.parameters,
+            query.attachment,
             max_parameters,
             max_attachment,
         ) {
@@ -666,7 +660,7 @@ impl QueryPeer {
             return Ok(None);
         }
         #[cfg(all(feature = "alloc", feature = "query-value"))]
-        let plain = projection.plain_value;
+        let plain = query.plain_value;
         #[cfg(all(feature = "alloc", feature = "query-value"))]
         let (payload, encoding) = match plain {
             Some(parts) => (Some(parts.payload), Some((parts.packed_id, parts.schema))),
@@ -685,9 +679,9 @@ impl QueryPeer {
             requester: self.requester(),
             keyexpr,
             facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
-            parameters: projection.parameters,
-            attachment: projection.attachment,
-            source_info: projection.source_info.clone(),
+            parameters: query.parameters,
+            attachment: query.attachment,
+            source_info: query.source_info.clone(),
             #[cfg(feature = "alloc")]
             payload,
             encoding,
@@ -914,11 +908,11 @@ mod tests {
         peer
     }
 
-    /// What the Query of `wire` leaves behind handed as what it asks, the view it was read by let
-    /// go of: `None` for a Request a host is handed the view of (`RequestAsk::of_query`).
+    /// What the Request of `wire` leaves behind handed as what it asks, the view it was read by let
+    /// go of.
     #[cfg(wz_asked_requests)]
-    fn asked_alone(wire: &[u8], peer: &HashMap<u64, String>) -> Option<Left> {
-        let ask = RequestAsk::of_query(&read_of(wire), None)?;
+    fn asked_alone(wire: &[u8], peer: &HashMap<u64, String>) -> Left {
+        let ask = RequestAsk::of(&read_of(wire), None);
         let (mut registry, log) = recording();
         let (mut replies, mut finals) = (
             KeptReplies::new(),
@@ -928,7 +922,7 @@ mod tests {
             &mut registry,
             &mut (),
             &InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Asked(&ask),
+                crate::driver_loop::RecordView::Asked(&ask, None),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -938,7 +932,7 @@ mod tests {
             &mut finals.of_link(1, 0),
         );
         let seen = log.lock().expect("not poisoned").clone();
-        Some((seen, replies.drain().collect(), owed(&mut finals)))
+        (seen, replies.drain().collect(), owed(&mut finals))
     }
 
     /// What the owned path and the lent path leave behind for the same wire
@@ -990,9 +984,11 @@ mod tests {
             owed(&mut lent_finals),
         );
         #[cfg(wz_asked_requests)]
-        if let Some(asked) = asked_alone(&wire, &peer) {
-            assert_eq!(asked, lent, "handed as what it asks, it leaves the same");
-        }
+        assert_eq!(
+            asked_alone(&wire, &peer),
+            lent,
+            "handed as what it asks, it leaves the same"
+        );
         (
             (
                 owned_seen,
@@ -1375,6 +1371,7 @@ mod tests {
     /// queryable stages what the dispatch stages, and a key past the bounded buffer is left to the
     /// owned projection. Turned red by a view that drops or moves a part, a key not read through
     /// the peer's space, or a Final staged for a pinned query.
+    #[cfg(wz_asked_requests)]
     #[test]
     fn a_pinned_query_shows_what_the_lent_dispatch_shows() {
         let full = {
@@ -1430,9 +1427,9 @@ mod tests {
                 .try_as_borrowed()
                 .expect("a borrowed view")
                 .encode_to_vec();
-            let decoded = read_of(&wire);
+            let ask = RequestAsk::of(&read_of(&wire), None);
             let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Request(&decoded),
+                crate::driver_loop::RecordView::Asked(&ask, None),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -1540,28 +1537,31 @@ mod tests {
         assert_eq!(asked_replies.drain().collect::<Vec<_>>(), replies);
         assert_eq!(owed(&mut asked_finals), finals);
 
-        let mut room = KeyexprBuf::new();
-        let mut pinned_finals =
-            crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
-        let pinned = {
-            let decoded = read_of(&wire);
-            let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Request(&decoded),
-                true,
-                0,
-                crate::qos::Priority::DEFAULT,
-            );
-            QueryPeer::default().pin_request_in_place(
-                &record,
-                &peer,
-                &mut room,
-                &mut pinned_finals.of_link(1, 0),
-            )
-        };
-        let query = pinned
-            .expect("the lent form holds it")
-            .expect("its key resolves through the peer's alias");
-        assert_eq!([seen_of(&query.record())], *seen);
+        #[cfg(wz_asked_requests)]
+        {
+            let mut room = KeyexprBuf::new();
+            let mut pinned_finals =
+                crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+            let pinned = {
+                let ask = RequestAsk::of(&read_of(&wire), None);
+                let record = InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Asked(&ask, None),
+                    true,
+                    0,
+                    crate::qos::Priority::DEFAULT,
+                );
+                QueryPeer::default().pin_request_in_place(
+                    &record,
+                    &peer,
+                    &mut room,
+                    &mut pinned_finals.of_link(1, 0),
+                )
+            };
+            let query = pinned
+                .expect("the lent form holds it")
+                .expect("its key resolves through the peer's alias");
+            assert_eq!([seen_of(&query.record())], *seen);
+        }
     }
 
     /// A query pinned off its owned Request, as the copying receive decodes it, shows each queryable
@@ -1728,34 +1728,38 @@ mod tests {
             };
             assert_eq!(owned.2, expected, "rid {rid}: the Final owed");
             // Pinned, lent and owned: nothing pinned, the same Final staged.
-            let wire = request
-                .try_as_borrowed()
-                .expect("a borrowed view")
-                .encode_to_vec();
-            let decoded = read_of(&wire);
-            let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Request(&decoded),
-                true,
-                0,
-                crate::qos::Priority::DEFAULT,
-            );
-            let mut room = KeyexprBuf::new();
-            let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
-            let pinned = QueryPeer::default().pin_request_in_place(
-                &record,
-                &peer,
-                &mut room,
-                &mut finals.of_link(1, 0),
-            );
-            assert!(
-                matches!(pinned, Ok(None)),
-                "rid {rid}: a publication is pinned to none"
-            );
-            assert_eq!(
-                owed(&mut finals),
-                expected,
-                "rid {rid}: the lent pin stages its Final"
-            );
+            #[cfg(wz_asked_requests)]
+            {
+                let wire = request
+                    .try_as_borrowed()
+                    .expect("a borrowed view")
+                    .encode_to_vec();
+                let ask = RequestAsk::of(&read_of(&wire), None);
+                let record = InPlaceRecord::of_frame(
+                    crate::driver_loop::RecordView::Asked(&ask, None),
+                    true,
+                    0,
+                    crate::qos::Priority::DEFAULT,
+                );
+                let mut room = KeyexprBuf::new();
+                let mut finals =
+                    crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
+                let pinned = QueryPeer::default().pin_request_in_place(
+                    &record,
+                    &peer,
+                    &mut room,
+                    &mut finals.of_link(1, 0),
+                );
+                assert!(
+                    matches!(pinned, Ok(None)),
+                    "rid {rid}: a publication is pinned to none"
+                );
+                assert_eq!(
+                    owed(&mut finals),
+                    expected,
+                    "rid {rid}: the lent pin stages its Final"
+                );
+            }
             let mut room = crate::query::pinned::QueryRoom::default();
             let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             let pinned = QueryPeer::default().pin_request(
@@ -1953,6 +1957,7 @@ mod tests {
 
     /// A Request whose key is id 7 in the receiver's space (`M=0`), as its frame lies, and the two
     /// spaces that collide on that id: `demo/ours` in ours, `demo/theirs` in the peer's.
+    #[cfg(wz_asked_requests)]
     fn own_space_fixture() -> (
         Vec<u8>,
         HashMap<u64, String>,
@@ -1990,12 +1995,13 @@ mod tests {
     /// R311y740 (N37) -- the own-space witness of the lent query plane: a query pinned where its
     /// frame lies reads an `M=0` alias in OUR space, so it is shown under `demo/ours`. Turned red
     /// by a pin that reads an `M=0` alias in the peer's space, which shows `demo/theirs`.
+    #[cfg(wz_asked_requests)]
     #[test]
     fn an_own_space_alias_pins_the_lent_query_under_our_key() {
         let (wire, peer, own) = own_space_fixture();
-        let decoded = read_of(&wire);
+        let ask = RequestAsk::of(&read_of(&wire), None);
         let record = InPlaceRecord::of_frame(
-            crate::driver_loop::RecordView::Request(&decoded),
+            crate::driver_loop::RecordView::Asked(&ask, None),
             true,
             0,
             crate::qos::Priority::DEFAULT,
@@ -2016,12 +2022,13 @@ mod tests {
 
     /// ANTI-VACUITY twin: with the peer's space alone the same record pins no query, so the
     /// witness above reads the space the M bit named and not whichever space holds the id.
+    #[cfg(wz_asked_requests)]
     #[test]
     fn without_an_own_space_the_lent_query_pins_nothing() {
         let (wire, peer, _) = own_space_fixture();
-        let decoded = read_of(&wire);
+        let ask = RequestAsk::of(&read_of(&wire), None);
         let record = InPlaceRecord::of_frame(
-            crate::driver_loop::RecordView::Request(&decoded),
+            crate::driver_loop::RecordView::Asked(&ask, None),
             true,
             0,
             crate::qos::Priority::DEFAULT,

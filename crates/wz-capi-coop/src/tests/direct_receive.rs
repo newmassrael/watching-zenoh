@@ -6,8 +6,7 @@
 //! leaves while the rest of the frame waits, a read it makes reads nothing, and a close it makes
 //! ends the read and lets the link go once. And what the read owes the session's peer while it
 //! reads: a stream of input holds off neither the keep-alive nor the records that are not samples.
-//! Every test runs in a build of one thread as in one of threads: the read of one thread hands each
-//! record out from inside its receive, the read of threads after it.
+//! Every test runs in a build of one thread as in one of threads.
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list: the router is
 //! the world's stand-in, a lease and a deadline are the session's clock, which the test moves, and
@@ -31,6 +30,8 @@ use wz_session_core::publish_options::PublishOptions;
 #[cfg(feature = "push")]
 use wz_session_core::sink::SampleRef;
 
+#[cfg(all(feature = "push", feature = "queryable"))]
+use super::sim::link_lends;
 use super::sim::{each_seed, Sim, STAND_IN_AT};
 use super::{CatchAll, Command};
 use crate::CoopConfig;
@@ -221,6 +222,179 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
             "the read handed the query itself"
         );
     });
+}
+
+/// A query's callback runs once its link's receive has returned, none of the receive's frames
+/// under it, and a read it makes reads nothing: every query of the peer is handed once, in order,
+/// by the read that was under way, and answered. The CONTROL is a sample's callback, which its
+/// link's lend is under. Turned red by a query handed by the walk that read it
+/// (`AskPlace::under_walk` in `Session::walk_read`), by a walk that goes on past a query it
+/// left (what `EventSink::lend_request` answers), and by a read of a callback that takes input.
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_query_is_called_for_once_the_receive_has_returned() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let lent: Arc<Mutex<Vec<(&'static str, bool)>>> = Arc::default();
+        let inside = Arc::new(AtomicUsize::new(0));
+        let deepest = Arc::new(AtomicUsize::new(0));
+        let declares_before = router.seen(|s| s.declares);
+        let sampled = lent.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/s",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        sampled.lock().unwrap().push(("sample", link_lends()));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        let session = EngineHold::downgrade(&engine);
+        let asked = lent.clone();
+        let (now, most) = (inside.clone(), deepest.clone());
+        engine
+            .declare_entity_on_wire(
+                "demo/a",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&engine, move |query, out| {
+                        most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                        asked.lock().unwrap().push(("query", link_lends()));
+                        if let Some(engine) = session.upgrade() {
+                            assert!(SessionDrive::read(&*engine, false).is_ok());
+                        }
+                        out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                            query.keyexpr,
+                            b"q",
+                        ))
+                        .expect("a reply on the query's own key");
+                        now.fetch_sub(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        sim.reads_until(&engine, "the router to see the declarations", || {
+            router.seen(|s| s.declares) >= declares_before + 2
+        });
+        for id in 0..3 {
+            router.send(Command::Query(id, "demo/a"));
+        }
+        router.send(Command::Push("demo/s", b"p"));
+        sim.reads_until(&engine, "the answers and the sample", || {
+            router.seen(|s| s.answers.len()) >= 6
+                && lent.lock().unwrap().contains(&("sample", true))
+        });
+        assert_eq!(
+            *lent.lock().unwrap(),
+            [
+                ("query", false),
+                ("query", false),
+                ("query", false),
+                ("sample", true)
+            ],
+            "each query once, off the link's lend, before the sample behind it"
+        );
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            ["reply", "final", "reply", "final", "reply", "final"]
+        );
+        assert_eq!(
+            deepest.load(Ordering::SeqCst),
+            1,
+            "a callback ran inside another"
+        );
+    });
+}
+
+/// A query that ends its datagram has it taken once: its link passes over the datagram, which
+/// lies where it was lent until the query is handed, and no second lend of it finds nothing left.
+/// The CONTROL is the same world over links that do not say the datagram lies on: each query is
+/// lent twice, and costs one receive more. Turned red by a take that keeps a datagram it read to
+/// its end (`SessionDatagramLink::leaves_lent`, `InputTurn::ends_datagram`).
+#[cfg(all(feature = "push", feature = "queryable"))]
+#[test]
+fn a_query_that_ends_its_datagram_has_it_taken_once() {
+    each_seed(|seed| {
+        let (lent, received) = taken_of_three_queries(seed, false);
+        let (lent_again, received_again) = taken_of_three_queries(seed, true);
+        assert_eq!((lent, lent_again), (3 + 6, 6 + 6), "lends");
+        assert_eq!(received_again - received, 3, "receives");
+    });
+}
+
+/// How many datagrams the links of the world lent and how often they were asked to receive for three
+/// queries, each a datagram of its own; the router's own end lends it the six of the replies and
+/// their finals. Over links that lend a datagram they passed over again
+/// (`lend_again`) or not. A sample after them is still delivered.
+#[cfg(all(feature = "push", feature = "queryable"))]
+fn taken_of_three_queries(seed: u64, lend_again: bool) -> (usize, usize) {
+    let sim = Sim::new(seed);
+    if lend_again {
+        sim.links_lend_again();
+    }
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open(sim.config());
+    let samples = Arc::new(AtomicUsize::new(0));
+    let sampled = samples.clone();
+    let declares_before = router.seen(|s| s.declares);
+    engine
+        .declare_entity_on_wire(
+            "demo/s",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    sampled.fetch_add(1, Ordering::Relaxed);
+                }),
+            ),
+        )
+        .expect("the session declares the subscriber");
+    engine
+        .declare_entity_on_wire(
+            "demo/a",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::queryable(
+                Locality::Remote,
+                false,
+                false,
+                crate::tests::answering(&engine, move |query, out| {
+                    out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        query.keyexpr,
+                        b"q",
+                    ))
+                    .expect("a reply on the query's own key");
+                }),
+            ),
+        )
+        .expect("the engine has queryables in this build");
+    sim.reads_until(&engine, "the router to see the declarations", || {
+        router.seen(|s| s.declares) >= declares_before + 2
+    });
+    let (lent, received) = (sim.lends(), sim.receives());
+    for id in 0..3 {
+        router.send(Command::Query(id, "demo/a"));
+    }
+    sim.reads_until(&engine, "the answers", || {
+        router.seen(|s| s.answers.len()) >= 6
+    });
+    let taken = (sim.lends() - lent, sim.receives() - received);
+    router.send(Command::Push("demo/s", b"p"));
+    sim.reads_until(&engine, "the sample", || {
+        samples.load(Ordering::Relaxed) == 1
+    });
+    taken
 }
 
 /// One hand-out makes the calls of every kind one pin of the one table of entities began: a
@@ -1210,6 +1384,42 @@ fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
             ["demo/named"],
             "the key read after the close, or a callback after it"
         );
+    });
+}
+
+/// A queryable's callback that closes its session reads its query until it returns: the key lies in
+/// the datagram its Request came in, which its link keeps past the receive that lent it, and the
+/// close lets no link go under a callback of its read. The CONTROL is the read's end, which holds
+/// none. Turned red by a close that lets the link go, its buffer with it, once the receive has
+/// returned and before the callback has.
+#[test]
+#[cfg(feature = "queryable")]
+fn a_queryables_callback_that_closes_its_session_reads_its_query_until_it_returns() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let read: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        let keys = read.clone();
+        super::queryable::declare(&engine, "demo/shut/**", move |engine, query, _| {
+            SessionDrive::close(&**engine);
+            keys.lock()
+                .unwrap()
+                .push((query.keyexpr.to_string(), engine.links_held()));
+        });
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        router.send(Command::Query(5, "demo/shut/a"));
+        sim.reads_until(&engine, "the query", || !read.lock().unwrap().is_empty());
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(
+            *read.lock().unwrap(),
+            [("demo/shut/a".to_string(), 1)],
+            "the key read after the close, and the links held then"
+        );
+        assert_eq!(engine.links_held(), 0, "CONTROL: let go by the read");
     });
 }
 
@@ -3164,6 +3374,117 @@ fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
             Some(sim.clock().now_us()),
             *put_us.lock().unwrap(),
             "the rest of the put waited for the read's bound"
+        );
+    });
+}
+
+/// What a peer sends while a send of the program is inside its write of the peer's link is handed
+/// on by the reads made meanwhile, at once each: the read leaves its own write to the send, which
+/// holds the face's place, and waits on the link's input. The write is the one a put makes, and
+/// the reads are made inside it, as another thread's are. CONTROL: a read found the send's hold,
+/// and a read made there with nothing to take waits out its bound, though the link has room: it
+/// does not turn on that room without end. Turned red by a wait that leaves out the input of a
+/// link whose reader waits for its place (`ReadFacts::waits_for_place` read as a wait for a
+/// buffer), which hands on the second message once a read's bound is spent. The dial role's face
+/// alone has no such read: its put writes under the session's lock, which the read waits for.
+#[cfg(all(
+    wz_place_waits,
+    not(wz_dial_alone),
+    wz_runtime_link_owes,
+    feature = "push"
+))]
+#[test]
+fn what_a_peer_sends_while_a_send_writes_its_link_is_read_at_once() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use wz_runtime_coop::time::ClockSource;
+
+    /// More reads than the world needs to carry one message across.
+    const READS: usize = 64;
+    /// The reads made with nothing to take.
+    const IDLE: usize = 4;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        let heard = Arc::new(AtomicUsize::new(0));
+        let hears = Arc::clone(&heard);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Remote,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        hears.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.rest(&engine);
+        sim.spend_idle_waits();
+        let taken = Rc::new(RefCell::new(Vec::new()));
+        let (held, idle_us) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+        {
+            let (engine, clock) = (engine.clone(), sim.clock());
+            let (taken, held, idle_us) = (taken.clone(), held.clone(), idle_us.clone());
+            let mut router = Some(router);
+            sim.beside_stream_writes(move || {
+                let Some(router) = router.take() else {
+                    return;
+                };
+                let read = || {
+                    let _ = SessionDrive::read(&*engine, false);
+                };
+                for n in 1..=2 {
+                    router.send(Command::Push("demo/in", b"v"));
+                    super::sim::turn_beside();
+                    let sent_us = clock.now_us();
+                    let mut reads = 0;
+                    while heard.load(Ordering::SeqCst) < n && reads < READS {
+                        read();
+                        reads += 1;
+                    }
+                    taken
+                        .borrow_mut()
+                        .push((heard.load(Ordering::SeqCst), clock.now_us() - sent_us));
+                }
+                held.set(engine.dial_waits_for_place());
+                let quiet_us = clock.now_us();
+                for _ in 0..IDLE {
+                    read();
+                }
+                idle_us.set(clock.now_us() - quiet_us);
+            });
+        }
+        // Express, so the put is written by its own call.
+        engine
+            .publish_on_wire_all(
+                "demo/out",
+                &WireKey::literal(),
+                b"w",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_express(true),
+            )
+            .expect("the link takes the put");
+        sim.stop_beside_stream_writes();
+        assert!(
+            held.get(),
+            "CONTROL: seed {seed:#x}: a read found the send's hold"
+        );
+        assert_eq!(
+            *taken.borrow(),
+            [(1, 0), (2, 0)],
+            "seed {seed:#x}: what the session heard after each message, and how long after it \
+             left, in microseconds"
+        );
+        assert!(
+            idle_us.get() > 0,
+            "CONTROL: seed {seed:#x}: a read with nothing to take waits"
         );
     });
 }
