@@ -954,6 +954,10 @@ path = "docs/size/steps/listener-face-at-open.md"
 about = "A face a listener takes after the open allocates nothing: the pipeline's blocks are rows of the arena (replacement AO)"
 
 [[document]]
+path = "docs/size/steps/tables-at-open.md"
+about = "ALLOC-open: the tables' memory at the open and at no other moment, the on-use form retired (replacement ALLOC-open)"
+
+[[document]]
 path = "docs/size/steps/get.md"
 about = "GET: one get by instructions beside zenoh-pico's, layer by layer, what the run left unclassified and the steps that close it (replacement GET)"
 

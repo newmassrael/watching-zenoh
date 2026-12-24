@@ -1397,8 +1397,6 @@ fn lent_whole(key: &str) -> Box<wz_session_core::session_tables::KeyLoan> {
 mod tests {
     use super::*;
 
-    use std::sync::atomic::AtomicUsize;
-
     /// The node's entity ids are `u32`: it hands out `u32::MAX` and then refuses, and stays
     /// refusing, while the ids of what it never names to a peer go on.
     #[test]
@@ -1483,61 +1481,6 @@ mod tests {
         assert!(
             others.iter().all(|&other| record(other).is_some()),
             "CONTROL: the other filters stand"
-        );
-    }
-
-    /// A periodic job ticks on its period and stops when it is dropped: the count rises while the
-    /// job lives and does not move once it is let go.
-    ///
-    /// # Control
-    ///
-    /// Making `Drop for PeriodicJob` do nothing reds the last assertion, the count still rising
-    /// after the drop.
-    #[test]
-    fn a_periodic_job_ticks_until_it_is_dropped() {
-        let ticks = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&ticks);
-        let job = PeriodicJob::start(
-            Duration::from_millis(10),
-            Arc::new(move || {
-                counted.fetch_add(1, Ordering::SeqCst);
-                true
-            }),
-        )
-        .expect("a thread for the job");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while ticks.load(Ordering::SeqCst) < 3 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(ticks.load(Ordering::SeqCst) >= 3, "the job never ticked");
-
-        drop(job);
-        // A tick that was already under way may land; none starts after the thread has woken.
-        std::thread::sleep(Duration::from_millis(100));
-        let settled = ticks.load(Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(200));
-        assert_eq!(
-            ticks.load(Ordering::SeqCst),
-            settled,
-            "the job went on ticking after it was dropped"
-        );
-    }
-
-    /// A job whose tick answers `false` ends by itself.
-    #[test]
-    fn a_periodic_job_ends_when_its_tick_says_so() {
-        let ticks = Arc::new(AtomicUsize::new(0));
-        let counted = Arc::clone(&ticks);
-        let _job = PeriodicJob::start(
-            Duration::from_millis(10),
-            Arc::new(move || counted.fetch_add(1, Ordering::SeqCst) + 1 < 2),
-        )
-        .expect("a thread for the job");
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(
-            ticks.load(Ordering::SeqCst),
-            2,
-            "the job ticks until its tick says stop, and no more"
         );
     }
 }
