@@ -14764,10 +14764,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let rows = plan
                 .bytes_before_faces()
                 .saturating_sub(Self::RUNTIME_BYTES);
-            assert!(
-                rows <= OPEN_ROWS_MOST,
-                "the rows an open writes ahead of its face's row pass their share of its pages"
-            );
+            // An index, not an assertion: the build that fails it states the bytes the rows come to.
+            [(); OPEN_ROWS_MOST + 1][rows]
         }
     };
 
