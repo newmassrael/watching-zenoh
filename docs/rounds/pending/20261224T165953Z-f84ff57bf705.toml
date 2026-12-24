@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The last twenty-three tests of filters, keys and local delivery of the old C engine's registry go. Each was compared by its body with the tests of the engine that stays, and a defect was put in the code it holds. Seven tests were written for what no test held, and one that stood stayed green under its defect: it read the samples a router resolved, where a put that left its set names an id the router resolves to none. It counts the pushes now. The new tests keep what they hear under the lock the model checker sees. The staying engine broke nothing the old tests held.
+'''
+changes = '''
+- wz-capi-coop tests::local: with no link up a put and a delete reach the session's own subscribers, by a whole key and by a declared one
+- wz-capi-coop tests::local: a put that names a declaration gone goes whole on the wire and is heard by its text
+- wz-capi-coop tests::local: what a matching listener is told while its call runs, of several subscribers, and once it is undeclared, and an idle one is let go of at once
+- wz-capi-coop tests::traffic_rules: a publisher's plain put above the size limit is refused on the way out
+- wz-capi-coop tests::link_sets: a publisher's set is held by the pushes the router is sent
+- wz-capi-coop tests::plain_put: a build without local-subscriber counts none of the session's own; the leg that ran this on the old engine goes with its weights
+- wz-capi-core: faces::matching_aggregate_tests is deleted with its last twenty-three tests
+'''
+verification = '''
+- wz-capi-coop, nine test modules, 196 passed before the tests' locks were changed; on the tip tests::local and tests::plain_put, 66 passed, and tests::plain_put in the form of its leg without local-subscriber, 40 passed
+- a test that stands for each deleted one was red under a defect put in the code it holds, on branches that do not land; two of the old meanings are the old engine's own form and have none
+- clippy of all targets with warnings denied, exit 0: on the tip, wz-capi-coop in its plain build and in a form the change reaches; before the locks were changed, wz-capi-core and a second such form of wz-capi-coop
+- the static gates exit 0; fact_owner_gate --entities exits 1 on its list of names held twice, to which this adds none
+'''
+carry = '''
+- SessionTables::retract_keyexpr has the old engine as its one caller outside tests, and goes when that engine does
+'''
