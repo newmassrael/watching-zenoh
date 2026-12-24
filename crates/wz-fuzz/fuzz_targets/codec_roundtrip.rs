@@ -9,7 +9,7 @@
 //!
 //! | byte | argument |
 //! |------|----------|
-//! | 0    | bit 0 clear: the bytes are units (`wz_fuzz_ingress_common::units`), and the records of each Frame they hold are read; set: the bytes are the records of one Frame |
+//! | 0    | bit 0 clear: the bytes are units (`wz_host_test_support::fed_input::units`), and the records of each Frame they hold are read; set: the bytes are the records of one Frame |
 //!
 //! The first form starts from what a session receives, so the seeds the captures give reach the
 //! codecs; the second hands the fuzzer the codecs with no transport header in front.
@@ -19,7 +19,7 @@
 use libfuzzer_sys::fuzz_target;
 use wz_fuzz::records::lent_records;
 use wz_fuzz::Reader;
-use wz_fuzz_ingress_common::units;
+use wz_host_test_support::fed_input::units;
 use wz_session_core::inbound::{parse_inbound_observed, InboundFrame};
 
 fuzz_target!(|data: &[u8]| {

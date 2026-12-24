@@ -257,8 +257,9 @@ fn a_tls_certificate_path_that_cannot_be_read_fails_the_open() {
     }
 }
 
-/// A `ws/` hub is reached by a `ws/` client, and a `tcp/` client at the same port is refused:
-/// the hub runs the WebSocket upgrade before the session.
+/// A `ws/` hub is reached by a `ws/` client that dials its host by name, and a `tcp/` client at the
+/// same port is refused: the hub runs the WebSocket upgrade before the session. Turned red by a
+/// `ws/` host name refused before the network's resolver is asked.
 #[test]
 fn a_ws_hub_is_reached_by_a_ws_client_and_not_by_plain_tcp() {
     let port = free_port();
@@ -268,7 +269,7 @@ fn a_ws_hub_is_reached_by_a_ws_client_and_not_by_plain_tcp() {
         assert_eq!(rc, Z_OK, "the ws hub opens");
         let over_ws = client_reaches(
             &hub,
-            &client_entries(&format!("ws/127.0.0.1:{port}"), &[]),
+            &client_entries(&format!("ws/localhost:{port}"), &[]),
             "wz/link-kinds/ws",
         );
         let (rc, plain) = open_with(&client_entries(&format!("tcp/127.0.0.1:{port}"), &[]));

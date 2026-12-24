@@ -342,6 +342,10 @@ mod joined_names;
 // sees. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
 pub mod policy_binding;
 
+// The order a table's ids are found by, made when the build is compiled, and the walk that halves
+// it. Unconditional, no_std and no_alloc, like `policy_binding`.
+mod id_order;
+
 // The value of a limit (a quota, or a parameter's integer), the values of it a build allows, and
 // the types that carry it to the stage that selects it. Unconditional, no_std and no_alloc, like
 // `policy_binding`. Documented from inside.
