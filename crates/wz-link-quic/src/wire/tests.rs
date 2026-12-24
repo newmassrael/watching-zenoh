@@ -430,10 +430,10 @@ fn what_comes_beside_the_control_stream_is_read_once_the_session_is_established(
         mixed_rel: QuicStreamChoice::Enabled,
     });
     let listening = host.listen(LOOPBACK, carriage).expect("a listener");
-    let (dial, accepted, _listening) = connect_at(&host, listening, carriage);
+    let (mut dial, mut accepted, _listening) = connect_at(&host, listening, carriage);
     let opening = frame(b"opens the stream");
     write_all(&dial, &opening, Priority::Control);
-    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+    assert_eq!(read(&mut accepted, &mut dial, opening.len()), opening);
 
     let data = frame(b"on a priority's stream");
     write_all(&accepted, &data, Priority::Data);
@@ -451,14 +451,14 @@ fn what_comes_beside_the_control_stream_is_read_once_the_session_is_established(
 
     let control = frame(b"the handshake's last");
     write_all(&accepted, &control, Priority::Control);
-    assert_eq!(read(&dial, &accepted, control.len()), control);
+    assert_eq!(read(&mut dial, &mut accepted, control.len()), control);
 
     let woken = wakes.0.load(Ordering::SeqCst);
     dial.session_established();
     assert_eq!(dial.step_due_ms(), Some(0), "what waited is due");
     assert!(wakes.0.load(Ordering::SeqCst) > woken, "the owner is woken");
     let apart = frame(b"apart");
-    let waited = read(&dial, &accepted, data.len() + apart.len());
+    let waited = read(&mut dial, &mut accepted, data.len() + apart.len());
     assert_eq!(waited, [data.as_slice(), apart.as_slice()].concat());
 }
 
