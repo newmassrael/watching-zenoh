@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session of the simulated world stamped by the host's wall clock, so the order of its times was the host's and no function of the seed. The clock a session is made with may now tell the wall clock's time as well: none of a host's does, and the engine, the router and the node's stamps read the host's there as before, with nothing added to any of the four judged images. A session of a world has a clock that tells the world's time, and every place that reads a wall clock beside a session asks it: the node's clock and the router's as they are made, a stamp asked of a node that holds no clock, a clockless publisher's sample, the now of a cache's time range, and the time an unstamped sample is held with while a query runs.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/time.rs: a clock may tell the wall clock's time; the provided answer is that it tells none
+- crates/wz-capi-coop/src/wall.rs, crates/wz-capi-coop/src/time_base.rs: the time a session's clock tells as the source of its node's stamps, through a program's time base too
+- crates/wz-capi-coop/src/engine.rs, crates/wz-capi-coop/src/engine/router_role.rs, crates/wz-router-core/src/router_forward.rs: the node's clock and the router's take it where they are made; no place that sends reads anything more
+- crates/wz-node-time/src/node_clock.rs: a node's clock over a given source and a bound resolved first, with its test
+- crates/wz-capi-port/src/engine.rs: the port answers the time its session's clock tells, or none
+- crates/wz-ext-pubsub/src/advanced_publisher.rs, crates/wz-ext-pubsub/src/advanced_publisher/host.rs, crates/wz-ext-pubsub/src/advanced_cache.rs: a sample's time is proposed by what the host hands, and the now of a time range is read per query
+- crates/wz-zenoh/src/api/sim_world.rs, crates/wz-zenoh/src/api/session.rs, crates/wz-zenoh/src/api/session/coop_engine.rs, crates/wz-zenoh/src/api/session/advanced_host.rs: a world's sessions are opened on its clock, and what reads a wall clock beside a session asks the session
+- crates/wz-zenoh-ext/src/advanced_publisher.rs, crates/wz-zenoh-ext/src/querying_subscriber.rs: the publisher without a node clock and the sample held beside a query read the session's time
+- scripts/lib/nondefault_test_legs.toml: a leg of the told wall clock's module, with node-clock and time-base
+'''
+verification = '''
+- each of the six readers put back on the host's clock, one by one or beside one another test's: each failed the test that holds it, two of zenoh for the node's clock, one each for the router's and a session's stamp, three of zenoh-ext
+- at 19f2b54f24f: zenoh in the world's form, the 9 tests of the world passed; zenoh-ext on the cooperative engine, all 31 of its entities passed
+- at 38dac9a02ac: the new test of the node's clock and the 2 of the told wall clock passed; no source of theirs changed after
+- size at 38dac9a02ac against its merge base: the four judged images +0 bytes of flash and +0 of RAM; what follows is a private name in test support and two rows of a document
+- clippy with warnings denied, all targets, at 19f2b54f24f: thirteen forms of nine crates, exit 0
+- the static and the ported gates: exit 0; the entity holders' verdict exits 1 and names no type of this change
+- not run: the landing's preflight, which this branch may not run; the whole suites
+- at 9f4d8082a9a: the 2 tests of the told wall clock passed in their new leg's form; that commit adds rows of the leg table alone
+- at 55514d78db2: clippy with warnings denied, all targets, of zenoh-ext with link-history-gate, by default and on the cooperative engine, and of zenoh by default and with advanced-host: exit 0; the 31 entities passed
+'''
+carry = '''
+- The shared memory watchdog counts its periods on a thread of the process by the host's clock; its table comes next.
+'''
