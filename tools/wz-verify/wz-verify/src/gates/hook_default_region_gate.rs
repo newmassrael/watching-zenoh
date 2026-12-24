@@ -243,6 +243,17 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/wz-verify.sh", "host_test_rule_gate"],
+        seconds: "29 (its --check counts this tree and main's, in the test profile, 2026-12-23, on a \
+                  build host of the fleet; one tree took 16), on the binary the test layer's check \
+                  beside it runs",
+        why: "a host test's deadline, sleep, written port or log line read as readiness is a red \
+              that comes with the load of its host and not with the change that wrote it, so no run \
+              before or after a landing names it; this refuses a landing to main whose tests hold \
+              more of them than main's",
+        judges: true,
+    },
+    Required {
         needles: &["scripts/lib/nondefault_legs.py forms --judge"],
         seconds: "the fleet's compile of at most 30 forms, one package each, clippy with -D warnings; \
                   a form a landing at the same tree compiled is read from the set's cache",
@@ -1090,10 +1101,16 @@ mod tests {
                 "wz.land-integrator"
             )
         );
+        // Counted from the lines it prints: a number written here is one two changes that each add a
+        // row merge without a conflict and leave wrong.
+        let runs = lines.iter().filter(|l| l.starts_with("  RUNS ")).count();
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 18 check(s) run on every push through .githooks/pre-push, \
-             10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
+            format!(
+                "hook-default-region: OK -- {runs} check(s) run on every push through \
+                 .githooks/pre-push, 10 deferral(s) are still deferred, 12 check(s) left to hosted \
+                 lanes run there"
+            )
         );
         let refused = check(
             &fixture_hook(&every_required(), None),

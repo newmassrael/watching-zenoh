@@ -179,6 +179,9 @@ subject is the environment runs it in a child process (as `open_refuses_a_refuse
 Files live in a directory the test creates and owns. The order of tests is part of the seed
 (section 5.2), so an order dependence is found and is not luck.
 
+A draw (a key, a nonce, an order) comes from a seed the test names: `each_seed` runs a test under
+each seed of the run and a failure prints the one it failed under, so a red is had again from it.
+
 ### 3.5 External processes: readiness, never a timed wait
 
 A peer process is ready when it says so, not after a sleep or a log line: the harness hands it a
@@ -268,9 +271,52 @@ release (60 stress runs, two green promotions) stay as RFC 0001 defines them.
 
 ### 5.4 System-layer rules (F5)
 
-For the rows whose subject is the host: a deadline only as a stall guard, no readiness read from a
-log line, no written port outside a network fixture, no `free_port`. Read by text as the layer gate
-is, with a table of the same form for what remains.
+Which modules may reach the host is the layer gate's table; what they may do there is this rule. The
+table is to go, and the system layer to be a place in the tree: `docs/design/system-test-place.md`
+says which, what a file there may do, and where each kind of module left goes. A test on the host waits for an event through one function, `until` of
+`crates/wz-host-test-support/src/stall.rs`: it returns what came, and has no bound. While it waits
+it says for what and where; a run whose event never comes is ended by whoever runs it, with no
+verdict. It hands back no time and no "it did not come", so a test that waits through it alone has
+no verdict a loaded host can change.
+
+Why one function and not a list of refused deadlines: a list is evaded by the next shape (the
+deadline in a variable, the wait in a helper, the answer of a bounded wait kept and asserted
+later), and each evasion is found by a red. With one function allowed, every other read of the
+clock, sleep and bound is a site whatever its answer is used for, so there is no shape to find.
+
+`tools/wz-verify/wz-verify/src/gates/host_test_rule_gate.rs` holds it, on the syntax tree of every
+test module (a macro's arguments parsed too) and of the test-support crates. Its rules: `verdict`
+(a deadline or a bounded wait asserted or branched on), `clock`, `sleep`, `wait` (a bounded wait
+whose answer is not the verdict), `helper` (a call of a helper that keeps a deadline of its own),
+`log` (a process read as ready from its output), `port` (written down outside a network of the
+test's own), `free-port` (picked, let go, bound again), `order` (the order of two threads read as
+the answer), `unmodeled` (a lock, a condition variable, a barrier or a channel of `std::sync` where
+the model checker searches). A bench's clock is its subject and no site.
+
+The checker runs one thread at a time and gives another the turn at the points it knows. A take of
+a `std::sync` lock is none, so a search passes the orders around it untried, and a thread that waits
+on one holds the only turn. The rule `unmodeled` reads two places: the test code of a file that names
+`wz_host_sync::model`, which is under it from the day it does, and the hooks a `cfg` of `test` puts
+into a product file of a crate the checker can be built into, which every searched test runs
+through. What `cfg(not(feature = "model"))` holds no search reaches. A lock in another file that a
+searched test calls into is not seen.
+
+How many sites there are is no table's: the count is the code's, and a second record of it would
+make two changes that each take sites out contradict each other's rows. The gate counts two trees
+with one reader, this one and the commit it left main at (on main, its first parent), and refuses
+a crate that has more sites of a rule than before, naming the modules that grew. In a crate's
+`tests/system/` it refuses any site, whatever the tree before had. Fewer or as many
+pass, a module that moves within its crate is no new site, and a crate made later starts at none.
+A clone in which git has no such commit fails the gate, which says so. The two trees take 29 s in
+the test profile on a build host where one took 16: a file both hold alike is parsed once.
+`--census` prints the layer table's rows by crate with the sites of each rule: what is left to
+move, and where. The
+`wall-clock-lines.tsv` ratchet stays as it is.
+
+What it does not see: it has no types and follows no value out of its function, so a clock handed
+in as an argument passes; and so does a claim that something came
+at once, which a wait with no bound does not test: the test reads the event that says so, and that
+part of the rule is the review's.
 
 ## 6. Stages
 
@@ -282,8 +328,8 @@ is, with a table of the same form for what remains.
 | F2a | atomics in the model checker (3.2): wz-host-sync's atomic types (`atomic.rs`), a switch point and a memory-order model in `model` held by the C11 litmus tests (`tests/model_atomics.rs`), taken by the atomic protocols under test: the pico sample marshal's views first, its two-thread test searched under `check` in place of 64 raced runs | first step done, with the fences and atomic pointers a seqlock needs; wz-session-core's `model` gives its lock-free words (`atomic.rs`: the write filters' verdicts and prepared puts, the rows' call latches) the checker's, and wz-runtime-coop's `model` its places, handles, facts and section; the other protocols of atomics alone follow as their rows come up |
 | F3 | a seed injected into every simulated world; the nightly Rust determinism lane (5.2). First step: `WZ_SIM_SEEDS` in the cooperative engine's simulation and Layer C1det; the rest is listed at the end of 5.2 | first step done |
 | F4 | repeated runs at one digest feeding the flaky standing (5.3) | with F3 |
-| F5 | the system-layer rules gate (5.4), on top of the test environment lane's network fixtures | after that lane's multicast gate |
-| F6 | readiness by socket activation for zenohd, QEMU and the demo binaries | after F5 |
+| F5 | the system-layer rules gate (5.4), on top of the test environment lane's network fixtures | the gate is in; its sites fall as each crate's modules move |
+| F6 | readiness by socket activation for zenohd, QEMU and the demo binaries, which ends the `log` rows and most `free-port` rows | after F5 |
 
 Overlapping lanes: the test environment lane (its network steps: a namespace per test, the
 multicast loopback, the raw Ethernet pair, the multicast gate) is F5's foundation and is not

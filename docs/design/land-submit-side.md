@@ -200,11 +200,11 @@ whose commit the clone could not fetch is named and not judged, since an item th
 the two reads is such an item.
 
 **The hook's gates it can ask now** (`tip_gates`). The queue judges one candidate at a time, so a
-candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g, 1h, 1j and 1k read
+candidate the pre-push hook refuses costs every item behind it. Gates 0m, 1c, 1e, 1f, 1g, 1h, 1j, 1k, 1m and 1n read
 the item alone and build nothing of it, so the preflight runs them on its commit, side by side, and
 refuses the item a gate refuses; each is the hook's own command, which the selftest holds. A range
 starts at the merge base with main, not at its tip, where what main gained since would read as what
-the item removes. Gate 1g reads the whole checkout, so it runs only for an item that moves what it
+the item removes. Gates 1g and 1n read the whole checkout, so each runs only for an item that moves what it
 judges by. Gates 1b and 1d are not asked: what they refuse (a pending ABI record, a header waiting
 for its round) is what the integrator files on the candidate. A gate that could not judge is said
 and refuses nothing, since the integrator asks it again.

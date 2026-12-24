@@ -8170,10 +8170,6 @@ mod listen_locators;
 // form, under the session's.
 #[cfg(wz_host_listen_tests)]
 mod listen_host;
-// The one place a test whose subject is the host's threads reads the wall clock or sleeps: the
-// guard against a hang its waits share.
-#[cfg(all(feature = "push", feature = "threads"))]
-mod host_guard;
 // A jump of a client's reliable channel under `reliable-gap-reconnect`'s
 // `until-declarations-synced`, before and after its peer ended its initial declarations.
 #[cfg(all(

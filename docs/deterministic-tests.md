@@ -488,7 +488,11 @@ the system layer's.
 
 **Unit layer** (the default for a module): runs in the simulated world. It names none of
 
-- the wall clock: `Instant::now`, `SystemTime`, `thread::sleep`, `PosixClock`;
+- the wall clock: `Instant::now`, `SystemTime`, `thread::sleep`, `PosixClock`, and an async
+  runtime's clock while it runs: `tokio::time` in a test that does not itself pause it
+  (`start_paused = true`, `time::pause`), or in a function of the module such a test calls. A
+  paused one is virtual time, and moves by what the test's tasks wait for alone: it does not wait
+  for a thread of the subject's, so a test over such a thread is not decided by its pause;
 - the host's sockets: `UdpSocket`, `TcpListener`, `TcpStream`, `PosixLinks`, `host_links(`,
   `PosixTcpDial`, the host stand-in `Router::start`, and the host's Unix sockets and raw
   sockets (`UnixStream`, `UnixListener`, `UnixDatagram`, `socket2::`), and the shared test
@@ -497,9 +501,8 @@ the system layer's.
   takes it;
 - threads of its own: `thread::spawn`, `thread::Builder`, `thread::scope`, and a runtime's
   workers or blocking pool (`spawn_blocking`, `new_multi_thread`, `worker_threads`); a thread
-  the subject starts itself, such as `start_read_task`, is the subject's and not the test's. A
-  runtime's timers are not read: a paused clock (`start_paused`) is virtual time, and the text
-  cannot tell it from a running one, nor read the `flavor` a literal names;
+  the subject starts itself, such as `start_read_task`, is the subject's and not the test's. The
+  `flavor` a literal names is not read;
 - the host's randomness: `PosixEntropy`, `rand::`, `OsRng`, `getrandom`;
 - processes: `Command::new`;
 - state every test of the process shares: `env::set_var`, `env::remove_var`,
@@ -627,6 +630,9 @@ an impl block in another file than its type, or a product item; a module an `inc
 a `path` a `cfg_attr` gives is not walked; an inline `#[cfg(test)] mod tests` inside a product
 file is in the population in every covered crate; and a `cfg` is
 not read, so a source under a `cfg` no lane builds still counts.
+
+What a system-layer module may do on the host it reaches is a second gate's, `host_test_rule_gate`
+(`docs/design/flake-zero.md`, section 5.4): it waits through one guard, and its verdict is no time.
 
 ## 6. Migration order
 

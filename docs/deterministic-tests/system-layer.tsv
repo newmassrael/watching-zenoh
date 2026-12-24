@@ -14,6 +14,7 @@ crates/wz-ap-demo/src/runner.rs::client_partition_tests	pending	socket	owed a mo
 crates/wz-ap-demo/src/sessions_coop.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-ap-demo/src/sessions_run.rs::group_rejoin_tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-ap-demo/tests/it/files/coop_single_session_advanced_binary.rs	system	clock,thread,process	the demo program run with the cooperative engine and its advanced flags, a listener and a late client each a process of its own over the host loopback: the program's command line and the lines it prints are its subject; waits on or reads the wall clock; runs threads of its own; runs a process of its own
+crates/wz-ap-demo/src/stop_event.rs::listener::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-ap-demo/tests/it/files/sessions_driver_coop_binary.rs	pending	clock,thread,process	the demo program run with the cooperative engine on a sessions document, as a process of its own whose sessions meet over the host loopback; waits on or reads the wall clock; runs threads of its own; runs a process of its own
 crates/wz-auth/src/pubkey/mod.rs::tests	pending	random	owed a move to the simulated world (census 2026-12-10): entropy from a seed the test names
 crates/wz-auth/src/pubkey/store.rs::tests	pending	random	owed a move to the simulated world (census 2026-12-10): entropy from a seed the test names
@@ -59,7 +60,6 @@ crates/wz-capi-coop/src/tests/driven_host.rs	system	clock,socket,thread	a listen
 crates/wz-capi-coop/src/tests/group.rs	pending	clock,thread	waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-coop/src/tests/group_congested.rs	pending	clock,thread	waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-coop/src/tests/host_app.rs	system	clock	two sessions over the program's transport, each stepped by its read task on a thread of its own on the host's clock: the read task's wait on its kept set between the puts is its subject; reads the wall clock only as the STALL guard and the pace of the puts
-crates/wz-capi-coop/src/tests/host_guard.rs	system	clock	the guard of the tests whose subject is the host's threads, the one place they read the wall clock or sleep: a wait for an event of those threads, which past STALL names a hang and is never a verdict
 crates/wz-capi-coop/src/tests/host_dtls.rs	system	clock,socket	two sessions over a dtls/ link of the host's loopback, the host's links composed with dtls/ links as an ABI composes them, each stepped by its read task, each end's key its own endpoint's: the host DTLS link over the host's UDP and the read task's wait on it are its subject; waits on or reads the wall clock as the pace of its puts and the stall guard of an event it awaits
 crates/wz-capi-coop/src/tests/host_group.rs	system	clock,socket,thread	sessions that join a multicast group over the host sockets: the host group membership is its subject
 crates/wz-capi-coop/src/tests/host_quic.rs	system	clock,socket,thread	two sessions over a QUIC connection of the host's loopback, the host's links composed with quic/ links as an ABI composes them, each stepped by its read task or, in the form of one thread, on a thread of its own: the host QUIC sockets are its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
@@ -176,6 +176,7 @@ crates/wz-capi-coop/src/tests/peer_open_memory.rs	system	socket	a measurement, i
 crates/wz-capi-coop/src/tests/udp_loss.rs	system	clock,socket,thread	what a datagram link loses where the receiving socket has no room: the host's UDP stack drops the frame and counts it on that socket, and that drop is its subject; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-core/src/column.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-capi-core/src/deliveries.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
+crates/wz-capi-core/src/drive.rs::multicast_face_tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-capi-core/src/drive.rs::tests	pending	clock,socket,thread,process	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); links from the simulated world's transport, no host socket; interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject; the subject called in its own process, or kind system where the child process is the subject
 crates/wz-capi-core/src/drive/router_node/engine.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-capi-core/src/drive/router_node/local_face.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
@@ -326,22 +327,25 @@ crates/wz-runtime-posix/src/windows/stream.rs::tests	pending	clock,socket,thread
 crates/wz-runtime-posix/src/windows/ws.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-runtime-posix/src/ws.rs::tests	pending	clock,socket	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); links from the simulated world's transport, no host socket
 crates/wz-runtime-tokio/src/accept_loop.rs::tests	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/advanced_subscriber.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/advanced_subscriber.rs::tests	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/face_pump/link.rs::tests	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/lib.rs::udp_multicast_config_tests	pending	clock,socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/link_pipeline.rs::tests	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/link_registry.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/link_ring_fd.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/link_rx_arena.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/link_rx_datagram.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/link_socket.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/link_tx_pool.rs::queue	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/loop_peers.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/multicast_glue.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/multicast_glue.rs::tests	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/multicast_pipeline.rs::tests	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/raweth_group.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/router_forward/router_engine.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/runtime_impl.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/scouting_fanout.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/scouting_static.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/serial_pipeline.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/serial_pipeline.rs::tests	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/session/offload.rs::detached_tests	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/session/sample_round.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/session/subscriber.rs::plain_lists_tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
@@ -349,26 +353,29 @@ crates/wz-runtime-tokio/src/session_glue.rs::link_congestion_tests	pending	clock
 crates/wz-runtime-tokio/src/session_glue.rs::link_priority_tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/session_glue.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/session_glue.rs::tx_order_tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/session_open.rs::tests	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/startup_phase.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/session_open.rs::tests	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/storage_gc_service.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/storage_replication_service.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/stream_link.rs::ring_selection	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/stream_link.rs::ring_selection	pending	clock,socket	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/stream_link.rs::tests	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/sync.rs::tests	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/udp_pipeline.rs::ring_selection	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/udp_pipeline.rs::ring_selection	pending	clock,socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/udp_pipeline.rs::tests	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/src/unixpipe_pipeline.rs::tests	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/src/unixpipe_pipeline.rs::tests	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/unixsock_pipeline.rs::tests	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/uring.rs::tests	pending	process	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/uring_reactor.rs::tests	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/writer_queue.rs::tests	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/writer_queue/router_egress_tests.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/link_endpoints_pairing.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/scouting_autoconnect_loopback.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/link_endpoints_pairing.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/scouting_autoconnect_loopback.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/session_buffered_backpressure_e2e.rs	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_congestion_close.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_fsm_drive_session.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_fsm_driver_loop.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/static_peer_faces.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/multicast_host_roundtrip.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/session_fsm_lease_deadline.rs	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/static_peer_faces.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/multicast_host_roundtrip.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-zephyr/src/fd.rs::tests	pending	clock,socket	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); links from the simulated world's transport, no host socket
 crates/wz-runtime-zephyr/src/stream.rs::tests	pending	socket,thread	owed a move to the simulated world (census 2026-12-10): links from the simulated world's transport, no host socket; interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-capture/benches/decode_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
@@ -569,7 +576,7 @@ crates/wz-integration-tests/tests/it/files/wz_reconnect_zenohd_pico_interop.rs	s
 crates/wz-integration-tests/tests/it/files/wz_remote_declare_round_trip.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_reply_del_source_info_to_pico_zget.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-integration-tests/tests/it/files/wz_reply_source_info_to_pico_zget.rs	system	clock,socket,process	census 2026-11-28: reached before the crate joined the gate; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
-crates/wz-integration-tests/tests/it/files/wz_rest_zenohd_interop.rs	system	socket,thread	census 2026-11-28: reached before the crate joined the gate; runs threads of its own or a runtime's workers
+crates/wz-integration-tests/tests/it/files/wz_rest_zenohd_interop.rs	system	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate; runs threads of its own or a runtime's workers
 crates/wz-integration-tests/tests/it/files/wz_router_forward.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_router_hat_adminspace_linkstate_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/wz_router_hat_adminspace_read_deny_to_pico_zget.rs	system	process	census 2026-11-28: reached before the crate joined the gate
@@ -709,66 +716,66 @@ crates/wz-node-time/src/timestamp_source/tests.rs	system	clock	a timestamp sourc
 crates/wz-node-time/tests/time_base_reading_cost.rs	system	clock,thread	the cost of one reading of a program's time base, timed, one reader and four at once: the time the host takes is its subject; waits on or reads the wall clock; runs threads of its own
 crates/wz-replay/tests/system/files/binary.rs	system	process	the replay program run as a process of its own over captures the test wrote: its command line, the plan it prints and its exit status are the subject, read once it has ended; runs a process of its own
 crates/wz-replay/tests/live.rs	system	socket,process	the replay program run as a process of its own against a session that listens on the host loopback: its command line, the lines it prints, its exit status and what the session it dialled decodes are its subject; binds a host socket itself and through the shared port picker (free_port, refusing_port); runs a process of its own
-crates/wz-rest/tests/rest_admin_plugin_e2e.rs	pending	socket,thread	census 2026-11-28: reached before the crate joined the gate; runs threads of its own or a runtime's workers
-crates/wz-rest/tests/rest_bridge_wire_e2e.rs	pending	socket,thread	census 2026-11-28: reached before the crate joined the gate; runs threads of its own or a runtime's workers
-crates/wz-rest/tests/rest_sse_wire_e2e.rs	pending	socket,thread	census 2026-11-28: reached before the crate joined the gate; runs threads of its own or a runtime's workers
+crates/wz-rest/tests/rest_admin_plugin_e2e.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate; runs threads of its own or a runtime's workers
+crates/wz-rest/tests/rest_bridge_wire_e2e.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate; runs threads of its own or a runtime's workers
+crates/wz-rest/tests/rest_sse_wire_e2e.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate; runs threads of its own or a runtime's workers
 crates/wz-runtime-tokio/src/advanced_publisher/tests.rs	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/router_forward/fanout_io_tests.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/src/session/tests.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/accept_and_open_session.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/accept_and_open_session.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/connect_and_open_session.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/datagram_rx_pool_allocations.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/datagram_rx_pool_allocations.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/datagram_tx_pool_allocations.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/fragment_tx_lend_allocations.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/accept_intake_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/accept_intake_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/close_link_scope.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/compression_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/deferred_fire_infra.rs	pending	thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/echo_demo.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/echo_demo_del_and_udp.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/echo_demo.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/echo_demo_del_and_udp.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/fragment_markers_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/layer3_reassembly_tx.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/link_admission_mutual_dial_e2e.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/link_pipeline.rs	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/metadata_wire_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/metadata_wire_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/namespace_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/namespace_matching_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/namespace_query_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/namespace_matching_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/namespace_query_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/namespace_reassembly_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/node_peer_open_e2e.rs	pending	socket	tokio exit removes this test: a node a lifecycle open names, held by its connection machine over the host loopback on a port the shared picker hands; binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-runtime-tokio/tests/it/files/outbound_dial.rs	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/packed_writer_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/packed_writer_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/passive_dissect_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/passive_hold_over_mtls_e2e.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/pcap_dissect_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/pubkey_handshake_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/qos_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/query_reply_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/reconnect_targets_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/qos_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/query_reply_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/reconnect_targets_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/resource_snapshot_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/router_mutual_dial_e2e.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/router_partition_open_bound_e2e.rs	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/router_partition_open_bound_e2e.rs	pending	clock,socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/router_redial_backoff_e2e.rs	pending	clock,socket	tokio exit removes this test (tokio_exit_ratchet); binds a host socket through the shared port picker (free_port, refusing_port or bind_unautoselected)
 crates/wz-runtime-tokio/tests/it/files/runtime_partition.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/scouting_responder_multicast.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/scouting_socket_move_loopback.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/scouting_responder_multicast.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/scouting_socket_move_loopback.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_fsm_real_tcp.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_keepalive_tx.rs	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/session_multilink_deploy_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/session_multilink_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/session_multilink_deploy_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/session_multilink_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_multilink_readd_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_program_time.rs	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/session_reconnect_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/shm_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/static_scout_open.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/storage_aligner_convergence_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/storage_manager_hosts_a_storage_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/tcp_driver_cancel_safety.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/storage_aligner_convergence_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/storage_manager_hosts_a_storage_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/tcp_driver_cancel_safety.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/tls_pem_mtls_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/transport_stats_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/udp_chaos_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/transport_stats_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/udp_chaos_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/udp_frag_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/it/files/udp_group_write_fault.rs	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/it/files/udp_group_write_fault.rs	pending	clock,socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/it/files/usrpwd_handshake_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/lock_order_allocations.rs	system	thread	a lock order taken on a helper thread joined at once, then on the measuring thread: what the order checker records for each thread, and on whose count, is its subject
 crates/wz-runtime-tokio/tests/lowlatency_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
@@ -777,13 +784,13 @@ crates/wz-runtime-tokio/tests/quic_datagram_e2e.rs	system	clock,thread	two sessi
 crates/wz-runtime-tokio/tests/quic_e2e.rs	system	clock,thread	two sessions over a loopback QUIC stream link, and its close at the certificate's expiry: the host QUIC link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits; runs threads of its own or a runtime's workers
 crates/wz-runtime-tokio/tests/router_hot_path_cost.rs	pending	clock	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/rx_delivery_lane_cost.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/scouting_multicast_loopback.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/scouting_multicast_loopback.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/serial_link_e2e.rs	system	clock,thread	two sessions over a host pty pair and over an in-memory pair: the host serial device is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits; runs threads of its own or a runtime's workers
 crates/wz-runtime-tokio/tests/stream_tx_pool_allocations.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/tls_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/tls_harness/mod.rs	pending	socket	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/tls_keylog_e2e.rs	pending	socket,thread,global	tokio exit removes this test (tokio_exit_ratchet)
-crates/wz-runtime-tokio/tests/udp_reliable_e2e.rs	pending	socket,thread	tokio exit removes this test (tokio_exit_ratchet)
+crates/wz-runtime-tokio/tests/udp_reliable_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/udp_seam_e2e.rs	pending	clock,socket,thread	tokio exit removes this test (tokio_exit_ratchet)
 crates/wz-runtime-tokio/tests/unixpipe_e2e.rs	system	clock,thread	two sessions over a host named-pipe pair: the host pipe link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits; runs threads of its own or a runtime's workers
 crates/wz-runtime-tokio/tests/unixpipe_file_mask.rs	pending	clock,thread	tokio exit removes this test (tokio_exit_ratchet)
@@ -819,11 +826,11 @@ crates/wz-zenoh-keyexpr/src/key_expr/tests.rs	pending	random	census 2026-11-28: 
 crates/wz-zenoh-keyexpr/src/keyexpr_tree/tests.rs	pending	random	census 2026-11-28: reached before the crate joined the gate
 crates/wz-zenoh-macros/src/runtime_derive.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-zenoh-runtime/src/lib.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
-crates/wz-zenoh-sync/src/condition.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
+crates/wz-zenoh-sync/src/condition.rs::tests	pending	clock,thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-zenoh-sync/src/event.rs::tests	system	clock	a wait until a deadline is given an Instant, which the clock alone makes: read once, for a deadline reached already, and nothing waits for it
-crates/wz-zenoh-sync/src/fifo_queue.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
-crates/wz-zenoh-sync/src/mvar.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
-crates/wz-zenoh-sync/src/signal.rs::tests	pending	thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
+crates/wz-zenoh-sync/src/fifo_queue.rs::tests	pending	clock,thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
+crates/wz-zenoh-sync/src/mvar.rs::tests	pending	clock,thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
+crates/wz-zenoh-sync/src/signal.rs::tests	pending	clock,thread	owed a move to the simulated world (census 2026-12-10): interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-zenoh-util/src/time_range.rs::tests	pending	clock	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves)
 crates/wz-zenoh/src/api/cancellation.rs::blocking_tests	pending	clock,thread	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject
 crates/wz-zenoh/src/api/cancellation.rs::test	pending	clock,thread	owed a move to the simulated world (census 2026-12-10): time from the injected clock (the engine's now, a time base the test moves); interleavings from the world's turns on one thread, or a model checker (loom, shuttle) where the threads are the subject

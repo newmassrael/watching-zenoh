@@ -154,7 +154,7 @@ No new CI job. `deterministic_test_layer_gate` (`tools/wz-verify/wz-verify/src/g
 of the layer note) gains a ratchet table, `docs/deterministic-tests/wall-clock-lines.tsv`: a row
 per lib test module (a test module under a crate's `src/`) with the count of its lines that name
 `thread::sleep` or `Instant::now`, read on the stripped text the gate reads already. The harness
-modules (`tests/sim.rs`, the host guard module) are named in the gate and have no row. A finding: a
+module (`tests/sim.rs`) is named in the gate and has no row. A finding: a
 module whose lines grew past its row or that has lines and no row; a row above its module's lines
 (the ratchet: lower it in the same commit); a row of zero. On origin/main `d9c30d7c65` the crate
 has 420 such lines in 42 modules (`listen_host` 98, `tests.rs` 44, `group` 33, `send_lock` 29).
@@ -183,8 +183,8 @@ move lowers its row, and the table ends empty.
    never began in 20 s) is not explained by it, and the orders of two reads of one session are not
    searched yet, since the world is one thread's and the checker runs no session read on two
    (a harness gap, the next one of section 3).
-5. The host guard module and the ratchet table (section 5). Built: `tests/host_guard.rs` holds
-   `STALL` and `until`, which `listen_host` takes from it now; the gate holds the ratchet
+5. The host guard module and the ratchet table (section 5). Built: `STALL` and `until` are
+   `wz_host_test_support::stall`'s, the one guard of every crate's host tests; the gate holds the ratchet
    (`CLOCK_TABLE`, `HARNESS`) with its own selftest cases, and the table's first rows are every
    lib test module's count at this step.
 6. The other modules of section 2, the ones with the most counting tests first. Under way:

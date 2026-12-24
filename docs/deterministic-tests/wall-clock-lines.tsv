@@ -3,7 +3,7 @@
 # module with any (the deterministic test layer gate,
 # tools/wz-verify/wz-verify/src/gates/deterministic_test_layer_gate.rs;
 # docs/deterministic-tests/counting-tests.md section 5). A row only falls: a wait of the host's
-# moves to the guard (crates/wz-capi-coop/src/tests/host_guard.rs), a count to the simulated
+# moves to the guard (crates/wz-host-test-support/src/stall.rs), a count to the simulated
 # world, and the row is lowered in the same commit and taken out at none.
 path	lines
 crates/wz-ap-demo/src/coop_demo.rs::tests	3

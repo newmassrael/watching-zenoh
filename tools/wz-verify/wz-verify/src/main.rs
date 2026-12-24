@@ -32,6 +32,7 @@ mod parity;
 mod pylib;
 mod ssot;
 mod text;
+mod unmodeled_locks;
 
 use std::io::Write;
 use std::path::PathBuf;

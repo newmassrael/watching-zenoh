@@ -18,6 +18,11 @@
 //! placed in the cargo target it is compiled into. A reach from a module not in the table, and a
 //! row for a module that reaches nothing or is gone, are findings.
 //!
+//! A crate's `tests/system/` is the system layer by its place
+//! (`docs/design/system-test-place.md`): a module there may reach the host, and has no row. What it
+//! may do there is `host_test_rule_gate`'s. A module outside it that takes a file of it by a
+//! `#[path]` reaches what the file reaches, and is refused as any other.
+//!
 //! A product file of a covered crate holds test modules of its own: each outermost
 //! inline module that a `cfg` naming `test` (and not as `not(test)`) compiles only into a test
 //! build is a module of the population. Its text is the module with the attributes on it, its path
@@ -28,6 +33,12 @@
 //! so the thread source names `thread::scope` too, and so does a runtime that runs a test on
 //! workers or a blocking pool. A cfg's literal is blanked, so `flavor = "multi_thread"` alone is
 //! not read; the `worker_threads` beside it, or the builder's `new_multi_thread`, is.
+//!
+//! The clock of the async runtime is the host's while it runs and no wall clock while it is paused,
+//! so a module that names it reaches the clock by its tests: `tokio::time` in a test that does not
+//! say it pauses it, or in a function of the module such a test calls. A function whose tests are all
+//! paused reads none. A pause says nothing of the threads: a paused clock goes on while a thread of the
+//! product's own is still at work, which this gate does not see.
 //!
 //! A module under `#[cfg(any(miri, clippy))]` is no module of the population: no test binary holds
 //! it, and the interpreter that runs it (Miri) orders its threads by a seed and keeps a clock of
@@ -80,12 +91,10 @@ pub const CLOCK_TABLE: &str = "docs/deterministic-tests/wall-clock-lines.tsv";
 
 const CLOCK_HEADER: [&str; 2] = ["path", "lines"];
 
-/// The modules of the tests' harness: the simulated world and the host's guard, the one place a
-/// test whose subject is the host's threads reads the wall clock or sleeps. They have no row.
-const HARNESS: [&str; 2] = [
-    "crates/wz-capi-coop/src/tests/sim.rs",
-    "crates/wz-capi-coop/src/tests/host_guard.rs",
-];
+/// The modules of the tests' harness: the simulated world. They have no row. The host's guard, the
+/// one place a test whose subject is the host reads the wall clock or sleeps, is a crate's product
+/// (`crates/wz-host-test-support/src/stall.rs`), so no test module is it.
+const HARNESS: [&str; 1] = ["crates/wz-capi-coop/src/tests/sim.rs"];
 
 /// The crates whose test modules are the interoperation suites: the census gives their modules
 /// kind `system` and every other crate's kind `pending`.
@@ -94,6 +103,10 @@ const SYSTEM_CRATES: [&str; 2] = [
     "crates/wz-host-interop-tests",
 ];
 const CENSUS_REASON: &str = "census 2026-12-10: reached before the gate read it";
+
+/// Where a crate keeps its tests of the host, below its directory
+/// (`docs/design/system-test-place.md`): a module there is of the system layer by its path.
+const PLACE: &str = "tests/system/";
 
 const HEADER: [&str; 4] = ["path", "kind", "sources", "reason"];
 const KINDS: [&str; 2] = ["pending", "system"];
@@ -108,6 +121,8 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bSystemTime\b",
             r"\bthread::sleep\b",
             r"\bPosixClock\b",
+            // The guard of the host's tests waits on the wall clock for the module that takes it.
+            r"\bwz_host_test_support::stall\b",
         ],
     ),
     (
@@ -271,6 +286,9 @@ pub struct LostSubject(String);
 /// A set of sources, one bit each in the order of [`SOURCES`].
 type Sources = u8;
 
+/// The bit of the source `clock`, the first of [`SOURCES`].
+const CLOCK: Sources = 1;
+
 fn source_names(set: Sources) -> Vec<&'static str> {
     SOURCES
         .iter()
@@ -294,6 +312,133 @@ fn direct(text: &str) -> Sources {
         }
     }
     set
+}
+
+/// A function's head, from its visibility.
+static FN_HEAD: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"(?:\bpub(?:\([^)]*\))?\s+)?(?:\b(?:async|unsafe|const)\s+)*\bfn\s+({IDENT})[^{;]*\{",
+        pyre::NONE,
+    )
+});
+static TEST_ATTR: LazyLock<Re> = LazyLock::new(|| re(r"#\[\s*(?:{IDENT}::)*test\b", pyre::NONE));
+/// What pauses the clock of the runtime a test runs on, in its attribute or its body, and what
+/// lets it go again.
+static PAUSED: LazyLock<Re> = LazyLock::new(|| {
+    re(
+        r"\bstart_paused\s*(?:=|\()\s*true\b|\btime::pause\s*\(",
+        pyre::NONE,
+    )
+});
+static RESUMED: LazyLock<Re> = LazyLock::new(|| re(r"\btime::resume\s*\(", pyre::NONE));
+/// The functions of the runtime's clock, by their names in `tokio::time`.
+const RUNTIME_WAITS: &str = "sleep|sleep_until|timeout|timeout_at|interval|interval_at";
+
+/// How a text names the clock of the async runtime: its reads of now, and all its calls.
+struct RuntimeClock {
+    now: Re,
+    any: Re,
+}
+
+impl RuntimeClock {
+    /// By the paths the text writes whole and the names its `use`s bind.
+    fn of(text: &str) -> Self {
+        let mut roots = vec![r"\btokio::time::".to_string()];
+        let mut nows = Vec::new();
+        let mut waits = Vec::new();
+        for tree in USE_DECL.findall(text) {
+            for path in expand_use(&tree) {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                match path[..] {
+                    ["tokio", "time"] => roots.push(r"(?<!:)\btime::".to_string()),
+                    ["tokio", "time", "Instant"] => {
+                        nows.push(r"(?<!:)\bInstant::now\b".to_string())
+                    }
+                    ["tokio", "time", wait] if RUNTIME_WAITS.split('|').any(|w| w == wait) => {
+                        waits.push(format!(r"(?<![:.])\b{wait}\s*\("));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for root in &roots {
+            nows.push(format!(r"{root}Instant::now\b"));
+            waits.push(format!(r"{root}(?:{RUNTIME_WAITS})\b"));
+        }
+        let now = nows.join("|");
+        RuntimeClock {
+            any: Re::new(&format!("{now}|{}", waits.join("|")), pyre::NONE),
+            now: Re::new(&now, pyre::NONE),
+        }
+    }
+}
+
+/// The sources a module's own text reaches: its needles', with the async runtime's clock read by
+/// whether each test pauses it. Paused, it moves by what the test's tasks wait for and is no wall
+/// clock; running, it is the host's, in a test that calls it itself or through a function of the
+/// module. The pause has to stand in the test: a clock paused elsewhere is read as the host's.
+fn of_module(text: &str) -> Sources {
+    if !text.contains("tokio") {
+        return direct(text);
+    }
+    let clock = RuntimeClock::of(text);
+    if !clock.any.is_match(text) {
+        return direct(text);
+    }
+    // Each function by its name, its text with the attributes on it, and where that stands.
+    let functions: Vec<(&str, usize, usize)> = FN_HEAD
+        .finditer(text)
+        .iter()
+        .map(|m| {
+            (
+                m.g(1),
+                attrs_before(text, m.start()),
+                span_end(text, m.end() - 1),
+            )
+        })
+        .collect();
+    let mut plain = String::with_capacity(text.len());
+    let mut at = 0;
+    let mut timed: HashSet<&str> = HashSet::new();
+    let mut running: Vec<(&str, HashSet<&str>)> = Vec::new();
+    let mut helpers: Vec<(&str, HashSet<&str>)> = Vec::new();
+    for &(name, start, end) in &functions {
+        let body = &text[start..end];
+        let paused = PAUSED.is_match(body) && !RESUMED.is_match(body);
+        if paused && start >= at {
+            plain.push_str(&text[at..start]);
+            plain.push_str(&clock.now.sub_str(body, ""));
+            at = end;
+        }
+        if paused {
+            continue;
+        }
+        if clock.any.is_match(body) {
+            timed.insert(name);
+        }
+        if TEST_ATTR.is_match(body) {
+            running.push((name, referred(body)));
+        } else {
+            helpers.push((name, referred(body)));
+        }
+    }
+    plain.push_str(&text[at..]);
+    // A helper of a helper that waits, waits.
+    while let Some(more) = helpers
+        .iter()
+        .find(|(name, names)| !timed.contains(name) && !names.is_disjoint(&timed))
+    {
+        timed.insert(more.0);
+    }
+    let waits = running
+        .iter()
+        .any(|(name, names)| timed.contains(name) || !names.is_disjoint(&timed));
+    let set = direct(&plain);
+    if waits {
+        set | CLOCK
+    } else {
+        set
+    }
 }
 
 /// Whether a path below a crate's directory is a test module's.
@@ -326,6 +471,11 @@ pub fn owner(path: &str, crates: &[String]) -> String {
 /// The part of `path` after its crate's directory and the slash.
 fn below<'p>(path: &'p str, krate: &str) -> &'p str {
     path.get(krate.len() + 1..).unwrap_or("")
+}
+
+/// Whether a module is of the system layer by where its file is.
+pub fn in_place(path: &str, crates: &[String]) -> bool {
+    below(path, &owner(path, crates)).starts_with(PLACE)
 }
 
 /// The directory of each manifest below `crates/` that declares a package.
@@ -1232,7 +1382,7 @@ pub fn reach_of(
 
     let mut result = BTreeMap::new();
     for (pop, path) in sorted.iter().enumerate() {
-        let mut got = direct(pops[pop].text);
+        let mut got = of_module(pops[pop].text);
         for place in places.iter().filter(|p| p.pop == pop) {
             for (module, item) in &place.imports {
                 let key = (place.unit.clone(), module.clone(), item.clone());
@@ -1298,6 +1448,7 @@ fn parse_table(text: &str) -> (Vec<Row>, Vec<String>) {
 pub struct Counts {
     pub crates: usize,
     pub modules: usize,
+    pub placed: usize,
     pub unit: usize,
     pub rows: usize,
     pub pending: usize,
@@ -1329,10 +1480,10 @@ pub fn judge(
         *seen.entry(path).or_default() += 1;
     }
     for (path, sources) in &reach {
-        if !sources.is_empty() && !seen.contains_key(path.as_str()) {
+        if !sources.is_empty() && !seen.contains_key(path.as_str()) && !in_place(path, &known) {
             found.push(format!(
-                "`{path}` reaches {} and has no row: move it to the simulated world, or give it \
-                 a row whose reason says why the host is its subject",
+                "`{path}` reaches {} and has no row: move it to the simulated world, or to its \
+                 crate's `{PLACE}` where the host is its subject",
                 sources.join(", ")
             ));
         }
@@ -1340,6 +1491,11 @@ pub fn judge(
     for (path, n) in &seen {
         if *n > 1 {
             found.push(format!("`{path}` has {n} rows; give it one"));
+        }
+        if in_place(path, &known) {
+            found.push(format!(
+                "`{path}` is of the system layer by its place: take its row out"
+            ));
         }
         if !reach.contains_key(*path) {
             found.push(format!(
@@ -1404,7 +1560,11 @@ pub fn judge(
             .collect::<HashSet<_>>()
             .len(),
         modules: reach.len(),
-        unit: reach.values().filter(|s| s.is_empty()).count(),
+        placed: reach.keys().filter(|path| in_place(path, &known)).count(),
+        unit: reach
+            .iter()
+            .filter(|(path, sources)| sources.is_empty() && !in_place(path, &known))
+            .count(),
         rows: rows.len(),
         pending: rows.iter().filter(|r| r.1 == "pending").count(),
         system: rows.iter().filter(|r| r.1 == "system").count(),
@@ -1422,7 +1582,7 @@ pub fn census_rows(
     let have: HashSet<&str> = rows.iter().map(|r| r.0.as_str()).collect();
     let mut out = Vec::new();
     for (path, sources) in reach {
-        if !sources.is_empty() && !have.contains(path.as_str()) {
+        if !sources.is_empty() && !have.contains(path.as_str()) && !in_place(path, crates) {
             let kind = if SYSTEM_CRATES.contains(&owner(path, crates).as_str()) {
                 "system"
             } else {
@@ -1520,7 +1680,7 @@ pub fn judge_clock(
         if has > row {
             found.push(format!(
                 "`{path}` reads the wall clock or sleeps on {has} line(s), past its row's {row}: \
-                 a wait of the host's goes to the guard (`tests/host_guard.rs`), a count to the \
+                 a wait of the host's goes to the guard (`stall::until`), a count to the \
                  simulated world"
             ));
         } else if has == 0 {
@@ -1538,7 +1698,7 @@ pub fn judge_clock(
         if !rows.contains_key(path) {
             found.push(format!(
                 "`{path}` reads the wall clock or sleeps on {has} line(s) and has no ratchet row: \
-                 a wait of the host's goes to the guard (`tests/host_guard.rs`), a count to the \
+                 a wait of the host's goes to the guard (`stall::until`), a count to the \
                  simulated world"
             ));
         }
@@ -1548,14 +1708,14 @@ pub fn judge_clock(
 
 /// What the script's `tracked` reads: the population, the paths the walk may read, the covered
 /// crates and the target paths their manifests name.
-struct Tracked<'c> {
-    files: Population<'c>,
-    tree: Tree<'c>,
-    crates: Vec<String>,
-    roots: Vec<String>,
+pub(crate) struct Tracked<'c> {
+    pub(crate) files: Population<'c>,
+    pub(crate) tree: Tree<'c>,
+    pub(crate) crates: Vec<String>,
+    pub(crate) roots: Vec<String>,
 }
 
-fn tracked(corpus: &Corpus) -> Result<Tracked<'_>, String> {
+pub(crate) fn tracked(corpus: &Corpus) -> Result<Tracked<'_>, String> {
     let paths: Vec<&str> = corpus
         .entries()
         .iter()
@@ -1658,12 +1818,13 @@ fn check(corpus: &Corpus) -> Report {
     }
     report.out(format!(
         "deterministic-test-layer: ok -- {} test module(s) of {} crate(s): {} in the unit layer, \
-         {} system-layer row(s) ({} pending a move to the simulated world, {} whose subject is \
+         {} in a crate's {PLACE}, {} system-layer row(s) ({} pending a move to the simulated world, {} whose subject is \
          the host); {} line(s) of {} lib test module(s) read the wall clock or sleep, under the \
          ratchet",
         counts.modules,
         counts.crates,
         counts.unit,
+        counts.placed,
         counts.rows,
         counts.pending,
         counts.system,
@@ -2201,6 +2362,93 @@ fn judge_cases() -> Vec<Case> {
     cases
 }
 
+/// The system layer by its place: a crate with a module there, one beside it that takes a file of it,
+/// and two whose paths only look like it.
+fn place_cases() -> Vec<Case> {
+    const STAMP: &str = "pub fn stamp() {\n    let _ = std::time::Instant::now();\n}\n";
+    const TAKES: &str = "#[path = \"../system/files/clocked.rs\"]\nmod clocked;\n\n\
+        fn t() {\n    clocked::stamp();\n}\n";
+    let crates = vec!["crates/c".to_string()];
+    let placed = "crates/c/tests/system/files/clocked.rs";
+    let outside = [
+        ("crates/c/src/tests/system/near.rs", STAMP),
+        ("crates/c/tests/it/main.rs", TAKES),
+        ("crates/c/tests/systems.rs", STAMP),
+    ];
+    let mut texts = vec![
+        ("crates/c/tests/system/main.rs", "mod files;\n"),
+        ("crates/c/tests/system/files/mod.rs", "mod clocked;\n"),
+        (placed, STAMP),
+        ("crates/c/tests/quiet.rs", "fn t() {}\n"),
+    ];
+    texts.extend(outside);
+    let paths: Vec<String> = texts.iter().map(|(path, _)| path.to_string()).collect();
+    let corpus = Corpus::in_memory(texts);
+    let tree = Tree::new(&corpus, paths.clone());
+    let files = population(&tree, &paths).unwrap_or_default();
+    let header = HEADER.join("\t");
+    let rows: String = outside
+        .iter()
+        .map(|(path, _)| format!("{path}\tpending\tclock\tr\n"))
+        .collect();
+    let judged = |rows: &str| match judge(
+        &files,
+        &format!("{header}\n{rows}"),
+        &tree,
+        Some(&crates),
+        &[],
+    ) {
+        Ok(Ok((found, counts))) => (found, counts),
+        Ok(Err(LostSubject(why))) | Err(why) => (vec![why], Counts::default()),
+    };
+    let (found, counts) = judged(&rows);
+    let named = |found: &[String]| -> Vec<String> {
+        found
+            .iter()
+            .map(|f| f.split('`').nth(1).unwrap_or(f).to_string())
+            .collect()
+    };
+    let census: Vec<String> = match reach_of(&files, &tree, Some(&crates), &[]) {
+        Ok(reach) => census_rows(&reach, &header, &crates)
+            .iter()
+            .map(|row| row.split('\t').next().unwrap_or("").to_string())
+            .collect(),
+        Err(why) => vec![why],
+    };
+    let outside: Vec<&str> = outside.iter().map(|(path, _)| *path).collect();
+    vec![
+        (
+            "a module in the place reaches the host with no row",
+            Py::strs(&found),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "the place's modules are counted apart from the unit layer's",
+            Py::strs(&[counts.placed, counts.unit].map(|n| n.to_string())),
+            Py::strs(&["3", "1"]),
+        ),
+        (
+            "a row for a module in the place is a finding",
+            Py::strs(&named(
+                &judged(&format!("{rows}{placed}\tsystem\tclock\tr\n")).0,
+            )),
+            Py::strs(&[placed]),
+        ),
+        (
+            "a module outside the place is owed a row, one that takes the place's file too",
+            Py::strs(&named(
+                &judged("crates/c/gone.rs\tpending\tclock\tr\n").0[..3],
+            )),
+            Py::strs(&outside),
+        ),
+        (
+            "the census writes no row for the place",
+            Py::strs(&census),
+            Py::strs(&outside),
+        ),
+    ]
+}
+
 /// The readers of a use tree, an impl head and a test path.
 fn syntax_cases() -> Vec<Case> {
     let paths = |paths: Vec<Vec<String>>| Py::List(paths.iter().map(|p| Py::strs(p)).collect());
@@ -2728,6 +2976,11 @@ fn needle_cases() -> Vec<Case> {
             Py::strs::<&str>(&[]),
         ),
         (
+            "the guard of the host's tests waits on the wall clock for the module that takes it",
+            of("use wz_host_test_support::stall::until;\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
             "a write of the process's environment is state every test of the process shares",
             of("fn t() {\n    std::env::set_var(\"K\", \"v\");\n}\n"),
             Py::strs(&["global"]),
@@ -2825,10 +3078,91 @@ fn needle_cases() -> Vec<Case> {
     ]
 }
 
+/// The async runtime's clock, read by whether each test pauses it.
+fn runtime_clock_cases() -> Vec<Case> {
+    let of = |text: &str| Py::strs(&source_names(of_module(text)));
+    let none = || Py::strs::<&str>(&[]);
+    const PAUSED_TEST: &str = "#[tokio::test(start_paused = true)]\nasync fn t() {\n    \
+        let at = tokio::time::Instant::now();\n    tokio::time::sleep(D).await;\n    \
+        assert_eq!(at.elapsed(), D);\n}\n";
+    const HELPER: &str = "async fn until() {\n    tokio::time::sleep(D).await;\n}\n\
+        async fn both() {\n    until().await;\n}\n";
+    const CALLER: &str = "async fn t() {\n    both().await;\n}\n";
+    vec![
+        (
+            "a paused runtime's clock is no wall clock",
+            of(PAUSED_TEST),
+            none(),
+        ),
+        (
+            "the same test without its pause reaches the clock",
+            of(&PAUSED_TEST.replace("(start_paused = true)", "")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a pause said to be off is none",
+            of(&PAUSED_TEST.replace("true", "false")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a test that pauses the clock itself is paused",
+            of(&PAUSED_TEST.replace("(start_paused = true)", "").replace("let at", "tokio::time::pause();\n    let at")),
+            none(),
+        ),
+        (
+            "and one that lets it go again is not",
+            of(&PAUSED_TEST.replace("let at", "tokio::time::resume();\n    let at")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a sleep alone of a running clock reaches it",
+            of("#[tokio::test]\nasync fn t() {\n    tokio::time::sleep(D).await;\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a paused test beside one that is not hides nothing",
+            of(&format!("{PAUSED_TEST}#[tokio::test]\nasync fn u() {{\n    tokio::time::sleep(D).await;\n}}\n")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "a running test waits through the module's helpers",
+            of(&format!("{HELPER}#[tokio::test]\n{CALLER}")),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "CONTROL: a paused one through the same helpers does not",
+            of(&format!("{HELPER}#[tokio::test(start_paused = true)]\n{CALLER}")),
+            none(),
+        ),
+        (
+            "a name a `use` binds is the runtime's",
+            of("use tokio::time::{sleep, Duration};\n#[tokio::test]\nasync fn t() {\n    sleep(D).await;\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "and its clock is paused with the test",
+            of("use tokio::time::Instant;\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    Instant::now();\n}\n"),
+            none(),
+        ),
+        (
+            "the host's clock in a paused test is the host's",
+            of("use std::time::Instant;\n#[tokio::test(start_paused = true)]\nasync fn t() {\n    \
+                tokio::time::sleep(D).await;\n    Instant::now();\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "CONTROL: a test that never waits reads no clock of a module that does",
+            of(&format!("{HELPER}#[tokio::test]\nasync fn t() {{\n    assert!(true);\n}}\n")),
+            none(),
+        ),
+    ]
+}
+
 /// Every expectation of the selftest, in its order.
 fn cases() -> Vec<Case> {
     let mut all = reach_cases();
     all.extend(judge_cases());
+    all.extend(place_cases());
     all.extend(syntax_cases());
     all.extend(placement_cases());
     all.extend(layout_reach_cases());
@@ -2837,6 +3171,7 @@ fn cases() -> Vec<Case> {
     all.extend(manifest_cases());
     all.extend(inline_cases());
     all.extend(needle_cases());
+    all.extend(runtime_clock_cases());
     all
 }
 
