@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A publisher whose settings a program changes while it is up sends its bare puts from a plan again. Before, a change withdrew the plain way its write filter's row keeps and nothing stated it again, so a publisher changed once and changed back sent every later put the general way for good: sixteen bare puts in one batch cost 68,014 simulated instructions against 23,758 for one never changed, and 26,850 for the compared stack. The way now follows the settings: it is stated again from the levels the publisher sends with, and the next bare put plans itself. A put judged by the settings before a change and sent after it is judged again, so it neither waits by the old congestion control nor is dropped by it.
+'''
+changes = '''
+- crates/wz-session-core/src/session_tables.rs: state_write_filter_plain keeps a row's plain way again from the declaration it holds and the levels its facts word holds; a row with no declaration keeps none
+- crates/wz-capi-pico/src/pubsub.rs: a change of a publisher's settings or of its metadata ends with follow_plain, which states the way again, or withdraws it where the publisher sends a time stamp, a retry, metadata or an encoding of its own; WriteFilter::keep_plain is deleted
+- crates/wz-capi-coop/src/engine/push/put.rs: a bare put asks again whether it is dropped where it is decided, and is answered not plain where a change came between; a kept put is judged as it is read
+- crates/wz-capi-coop: the second judgement, HeldWriteFilter and change_write_filter are built only where a live entity's settings change (filter-room), so an image without publisher settings holds none of them
+- docs/deterministic-tests/system-layer.tsv: the two tests of a change on another thread have their row
+'''
+verification = '''
+- At d1395bac34, named tests, all passed: wz-capi-pico with publisher settings and metadata 7; wz-capi-coop with a place per face 40, with the send lock 46, with one lock 28, with one link 26, in place 25, by default 26; wz-session-core with the model checker 17
+- Size of d1395bac34 against its merge base 673a74dc84: +0 flash and +0 RAM in each of the four images, the size verdict exits 0; none of them changes a live publisher's settings, and the build that does was not measured
+- Clippy, all targets, warnings denied, exit 0: wz-capi-coop by default and with the send lock and wz-capi-pico with publisher settings and metadata at d1395bac34, wz-capi-pico by default at fe53ba30891, wz-session-core by default and with all features before that, its files the same since
+- Clippy of wz-capi-coop with all features was red on one constant of the main this tip stands on, ROWS_BESIDE in arena.rs, and on nothing else; main 404df62b5f2 allows it now, read there and not run
+- 14 static gates and four of tools/wz-verify exit 0 at d1395bac34; the entity-holders verdict of fact_owner_gate exits 1 on names held twice; the step adds no type
+- Not run: the whole suites; the tests against broken code, whose reds are read in the code and not seen; the simulator's count of a publisher changed and changed back
+'''
+carry = '''
+- The instructions of sixteen bare puts of a publisher changed and changed back are to be counted again on the simulator; the plan's use is tested, its cost is not
+- No test reaches a kept put judged again as it is read where each face has a place of its own: it takes a change, a new plan and a put between the judgement and the read; the sequence word that replaces the puts' lock takes that place away
+- A publisher declared with an encoding of its own still sends its bare puts the general way; the kept head with a body after it takes them
+'''
