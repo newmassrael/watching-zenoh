@@ -373,12 +373,17 @@ main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 descriptor=""
 validating=""
 validated_index=""
+staged=0
 readings=()
 # shellcheck disable=SC2317,SC2329 # called by the trap
 descriptor_undone() {
     # The validator reads the file, and a pass it records has to be of a tree that held it.
     [[ -z "$validating" ]] || wait "$validating" || true
     [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
+    # Staged and not committed: a folder left so is refused by every landing after this one.
+    if [[ $staged -eq 1 ]]; then
+        git reset -q -- "$descriptor" ${readings[@]+"${readings[@]}"} || true
+    fi
     if [[ -n "$descriptor" ]] && ! git ls-files --error-unmatch -- "$descriptor" >/dev/null 2>&1; then
         rm -f -- "$descriptor"
     fi
@@ -474,6 +479,7 @@ if [[ "$(git rev-parse HEAD)" != "$named" ]]; then
 fi
 submitted="$named"
 if [[ -n "$descriptor" ]]; then
+    staged=1
     git add -- "$descriptor" ${readings[@]+"${readings[@]}"}
     step_rc=0
     step_begin
@@ -482,9 +488,10 @@ if [[ -n "$descriptor" ]]; then
         | git commit -q -F - -- "$descriptor" ${readings[@]+"${readings[@]}"} || step_rc=$?
     step_end descriptor-commit "$step_rc"
     if [[ $step_rc -ne 0 ]]; then
-        echo "land: the commit of the round descriptor was refused; $descriptor is staged" >&2
+        echo "land: the commit of the round descriptor was refused (the lines above say why); what this call wrote is taken back, and the same call lands it once that is repaired" >&2
         exit 1
     fi
+    staged=0
     submitted="$(git rev-parse HEAD)"
     if [[ "$(git rev-parse HEAD^)" != "$named" ]]; then
         echo "land: not submitted: the round descriptor was committed on $(a_commit HEAD^), not on the commit named, $(a_commit "$named")" >&2

@@ -1323,6 +1323,10 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         cli.write_text(f'#!/bin/sh\necho failed >>"{ran}"\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
         ran.unlink()
         rc, said, took, after = land(own, "--commit", own, *told)
+        # Red when a refused commit leaves what it staged: the folder's next landings were each refused for it.
+        expect("land.sh: a commit its hook refuses leaves the folder as it was",
+               after == own and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip()
+               and "is taken back" in said, (_text(root, "status", "--porcelain"), said))
         # Red when a validation that failed beside the preflight is not made again by the hook.
         expect("land.sh: a state that does not validate is refused by the hook, and not submitted",
                rc == 1 and took == [] and "a new orphan" in said
@@ -1396,6 +1400,20 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             {"seq": 7, "id": "id7", "commit": queued, "branch": "b7", "state": "open"}]}), encoding="utf-8")
         rc, said, took, after = land(theirs, "--commit", theirs)
         expect("land.sh: a landing with no round is submitted as it was named", rc == 0 and took == [theirs], (rc, said))
+        # Beside a round, the files of main's runs. Red when the hook's refusal leaves one of them.
+        cli.write_text('#!/bin/sh\necho "a new orphan" >&2\nexit 1\n', encoding="utf-8")
+        hook.write_text("#!/bin/sh\nexec python3 -I scripts/lib/validate_once.py\n", encoding="utf-8")
+        for program in (cli, hook):
+            program.chmod(0o755)
+        git(root, "config", "core.hooksPath", str(tools))
+        rc, said, took, after = land(theirs, "--commit", theirs, *told)
+        git(root, "config", "core.hooksPath", "/dev/null")
+        cli.unlink()
+        hook.unlink()
+        expect("land.sh: nor does it leave the files of main's runs the round carried",
+               rc == 1 and took == [] and after == theirs
+               and not _text(root, "status", "--porcelain", "--", "docs", "deploy").strip(),
+               (rc, _text(root, "status", "--porcelain"), said))
         hub.write_text("#!/bin/sh\necho 'no network' >&2\nexit 1\n", encoding="utf-8")
         rc, said, took, after = land(theirs, "--commit", theirs, *told)
         # Red when a landing waits on a reading it could not make.
