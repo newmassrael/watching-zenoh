@@ -1562,6 +1562,56 @@ fn a_paced_replays_next_turn_is_read_while_a_replay_is_under_way() {
     assert!(engine.no_replay_under_way(), "the count read none");
 }
 
+/// A turn of a paced replay is counted as a reach of its face, which the bookkeeping settles its due
+/// by, and a declaration told once the replay is done is not. CONTROL: the peer is told each.
+/// Turned red by a write of what a face is owed that counts each change it tells
+/// (`Replays::tell_owing`). A turn the reader takes is counted by its look as well, so it stays
+/// counted where the write alone counts none.
+#[cfg(all(feature = "std", not(wz_told_at_once)))]
+#[test]
+fn a_replays_turn_is_counted_as_a_reach_of_its_face_and_a_change_told_after_it_is_not() {
+    // A build that reaches no pace replays in one lap, and no turn waits on a time.
+    if !ReplayPacing::REACHABLE {
+        return;
+    }
+    let pace = ReplayPacing::new(1, 400);
+    let (router, engine, _) = reconnected(&["t/1", "t/2", "t/3"], pace);
+    let (told, moves) = (told_subscribers(&router).len(), engine.link_moves());
+    until(&engine, "CONTROL: the next turn", || {
+        told_subscribers(&router).len() > told
+    });
+    assert_ne!(engine.link_moves(), moves, "a turn");
+    until(&engine, "the replay to finish", || {
+        engine.declarations_synced()
+    });
+    let (told, moves) = (told_subscribers(&router).len(), engine.link_moves());
+    subscribe(&engine, "t/after");
+    until(&engine, "CONTROL: the declaration to be told", || {
+        told_subscribers(&router).len() > told
+    });
+    assert_eq!(engine.link_moves(), moves, "a change told as it is made");
+}
+
+/// The end of a transfer its link refused, owed by a face whose replay is done, is counted as a reach
+/// of the face where it is written, though no turn is under way. CONTROL: the peer is told it. Turned
+/// red by a write that counts a turn alone (`Replays::tell_owing`).
+#[cfg(all(feature = "std", not(wz_told_at_once), wz_initial_final))]
+#[test]
+fn an_end_owed_by_a_face_whose_replay_is_done_is_counted_as_a_reach_of_it() {
+    let (router, engine) = reconnected_peer(&["e/1", "e/2"], None);
+    until(&engine, "the replay and its Final", || told(&router) == 3);
+    until(&engine, "the replay to finish", || {
+        engine.declarations_synced()
+    });
+    let moves = engine.link_moves();
+    engine.owe_ends_again();
+    assert_eq!(engine.link_moves(), moves, "CONTROL: owing it counts none");
+    until(&engine, "CONTROL: the end to be told", || {
+        initial_finals(&router) == vec![3, 4]
+    });
+    assert_ne!(engine.link_moves(), moves, "the end");
+}
+
 /// Each of a session's faces read for changes owed in one walk, and place by place, with every face
 /// first marked owed or not, then a subscriber declared and told to `router`: the walk agrees with
 /// the read of each place at each step, finds the router's face once every face is marked, and

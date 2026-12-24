@@ -3681,6 +3681,30 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         (core.replay_turn_ms(), every)
     }
 
+    /// The count of the reaches of a face or a port the bookkeeping settles by
+    /// (`LinkSupervisor::moves`), zero once the session closed.
+    pub(crate) fn link_moves(&self) -> u32 {
+        self.live()
+            .map_or(0, |live| live.0.engine.transport.links.moves())
+    }
+
+    /// Owe each face the end of its transfer again, as a write of it its link refused leaves it
+    /// (`Replay::owe_end_again`), and have the reader write it.
+    #[cfg(wz_initial_final)]
+    pub(crate) fn owe_ends_again(&self) {
+        let Some(mut live) = self.live() else {
+            return;
+        };
+        let core = &mut live.0;
+        for at in 0..core.faces.places() {
+            if let Some(face) = core.faces.face_mut(at) {
+                face.replay.owe_end_again();
+                super::tables_mut(&mut core.app).owe_face(at);
+            }
+        }
+        let _ = self.note_owing(core);
+    }
+
     /// Whether the session counts no replay under way (`ReplaysUnderWay`).
     pub(crate) fn no_replay_under_way(&self) -> bool {
         self.live()
