@@ -1012,7 +1012,7 @@ mem_mb = 512
 where = "local"
 
 [tool."leg_forms.py --selftest"]
-mem_mb = 256
+mem_mb = 144
 where = "local"
 
 [tool."leg_output.py"]
