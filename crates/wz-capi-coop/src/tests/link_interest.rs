@@ -1077,7 +1077,7 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
     feature = "threads",
     feature = "model",
     debug_assertions,
-    wz_face_places
+    wz_place_waits
 ))]
 mod searches {
     use super::super::sim::every_schedule;

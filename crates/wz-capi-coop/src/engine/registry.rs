@@ -2550,12 +2550,12 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         owed: &mut super::replay::OwedAnswers,
         keeps: bool,
         sink: &S,
-        #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
+        #[cfg(wz_place_waits)] held_off: bool,
     ) {
         use super::replay::{answer_link_from, AnswerProgress, OwedAnswers, PutOff};
         use wz_session_core::pubsub::{OnLinkInterest, OnOwedInterest};
         use wz_session_core::wireexpr_resolve::ComposeRoom;
-        #[cfg(not(all(wz_plans, wz_face_places)))]
+        #[cfg(not(wz_place_waits))]
         let held_off = false;
         let SessionState {
             faces,
@@ -2581,7 +2581,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         match read.map(|record| (record, record.interest())) {
             None => {
                 if let Some(under_way) = head.as_mut() {
-                    #[cfg(all(wz_plans, wz_face_places))]
+                    #[cfg(wz_place_waits)]
                     under_way.wait_place(held_off);
                     if !held_off {
                         let asked = under_way.asked();
@@ -2643,7 +2643,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                             link,
                             sink,
                             head,
-                            #[cfg(all(wz_plans, wz_face_places))]
+                            #[cfg(wz_place_waits)]
                             held_off,
                         )
                     }),
@@ -2668,7 +2668,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                         link,
                         sink,
                         head,
-                        #[cfg(all(wz_plans, wz_face_places))]
+                        #[cfg(wz_place_waits)]
                         held_off,
                     )
                 }))

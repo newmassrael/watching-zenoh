@@ -2421,9 +2421,9 @@ pub(super) fn answer_link_from<
     link: FaceLink,
     sink: &S,
     owed: &mut Option<OwedAnswer>,
-    #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
+    #[cfg(wz_place_waits)] held_off: bool,
 ) -> bool {
-    #[cfg(all(wz_plans, wz_face_places))]
+    #[cfg(wz_place_waits)]
     if held_off {
         if OwedAnswer::keep_link(owed, asked, start) {
             if let Some(owed) = owed {
@@ -2554,7 +2554,7 @@ pub(super) struct OwedAnswer {
     /// Whether a linked peer's answer waits for its face's send place, which another send held as
     /// the read came to write it: the read waits on nothing of the link for it until the place's
     /// holder wakes it (`FaceSite::tell_reader_or_next`). Its room is not what it waits for.
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[cfg(all(feature = "interest-answer", wz_place_waits))]
     waits_place: bool,
     /// The member whose Interest a group's answer answers ([`Self::asked_by`]), kept where the
     /// build's domain holds `answer-once`, for the next Interest of that member's id to be known.
@@ -2649,7 +2649,7 @@ impl OwedAnswer {
             #[cfg(feature = "interest-answer")]
             kept: None,
             progress,
-            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            #[cfg(all(feature = "interest-answer", wz_place_waits))]
             waits_place: false,
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
         });
@@ -2777,7 +2777,7 @@ impl OwedAnswer {
             key_text: KeyexprBuf::new(),
             kept: asked.kept,
             progress,
-            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            #[cfg(all(feature = "interest-answer", wz_place_waits))]
             waits_place: false,
             #[cfg(feature = "group")]
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
@@ -2797,13 +2797,13 @@ impl OwedAnswer {
     }
 
     /// The answer, waiting for its face's send place where `waits`, its room otherwise.
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[cfg(all(feature = "interest-answer", wz_place_waits))]
     pub(super) fn wait_place(&mut self, waits: bool) {
         self.waits_place = waits;
     }
 
     /// Whether the answer waits for its face's send place ([`Self::wait_place`]).
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[cfg(all(feature = "interest-answer", wz_place_waits))]
     pub(super) fn waits_place(&self) -> bool {
         self.waits_place
     }
