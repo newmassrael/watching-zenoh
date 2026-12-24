@@ -787,7 +787,7 @@ fn dials_behind(plan: &OpenPlan) -> bool {
 /// it, named by its row. An ABI asks it before it reads a row of the plan; a client's plan, and one
 /// whose endpoints are all of a kind, is as it was.
 pub fn tried_once_first(mut plan: OpenPlan) -> OpenPlan {
-    let stated = core::mem::take(&mut plan.connect);
+    let mut stated = core::mem::take(&mut plan.connect);
     let mut rows: Vec<usize> = (0..stated.len()).collect();
     if plan.role != WhatAmI::Client {
         rows.sort_by_key(|row| dialled_behind(&plan, &stated[*row]));
@@ -799,7 +799,10 @@ pub fn tried_once_first(mut plan: OpenPlan) -> OpenPlan {
             }
         }
     }
-    plan.connect = rows.iter().map(|row| stated[*row].clone()).collect();
+    plan.connect = rows
+        .iter()
+        .map(|row| core::mem::take(&mut stated[*row]))
+        .collect();
     plan
 }
 
@@ -1632,7 +1635,7 @@ mod tests {
             let window = crate::start_window::StartWindow::of(&plan);
             let (once, behind) = window.rows();
             let rows = (once.to_vec(), behind.to_vec());
-            let texts = plan.connect.clone();
+            let texts = plan.connect.to_vec();
             let open = PlannedOpen::of(plan, choices()).expect("a plan this engine opens");
             (texts, rows, open.config.persistence.connect)
         };
