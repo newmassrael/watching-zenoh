@@ -2009,10 +2009,10 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "A standing subscriber's or queryable's settings read back and changed in place (zext_subscriber_get_settings, zext_subscriber_set_settings, zext_queryable_get_settings, zext_queryable_set_settings, wz-own doors)."
 
-# A get addressed to one node by its zenoh id (the destination of zext_get's options), admitted by
-# the session's targeted-query policy; without it a destination is ZEXT_ERR_UNSUPPORTED and the
-# policy's refusal of one stays in the get's one body. Off in a build that names nothing, as in the
-# zenoh-pico preset, which has no such door.
+# A get addressed to one node by its zenoh id (the destination of the options of zext_get and
+# zext_liveliness_get), admitted by the session's targeted-query policy; without it a destination is
+# ZEXT_ERR_UNSUPPORTED and the policy's refusal of one stays in the get's one body. Off in a build
+# that names nothing, as in the zenoh-pico preset, which has no such door.
 [[capability]]
 id = "get-to-peer"
 kconfig = "WZ_CAP_GET_TO_PEER"
@@ -2021,7 +2021,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["query"]
-help = "A get addressed to one node by its zenoh id (the destination of zext_get's options, wz-own door)."
+help = "A get addressed to one node by its zenoh id (the destination of the options of zext_get and zext_liveliness_get, wz-own doors)."
 
 # A get whose program is told how it ended: answered, timed out, cancelled, closed or refused
 # (the ended member of zext_get's options, and zext_liveliness_get). Off by default: zenoh-pico

@@ -2969,10 +2969,7 @@ mod routed_tokens {
                     &wz_capi_port::GetOrder::plain(
                         pattern,
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Tokens {
-                            timeout_ms: 60_000,
-                            told: DeadlineTold::Reply,
-                        },
+                        wz_capi_port::GetOf::tokens(60_000, DeadlineTold::Reply),
                     ),
                     None,
                     ReplyCallback::shared(move |reply: &ReplyRef<'_>| {
@@ -2987,6 +2984,19 @@ mod routed_tokens {
                 keys
             };
             assert_eq!(alive("demo/live/**"), ["demo/live/b", "demo/live/c"]);
+            // The router's tables hold every node's tokens: one node's alone are refused by name.
+            let (issued, leg) = crate::tests::snapshot::ask_node(
+                &hub,
+                "demo/live/**",
+                wz_session_core::session_zid::SessionZid::from([0xb2; 4]),
+            );
+            assert_eq!(
+                issued,
+                Err(wz_capi_port::Refusal::NotHonoured(
+                    wz_capi_port::StatementNotHonoured::TargetPeer
+                ))
+            );
+            assert!(crate::tests::snapshot::keys(&leg).is_empty() && leg.lock().unwrap().ended);
             assert!(
                 alive("demo/none/**").is_empty(),
                 "a get no token meets ends with nothing"
@@ -5457,10 +5467,7 @@ mod node_interest_timeout {
                 &wz_capi_port::GetOrder::plain(
                     "demo/**",
                     &WireKey::literal(),
-                    GetOf::Tokens {
-                        timeout_ms: 60_000,
-                        told: DeadlineTold::Reply,
-                    },
+                    GetOf::tokens(60_000, DeadlineTold::Reply),
                 ),
                 None,
                 ReplyCallback::shared(move |_: &ReplyRef<'_>| {

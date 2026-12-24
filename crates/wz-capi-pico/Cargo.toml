@@ -1759,8 +1759,8 @@ task-deadlines = [
 config-drive = []
 # `redeclare`: `zext_session_redeclare`, a session's declarations told to its peers again.
 redeclare = ["unstable-api"]
-# `get-to-peer`: the `destination` member of `zext_get`'s options, a get addressed to one node;
-# without it a destination is `ZEXT_ERR_UNSUPPORTED` and the `targeted-query` policy still refuses
+# `get-to-peer`: the `destination` member of `zext_get`'s options and of `zext_liveliness_get`'s,
+# a get addressed to one node; without it a destination is `ZEXT_ERR_UNSUPPORTED` and the `targeted-query` policy still refuses
 # one by name. The engine asks it of the one node's link with its `get-to-peer`, selected here.
 get-to-peer = ["query", "wz-capi-coop?/get-to-peer"]
 # `get-options`: the `ended` member of `zext_get`'s options and `zext_liveliness_get`, a get whose

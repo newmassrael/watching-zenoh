@@ -550,7 +550,7 @@ config WZ_CAP_GET_TO_PEER
 	default n
 	select WZ_CAP_QUERY
 	help
-	  A get addressed to one node by its zenoh id (the destination of zext_get's options, wz-own door).
+	  A get addressed to one node by its zenoh id (the destination of the options of zext_get and zext_liveliness_get, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_GET_OPTIONS

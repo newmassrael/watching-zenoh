@@ -10854,10 +10854,7 @@ fn snapshot_of_test(wire: &WireKey) -> wz_capi_port::GetOrder<'_> {
     wz_capi_port::GetOrder::plain(
         "demo/a",
         wire,
-        wz_capi_port::GetOf::Tokens {
-            timeout_ms: 0,
-            told: wz_session_core::reply_sink::DeadlineTold::Reply,
-        },
+        wz_capi_port::GetOf::tokens(0, wz_session_core::reply_sink::DeadlineTold::Reply),
     )
 }
 
@@ -20798,10 +20795,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `return _z_session_is_closed(zn) ? _Z_ERR_SESSION_CLOSED : _Z_RES_OK;`). A snapshot limited
     /// to a set of links is refused by name where the session honours no set, and asked on its set
-    /// where it does; a query is asked on the links it states. Under `write-filter-scope = link` a
-    /// querier's get is asked only of the faces and groups whose peers declared a queryable its
-    /// filter counts; under the other scopes, and for a filter the tables hold no more, as a get of
-    /// the session is. Of the faces a query reaches it is asked of those its target names
+    /// where it does; a query is asked on the links it states. A snapshot addressed to one
+    /// node is asked on that node's link alone, and answered by the session's own tokens where the
+    /// node is the session. Under `write-filter-scope = link` a querier's get is asked only of the
+    /// faces and groups whose peers declared a queryable its filter counts; under the other scopes,
+    /// and for a filter the tables hold no more, as a get of the session is. Of the faces a query reaches it is asked of those its target names
     /// (`narrow_to_target`), beside the session's own queryables. A query's Requests and a snapshot's Interests go out by one walk of the
     /// faces, whose first hold owes them all, as zenoh-pico counts a query's Finals before it
     /// sends it (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -20851,7 +20849,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 (Some(query), query.parts.timeout_ms, query.deadline_told)
             }
             #[cfg(feature = "liveliness-get")]
-            wz_capi_port::GetOf::Tokens { timeout_ms, told } => {
+            wz_capi_port::GetOf::Tokens {
+                timeout_ms,
+                told,
+                target_peer,
+            } => {
+                // In the router role the tokens alive are the router's, of every node, and the
+                // routers above are asked: neither is one node's link.
+                #[cfg(feature = "router")]
+                let one_node = self.router().is_none();
+                #[cfg(not(feature = "router"))]
+                let one_node = true;
+                link_sets::refused_of_snapshot(target_peer.as_ref(), one_node)?;
                 let timeout_ms = match *timeout_ms {
                     0 => DEFAULT_QUERY_TIMEOUT_MS,
                     set => set,
@@ -20912,7 +20921,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             let reach = match query {
                 Some(query) => reach.of_query(query),
-                None => reach,
+                None => reach.of_snapshot(&order.of),
             };
             // What the get reads of the session before its first leg (the row of its own Final, the
             // timestamp policy) is read under the hold of that leg, the faces' places taken before the
@@ -21309,8 +21318,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 // A snapshot of a session that answers itself owes a leg on the session's own tokens,
                 // noted passed over: its tables answer it, as they do for a face it does not ask.
+                // One asked of another node owes none: the session's tokens are its own node's.
                 #[cfg(wz_own_snapshot)]
-                if query.is_none() && core.engine.config.liveliness_to_self.is_some() {
+                if query.is_none()
+                    && core.engine.config.liveliness_to_self.is_some()
+                    && reach.takes_own(self.zid.as_slice())
+                {
                     let _ = owing.owe(registry::LOCAL_PLACE, leg);
                     let mut legs = send.legs.get();
                     legs.note(LegNote::Gone, registry::LOCAL_PLACE);

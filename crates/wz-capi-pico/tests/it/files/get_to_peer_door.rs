@@ -545,3 +545,141 @@ fn a_get_with_options_short_of_their_base_is_refused_and_consumes_its_callback()
         world.close(asker);
     }
 }
+
+/// Ask `KEY`'s space for the tokens alive, from `session`, addressed to `peer` or to every node.
+#[cfg(all(
+    feature = "get-options",
+    feature = "liveliness",
+    feature = "liveliness-get"
+))]
+unsafe fn ask_tokens(
+    session: &z_owned_session_t,
+    peer: Option<&z_id_t>,
+    fallback: u8,
+) -> (i8, Get) {
+    use wz_capi_pico::get_end::{
+        zext_liveliness_get, zext_liveliness_get_options_default, zext_liveliness_get_options_t,
+    };
+    let get = Get::default();
+    let mut closure = std::mem::zeroed();
+    assert_eq!(
+        z_closure_reply(
+            &mut closure,
+            Some(on_reply),
+            Some(on_reply_drop),
+            Box::into_raw(Box::new(get.clone())).cast::<c_void>(),
+        ),
+        Z_OK
+    );
+    let mut view: z_view_keyexpr_t = std::mem::zeroed();
+    assert_eq!(
+        z_view_keyexpr_from_str(&mut view, c"demo/target/alive/**".as_ptr()),
+        Z_OK
+    );
+    let mut ext: zext_liveliness_get_options_t = std::mem::zeroed();
+    ext.struct_size = std::mem::size_of::<zext_liveliness_get_options_t>();
+    zext_liveliness_get_options_default(&mut ext);
+    ext.ended = Some(on_end);
+    ext.destination = peer.map_or(std::ptr::null(), std::ptr::from_ref);
+    ext.fallback = fallback;
+    let rc = zext_liveliness_get(
+        z_session_loan(session),
+        z_view_keyexpr_loan(&view),
+        z_closure_reply_move(&mut closure),
+        std::ptr::null_mut(),
+        &ext,
+    );
+    (rc, get)
+}
+
+/// A liveliness get through the C door addressed to one of two peers, clients that dialled the
+/// asking session and told it their tokens unasked, is handed that peer's tokens alone, each in
+/// turn, one holding one token and the other two, and one addressed to a node no link reaches is
+/// handed none and completes; each is told it was answered. A fallback is refused with a
+/// destination, and a session whose `targeted-query` policy is off refuses the destination by name. The CONTROL is the same get addressed to nobody, handed all three tokens. Turned red by a
+/// door that drops the destination (the get handed every token) or refuses it, or by one that
+/// reads the policy of another member.
+#[cfg(all(
+    feature = "config-policy",
+    feature = "get-options",
+    feature = "link-tcp",
+    feature = "liveliness",
+    feature = "liveliness-get"
+))]
+#[test]
+fn a_liveliness_get_to_one_peer_is_handed_that_peers_tokens_alone() {
+    use wz_capi_pico::get_end::{ZEXT_GET_ANSWERED, ZEXT_GET_FALLBACK_GROUP};
+    use wz_capi_pico::liveliness::{z_liveliness_declare_token, z_owned_liveliness_token_t};
+    use wz_capi_pico::result::ZEXT_ERR_UNSUPPORTED;
+
+    unsafe fn alive(session: &z_owned_session_t, key: &CStr) -> z_owned_liveliness_token_t {
+        let mut view: z_view_keyexpr_t = std::mem::zeroed();
+        assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
+        let mut token: z_owned_liveliness_token_t = std::mem::zeroed();
+        assert_eq!(
+            z_liveliness_declare_token(
+                z_session_loan(session),
+                &mut token,
+                z_view_keyexpr_loan(&view),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
+        token
+    }
+
+    let _program = crate::programs::admit();
+    let world = World::new();
+    let streams = Streams::new();
+    // SAFETY: fresh configs, sessions and handles, each closed before the test ends; every
+    // context is freed once by its drop. A token goes with its session's close.
+    unsafe {
+        let asker = streams.open_listening(&world, &mut config_targeted(None));
+        let [a, b] = [(); 2].map(|()| {
+            let mut client = config(Some(c"client"));
+            streams.open_dialling(&world, &mut client)
+        });
+        let _tokens = [
+            alive(&a, c"demo/target/alive/a"),
+            alive(&b, c"demo/target/alive/b"),
+            alive(&b, c"demo/target/alive/also-b"),
+        ];
+        world.until("both peers' links to come up", || {
+            world.faces_up(&asker) >= 2
+        });
+        let handed = |to: Option<&z_id_t>| {
+            let (rc, get) = ask_tokens(&asker, to, 0);
+            assert_eq!(rc, Z_OK);
+            finished(&world, &get);
+            assert_eq!(*get.ends.lock().unwrap(), [ZEXT_GET_ANSWERED]);
+            get.replies.load(Ordering::SeqCst)
+        };
+        let mut asks = 0;
+        while handed(None) != 3 {
+            asks += 1;
+            assert!(
+                asks < ASKS,
+                "CONTROL: a plain liveliness get never found every token"
+            );
+            world.for_ms(50);
+        }
+        for (session, tokens) in [(&a, 1), (&b, 2)] {
+            let zid = z_info_zid(z_session_loan(&**session));
+            assert_eq!(handed(Some(&zid)), tokens, "the named peer's alone");
+        }
+        assert_eq!(handed(Some(&z_id_t { id: [0xee; 16] })), 0);
+
+        let zid = z_info_zid(z_session_loan(&*a));
+        let (rc, get) = ask_tokens(&asker, Some(&zid), ZEXT_GET_FALLBACK_GROUP);
+        assert_eq!(rc, ZEXT_ERR_UNSUPPORTED, "no group is asked for tokens");
+        assert_eq!(get.done.load(Ordering::SeqCst), 1);
+        if !SessionPolicy::from_build().targeted_query() {
+            let (rc, get) = ask_tokens(&a, Some(&zid), 0);
+            assert_eq!(rc, ZEXT_ERR_POLICY_OFF);
+            assert_eq!(get.done.load(Ordering::SeqCst), 1);
+        }
+        world.close(a);
+        world.close(b);
+        world.close(asker);
+    }
+}

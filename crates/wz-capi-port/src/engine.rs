@@ -182,7 +182,21 @@ pub enum GetOf<'a> {
         /// How a get its timeout ended is told: by zenoh's timeout reply before its end, or by
         /// its end alone.
         told: DeadlineTold,
+        /// The one node whose link the tokens are asked on, as a query's
+        /// (`QueryAsk::target_peer`); `None` for every link.
+        target_peer: Option<SessionZid>,
     },
+}
+
+impl GetOf<'_> {
+    /// The tokens alive on the key, asked on every link the order names.
+    pub const fn tokens(timeout_ms: u32, told: DeadlineTold) -> Self {
+        Self::Tokens {
+            timeout_ms,
+            told,
+            target_peer: None,
+        }
+    }
 }
 
 /// One get as the door the program called writes it, on its own frame, from what the program
