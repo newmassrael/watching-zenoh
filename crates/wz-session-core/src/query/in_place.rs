@@ -249,26 +249,10 @@ impl<'f> AskedQuery<'f> {
 }
 
 impl<'f> RequestAsk<'f> {
-    /// What the Query of `read` asks, for a host it is handed to once its view is let go of:
-    /// `None` for a Request that carries none, whose body its reader reads off the view, and for
-    /// one the lent form does not represent, which its view alone says.
+    /// Whether the Request's body is a Query.
     #[cfg(wz_asked_requests)]
-    #[inline(always)]
-    pub(crate) fn of_query(
-        read: &RequestRead<'f>,
-        effective_qos: Option<crate::sample::QosLevel>,
-    ) -> Option<Self> {
-        let ask = Self::of(read, effective_qos);
-        match &ask.query {
-            Some(query) if !query.sliced => Some(ask),
-            _ => None,
-        }
-    }
-
-    /// The QoS its replies and its Final carry.
-    #[cfg(all(wz_asked_requests, feature = "alloc"))]
-    pub(crate) fn qos(&self) -> crate::sample::QosLevel {
-        self.qos
+    pub(crate) fn carries_query(&self) -> bool {
+        self.query.is_some()
     }
 
     /// The Request's id and its key, as the parts it carries.
@@ -306,7 +290,10 @@ impl<'f> RequestAsk<'f> {
     }
 
     /// What `read` asks, under `effective_qos` where the host's ingress gave the record one.
-    fn of(read: &RequestRead<'f>, effective_qos: Option<crate::sample::QosLevel>) -> Self {
+    pub(crate) fn of(
+        read: &RequestRead<'f>,
+        effective_qos: Option<crate::sample::QosLevel>,
+    ) -> Self {
         let request = &read.view;
         let (target, carried) = read_envelope_extensions(request);
         #[cfg(not(feature = "request-query"))]
@@ -559,8 +546,10 @@ impl QueryPeer {
         Ok(())
     }
 
-    /// Read the Request `record` lends for a walk that hands its query to each queryable it reaches
-    /// with no lock held ([`PinnedQuery`]), by the rules of `Self::dispatch_request_in_place`:
+    /// Read what the Request of `record` asks, handed so
+    /// ([`EventSink::takes_asks`](crate::driver_loop::EventSink::takes_asks)), for a walk that
+    /// hands its query to each queryable it reaches with no lock held ([`PinnedQuery`]), by the
+    /// rules of `Self::dispatch_request_in_place`:
     /// the key resolved through `peer_keyexpr_table` and borrowed where it lies, the frame or the
     /// peer's literal, and composed into `room`, an empty buffer, only where an alias and a suffix
     /// join; every other part read where the frame lies. The query borrows the frame and nothing of
@@ -584,20 +573,16 @@ impl QueryPeer {
         OS: crate::bounded::Storage,
         S: RequestFinals,
     {
-        let read;
         #[cfg(wz_asked_requests)]
         let asked = record.asked();
         #[cfg(not(wz_asked_requests))]
-        let asked = None;
-        let ask = match asked {
-            Some(ask) => ask,
-            None => {
-                let Some(request) = record.request_read() else {
-                    return Ok(None);
-                };
-                read = RequestAsk::of(request, record.effective_qos());
-                &read
-            }
+        let asked: Option<&RequestAsk<'f>> = None;
+        let Some(ask) = asked else {
+            debug_assert!(
+                record.request_read().is_none(),
+                "a host that pins its queries takes a Request as what it asks"
+            );
+            return Ok(None);
         };
         // A Query and a publication arrive owing a Final, by one arrival and one reading of the
         // key; any other body owes nothing and is pinned to none.
@@ -903,11 +888,11 @@ mod tests {
         peer
     }
 
-    /// What the Query of `wire` leaves behind handed as what it asks, the view it was read by let
-    /// go of: `None` for a Request a host is handed the view of (`RequestAsk::of_query`).
+    /// What the Request of `wire` leaves behind handed as what it asks, the view it was read by let
+    /// go of.
     #[cfg(wz_asked_requests)]
-    fn asked_alone(wire: &[u8], peer: &HashMap<u64, String>) -> Option<Left> {
-        let ask = RequestAsk::of_query(&read_of(wire), None)?;
+    fn asked_alone(wire: &[u8], peer: &HashMap<u64, String>) -> Left {
+        let ask = RequestAsk::of(&read_of(wire), None);
         let (mut registry, log) = recording();
         let (mut replies, mut finals) = (
             KeptReplies::new(),
@@ -917,7 +902,7 @@ mod tests {
             &mut registry,
             &mut (),
             &InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Asked(&ask),
+                crate::driver_loop::RecordView::Asked(&ask, None),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -927,7 +912,7 @@ mod tests {
             &mut finals.of_link(1, 0),
         );
         let seen = log.lock().expect("not poisoned").clone();
-        Some((seen, replies.drain().collect(), owed(&mut finals)))
+        (seen, replies.drain().collect(), owed(&mut finals))
     }
 
     /// What the owned path and the lent path leave behind for the same wire
@@ -979,9 +964,11 @@ mod tests {
             owed(&mut lent_finals),
         );
         #[cfg(wz_asked_requests)]
-        if let Some(asked) = asked_alone(&wire, &peer) {
-            assert_eq!(asked, lent, "handed as what it asks, it leaves the same");
-        }
+        assert_eq!(
+            asked_alone(&wire, &peer),
+            lent,
+            "handed as what it asks, it leaves the same"
+        );
         (
             (
                 owned_seen,
@@ -1419,9 +1406,9 @@ mod tests {
                 .try_as_borrowed()
                 .expect("a borrowed view")
                 .encode_to_vec();
-            let decoded = read_of(&wire);
+            let ask = RequestAsk::of(&read_of(&wire), None);
             let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Request(&decoded),
+                crate::driver_loop::RecordView::Asked(&ask, None),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -1533,9 +1520,9 @@ mod tests {
         let mut pinned_finals =
             crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let pinned = {
-            let decoded = read_of(&wire);
+            let ask = RequestAsk::of(&read_of(&wire), None);
             let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Request(&decoded),
+                crate::driver_loop::RecordView::Asked(&ask, None),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -1721,9 +1708,9 @@ mod tests {
                 .try_as_borrowed()
                 .expect("a borrowed view")
                 .encode_to_vec();
-            let decoded = read_of(&wire);
+            let ask = RequestAsk::of(&read_of(&wire), None);
             let record = InPlaceRecord::of_frame(
-                crate::driver_loop::RecordView::Request(&decoded),
+                crate::driver_loop::RecordView::Asked(&ask, None),
                 true,
                 0,
                 crate::qos::Priority::DEFAULT,
@@ -1982,9 +1969,9 @@ mod tests {
     #[test]
     fn an_own_space_alias_pins_the_lent_query_under_our_key() {
         let (wire, peer, own) = own_space_fixture();
-        let decoded = read_of(&wire);
+        let ask = RequestAsk::of(&read_of(&wire), None);
         let record = InPlaceRecord::of_frame(
-            crate::driver_loop::RecordView::Request(&decoded),
+            crate::driver_loop::RecordView::Asked(&ask, None),
             true,
             0,
             crate::qos::Priority::DEFAULT,
@@ -2008,9 +1995,9 @@ mod tests {
     #[test]
     fn without_an_own_space_the_lent_query_pins_nothing() {
         let (wire, peer, _) = own_space_fixture();
-        let decoded = read_of(&wire);
+        let ask = RequestAsk::of(&read_of(&wire), None);
         let record = InPlaceRecord::of_frame(
-            crate::driver_loop::RecordView::Request(&decoded),
+            crate::driver_loop::RecordView::Asked(&ask, None),
             true,
             0,
             crate::qos::Priority::DEFAULT,

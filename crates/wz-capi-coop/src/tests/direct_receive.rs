@@ -228,7 +228,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
 /// under it, and a read it makes reads nothing: every query of the peer is handed once, in order,
 /// by the read that was under way, and answered. The CONTROL is a sample's callback, which its
 /// link's lend is under. Turned red by a query handed by the walk that read it
-/// (`EventSink::ask_place` of `DirectSink` answering none), by a walk that goes on past a query it
+/// (`AskPlace::under_walk` in `Session::walk_read`), by a walk that goes on past a query it
 /// left (`driver_loop::left_ask`), and by a read of a callback that takes input.
 #[cfg(all(feature = "push", feature = "queryable"))]
 #[test]

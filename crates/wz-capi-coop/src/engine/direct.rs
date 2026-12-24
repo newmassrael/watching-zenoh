@@ -965,9 +965,10 @@ struct DirectSink<
     /// handed neither.
     #[cfg(feature = "query")]
     read_us: u64,
-    /// Where a link's walk leaves the Query it read last, for its queryables to be called once the
-    /// take of the link's input has returned (`EventSink::ask_place`). None in a group's sink and
-    /// in the hand of a kept Request, whose walks hand each Query as they read it.
+    /// Where a walk leaves the Request it read last as what it asks (`EventSink::ask_place`): a
+    /// link's Query for its queryables to be called once the take of the link's input has returned,
+    /// a group's or a kept one for its walk to hand. None while one is handed (`Self::hand_asked`),
+    /// and in a sink whose step lends no Request (`Session::resume_answer_owed`).
     #[cfg(feature = "queryable")]
     asked: Option<&'a mut AskPlace>,
     /// Whether the sink is handed the units of one take (`EventSink::takes_units`), within which
@@ -1069,6 +1070,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         #[cfg(wz_owes_answers)] face: &'a DirectFace<L, C, Abi>,
         records: &'a mut super::group::GroupRecords<SinkOf<L>, C, GroupOf<L>, Abi>,
         #[cfg(feature = "query")] read_us: u64,
+        #[cfg(feature = "queryable")] asked: &'a mut AskPlace,
         #[cfg(feature = "threads")] held: Option<super::CoreGuard<'a, L, C, Abi>>,
     ) -> Self {
         Self {
@@ -1094,7 +1096,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "query")]
             read_us,
             #[cfg(feature = "queryable")]
-            asked: None,
+            asked: Some(asked),
             #[cfg(feature = "threads")]
             in_take: false,
         }
@@ -2633,7 +2635,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // The planes read a query off what it asks (`queries`), so the queryables are called under none
-    // of the view it was read by.
+    // of the view it was read by. A build with no queryable reads a publication's Request alone,
+    // off its view.
+    #[cfg(feature = "queryable")]
     fn takes_asks(&self) -> bool {
         true
     }
@@ -2643,14 +2647,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.asked.as_deref_mut()
     }
 
-    // The place is out of the sink while its Query is handed, for the record borrows it.
+    // The place is out of the sink while its Request is handed, for the record borrows it.
+    // Out of line: the one body a Request is handed by, whichever walk or read asks for it.
     #[cfg(feature = "queryable")]
-    #[inline(always)]
+    #[inline(never)]
     fn hand_asked(&mut self) {
         if let Some(asked) = self.asked.take() {
-            if asked.holds() {
-                asked.hand(self);
-            }
+            asked.hand(self);
             self.asked = Some(asked);
         }
     }
@@ -13445,6 +13448,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             pump.note_step(true);
             return Took::of_step(0, || false);
         };
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+        #[cfg(feature = "queryable")]
+        let mut asked = unsafe { AskPlace::under_walk() };
         let mut hand = DirectSink::group(
             self,
             #[cfg(wz_owes_answers)]
@@ -13452,6 +13458,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             records,
             #[cfg(feature = "query")]
             now_us,
+            #[cfg(feature = "queryable")]
+            &mut asked,
             #[cfg(feature = "threads")]
             Some(core),
         );
@@ -14706,11 +14714,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The row's receive judges each unit by the gates of the row's peer.
         // SAFETY: the row's gates are written as the row is (`DirectFace::init_at`).
         let as_rx = |rx| RowRx::of(rx, unsafe { face.common.place().as_ref() });
-        // SAFETY: the walk hands the Query left here after the take that left it
-        // (`FaceRead`'s run), before the link is asked for more, and the row's read slot, held for
-        // the walk, keeps the link and its buffer from every other reader and from their end.
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`); the
+        // walk asks it after the take that left a Query (`FaceRead`'s run), before the link is asked
+        // for more, and the row's read slot, held for the walk, keeps the link and its buffer from
+        // every other reader and from their end.
         #[cfg(feature = "queryable")]
-        let mut asked = unsafe { AskPlace::new() };
+        let mut asked = unsafe { AskPlace::after_take() };
         #[cfg(not(feature = "router"))]
         {
             read.walk_beside(input, pass.now_ms, as_rx, |records| {
@@ -14766,6 +14775,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[inline(never)]
     fn hand_kept_of(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) {
         if let RowRecords::Link(records) = slot.beside_mut() {
+            // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+            #[cfg(feature = "queryable")]
+            let mut asked = unsafe { AskPlace::under_walk() };
             DirectSink::link(
                 self,
                 face,
@@ -14773,7 +14785,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(feature = "query")]
                 0,
                 #[cfg(feature = "queryable")]
-                None,
+                Some(&mut asked),
                 #[cfg(feature = "threads")]
                 None,
             )
@@ -19696,6 +19708,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         else {
             return None;
         };
+        // SAFETY: the sink hands what is left whenever it is asked (`DirectSink::hand_asked`).
+        #[cfg(feature = "queryable")]
+        let mut asked = unsafe { AskPlace::under_walk() };
         let mut sink = DirectSink::group(
             self,
             #[cfg(wz_owes_answers)]
@@ -19703,6 +19718,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             records,
             #[cfg(feature = "query")]
             0,
+            #[cfg(feature = "queryable")]
+            &mut asked,
             Some(self.lock()),
         );
         sink.waits();

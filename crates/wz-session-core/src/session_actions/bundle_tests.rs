@@ -13031,8 +13031,9 @@ mod unicast_transport {
                 })
                 .expect("built");
             let mut host = Later {
-                // SAFETY: `datagram` outlives the host and is written by nothing.
-                place: Some(unsafe { AskPlace::new() }),
+                // SAFETY: `datagram` outlives the host and is written by nothing, and
+                // `hand_asked` hands what is left.
+                place: Some(unsafe { AskPlace::after_take() }),
                 handed: Vec::new(),
                 events: 0,
                 lent: false,

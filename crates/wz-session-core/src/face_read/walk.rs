@@ -15,7 +15,7 @@
 
 #[cfg(feature = "session-unicast")]
 use crate::drive::LentDatagram;
-use crate::driver_loop::EventSink;
+use crate::driver_loop::{left_ask, EventSink};
 
 /// What a walk of what a face's link holds is handed. A datagram its owner read and hands the
 /// walk is walked apart ([`FaceRead::walk_handed`]), by a receive that can walk one
@@ -519,7 +519,9 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // A Query a take left the hand is handed here, on none of the take's frames, before what
     // followed it is read (`EventSink::ask_place`).
     let mut run = rx.take_held(now_ms, RUN_UNITS, hand);
-    hand.hand_asked();
+    if left_ask(hand) {
+        hand.hand_asked();
+    }
     let took = run != 0;
     *taken = taken.wrapping_add(run);
     let opened = took && !settled && rx.established();
@@ -534,7 +536,9 @@ fn run_rx<R: FaceRx, H: EventSink>(
     }
     while took && settled && !left && rx.takes_on(run) && hand.reads_on() {
         let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
-        hand.hand_asked();
+        if left_ask(hand) {
+            hand.hand_asked();
+        }
         if units == 0 {
             break;
         }
