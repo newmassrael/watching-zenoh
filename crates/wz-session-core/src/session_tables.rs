@@ -2859,6 +2859,30 @@ impl Quota {
     }
 }
 
+/// How many times a table's rows were counted under a quota on this thread
+/// ([`SessionTables::counted_under`]), which a test of a declaration's cost reads.
+#[cfg(test)]
+mod quota_counts {
+    std::thread_local! {
+        static MADE: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// One more.
+    pub(super) fn one() {
+        MADE.with(|made| made.set(made.get().wrapping_add(1)));
+    }
+
+    /// How many `path` makes, with what it answers.
+    pub(super) fn of<T>(path: impl FnOnce() -> T) -> (usize, T) {
+        let before = MADE.with(core::cell::Cell::get);
+        let answer = path();
+        (
+            MADE.with(core::cell::Cell::get).wrapping_sub(before),
+            answer,
+        )
+    }
+}
+
 /// Whether a row finds room under a bound of `bound` rows, `held` of them standing and `kept`
 /// slots kept past rows that went until their retractions are told: refused as waiting on those
 /// retractions where the standing rows alone leave room, as full where they do not.
@@ -5479,6 +5503,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// stand, each under the quota its own facts name, and the slots kept past rows that went
     /// until their retractions are told. The one count every kind's bound is judged by.
     fn counted_under(&self, table: ToldTable, quota: Quota) -> (usize, usize) {
+        #[cfg(test)]
+        quota_counts::one();
         let held = if table == ToldTable::Filters {
             self.kept_write_filter_rows()
                 .filter(|(_, row)| Quota::of_filter(row.plane, row.owner) == quota)
@@ -6123,7 +6149,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
 
     /// Admit a row counted under `quota`, of which the open left `bound`, with `key` named as
     /// `form` asks: the one admission of an entity and of a write filter. Its bound and its table's
-    /// rows are read first, then its slot is taken, then its key, its id where it `spends` one, and
+    /// rows are read first, the rows counted only where the table's slots taken reach the bound, then its slot is taken, then its key, its id where it `spends` one, and
     /// its hold ([`admit_key`]), past which nothing refuses it. The slot is one of the write
     /// filters' table for a filter's quota and one of the table of entities for every other.
     // Out of line: each row's declaration carried the count, the take and the key's admission.
@@ -6137,16 +6163,22 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
     ) -> Result<AdmittedRow<'_, P::Key>, RegisterError> {
         let filter = quota.is_filter();
-        let (table, full) = match filter {
+        let (table, taken, full) = match filter {
             // Tables that keep no write filter have no room for one.
-            true => (
-                ToldTable::Filters,
-                self.write_filters_table()
-                    .is_none_or(|table| table.is_full()),
+            true => match self.write_filters_table() {
+                Some(filters) => (ToldTable::Filters, filters.len(), filters.is_full()),
+                None => (ToldTable::Filters, 0, true),
+            },
+            false => (
+                ToldTable::Entities,
+                self.subscribers.len(),
+                self.subscribers.is_full(),
             ),
-            false => (ToldTable::Entities, self.subscribers.is_full()),
         };
         match quota {
+            // What counts under a quota, a row or a slot kept past one, has a slot of the table,
+            // so a bound past every slot taken has room whatever kinds took them.
+            _ if taken < bound => {}
             Quota::Queryables | Quota::HistoryQueryables if Self::QUERYABLE_ROWS => {
                 self.queryables_room(bound, quota == Quota::HistoryQueryables)?;
             }
