@@ -1929,6 +1929,7 @@ inputs = [
     "scripts/lib/z8_expectation_gate.py",
     "scripts/lib/z8_upstream_suite.py",
     "scripts/lib/zenoh_c_archive_arm.py",
+    "scripts/lib/zenohd_recipe.py",
     "scripts/lib/pico_header_arms.toml",
     "scripts/lib/tool_budgets.toml",
     "scripts/requirements-kconfig.txt",
@@ -2109,6 +2110,51 @@ outputs = ["docs/crossimpl/links.toml"]
 when = ["crates/wz-integration-tests/tests/**"]
 cache = true
 
+# THE TESTS OWED A LEG (scripts/lib/leg_filter_gate.py, "Who answers for one"): docs/test-legs/owed.toml
+# names each test only a feature build compiles that no leg runs, read from the sources of the tree the
+# landing made, and no item writes it. It refuses no candidate: whether an item leaves a test without a
+# leg is asked of the item before it is submitted, and what two items make together is a row. The rows
+# another landing wrote merge by row where an item's branch holds an older table, and it is written whole.
+#
+# Nothing reads the table but this action, so it runs before none. It runs after the two that write a
+# generated source under crates/*/src: abi-file, which does nothing without a pending record, and
+# wz-config-write. The inputs are the workspace's manifests and those its path dependencies name, the
+# sources, the legs with the scripts that run some or excuse some, and what the reader is made of.
+[actions.test-legs-owed]
+run = "python3 -I scripts/lib/leg_filter_gate.py --file"
+inputs = [
+    ".gitmodules",
+    "Cargo.toml",
+    "Cargo.lock",
+    "crates/*/*.rs",
+    "crates/*/Cargo.toml",
+    "crates/*/benches/**",
+    "crates/*/examples/**",
+    "crates/*/src/**",
+    "crates/*/tests/**",
+    "crates/wz-app-frame/catalog/**",
+    "crates/wz-fuzz/*/**",
+    "docs/test-legs/owed.toml",
+    "scripts/run-ci.sh",
+    "scripts/lib/artifact_root.py",
+    "scripts/lib/git_tree.py",
+    "scripts/lib/jobs.py",
+    "scripts/lib/lane_graph.py",
+    "scripts/lib/leg_filter_gate.py",
+    "scripts/lib/nondefault-features-gate.sh",
+    "scripts/lib/nondefault-tests-gate.sh",
+    "scripts/lib/nondefault_test_legs.toml",
+    "scripts/lib/pinning_layout.py",
+    "scripts/lib/plan_store.py",
+    "scripts/lib/row_table.py",
+    "scripts/lib/tool_budgets.toml",
+    "scripts/lib/tool_memory.py",
+    "third-party/*/Cargo.toml",
+]
+outputs = ["docs/test-legs/owed.toml"]
+cache = true
+memory = { floor_mb = 1024, want_mb = 2048 }
+
 # THE WHOLE GATE AS A SET OF CHECKS the fleet judges unit by unit (bx RFC 0004): `bx --checks ci`.
 # A unit is one lane of `scripts/run-ci.sh`, run the way a hosted job runs it, or one part of a lane
 # the planner cuts into parts (Layer Qzk, a ceiling group a unit: `Qzk:<part>`; Layer Cmut, a mutation
@@ -2149,14 +2195,16 @@ local = "never"
 # `scripts/lib/leg_forms.py`, `cargo clippy --all-targets -- -D warnings` of one package in one
 # feature set, run by `scripts/lib/shape_runner.py` as a preflight unit is. The forms are computed
 # from git by the caller, which hands them to the plan as arguments (`nondefault_legs.py forms
-# --judge`, and `red_life.py --forms` for those past the cut after the landing): the plan runs
-# confined, with the candidate's tree and no history. The default plan, with no units, is refused.
+# --judge` before the landing, `queue_forms.py` at the queue's tip and `postsubmit_forms.py` at main's):
+# the plan runs confined, with the candidate's tree and no history. The default plan, with no units, is refused.
 #
 # `cache = true`: a form's verdict is a function of its command and of the files each unit names as
-# its `inputs` (`leg_forms.inputs`; the toolchain is the tree's `rust-toolchain.toml`); the
-# integrator's hook runs once to judge and once for the landing push, and the second reads the
-# first's verdicts, as a prefix of a batch and a reading after the landing read those of every form
-# whose inputs are the same. A unit whose inputs cannot be said names none and is keyed by the tree.
+# its `inputs` (`leg_forms.inputs`; the toolchain is the tree's `rust-toolchain.toml`). A pass is
+# still not read by a later call: cargo looks for a configuration in the home and in the directories
+# above its copy, so bx keeps the pass by its read record alone (bx RFC 0020, 19), and a set is
+# answered by records only once its owner has decided it here (`[checks.land-forms.records]`, bx RFC
+# 0084, 18.4). Within one judging the units `[land.ahead]` and the hook both ask for do run once. A
+# unit whose inputs cannot be said names none and is keyed by the tree.
 #
 # A form builds into one of a few target directories of its checkout (`shape_runner.py`, "A target
 # directory of a few"), so the units exclude nothing and run side by side as far as a machine's cores
@@ -2197,6 +2245,8 @@ local = "never"
 # `formal-transport-models`, whose document is one of those machines.
 #
 # `crossimpl-links` writes the foreign witnesses' rows, which no other derive reads or writes.
+# `test-legs-owed` writes the tests no leg runs, which no other reads; it runs after the two that
+# write a source.
 #
 # `window_max` is 2 (owner, 2026-12-24): a round judges the whole batch and the half of it at once, so
 # a batch red past its half still lands the half. With 1, three batches in a row were red or withdrawn
@@ -2250,7 +2300,8 @@ shared = [".debug", ".local/mn", "wz-kit-lane", ".cache/watching-zenoh/oracles/s
 remote         = "origin"
 ref            = "main"
 derive         = ["wz-config-write", "abi-file", "file-round", "test-sets", "census-shards", "size-file", "size-view",
-                  "opcount-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links"]
+                  "opcount-file", "hosted-read", "feature-models", "regen-codegen", "formal-transport-models", "crossimpl-links",
+                  "test-legs-owed"]
 derived        = "commit"
 derive_message = "docs: File the landed item's round, ABI numbers and test records"
 strategy       = "merge"
@@ -2266,6 +2317,14 @@ alone          = true
 units   = 1
 minutes = 1
 bisect  = true
+
+# THE FORMS ARE ASKED FROM THE MOMENT THE JUDGING STARTS (bx RFC 0024, 4.5j). Gate 1l is the hook's
+# last and longest, and its first unit waited for every gate before it. The integrator starts this
+# command beside the hook on the same commit; a unit the two ask for runs once, and a form that does
+# not compile ends the judging there. The hook is still the judge. The words are gate 1l's own, held to
+# them by `scripts/lib/push_verdict_gate.py --check`: with another word each would compile its own.
+[land.ahead]
+command = ["python3", "-I", "-B", "scripts/lib/nondefault_legs.py", "forms", "--judge", "--range", "{base}..{tip}"]
 
 # THE MERGES ARE DECLARED HERE ONCE. A [land.merge.<name>] is a merge's one declaration: its paths
 # and its command. bx installs it in the integrator's clone as `merge.bx-land-<name>`, with a line
@@ -2354,9 +2413,8 @@ paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_
           "scripts/lib/c1cn_census_weights.tsv", "scripts/lib/c1cs_case_weights.tsv",
           "scripts/lib/verdict_leg_killers.tsv", "scripts/lib/z8_row_weights.tsv",
           "docs/deterministic-tests/python-nondeterministic.tsv", "docs/deterministic-tests/python-system-layer.tsv",
-          "docs/deterministic-tests/system-layer.tsv",
-          "docs/deterministic-tests/wall-clock-lines.tsv", "tools/wz-verify/retired-scripts.tsv",
-          "deploy/test-sets/pending"]
+          "tools/wz-verify/retired-scripts.tsv",
+          "deploy/test-sets/pending", "docs/test-legs/owed.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes

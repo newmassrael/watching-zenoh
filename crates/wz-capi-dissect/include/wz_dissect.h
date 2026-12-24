@@ -10113,9 +10113,12 @@ typedef struct wz_dissect_value_question {
  * Three values are read to their end and not copied, because nothing states
  * where or how long that is: a JSON string, a CDR `wstring`, and the text of a
  * protobuf field no schema names. A message that arrived in fragments is read
- * where the fragments lie by a `text` rule, and put together once to be read by
- * another; a payload whose declared encoding is a text, a JSON or a CBOR one is
- * checked against it whole.
+ * where the fragments lie by a `text`, `cdr` or `cbor` rule, by a described
+ * record and by a `protobuf` rule whose schema is declared. Another rule goes over
+ * every byte of it, and so does the check of a payload whose declared encoding, a
+ * text, a JSON or a CBOR one, contradicts the rule: the message is put together
+ * for them in one buffer the handle keeps (`payload_room` in the memory document,
+ * wz_dissect_live_memory), so it is copied but nothing is allocated for each.
  *
  * WHAT THE HANDLE KEEPS IS THE LIMIT'S TOO. Of each payload the selector picks it
  * keeps the first bytes the limit of the call that met the message asked for. A
@@ -11078,7 +11081,8 @@ int wz_dissect_live_retention(const wz_dissect_live *h, char **out);
  * "sparse":..,"wire_ends":..,"joined":..,"chains":..,"small":..},"streams":{"kept":..,"runs":..,
  * "pending":..},"plaintext":P,"tls_records":R,"quic_packets":Q,"scouting":S,"packets":K,"selection":W,"census":{"payload_rows":
  * ..,"exchange_rows":..,"row_digests":..},"fields":{"payload_rows":..,
- * "exchange_rows":..,"row_digests":..},"values":V,"e2e":E,"drain":D} to *out.
+ * "exchange_rows":..,"row_digests":..},"values":V,"e2e":E,"payload_room":M,"drain":D} to
+ * *out.
  *
  *   - Every value is a number of bytes ALLOCATED, which is what the process
  *     holds and not what is in use.
@@ -11134,6 +11138,13 @@ int wz_dissect_live_retention(const wz_dissect_live *h, char **out);
  *     the field documents' `e2e` blocks and the selection documents' `e2e`
  *     terms read. It follows the covered frames of the rows the lists hold,
  *     and is zero under a text with no profile rule.
+ *   - (revision 4) payload_room is the one buffer in which the handle puts a
+ *     payload that came in pieces together for a format that has to go over every
+ *     byte of it: JSON, protobuf with no schema declared, and the check of a
+ *     payload whose declared encoding contradicts its rule. It is 0 until a call
+ *     reads one so, then as long as the longest one read, and the calls after it
+ *     use it again. wz_dissect_live_release_containers lets it go, and closing
+ *     the handle does.
  *   - selection is what wz_dissect_live_selection_since keeps between calls: the
  *     word each selector said of each row, which is how a later call says which
  *     moved, a nibble a row, and the folds that decide the words (the verdict of

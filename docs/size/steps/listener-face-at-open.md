@@ -967,8 +967,8 @@ byte of the whole run is at 9,576, some 1,240 B under `declare`'s lower end, by 
 
 ### 8.15 The engine's fields the open writes, in two pages (`AO-engine-tail`)
 
-A design, of which nothing is built. The field sizes are those `print_the_parts_of_a_sessions_image`
-printed at `72ee3aa1be4`, with the twin's features and limits and the fields a test build alone has
+A design, of which the first part is built (`AO-engine-unwritten`, below). The field sizes are
+those `print_the_parts_of_a_sessions_image` printed at `72ee3aa1be4`, with the twin's features and limits and the fields a test build alone has
 taken off. That build carries debug assertions: its fields sum to 26,832 B where the release engine
 is 26,536, and the 296 B between are not named. What the open writes was read off the code of each
 field's making; the pages and the bytes that are not zero were measured in the release build.
@@ -1045,9 +1045,17 @@ row is added and nothing is allocated, at the open or after it; an image in stat
 same bytes, but for what aligning a head apart from its rows takes, which each of the four images is
 to be read for.
 
-**What it deletes:** the four slots' making in `PlanRoom::init_at`; `write_bytes` in
-`PublishedRows::init_at`; the `None` heads of `OwedAnswers::init_at`; the jobs' rows inline in the
-state; `HeldMemory`'s rows and the copy in its `write_at`.
+**What it deletes:** the `None` heads of `OwedAnswers::init_at`; the jobs' rows inline in the
+state; `HeldMemory`'s rows and the copy in its `write_at`. The four slots' making in
+`PlanRoom::init_at` and the empty places of the nodes that wait for an answer (section 8.16) are gone
+with the part built, and `write_bytes` in `PublishedRows::init_at` went before it.
+
+**The part built (`AO-engine-unwritten`).** The open writes the plans' head and no slot, which its
+taker writes as it takes it, and the head of the nodes that wait for an answer and none of their 32
+places. The rows stay where they lay, so no page is expected to go by it: in the release reading of
+`region_pages` the four slots lie 1,616 B apart from about byte 41,800 of the block to 48,300, over
+pages 10 and 11, and the open writes other fields on both. It is what lets the rows go behind: a
+row the open wrote would hold its page wherever it lay. Where they go is the open's lane's to lay.
 
 **Its tests:** every table made over zeroed memory reads as empty, and one made over bytes that are
 not zero does too where its owner writes before it reads (the plans, the heads of the replies); a

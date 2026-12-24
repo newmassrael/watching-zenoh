@@ -1238,7 +1238,9 @@ impl LaidFrom {
     }
 
     /// Whether a session laid out from `asked` has the plan laid out from `self`: they are of one
-    /// shape, over links of one, with one place to look up in, both under the build's limits.
+    /// shape, over links of one, with one place to look up in, both under the build's limits. Asked
+    /// where an open names its region, and by the tests, which are a host's.
+    #[cfg(any(feature = "runtime-plan", all(test, feature = "std")))]
     pub(crate) fn is(&self, asked: &Self) -> bool {
         asked.of_build && self == asked
     }
@@ -2819,9 +2821,10 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// Take on the rows `laid` laid out and every sum of them, as this plan would have laid them
-    /// out itself, listing as many of its listed rows as this plan lists: a plan of one form read
-    /// in another, as a test compares a region's plan with one an open laid out. Built where its
-    /// readers are, the host's tests (`crate::tests`, `std`).
+    /// out itself, listing as many of its listed rows as this plan lists, and counting none where it
+    /// lists none ([`Self::keep_row`]): a plan of one form read in another, as a test compares a
+    /// region's plan with one an open laid out. Built where its readers are, the host's tests
+    /// (`crate::tests`, `std`).
     #[cfg(all(test, feature = "std", feature = "runtime-plan"))]
     pub(crate) fn take_on<const LAID: usize>(&mut self, laid: &ArenaPlan<LAID>) {
         let ArenaPlan {
@@ -2843,7 +2846,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         };
         let taken = Self {
             rows,
-            len: *len,
+            len: if ROWS == 0 { 0 } else { *len },
             head: *head,
             body: *body,
             refused: *refused,
@@ -4471,8 +4474,9 @@ impl LentCounts<'static> {
     };
 }
 
-/// The rows of the one table set of a session of `limits` ([`CountedRows::tables`]).
-#[cfg(test)]
+/// The rows of the one table set of a session of `limits` ([`CountedRows::tables`]), for the
+/// tests, which are a host's.
+#[cfg(all(test, feature = "std"))]
 pub(crate) fn table_rows(limits: &SessionLimits) -> Result<TableRows, ArenaRefused> {
     CountedRows::of(LaidLimits::of(limits)).map(|rows| rows.tables)
 }

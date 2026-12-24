@@ -222,7 +222,7 @@ pub(super) fn plan_into<
     let runtime = tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?;
     #[cfg(not(wz_on_use))]
     let holds = crate::Session::<L, C>::open_holds(
-        wz_runtime_coop::session_drive::LinksShape::of_type::<L, crate::LinkCount>(),
+        crate::LinksShape::of_type::<L, crate::LinkCount>(),
         runtime,
     );
     #[cfg(wz_on_use)]
@@ -249,17 +249,14 @@ fn the_program_queues_stay_the_last_row_past_the_links_wake() {
     let runtime = crate::engine::RuntimeTables
         .placed_bytes::<SetClock>()
         .expect("the build's runtime");
-    let holds = crate::engine::OpenHolds {
-        links_wake: 64,
-        ..crate::Session::<SimLinks, SetClock>::open_holds(
-            wz_runtime_coop::session_drive::LinksShape {
-                program_queues: true,
-                ..wz_runtime_coop::session_drive::LinksShape::of_type::<SimLinks, crate::LinkCount>(
-                )
-            },
-            runtime,
-        )
-    };
+    let holds = crate::Session::<SimLinks, SetClock>::open_holds(
+        crate::LinksShape {
+            program_queues: true,
+            wake_bytes: 64,
+            ..crate::LinksShape::of_type::<SimLinks, crate::LinkCount>()
+        },
+        runtime,
+    );
     let shape = crate::arena::PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
     let limits = SessionLimits::defaults();
     let limits = crate::arena::LaidLimits::of(&limits);
@@ -276,6 +273,48 @@ fn the_program_queues_stay_the_last_row_past_the_links_wake() {
         plan.rows().last().map(|row| row.name),
         Some(crate::arena::ArenaPart::ProgramLinkQueues),
         "the queues are the last row"
+    );
+}
+
+/// An open lays out what the stack its config chose asks, by that stack's shape alone: the wake's
+/// place where that stack makes one, of its bytes, and no row for it where it makes none, whatever
+/// the engine's own type of links does. Turned red by a hold read of the engine's type of links
+/// where the shape answers, which leaves a region and the walk of one config a row apart.
+#[cfg(all(feature = "app-transport", not(wz_on_use)))]
+#[test]
+fn a_session_lays_the_wake_of_the_stack_its_config_chose() {
+    let runtime = crate::engine::RuntimeTables
+        .placed_bytes::<SetClock>()
+        .expect("the build's runtime");
+    let of_type = crate::LinksShape::of_type::<SimLinks, crate::LinkCount>();
+    let shape = crate::arena::PlanShape::dial_only(1, 2048, &SessionPolicy::defaults());
+    let limits = SessionLimits::defaults();
+    let limits = crate::arena::LaidLimits::of(&limits);
+    let counts = crate::arena::CountedRows::of(limits);
+    let laid = |wake_bytes: usize| {
+        let holds = crate::Session::<SimLinks, SetClock>::open_holds(
+            crate::LinksShape {
+                wake_bytes,
+                ..of_type
+            },
+            runtime,
+        );
+        let mut plan = ArenaPlan::vacant();
+        crate::engine::lay_out_open(&mut plan, &holds, shape, limits, &counts)
+            .expect("the holds lay out");
+        plan
+    };
+    let wake = |plan: &ArenaPlan| {
+        plan.rows()
+            .find(|row| row.name == crate::arena::ArenaPart::LinksWake)
+            .and_then(|row| row.bytes())
+    };
+    let (none, one) = (laid(0), laid(72));
+    assert_eq!((wake(&none), wake(&one)), (None, Some(72)));
+    assert_eq!(
+        one.reserved_bytes(),
+        none.reserved_bytes().map(|bytes| bytes + 80),
+        "the wake's place alone, on the arena's alignment"
     );
 }
 

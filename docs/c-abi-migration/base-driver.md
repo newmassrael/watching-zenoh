@@ -262,7 +262,7 @@ the zenoh-pico preset, on in the host profiles).
 | `tcp/localhost:7447` | handed to the resolver | the same |
 | no port, port 0 or past 65535, no host, a host past `HOST_NAME_MAX` or with a 0 byte, `?` or `#` | refused before the resolver | the same |
 | `tls/localhost:7447` | handed to the resolver; the secure channel checks the certificate against the name written, at each address it answers | the same |
-| `ws/` and a name | refused (`PeerNamedByAddress`): a request names the address it dials as its host | the same, a name told by its last label as before |
+| `ws/localhost:7447` | handed to the resolver; the request names the host written, at each address it answers | the same |
 | a network without a resolver (lwIP, Zephyr, the MCU links) | wz's reader | the same |
 
 The choice is made where the dial's plan is made: `LinkPlan::new` (always inlined into

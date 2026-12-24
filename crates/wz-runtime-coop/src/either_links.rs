@@ -878,6 +878,11 @@ where
         B::WAKE_LAYOUT
     };
 
+    #[cfg(feature = "app-link")]
+    fn wake_bytes(&self) -> usize {
+        self.shape::<N>().wake_bytes
+    }
+
     // The chosen stack's wake in the place where the place holds it, else of the heap; over both,
     // the stack whose layout the place has takes it, and the other its own of the heap, where it
     // makes one.
@@ -1201,6 +1206,31 @@ where
             begun,
             &mut |_, to| begin_on_side::<N, A, B>(on, to, peer, &mut *place),
         )
+    }
+
+    #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+    fn resolves_on(&self, carrier: LinkCarrier) -> bool {
+        match self {
+            Self::Both(both) if !BothStacks::<A, B>::rides_program(carrier) => {
+                both.system.resolves()
+            }
+            _ => self.resolves(),
+        }
+    }
+
+    #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+    fn resolve_on(
+        &self,
+        carrier: LinkCarrier,
+        name: &crate::locator_text::NamedHost<'_>,
+        found: &mut [core::net::SocketAddr],
+    ) -> usize {
+        match self {
+            Self::Both(both) if !BothStacks::<A, B>::rides_program(carrier) => {
+                both.system.resolve(name, found)
+            }
+            _ => self.resolve(name, found),
+        }
     }
 
     #[cfg(feature = "link-settings")]
@@ -1677,6 +1707,8 @@ mod tests {
         type Listener = OneLink;
         const IPV6: bool = V6;
         const RESOLVES: bool = true;
+        #[cfg(feature = "app-link")]
+        const WAKE_LAYOUT: core::alloc::Layout = core::alloc::Layout::new::<[u64; 9]>();
         fn resolve(
             &self,
             _: &crate::locator_text::NamedHost<'_>,
@@ -1894,10 +1926,20 @@ mod tests {
     }
 
     /// The shape read of a side before its links are made is the shape the links of that side
-    /// answer once made, so a plan laid out before the links are made holds them. Turned red by a
-    /// side read off the other stack, or a value that answers another stack's shape.
+    /// answer once made, so a plan laid out before the links are made holds them: the wake of the
+    /// chosen stack among it, and none for a stack that makes none beside one that does. Turned
+    /// red by a side read off the other stack, or a value that answers another stack's shape.
     #[test]
     fn a_sides_shape_is_the_shape_its_links_answer() {
+        #[cfg(feature = "app-link")]
+        assert_eq!(
+            [
+                Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Left).wake_bytes,
+                Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Right).wake_bytes,
+                <Both as SessionLinks>::WAKE_LAYOUT.size()
+            ],
+            [0, 72, 72]
+        );
         assert_eq!(
             Both::shape_of::<crate::link_cells::OneTask>(EitherSide::Left),
             LinksShape::of::<_, crate::link_cells::OneTask>(&left())
@@ -3124,6 +3166,30 @@ mod tests {
                 Err(Refusal::Link(LinkOpenError::Refused))
             ));
             assert_eq!(ASKED.get(), 1, "the program's resolver is asked once");
+        }
+
+        /// A listener's host is read and resolved for the stack its endpoint states, as a dial's is.
+        /// Turned red by a listener of the system's stack read as the program's would be.
+        #[cfg(feature = "listen-host-names")]
+        #[test]
+        fn a_listeners_host_is_resolved_by_the_stack_its_endpoint_states() {
+            use crate::locator_text::{read_listen_target, DialTarget};
+            let links = both();
+            let text = "tcp/router.example:0";
+            assert!(!links.resolves_on(LinkCarrier::System));
+            assert!(links.resolves_on(LinkCarrier::Program));
+            let Ok(DialTarget::Named(name)) = read_listen_target(text, true) else {
+                panic!("a host to listen on: {text}");
+            };
+            let mut found = [AT; 2];
+            assert_eq!(
+                links.resolve_on(LinkCarrier::System, &name, &mut found),
+                0,
+                "the system's stack has no resolver"
+            );
+            assert_eq!(ASKED.get(), 0);
+            assert_eq!(links.resolve_on(LinkCarrier::Program, &name, &mut found), 1);
+            assert_eq!(ASKED.get(), 1);
         }
     }
 }

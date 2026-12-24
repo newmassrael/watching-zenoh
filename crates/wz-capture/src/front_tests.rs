@@ -22,8 +22,17 @@ use crate::Dissection;
 /// A head no row runs past: every row is read whole.
 const WHOLE: usize = usize::MAX;
 
-/// Declarations that read any payload, as text and by its wire.
-const READINGS: [&str; 2] = ["**=text", "**=protobuf"];
+/// Declarations that read any payload, the fixtures' being whatever they are: a
+/// decoder that refuses one says so at the same byte. All but the second go
+/// through a payload in pieces.
+const READINGS: [&str; 6] = [
+    "**=text",
+    "**=protobuf",
+    "#@any.proto=\"syntax = \\\"proto3\\\"; package syn; message Any { Any any = 1; bytes data = 2; string text = 3; uint32 number = 4; }\"\n**=protobuf@syn.Any",
+    "#@syn_msgs/msg/Any.msg=\"uint8 id\\nuint8[] data\"\n**=cdr@syn_msgs/msg/Any",
+    "#record=id:u8,data:rest\n**=record",
+    "**=cbor",
+];
 
 fn row_facts(d: &Dissection, file: &[u8], text: Option<&str>, limit: u64) -> String {
     let mut map = FormatMap::new();
@@ -96,7 +105,8 @@ fn documents(d: &Dissection, file: &[u8]) -> Vec<(String, String)> {
     }
     said.push(("rows".to_string(), row_facts(d, file, None, 0)));
     for text in READINGS {
-        for limit in [0, 1, 40] {
+        // A shorter limit is each decoder's own test's, at every byte.
+        for limit in [0, 40] {
             said.push((
                 format!("rows by {text} within {limit}"),
                 row_facts(d, file, Some(text), limit),
