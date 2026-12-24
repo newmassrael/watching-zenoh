@@ -6184,6 +6184,7 @@ dependencies = [
  "tracing",
  "win-sys",
  "winapi",
+ "wz-host-test-support",
  "zenoh-buffers",
  "zenoh-core",
  "zenoh-macros",
