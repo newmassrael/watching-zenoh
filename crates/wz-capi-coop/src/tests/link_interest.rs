@@ -1034,7 +1034,6 @@ mod searches {
     use super::super::sim::{every_schedule, IpEngine};
     use super::*;
     use crate::EngineHold;
-    use std::sync::atomic::AtomicU64;
     use wz_host_sync::{model::scope, Parker};
     use wz_runtime_coop::ClockSource;
     use wz_session_core::driver_loop::RecordKind;
@@ -1045,15 +1044,16 @@ mod searches {
     /// A listener that answers its peers' Interests, read by the test, and the client that dialled
     /// it, once the listener holds the client's face and the world rests.
     fn a_listener_and_its_client(sim: &Sim) -> (EngineHold<IpEngine>, StandIn) {
-        a_listener_and(sim, WhatAmI::Client, 10_000)
+        a_listener_and(sim, WhatAmI::Client, 10_000, 60_000)
     }
 
-    /// [`a_listener_and_its_client`] whose dialler is of the role `role` and whose read sleeps
-    /// for at most `idle_wait_ms`.
+    /// [`a_listener_and_its_client`] whose dialler is of the role `role`, whose read sleeps
+    /// for at most `idle_wait_ms` and whose lease is `lease_ms`.
     fn a_listener_and(
         sim: &Sim,
         role: WhatAmI,
         idle_wait_ms: u32,
+        lease_ms: u64,
     ) -> (EngineHold<IpEngine>, StandIn) {
         let listener = sim
             .open_ip_keyed(
@@ -1064,7 +1064,7 @@ mod searches {
                         zid: config_zid(0xa1),
                         initial_final: crate::InitialFinal::EVERY_PEER_LINK,
                         idle_wait_ms,
-                        lease_ms: 60_000,
+                        lease_ms,
                         ..config
                     })
                     .listen(vec![format!("tcp/{LISTENER_AT}")]),
@@ -1181,14 +1181,18 @@ mod searches {
     /// declaration reaches the peer. CONTROL: a schedule in which the read came to rest with the
     /// declaration owed. Turned red by a debt told as a wait for room alone (`Session::waits_holder` answering
     /// false): each wait then ends at once on the link's room, and the read turns `READS` times
-    /// without the holder running.
+    /// without the holder running. Not where the faces share the session's send lock, which such a
+    /// declaration waits for, owed to no face.
+    #[cfg(not(wz_send_lock))]
     #[test]
     fn a_read_that_owes_a_declaration_sleeps_behind_the_send_that_holds_its_face() {
+        use std::sync::atomic::AtomicU64;
+
         let slept = Arc::new(AtomicUsize::new(0));
         let seen_slept = slept.clone();
         every_schedule(move |sim| {
             // A sleep past the peer's lease would take the link the declaration is owed on.
-            let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100);
+            let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100, 60_000);
             sim.spend_idle_waits();
             let before = peer.seen(|s| s.subscribers.len());
             let (held, let_go, gone) = (Parker::new(), Parker::new(), Arc::new(Parker::new()));
@@ -1343,6 +1347,90 @@ mod searches {
             slept.load(Ordering::SeqCst) > 0,
             "CONTROL: a schedule in which the read slept behind the held place"
         );
+    }
+
+    /// Another thread declares a subscriber beside `reads`, reads of the listener on the search's
+    /// own thread, and joins it: the peer hears the declaration, whatever of the link the read held
+    /// as the declaration came to write it.
+    fn a_declaration_beside(
+        sim: &Sim,
+        listener: &EngineHold<IpEngine>,
+        peer: &StandIn,
+        reads: impl FnOnce(&IpEngine),
+    ) {
+        let engine: &IpEngine = listener;
+        let before = peer.seen(|s| s.subscribers.len());
+        scope(|threads| {
+            let declaring = threads.spawn(|| {
+                engine
+                    .declare_entity_on_wire(
+                        "demo/beside",
+                        WireKey::literal(),
+                        None,
+                        wz_capi_port::ListenerAsk::subscriber(
+                            Locality::Remote,
+                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
+                    )
+                    .expect("the session declares the subscriber");
+            });
+            reads(engine);
+            declaring.join();
+        });
+        assert_eq!(listener.faces_up(), 1, "CONTROL: the peer's link stands");
+        let _turned = sim.beside(listener);
+        sim.turns_until("the peer to hear the declaration", || {
+            peer.seen(|s| s.subscribers.len()) > before
+        });
+    }
+
+    /// The program declares a subscriber while the read answers the peer's Interest: the peer hears
+    /// both. Turned red, where the faces share the session's send lock, by an answer that takes the
+    /// face's place without that lock (`DirectSink::answer_under_place`): the declaration, which
+    /// holds the lock, finds the place held, and is written to the peer by nobody.
+    #[test]
+    fn a_declaration_made_while_the_read_answers_an_interest_reaches_the_peer() {
+        every_schedule(|sim| {
+            let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100, 60_000);
+            sim.spend_idle_waits();
+            the_client_asks(
+                sim,
+                &peer,
+                FILTER_KEY,
+                FILTER_INTEREST,
+                InterestKinds::SUBSCRIBERS,
+            );
+            a_declaration_beside(sim, &listener, &peer, |engine| {
+                let mut reads = 0;
+                while !peer.seen(|s| s.interest_finals.contains(&FILTER_INTEREST)) {
+                    assert!(reads < READS, "the answer heard by the peer");
+                    let _ = wz_capi_port::SessionDrive::read(engine, false);
+                    reads += 1;
+                }
+            });
+        });
+    }
+
+    /// The program declares a subscriber while the read sends the KeepAlive the link is due: the
+    /// peer hears the declaration. Turned red, where the faces share the session's send lock, by a
+    /// read's step that takes the face's place without that lock (`DirectSink::sends`).
+    #[test]
+    fn a_declaration_made_while_the_read_sends_a_keep_alive_reaches_the_peer() {
+        every_schedule(|sim| {
+            let (listener, peer) = a_listener_and(sim, WhatAmI::Peer, 100, 3_000);
+            sim.spend_idle_waits();
+            // Past the listener's own tick and within the lease its peer holds.
+            sim.advance_ms(2_000);
+            a_declaration_beside(sim, &listener, &peer, |engine| {
+                let sent = || engine.takes.keep_alives.load(Ordering::SeqCst);
+                let (before, mut reads) = (sent(), 0);
+                while sent() == before {
+                    assert!(reads < READS, "the KeepAlive sent by the read");
+                    let _ = wz_capi_port::SessionDrive::read(engine, false);
+                    reads += 1;
+                }
+            });
+        });
     }
 
     /// A link's Interest is answered under the hold the program's sends on that link are written

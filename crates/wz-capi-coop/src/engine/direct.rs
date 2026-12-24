@@ -2205,13 +2205,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     }
 
     /// Write what a peer's Interests are answered with under the holds every send on the face
-    /// takes: the face's send place, tried, then the session's lock. `asked` is an Interest as it
+    /// takes: the session's send lock where the faces share it and the face's send place, each
+    /// tried, then the session's lock. `asked` is an Interest as it
     /// came in, read beside what the face owes; with none, what is left of the answer owed
-    /// (`FaceRecords::owed_answer`) goes on from where it stopped. A place another send holds is
-    /// not waited for: the answer is kept owed from where it stands, nothing written, and the
-    /// walk's end has the holder wake this read (`Session::waits_holder`). A face whose place
-    /// holds no link
-    /// has no such writer and is written as it is. A closed session writes nothing and keeps
+    /// (`FaceRecords::owed_answer`) goes on from where it stopped. What another send
+    /// holds is not waited for: the answer is kept owed from where it stands, nothing written, and
+    /// the walk's end has the holder wake this read (`Session::waits_holder`). A face whose place
+    /// holds no link has no such writer and is written as it is. A closed session writes nothing and keeps
     /// nothing owed.
     // One body for an Interest and for the rest of an answer: the holds are made in one place.
     #[cfg(feature = "interest-answer")]
@@ -2220,7 +2220,17 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         let engine = self.engine;
         #[cfg(wz_place_waits)]
         let face = engine.direct.get(self.records.face.at());
-        #[cfg(wz_place_waits)]
+        // Before the place, as every send takes them: an operation that holds the send lock finds
+        // every place free (`found_held`), and what it could not write there would be lost.
+        #[cfg(wz_send_lock)]
+        let send = engine.try_send_for_read();
+        #[cfg(wz_send_lock)]
+        let place = if send.is_none() {
+            Lend::Held
+        } else {
+            face.map_or(Lend::Empty, |face| face.site.try_hold_send())
+        };
+        #[cfg(all(wz_place_waits, not(wz_send_lock)))]
         let place = face.map_or(Lend::Empty, |face| face.site.try_hold_send());
         #[cfg(wz_place_waits)]
         let leave = LinkWriter::of(&place);
@@ -2593,12 +2603,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A link has one writer at a time: what the read sends on it (the KeepAlive, a Close, a step
     /// of the handshake) it sends under the face's place, as every send on the face is and as a
     /// close the place's holder carries out is, the session's lock let go of first (the place is
-    /// taken before it). Where the faces share the session's send lock and every send ends in its
-    /// call, that lock is taken before the place, as every send takes them: what the step does not
-    /// wait for to the end waits in the lock's line as long as zenoh-pico's read waits on its
-    /// socket before it turns to its other tasks, the send that holds the lock possibly waiting
-    /// for room only this session's read makes, and the place, taken under it, is held by no send
-    /// then. Elsewhere a send holds the place for its write and waits for room with nothing held
+    /// taken before it). Where the faces share the session's send lock, that lock is taken before the
+    /// place, as every send takes them, so an operation that holds the lock finds the place free
+    /// (`found_held`): what the step does not wait for to the end waits in the lock's line as long
+    /// as zenoh-pico's read waits on its socket before it turns to its other tasks, the send that
+    /// holds the lock possibly waiting for room only this session's read makes where every send
+    /// ends in its call, and the place, taken under it, is held by no send then. Elsewhere a send holds the place for its write and waits for room with nothing held
     /// (`Session::until_room`), so a step that waits for the place waits for one write, never for
     /// room; one that may not wait is not run while another holds the place. A place that holds
     /// no link's parts has no other writer, and the step runs. A group's row is written under its
@@ -2615,7 +2625,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return true;
         }
         self.let_go();
-        #[cfg(all(wz_send_lock, wz_in_place))]
+        #[cfg(wz_send_lock)]
         let _send = if waits {
             self.engine.send_held()
         } else {
@@ -13037,14 +13047,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut joined_to = None;
         // The close's look loses an established link as a read's does: under the places a read's
         // look holds for it (`Self::lock_parting`).
-        #[cfg(all(wz_joins_apart, wz_in_place))]
+        #[cfg(all(wz_joins_apart, wz_send_lock))]
         let mut parting_send = None;
         #[cfg(wz_joins_apart)]
         let Ok(mut held) = self.lock_parting(
             face,
             &mut placing,
             &mut joined_to,
-            #[cfg(wz_in_place)]
+            #[cfg(wz_send_lock)]
             &mut parting_send,
             || Ok::<_, core::convert::Infallible>(self.lock_called()),
         );
@@ -13073,7 +13083,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // them, and before the parts of a joined link, which go once the face's place was free.
         #[cfg(wz_joins_apart)]
         drop((placing, joined_to));
-        #[cfg(all(wz_joins_apart, wz_in_place))]
+        #[cfg(all(wz_joins_apart, wz_send_lock))]
         drop(parting_send);
         // A link that joined another row's face goes once that face's send place was free after
         // it left the face, which is never waited for (`Self::pay_joined`): tried again here where
@@ -14410,7 +14420,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut placing = None;
         #[cfg(wz_joins_apart)]
         let mut joined_to = None;
-        #[cfg(all(wz_joins_apart, wz_in_place))]
+        #[cfg(all(wz_joins_apart, wz_send_lock))]
         let mut parting_send = None;
         #[cfg(wz_joins_apart)]
         let mut held = self
@@ -14418,7 +14428,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 face,
                 &mut placing,
                 &mut joined_to,
-                #[cfg(wz_in_place)]
+                #[cfg(wz_send_lock)]
                 &mut parting_send,
                 || self.live().ok_or(SessionClosed),
             )
@@ -14512,7 +14522,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", wz_place_waits, wz_send_lock))]
         drop(send_held);
         // After the session's lock, as a send lets them go; before the replay, whose turn takes it.
-        #[cfg(all(wz_joins_apart, wz_in_place))]
+        #[cfg(all(wz_joins_apart, wz_send_lock))]
         drop(parting_send);
         // Where nothing is kept of what a face is owed, its list goes before the rest of the look
         // sends or hands out anything.
@@ -15755,27 +15765,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_place_waits)]
         let left = DebtsLeft {
-            waits_holder: left.waits_room && self.waits_holder(face, debts),
+            waits_holder: left.waits_room && self.waits_holder(face),
             ..left
         };
         left
     }
 
-    /// Whether what `face` owes still, `debts`, waits for another send and not for its link's
-    /// room: that send holds the face's place now, or the session's send lock an answer is sent
-    /// under, and wakes the read as it lets go. A wait for room would end at once on a link that
+    /// Whether what `face` owes still waits for another send and not for its link's room: that
+    /// send holds the face's place now, or the session's send lock the place is taken under, and
+    /// wakes the read as it lets go. A wait for room would end at once on a link that
     /// has some, and the read would turn again without sleeping until the holder ran, which under
     /// a scheduler of fixed priorities it may never do beside a read above it. Asked as the walk
     /// ends, for every debt at once: a try the walk made before it may have found another holder,
     /// or none.
     #[cfg(wz_place_waits)]
-    fn waits_holder(&self, face: &DirectFace<L, C, Abi>, debts: owed::Debts) -> bool {
-        #[cfg(all(wz_send_lock, wz_owes_answers))]
-        if debts.owes() && self.try_send_for_read().is_none() {
+    fn waits_holder(&self, face: &DirectFace<L, C, Abi>) -> bool {
+        #[cfg(all(wz_send_lock, not(wz_in_place)))]
+        if self.try_send_for_read().is_none() {
             return true;
         }
-        #[cfg(not(all(wz_send_lock, wz_owes_answers)))]
-        let _ = debts;
         face.site.tell_reader_if_held()
     }
 
@@ -16758,7 +16766,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// send takes it, and waited for, since the session's lock is not held yet. The rows' joins are
     /// read again under the lock, as another read's look may have joined a link to the face since:
     /// a reading that asks a place not held lets go of the lock and takes the place first. Where
-    /// every send ends in its call the session's send lock is taken before the place, in `send`
+    /// the faces share the session's send lock it is taken before the place, in `send`
     /// (`Self::hold_parting`). A look of a row with no joined link takes nothing more. Fails as
     /// `lock` does.
     #[cfg(wz_joins_apart)]
@@ -16767,7 +16775,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &'p DirectFace<L, C, Abi>,
         placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
         joined_to: &mut Option<JoinedHold<'p, L, C, Abi>>,
-        #[cfg(wz_in_place)] send: &mut Option<super::SendHeld<'p>>,
+        #[cfg(wz_send_lock)] send: &mut Option<super::SendHeld<'p>>,
         mut lock: impl FnMut() -> Result<H, E>,
     ) -> Result<H, E> {
         loop {
@@ -16775,7 +16783,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 face,
                 placing,
                 joined_to,
-                #[cfg(wz_in_place)]
+                #[cfg(wz_send_lock)]
                 send,
             );
             let held = lock()?;
@@ -16797,7 +16805,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         face: &'p DirectFace<L, C, Abi>,
         placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
         joined_to: &mut Option<JoinedHold<'p, L, C, Abi>>,
-        #[cfg(wz_in_place)] send: &mut Option<super::SendHeld<'p>>,
+        #[cfg(wz_send_lock)] send: &mut Option<super::SendHeld<'p>>,
     ) {
         let kernel = face.kernel_row();
         let joins = !core::ptr::eq(kernel, face);
@@ -16808,10 +16816,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if self.takes.parting_unread.swap(false, Ordering::AcqRel) {
             return;
         }
-        // Where every send ends in its call a send holds the place while it waits for its link's
-        // room, so the place is taken under the session's send lock, as a send takes them: no send
-        // holds the place then, and the wait for the lock is one a read's step that waits makes.
-        #[cfg(wz_in_place)]
+        // Where the faces share the session's send lock the place is taken under it, as a send
+        // takes them: no send holds the place then, and an operation that holds the lock finds
+        // the place free, which a send it tries on the face counts on (`found_held`).
+        #[cfg(wz_send_lock)]
         if send.is_none() {
             *send = Some(self.send_held());
             #[cfg(test)]
@@ -19750,7 +19758,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The marks of the table's first row, which every table holds for its life: where a read
     /// that found the session's send lock held leaves its tell (`FaceMarks::leave_send_tell`).
-    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    #[cfg(all(wz_send_lock, not(wz_in_place)))]
     pub(super) fn tell_marks(&self) -> &FaceMarks<ReadWord> {
         &self.direct.dial().words.read.marks
     }
@@ -20397,8 +20405,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Run `held` while this thread holds the send place of the face at row `at` of the face
-    /// table, as a send holds it: what a test of a publish that finds one face's place held runs
-    /// beside one. `None`, with `held` not run, past the table or while the place holds no link.
+    /// table, as a send holds it, after the session's send lock where the faces share it: what a
+    /// test of a publish that finds one face's place held runs beside one. `None`, with `held` not run, past the table or while the place holds no link.
     /// Compiled where its tests run (`tests::listen`, `tests::multilink_join`): a debug build on
     /// `std`'s locks, which keeps the bar `held` runs under.
     #[cfg(all(
@@ -20419,6 +20427,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: impl FnOnce() -> U,
     ) -> Option<U> {
         let face = self.direct.get(at)?;
+        #[cfg(wz_send_lock)]
+        let _lock = self.send_held();
         let send = face.site.hold_send()?;
         #[cfg(wz_put_marks)]
         let put = PutOnRow::enter(&face.words.put_holds);

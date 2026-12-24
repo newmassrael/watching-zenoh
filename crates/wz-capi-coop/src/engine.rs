@@ -3778,7 +3778,7 @@ pub(crate) struct Takes {
     pub(crate) refusals_answered: core::sync::atomic::AtomicUsize,
     /// The tells of reads that found the session's send lock held, each taken by the holder that
     /// let it go (`SendTell`).
-    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    #[cfg(all(wz_send_lock, not(wz_in_place)))]
     pub(crate) send_tells: core::sync::atomic::AtomicUsize,
     /// The leaves of a group's session, each of which waited for the group's row's send place for
     /// its stop's own sends before it took the session (`direct`).
@@ -4195,8 +4195,8 @@ pub(crate) struct Takes {
     #[cfg(wz_joins_apart)]
     pub(crate) parting_unread: core::sync::atomic::AtomicBool,
     /// How often a look of a row with a joined link took the session's send lock before the
-    /// row's place, where every send ends in its call (`Session::hold_parting`).
-    #[cfg(all(wz_joins_apart, wz_in_place))]
+    /// row's place (`Session::hold_parting`).
+    #[cfg(all(wz_joins_apart, wz_send_lock))]
     pub(crate) parting_sends: core::sync::atomic::AtomicUsize,
     /// What a test runs once, on the thread that comes to wait for the session's lock, before the
     /// wait: where a test that holds the lock learns, with no clock, that another thread reached
@@ -7374,14 +7374,14 @@ struct SendHeld<'a> {
     #[cfg(all(debug_assertions, feature = "std"))]
     _here: SendHere,
     /// Dropped after the guard, so the lock is let go of before the tell is read.
-    #[cfg(wz_owes_answers)]
+    #[cfg(not(wz_in_place))]
     _tell: SendTell<'a>,
 }
 
 /// What a hold of the session's send lock does as it lets go, after the lock: a read that found
 /// the lock held left its tell on the table's first row and returned
 /// (`Session::try_send_for_read`), and is woken here, the tell taken by one holder alone.
-#[cfg(all(wz_send_lock, wz_owes_answers))]
+#[cfg(all(wz_send_lock, not(wz_in_place)))]
 struct SendTell<'a> {
     marks: &'a wz_session_core::face_read::FaceMarks<direct::ReadWord>,
     wake: Option<&'a core::task::Waker>,
@@ -7389,7 +7389,7 @@ struct SendTell<'a> {
     taken: &'a core::sync::atomic::AtomicUsize,
 }
 
-#[cfg(all(wz_send_lock, wz_owes_answers))]
+#[cfg(all(wz_send_lock, not(wz_in_place)))]
 impl Drop for SendTell<'_> {
     fn drop(&mut self) {
         // I15: the let go of the lock before this and the read of the tell after it are a store
@@ -17957,7 +17957,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Try the session's send lock as a read does (`Self::try_send_for_read`), while this thread
     /// holds it (`held`) or not, letting go of whatever was taken: whether the read took it, and
     /// how many reads' tells the lets go took.
-    #[cfg(all(test, feature = "std", wz_send_lock, wz_owes_answers))]
+    #[cfg(all(test, feature = "std", wz_send_lock, not(wz_in_place)))]
     pub(crate) fn read_beside_the_send_lock(&self, held: bool) -> (bool, usize) {
         let before = self.takes.send_tells.load(Ordering::SeqCst);
         let holder = held.then(|| self.send_held());
@@ -18510,7 +18510,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _rank: rank,
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: here,
-            #[cfg(wz_owes_answers)]
+            #[cfg(not(wz_in_place))]
             _tell: self.send_tell(),
         }
     }
@@ -18519,7 +18519,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// that wait for it (`RawLock::try_lock_for`): `None` once that time ran out with another
     /// send holding it. The read's KeepAlive takes it so, as a read that waited for it to the end
     /// would wait for a send that waits for this session's own read.
-    #[cfg(all(wz_send_lock, wz_in_place))]
+    #[cfg(wz_send_lock)]
     #[cfg_attr(all(debug_assertions, feature = "std"), track_caller)]
     fn send_held_within(&self, wait_ns: u64) -> Option<SendHeld<'_>> {
         #[cfg(all(debug_assertions, feature = "std"))]
@@ -18530,13 +18530,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _rank: rank,
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: here,
-            #[cfg(wz_owes_answers)]
+            #[cfg(not(wz_in_place))]
             _tell: self.send_tell(),
         })
     }
 
     /// What a hold of the send lock tells as it lets go (`SendTell`).
-    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    #[cfg(all(wz_send_lock, not(wz_in_place)))]
     fn send_tell(&self) -> SendTell<'_> {
         SendTell {
             marks: self.tell_marks(),
@@ -18549,7 +18549,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The session's send lock for the read, which waits on no send: `None` while another send
     /// holds it, a tell left on the table's first row for its holder, who wakes the session's
     /// reader as it lets go (`SendTell`, I15).
-    #[cfg(all(wz_send_lock, wz_owes_answers))]
+    #[cfg(all(wz_send_lock, not(wz_in_place)))]
     fn try_send_for_read(&self) -> Option<SendHeld<'_>> {
         if let Some(held) = self.try_send_held() {
             return Some(held);
@@ -18564,7 +18564,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's send lock, `None` without waiting while another send holds it.
-    #[cfg(all(wz_send_lock, any(feature = "push", wz_owes_answers)))]
+    #[cfg(all(wz_send_lock, any(feature = "push", not(wz_in_place))))]
     fn try_send_held(&self) -> Option<SendHeld<'_>> {
         let guard = self.send_lock.try_lock()?;
         Some(SendHeld {
@@ -18572,7 +18572,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             _rank: crate::form::rank_tried(HoldRank::SendLock).naming(&self.send_lock),
             #[cfg(all(debug_assertions, feature = "std"))]
             _here: SendHere::enter(&self.send_lock),
-            #[cfg(wz_owes_answers)]
+            #[cfg(not(wz_in_place))]
             _tell: self.send_tell(),
         })
     }

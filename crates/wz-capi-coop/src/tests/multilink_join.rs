@@ -688,17 +688,17 @@ fn a_look_that_read_no_join_before_the_lock_takes_the_place_before_it_again() {
     });
 }
 
-/// Where every send ends in its call, a look of a row whose joined link leaves takes the session's
-/// send lock before that face's place, as a send takes them, so the link leaves its face's links
+/// Where the faces share the session's send lock, a look of a row whose joined link leaves takes
+/// it before that face's place, as a send takes them, so the link leaves its face's links
 /// (`del_link`) under the one lock every writer of the face's batches holds, the face's place: a
-/// send that holds the place while it waits for its link's room holds the send lock too, so none
-/// holds the place once the lock is taken. The CONTROL is that no look took the send lock while
+/// send holds the send lock too while it holds the place, so none holds the place once the lock is
+/// taken, and an operation that holds the lock finds the place free. The CONTROL is that no look took the send lock while
 /// no row held a joined link. Turned red by a look that takes the place without the send lock
 /// first, or neither (`Session::hold_parting`); a debug build stops a link that leaves with the
 /// place free.
-#[cfg(all(wz_joins_apart, wz_in_place, debug_assertions))]
+#[cfg(all(wz_joins_apart, wz_send_lock, debug_assertions))]
 #[test]
-fn a_joined_link_leaves_under_the_send_lock_and_its_faces_place_where_sends_end_in_their_call() {
+fn a_joined_link_leaves_under_the_send_lock_and_its_faces_place() {
     use std::sync::atomic::Ordering;
 
     each_seed(|seed| {
