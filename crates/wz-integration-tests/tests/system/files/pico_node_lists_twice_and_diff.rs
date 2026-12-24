@@ -7,9 +7,9 @@
 //! One program opens a session of the mode it is given to a peer and counts what
 //! `z_info_routers_zid` and `z_info_peers_zid` hand of it. The peer is this test: it holds the
 //! listener the program dials and answers the handshake, so the link is up when the open returns.
-//! What the test waits for is the program's: its dial and its end. A peer's two lists are held equal on both libraries. A client's are the
-//! cell `z_info_routers_zid 0 scene-client-of-a-peer` and the cell
-//! `z_info_peers_zid 0 scene-client-of-a-peer`, each library held to its own.
+//! What the test waits for is the program's: its dial and its end. A peer's two lists are held equal
+//! on both libraries. A client's are the cell `z_info_routers_zid 0 scene-client-of-a-peer` and the
+//! cell `z_info_peers_zid 0 scene-client-of-a-peer`, each library held to its own.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -187,4 +187,12 @@ fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
     assert_eq!(lists(&on_wz, wz_libdir, "client"), answers(0, 1));
     assert_eq!(lists(&on_pico, &pico_libdir, "peer"), answers(0, 1));
     assert_eq!(lists(&on_wz, wz_libdir, "peer"), answers(0, 1));
+}
+
+/// A program that ends before it dials ends the wait for its dial and fails the run by name. Turned
+/// red, as a run that says it waits and never ends, by a wait for the dial alone.
+#[test]
+#[should_panic(expected = "never dialled")]
+fn a_program_that_ends_before_it_dials_fails_the_run() {
+    lists(Path::new("false"), Path::new("."), "client");
 }
