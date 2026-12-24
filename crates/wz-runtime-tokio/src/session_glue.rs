@@ -7198,11 +7198,6 @@ mod link_congestion_tests {
         )
     }
 
-    /// How long a message that may not be dropped waits inside its call on the fixture's session,
-    /// whose KeepAlive the call holds up: what the 10 s lease leaves past two of its 3_333 ms
-    /// intervals, less than `WAIT_BEFORE_CLOSE_US`.
-    const KEEP_ALIVE_LEFT_US: u64 = 3_334_000;
-
     /// [`session`] with the given outbound queue configuration.
     fn session_with_queue(
         link: Arc<CongestibleLink>,
@@ -7563,7 +7558,7 @@ mod link_congestion_tests {
     #[test]
     fn a_blocking_message_waits_the_shorter_of_the_close_wait_and_what_the_lease_leaves() {
         for (lease_ms, wait_us) in [
-            (10_000, KEEP_ALIVE_LEFT_US),
+            (10_000, BLOCKING_WAIT_US),
             (
                 60_000,
                 wz_session_core::session_actions::WAIT_BEFORE_CLOSE_US,
