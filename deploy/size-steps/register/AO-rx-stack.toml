@@ -37,10 +37,17 @@ owner = "ao-rx-look-1224"
 # Read by unwinding over main 399f0a003b8 (section 8.14): three chains touched the third page in a
 # run of a dial, a subscriber, a queryable and ten faces. A link's placing (ST-8), a Declare taken
 # (the declaration receive lane) and the send, which is a face told what it is owed: this row.
-# This row's own is off it since: look's frame 3,112 to 576 to 288 B, the row's step 352 B off the
-# look's calls, tell_owed 848 to 736. The placing's last 48 B and its callees are ST-8's, and the
+# This row's own is off it since: Session::look 576 to 288 B, the row's step 352 B off the look's
+# calls, tell_owed 848 to 736. The placing's last 48 B and its callees are ST-8's, and the
 # Declare's 1,120 B and its callees the declaration receive lane's.
-# Images are in the landing's round; the DLL's is not measured.
+# SessionState::look (3,112 above, 1,456 before 8f281aca55a, 672 after it, which took the group's join
+# out of it) is what the read thread's redial stands on, and no run here redialled: that chain is
+# not read yet. In the one-thread form d9 read it at 1,888 on 23e56125455, before that commit; it is
+# to be under there as well before this row closes.
+# Images against main fbd8ca1c57c: nostd +48, pdef +432, api +272, RAM 0. The step before this one
+# was nostd 0, pdef -960, api -848, so the row stands at +48, -528, -576. The growth is look_life's
+# and tell_group's own frames (pdef 377, api 163), the step's answer (108, 115) and say_declared
+# (34, 105), less transfer's body; the finished row pays it. The DLL's image is not measured.
 # The row closes only when every chain is under.
 estimate = [-64, 64]
 deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire", "FaceRead::walk_beside's hand by value", "GroupPump::open_join's GroupRecords by value", "JoinFacts' MulticastParams made anew each join", "diag::__write's Record in each writer's frame", "Told's whole copy"]
