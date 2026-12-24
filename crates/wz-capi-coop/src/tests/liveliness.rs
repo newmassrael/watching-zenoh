@@ -265,7 +265,7 @@ fn a_pico_sessions_token_is_told_its_first_transport_in_zenoh_picos_order() {
 
 /// The declarations and interests each frame the host `sim` records wrote carries, by kind, a
 /// frame that carries none of them left out.
-#[cfg(all(feature = "listen", feature = "push"))]
+#[cfg(all(feature = "listen", feature = "push", not(wz_told_at_once)))]
 fn told_by_frame(sim: &Sim) -> Vec<Vec<&'static str>> {
     use wz_codecs::declare::DeclareVariantIn as V;
     use wz_session_core::inbound::{parse_inbound_consuming, InboundFrame};
