@@ -536,12 +536,11 @@ mod tests {
         // SAFETY: a value of zero bytes is a valid one of no put (`ZeroEmpty`).
         let puts = unsafe { puts.assume_init_ref() };
         let row = handle(3);
-        // SAFETY: one thread keeps and reads, and the key outlives every read.
-        let read = || unsafe { puts.read(row) }.is_some();
+        let read = || puts.read(row).is_some();
         assert!(!puts.marked(row));
         assert!(!read());
-        // SAFETY: as above.
-        unsafe { puts.keep(row, "demo/zero", head(7), params(None), &reached(1, &[0])) };
+        // SAFETY: one thread keeps, one put at a time, and the key outlives every read.
+        unsafe { puts.keep(row, "demo/zero", head(7), SEND, &reached(1, &[0])) };
         assert!(read(), "CONTROL: a put kept there is read");
 
         let verdicts = MaybeUninit::<FilterVerdicts>::zeroed();
