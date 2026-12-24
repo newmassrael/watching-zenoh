@@ -431,36 +431,37 @@ mod tests {
 
     #[test]
     fn test_time_range_contains() {
-        assert!("[now(-1s)..now(1s)]"
-            .parse::<TimeRange>()
-            .unwrap()
-            .contains(SystemTime::now()));
-        assert!(!"[now(-2s)..now(-1s)]"
-            .parse::<TimeRange>()
-            .unwrap()
-            .contains(SystemTime::now()));
-        assert!(!"[now(1s)..now(2s)]"
-            .parse::<TimeRange>()
-            .unwrap()
-            .contains(SystemTime::now()));
+        // One reading of the clock, handed in: a range read against the clock again would move
+        // with the host.
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let holds_now = |text: &str| {
+            text.parse::<TimeRange>()
+                .unwrap()
+                .resolve_at(now)
+                .contains(now)
+        };
+        assert!(holds_now("[now(-1s)..now(1s)]"));
+        assert!(!holds_now("[now(-2s)..now(-1s)]"));
+        assert!(!holds_now("[now(1s)..now(2s)]"));
 
-        assert!("[now(-1m)..]"
-            .parse::<TimeRange>()
-            .unwrap()
-            .contains(SystemTime::now()));
-        assert!("[..now(1m)]"
-            .parse::<TimeRange>()
-            .unwrap()
-            .contains(SystemTime::now()));
+        assert!(holds_now("[now(-1m)..]"));
+        assert!(holds_now("[..now(1m)]"));
 
         assert!("[..]"
             .parse::<TimeRange>()
             .unwrap()
             .contains(SystemTime::UNIX_EPOCH));
-        assert!("[..]"
+        assert!(holds_now("[..]"));
+
+        // Read against the host's clock, whatever it says: the epoch is before it.
+        assert!("[..now()]"
             .parse::<TimeRange>()
             .unwrap()
-            .contains(SystemTime::now()));
+            .contains(SystemTime::UNIX_EPOCH));
+        assert!(!"[now()..]"
+            .parse::<TimeRange>()
+            .unwrap()
+            .contains(SystemTime::UNIX_EPOCH));
 
         assert!("[1970-01-01T00:00:00Z..]"
             .parse::<TimeRange>()
@@ -630,7 +631,7 @@ mod tests {
 
     #[test]
     fn test_resolve_time_expr() {
-        let now = SystemTime::now();
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
 
         assert_eq!(
             TimeExpr::Now { offset_secs: 0.0 }.checked_resolve_at(now),
