@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //
 //! What the zenoh-c ABI allocates after a session opens, counted per operation family, as
-//! `crates/wz-capi-pico/tests/no_heap_after_open.rs` counts the pico ABI's.
+//! `crates/wz-capi-pico/tests/no_heap_after_open.rs` counts the pico ABI's. The families that
+//! allocate nothing, sending among them, are held there; the others are only read.
 //!
 //! A hub listens and a client dials it over a link of the host. Once a put has crossed, each
 //! family is counted in `WINDOWS` windows of `ROUNDS` rounds, after `WARM_UP` rounds of its own:
@@ -14,7 +15,8 @@
 //! `allocs` and `bytes` are those of every thread in the window that allocated least, `calling`
 //! the allocations of the thread that calls the doors in that window, `max_allocs` the window that
 //! allocated most, and `grown` the blocks the family's whole run took and still held at its end.
-//! The hub and the client are one process, so a family that crosses the link counts both ends.
+//! The hub and the client are one process, so a family that crosses the link counts both ends. The
+//! payloads a program makes are families of their own (`bytes-`), counted in no other.
 //!
 //! With `WZ_NO_HEAP_SITES` set, one more window of `SITE_ROUNDS` rounds says where each allocation
 //! is made (`no-heap-site:`), and each block still held at a family's end where it was taken.
@@ -73,6 +75,12 @@ const ROUNDS: usize = 100;
 const WINDOWS: usize = 5;
 /// The rounds of the window that records where the allocations are made.
 const SITE_ROUNDS: usize = 20;
+/// Whether every family is read, or the ones held at 0 alone.
+static WIDE: AtomicBool = AtomicBool::new(false);
+/// The families held at 0 that allocated.
+static ROSE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Held by the test that counts: both count the whole process.
+static ALONE: Mutex<()> = Mutex::new(());
 /// The looks a settling waits: what a round started on another thread ends within them.
 const SETTLED_LOOKS: usize = 50;
 
@@ -91,6 +99,8 @@ thread_local! {
     static CALLER: Cell<bool> = const { Cell::new(false) };
     /// Whether this thread is recording, whose own allocations are neither counted nor recorded.
     static RECORDING: Cell<bool> = const { Cell::new(false) };
+    /// Whether this thread makes what a family is given, which the family does not count.
+    static APART: Cell<bool> = const { Cell::new(false) };
 }
 
 struct Counted;
@@ -103,14 +113,15 @@ fn took(ptr: *mut u8, bytes: usize) {
         return;
     }
     LIVE.fetch_add(1, SeqCst);
-    if COUNTING.load(SeqCst) {
+    let apart = APART.with(Cell::get);
+    if !apart && COUNTING.load(SeqCst) {
         ALLOCS.fetch_add(1, SeqCst);
         BYTES.fetch_add(bytes as u64, SeqCst);
         if CALLER.with(Cell::get) {
             CALLING.fetch_add(1, SeqCst);
         }
     }
-    if SITING.load(SeqCst) {
+    if !apart && SITING.load(SeqCst) {
         recording(|| lock(&SITES).push(Backtrace::force_capture()));
     }
     if HOLDING.load(SeqCst) {
@@ -215,8 +226,24 @@ fn settle() {
     });
 }
 
-/// Count `round` as the family `name`.
-fn count(name: &str, mut round: impl FnMut()) {
+/// Read `round` as the family `name`, which allocates.
+fn count(name: &str, round: impl FnMut()) {
+    if WIDE.load(SeqCst) {
+        read(name, round);
+    }
+}
+
+/// Read `round` as the family `name`, whose rounds allocate nothing. Judged by the window that
+/// allocated least: a round that allocates does so in each, and what a session grows once does not.
+fn held(name: &str, round: impl FnMut()) {
+    let allocs = read(name, round);
+    if allocs > 0 {
+        lock(&ROSE).push(format!("{name}: {allocs} in {ROUNDS} rounds"));
+    }
+}
+
+/// The allocations of the window of `round` that made least.
+fn read(name: &str, mut round: impl FnMut()) -> u64 {
     let sited = std::env::var_os("WZ_NO_HEAP_SITES").is_some();
     eprintln!("family {name}");
     settle();
@@ -240,7 +267,7 @@ fn count(name: &str, mut round: impl FnMut()) {
     // The one block the reading itself holds is its list of windows.
     let grown = LIVE.load(SeqCst) - live - 1;
     HOLDING.store(false, SeqCst);
-    let held = std::mem::take(&mut *lock(&HELD));
+    let kept = std::mem::take(&mut *lock(&HELD));
     let [allocs, calling, bytes] = least;
     println!(
         "no-heap: {name} allocs={allocs} calling={calling} bytes={bytes} rounds={ROUNDS} \
@@ -253,8 +280,9 @@ fn count(name: &str, mut round: impl FnMut()) {
         SITING.store(false, SeqCst);
         let stacks = std::mem::take(&mut *lock(&SITES));
         print_sites(name, "taken", stacks);
-        print_sites(name, "held", held.into_values());
+        print_sites(name, "held", kept.into_values());
     }
+    allocs
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -352,7 +380,15 @@ unsafe fn view(key: &CStr) -> z_view_keyexpr_t {
     view
 }
 
+/// A payload the family that sends it does not count.
 unsafe fn payload(bytes: &[u8]) -> z_owned_bytes_t {
+    APART.with(|on| on.set(true));
+    let payload = made(bytes);
+    APART.with(|on| on.set(false));
+    payload
+}
+
+unsafe fn made(bytes: &[u8]) -> z_owned_bytes_t {
     let mut payload: z_owned_bytes_t = std::mem::zeroed();
     ok(z_bytes_copy_from_buf(
         &mut payload,
@@ -538,21 +574,21 @@ unsafe fn pair(
 /// The values a program makes with no session.
 unsafe fn count_values() {
     count("bytes-copy", || {
-        let mut bytes = payload(SMALL);
+        let mut bytes = made(SMALL);
         z_bytes_drop(mv(&mut bytes));
     });
     let long = vec![7u8; 1_024];
     count("bytes-copy-1k", || {
-        let mut bytes = payload(&long);
+        let mut bytes = made(&long);
         z_bytes_drop(mv(&mut bytes));
     });
     count("bytes-clone", || {
-        let (mut bytes, mut copy) = (payload(SMALL), std::mem::zeroed::<z_owned_bytes_t>());
+        let (mut bytes, mut copy) = (made(SMALL), std::mem::zeroed::<z_owned_bytes_t>());
         z_bytes_clone(&mut copy, z_bytes_loan(&bytes));
         z_bytes_drop(mv(&mut copy));
         z_bytes_drop(mv(&mut bytes));
     });
-    let mut read = payload(SMALL);
+    let mut read = made(SMALL);
     count("bytes-read", || {
         let mut slice: z_owned_slice_t = std::mem::zeroed();
         ok(z_bytes_to_slice(z_bytes_loan(&read), &mut slice));
@@ -561,7 +597,7 @@ unsafe fn count_values() {
         ok(z_bytes_to_string(z_bytes_loan(&read), &mut text));
         z_string_drop(mv(&mut text));
     });
-    count("bytes-reader", || {
+    held("bytes-reader", || {
         let mut reader = z_bytes_get_reader(z_bytes_loan(&read));
         let mut out = [0u8; 8];
         assert_eq!(z_bytes_reader_read(&mut reader, out.as_mut_ptr(), 8), 8);
@@ -589,7 +625,7 @@ unsafe fn count_values() {
         z_string_drop(mv(&mut text));
         z_bytes_drop(mv(&mut bytes));
     });
-    count("keyexpr-view", || {
+    held("keyexpr-view", || {
         let _ = view(DATA);
     });
     count("keyexpr-owned", || {
@@ -667,9 +703,9 @@ unsafe fn count_puts(client: &z_owned_session_t) {
     let put = |bytes: &[u8], given: &mut dyn FnMut(&mut z_put_options_t)| {
         put_heard(client, z_view_keyexpr_loan(&view(DATA)), bytes, given)
     };
-    count("put-small", || put(SMALL, &mut |_| ()));
+    held("put-small", || put(SMALL, &mut |_| ()));
     let long = vec![7u8; 1_024];
-    count("put-1k", || put(&long, &mut |_| ()));
+    held("put-1k", || put(&long, &mut |_| ()));
     let fragmented = vec![7u8; 200_000];
     count("put-fragmented", || put(&fragmented, &mut |_| ()));
     count("put-encoded", || {
@@ -686,7 +722,7 @@ unsafe fn count_puts(client: &z_owned_session_t) {
             options.attachment = mv(&mut attachment)
         });
     });
-    count("put-timestamped", || {
+    held("put-timestamped", || {
         let mut stamp: z_timestamp_t = std::mem::zeroed();
         ok(z_timestamp_new(&mut stamp, z_session_loan(client)));
         put(SMALL, &mut |options| {
@@ -699,14 +735,14 @@ unsafe fn count_puts(client: &z_owned_session_t) {
         &mut declared,
         z_view_keyexpr_loan(&view(DATA)),
     ));
-    count("put-declared-key", || {
+    held("put-declared-key", || {
         put_heard(client, z_keyexpr_loan(&declared), SMALL, |_| ())
     });
     ok(z_undeclare_keyexpr(
         z_session_loan(client),
         mv(&mut declared),
     ));
-    count("delete", || {
+    held("delete", || {
         let heard = HEARD.load(SeqCst);
         let mut options: z_delete_options_t = std::mem::zeroed();
         z_delete_options_default(&mut options);
@@ -744,12 +780,12 @@ unsafe fn count_puts(client: &z_owned_session_t) {
             HEARD.load(SeqCst) > heard
         });
     };
-    count("publisher-put", || send(&mut |_| ()));
+    held("publisher-put", || send(&mut |_| ()));
     count("publisher-put-attached", || {
         let mut attachment = payload(SMALL);
         send(&mut |options| options.attachment = mv(&mut attachment));
     });
-    count("publisher-matching-status", || {
+    held("publisher-matching-status", || {
         let mut status: z_matching_status_t = std::mem::zeroed();
         ok(z_publisher_get_matching_status(
             z_publisher_loan(&publisher),
@@ -778,7 +814,7 @@ unsafe fn count_receives(client: &z_owned_session_t) {
     });
     ok(z_undeclare_subscriber(mv(&mut kept)));
     let mut own = subscribe(client, OWN, Some(hear));
-    count("local-put", || {
+    held("local-put", || {
         put_heard(client, z_view_keyexpr_loan(&view(OWN)), SMALL, |_| ())
     });
     ok(z_undeclare_subscriber(mv(&mut own)));
@@ -1006,7 +1042,7 @@ unsafe fn count_liveliness_get(hub: &z_owned_session_t, client: &z_owned_session
 /// What a session answers of itself.
 unsafe fn count_session_reads(client: &z_owned_session_t) {
     let session = z_session_loan(client);
-    count("timestamp", || {
+    held("timestamp", || {
         let mut stamp: z_timestamp_t = std::mem::zeroed();
         ok(z_timestamp_new(&mut stamp, session));
     });
@@ -1116,20 +1152,27 @@ unsafe fn count_advanced(hub: &z_owned_session_t, client: &z_owned_session_t) {
     });
 }
 
-/// One put heard over a link of its own kind.
+/// One put heard over a link of its own kind, read by `count` or held at 0 by `held`.
 unsafe fn count_link(
+    hold: bool,
     name: &str,
     mode: &str,
     at: &str,
     hub: &[(&'static str, String)],
     client: &[(&'static str, String)],
 ) {
+    if !hold && !WIDE.load(SeqCst) {
+        return;
+    }
     let (hub, client) = pair(mode, at, hub, client);
     let mut subscriber = subscribe(&hub, DATA, Some(hear));
     converge(&client, at);
-    count(name, || {
-        put_heard(&client, z_view_keyexpr_loan(&view(DATA)), SMALL, |_| ())
-    });
+    let round = || put_heard(&client, z_view_keyexpr_loan(&view(DATA)), SMALL, |_| ());
+    if hold {
+        held(name, round);
+    } else {
+        count(name, round);
+    }
     ok(z_undeclare_subscriber(mv(&mut subscriber)));
     close(client);
     close(hub);
@@ -1192,10 +1235,26 @@ fn file_of(text: &str) -> (tempfile::NamedTempFile, String) {
     (file, path)
 }
 
-/// The reading: it counts the whole process, so it runs alone, and prints one line a family.
+/// Sending allocates nothing after open, nor do the readers of what is there. Turned red by a round
+/// of a family `held` reads that takes a block.
 #[test]
-#[ignore = "counts every allocation of the process; run alone with --nocapture"]
+fn sending_allocates_nothing_after_open() {
+    let _alone = lock(&ALONE);
+    WIDE.store(false, SeqCst);
+    families();
+}
+
+/// The reading of every family, one line each.
+#[test]
+#[ignore = "reads every family, which takes a minute; run with --nocapture"]
 fn allocations_after_open_are_counted_per_operation_family() {
+    let _alone = lock(&ALONE);
+    WIDE.store(true, SeqCst);
+    families();
+}
+
+/// Read the families, and require those held at 0 to be there.
+fn families() {
     CALLER.with(|caller| caller.set(true));
     // SAFETY: every value is made by its door and dropped or closed once.
     unsafe {
@@ -1224,27 +1283,29 @@ fn allocations_after_open_are_counted_per_operation_family() {
         close(client);
         close(hub);
 
-        #[cfg(feature = "router-node")]
-        count_transit();
-        #[cfg(feature = "scout")]
-        count_scout();
-        #[cfg(feature = "multicast-transport")]
-        count_group();
+        if WIDE.load(SeqCst) {
+            #[cfg(feature = "router-node")]
+            count_transit();
+            #[cfg(feature = "scout")]
+            count_scout();
+            #[cfg(feature = "multicast-transport")]
+            count_group();
+        }
         let local = |scheme: &str| format!("{scheme}/127.0.0.1:{}", free_port());
-        count_link("link-udp", "peer", &local("udp"), &[], &[]);
+        count_link(true, "link-udp", "peer", &local("udp"), &[], &[]);
         #[cfg(feature = "transport_compression")]
         {
             let on = [("transport/unicast/compression/enabled", "true".to_owned())];
-            count_link("link-compressed", "peer", &local("tcp"), &on, &on);
+            count_link(false, "link-compressed", "peer", &local("tcp"), &on, &on);
         }
         #[cfg(feature = "transport_ws")]
-        count_link("link-ws", "peer", &local("ws"), &[], &[]);
+        count_link(true, "link-ws", "peer", &local("ws"), &[], &[]);
         #[cfg(feature = "transport_unixsock-stream")]
         {
             let dir = tempfile::tempdir().expect("a temp dir");
             let path = dir.path().join("hub.sock");
             let at = format!("unixsock-stream/{}", path.to_str().expect("a utf-8 path"));
-            count_link("link-unixsock", "peer", &at, &[], &[]);
+            count_link(true, "link-unixsock", "peer", &at, &[], &[]);
         }
         let (cert, key) = localhost_cert_key_pem();
         let ((_cert, cert), (_key, key)) = (file_of(&cert), file_of(&key));
@@ -1260,7 +1321,9 @@ fn allocations_after_open_are_counted_per_operation_family() {
             ("link-quic", "quic"),
         ] {
             let at = format!("{scheme}/localhost:{}", free_port());
-            count_link(name, "peer", &at, &hub, &client);
+            count_link(false, name, "peer", &at, &hub, &client);
         }
     }
+    let rose = std::mem::take(&mut *lock(&ROSE));
+    assert!(rose.is_empty(), "allocated after open: {rose:?}");
 }
