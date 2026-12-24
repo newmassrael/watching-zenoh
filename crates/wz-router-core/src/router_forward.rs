@@ -432,7 +432,7 @@ use crate::interceptor::{
     InterceptorChain, InterceptorConfig, InterceptorContext, InterceptorFlow, InterceptorVerdict,
     JudgedFacts,
 };
-use crate::key_tree::KeyTree;
+use crate::key_tree::{AskedKey, HashedKey, KeyTree};
 #[cfg(feature = "routing-token-tables")]
 use crate::key_tree::{HeldKey, KeySet};
 use crate::linkstate_routes::{
@@ -1387,7 +1387,7 @@ impl Holder {
 /// table is touched: the keyexpr, the source that declared it, and what the
 /// within-region re-flood needs to re-stamp it.
 struct Sourced {
-    keyexpr: String,
+    keyexpr: HashedKey<String>,
     source_zid: Zid,
     inbound_zid: Option<Zid>,
     /// R2893 — the psid a within-region re-flood stamps, or `None` where the
@@ -1589,15 +1589,17 @@ impl MeshDeclaredIds {
 enum Declared {
     /// A mesh hat's: the source the declaration names.
     Sourced(Sourced),
-    /// A broker hat's: the client face that declared it, holding `keyexpr`.
-    Face(String),
+    /// A broker hat's: the client face that declared it, holding this key.
+    Face(HashedKey<String>),
 }
 
 impl Declared {
-    fn keyexpr(&self) -> &str {
+    /// The key with its hash: a declaration asks every table of its region's hat for it, and those
+    /// of the hats beside.
+    fn keyexpr(&self) -> HashedKey<&str> {
         match self {
-            Declared::Sourced(sourced) => &sourced.keyexpr,
-            Declared::Face(keyexpr) => keyexpr,
+            Declared::Sourced(sourced) => sourced.keyexpr.borrowed(),
+            Declared::Face(keyexpr) => keyexpr.borrowed(),
         }
     }
 }
@@ -1629,7 +1631,7 @@ trait DeclPlane {
     >(
         fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
-        keyexpr: &str,
+        keyexpr: HashedKey<&str>,
     ) -> Option<Self::Value>;
     /// The self-sourced declaration carrying `value`.
     fn declare(
@@ -1652,7 +1654,7 @@ trait DeclPlane {
     >(
         _fwd: &OnTables<'_, T, F, L, C>,
         _target: Region,
-        _keyexpr: &str,
+        _keyexpr: HashedKey<&str>,
         derived: Option<Self::Value>,
     ) -> Option<Self::Value> {
         derived
@@ -1667,7 +1669,7 @@ trait DeclPlane {
     >(
         _fwd: &mut OnTables<'_, T, F, L, C>,
         _target: Region,
-        _keyexpr: &str,
+        _keyexpr: HashedKey<&str>,
         _value: Option<Self::Value>,
     ) {
     }
@@ -1721,7 +1723,7 @@ trait FoldedPlane: DeclPlane {
     >(
         fwd: &OnTables<'_, T, F, L, C>,
         holder: Holder,
-        keyexpr: &str,
+        keyexpr: HashedKey<&str>,
     ) -> Option<Self::Value>;
     /// Two contributions as one. Associative and commutative, so a fold does not depend on the
     /// order of its holders.
@@ -1749,9 +1751,9 @@ impl FoldedPlane for SubPlane {
     >(
         fwd: &OnTables<'_, T, F, L, C>,
         holder: Holder,
-        keyexpr: &str,
+        keyexpr: HashedKey<&str>,
     ) -> Option<()> {
-        (fwd.sub_contributions(holder, keyexpr) > 0).then_some(())
+        (fwd.sub_contributions(holder, &keyexpr) > 0).then_some(())
     }
     fn merge((): (), (): ()) {}
 }
@@ -1766,9 +1768,9 @@ impl DeclPlane for SubPlane {
     >(
         fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
-        keyexpr: &str,
+        keyexpr: HashedKey<&str>,
     ) -> Option<()> {
-        fwd.self_advertises_sub_into(target, keyexpr).then_some(())
+        fwd.self_advertises_sub_into(target, &keyexpr).then_some(())
     }
     fn declare(form: DeclareQosExt, keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
         LentDeclaration::Subscriber {
@@ -1828,9 +1830,9 @@ impl FoldedPlane for QablPlane {
     >(
         fwd: &OnTables<'_, T, F, L, C>,
         holder: Holder,
-        keyexpr: &str,
+        keyexpr: HashedKey<&str>,
     ) -> Option<QueryableInfo> {
-        fwd.qabl_contribution(holder, keyexpr)
+        fwd.qabl_contribution(holder, &keyexpr)
     }
     fn merge(a: QueryableInfo, b: QueryableInfo) -> QueryableInfo {
         QueryableInfo::merge(a, b)
@@ -1847,9 +1849,9 @@ impl DeclPlane for QablPlane {
     >(
         fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
-        keyexpr: &str,
+        keyexpr: HashedKey<&str>,
     ) -> Option<QueryableInfo> {
-        fwd.derived_cross_tier_qabl_info(target, keyexpr)
+        fwd.derived_cross_tier_qabl_info(target, &keyexpr)
     }
     fn declare(
         form: DeclareQosExt,
@@ -1909,9 +1911,9 @@ impl DeclPlane for TokenPlane {
     >(
         fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
-        keyexpr: &str,
+        keyexpr: HashedKey<&str>,
     ) -> Option<()> {
-        fwd.self_advertises_token_into(target, keyexpr)
+        fwd.self_advertises_token_into(target, &keyexpr)
             .then_some(())
     }
     fn declare(form: DeclareQosExt, keyexpr: &str, (): ()) -> Result<DeclareOwned, CodecError> {
@@ -1969,14 +1971,14 @@ impl DeclPlane for TokenPlane {
     >(
         fwd: &OnTables<'_, T, F, L, C>,
         target: Region,
-        keyexpr: &str,
+        keyexpr: HashedKey<&str>,
         derived: Option<()>,
     ) -> Option<()> {
         let tables = &fwd.tables;
         let sent = tables
             .mesh(target)
             .advertised_tokens
-            .contains(&tables.keys, keyexpr);
+            .contains(&tables.keys, &keyexpr);
         (sent || derived.is_some()).then_some(())
     }
     fn remember<
@@ -1987,19 +1989,19 @@ impl DeclPlane for TokenPlane {
     >(
         fwd: &mut OnTables<'_, T, F, L, C>,
         target: Region,
-        keyexpr: &str,
+        keyexpr: HashedKey<&str>,
         value: Option<()>,
     ) {
         // Read before writing: a write copies the tree where a version shares it even when it
         // changes nothing, and most declarations leave the record as it was.
         let told = fwd.tables.mesh(target).advertised_tokens;
-        if told.contains(&fwd.tables.keys, keyexpr) == value.is_some() {
+        if told.contains(&fwd.tables.keys, &keyexpr) == value.is_some() {
             return;
         }
         let keys = Arc::make_mut(&mut fwd.tables.keys);
         match value {
-            Some(()) => told.insert(keys, keyexpr),
-            None => told.remove(keys, keyexpr),
+            Some(()) => told.insert(keys, &keyexpr),
+            None => told.remove(keys, &keyexpr),
         }
     }
 }
@@ -2017,7 +2019,7 @@ impl DeclPlane for TokenPlane {
 /// counting one contribution") while queryables snapshotted it; two
 /// mechanisms for the pin's one rule, each with its own correctness argument.
 struct Snapshot<P: DeclPlane> {
-    keyexpr: String,
+    keyexpr: HashedKey<String>,
     before: RegionValues<P::Value>,
 }
 
@@ -2089,7 +2091,7 @@ impl<V: Copy> FromIterator<(Region, Option<V>)> for RegionValues<V> {
 /// again for every target, and that is the whole difference: the fold is associative and
 /// commutative, so it does not matter in which order its terms are taken.
 struct OwnedSnapshot<'k, P: DeclPlane> {
-    keyexpr: &'k str,
+    keyexpr: HashedKey<&'k str>,
     owner: Region,
     owner_before: Option<P::Value>,
     rest: RegionValues<P::Value>,
@@ -7153,7 +7155,7 @@ impl<
                 "router: node={} refused a declaration of {} by face {inbound:?}: the node holds \
                  {most} under {}, its limit; {so_far} refused so far",
                 self.own_zid,
-                declared.keyexpr(),
+                &*declared.keyexpr(),
                 plane.limit_id()
             );
         }
@@ -8540,14 +8542,14 @@ impl<
             .on(keys)
             .keys_held_by(removed)
             .iter()
-            .map(|keyexpr| self.snapshot(keyexpr))
+            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
             .collect();
         let qabl_snapshots: Vec<Snapshot<QablPlane>> = hat
             .qabls
             .on(keys)
             .keys_held_by(removed)
             .iter()
-            .map(|keyexpr| self.snapshot(keyexpr))
+            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
             .collect();
         self.moving_queryables(|this| {
             let (hat, keys) = this.tables.mesh_rows_mut(tier);
@@ -8570,7 +8572,7 @@ impl<
                 .on(&self.tables.keys)
                 .keys_held_by(removed)
                 .iter()
-                .map(|keyexpr| self.snapshot(keyexpr))
+                .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
                 .collect();
             {
                 let (hat, keys) = self.tables.mesh_rows_mut(tier);
@@ -8706,7 +8708,7 @@ impl<
                 };
                 keyexpr_of(s.key_spaces())
                     .and_then(|text| held_declared_key(self.policy.router_declared_key(), text))
-                    .map(Declared::Face)
+                    .map(|key| Declared::Face(self.tables.keys.hashed_owned(key)))
             }
         }
     }
@@ -8762,7 +8764,7 @@ impl<
         exts: Option<&[wz_codecs::ext_entry::ExtEntryOwned]>,
         plane: DeclKind,
         decl_id: u64,
-        stored: impl FnOnce(&BrokerHat<L>, &KeyTree) -> Option<String>,
+        stored: impl for<'h> FnOnce(&'h BrokerHat<L>, &'h KeyTree) -> Option<HashedKey<&'h str>>,
     ) -> Option<Declared> {
         match self.tables.hats.get(&region)? {
             // A peer of the pin names a retraction by its id and sends the extension with the null
@@ -8783,7 +8785,9 @@ impl<
                     self.resolve_sourced(inbound, region, declare, |_| Some(keyexpr.to_string()))
                 })
                 .map(Declared::Sourced),
-            Hat::Broker(hat) => stored(hat, &self.tables.keys).map(Declared::Face),
+            Hat::Broker(hat) => {
+                stored(hat, &self.tables.keys).map(|key| Declared::Face(key.owned()))
+            }
         }
     }
 
@@ -8843,7 +8847,7 @@ impl<
             .local_psid_of(&source_zid)
             .and_then(|psid| u16::try_from(psid).ok());
         Some(Sourced {
-            keyexpr,
+            keyexpr: self.tables.keys.hashed_owned(keyexpr),
             source_zid,
             inbound_zid,
             out_node_id,
@@ -9002,7 +9006,7 @@ impl<
         );
         if registered {
             self.repropagate_owned(snapshot);
-            self.push_future_subscription(declared.keyexpr(), inbound);
+            self.push_future_subscription(&declared.keyexpr(), inbound);
         }
     }
 
@@ -9024,7 +9028,7 @@ impl<
         let form = self.declare_form();
         // Upstream's `register_subscriber` of a hat is an instrumented function, and a test of
         // upstream counts the events it makes (`routing_spans`).
-        let span = routing_spans::register_subscriber(region, declared.keyexpr());
+        let span = routing_spans::register_subscriber(region, &declared.keyexpr());
         let registered = match declared {
             Declared::Sourced(sourced) => self.commit_register(
                 inbound,
@@ -9083,10 +9087,7 @@ impl<
             exts,
             DeclKind::Subscriber,
             decl_id,
-            |hat, keys| {
-                let key = hat.subs.on(keys).key_of(inbound, decl_id)?;
-                Some(key.to_string())
-            },
+            |hat, keys| hat.subs.on(keys).hashed_key_of(inbound, decl_id),
         ) else {
             return;
         };
@@ -9096,7 +9097,7 @@ impl<
         let snapshot = self.snapshot_owned::<SubPlane>(declared.keyexpr(), region);
         if self.unregister_subscriber(inbound, region, reliable, &declared, decl_id) {
             self.repropagate_owned(snapshot);
-            self.undeclare_push_subs(declared.keyexpr());
+            self.undeclare_push_subs(&declared.keyexpr());
         }
     }
 
@@ -9185,7 +9186,7 @@ impl<
         self.remember_declared(DeclKind::Queryable, inbound, region, decl_id, &declared);
         if registered {
             self.repropagate_owned(snapshot);
-            self.push_future_queryable(declared.keyexpr(), inbound);
+            self.push_future_queryable(&declared.keyexpr(), inbound);
         }
     }
 
@@ -9209,7 +9210,7 @@ impl<
     {
         let form = self.declare_form();
         // The queryable twin of the span `register_subscriber` opens.
-        let span = routing_spans::register_queryable(region, declared.keyexpr());
+        let span = routing_spans::register_queryable(region, &declared.keyexpr());
         let registered = self.moving_queryables(|this| match declared {
             Declared::Sourced(sourced) => this.commit_register(
                 inbound,
@@ -9262,10 +9263,7 @@ impl<
             exts,
             DeclKind::Queryable,
             decl_id,
-            |hat, keys| {
-                let key = hat.qabls.on(keys).key_of(inbound, decl_id)?;
-                Some(key.to_string())
-            },
+            |hat, keys| hat.qabls.on(keys).hashed_key_of(inbound, decl_id),
         ) else {
             return;
         };
@@ -9275,7 +9273,7 @@ impl<
         let snapshot = self.snapshot_owned::<QablPlane>(declared.keyexpr(), region);
         if self.unregister_queryable(inbound, region, reliable, &declared, decl_id) {
             self.repropagate_owned(snapshot);
-            self.undeclare_push_qabls(declared.keyexpr());
+            self.undeclare_push_qabls(&declared.keyexpr());
         }
     }
 
@@ -9367,7 +9365,8 @@ impl<
             Declared::Sourced(_) => None,
         };
         let snapshot = self.snapshot::<TokenPlane>(declared.keyexpr());
-        let displaced = displaced.map(|old| self.snapshot::<TokenPlane>(&old));
+        let displaced =
+            displaced.map(|old| self.snapshot::<TokenPlane>(self.tables.keys.hashed(&old)));
         let registered = self.register_token(inbound, region, reliable, &declared, decl_id);
         self.remember_declared(DeclKind::Token, inbound, region, decl_id, &declared);
         wz_session_core::diag_debug!(
@@ -9380,7 +9379,7 @@ impl<
         );
         if registered {
             self.repropagate(snapshot);
-            self.push_future_token(declared.keyexpr(), inbound);
+            self.push_future_token(&declared.keyexpr(), inbound);
         }
         if let Some(snapshot) = displaced {
             let old = snapshot.keyexpr.clone();
@@ -9516,10 +9515,7 @@ impl<
             exts,
             DeclKind::Token,
             decl_id,
-            |hat, keys| {
-                let key = hat.tokens.on(keys).key_of(inbound, decl_id)?;
-                Some(key.to_string())
-            },
+            |hat, keys| hat.tokens.on(keys).hashed_key_of(inbound, decl_id),
         ) else {
             return;
         };
@@ -9529,7 +9525,7 @@ impl<
         let snapshot = self.snapshot::<TokenPlane>(declared.keyexpr());
         if self.unregister_token(inbound, region, reliable, &declared, decl_id) {
             self.repropagate(snapshot);
-            self.undeclare_push_token(declared.keyexpr());
+            self.undeclare_push_token(&declared.keyexpr());
         } else if matches!(declared, Declared::Sourced(_)) {
             // A withdrawal that names its key is passed on to the faces that asked for it even
             // when this node never held the token: a router tells a peer that asked after a token
@@ -9539,7 +9535,7 @@ impl<
             // `.unregister_token(ctx.reborrow(), id, res.clone(), node_id)`, then `.or(res)`). The
             // faces told are only those for which nothing backs the key any more
             // ([`Self::undeclare_push_token`]).
-            self.undeclare_push_token(declared.keyexpr());
+            self.undeclare_push_token(&declared.keyexpr());
         }
     }
 
@@ -11895,7 +11891,7 @@ impl<
     /// some [`Holder`] outside `target` holds `keyexpr`. The contributors are
     /// no longer named one by one; they are every holder, so a region the map
     /// gains is a contributor without an edit here.
-    fn self_advertises_sub_into(&self, target: Region, keyexpr: &str) -> bool {
+    fn self_advertises_sub_into(&self, target: Region, keyexpr: &(impl AskedKey + ?Sized)) -> bool {
         self.held_outside(target, |holder| self.sub_contributions(holder, keyexpr))
     }
 
@@ -11920,14 +11916,14 @@ impl<
     /// [`derived_cross_tier_subs_into`](Self::derived_cross_tier_subs_into)
     /// (whose host fold inserts the exact pattern): a client under a hosted
     /// wildcard never had its own advertisement withdrawn.
-    fn sub_contributions(&self, holder: Holder, keyexpr: &str) -> usize {
+    fn sub_contributions(&self, holder: Holder, keyexpr: &(impl AskedKey + ?Sized)) -> usize {
         match holder {
             Holder::Hat(region) => match self.tables.hats.get(&region) {
                 Some(Hat::Mesh(hat)) => hat.subs.on(&self.tables.keys).source_count(keyexpr),
                 Some(Hat::Broker(hat)) => hat.subs.on(&self.tables.keys).faces_naming(keyexpr),
                 None => 0,
             },
-            Holder::Group => usize::from(self.group_subscribes(keyexpr)),
+            Holder::Group => usize::from(self.group_subscribes(keyexpr.text())),
         }
     }
 
@@ -12041,9 +12037,9 @@ impl<
 
     /// Read `P`'s fold outside every mesh region for `keyexpr`, before a
     /// mutation — see [`Snapshot`].
-    fn snapshot<P: DeclPlane>(&self, keyexpr: &str) -> Snapshot<P> {
+    fn snapshot<P: DeclPlane>(&self, keyexpr: HashedKey<&str>) -> Snapshot<P> {
         Snapshot {
-            keyexpr: keyexpr.to_string(),
+            keyexpr: keyexpr.owned(),
             before: self
                 .advertised_regions::<P>()
                 .map(|target| (target, P::fold_outside(self, target, keyexpr)))
@@ -12055,7 +12051,7 @@ impl<
     /// as a declaration or a withdrawal of one face does: see [`OwnedSnapshot`].
     fn snapshot_owned<'k, P: FoldedPlane>(
         &self,
-        keyexpr: &'k str,
+        keyexpr: HashedKey<&'k str>,
         owner: Region,
     ) -> OwnedSnapshot<'k, P> {
         let owner_holder = Holder::Hat(owner);
@@ -12101,7 +12097,7 @@ impl<
             let before = fold_parts(rest, owner_before, P::merge);
             let after = fold_parts(rest, owner_after, P::merge);
             if after != before {
-                self.advertise_change::<P>(target, keyexpr, after);
+                self.advertise_change::<P>(target, &keyexpr, after);
             }
         }
     }
@@ -12163,7 +12159,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
-        let keyexpr = snapshot.keyexpr.as_str();
+        let keyexpr = snapshot.keyexpr.borrowed();
         let mut changed = RegionValues::default();
         for &(target, derived_before) in snapshot.before.as_slice() {
             let after = P::fold_outside(self, target, keyexpr);
@@ -12450,11 +12446,13 @@ impl<
                 .filter(|keyexpr| !sent.contains(keys, keyexpr))
                 .collect();
             for keyexpr in &owed {
-                TokenPlane::remember(self, target, keyexpr, Some(()));
+                let key = self.tables.keys.hashed(keyexpr);
+                TokenPlane::remember(self, target, key, Some(()));
                 self.advertise_change::<TokenPlane>(target, keyexpr, Some(()));
             }
             for keyexpr in &stale {
-                TokenPlane::remember(self, target, keyexpr, None);
+                let key = self.tables.keys.hashed(keyexpr);
+                TokenPlane::remember(self, target, key, None);
                 self.advertise_change::<TokenPlane>(target, keyexpr, None);
             }
         }
@@ -12594,7 +12592,11 @@ impl<
     /// set is always empty for it and the pin admits it (R2879's reading of
     /// the same hat for the data plane).
     #[cfg(feature = "routing-token-tables")]
-    fn self_advertises_token_into(&self, target: Region, keyexpr: &str) -> bool {
+    fn self_advertises_token_into(
+        &self,
+        target: Region,
+        keyexpr: &(impl AskedKey + ?Sized),
+    ) -> bool {
         self.holders()
             .filter(|holder| holder.region() != Some(target))
             .any(|holder| match holder {
@@ -12604,7 +12606,7 @@ impl<
                         sources.any(|source| {
                             let forwarder = self.token_forwarder(region, source);
                             self.crosses(
-                                Crossing::Token(keyexpr),
+                                Crossing::Token(keyexpr.text()),
                                 region,
                                 target,
                                 Some(source),
@@ -12670,7 +12672,7 @@ impl<
     /// and a withdrawal removes is the entry. The group and the host hold no
     /// tokens (the multicast dispatcher does not track them, R2734).
     #[cfg(feature = "routing-token-tables")]
-    fn token_contributions(&self, holder: Holder, keyexpr: &str) -> usize {
+    fn token_contributions(&self, holder: Holder, keyexpr: &(impl AskedKey + ?Sized)) -> usize {
         match holder {
             Holder::Hat(region) => match self.tables.hats.get(&region) {
                 Some(Hat::Mesh(hat)) => hat.tokens.on(&self.tables.keys).source_count(keyexpr),
@@ -12793,7 +12795,11 @@ impl<
     /// ([`qabl_contribution`](Self::qabl_contribution)), the value twin of the
     /// presence planes' [`held_outside`](Self::held_outside): the pin's
     /// `other_info` for a queryable.
-    fn derived_cross_tier_qabl_info(&self, target: Region, keyexpr: &str) -> Option<QueryableInfo> {
+    fn derived_cross_tier_qabl_info(
+        &self,
+        target: Region,
+        keyexpr: &(impl AskedKey + ?Sized),
+    ) -> Option<QueryableInfo> {
         self.holders()
             .filter(|holder| holder.region() != Some(target))
             .filter_map(|holder| self.qabl_contribution(holder, keyexpr))
@@ -12804,7 +12810,11 @@ impl<
     /// `keyexpr`, `None` if it holds no queryable there: a mesh hat's native
     /// sources, a broker hat's client faces, the host's registrations (a
     /// self-host is a leaf in neither mesh, §5.23). The group holds none.
-    fn qabl_contribution(&self, holder: Holder, keyexpr: &str) -> Option<QueryableInfo> {
+    fn qabl_contribution(
+        &self,
+        holder: Holder,
+        keyexpr: &(impl AskedKey + ?Sized),
+    ) -> Option<QueryableInfo> {
         match holder {
             Holder::Hat(region) => match self.tables.hats.get(&region)? {
                 Hat::Mesh(hat) => hat
@@ -12959,7 +12969,8 @@ impl<
             .read_back() else {
                 continue;
             };
-            TokenPlane::remember(self, tier, &keyexpr, Some(()));
+            let key = self.tables.keys.hashed(&keyexpr);
+            TokenPlane::remember(self, tier, key, Some(()));
             self.flood_delta_tier(tier, self_delta, &declare);
         }
     }
@@ -13050,7 +13061,8 @@ impl<
     ) where
         T: std::ops::DerefMut,
     {
-        let snapshot = self.snapshot::<QablPlane>(keyexpr);
+        let key = self.tables.keys.hashed(keyexpr);
+        let snapshot = self.snapshot::<QablPlane>(key);
         // The declaration is the node's own face's, in the `Local` hat, as a client's is in its
         // region's (item 751, step 6e); the callback is the session's.
         let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
@@ -13058,7 +13070,7 @@ impl<
             keys,
             LOCAL_FACE,
             u64::from(id),
-            keyexpr,
+            &key,
             QueryableInfo::local(complete),
         );
         self.tables.local_queryables_mut().push(HostedQueryable {
@@ -13266,10 +13278,11 @@ impl<
     ) where
         T: std::ops::DerefMut,
     {
-        let snapshot = self.snapshot::<SubPlane>(keyexpr);
+        let key = self.tables.keys.hashed(keyexpr);
+        let snapshot = self.snapshot::<SubPlane>(key);
         let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
         hat.subs_mut()
-            .insert(keys, LOCAL_FACE, u64::from(id), keyexpr, ());
+            .insert(keys, LOCAL_FACE, u64::from(id), &key, ());
         self.tables.local_subscribers_mut().push(HostedSubscriber {
             id,
             keyexpr: keyexpr.to_string(),
@@ -13298,7 +13311,7 @@ impl<
             return false;
         };
         let keyexpr = self.tables.local_subscribers[position].keyexpr.clone();
-        let snapshot = self.snapshot::<SubPlane>(&keyexpr);
+        let snapshot = self.snapshot::<SubPlane>(self.tables.keys.hashed(&keyexpr));
         let sub = self.tables.local_subscribers_mut().remove(position);
         sub.handler.retract();
         let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
@@ -13324,7 +13337,7 @@ impl<
             return false;
         };
         let keyexpr = self.tables.local_queryables[position].keyexpr.clone();
-        let snapshot = self.snapshot::<QablPlane>(&keyexpr);
+        let snapshot = self.snapshot::<QablPlane>(self.tables.keys.hashed(&keyexpr));
         self.tables.local_queryables_mut().remove(position);
         let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
         hat.qabls_mut().remove_id(keys, LOCAL_FACE, u64::from(id));
@@ -13343,7 +13356,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
-        let snapshot = self.snapshot::<SubPlane>(keyexpr);
+        let snapshot = self.snapshot::<SubPlane>(self.tables.keys.hashed(keyexpr));
         let mut withdrawn: Vec<EntityId> = Vec::new();
         self.tables.local_subscribers_mut().retain(|sub| {
             if sub.keyexpr != keyexpr {
@@ -13371,7 +13384,7 @@ impl<
     where
         T: std::ops::DerefMut,
     {
-        let snapshot = self.snapshot::<QablPlane>(keyexpr);
+        let snapshot = self.snapshot::<QablPlane>(self.tables.keys.hashed(keyexpr));
         let mut withdrawn: Vec<EntityId> = Vec::new();
         self.tables.local_queryables_mut().retain(|qabl| {
             if qabl.keyexpr != keyexpr {
@@ -13473,10 +13486,11 @@ impl<
     {
         let wire = self.fwd.wire_key(keyexpr);
         let keyexpr = &*wire;
-        let snapshot = self.snapshot::<TokenPlane>(keyexpr);
+        let key = self.tables.keys.hashed(keyexpr);
+        let snapshot = self.snapshot::<TokenPlane>(key);
         let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
         hat.tokens_mut()
-            .insert(keys, LOCAL_FACE, u64::from(id), keyexpr, ());
+            .insert(keys, LOCAL_FACE, u64::from(id), &key, ());
         self.repropagate(snapshot);
         self.push_future_token(keyexpr, LOCAL_FACE);
     }
@@ -13498,7 +13512,7 @@ impl<
         else {
             return false;
         };
-        let snapshot = self.snapshot::<TokenPlane>(&keyexpr);
+        let snapshot = self.snapshot::<TokenPlane>(self.tables.keys.hashed(&keyexpr));
         let (hat, keys) = self.tables.owner_broker_mut(Region::Local);
         hat.tokens_mut().remove_id(keys, LOCAL_FACE, id);
         self.repropagate(snapshot);
@@ -16220,7 +16234,8 @@ impl<
                 .read_back()
                 {
                     Ok(decl) => {
-                        TokenPlane::remember(self, tier, &keyexpr, Some(()));
+                        let key = self.tables.keys.hashed(&keyexpr);
+                        TokenPlane::remember(self, tier, key, Some(()));
                         self.send_one_to_face(face, NetworkMessage::Declare(Box::new(decl)));
                         self.face_up_replays.bump();
                     }
@@ -16906,7 +16921,7 @@ impl<
             })
             .unwrap_or_default()
             .iter()
-            .map(|keyexpr| self.snapshot(keyexpr))
+            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
             .collect();
         if let Some(region) = owner_region {
             self.moving_queryables(|this| {
@@ -16929,7 +16944,7 @@ impl<
             })
             .unwrap_or_default()
             .iter()
-            .map(|keyexpr| self.snapshot(keyexpr))
+            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
             .collect();
         if let Some(region) = owner_region {
             let (hat, keys) = self.tables.owner_broker_mut(region);
@@ -16966,7 +16981,7 @@ impl<
                 .unwrap_or_default();
             let snapshots: Vec<Snapshot<TokenPlane>> = keyexprs
                 .iter()
-                .map(|keyexpr| self.snapshot(keyexpr))
+                .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
                 .collect();
             if let Some(region) = owner_region {
                 let (hat, keys) = self.tables.owner_broker_mut(region);
@@ -17337,7 +17352,7 @@ impl<
         let changed: Vec<Snapshot<SubPlane>> = added
             .iter()
             .chain(&removed)
-            .map(|keyexpr| self.snapshot(keyexpr))
+            .map(|keyexpr| self.snapshot(self.tables.keys.hashed(keyexpr)))
             .collect();
         L::write(&self.group_subs, |group_subs| *group_subs = new);
         // S3 reachability witness: high-water of DISTINCT group subs advertised, so a
@@ -33947,6 +33962,36 @@ mod tests {
             .read_back()
             .expect("build declare"),
         ))
+    }
+
+    /// A declaration's key is hashed once, however many tables are asked for it: a client that
+    /// declares a key another holds, and its withdrawal by its id, which reads the hash the tree
+    /// keeps. A key new to the tree is hashed once more, down its path. Turned red by a lookup of
+    /// the declaration's own key by its text alone.
+    #[test]
+    fn a_declaration_hashes_its_key_once() {
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (one, _sent_one) = face(zid(0xAA), WIRE_CLIENT);
+        let (other, _sent_other) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &one);
+        fwd.register(FaceId(1), &other);
+        let hashed = |of: &dyn Fn()| {
+            let before = crate::key_tree::TEXTS_HASHED.get();
+            of();
+            crate::key_tree::TEXTS_HASHED.get() - before
+        };
+        let declared = |face, id| forward_one(&fwd, face, declare_sub_id(id, "demo/a/b"));
+        assert_eq!(
+            hashed(&|| declared(FaceId(0), 7)),
+            2,
+            "a key new to the tree"
+        );
+        assert_eq!(hashed(&|| declared(FaceId(1), 8)), 1, "a key it holds");
+        assert_eq!(
+            hashed(&|| forward_one(&fwd, FaceId(1), undeclare_sub_id(8))),
+            0,
+            "a withdrawal by the id"
+        );
     }
 
     /// A client's withdrawal of its subscriber `id`, which names only the id.

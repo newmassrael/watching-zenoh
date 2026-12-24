@@ -35,7 +35,7 @@ use wz_session_core::queryable_info::QueryableInfo;
 use crate::declared_rows::DeclaredRows;
 pub use crate::declared_rows::{Held, Holders};
 use crate::face::FaceId;
-use crate::key_tree::{HeldKey, KeyTree};
+use crate::key_tree::{AskedKey, HeldKey, KeyTree};
 
 /// How many changed keys the log keeps. A cache consulted by every message is never this far behind;
 /// one that is drops its routes instead.
@@ -165,7 +165,7 @@ impl<V: Held> ClientStore<V> {
         keys: &mut KeyTree,
         face: FaceId,
         id: u64,
-        keyexpr: &str,
+        keyexpr: &(impl AskedKey + ?Sized),
         value: V,
     ) -> Option<HeldKey> {
         let (key, displaced) = self.rows.insert(keys, face, id, keyexpr, value);
