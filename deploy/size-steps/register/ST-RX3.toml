@@ -9,6 +9,10 @@ owner = "st-rx"
 # 5,037 instructions and 530 to 730 B of code a message, estimated from the inlined call chains counted at
 # 22299b8a538 (note, section 1). It is not shown to win a cell by itself: 62 cells of the receive lose on
 # code lines, by 24 with threads and 12 in the one-thread form.
+# The cell it is judged by (note, section 6): the L1 misses of a gathered receive in the one-thread form, 376 on main
+# cbb475cae40 and 508 at 9e1b333940e, against 168. What the steps before it grew by is owed to its completion too
+# (section 8): pdef 1,312, api 1,296, ship 1,108, the 64 of the second session's stack and three L1 cells lost now.
+# Its first part, the searches of the marks' rules (mod searches of owed.rs), moves no body and is no size step.
 estimate = [-400, 200]
 deletes = [
     "the row's gated flag, the two flags of its link's end and the placing left, each a word of its own",

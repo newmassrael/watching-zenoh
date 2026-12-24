@@ -120,7 +120,9 @@ A mark is one of four kinds, and the kind says its rule.
 | a state | `GATED`, `WAITS`, `ENDED` | sets it as the state begins | clears it as the state ends; a state whose end may come before its begin is written is asked again after the set |
 
 The five ways a mark could be lost, each with the test that searches every order of the two threads
-(`wz_host_sync::model::check`) and the control in which the rule is broken and the search finds the loss:
+(`wz_host_sync::model::check`) and the control in which the rule is broken and the search finds the loss
+(`mod searches` of `crates/wz-capi-coop/src/engine/owed.rs`, ST-RX3a). What the marks tell is written and read there with
+no order of its own, so the marks alone carry it:
 
 | interleaving | the rule | test | control |
 |---|---|---|---|
@@ -137,7 +139,7 @@ ended after the word can be read. No wake moves.
 there because the rows are written and read under one lock (`QueryPlane::with_holds`): a sender that read them before the
 Final was left took the bit before that lock, so the maker that comes after it reads the bit clear **R**. No new bit
 has such a lock over its work, so each is set by the exchange alone, and `ROW` keeps its form with this reason written at
-it.
+it: with the lock the search finds no loss, and without it, it does.
 
 ## 4. Data
 
@@ -163,10 +165,68 @@ Against the distances of section 0 (24 with threads, 12 in one) it is not shown 
   of the row, the link's session or the engine's store: held by a test that counts what a turn asks;
 - every word this note says goes is gone, with no second place for its fact;
 - the row's lines and the message's instructions, counted by the same runs as section 1, are less in both forms, and RAM
-  +0 in the four images.
+  +0 in the four images;
+- the judged cell is won back: the first-level misses of a gathered receive in the build of one thread, 376 on main
+  `cbb475cae40` and 508 on `9e1b333940e` **M** against the target's 168. The bodies that run at every turn are what this
+  replacement makes smaller, so it is not done over 376;
+- the stack of the second session at its peak is not over main's, 7,320 **M** (section 8.2);
+- every row of section 8 is repaid or refused by a measurement.
 
 ## 7. What this note does not claim
 
 - That the 62 cells are won by it. The record's reading and the hand-out hold more lines than the turn does.
 - Any count on the sha the code will be written on: rxs-O and rxs-U moved some of these lines.
 - That `stirred` can go. The dues of the life and the pump are still written beside the row's words.
+
+## 8. Completion proof: what the receive's steps owe
+
+The steps rxs-K, Q, F, M, ST-RX1 and ST-RX2 (`rx-session.md` 2.7 to 2.15) land before this one and grew the images and
+some cells. Each growth is a debt here, with what it stands in for and the step that repays it. Measured at
+`9e1b333940e` against main `cbb475cae40` **M**.
+
+### 8.1 The images: pdef +1,312, api +1,296, ship +1,108, nostd -16, RAM +0
+
+| body | pdef | what it is | the old body, and when it goes |
+|---|---:|---|---|
+| `Session::seat_wait` | +848 | the wait kept from one read to the next: the rows looked at first (`look_rows`) and the entries put anew only where one moved (`gather_faces`). It took the place of `Session::rung_alone`, of the second reading of the moved entries and of the flags of ports, scouts and dials kept apart, all deleted by rxs-K | the way that puts every entry at each wait stands beside it in the same body, for links whose stacks move an entry by a timer no row is told of (`wz_link_steps`: QUIC, DTLS). rxs-W deletes it, once those stacks write their due into the row's one due cell |
+| `SiteFacts::placed_wait` and `SiteFacts::wait` | +84, +79 | the entry a row's wait puts, read off the row's words | with rxs-W: one way of making a wait asks one reading of the row |
+| `Session::pump` | +116 | the marks of the wait before it, kept and let go of | with one-read step 5, which writes the pump and the turn as one body |
+| `Session::assemble_unpublished` | +92 | the kept look's words, made with the session | stays: the words are the replacement's own. Counted against it |
+| `poll_on`, `Session::wait_rows` | +60, +53 | the entry a wait woke on, answered to its caller | with rxs-W |
+| `Session::step_due`, `step_owed`, `rows_due_us` | 0 | the turn's second reading of the words the look read, which the step after rxs-K owes | with one-read step 5 |
+
+The replacement is complete where `seat_wait`, `SiteFacts::wait`, `placed_wait`, `poll_on` and `wait_rows` are together at
+or below what main had before rxs-K, and pdef, api and ship are no larger than at `cbb475cae40`.
+
+### 8.2 The stack of the build of one thread
+
+The peak of the second session grew 64, 7,320 to 7,384 **M**. The painting starts 560 B under the program's call, so its table
+gives the last frame only what lies under that line; the frames whole:
+
+| frame | main | `9e1b333940e` |
+|---|---:|---:|
+| `zp_spin_once` | 48 | 80 |
+| `pump`; since ST-RX1 `read_direct`, which holds `turn_marked` | 176 | 224 |
+| `row_turn` | 272 | 256 |
+| `walk_read` | 192 | 192 |
+| together | 688 | 752 |
+
+The sums less 560 are the 128 and the 192 the painting read **M**; the frames are those of an earlier pair of builds and not
+measured anew **E**. Where the door is shut the read stands on `read_direct` and on `pump` at once, 784 under the walk's
+frame: the two peaks of the recovery grew by it, 3,960 to 4,104 and 5,936 to 6,224 **M**.
+
+| what repays it | whose |
+|---|---|
+| the door's frame is gone before the read is called | this lane |
+| the marked turn and the pump stand in one frame, not on each other | the one body of the rows, `rx-session.md` |
+
+### 8.3 Cells lost now that were not
+
+| cell, build of one thread, first-level misses | main | `9e1b333940e` | target |
+|---|---:|---:|---:|
+| declare a publisher, second session | 297 | 315 | 298 |
+| declare a subscriber, second session | 747 | 822 | 825 |
+| a gathered receive of deletes with options | 428 | 553 | 521 |
+
+The second is under its target and lost all the same: a cell is won by more than the count's margin. No line count was made at that tip, so what grew is not known. Each is won back, or its lines are counted and its owner
+named, before the replacement is complete.
