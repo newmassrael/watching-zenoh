@@ -4257,6 +4257,7 @@ mod stalled_link {
     #[test]
     fn a_dropped_bare_put_is_not_handed_on_by_a_way_that_waits_for_room() {
         use crate::tests::DoorPut;
+        use crate::tests::DoorPut;
         use wz_capi_port::FilteredWrite;
         use wz_session_core::publish_options::QosLevels;
         const KEY: &str = "demo/dropped";
