@@ -80,18 +80,28 @@ fn main() {
     // which a holder's `downgrade` reaches its engine: stated by that crate's build script
     // (`links = "wz_capi_coop"`), since Cargo unifies its `engine-rows` across the graph and no
     // feature of this crate can say what it was built with. Absent with no cooperative engine.
-    // Whether the sessions of the build open by the regions laid out when it is compiled
-    // (`src/session.rs`, `PRESET_OPEN`): a build of the cooperative engine whose config states no
-    // limit. One whose config may (`config-limits`, `config-document`) lays the rows of every
-    // session out from its config at the open, one config making one plan by one path, and its
-    // library holds no region. So does one whose config may state group rows (`session-groups`):
-    // the regions are laid out for a session of one group, and the rows a config states shape the
-    // session as a limit does.
+    // Whether a config of the build may state what a session's arena is laid out by: a limit
+    // (`config-limits`, `config-document`) or group rows (`session-groups`), which shape the
+    // session as a limit does. Such a build carries the walk that lays a session out from its
+    // config at the open (`wz-capi-coop`'s `runtime-plan`).
+    println!("cargo:rustc-check-cfg=cfg(wz_config_lays_out)");
+    let config_lays_out = ["CONFIG_LIMITS", "CONFIG_DOCUMENT", "SESSION_GROUPS"]
+        .iter()
+        .any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some());
+    if config_lays_out {
+        println!("cargo:rustc-cfg=wz_config_lays_out");
+    }
+    // Whether the build lays regions out when it is compiled, which its sessions open by
+    // (`src/session.rs`, `PRESET_OPEN`). Where no config lays a session out, every session does.
+    // Where one may, a region is a session's whose config lays out what the build laid out, and
+    // any other walks its config: only on a host that pages its library in, where the regions of
+    // a build that carries the walk too are read as an open asks one. An image that loads its
+    // whole library keeps the walk alone.
     println!("cargo:rustc-check-cfg=cfg(wz_preset_regions)");
-    if std::env::var_os("CARGO_FEATURE_CONFIG_LIMITS").is_none()
-        && std::env::var_os("CARGO_FEATURE_CONFIG_DOCUMENT").is_none()
-        && std::env::var_os("CARGO_FEATURE_SESSION_GROUPS").is_none()
-    {
+    let pages_in = std::env::var_os("CARGO_FEATURE_OS_HOST").is_some()
+        && (std::env::var_os("CARGO_CFG_UNIX").is_some()
+            || std::env::var_os("CARGO_CFG_WINDOWS").is_some());
+    if !config_lays_out || pages_in {
         println!("cargo:rustc-cfg=wz_preset_regions");
     }
     // Whether the objects of the target are ELF's, which alone have the section the build states

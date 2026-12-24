@@ -764,6 +764,20 @@ fn a_listening_sessions_resident_pages_measured() {
     );
     report("second-session-peer", 1, reservation, written_before);
     beside.report("second-session");
+    // The same session with a subscriber of its own: what the first declaration adds to it.
+    unsafe {
+        subscribe(
+            wz_capi_pico::z_session_loan(&second.session),
+            &view(c"probe/one"),
+        );
+    }
+    std::thread::sleep(SETTLE);
+    report(
+        "second-session-subscriber",
+        1,
+        second.reservation,
+        second.written_before,
+    );
     unsafe { close(second.session) };
     std::thread::sleep(SETTLE);
     let mut clients = Vec::new();
@@ -836,22 +850,7 @@ unsafe fn declare_one_of_each(session: &z_owned_session_t, key: &std::ffi::CStr)
             wz_capi_pico::z_declare_keyexpr(session, &mut declared, z_view_keyexpr_loan(&key)),
             Z_OK
         );
-        let mut closure = zeroed();
-        assert_eq!(
-            wz_capi_pico::z_closure_sample(&mut closure, Some(on_sample), None, null_mut()),
-            Z_OK
-        );
-        let mut subscriber = zeroed();
-        assert_eq!(
-            wz_capi_pico::z_declare_subscriber(
-                session,
-                &mut subscriber,
-                z_view_keyexpr_loan(&key),
-                wz_capi_pico::z_closure_sample_move(&mut closure),
-                null(),
-            ),
-            Z_OK
-        );
+        subscribe(session, &key);
         let mut publisher = zeroed();
         assert_eq!(
             wz_capi_pico::z_declare_publisher(
@@ -907,6 +906,42 @@ unsafe fn declare_one_of_each(session: &z_owned_session_t, key: &std::ffi::CStr)
                 Z_OK
             );
         }
+    }
+}
+
+/// Declare a subscriber of `key` on `session`, left to the session as the entities of
+/// [`declare_one_of_each`] are.
+///
+/// # Safety
+/// `session` is a loan of an open session.
+#[cfg(all(target_os = "linux", feature = "link-tcp"))]
+unsafe fn subscribe(
+    session: *const wz_capi_pico::z_loaned_session_t,
+    key: &wz_capi_pico::z_view_keyexpr_t,
+) {
+    use std::mem::zeroed;
+    unsafe {
+        let mut closure = zeroed();
+        assert_eq!(
+            wz_capi_pico::z_closure_sample(
+                &mut closure,
+                Some(on_sample),
+                None,
+                std::ptr::null_mut()
+            ),
+            Z_OK
+        );
+        let mut subscriber = zeroed();
+        assert_eq!(
+            wz_capi_pico::z_declare_subscriber(
+                session,
+                &mut subscriber,
+                wz_capi_pico::z_view_keyexpr_loan(key),
+                wz_capi_pico::z_closure_sample_move(&mut closure),
+                std::ptr::null(),
+            ),
+            Z_OK
+        );
     }
 }
 

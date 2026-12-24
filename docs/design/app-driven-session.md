@@ -40,7 +40,7 @@ Read on `f5814f3c6f`; the brief's facts were read on an older main and miss most
 | A session of the multi-threaded arm may be opened without its read task (`auto_start_read_task` false) | `crates/wz-capi-pico/src/session.rs` `open_request` (`let start_read_task = options.is_null() \|\| (*options).auto_start_read_task;`) |
 | Such a session is stepped by the application with `zext_session_step(session, timeout_ms)`, refused with `ZEXT_ERR_READ_TASK_RUNS` (-18) while the read task runs | `crates/wz-capi-pico/src/session_step.rs` `zext_session_step`, `crates/wz-capi-core/include/zext.h` (the periodic run API section) |
 | The port's step: `SessionDrive::step_once(most_ms)`, `Unsupported` unless an engine says otherwise | `crates/wz-capi-port/src/drive.rs` `SessionDrive::step_once`, `StepRefused` |
-| The cooperative engine's step and its read task run one body: the task loops `read_on_task` (direct form) or `read(false)` (round form), the step calls `read_within(most_ms)`, which is `read_direct(most_ms)` or the round's `read_within` | `crates/wz-capi-coop/src/engine.rs` `ReaderBody::run`, `impl SessionDrive for CoopEngine` `step_once`, `CoopEngine::read_within` (both forms); `crates/wz-capi-coop/src/engine/direct.rs` `read_direct`, `read_on_task`, `read_faces(task, most_ms)` |
+| The cooperative engine's step and its read task run one body: the task loops `read_on_task` (direct form) or `read(false)` (round form), the step calls `read_for_program(most_us)`, which ends at its door or is `read_direct(most_us)` | `crates/wz-capi-coop/src/engine.rs` `ReaderBody::run`, `impl SessionDrive for CoopEngine` `step_once`; `crates/wz-capi-coop/src/engine/direct.rs` `read_direct`, `read_on_task`, `read_faces(task, most_ms)` |
 | The step reads, keeps the lease, redials and hands out on the caller's thread; a lease that lapses between steps is redialled by the steps | `crates/wz-capi-coop/src/tests/step.rs` `a_lease_that_runs_out_between_steps_is_dialled_again_by_the_steps` and the four tests beside it |
 | The read task is the only thread the engine starts for a session | `crates/wz-capi-coop/src/engine.rs` `CoopEngine::start_reader` (the one `os::spawn` of the engine, called from `SessionDrive::start_read_task`) |
 | A time the program supplies (`zext_time_base_*`, `zext_config_set_time_base`), read at each step | `crates/wz-capi-pico/src/time_base.rs` module doc |
@@ -343,7 +343,7 @@ the stand-in once, a write before it is refused and counted and never sent),
 ### 6.1 One step body, two drivers
 
 The application-driven step is `SessionDrive::step_once` of the cooperative engine, unchanged: the
-same `read_within` the read task's loop reaches, with the application's bound. No second session
+same `read_direct` the read task's loop reaches, with the application's bound. No second session
 loop is written. On U1's one-session-core shape (`docs/design/one-session-core.md` at
 `2877f0eddd`, and `docs/design/session-table-core.md`: the step split by lock into
 `SessionState::look` and

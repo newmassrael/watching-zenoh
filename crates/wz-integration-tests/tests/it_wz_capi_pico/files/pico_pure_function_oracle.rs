@@ -1042,8 +1042,17 @@ struct TimePair {
 /// using `%` agrees on every input; one that forgets the carry entirely
 /// disagrees on any input that crosses the boundary.
 ///
-/// **`_since` CLAMPS backwards intervals to zero and TRUNCATES seconds.** The
-/// obvious `Duration`-based rewrite panics on the first and rounds the second.
+/// **`_since` CLAMPS backwards intervals to zero and TRUNCATES.** The obvious
+/// `Duration`-based rewrite panics on the first and rounds the second.
+///
+/// The two libraries differ where the later reading's nanoseconds are the
+/// smaller: upstream truncates the negative difference of the nanoseconds, or
+/// leaves it out for seconds, apart from the seconds, so it answers one unit
+/// more than the interval holds, 1 us for 1 ns. Its header promises the elapsed
+/// time (`vendor/zenoh-pico/include/zenoh-pico/system/common/platform.h` @
+/// `* Returns the elapsed time in microseconds since a given clock time.`), and
+/// the interval of the same length without the borrow answers it, so wz answers
+/// the whole units the interval holds, and each library is held to its own.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "dlopens the CMake-built libzenohpico.so oracle; run by run-ci \
@@ -1115,14 +1124,16 @@ fn clock_arithmetic_agrees_with_the_real_pico_library() {
 
         // Forwards, backwards, equal, sub-second, and a nanosecond borrow in
         // the difference — the five shapes the clamp and the truncation
-        // separate.
-        let pairs: [(TimePair, TimePair); 6] = [
+        // separate. Beside each pair, how many units more than the interval
+        // holds upstream answers.
+        let pairs: [(TimePair, TimePair, u64); 6] = [
             (
                 TimePair {
                     a: 11,
                     b: 500_000_000,
                 },
                 TimePair { a: 10, b: 0 },
+                0,
             ),
             (
                 TimePair { a: 10, b: 0 },
@@ -1130,14 +1141,16 @@ fn clock_arithmetic_agrees_with_the_real_pico_library() {
                     a: 11,
                     b: 500_000_000,
                 },
+                0,
             ),
-            (TimePair { a: 10, b: 0 }, TimePair { a: 10, b: 0 }),
+            (TimePair { a: 10, b: 0 }, TimePair { a: 10, b: 0 }, 0),
             (
                 TimePair {
                     a: 10,
                     b: 999_999_999,
                 },
                 TimePair { a: 10, b: 0 },
+                0,
             ),
             (
                 TimePair { a: 11, b: 0 },
@@ -1145,6 +1158,7 @@ fn clock_arithmetic_agrees_with_the_real_pico_library() {
                     a: 10,
                     b: 999_999_999,
                 },
+                1,
             ),
             (
                 TimePair { a: 100, b: 1 },
@@ -1152,23 +1166,30 @@ fn clock_arithmetic_agrees_with_the_real_pico_library() {
                     a: 0,
                     b: 999_999_999,
                 },
+                1,
             ),
         ];
-        for unit in ["us", "ms", "s"] {
+        for (unit, nanos) in [("us", 1_000), ("ms", 1_000_000), ("s", 1_000_000_000)] {
             let mut name = format!("zp_clock_elapsed_{unit}_since").into_bytes();
             name.push(0);
             let wz_fn: Symbol<unsafe extern "C" fn(*mut TimePair, *mut TimePair) -> u64> =
                 wz.get(&name).expect("wz does not export the elapsed");
             let pico_fn: Symbol<unsafe extern "C" fn(*mut TimePair, *mut TimePair) -> u64> =
                 pico.get(&name).expect("pico does not export the elapsed");
-            for (instant, epoch) in pairs {
+            for (instant, epoch, over) in pairs {
+                let interval = (instant.a - epoch.a) * 1_000_000_000 + instant.b - epoch.b;
+                let held = u64::try_from(interval.max(0) / nanos).expect("not negative");
                 let (mut li, mut le) = (instant, epoch);
                 let (mut ri, mut re) = (instant, epoch);
                 assert_eq!(
                     wz_fn(&mut li, &mut le),
+                    held,
+                    "wz's zp_clock_elapsed_{unit}_since({instant:?}, {epoch:?})"
+                );
+                assert_eq!(
                     pico_fn(&mut ri, &mut re),
-                    "zp_clock_elapsed_{unit}_since({instant:?}, {epoch:?}) \
-                     disagrees with upstream"
+                    held + over,
+                    "upstream's zp_clock_elapsed_{unit}_since({instant:?}, {epoch:?})"
                 );
             }
         }

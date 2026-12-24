@@ -44,11 +44,15 @@ use crate::prelude::*;
 use crate::arena::DroppedOn;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use crate::arena::HandedTable;
+#[cfg(any(feature = "runtime-plan", test))]
+use crate::arena::LaidFrom;
 #[cfg(feature = "runtime-plan")]
 use crate::arena::OpenPlan;
+#[cfg(not(feature = "runtime-plan"))]
+use crate::arena::PlanFrom;
 use crate::arena::{
-    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, HeldPlaces, OpenRegions, OpenStorage,
-    PlanFrom, PlanShape, RegionSet, ShapeRegion,
+    ArenaMemory, ArenaPlan, ArenaRefused, ArenaRegion, CountedRows, HeldPlaces, LaidLimits,
+    LaidOpen, OpenRegions, OpenStorage, PlanShape, RegionSet, ShapeRegion,
 };
 // The arena an open reserves: none where the tables take their memory on use.
 #[cfg(not(wz_on_use))]
@@ -1203,7 +1207,7 @@ pub struct StepReport {
     pub next_due_ms: u32,
     /// How many links carry the session: each face whose link is up and each group it joined
     /// ([`Session::links_up`]).
-    pub faces_up: usize,
+    pub faces_up: u16,
     /// How many writes were refused for want of a link since the last report
     /// ([`Session::write_unlinked`]).
     pub writes_not_sent: u32,
@@ -3904,7 +3908,7 @@ pub(crate) struct Takes {
     /// Interest's, the kinds whose planes the session core reads.
     pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// The Declares handed to their entry with room to lend a peer's token in
-    /// (`DirectSink::declare`).
+    /// (`DirectSink::declare_token`).
     #[cfg(feature = "liveliness")]
     pub(crate) token_rooms: core::sync::atomic::AtomicUsize,
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
@@ -11004,23 +11008,41 @@ fn leg_goes_to(reached: &DroppedOn, at: usize, up: impl FnOnce() -> bool) -> boo
     reached.contains(at) && (!reached.is_every() || up())
 }
 
+/// Where an open's block is reserved, and the rows it is reserved and its tables are lent by, or
+/// what they were refused under (`Session::assemble_unpublished`).
+struct OpenGround<'p> {
+    memory: &'static dyn ArenaMemory,
+    rows: Result<LaidOpen<'p>, ArenaRefused>,
+}
+
+/// Where an open that lays its rows out reserves its block, and what it lays them out from
+/// (`Session::assemble_walked`).
+#[cfg(any(feature = "runtime-plan", test))]
+struct OpenWalk<'a> {
+    memory: &'static dyn ArenaMemory,
+    asked: &'a LaidFrom,
+}
+
 /// What an open lays out after the rows its limits size ([`lay_out_open`]), which the session's
 /// config does not count: what its links and its runtime are made of, and the places the ABI holds.
 pub(crate) struct OpenHolds {
-    /// The bytes of each link's driver's cell, where the arena holds them: a session whose tables
-    /// take their memory on use makes each link's parts on the heap, and its plan lays out no cell.
+    /// What the plan reads of the links, where the arena holds what it is for: the bytes of each
+    /// one's driver's cell, whether each takes one or is written whole in its face's row, so the
+    /// cells are the ports' alone, and whether they keep a table of their queues, whose rows the
+    /// arena then holds (`ArenaPlan::lay_program_queues`). A session whose tables take their memory
+    /// on use makes each link's parts on the heap, and its plan lays none out.
     #[cfg(not(wz_on_use))]
-    pub(crate) cells: usize,
-    /// Whether each link is written whole in its face's row and takes no cell, so the cells are
-    /// the ports' alone (`SessionLinks::LINKS_TAKE_CELLS`).
-    #[cfg(not(wz_on_use))]
-    pub(crate) links_in_place: bool,
+    pub(crate) links: wz_runtime_coop::session_drive::LinksShape,
     /// The bytes of the faces' rooms, where the arena holds them: a session whose tables take their
     /// memory on use holds them in an allocation of their own, and its plan lays out no place.
     #[cfg(not(wz_on_use))]
     pub(crate) rooms: usize,
     /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]).
     pub(crate) places: &'static [PlaceRow],
+    /// How far into the session's block its arena starts, past the state and the engine
+    /// (`crate::image::arena_at`): what the links' buffers are placed in a page by.
+    #[cfg(wz_links_lent)]
+    pub(crate) arena_at: usize,
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
     /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
     /// ABI's held one where a region's shape looks up, laid after the ABI's places; none for a
@@ -11063,10 +11085,6 @@ pub(crate) struct OpenHolds {
     /// engine's place, and one whose tables take their memory on use takes each of the allocator.
     #[cfg(wz_face_spans)]
     pub(crate) face_row: usize,
-    /// Whether the session's links keep a table of their queues, whose rows the arena then holds
-    /// (`ArenaPlan::lay_program_queues`): links over a transport the program supplies.
-    #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    pub(crate) program_queues: bool,
     /// The bytes of the one wake the session's links park on, whose place the arena then holds
     /// (`ArenaPlan::lay_links_wake`, of [`links_wake_bytes`]): links over a transport the program
     /// supplies make one.
@@ -11135,12 +11153,17 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
     wz_session_core::link_admission::takeover(policy.link_takeover())
 }
 
-/// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits` whose
-/// engine holds `holds`: the records of the transport's tables, the faces' rooms, the span of its
-/// runtime and the ABI's places first,
-/// each sized by the engine's types alone, so where they lie is a constant of the engine
-/// (`Session::RUNTIME_AT`) and no word of the plan; then the faces' rows and the rows the limits
-/// size ([`ArenaPlan::lay_out`]), the cells `holds.cells` sizes for each link and the places of the
+/// The most bytes of rows the open of a session that dials writes ahead of its face's row, its
+/// runtime's span apart, which the build's own limits size: their share of the three pages all an
+/// open writes of its block is to lie in (docs/size/steps/tables-at-open.md, section 6.8).
+#[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
+const OPEN_ROWS_MOST: usize = 2656;
+
+/// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits`, which
+/// count `counts`, whose engine holds `holds`: the records of the transport's tables, the faces'
+/// rooms, the span of its runtime and the ABI's places the open writes first, each sized by the engine's types alone, so where they lie is a constant of the engine
+/// (`Session::RUNTIME_AT`) and no word of the plan; then the claims, the admission's rows and the
+/// faces' rows, the rows the limits size ([`ArenaPlan::lay_out`]), the ABI's other places, the cells `holds.cells` sizes for each link and the places of the
 /// session's planes: the one plan an open reserves by. Laid out where the plan lies, which
 /// `lend_session` reads in its own frame: a plan handed back by value would be moved again, twice,
 /// by the open that reads it. A `const fn`, so a region laid out when the build is compiled holds
@@ -11149,7 +11172,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan: &mut ArenaPlan<ROWS>,
     holds: &OpenHolds,
     shape: crate::arena::PlanShape,
-    limits: &wz_session_core::limits::SessionLimits,
+    limits: LaidLimits<'_>,
+    counts: &Result<CountedRows, ArenaRefused>,
 ) -> Result<(), ArenaRefused> {
     // The records of the transport's tables first, each in its slot (`crate::arena::TableRecord`).
     // The rooms of a session whose tables take their memory on use lie in an allocation of their
@@ -11161,37 +11185,50 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     #[cfg(not(wz_on_use))]
     plan.lay_runtime(holds.runtime);
     #[cfg(not(wz_on_use))]
-    let kinds = match crate::arena::abi_rows(limits) {
-        Ok(kinds) => kinds,
-        Err(refused) => return Err(refused),
+    let kinds = match counts {
+        Ok(rows) => &rows.kinds,
+        Err(refused) => return Err(*refused),
     };
     if let Err(refused) = plan.lay_places(
         holds.places,
         #[cfg(not(wz_on_use))]
-        &kinds,
+        kinds,
     ) {
         return Err(refused);
     }
-    // The faces' rows are the body's first past the ABI's places: the open writes the first face's
-    // row, which then lies beside the head's written rows.
-    #[cfg(wz_face_spans)]
-    {
+    #[cfg(any(wz_face_spans, all(wz_leaders, not(wz_on_use))))]
+    let sets = {
         let Some(faces) = shape.faces() else {
             return Err(ArenaRefused::TooLarge);
         };
-        let sets = crate::arena::FacePeers::sets_of(faces, shape.dial_role());
-        plan.lay_face_rows(sets, holds.face_row);
+        crate::arena::FacePeers::sets_of(faces, shape.dial_role())
+    };
+    // The body starts with the rows the open and the first link write, so that they lie beside the
+    // head's: the ABI's places of the session's own, the faces' claims, the admission's rows and
+    // then the faces' rows, whose first the open writes. More links than are counted are the
+    // walk's below to refuse.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    plan.lay_claims(sets, holds.claim);
+    #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+    if let Some(links) = shape.links() {
+        plan.lay_admission_rows(links);
     }
-    // The entity rows were judged by `abi_rows` above, which refused the open on them first.
-    #[cfg(not(wz_on_use))]
-    let laid = plan.lay_out_judged(shape, limits, None);
-    #[cfg(wz_on_use)]
-    let laid = plan.lay_out(shape, limits);
-    if let Err(refused) = laid {
+    #[cfg(wz_face_spans)]
+    plan.lay_face_rows(sets, holds.face_row);
+    // The entity rows were judged as they were counted, and the open refused on them above where the
+    // ABI's places are laid out by them; the walk keeps the refusal at its own place where the
+    // tables take their memory on use and none is.
+    let entities = match counts {
+        Ok(_) => None,
+        Err(refused) => Some(*refused),
+    };
+    if let Err(refused) = plan.lay_out_judged(shape, limits, entities) {
         return Err(refused);
     }
     #[cfg(not(wz_on_use))]
-    plan.lay_cells(holds.cells, holds.links_in_place);
+    plan.lay_kept_places(holds.places, kinds);
+    #[cfg(not(wz_on_use))]
+    plan.lay_cells(holds.links.cell_bytes, !holds.links.take_cells);
     #[cfg(feature = "lookup-walk")]
     if let Some(sockets) = holds.lookup {
         if let Err(refused) = plan.lay_lookup(sockets) {
@@ -11204,10 +11241,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_admission(holds.admission);
     #[cfg(not(wz_on_use))]
     plan.lay_entropy(holds.entropy);
-    // The claims of a session whose tables take their memory on use lie in an allocation of their
-    // own.
-    #[cfg(all(wz_leaders, not(wz_on_use)))]
-    plan.lay_claims(holds.claim);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -11217,7 +11250,10 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // The program's queues are the arena's last row: a memory that gives each link its own queues
     // takes the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-    plan.lay_program_queues(holds.program_queues);
+    plan.lay_program_queues(holds.links.program_queues);
+    // The head is whole, so what lies past it is placed by its length.
+    #[cfg(wz_links_lent)]
+    plan.place_link_buffers(holds.arena_at);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -14638,24 +14674,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         held: HeldPlaces,
     ) -> Result<ShapeRegion, ArenaRefused> {
         #[cfg(not(wz_on_use))]
-        let driver = <S as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
-        #[cfg(not(wz_on_use))]
         let tables = RuntimeTables;
         #[cfg(not(wz_on_use))]
         let Some(runtime) = tables.placed_bytes::<C>() else {
             return Err(ArenaRefused::TooLarge);
         };
         #[cfg(not(wz_on_use))]
-        let holds = OpenHolds {
-            links_in_place: !<S as SessionLinks<LinkCount>>::LINKS_TAKE_CELLS,
-            ..Self::open_holds(driver, runtime)
-        };
+        let holds = Self::open_holds(
+            wz_runtime_coop::session_drive::LinksShape::of_type::<S, LinkCount>(),
+            runtime,
+        );
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
-        // A region laid out for the links of `S` holds their queues where `S` keeps them.
-        #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+        // Where every open is by a region, the wake is the one of the links of `S`; where an open
+        // may walk its config the region has the row the walk lays for either stack's, as its plan
+        // is the walk's.
+        #[cfg(all(
+            feature = "app-transport",
+            not(wz_on_use),
+            not(feature = "runtime-plan")
+        ))]
         let holds = OpenHolds {
-            program_queues: <S as SessionLinks<LinkCount>>::PROGRAM_QUEUES,
             links_wake: links_wake_bytes::<S>(),
             ..holds
         };
@@ -14749,9 +14788,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) const RUNTIME_AT: wz_session_core::bounded::At =
         crate::arena::ROOMS_AT.past(link_rooms_bytes::<L>());
 
-    /// Where every plan of this engine lays the ABI's places out: their records past the
-    /// runtime's span, their links and places first in the body, which no row before them
-    /// reaches.
+    /// Where every plan of this engine lays out the ABI's records, past the runtime's span, and
+    /// the links and the places of those tables the open writes, first in the body, which no row
+    /// before them reaches. The others' lie where the plan says (`PlaceRows::kept_places_at`).
     #[cfg(not(wz_on_use))]
     pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::CellsAt =
         wz_session_core::bounded::CellsAt {
@@ -14759,24 +14798,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             cells: wz_session_core::bounded::At::BODY,
         };
 
-    /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): the
-    /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the
+    /// Holds the rows the open of a session that dials one endpoint writes ahead of its face's row to
+    /// [`OPEN_ROWS_MOST`], where the block's pages are the system's: read off the layout as the open
+    /// lays it out, so a row that passes them fails the build. A build whose limits admit no such
+    /// session opens none.
+    #[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "read by the compiler alone, whose refusal of the index states the bytes"
+    )]
+    pub(crate) const OPEN_ROWS_HELD: () = {
+        let shape = crate::arena::PlanShape::dial_only(
+            1,
+            1,
+            &wz_session_core::policy::SessionPolicy::defaults(),
+        );
+        let holds = Self::open_holds(
+            wz_runtime_coop::session_drive::LinksShape::of_type::<L, LinkCount>(),
+            Self::RUNTIME_BYTES,
+        );
+        let limits = LaidLimits::of(&SessionLimits::BUILD);
+        let mut plan = ArenaPlan::vacant();
+        if lay_out_open(&mut plan, &holds, shape, limits, &CountedRows::BUILD).is_ok() {
+            let rows = plan
+                .bytes_before_faces()
+                .saturating_sub(Self::RUNTIME_BYTES);
+            // An index, not an assertion: the build that fails it states the bytes the rows come to.
+            [(); OPEN_ROWS_MOST + 1][rows]
+        }
+    };
+
+    /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): what
+    /// its `links` hold of it, those the open is handed (`Self::from_config`) or of the stack a
+    /// region is laid out for (`Self::open_region_over`), its faces' rooms, the ABI's places, the
     /// runtime's span of `runtime` bytes where the arena holds it and its planes': the engine's
     /// own place lies in the session's image (`crate::image`).
     pub(crate) const fn open_holds(
-        #[cfg(not(wz_on_use))] driver: usize,
+        #[cfg(not(wz_on_use))] links: wz_runtime_coop::session_drive::LinksShape,
         #[cfg(not(wz_on_use))] runtime: usize,
     ) -> OpenHolds {
         OpenHolds {
             #[cfg(not(wz_on_use))]
-            cells: driver,
-            // Told by the open of the links it is handed (`Self::from_config`) or of the stack a
-            // region is laid out for (`Self::open_region_over`); a cell for each link until then.
-            #[cfg(not(wz_on_use))]
-            links_in_place: false,
+            links,
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
             places: Self::PLACE_ROWS,
+            #[cfg(wz_links_lent)]
+            arena_at: Self::arena_at(),
             #[cfg(not(wz_on_use))]
             runtime,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
@@ -14791,10 +14859,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             port_rows: ListenRows::<ListenerOf<L>, wz_session_core::bounded::Lent>::ROW_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
-            // Told by the open of the links it is handed (`Self::from_config`) or of the stack a
-            // region is laid out for (`Self::open_region_over`).
-            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-            program_queues: false,
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
             links_wake: links_wake_bytes::<L>(),
             // The lookup's place is a region's where its shape looks up (`Self::open_region_over`),
@@ -14804,72 +14868,103 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The plan of the region the build named for the open's kind of session, laid out with the
+    /// The rows of the region the build named for the open's kind of session, laid out with the
     /// places of this engine over the links its maker named (`Self::open_region_over`): those
     /// this open is handed. The shape the build laid it out for is the config's, which the build's
     /// own code makes beside the name, so it is not counted again; a config whose links hold more
-    /// handles than the region's is that code's defect, which a debug build stops at.
+    /// handles than the region's is that code's defect, which a debug build stops at. What the
+    /// session's limits count of its declarations is counted into `counts` where they may be
+    /// other than the build's.
+    #[cfg(not(feature = "runtime-plan"))]
+    #[inline(always)]
     fn by_region<'r>(
         region: &'r ShapeRegion,
-        config: &CoopConfig,
-        groups: &[GroupJoin<&str>],
+        input: &OpenInput<'_>,
         #[cfg(not(wz_on_use))] shape: wz_runtime_coop::session_drive::LinksShape,
-    ) -> Result<&'r crate::arena::RegionPlan, ArenaRefused> {
+        counts: &'r mut core::mem::MaybeUninit<Result<CountedRows, ArenaRefused>>,
+    ) -> Result<LaidOpen<'r>, ArenaRefused> {
         #[cfg(not(wz_on_use))]
         debug_assert_eq!(
             region.cell_bytes(),
             region.cells_for(shape.cell_bytes, !shape.take_cells)
         );
         debug_assert!(
-            crate::arena::PlanShape::of(config, groups)
+            crate::arena::PlanShape::of(&input.config, input.endpoints.groups)
                 .handles()
                 .is_some_and(|asked| asked <= region.handles()),
             "the build names a region that holds the config's links"
         );
         #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
-        region.admit_credentials(config)?;
-        Ok(region.plan())
+        region.admit_credentials(&input.config)?;
+        Ok(LaidOpen {
+            plan: region.plan(),
+            handles: region.handles(),
+            counts: CountedRows::by_region(input.limits, counts)?,
+        })
     }
 
-    /// The plan of an open laid out from its config, in `laid_out`, under `limits`
-    /// ([`lay_out_open`]): after the rows its limits size, the cells of links of the shape
-    /// `links`, the span the runtime's `tables` are placed in and the ABI's places
-    /// ([`Self::open_holds`]). The plan is laid out where it lies, so no frame of the open moves
-    /// it, and what it was laid out from is no value of the frame the lend runs in.
+    /// What the session of `input` is laid out from over links of the shape `links`: its config's
+    /// numbers under the open's own policy, over the links it opens on, as a stack of datagrams
+    /// alone opens no stream its config names.
+    #[cfg(any(feature = "runtime-plan", test))]
+    fn laid_from(
+        input: &OpenInput<'_>,
+        #[cfg(not(wz_on_use))] links: wz_runtime_coop::session_drive::LinksShape,
+        policy: &SessionPolicy,
+    ) -> LaidFrom {
+        LaidFrom::of(
+            crate::arena::PlanShape::of(&input.config, input.endpoints.groups)
+                .under_held_publish_drop(policy.held_publish_drop())
+                .over::<L>(),
+            #[cfg(not(wz_on_use))]
+            links,
+            #[cfg(feature = "lookup-walk")]
+            input
+                .config
+                .look_ask()
+                .map(|ask| crate::look_up::lookup_place(ask.port)),
+            input.limits,
+        )
+    }
+
+    /// The rows of an open laid out from its config, in `laid_out`, under `limits`, which count
+    /// `counts` ([`lay_out_open`]): after the rows its limits size, the cells of links of the shape
+    /// `asked` states, the span of its runtime and the ABI's places ([`Self::open_holds`]). The
+    /// plan is laid out where it lies, so no frame of the open moves it.
     #[cfg(any(feature = "runtime-plan", test))]
     fn from_config<'p>(
         laid_out: &'p mut core::mem::MaybeUninit<crate::arena::RegionPlan>,
-        #[cfg(not(wz_on_use))] links: wz_runtime_coop::session_drive::LinksShape,
-        #[cfg(feature = "lookup-walk")] lookup: Option<core::alloc::Layout>,
-        #[cfg(not(wz_on_use))] tables: RuntimeTables,
-        shape: crate::arena::PlanShape,
+        asked: &LaidFrom,
         limits: &SessionLimits,
-    ) -> Result<&'p crate::arena::RegionPlan, OpenError> {
+        counts: &'p Result<CountedRows, ArenaRefused>,
+    ) -> Result<LaidOpen<'p>, ArenaRefused> {
+        let handles = asked.shape.handles().ok_or(ArenaRefused::TooLarge)?;
         #[cfg(not(wz_on_use))]
-        let holds = OpenHolds {
-            links_in_place: !links.take_cells,
-            ..Self::open_holds(
-                links.cell_bytes,
-                tables.placed_bytes::<C>().ok_or(ArenaRefused::TooLarge)?,
-            )
-        };
+        let holds = Self::open_holds(
+            asked.links,
+            RuntimeTables
+                .placed_bytes::<C>()
+                .ok_or(ArenaRefused::TooLarge)?,
+        );
         #[cfg(wz_on_use)]
         let holds = Self::open_holds();
-        #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-        let holds = OpenHolds {
-            program_queues: links.program_queues,
-            ..holds
-        };
         // The place of the sockets of a session that looks its node up, as its config's port
         // states it.
         #[cfg(feature = "lookup-walk")]
-        let holds = OpenHolds { lookup, ..holds };
+        let holds = OpenHolds {
+            lookup: asked.lookup,
+            ..holds
+        };
         #[cfg(feature = "runtime-plan")]
         let plan = OpenPlan::blank_in(laid_out);
         #[cfg(not(feature = "runtime-plan"))]
         let plan = laid_out.write(ArenaPlan::vacant());
-        lay_out_open(plan, &holds, shape, limits)?;
-        Ok(plan)
+        lay_out_open(plan, &holds, asked.shape, LaidLimits::of(limits), counts)?;
+        Ok(LaidOpen {
+            plan,
+            handles,
+            counts: counts.as_ref().map_err(|refused| *refused)?,
+        })
     }
 
     /// [`Self::assemble`] and [`Self::open_assembled`] of the input `source` makes, read inside
@@ -15064,17 +15159,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
-        let hold =
-            Self::assemble_unpublished(links, clock, entropy, input, policy, key_ids, storage)?;
+        let hold = Self::assemble_by(links, clock, entropy, input, policy, key_ids, storage)?;
         #[cfg(any(wz_pushes_apart, wz_push_runs))]
         hold.publish_rows();
         Ok(hold)
     }
 
-    /// [`Self::assemble_at`]'s engine, its tables' rows not yet told to its lists. Never inlined,
-    /// for the stack: the frame has returned before the rows are told and the first link is opened.
-    #[inline(never)]
-    fn assemble_unpublished<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
+    /// [`Self::assemble_unpublished`] by the region the storage names for the open.
+    #[cfg(not(feature = "runtime-plan"))]
+    #[inline(always)]
+    fn assemble_by<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
         links: M,
         clock: C,
         entropy: <L as LinksEntropy>::Source,
@@ -15084,6 +15178,116 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError> {
         let OpenStorage { memory, plan } = storage;
+        match plan {
+            PlanFrom::Regions { regions, at } => {
+                let mut counts = core::mem::MaybeUninit::uninit();
+                let rows = match regions.region_at(at) {
+                    Ok(region) => Self::by_region(
+                        region,
+                        &input,
+                        #[cfg(not(wz_on_use))]
+                        links.shape(),
+                        &mut counts,
+                    ),
+                    Err(refused) => Err(refused),
+                };
+                let ground = OpenGround { memory, rows };
+                Self::assemble_unpublished(links, clock, entropy, input, policy, key_ids, ground)
+            }
+            #[cfg(test)]
+            PlanFrom::Config => {
+                let asked = Self::laid_from(
+                    &input,
+                    #[cfg(not(wz_on_use))]
+                    links.shape(),
+                    policy,
+                );
+                let walk = OpenWalk {
+                    memory,
+                    asked: &asked,
+                };
+                Self::assemble_walked(links, clock, entropy, input, policy, key_ids, walk)
+            }
+        }
+    }
+
+    /// [`Self::assemble_unpublished`] by the region the storage names where the session is laid out
+    /// from what the region was ([`PlanFrom::region_from`]), and by the walk of its config where it
+    /// is not: one plan either way, which the first holds whole and no open lays out again.
+    #[cfg(feature = "runtime-plan")]
+    #[inline(always)]
+    fn assemble_by<S: RegionSet + ?Sized, M: LinksAt<L, C>>(
+        links: M,
+        clock: C,
+        entropy: <L as LinksEntropy>::Source,
+        input: ValueWritten<'_, OpenInput<'_>>,
+        policy: &SessionPolicy,
+        key_ids: OpenKeyIds,
+        storage: OpenStorage<S>,
+    ) -> Result<EngineHold<Self>, OpenError> {
+        let OpenStorage { memory, plan } = storage;
+        let asked = Self::laid_from(
+            &input,
+            #[cfg(not(wz_on_use))]
+            links.shape(),
+            policy,
+        );
+        match plan.region_from(&asked) {
+            Some(region) => {
+                let ground = OpenGround {
+                    memory,
+                    rows: region.rows(),
+                };
+                Self::assemble_unpublished(links, clock, entropy, input, policy, key_ids, ground)
+            }
+            None => {
+                let walk = OpenWalk {
+                    memory,
+                    asked: &asked,
+                };
+                Self::assemble_walked(links, clock, entropy, input, policy, key_ids, walk)
+            }
+        }
+    }
+
+    /// [`Self::assemble_unpublished`] of a session laid out from its config. The plan and what the
+    /// limits count are this frame's, so an open by a region runs under no place for either.
+    #[cfg(any(feature = "runtime-plan", test))]
+    #[inline(never)]
+    fn assemble_walked<M: LinksAt<L, C>>(
+        links: M,
+        clock: C,
+        entropy: <L as LinksEntropy>::Source,
+        input: ValueWritten<'_, OpenInput<'_>>,
+        policy: &SessionPolicy,
+        key_ids: OpenKeyIds,
+        walk: OpenWalk<'_>,
+    ) -> Result<EngineHold<Self>, OpenError> {
+        let limits = input.limits;
+        let counts = CountedRows::of(LaidLimits::of(limits));
+        let mut laid_out = core::mem::MaybeUninit::uninit();
+        let ground = OpenGround {
+            memory: walk.memory,
+            rows: Self::from_config(&mut laid_out, walk.asked, limits, &counts),
+        };
+        Self::assemble_unpublished(links, clock, entropy, input, policy, key_ids, ground)
+    }
+
+    /// [`Self::assemble_at`]'s engine, its tables' rows not yet told to its lists, over the rows
+    /// `ground` holds; a refusal of them is answered after every refusal of the config. Never
+    /// inlined, for the stack: the frame has returned before the rows are told and the first link is
+    /// opened.
+    #[inline(never)]
+    fn assemble_unpublished<M: LinksAt<L, C>>(
+        links: M,
+        clock: C,
+        entropy: <L as LinksEntropy>::Source,
+        input: ValueWritten<'_, OpenInput<'_>>,
+        policy: &SessionPolicy,
+        key_ids: OpenKeyIds,
+        ground: OpenGround<'_>,
+    ) -> Result<EngineHold<Self>, OpenError> {
+        let OpenGround { memory, rows } = ground;
         // Read where the caller holds it to the end: the config and the statements are moved once,
         // from there to the engine's place, and an open refused before that drops them there.
         let mut input = input;
@@ -15207,51 +15411,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The runtime's tables: placed in the arena, whose plan then holds their span, or made of
         // the allocator where the tables take their memory on use.
         let tables = RuntimeTables;
-        // What the plan reads of the links, which are made once the image is taken.
+        // Both asked before the lend takes the links.
         #[cfg(not(wz_on_use))]
         let links_shape = links.shape();
-        // Asked before the lend takes the links.
         #[cfg(feature = "time-base")]
         let links_word = links.word();
-        // The plan of the config's shape is laid out here, where the lend reads it.
-        #[cfg(any(feature = "runtime-plan", test))]
-        let mut laid_out = core::mem::MaybeUninit::uninit();
-        let (plan, handles) = match plan {
-            PlanFrom::Regions { regions, at } => {
-                let region = regions.region_at(at)?;
-                let plan = Self::by_region(
-                    region,
-                    config,
-                    endpoints.groups,
-                    #[cfg(not(wz_on_use))]
-                    links_shape,
-                )?;
-                (plan, region.handles())
-            }
-            // The config's shape under the open's own policy, over the links it opens on: a stack
-            // of datagrams alone opens no stream its config names.
-            #[cfg(any(feature = "runtime-plan", test))]
-            PlanFrom::Config => {
-                let shape = crate::arena::PlanShape::of(config, endpoints.groups)
-                    .under_held_publish_drop(policy.held_publish_drop())
-                    .over::<L>();
-                let handles = shape.handles().ok_or(ArenaRefused::TooLarge)?;
-                let plan = Self::from_config(
-                    &mut laid_out,
-                    #[cfg(not(wz_on_use))]
-                    links_shape,
-                    #[cfg(feature = "lookup-walk")]
-                    config
-                        .look_ask()
-                        .map(|ask| crate::look_up::lookup_place(ask.port)),
-                    #[cfg(not(wz_on_use))]
-                    tables,
-                    shape,
-                    limits,
-                )?;
-                (plan, handles)
-            }
-        };
+        let LaidOpen {
+            plan,
+            handles,
+            counts,
+        } = rows?;
         // What the open asks of its config and of the heap that reads nothing of its image, asked
         // before the image is taken: a refusal here has taken nothing to let go of. The zid is
         // the first, as zenoh-pico's `z_open` decides and checks its zid before it allocates its
@@ -15362,6 +15531,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 ))]
                 config,
                 limits,
+                counts,
                 texts: endpoints,
                 judged,
                 #[cfg(feature = "reassembly-router")]
@@ -16595,13 +16765,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How far into the session's block its arena starts, past the state and the engine.
-    #[cfg(all(
-        test,
-        feature = "std",
-        feature = "listen",
-        wz_links_lent,
-        any(target_os = "linux", target_os = "android")
-    ))]
+    #[cfg(wz_links_lent)]
     pub(crate) const fn arena_at() -> usize {
         crate::image::arena_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>()
     }
@@ -25134,8 +25298,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 Ok(())
             };
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
-            .map(|_| ())
+        let mut at = direct::StepRead::default();
+        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at)).map(|_| ())
     }
 
     /// The session's [`Self::read`], answering what it came to ([`ReadTook`]), the most any
@@ -25152,7 +25316,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.told_link_up() {
             return Ok(ReadTook::NoLink);
         }
-        direct::took_nothing(self.read_direct(NO_STEP_BOUND_US, &mut direct::StepRead::default()))
+        let mut at = direct::StepRead::default();
+        direct::took_nothing(self.read_for_program(NO_STEP_BOUND_US, &mut at))
             .map(direct::Took::read)
     }
 
@@ -25188,14 +25353,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if Session::read_task_is_running(self) {
             return Err(StepRefused::ReadTaskRuns);
         }
-        // Before the seat and a walk of the rows: most steps of a program find nothing.
-        #[cfg(any(feature = "listen", feature = "group"))]
-        if most_ms == 0 && self.stands_quiet(at) {
-            return Ok(());
-        }
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.ask_dial_at_step();
-        self.read_within(most_ms, at).map(|_| ())
+        self.read_for_program(step_bound_us(most_ms), at)
+            .map(|_| ())
     }
 
     /// The session's [`SessionDrive::hold_transmit`].
@@ -26762,19 +26923,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// [`SessionDrive::read`] with its wait for input bounded by `most_ms` as well as by the
-    /// config's ([`CoopConfig::idle_wait_ms`]): a step the program makes with the bound it gives
-    /// ([`SessionDrive::step_once`]), which enters the read here (`step_bound_us`); the read task
-    /// and `zp_read` read with no bound of their own ([`NO_STEP_BOUND_US`]).
-    // The read steps its faces itself (`direct`).
-    fn read_within(
-        &self,
-        most_ms: u32,
-        at: &mut direct::StepRead,
-    ) -> Result<direct::Took, StepRefused> {
-        self.read_direct(step_bound_us(most_ms), at)
-    }
-
     /// Sit in the reader's seat for a read that waits at most `most_us` microseconds
     /// (`SessionDrive::read`): a read that finds the seat taken answers at once and reads nothing
     /// (`seat::ReaderSeat::sit`), the reader in it reading the links. In a session whose reads lead

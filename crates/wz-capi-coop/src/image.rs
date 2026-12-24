@@ -229,13 +229,7 @@ pub(crate) fn take_with_arena<S: ZeroEmpty, E: RetiresFirst>(
 }
 
 /// How far into the block of an image of `S` and `E` its arena starts ([`take_with_arena`]).
-#[cfg(all(
-    test,
-    feature = "std",
-    feature = "listen",
-    wz_links_lent,
-    any(target_os = "linux", target_os = "android")
-))]
+#[cfg(wz_links_lent)]
 pub(crate) const fn arena_at<S, E>() -> usize {
     match Arena::span(core::mem::size_of::<ImageHead<S, E>>()) {
         Some(at) => at,

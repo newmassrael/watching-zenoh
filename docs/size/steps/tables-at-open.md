@@ -659,20 +659,190 @@ run's budget:
 | the face's row, the first of them | 3,800 | `AO-face-head`, a step of this replacement |
 | all | 12,200 | |
 
-88 B are to spare, so the budget is a bound a test holds and not a hope: the run's length is read off
-the layout of the build's own form, and a part that passes its share turns it red. What the face's
+88 B are to spare inside the three pages, and the place that yields more is named: *the page the
+receive buffer and the transmit slot start in*. The two starts lie 2,080 B apart, and a handshake
+message, the longest either writes at an open, takes some 300 B more, an estimate until its bound is
+read. So about 1,700 B of that page lie ahead of the two, and `AO-link-page` lays the buffers right
+behind the face's row: a run that passes its third page ends there and takes no page. Neither page
+of the stack yields one, as its deepest path fills both, and no other page of a bare session does.
+
+The budget is held where the block is laid out, by an assertion the build evaluates, and by no table:
+each step brings the assertion of its part with it, as before the step its part is over. The open's
+rows are `AO-link-page`'s: 2,976 B, the claims and the admission's rows among them, 320 of them the
+runtime's, which the build's own limits size, so the assertion is on the 2,656 beside it
+(`OPEN_ROWS_MOST`), the bytes the build itself stated. That is 76 B over the share above, taken from
+the 88: 12 are to spare.
+
+What the face's row is to be laid behind stands in the way until this step too: 38,096 B of the
+program's objects (the advanced publishers', subscribers' and caches' places, written by their first
+user) lie between the places the open writes and the first face's row. They go behind the buffers. What the face's
 row writes with zeros is not read yet and is the first task of `AO-face-head`; past 3,800 B, the
 places of the program's objects (808 B) are the next to leave the run.
 
-**What must be gone for 32.** A subscriber may take two pages. The first declaration writes one page
-of the block, the tables' slots and the keys (6.6). The engine's rows it uses, a slot of the plans
-and the lists published, are to lie in one page, the first past the run. 24 and 8 are 32, with none
-to spare, so a third page is a refusal: the lists' heads are the run's, and their rows and the plans'
-last slot start the page after it.
+**What must be gone for 32.** Read at e1337a9d137, a subscriber on the second session takes two pages
+of the block: the one its row and key lie in, 507 B from first to last, and one of the state for a
+single byte, at 11,984 of the block, past every field the open writes. It writes a few of the
+engine's rows too, on pages the open holds today. So the place that yields a page here is named as
+well: *the page of the first declaration*, of which about 3,500 B are free. The byte joins the
+state's heads (`AO-image-hot`), and the engine's rows a first declaration writes, once
+`AO-engine-tail` has taken them off the run, lie on that page and not on one of their own. Then a
+subscriber takes one page, 28 KiB of the 32, and the fourth is the margin.
 
-Every figure of this section but the 18 pages and their bytes is an estimate. Nothing here allocates
+**The pages by who writes them first.** The measurement session read the 17 pages an added session
+takes at 17b10ac82a9 by the call that first writes each. The last column is an estimate but for the
+row of `AO-link-page`, which is read below:
+
+| first written by | pages | what lies there | step | pages left |
+|---|---:|---|---|---:|
+| `place_session` | 4 | the engine | `AO-engine-tail` | |
+| `take_block`, `place_head`, `session_links`, `engine_of`, `cells_record` | 5, one each | the state, the engine and the open's rows | `AO-image-hot`, `AO-engine-tail` | |
+| `PeerRow::init_at` | 2 | the face's row | `AO-face-head` | the three rows together 3 |
+| `take_place`, twice, and `open_dial_role` | 3, one each | the receive buffer, the transmit slot, the admission's row | `AO-link-page` | 1 |
+| `pthread_create`, and two of no chain | 3 | the read task's stack; that the two are its frames is inferred, not read | `AO-rx-stack` | 2 |
+| all | 17 | | | 6 |
+
+So of the nine that one call each writes, `AO-link-page` gathers three into one, five join the run and
+one is the stack's. `AO-process-page` gathers none of them: its pages are the first session's alone
+(6.9). The block has 14 of the 17, where this repository's test reads 15; the one more lies in the
+run or the face's row, and which it is stays open.
+
+**Read at e357eb8da29, `AO-link-page` built.** A second session, bare, holds 13 pages of its block
+where it held 15 at e1337a9d137, and 16 with its stack where it held 18: 64 KiB. With a subscriber it
+holds 15 where it held 17. The claims and the admission's rows have no page of their own, and the
+face's row starts on the page the open's rows end on. A third page was estimated to go and did not:
+the face's row ends 1,670 B into a page, where the two fronts do not fit by the widest handshake
+message, so the buffers start the next. The messages of this session, 47 B of the two, would have
+fit; the place is judged by the widest one and not by them. Once `AO-face-head` has moved the row's
+end the place is judged again, and that reading is a condition of the finished replacement: the bare
+session's 24 KiB count one page for the two buffers and no page for a row that ends past the run.
+
+Every figure of this section not said to be read is an estimate. Nothing here allocates
 past the open: each place is in the open's one block. The order is `AO-link-page`, `AO-engine-tail`,
 `AO-image-hot`, `AO-face-head`, with `AO-rx-stack` apart from them, and the pages are read after each.
+
+### 6.9 The first session, and what a process makes once
+
+The first session may take 64 KiB bare and 72 with a subscriber, where main reads 128 and 148 and
+this form 120 and 128. One session more takes 68 of the 120, so 52 KiB are the process's and made
+once; main's are 52 as well, and the target leaves 38. They are what no step above touches: with one
+session at the 24 KiB of 6.8 the first would stand at 76.
+
+| made once | KiB | bytes written | what takes it off |
+|---|---:|---:|---|
+| the object pools' region: its head, the first free block's page and one byte at its end | 12 | 600 | the three on one page: 8 KiB |
+| the place of an engine's row, a mapping of its own | 4 | not read | on the pools' page, or in the session's block: 4 KiB |
+| the C library's and the loader's own data, before `main` or at a thread's first start | 36 | | none: no code of this repository |
+| the heap's first page under a wake of the links' waits, and one under the C library's output | 8 | | the first is read before it is judged; the second is the program's |
+| all | 60 | | 12 KiB, so 48 |
+
+The measurement session's reading by place at 17b10ac82a9 has 32 pages for the first session and 17
+for one more, so 15 pages are the process's. Two of the 32 are the heap's, which the 120 and the
+target's 64 do not count: 30 pages are the 120. By that count 52 KiB are made once and 40 are left,
+and with a session's 24 they are 64: the target met with nothing to spare, which is not won. The
+heap's 8 are counted apart, for the target as for this form. The two that are named are one step,
+`AO-process-page`: the pools' region starts with one page that holds its head, the head of its
+payload's free list, the mark at its end and the first engine's row.
+
+The nine pages of the C library and the loader are taken in any process that starts a thread, so a
+margin comes from two places and no other:
+
+- *The process page itself.* What it holds, some 600 B and an engine's row, may lie in the library's
+  own static data, on a page the process has written before the first open: 4 KiB. Whether there is
+  such a page with the room is not read. `AO-process-page` reads it first, and takes this form if so.
+- *A page of the session's six.* The run is held to 12 B under three pages, the buffers' page is the
+  fourth and the stack's two are full, so none is named today.
+
+The finished replacement is judged on the first session at 64 and 72 with this margin read or its
+absence stated.
+
+### 6.10 The plan laid out when the build is compiled
+
+Read at 673a74dc849, the second session's open in the form of one thread: laying the pools out is
+17,576 instructions of the call, and 4,729 of them ask how many bytes a row takes and where it lies.
+The reference asks nothing there: its rows have their places when it is compiled, and all its laying
+is 9,611.
+
+| what asks | instructions |
+|---|---:|
+| `Session::from_config`: the plan's walk (`lay_out_judged` 1,803, `put` 722, `put_table` 565, `entity_rows` 313) | 3,731 |
+| `table_rows`, the entities' rows counted a second time, for the tables' lend | 378 |
+| `abi_rows`, counted a third time, for the places' lend | 350 |
+| `lay_peer_pools`, which also writes the pools' heads | 270 |
+
+**The one function.** Where every row lies is one const function's answer, `lay_out_open`, of three
+inputs: what the engine's types take (`OpenHolds`, the shape of the links' stack among them), the
+numbers of the session's config (`PlanShape`) and the limits the session opens under. A region is
+its answer at inputs the build knows, kept as a constant. That form exists and every open of the
+four images takes it; a build whose config may state a limit has walked at every open instead,
+though most configs state none that a row is counted by. So the step adds no layout. It gives such a
+build the regions too, and an open takes one where all three of its inputs are the region's;
+otherwise it calls the same function as before. Nothing keeps the answer of the comparison.
+
+**The limits the layout reads.** All of them, by what they count:
+
+| what is counted | limits |
+|---|---|
+| the links' buffers and the batch they hold | `PICO_UNICAST_BATCH_BYTES`, `RX_POOL_BUFFERS`, `APP_LINK_QUEUE_BYTES`, `UDP_PORT_SLOTS` |
+| the messages rejoined, the publishes kept | `PICO_FRAG_MAX_BYTES`, `REASSEMBLY_CHAINS`, `HANDED_LEG_BYTES` |
+| the faces and the links in their handshake | `MAX_FACES`, `MAX_ACCEPT_PENDING` |
+| the session's own rows | `MAX_SUBSCRIPTIONS`, `MAX_QUERYABLES`, `MAX_HISTORY_QUERYABLES`, `MAX_LOCAL_TOKENS`, `MAX_LIVELINESS_SUBSCRIPTIONS`, `MAX_DECLARED_KEYEXPRS`, `MAX_PUBLISHERS`, `MAX_QUERIERS`, `MAX_MATCHING_LISTENERS`, `MAX_PENDING_QUERIES`, `MAX_PENDING_LIVELINESS_GETS`, `MAX_PENDING_REPLIES`, `MAX_PENDING_FINALS`, `MAX_DECL_WATCHES`, `MAX_TRANSPORT_EVENTS_LISTENERS`, `MAX_LINK_EVENTS_LISTENERS`, `MAX_ADVANCED_PUBLISHERS`, `MAX_ADVANCED_SUBSCRIBERS` |
+| what the peers write | `MAX_PEER_KEYEXPR_ALIASES`, `MAX_REMOTE_DECLS`, `MAX_INBOUND_SUB_INTERESTS`, and the session's bound of each, `SESSION_MAX_` before the name |
+| the keys' blocks, past the arena | `KEY_ARENA_BYTES` |
+| no row, held to the build's value | `MAX_DECL_OBSERVERS`, `MAX_REPLY_PAYLOAD_BYTES` |
+
+`PICO_MULTICAST_BATCH_BYTES` is not among them: it reaches the layout as a number of the config's
+shape, the largest batch of a group it joins.
+
+*Which fold.* In a build whose config states no limit (no `limit-selection`) every one of them is a
+constant, the snapshot holds no byte and the comparison is a constant too: the four images are such.
+In a build whose config may state limits every one of them is a session's value. No limit is in
+between, so the step needs no list of the folded ones beside the one above.
+
+*What a session varies beside the limits*: its shape, by its kind (dials, listens on a stream or on
+`udp/`, joins a group, gossips), and the links' stack its config chose. The build holds a region for
+each kind and each stack, and the open names the one of its kind.
+
+**The list is held by a type and not by a table.** The layout is handed no snapshot of the limits.
+It is handed `LaidLimits`, a view that has one reader for each limit of the list and none for any
+other, and whose comparison with the build's values is made of the same readers by the same macro.
+A layout that comes to read a further limit does not compile until the limit is in the list, and one
+in the list is compared. So the two ways cannot give two answers: a session is given the region only
+where every number its walk would read is the number the region was walked with.
+
+**The counts are made once.** The counts the lends read (`table_rows`, `abi_rows`, the held queries)
+become one value, `RowCounts`: the build's constant beside a region, and otherwise made once, by the
+open that walks, before the walk that reads it. Two of today's three makings go.
+
+**The tests.**
+
+- Each limit a session may state is lowered in turn: where the plan of a shape moves, the session is
+  given no region. The build's own values are given one.
+- Each region of the pico library is what its shape's walk lays out, over each stack, and the config
+  the library makes for each kind of session is given the region of its kind: a client's, a peer's,
+  a listener's on a stream and on `udp/`, one that dials beside, a group's member.
+- A config that states a limit of the list walks, and one that states another limit takes the region.
+  Both open, and hold the arena their limits lay out.
+- A config no region is of (two endpoints dialled, a second group) walks and opens as before.
+
+**What it takes.** Nothing of a session's memory: the region of a session is the plan its walk would
+have made, byte for byte, so no row moves. The regions are the library's constants, in a build whose
+config may state limits and on a host with pages alone: an image that reserves its arena of a heap
+keeps the walk and holds no region. The four images take the path they took, so 0 is asked of each.
+
+**What it leaves of the 17,576.** The difference to the reference is 7,965.
+
+| by | what of it | instructions |
+|---|---|---:|
+| the plan's sums (`open-put-b`) | `put` and `put_table`, read on the second session in the form of several threads | 1,511 |
+| `AO-link-page` | none apart: its own rows are sums of the walk (`lay_link_buffers` 294), which go with it below; it takes pages | 0 |
+| this step, `AO-const-plan` | the rest of the walk and the two further counts, 4,459 less the 1,511, less some 130 for the comparison (an estimate) | 2,820 |
+| all | | 4,330 |
+
+3,635 are left. Of them `read_open`, which fixes the config, is 4,669 and the open's lane's
+(`RL-10`). What stays of this replacement's is what the lends compute where the plan already knows
+the answer: `PicoPlaces::laid` 632, `lay_peer_pools` 270, `TransportRows::laid` 221 and
+`laid_runtime` 177, 1,300 together. Which part of them writes and which asks is not read yet; that
+reading is the first task of the next step, `AO-const-lends`.
 
 ## 7. The steps
 
@@ -685,7 +855,8 @@ past the open: each place is in the open's one block. The order is `AO-link-page
 3. **AO-link-page**: a face's row and its link's buffers in one block (6.4, 6.5).
 4. **AO-engine-tail**, **AO-image-hot** and **AO-face-head** (6.8), the first two steps of `docs/size/steps/listener-face-at-open.md`,
    stand on step 3 and keep to 6.7.
-5. **ALLOC-2**: section 4, after the reading of the release form.
+5. **AO-const-plan** and then **AO-const-lends** (6.10), on step 3 and apart from step 4.
+6. **ALLOC-2**: section 4, after the reading of the release form.
 
 Each step's tests are green on its own. `docs/size/steps/heap-native.md` stays as the record of how
 the on-use form was built; it describes no form of the tree once step 2 has landed.

@@ -98,6 +98,19 @@ FETCH_COMMAND = re.compile(
     r"^[ \t]*(?:if[ \t]+(?:![ \t]+)?)?(?:curl|wget|git(?:[ \t]+-C[ \t]+\S+)?[ \t]+(?:clone|fetch))\b", re.M)
 
 
+#: What `--check` reads of the tree, so a landing that moves one of them runs it first
+#: (scripts/lib/changed_gate_selftests.py): a test's door is judged wherever the test is.
+ARM_READS = {
+    "--check": (
+        "**/*.rs",
+        "scripts/lib/fixtures.toml",
+        "scripts/**/*.sh",
+        "scripts/**/*.py",
+        ".gitmodules",
+    ),
+}
+
+
 class FixtureError(Exception):
     """A fixture that could not be made or read, with the reason."""
 
@@ -329,22 +342,25 @@ def _code(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("//"))
 
 
-def _rust_sources(checkout: Path, paths) -> dict[str, str]:
+def network_sources(checkout: Path, paths) -> dict[str, str]:
+    """The code of the Rust files among `paths` that name the door, by path."""
     sources = {}
     for rel in sorted(paths):
         if not rel.endswith(".rs"):
             continue
         try:
-            sources[rel] = _code((checkout / rel).read_text(encoding="utf-8"))
+            text = (checkout / rel).read_text(encoding="utf-8")
         except OSError:
             continue
+        if NETWORK_CALL in text:
+            sources[rel] = _code(text)
     return sources
 
 
-def network_uses(checkout: Path, tracked: set[str]) -> dict[str, list[str]]:
-    """The networks the tracked Rust files enter, by name."""
+def network_uses(sources: dict[str, str]) -> dict[str, list[str]]:
+    """The networks the Rust files of `sources` enter, by name."""
     uses: dict[str, list[str]] = {}
-    for rel, text in _rust_sources(checkout, tracked).items():
+    for rel, text in sources.items():
         for name in NETWORK_USE.findall(text):
             uses.setdefault(name, []).append(rel)
     return uses
@@ -365,11 +381,11 @@ def network_doors(checkout: Path, paths) -> list[NetworkDoor]:
                      for rel in paths if rel.endswith(".rs") and (checkout / rel).is_file()})
 
 
-def door_problems(checkout: Path, tracked: set[str]) -> list[str]:
-    """A door that does not name its test by `libtest_name!`: no reader can tell which test a
-    lane must give a stack of its own."""
+def door_problems(sources: dict[str, str]) -> list[str]:
+    """A door that does not name its test by `libtest_name!`, as one inside a macro that is given the
+    test does not: no reader can tell which test a lane must give a stack of its own."""
     problems = []
-    for rel, text in _rust_sources(checkout, tracked).items():
+    for rel, text in sources.items():
         unnamed = len(NETWORK_USE.findall(text)) - len(NETWORK_DOOR.findall(text))
         if unnamed:
             problems.append(f"{rel}: {unnamed} enter_network call(s) name no test by libtest_name!, "
@@ -814,10 +830,11 @@ def check(host: Host, decl: Path = DECL, checkout: Path = CHECKOUT) -> list[str]
         return [f"git did not list the tracked files of {checkout}: {listed.stderr.strip()}"]
     tracked = set(listed.stdout.split("\0"))
     program = checkout / NETWORK_PROGRAM
+    sources = network_sources(checkout, tracked)
     problems += network_problems(networks,
                                  program.read_text(encoding="utf-8") if program.is_file() else "",
-                                 network_uses(checkout, tracked))
-    problems += door_problems(checkout, tracked)
+                                 network_uses(sources))
+    problems += door_problems(sources)
     gitmodules = (checkout / ".gitmodules").read_text(encoding="utf-8") if (checkout / ".gitmodules").is_file() else ""
     for fx in fixtures.values():
         for path in fx.inputs:
@@ -1246,20 +1263,27 @@ def selftest() -> int:
             ("crates/c/src/a/mod.rs", 'fn u() { enter_network("raw-ethernet", &wz_codegen_build::libtest_name!(in_mod), &[]); }\n'),
             ("crates/c/tests/it/files/f.rs", 'fn v() { enter_network("multicast-loopback", &libtest_name!(in_file), &[]); }\n'),
             ("crates/c/src/x.rs", 'fn w() { enter_network("multicast-loopback", &name, &[]); }\n'),
+            ("crates/c/src/y.rs", 'macro_rules! door {\n    ($test:ident) => {\n'
+                                  '        enter_network("raw-ethernet", &libtest_name!($test), &[])\n    };\n}\n'),
         ):
             (doors_tree / rel).parent.mkdir(parents=True, exist_ok=True)
             (doors_tree / rel).write_text(text)
         listed = {"crates/c/src/a/b.rs", "crates/c/src/a/mod.rs", "crates/c/tests/it/files/f.rs",
-                  "crates/c/src/x.rs"}
+                  "crates/c/src/x.rs", "crates/c/src/y.rs"}
         read_doors = {(d.network, d.test, d.crate, d.module, d.stem)
                       for d in network_doors(doors_tree, listed)}
         expect(read_doors == {("multicast-loopback", "in_lib", "c", "a::b", "b"),
                               ("raw-ethernet", "in_mod", "c", "a", "mod"),
                               ("multicast-loopback", "in_file", "c", None, "f")},
                f"the doors were read as {sorted(read_doors, key=str)}")
-        found = door_problems(doors_tree, listed)
-        expect(len(found) == 1 and found[0].startswith("crates/c/src/x.rs"),
-               f"a door that names no test was not the one refused: {found}")
+        sources = network_sources(doors_tree, listed)
+        expect(network_uses(sources) == {"multicast-loopback": ["crates/c/src/a/b.rs", "crates/c/src/x.rs",
+                                                                "crates/c/tests/it/files/f.rs"],
+                                         "raw-ethernet": ["crates/c/src/a/mod.rs", "crates/c/src/y.rs"]},
+               f"the networks entered were read as {network_uses(sources)}")
+        found = door_problems(sources)
+        expect([p.split(":")[0] for p in found] == ["crates/c/src/x.rs", "crates/c/src/y.rs"],
+               f"the doors that name no test were not the ones refused: {found}")
 
         # A fixture's requirements are made first, each once, in order; a requirement that is not
         # declared, or two fixtures that require each other, are refused by name.

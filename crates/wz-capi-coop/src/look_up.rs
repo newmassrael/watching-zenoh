@@ -79,12 +79,11 @@ impl LookAsk {
     /// limits: those of the node's Hello a lookup keeps (`SCOUT_HELLO_LOCATORS`), within the
     /// endpoints the node dials at most (`MAX_STATIC_CONNECT`), which a statement may hold to
     /// fewer than the build's.
-    pub fn dials_under(limits: &wz_session_core::limits::RuntimeLimits) -> usize {
-        let hello = caps::SCOUT_HELLO_LOCATORS;
-        limits
-            .max_static_connect()
-            .most()
-            .map_or(hello, |most| most.min(hello))
+    pub const fn dials_under(limits: &wz_session_core::limits::RuntimeLimits) -> usize {
+        match limits.max_static_connect().most() {
+            Some(most) if most < caps::SCOUT_HELLO_LOCATORS => most,
+            _ => caps::SCOUT_HELLO_LOCATORS,
+        }
     }
 }
 

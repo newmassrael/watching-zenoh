@@ -85,6 +85,12 @@ impl Quota {
         self.0 == usize::MAX
     }
 
+    /// Whether `self` admits what `other` admits and no more: the two hold one word. The
+    /// comparison `==` makes, where a `const fn` asks it.
+    pub const fn is(self, other: Self) -> bool {
+        self.0 == other.0
+    }
+
     /// The bound, or `None` where there is none.
     pub const fn most(self) -> Option<usize> {
         if self.is_unbounded() {
@@ -1842,6 +1848,8 @@ mod tests {
     #[test]
     fn the_tighter_of_two_quotas_is_the_smaller_and_no_bound_is_the_widest() {
         let unbounded = Quota::UNBOUNDED;
+        assert!(unbounded.is(Quota::UNBOUNDED) && Quota::at_most(4).is(Quota::at_most(4)));
+        assert!(!unbounded.is(Quota::at_most(4)) && !Quota::at_most(4).is(Quota::at_most(3)));
         assert_eq!(unbounded.tighter(unbounded), unbounded, "neither bounds");
         assert_eq!(unbounded.tighter(Quota::at_most(4)), Quota::at_most(4));
         assert_eq!(Quota::at_most(4).tighter(unbounded), Quota::at_most(4));
