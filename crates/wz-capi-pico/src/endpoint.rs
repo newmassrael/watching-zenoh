@@ -858,7 +858,7 @@ mod tests {
     #[cfg(feature = "link-tcp")]
     #[test]
     fn a_link_timeout_that_is_no_number_is_refused() {
-        let judged = |value: &str, side| checked(&format!("tcp/127.0.0.1:9000#tout={value}"), side);
+        let judged = |value: &str, side| checked(&format!("tcp/h:9000#tout={value}"), side);
         for side in [Side::Dial, Side::Peer, listening(false)] {
             for taken in ["1", "400", " 400", "+400", "0400", "4294967295"] {
                 assert_eq!(judged(taken, side), Ok(()), "{taken:?} {side:?}");
@@ -891,7 +891,7 @@ mod tests {
     #[test]
     fn an_endless_link_timeout_is_refused_where_the_program_reads() {
         for value in ["0", "", "-0"] {
-            let endpoint = format!("tcp/127.0.0.1:9000#tout={value}");
+            let endpoint = format!("tcp/h:9000#tout={value}");
             let of_a_dial = if cfg!(feature = "multi-thread") {
                 Ok(())
             } else {
@@ -912,19 +912,13 @@ mod tests {
         let stated = |of_picos: u32| if picos_rule() { of_picos } else { 100 };
         for (endpoints, wait) in [
             (&[][..], 100),
-            (&["tcp/127.0.0.1:1"][..], 100),
-            (&["tcp/127.0.0.1:1#tout=400"][..], stated(400)),
-            (&["tcp/127.0.0.1:1#tout=20"][..], stated(20)),
-            (&["tcp/127.0.0.1:1#tout=5;tout=400"][..], stated(400)),
-            (
-                &["tcp/127.0.0.1:1#tout=400", "tcp/127.0.0.1:2#tout=300"][..],
-                stated(300),
-            ),
-            (&["tcp/127.0.0.1:1#tout=400", "tcp/127.0.0.1:2"][..], 100),
-            (
-                &["tcp/127.0.0.1:1", "tcp/127.0.0.1:2#tout=20"][..],
-                stated(20),
-            ),
+            (&["tcp/h:1"][..], 100),
+            (&["tcp/h:1#tout=400"][..], stated(400)),
+            (&["tcp/h:1#tout=20"][..], stated(20)),
+            (&["tcp/h:1#tout=5;tout=400"][..], stated(400)),
+            (&["tcp/h:1#tout=400", "tcp/h:2#tout=300"][..], stated(300)),
+            (&["tcp/h:1#tout=400", "tcp/h:2"][..], 100),
+            (&["tcp/h:1", "tcp/h:2#tout=20"][..], stated(20)),
         ] {
             let mut waits = super::ReadWait::default();
             for endpoint in endpoints {
