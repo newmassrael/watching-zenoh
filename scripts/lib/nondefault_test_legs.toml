@@ -1636,6 +1636,13 @@
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd router" = ""
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd routing-namespace" = ""
+"wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb" = "wz-capi-coop|hook|open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window|"
+"wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb gossip" = ""
+"wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb liveliness" = ""
+"wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb model" = ""
+"wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb router" = ""
+"wz-capi-coop:open_plan::tests::a_peers_open_waits_for_its_start_conditions_in_one_window:32dbcbdb std" = ""
 
 # A router's plan opens the session as a node (`CoopConfig::node`), a client's as none.
 "wz-capi-coop:open_plan::tests::a_routers_plan_:c48f2b49" = "wz-capi-coop|hook|open_plan::tests::a_routers_plan_|"
@@ -3515,6 +3522,17 @@
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 router" = ""
 "wz-capi-coop:tests::router_role::routed_shared_memory:::9d260346 transport-shm" = ""
 
+# Two threads that judge one routed key hand what they judged over in the order judged, under the
+# model checker (`model`), which this build turns on for the start conditions as well, so one build
+# answers for the three.
+"wz-capi-coop:tests::router_role::routed_tokens:::32dbcbdb" = "wz-capi-coop|hook|tests::router_role::routed_tokens::|"
+"wz-capi-coop:tests::router_role::routed_tokens:::32dbcbdb gossip" = ""
+"wz-capi-coop:tests::router_role::routed_tokens:::32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::router_role::routed_tokens:::32dbcbdb model" = ""
+"wz-capi-coop:tests::router_role::routed_tokens:::32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::router_role::routed_tokens:::32dbcbdb router" = ""
+"wz-capi-coop:tests::router_role::routed_tokens:::32dbcbdb std" = ""
+
 # The spans of upstream's routing a session that is no node opens round what its link declares
 # (`tracing-spans`, which brings `router`), its queryable's among them (`queryable`), read by the
 # test's own subscriber in a child process (`tests::router_role::spans::`).
@@ -3704,6 +3722,13 @@
 "wz-capi-coop:tests::south_bound:::fe17ec2e gossip" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e router" = ""
 "wz-capi-coop:tests::south_bound:::fe17ec2e south-bound" = ""
+"wz-capi-coop:tests::start_conditions:::32dbcbdb" = "wz-capi-coop|hook|tests::start_conditions::|"
+"wz-capi-coop:tests::start_conditions:::32dbcbdb gossip" = ""
+"wz-capi-coop:tests::start_conditions:::32dbcbdb liveliness" = ""
+"wz-capi-coop:tests::start_conditions:::32dbcbdb model" = ""
+"wz-capi-coop:tests::start_conditions:::32dbcbdb open-plan" = ""
+"wz-capi-coop:tests::start_conditions:::32dbcbdb router" = ""
+"wz-capi-coop:tests::start_conditions:::32dbcbdb std" = ""
 
 # The registry's links, in the build of `tests::host_group::counted_when_lost`'s leg: one kept, lost
 # and retired, and one that joins a face.
@@ -7161,6 +7186,14 @@
 "wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24" = "wz-runtime-coop|hook|faces::tests::a_port_s_own_timer_bounds_the_read_s_wait|"
 "wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 listen" = ""
 "wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 quic" = ""
+
+# A node's search for a link, its rest and its due beside the threads that move them, every
+# schedule run by the model checker: the form whose faces are held by no session slot.
+"wz-runtime-coop:faces::tests::searches:::0d49f674" = "wz-runtime-coop|hook|faces::tests::searches::|"
+"wz-runtime-coop:faces::tests::searches:::0d49f674 alloc" = ""
+"wz-runtime-coop:faces::tests::searches:::0d49f674 group" = ""
+"wz-runtime-coop:faces::tests::searches:::0d49f674 model" = ""
+"wz-runtime-coop:faces::tests::searches:::0d49f674 session-unicast" = ""
 
 # The totals of the supervisor's links, kept past each link it let go of (`lifetime-counts`).
 "wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb" = "wz-runtime-coop|hook|faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted|"
