@@ -61,14 +61,6 @@ pub fn spawn(
     start(role, cfg!(feature = "thread-names"), body)
 }
 
-/// [`spawn`], the thread named by its role in every build, as [`ThreadRole::builder`]'s is.
-pub fn spawn_named(
-    role: &'static ThreadRole,
-    body: impl FnOnce() + Send + 'static,
-) -> io::Result<StdThread> {
-    start(role, true, body)
-}
-
 /// Run `body` on a thread of `role`, which has its name where `named`.
 fn start(
     role: &ThreadRole,
@@ -114,11 +106,6 @@ impl StdThread {
             crate::model::join_place(place);
         }
         self.handle.join()
-    }
-
-    /// Whether the calling thread is this one, which cannot wait for its own end.
-    pub fn is_current(&self) -> bool {
-        self.handle.thread().id() == std::thread::current().id()
     }
 
     /// Whether the thread's body has returned, without waiting for it.
@@ -180,28 +167,6 @@ mod tests {
         static ROLE: ThreadRole = ThreadRole::new("zext-spawned");
         let named = cfg!(feature = "thread-names").then(|| String::from("zext-spawned-00"));
         assert_eq!(seen_on(&ROLE), named);
-    }
-
-    /// `spawn_named` names its thread in every build, and a thread reads itself as the current one
-    /// where its starter does not. Turned red by a name given under `thread-names` alone, or by an
-    /// answer that is the same on every thread.
-    #[test]
-    fn a_thread_named_in_every_build_knows_itself_from_its_starter() {
-        static ROLE: ThreadRole = ThreadRole::new("zext-always");
-        let (lend, lent) = channel::<StdThread>();
-        let (tell, told) = channel();
-        let thread = spawn_named(&ROLE, move || {
-            let itself = lent.recv().expect("its starter lends it itself");
-            let name = std::thread::current().name().map(String::from);
-            let _ = tell.send((name, itself.is_current()));
-        })
-        .expect("a host gives a thread");
-        assert!(!thread.is_current(), "its starter is another thread");
-        lend.send(thread).expect("the thread waits for it");
-        assert_eq!(
-            told.recv().expect("the thread answers"),
-            (Some(String::from("zext-always-00")), true)
-        );
     }
 
     /// A thread a role starts itself is named in every build, and is told from the thread that
