@@ -2302,15 +2302,18 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
     use wz_session_core::query_mode::ConsolidationMode;
     use wz_session_core::session_init_params::TxQueueConf;
     use wz_session_core::WhatAmI;
+    /// The bytes of Requests a session keeps before its read stops, which the build's limits
+    /// state: what this test sends is sized by it.
+    const BATCH: usize = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
     /// The most a stream end holds unread.
-    const WINDOW: usize = 4096;
-    /// The gets each session asks of the other at once, their keys long enough that the Requests
-    /// past the first take more than a batch kept, and all of them fit the window.
+    const WINDOW: usize = 2 * BATCH;
+    /// The gets each session asks of the other at once, their payloads long enough that the
+    /// Requests past the first take more than a batch kept, and all of them fit the window.
     const GETS: usize = 12;
-    const KEY_TAIL: usize = 200;
+    const ASKED: usize = BATCH / 8;
     /// The replies each query is answered with: together past the window.
     const REPLIES: usize = 8;
-    const PAYLOAD: usize = 768;
+    const PAYLOAD: usize = WINDOW / 16 * 3;
     /// The sessions' wait for room, well inside their lease.
     const WAIT_MS: u64 = 20;
     each_seed(|seed| {
@@ -2348,12 +2351,13 @@ fn two_sessions_that_stop_each_others_read_are_ended_by_their_spent_wait_for_roo
             a.faces_up() == 1 && b.faces_up() == 1
         });
         sim.turns_to_rest();
-        let opts = remote_get().with_consolidation(ConsolidationMode::None);
-        let tail = "x".repeat(KEY_TAIL);
+        let opts = remote_get()
+            .with_consolidation(ConsolidationMode::None)
+            .with_payload(vec![0x71; ASKED]);
         for _ in 0..GETS {
-            let (asked, _) = ask(&*a, &format!("demo/stopped/b/{tail}"), &opts, None);
+            let (asked, _) = ask(&*a, "demo/stopped/b/x", &opts, None);
             asked.expect("A's get is sent");
-            let (asked, _) = ask(&*b, &format!("demo/stopped/a/{tail}"), &opts, None);
+            let (asked, _) = ask(&*b, "demo/stopped/a/x", &opts, None);
             asked.expect("B's get is sent");
         }
         sim.turns_until("both reads to stop", || {

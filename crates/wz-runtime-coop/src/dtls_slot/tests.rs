@@ -299,6 +299,35 @@ fn a_dtls_dial_holds_its_sealed_socket_in_the_slot_beside_the_stacks_own() {
     );
 }
 
+static CLONED_RX: ByteCells<66, 2> = ByteCells::new();
+static CLONED_TX: ByteCells<34, 2> = ByteCells::new();
+
+/// A node's host and its dialler each have the stack by value, over an opener that is counted and
+/// not copied: a clone dials with the same opener into the same tables, and waits as long for a
+/// stream's connection. Turned red by a clone that needs every part to be `Copy`, which does not
+/// build, or by one that forgets the dialler's wait.
+#[test]
+fn a_clone_of_a_stack_dials_with_its_opener_into_its_tables() {
+    let open = TestOpen::default();
+    let mut host =
+        IpStack::<Plain, NoDial>::new(NODE, &CLONED_RX, &CLONED_TX, NoDial).with_dtls(open.clone());
+    host.hold_dials_to(2_500);
+    let mut dialler = host.clone();
+    assert_eq!(dialler.ip.dial_wait_ms, 2_500);
+    let (mut first, mut second) = (MaybeUninit::uninit(), MaybeUninit::uninit());
+    host.bind_in_for(Locator::dtls(AT), DialPeer::of(DIALLED), &mut first)
+        .expect("the host's link");
+    dialler
+        .bind_in_for(Locator::dtls(AT), DialPeer::of(DIALLED), &mut second)
+        .expect("the dialler's link");
+    // SAFETY: `bind_in_for` answered `Ok` for each, so it wrote both.
+    let links = unsafe { (first.assume_init(), second.assume_init()) };
+    assert_eq!(*open.0.dialled.borrow(), [DIALLED, DIALLED]);
+    assert_eq!(CLONED_TX.in_use(), 2, "both dials claim from one table");
+    drop(links);
+    assert_eq!(open.0.gone.get(), 2);
+}
+
 static REFUSED_RX: ByteCells<66, 1> = ByteCells::new();
 static REFUSED_TX: ByteCells<34, 1> = ByteCells::new();
 

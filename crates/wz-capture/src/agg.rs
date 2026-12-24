@@ -1929,7 +1929,7 @@ impl ThroughputTable {
             keyexpr: resolved.as_ref().ok().map(|k| k.as_str()),
             kind: crate::filter::Record::Is(kind),
             payload_bytes: sized_payload(&counts),
-            value: payload_content(message),
+            value: payload_content(frame, message),
             unit_offset: record_unit_offset(frame, span),
             source_delay_ms: delay,
             // R2757 (open debt 790) — the node plane's answer for THIS
@@ -2539,8 +2539,23 @@ fn query_value_payload(payload: &[u8]) -> Result<&[u8], PayloadSize> {
 /// about whether a record's payload is known. A `Del` carries none, a `Query`
 /// without a value carries none, and a record that is not traffic under a
 /// keyexpr has none to speak of.
+///
+/// `frame` is the row `message` was read from: a payload it let go of is
+/// [`Content::Retired`], whose size `bytes` still knows.
 #[cfg(feature = "network-codecs")]
-pub(crate) fn payload_content(message: &NetworkMessage) -> Content<'_> {
+pub(crate) fn payload_content<'m>(
+    frame: &wz_session_core::passive::PassiveFrame,
+    message: &'m NetworkMessage,
+) -> Content<'m> {
+    match carried_content(message) {
+        Content::Whole(bytes) if frame.payload_let_go(bytes.len()) => Content::Retired,
+        content => content,
+    }
+}
+
+/// [`payload_content`] of the message alone, whatever became of its row's body.
+#[cfg(feature = "network-codecs")]
+fn carried_content(message: &NetworkMessage) -> Content<'_> {
     use wz_codecs::push::PushOwnedVariant;
     use wz_codecs::reply::ReplyOwnedVariant;
     use wz_codecs::request::RequestOwnedVariant;
@@ -2587,7 +2602,10 @@ pub(crate) fn payload_content(message: &NetworkMessage) -> Content<'_> {
 /// out of, so the axis declines for every record: a smaller reach and not a
 /// wrong answer, as for [`source_delay_ms`].
 #[cfg(not(feature = "network-codecs"))]
-pub(crate) fn payload_content(_message: &NetworkMessage) -> Content<'_> {
+pub(crate) fn payload_content<'m>(
+    _frame: &wz_session_core::passive::PassiveFrame,
+    _message: &'m NetworkMessage,
+) -> Content<'m> {
     Content::Unavailable
 }
 

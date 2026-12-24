@@ -63,12 +63,6 @@ crates/wz-capi-coop/src/tests/transmit_hold.rs	1
 crates/wz-capi-coop/src/tests/tx_pool.rs	3
 crates/wz-capi-coop/src/tests/udp_loss.rs	3
 crates/wz-capi-core/src/drive.rs::tests	20
-crates/wz-capi-core/src/drive/router_node/local_face.rs::tests	2
-crates/wz-capi-core/src/faces.rs::face_up_order_tests	1
-crates/wz-capi-core/src/faces.rs::matching_aggregate_tests	6
-crates/wz-capi-core/src/handoff.rs::tests	2
-crates/wz-capi-core/src/live_gets.rs::tests	1
-crates/wz-capi-core/src/scouting_node.rs::tests	1
 crates/wz-capi-dissect/src/lib.rs::tests	18
 crates/wz-capi-pico/src/drive_mode.rs::world_tests	1
 crates/wz-capi-pico/src/handlers.rs::tests	2
@@ -120,7 +114,6 @@ crates/wz-runtime-tokio/src/lib.rs::udp_multicast_config_tests	1
 crates/wz-runtime-tokio/src/link_pipeline.rs::tests	1
 crates/wz-runtime-tokio/src/multicast_pipeline.rs::tests	7
 crates/wz-runtime-tokio/src/router_forward/fanout_io_tests.rs	3
-crates/wz-runtime-tokio/src/session/offload.rs::detached_tests	3
 crates/wz-runtime-tokio/src/session/tests.rs	6
 crates/wz-runtime-tokio/src/session_glue.rs::link_congestion_tests	3
 crates/wz-runtime-tokio/src/startup_phase.rs::tests	9

@@ -238,8 +238,8 @@ impl<R: SessionRuntime, T: TimeSource, Tp: TransportState<R, T>> HeldQuery<R, T,
         let session = &self.session;
         let route = (!self.key.local).then(|| Tp::reply_route(&session.transport));
         {
-            let mut replies = ReplyPass::new(session.reply_bounds, |parts: ReplyParts<'_>| {
-                let reply = QueryReply::from_parts(&parts);
+            let mut replies = ReplyPass::new(session.reply_bounds, |parts: &ReplyParts<'_>| {
+                let reply = QueryReply::from_parts(parts);
                 match &route {
                     Some(route) => route.send_reply(reply),
                     None => session.deliver_held_local_reply(reply),

@@ -45,14 +45,16 @@ pub struct WsStack<U: DatagramSocket, D, L, W> {
     source: W,
 }
 
-// Not derived: a derive would ask `U: Clone`, and the stack holds no socket.
-impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, W: Copy> Clone for WsStack<U, D, L, W> {
+// A slot node hands its stack by value to the host and the dialler, as it does an `IpStack`. Not
+// derived: a derive would ask `U: Clone`, and the stack holds no socket.
+impl<U: DatagramSocket<Net: Clone>, D: Clone, L: Clone, W: Clone> Clone for WsStack<U, D, L, W> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            ip: self.ip.clone(),
+            source: self.source.clone(),
+        }
     }
 }
-
-impl<U: DatagramSocket<Net: Copy>, D: Copy, L: Copy, W: Copy> Copy for WsStack<U, D, L, W> {}
 
 impl<U, D, L> IpStack<U, D, L>
 where

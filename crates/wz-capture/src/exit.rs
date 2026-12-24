@@ -244,9 +244,9 @@ impl<F: ExitingFlow> Drop for Exiting<F> {
 /// a shared slice and nothing else reaches a row. So two equal revisions of one
 /// row mean that nobody held it to change in between, and a row that left and
 /// came back under the same key is born with a stamp no earlier row had
-/// ([`Self::born`]). The one handout that does not stamp is
-/// [`Self::lend_all`]: what it changes is where the bytes a row's messages are
-/// read again from are found, which no fact about the flow is.
+/// ([`Self::born`]). Two handouts do not stamp, because neither changes a fact
+/// about the flow: [`Self::lend_all`], which says where the bytes a row's
+/// messages are read again from are found, and [`Self::rows_to_search`].
 #[derive(Debug)]
 pub(crate) struct FlowTable<F: ExitingFlow> {
     rows: Vec<F>,
@@ -338,6 +338,13 @@ impl<F: ExitingFlow> FlowTable<F> {
         let changed = self.tick();
         self.stamps[idx].changed = changed;
         &mut self.rows[idx]
+    }
+
+    /// Every flow, for a search that changes no fact of any: what moves is how
+    /// far a list has looked for its oldest body, and no revision with it. A flow
+    /// the search then changes is taken by [`Self::row_mut`].
+    pub(crate) fn rows_to_search(&mut self) -> core::slice::IterMut<'_, F> {
+        self.rows.iter_mut()
     }
 
     /// Every flow, to change, and every revision moved.

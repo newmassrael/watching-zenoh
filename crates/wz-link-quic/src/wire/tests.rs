@@ -259,6 +259,19 @@ fn meet_at(
     listening: QuicListener<Udp>,
     carriage: QuicCarriage,
 ) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
+    let met = connect_at(dialler, listening, carriage);
+    for end in [&met.0, &met.1] {
+        end.session_established();
+    }
+    met
+}
+
+/// [`meet_at`], the session over the connection not established yet on either end.
+fn connect_at(
+    dialler: &QuicHost<Udp>,
+    listening: QuicListener<Udp>,
+    carriage: QuicCarriage,
+) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
     let mut dial = dialler
         .dial(listening.local(), carriage, DialPeer::NONE)
         .expect("a dial");
@@ -398,6 +411,55 @@ fn a_best_effort_batch_crosses_on_a_datagram_and_is_read_behind_its_length() {
     // And back, the listener's end sending apart as well.
     assert_eq!(accepted.send_apart(b"back"), Ok(true));
     assert_eq!(read(&mut dial, &mut accepted, 6), frame(b"back"));
+}
+
+/// What the peer sends beside the control stream is not read before the session over the connection
+/// is established, though it came first: the handshake is on that stream, and a session that reads
+/// anything else during it ends. Then all of it is read, the reader due at once and its owner
+/// woken, since no wait on the socket finds what was taken off it already. Turned red by a read that
+/// takes another stream (`Conn::read_order`) or a datagram (`Conn::next_datagram`) from the start,
+/// or an establishment that tells the reader nothing (`Conn::establish`).
+#[test]
+fn what_comes_beside_the_control_stream_is_read_once_the_session_is_established() {
+    let pki = Pki::new();
+    let mut host = pki.host();
+    let wakes = Arc::new(Wakes::default());
+    host.wake_on_progress(&Waker::from(Arc::clone(&wakes)));
+    let carriage = QuicCarriage::from(QuicStreams {
+        multistream: QuicStreamChoice::Auto,
+        mixed_rel: QuicStreamChoice::Enabled,
+    });
+    let listening = host.listen(LOOPBACK, carriage).expect("a listener");
+    let (dial, accepted, _listening) = connect_at(&host, listening, carriage);
+    let opening = frame(b"opens the stream");
+    write_all(&dial, &opening, Priority::Control);
+    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+
+    let data = frame(b"on a priority's stream");
+    write_all(&accepted, &data, Priority::Data);
+    assert_eq!(accepted.send_apart(b"apart"), Ok(true));
+    // Both came, and the dialler's reads until now found nothing of them.
+    until(|| {
+        let came = dial.with(|conn| {
+            let stream = !conn.peer_uni.is_empty();
+            stream && conn.conn.stats().frame_rx.datagram > 0
+        });
+        (came == Some(true)).then_some(())
+    });
+    assert_eq!(dial.try_read(&mut [0u8; 8]), Ok(None));
+    assert_ne!(dial.step_due_ms(), Some(0), "nothing is due to be read");
+
+    let control = frame(b"the handshake's last");
+    write_all(&accepted, &control, Priority::Control);
+    assert_eq!(read(&dial, &accepted, control.len()), control);
+
+    let woken = wakes.0.load(Ordering::SeqCst);
+    dial.session_established();
+    assert_eq!(dial.step_due_ms(), Some(0), "what waited is due");
+    assert!(wakes.0.load(Ordering::SeqCst) > woken, "the owner is woken");
+    let apart = frame(b"apart");
+    let waited = read(&dial, &accepted, data.len() + apart.len());
+    assert_eq!(waited, [data.as_slice(), apart.as_slice()].concat());
 }
 
 /// The application protocol a connection's handshake agreed on.
