@@ -90,7 +90,11 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   those that hold one side of a name, a call or an arm the change touched
   and leave the other off, first; then the plain build of each changed
   package). What no form of the package answers is asked of the packages
-  that depend on it. The integrator compiles
+  that depend on it. A package of another workspace that builds a changed one
+  by its path (`conformance/differential-coop`, whose tests are lane E19) is
+  asked where it names a `pub` item the change took or moved: that compile is
+  all of the lane that is asked before a landing, and its runs are judged after
+  it. The integrator compiles
   the first 30 (`leg_forms.LAND_FIRST`) for each item in the fleet, as the
   units of `[checks.land-forms]`, one package a unit, never two packages with
   `--all-features` in one command; a red returns the item with the form, its

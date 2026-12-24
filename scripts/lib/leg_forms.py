@@ -34,7 +34,8 @@ and of the `mod` items its file is reached by. A change asks for the condition o
 * every use of an item whose interface it changes or removes: the signature of a function, a
   constant, a static, a type alias or a module, and the whole of a struct, an enum, a union, a trait
   or a macro, the attributes on it among them. A use is read by name, where the item can be named:
-  its module and those below, its package (`pub(..)`), or every package that depends on it (`pub`);
+  its module and those below, its package (`pub(..)`), or every package that depends on it (`pub`),
+  one of another workspace that builds it by its path among them;
   a function's, where the name is called or is the end of a path. So a public name many items
   share asks for more than the change needs.
 
@@ -1624,6 +1625,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     shifts: dict[str, Moved] = {}
     lost: dict[str, dict[tuple, set[Use]]] = {}
     at: dict[str, set[str]] = {}
+    beyond_root: dict[str, set[str]] = {}
     for path, change in sorted(changed.items()):
         shift = Moved()
         if before is not None and before.has(path) and path in tip.entries:
@@ -1631,6 +1633,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
             shifts[path] = shift
         for root, key in lane_graph.owners(spaces, path):
             if not spaces[root].packages[key].member:
+                beyond_root.setdefault(root, set()).add(key)
                 continue
             at.setdefault(root, set()).add(key)
             # An item a change adds has no use it did not write, and that use is a line of its own.
@@ -1659,12 +1662,17 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
         scripts = Scripts(tip, sources, Path(work), frozenset(rustc("--print", "cfg").split("\n")) - {""}, host)
         images = board_images(tip, host)
         lints = linted(tip, spaces)
+        # A package of another workspace that builds a changed one by its path is asked for its uses of what
+        # the change took or moved, and for nothing else: no line of its own changed.
+        if any(u.dependents for u in uses):
+            for root in beyond_root:
+                at.setdefault(root, set())
         for root, keys in sorted(at.items()):
             ws = spaces[root]
             boards = {k: ws.packages[k].dirs[0] for k in keys if ws.packages[k].dirs[0] in images}
             report.boards.update((d, images[d]) for d in boards.values())
             keys = keys - set(boards)
-            local = {k: ws.packages[k].dirs[0] for k in lane_graph.reverse_closure(ws, keys)
+            local = {k: ws.packages[k].dirs[0] for k in lane_graph.reverse_closure(ws, keys | beyond_root.get(root, set()))
                      if ws.packages[k].member and len(ws.packages[k].dirs) == 1 and ws.packages[k].dirs[0] not in images}
             asked, got, apart = conditions(tip, sources, local.values(), uses, touched, shifts, lost, before, changed)
             reached |= got
@@ -2033,6 +2041,26 @@ def selftest() -> None:
                    {reader: Change(frozenset({1}), frozenset({1}))})
     assert {c.package for c in report.asked} == {"w/engine", "w/app"} \
         and taken(report) == [("engine", ()), ("app", ())], report.lines()
+
+    # So is it in a package of another workspace that builds this one by its path, in its tests too; one that takes
+    # nothing of what changed is asked for nothing. Red if the uses stop at the workspace's edge, if a package beyond it is
+    # built for a change it cannot see, or if one whose own line changed beside it is asked for its uses alone.
+    test = "beyond/tests/it.rs"
+    apart = {**FIXTURE, "beyond/Cargo.toml": '[workspace]\n\n[package]\nname = "beyond"\nversion = "0.1.0"\n\n'
+                                             '[dependencies]\nengine = { path = "../w/engine" }\n',
+             "beyond/Cargo.lock": ('version = 3\n\n[[package]]\nname = "beyond"\nversion = "0.1.0"\ndependencies = [\n "engine",\n]\n\n'
+                                   '[[package]]\nname = "core"\nversion = "0.1.0"\n\n'
+                                   '[[package]]\nname = "engine"\nversion = "0.1.0"\ndependencies = [\n "core",\n]\n'),
+             "beyond/src/lib.rs": "", test: "#[test]\nfn it() {\n    engine::read();\n}\n"}
+    of_read = {reader: Change(frozenset({1}), frozenset({1}))}
+    typed_read = {reader: FIXTURE[reader].replace("pub fn read() {}", "pub fn read() -> u8 { 0 }")}
+    said_note = {reader: FIXTURE[reader].replace("fn note() {}", "fn note() { read() }")}
+    of_note = {reader: Change(frozenset({3}), frozenset({3}))}
+    of_test = {test: Change(frozenset(), frozenset({2}))}
+    for files, moved, want in ((typed_read, of_read, True), (said_note, of_note, False), (typed_read, {**of_read, **of_test}, True)):
+        report = forms(MemoryTree({**apart, **files}), MemoryTree(apart), moved, legs)
+        assert {form.package for form, _ in report.forms if form.root == "beyond"} == ({"beyond"} if want else set()) \
+            and any(c.package == "beyond" for c in report.asked) == want and ("engine", ()) in taken(report), (moved, report.lines())
 
     # A method of an implemented trait, and an item of a test module, are no names to look for.
     src = Sources(before)
