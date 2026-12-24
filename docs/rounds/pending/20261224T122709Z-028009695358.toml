@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A landing carries changes of the store's inventory as it carries its round: a lane commits the edit as data beside the round, and the filing applies both on the candidate with the store's own primitives, or neither.
+'''
+changes = '''
+- scripts/lib/inventory_edits.py: the form of docs/rounds/pending/<slug>.inventory.toml, which changes a part of an entry's reason that stands there once, moves its status from the one it has, or adds an entry; two items that change one part of one entry never write over each other, the later is refused by its line
+- scripts/lib/round_descriptor.py, scripts/append-round.sh, scripts/file-round.sh: the edits are judged with the rounds before the first write, the citations of their texts among it, against the candidate's own tree; where the store does not take what was judged, its files are put back as they were
+- scripts/lib/reason_citation_gate.py reads the reasons as the filing will leave them, so a commit that deletes a line carries the repair of the reason that cites it; scripts/land.sh asks it of an item that carries edits before it submits
+- scripts/lib/land_preflight.py: a file of edits is a change of the item's own and stays beside a new round, unless main has held its path
+- scripts/lib/toml_lines.py: the line a text of such a file stands on, which the rounds' reader used to hold
+'''
+verification = '''
+- inventory_edits.py --selftest 35 arms and round_descriptor.py --selftest 55 arms pass, the latter through the tree's own append-round.sh with a program in the place of the store; land_preflight.py, reason_citation_gate.py and derive_outputs_gate.py pass theirs
+- 26 changes of the rules by hand turned a selftest red, four of them only after an arm was added
+- the arguments the store's two primitives take were read in their source at the pin; no call of them was made on a real store before this landing, and the filing reads the store back after each run and refuses an entry it holds otherwise
+- the bound of 131,071 bytes on a reason is the system's on one argument; the longest reason today is 130,526
+'''
+carry = '''
+- the gates that read a reason for its grade, its lanes or its upstream citations read the store as it is until the filing, so a change of an atom's grade can look inconsistent to them on the branch before it lands
+- the reason of api-compat-c is 545 bytes from the longest the store takes in one call
+'''
