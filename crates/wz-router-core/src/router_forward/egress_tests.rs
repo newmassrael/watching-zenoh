@@ -1444,7 +1444,6 @@ impl LaneLink {
     fn count_of(&self, byte: u8) -> usize {
         self.frames
             .lock()
-            .expect("frames")
             .iter()
             .flatten()
             .filter(|b| **b == byte)
@@ -1457,7 +1456,7 @@ impl BoxedLinkDriver for LaneLink {
     fn send_blocking(&self, bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
         let held = self.lane.fetch_add(1, Ordering::SeqCst);
         assert!(held < Self::DEPTH, "a frame written to a full lane");
-        self.frames.lock().expect("frames").push(bytes.to_vec());
+        self.frames.lock().push(bytes.to_vec());
         LinkSendOutcome::Sent
     }
     fn open_blocking(&self) {}

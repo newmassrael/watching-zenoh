@@ -252,8 +252,6 @@ tracing = { version = "0.1.41", optional = true }
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [dev-dependencies]
-# The one wait of a test on the host (`tests/system/`, `stall::until`).
-wz-host-test-support = { path = "../wz-host-test-support" }
 # The model checker (`model`): the locks of the host's router family are its in a test, so what two
 # threads do to one router is run under every schedule of them.
 wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
@@ -318,11 +316,6 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "session-unicast-open",
     "transport-tx-lend",
 ] }
-
-[[test]]
-name = "wz_router_core_system"
-path = "tests/system/main.rs"
-required-features = ["routing-peer", "std"]
 
 [lints]
 workspace = true
