@@ -141,7 +141,8 @@ Exit codes are split the same way. Submitting: 0 submitted (or nothing to land),
 refused before anything was submitted (the commit named is not HEAD, the preflight, the
 descriptor), 2 usage, a dirty tree or no bx, 3 the queue did not take the item. Waiting: 0 landed, 1 returned, 3 cancelled, not in the
 queue or its end not known, 4 landed and the branch was not moved because that conflicted or the
-tree had uncommitted changes, 2 usage.
+tree had uncommitted changes, 5 a form does not compile at the queue's tip since this item, which is still
+in the queue, 2 usage.
 
 A branch whose item is still open may be submitted again with more commits. The second item
 carries the first one's commits, so their reach overlaps and the queue lands them in its order;
@@ -153,6 +154,18 @@ and arguments after `--` would file a second round for the same work: the prefli
 that (`land_preflight.py --check --new-round`), and `bash scripts/land.sh --commit <sha>` with no
 round lands it again, as before. The preflight already reads the open items for step 2, so this costs no second
 read of the queue.
+
+**The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
+without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
+called, one added an import main had gained at another line of the same file, and two had added one dependency to
+a manifest. The integrator finds that when the second item's turn comes, after the whole of its wait.
+So `land.sh` starts, once the item is submitted and apart from the call, a compile of the forms gate 1l
+would ask, by its judge, at the commit that holds main and every open item. One runs at a time in a
+clone and one waits for it, so many submissions close together are one compile, of what is new since
+the last. A red is narrowed to the item it starts failing at and is told, never acted on: the item stays
+in the queue. `--wait` ends with it once, in 5, and `--status` shows it. The verdicts are a file of the
+clone, so a wait reads nothing more of the remote. The third of the three needs no compiler, and the
+preflight returns it: a merge that leaves a manifest cargo does not read is a conflict.
 
 The steps' records (section 6) keep `submit` as the handover alone and `wait` as the queue's
 time, so the time on this machine is every step but `wait`.

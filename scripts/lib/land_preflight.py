@@ -594,6 +594,22 @@ def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
     return [line for line in log.splitlines() if line.strip()]
 
 
+def merging(root: Path, base: str, land: LandMerges, ends: float, clock: Callable[[], float],
+            rows: dict[str, list[str]]) -> Callable[[str, str], tuple[str, set[str]]]:
+    """The merge of two commits as the integrator makes it on `base`, given until `ends` of `clock`: its tree and
+    the paths the integrator returns the item for, git's conflicts and those git does not show, the words of
+    the latter into `rows`. Called inside a `scratch_objects` scope."""
+    derives = _derives(root, base)
+
+    def merge(p1: str, p2: str) -> tuple[str, set[str]]:
+        tree, conflicted = _merge(root, land, p1, p2, max(0.0, ends - clock()))
+        made = {**_rows_made(root, p1, tree, conflicted), **_manifests_made(root, p1, tree, conflicted)}
+        rows.update(made)
+        return tree, {p for p in conflicted | set(made) if not landing_writes(derives, p)}
+
+    return merge
+
+
 def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
               land: LandMerges | None = None, new_round: bool = False,
               ledger_only: bool = False, stages: Stages | None = None,
@@ -620,15 +636,7 @@ def preflight(root: Path, base: str, head: str, queue: list[Queued] | None,
         return report
     if land is None:
         land = checkout_land_merges(root)
-    ends = stages.clock() + within
-    derives = _derives(root, base)
-
-    def merge(p1: str, p2: str) -> tuple[str, set[str]]:
-        tree, conflicted = _merge(root, land, p1, p2, max(0.0, ends - stages.clock()))
-        rows = {**_rows_made(root, p1, tree, conflicted), **_manifests_made(root, p1, tree, conflicted)}
-        report.rows.update(rows)
-        return tree, {p for p in conflicted | set(rows) if not landing_writes(derives, p)}
-
+    merge = merging(root, base, land, stages.clock() + within, stages.clock, report.rows)
     with scratch_objects(root):
         _preflight_merges(root, report, asked, queue, ledger_only, stages, within, merge)
         if report.candidate and not (ledger_only or report.refused()):
@@ -1212,6 +1220,13 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             '[ "$*" = --check ] || exit 2\nfor f in docs/rounds/pending/*.toml; do\n    [ -f "$f" ] || continue\n'
             '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
             encoding="utf-8")
+        # The compile of the queue's tip outlives the call and asks the fleet (queue_forms.py's own arms): here
+        # it says how it was called, and a wait is told of a red where the file `red` is.
+        (root / "scripts/lib/queue_forms.py").write_text(
+            "import pathlib, sys, time\nat = pathlib.Path('.git/fx-bin')\n"
+            "with open(at / 'forms', 'a') as f:\n    print(*sys.argv[1:], file=f)\n"
+            "if sys.argv[1] == '--watch':\n    if (at / 'red').exists():\n        sys.exit(5)\n    time.sleep(600)\n",
+            encoding="utf-8")
         start = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
         git(root, "checkout", "-q", "-b", "work")
         git(root, "branch", "-f", TARGET, start)
@@ -1226,6 +1241,7 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         bx.write_text('#!/bin/sh\nhere="$(dirname "$0")"\ncase "$1" in\n'
                       '--land-queue) cat "$here/queue.json"; [ ! -f "$here/aside" ] || sh "$here/aside" ;;\n'
                       '--land) echo "$2" >>"$here/submitted" && echo "item 9 id9" ;;\n'
+                      '--land-wait) [ ! -f "$here/red" ] || exec sleep 600; exit "$(cat "$here/ended")" ;;\n'
                       "*) exit 2 ;;\nesac\n", encoding="utf-8")
         bx.chmod(0o755)
         told = []
@@ -1265,9 +1281,24 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         rc, said, took, after = land(start, "--commit", start, *told)
         expect("land.sh: a round alone is refused", rc == 1 and took == [] and after == start, (rc, said))
 
+        # Red when a call that submitted nothing has the queue's tip compiled.
+        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists())
         rc, said, took, after = land(own, "--commit", own)
         expect("land.sh: the commit named, with a change of its own, is submitted",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines(), (rc, said))
+        expect("land.sh: a submission starts the compile of the queue's tip once",
+               (tools / "forms").read_text(encoding="utf-8").splitlines() == ["--start"])
+        # A wait ends with the item, and before it where a form of the queue's tip does not compile with it.
+        # Red when the red waits for the item's end, or an end is read as the watcher's.
+        waits = {}
+        for ended in ("0", "1", "2"):
+            (tools / "ended").write_text(ended, encoding="utf-8")
+            waits[ended] = land(own, "--wait", "id9")[0]
+        (tools / "red").touch()
+        rc, said, _, _ = land(own, "--wait", "id9")
+        (tools / "red").unlink()
+        expect("land.sh: a wait ends as its item does, and at once in 5 where the item is red at the tip",
+               waits == {"0": 0, "1": 1, "2": 3} and rc == 5 and "still in the queue" in said, (waits, rc, said))
         rc, said, took, after = land(own, "--commit", own[:9], *told)
         expect("land.sh: its round is committed on it, and that commit submitted",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == own, (rc, said))
