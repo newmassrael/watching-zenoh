@@ -1149,6 +1149,17 @@
 "wz-capi-coop:aggregation:::a72a5f06 listen" = ""
 "wz-capi-coop:aggregation:::a72a5f06 open-plan" = ""
 
+# The arena's tests where a session's block is the system's pages (`host-pages`) and its links are
+# a program's: the plan lays out every row a build has, the engine's own tables' and the links'
+# queues apart among them, which no whole-crate leg of `host-pages` does (its chains grow).
+"wz-capi-coop:arena:::94ad4ae9" = "wz-capi-coop|hook|arena::|"
+"wz-capi-coop:arena:::94ad4ae9 app-transport" = ""
+"wz-capi-coop:arena:::94ad4ae9 commit-rows" = ""
+"wz-capi-coop:arena:::94ad4ae9 group" = ""
+"wz-capi-coop:arena:::94ad4ae9 host-pages" = ""
+"wz-capi-coop:arena:::94ad4ae9 listen" = ""
+"wz-capi-coop:arena:::94ad4ae9 memory-rows" = ""
+
 # The arena's tests in a build with no standard library and none of the defaults, where the
 # tables lie in the session's arena: the one leg that compiles the crate's own tests without
 # `std`, so a test that reads a part of the arena only a `std` build keeps is seen to fail.
