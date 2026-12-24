@@ -1,9 +1,14 @@
 seq = 3598
 id = "3abedda4ce2a"
-order = 3600
 
 [submit]
 commit = "1ddf31245452e3febc38e3fa723772fcb8800498"
 base = "399f0a003b8ecd100b0d4843c897b90f270dfe5c"
 machine = "mf977c53d872e"
 at = 1798067016
+
+[land]
+candidate = "3d42cc1a496ba843d9dc7cdb4e4e36a594a10eb4"
+base = "9abbb2846805330751a21f71f1d94ce6db97b103"
+with = [3638, 3620, 3598, 3602, 3606, 3607, 3608, 3609]
+at = 1798081258
