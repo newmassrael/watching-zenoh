@@ -1371,12 +1371,13 @@ transfer-endpoint = ["dep:sce-rust-runtime"]
 # holds one machine per link with the bytes the program handed in. The table queues owned bytes,
 # so it needs `alloc`; it performs no I/O, so it is the same for every engine that adapts it. The
 # table is held under the platform's lock (`wz-platform`), whichever ABI makes the transport.
-app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-platform"]
+app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-own", "dep:wz-platform"]
 
 # app-link-lend (a stream's bytes received where the session reads them) — the storage of a stream
 # link is two places instead of a queue: one is lent to the program's stack to receive into while
-# the session parses the other where it lies.
-app-link-lend = ["app-link"]
+# the session parses the other where it lies. The stack's thread that gives a place back wakes the
+# session by a counted waker, so a count is let go of beside the library's calls (`threads-let-go`).
+app-link-lend = ["app-link", "wz-own/threads-let-go"]
 
 # resource-snapshot (the observation plane's sampled record of a node's resources) — the session
 # counts the spacing of the transport messages it receives (`SessionCore::rx_intervals`,
@@ -2229,6 +2230,9 @@ wz-link-cause = { path = "../wz-link-cause" }
 # The lock the process's snapshot of its runtime limits is held under (`process-runtime`): the host's,
 # or the critical section an image links. Without its default `std`: a host build's C ABI names it.
 wz-platform = { path = "../wz-platform", default-features = false, optional = true }
+# Whether a count is one thread's alone to let go of, which the program's calls into a transport
+# keep (`app-link`).
+wz-own = { path = "../wz-own", optional = true }
 # The model checker's atomics, threads and locks (`model`), for the tests alone.
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 wz-runtime-core = { path = "../wz-runtime-core" }

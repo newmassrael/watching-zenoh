@@ -4,7 +4,7 @@
 # wz-own -- the ownership kernel: the one place a count of a value's holders and a claim of a place
 # are taken and given back (docs/design/own-kernel.md). A value whose drop gives something back is
 # made here from the evidence that it was taken, a type no other crate constructs, so a holder made
-# on a path where nothing was taken does not compile. No `std`, nothing allocated, no feature.
+# on a path where nothing was taken does not compile. No `std`, nothing allocated.
 
 [package]
 name = "wz-own"
@@ -21,6 +21,18 @@ publish = false
 [lib]
 name = "wz_own"
 path = "src/lib.rs"
+
+[features]
+default = []
+# A build of one thread: every call of the library comes from one thread at a time, as
+# zenoh-pico's single-threaded build promises (`wz-capi-pico`'s `single-thread`), so a count is
+# read and written apart, with no read-modify-write. What the program's own threads reach beside
+# those calls takes no count and gives none back (`wz-session-core`'s `app_transport`).
+one-thread = []
+# A thread of the program's lets go of counts beside the library's calls, in a build of one thread
+# too: the counts stay read-modify-writes there. A crate whose door gives a count back on such a
+# thread turns it on (`wz-session-core`'s `app-link-lend`).
+threads-let-go = []
 
 # The words of a target without the native operation, as the cooperative runtime's are
 # (`wz-runtime-coop`'s `src/atomic.rs`): emulated under the critical section the image provides.

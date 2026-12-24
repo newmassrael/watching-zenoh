@@ -48,7 +48,7 @@ mod interleavings;
 mod sequences;
 
 pub use claim::{Claim, ClaimCell};
-pub use count::{DynCount, MOST_HOLDERS};
+pub use count::{DynCount, MOST_HOLDERS, ONE_THREAD_LETS_GO};
 pub use fatal::trap;
 pub use owed::{CountLayout, Owed};
 pub use under::{RetiresFirst, Under};

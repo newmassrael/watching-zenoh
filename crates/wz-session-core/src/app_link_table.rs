@@ -417,6 +417,16 @@ impl Locator {
     }
 }
 
+/// Whether a side that comes wakes its waiter at once, by the waker its row keeps and goes on
+/// keeping for the link's next wait: a build of one thread. A program's own thread may hand the
+/// transport bytes there while a call of the library stands on another, and a waker let go of is a
+/// count of its session given back, the last of which gives back the session's memory: both are
+/// the library's calls' alone in such a build. The library's release of the link lets its wakers
+/// go ([`HeldTable::release`]).
+const WAKES_IN_PLACE: bool = wz_own::ONE_THREAD_LETS_GO;
+
+/// The wakers a link's row owes a wake; where [`WAKES_IN_PLACE`], those woken already that no
+/// wait has taken back.
 #[derive(Debug, Default)]
 struct Wakes {
     held: [Option<Waker>; 3],
@@ -432,11 +442,28 @@ impl Wakes {
         if kept.any(|held| held.will_wake(&waker)) {
             return false;
         }
+        self.keep(waker);
+        true
+    }
+
+    /// Keep `waker`, whichever are kept already.
+    fn keep(&mut self, waker: Waker) {
         match self.held.iter_mut().find(|slot| slot.is_none()) {
             Some(slot) => *slot = Some(waker),
             None => self.spill.push(waker),
         }
-        true
+    }
+
+    /// Take back one that wakes the same task as `waker`.
+    fn take(&mut self, waker: &Waker) -> Option<Waker> {
+        self.held
+            .iter_mut()
+            .find(|slot| slot.as_ref().is_some_and(|held| held.will_wake(waker)))
+            .and_then(Option::take)
+            .or_else(|| {
+                let at = self.spill.iter().position(|held| held.will_wake(waker))?;
+                Some(self.spill.swap_remove(at))
+            })
     }
 
     /// How many are kept.
@@ -1289,7 +1316,12 @@ impl Link {
         } else {
             &mut self.writer
         };
-        keep(side, waker);
+        keep(side, &mut self.wake_due, waker);
+    }
+
+    /// Keep `waker` for the link's next input.
+    fn keep_for_input(&mut self, waker: Option<&Waker>) {
+        keep(&mut self.reader, &mut self.wake_due, waker);
     }
 
     /// Let go of the datagram at the front of the queue, its `len` bytes read and its head
@@ -1379,11 +1411,17 @@ impl Link {
     }
 
     /// A side of the link came: its row is marked for its session's step, and `waker`, when
-    /// there is one, kept to be woken once the host does what is due.
+    /// there is one, kept to be woken once the host does what is due, or woken here
+    /// ([`WAKES_IN_PLACE`]) and kept for the link's next wait.
     fn wake(&mut self, dues: &mut Dues<'_>, waker: Option<Waker>) -> Effects {
         // Marked whether or not anyone waits: a step reads its session's rows by their marks.
         dues.mark.raise();
         match waker {
+            Some(waker) if WAKES_IN_PLACE => {
+                waker.wake_by_ref();
+                self.wake_due.keep(waker);
+                Effects::default()
+            }
             Some(waker) => {
                 if self.wake_due.push(waker) {
                     dues.owed.wakes = dues.owed.wakes.saturating_add(1);
@@ -1557,11 +1595,16 @@ fn next_handle(next: &mut LinkHandle, count: LinkHandle, place: Place) -> LinkHa
     place.name(count)
 }
 
-fn keep(slot: &mut Option<Waker>, waker: Option<&Waker>) {
+/// Keep `waker` in `slot`: the one `woken` still holds of it, taken back with no count of its
+/// session taken, or a clone.
+fn keep(slot: &mut Option<Waker>, woken: &mut Wakes, waker: Option<&Waker>) {
     if let Some(waker) = waker {
         match slot {
             Some(held) if held.will_wake(waker) => {}
-            _ => *slot = Some(waker.clone()),
+            _ => {
+                let back = WAKES_IN_PLACE.then(|| woken.take(waker)).flatten();
+                *slot = Some(back.unwrap_or_else(|| waker.clone()));
+            }
         }
     }
 }
@@ -2151,6 +2194,12 @@ impl AppLinkTable {
     /// `calls` only the wakes are handed out, and every close and drained stays due, in its order,
     /// for a host that may.
     pub fn next_due_where(&mut self, calls: bool) -> Option<Due> {
+        self.next_due_of(calls, true)
+    }
+
+    /// [`Self::next_due_where`] for a host that may let go of a waker (`wakes`) or may not:
+    /// without `wakes` every wake stays due for a host that may ([`Dues`], `WAKES_IN_PLACE`).
+    pub(crate) fn next_due_of(&mut self, calls: bool, wakes: bool) -> Option<Due> {
         // A link with a call out keeps its close or drained due until that call's end is heard,
         // which hands it to the host then.
         if calls && self.owed.closes != 0 {
@@ -2177,7 +2226,7 @@ impl AppLinkTable {
                 return Some(Due::Drained(row.handle));
             }
         }
-        if self.owed.wakes == 0 {
+        if !wakes || self.owed.wakes == 0 {
             return None;
         }
         let waker = self
@@ -2188,10 +2237,17 @@ impl AppLinkTable {
         Some(Due::Wake(waker))
     }
 
-    /// Whether anything is due for a host that may call the program (`calls`) or may not, as
-    /// [`Self::next_due_where`] would hand it out: a wake, or with `calls` a close or a drained.
-    pub(crate) fn has_due_where(&self, calls: bool) -> bool {
-        self.owed.wakes != 0 || (calls && self.owes_calls())
+    /// Whether anything is due for a host that may call the program (`calls`) or may not, and may
+    /// let go of a waker (`wakes`) or may not, as [`Self::next_due_of`] would hand it out: with
+    /// `wakes` a wake, or with `calls` a close or a drained.
+    pub(crate) fn has_due_of(&self, calls: bool, wakes: bool) -> bool {
+        (wakes && self.owed.wakes != 0) || (calls && self.owes_calls())
+    }
+
+    /// Whether the table holds what a program's own thread may not let go of in a build of one
+    /// thread: a wake due, or a run retired whose keep is still to be given back.
+    pub(crate) fn owes_letting_go(&self) -> bool {
+        self.owed.wakes != 0 || self.rows.has_retired()
     }
 
     /// Whether anything is due of the links read down: the host then tells the program of them
@@ -2433,7 +2489,7 @@ impl HeldTable<'_> {
         match link.state() {
             AppLinkState::Opening => {
                 dues.mark.lower();
-                keep(&mut link.opener, waker);
+                keep(&mut link.opener, &mut link.wake_due, waker);
                 OpenProgress::Opening
             }
             AppLinkState::Open
@@ -2687,7 +2743,7 @@ impl HeldTable<'_> {
         if link.is_gone() {
             return StreamRead::End;
         }
-        keep(&mut link.reader, waker);
+        link.keep_for_input(waker);
         StreamRead::Empty
     }
 
@@ -2863,7 +2919,7 @@ impl HeldTable<'_> {
             return true;
         }
         if input {
-            keep(&mut link.reader, waker);
+            link.keep_for_input(waker);
         }
         if room {
             link.keep_for_room(waker);
@@ -2916,7 +2972,7 @@ impl HeldTable<'_> {
                 return DatagramRead::End;
             }
             dues.mark.lower();
-            keep(&mut link.reader, waker);
+            link.keep_for_input(waker);
             return DatagramRead::Empty;
         }
         let mut head = [0u8; RECORD_HEAD];
@@ -2952,7 +3008,7 @@ impl HeldTable<'_> {
                 return AcceptRead::End;
             }
             dues.mark.lower();
-            keep(&mut link.reader, waker);
+            link.keep_for_input(waker);
             return AcceptRead::Empty;
         }
         if listener == 0 {
@@ -2987,7 +3043,7 @@ impl HeldTable<'_> {
                 return AcceptRead::End;
             }
             mark.lower();
-            keep(&mut own.link.reader, waker);
+            own.link.keep_for_input(waker);
             return AcceptRead::Empty;
         };
         row.link.accepted_by = 0;
@@ -3027,11 +3083,11 @@ impl HeldTable<'_> {
         }
         match link.state() {
             AppLinkState::Opening => {
-                keep(&mut link.opener, waker);
+                keep(&mut link.opener, &mut link.wake_due, waker);
                 SendGate::Opening
             }
             AppLinkState::Blocked => {
-                keep(&mut link.writer, waker);
+                keep(&mut link.writer, &mut link.wake_due, waker);
                 SendGate::Blocked
             }
             AppLinkState::Closing
@@ -3046,7 +3102,7 @@ impl HeldTable<'_> {
                 link.writable_since_send = false;
                 // Kept now, so a writable that comes while the program's answer is on its way
                 // wakes this writer.
-                keep(&mut link.writer, waker);
+                keep(&mut link.writer, &mut link.wake_due, waker);
                 SendGate::Go(SendTicket { handle })
             }
         }
@@ -3105,7 +3161,7 @@ impl HeldTable<'_> {
         let Some((link, mut dues)) = self.link_owed(handle) else {
             return Effects::default();
         };
-        link.released = true;
+        let let_go = !core::mem::replace(&mut link.released, true);
         // A link the session lets go is no longer the listener's to hand out, and owes the
         // program no drained: the program's next call on it is refused, and a drained told after
         // its close would name a link the program has let go.
@@ -3115,6 +3171,12 @@ impl HeldTable<'_> {
         }
         link.refused_full = false;
         let mut effects = link.drive(&mut dues, AppLinkEvent::SessionClose);
+        if WAKES_IN_PLACE && let_go {
+            // Once: no wait is made on a link the session let go, so none is kept after.
+            let kept = link.wake_due.count();
+            dues.owed.wakes = dues.owed.wakes.saturating_add(kept);
+            effects.absorb(Effects { due: kept != 0 });
+        }
         if was_waiting {
             self.accepted_waiting = self.accepted_waiting.saturating_sub(1);
         }

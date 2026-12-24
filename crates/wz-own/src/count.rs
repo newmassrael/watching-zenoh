@@ -24,6 +24,13 @@ pub struct DynCount {
     last: unsafe fn(NonNull<DynCount>),
 }
 
+/// Whether every take and give back of a count comes from one thread at a time, and is a read and a
+/// write apart: a build of one thread (`one-thread`) in which no thread of the program's lets go of
+/// a count beside the library's calls (`threads-let-go` off). A holder that thread reaches reads
+/// this to leave its count for the library's next call.
+pub const ONE_THREAD_LETS_GO: bool =
+    cfg!(all(feature = "one-thread", not(feature = "threads-let-go")));
+
 impl DynCount {
     /// A count of one holder, whose last release runs `last` on the count's own place.
     #[cfg(not(all(test, loom)))]
@@ -54,6 +61,13 @@ impl DynCount {
     /// carry the exchange and its bound.
     #[inline(never)]
     pub(crate) fn retain(&self) {
+        if ONE_THREAD_LETS_GO {
+            let held = self.count.load(Ordering::Relaxed);
+            if held <= MOST_HOLDERS {
+                self.count.store(held.saturating_add(1), Ordering::Relaxed);
+            }
+            return;
+        }
         let before = self.count.fetch_add(1, Ordering::Relaxed);
         if before > MOST_HOLDERS {
             self.count.fetch_sub(1, Ordering::Relaxed);
@@ -75,6 +89,10 @@ impl DynCount {
             } else {
                 held.saturating_add(1)
             };
+            if ONE_THREAD_LETS_GO {
+                self.count.store(next, Ordering::Relaxed);
+                return true;
+            }
             // Acquire: what the holders wrote before their releases is read by this one.
             match self
                 .count
@@ -101,11 +119,20 @@ impl DynCount {
         // SAFETY: the caller holds a count, so the place is live.
         let kept = unsafe { this.as_ref() };
         // Release orders this holder's use before what the last runs; the last's Acquire fence
-        // orders every other holder's.
-        match kept.count.fetch_sub(1, Ordering::Release) {
+        // orders every other holder's. One thread at a time has no other holder's to order.
+        let before = if ONE_THREAD_LETS_GO {
+            let held = kept.count.load(Ordering::Relaxed);
+            kept.count.store(held.wrapping_sub(1), Ordering::Relaxed);
+            held
+        } else {
+            kept.count.fetch_sub(1, Ordering::Release)
+        };
+        match before {
             0 => crate::fatal::trap(),
             1 => {
-                fence(Ordering::Acquire);
+                if !ONE_THREAD_LETS_GO {
+                    fence(Ordering::Acquire);
+                }
                 let last = kept.last;
                 // SAFETY: no holder is left, so `last` is the one user of the place.
                 unsafe { last(this) }

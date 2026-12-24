@@ -1916,11 +1916,14 @@ zenoh-session-rules = [
 multi-thread = ["wz-capi-coop?/threads", "wz-node-time?/threads"]
 # `single-thread`: the single-threaded arm, stated. A library of it is entered by one thread at a
 # time and starts no thread, as zenoh-pico's single-threaded build is, so the host's locks it is
-# built over (`wz-host-sync`, beside `os-host`) are flags and their notifications nothing, and a
-# thread the library would start is refused (`wz-host-sync`'s `one-thread`). A build with neither
-# this nor `multi-thread` is the single-threaded arm over the host's locks as they are. It is
-# refused beside `multi-thread` (`src/lib.rs`). In a Zephyr image it changes nothing: the locks there are the kernel's.
-single-thread = ["wz-host-sync?/one-thread"]
+# built over (`wz-host-sync`) are flags and their notifications nothing, a thread the library would
+# start is refused (`wz-host-sync`'s `one-thread`), and a count of a value's holders is read and
+# written apart (`wz-own`'s). The one exception is the program's own calls into the transport it
+# supplies (`app-transport`), which any of its threads may make at any moment. A configuration
+# that leaves `multi-thread` out turns this on (`deploy/wz-config.toml`, `off_features`); a build
+# with neither is the single-threaded arm over the host's locks as they are. It is refused beside
+# `multi-thread` (`src/lib.rs`). In a Zephyr image the locks are the kernel's either way.
+single-thread = ["wz-own/one-thread", "wz-platform/one-thread"]
 # `model`: the model checker of the host's threads (`wz-host-sync`'s `model`). A test's sessions,
 # their read tasks and every lock, wait and clock of theirs run under it one schedule after another,
 # and a deadlock among them fails the test instead of hanging it (`tests/model_sessions.rs`). A

@@ -21,7 +21,7 @@ use crate::lent::Lent;
 use wz_capi_coop::arena::ArenaMemory;
 #[cfg(feature = "commit-rows")]
 use wz_heap::late_commit::CommitDoor;
-use wz_platform::sync::Lock;
+use wz_platform::sync::ThreadsLock;
 
 use crate::ffi::guarded;
 use crate::result::{ZResult, Z_EINVAL, Z_OK};
@@ -187,7 +187,9 @@ impl Provided {
 /// One area's memory: what the program provided for it, or the library's own.
 pub(crate) struct Area {
     own: &'static dyn ArenaMemory,
-    held: Lock<Held>,
+    /// Kept from threads in a build of one thread too, as the process's pools are: a program's
+    /// thread that lets go of the last count of a session gives its block back here.
+    held: ThreadsLock<Held>,
 }
 
 /// What an area holds.
@@ -202,7 +204,7 @@ impl Area {
     pub(crate) const fn over(own: &'static dyn ArenaMemory) -> Self {
         Self {
             own,
-            held: Lock::new(Held {
+            held: ThreadsLock::new(Held {
                 provided: None,
                 blocks: 0,
             }),

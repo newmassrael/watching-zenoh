@@ -653,6 +653,11 @@ impl Rows {
         }
     }
 
+    /// Whether a run is retired and not yet taken.
+    pub(super) fn has_retired(&self) -> bool {
+        self.retired.is_some()
+    }
+
     /// How many runs the table lists as retired and not yet taken.
     #[cfg(test)]
     pub(super) fn retired_runs(&self) -> usize {
