@@ -3482,7 +3482,7 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     #[cfg(not(wz_on_use))]
     plan.lay_entropy(64);
     #[cfg(all(wz_leaders, not(wz_on_use)))]
-    plan.lay_claims(64);
+    plan.lay_claims(plan.face_sets(), 64);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(64);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -4884,8 +4884,8 @@ fn the_face_table_is_lent_the_engines_place_for_each_place() {
 }
 
 /// What an open writes of the session's rows lies apart from what it does not: the directory of the
-/// peers' pools and their heads in the arena's head, and in the body the ABI's places, then the
-/// faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session of many faces lays its links'
+/// peers' pools and their heads in the arena's head, and in the body the ABI's places of the session's
+/// own, the faces' claims and the links' admission rows, then the faces' rows, ahead of the pools' rows. In a build whose pools lie beside one another a session of many faces lays its links'
 /// receive buffers right past them, and one that dials alone right past its face's row. Turned red by a
 /// plan that lays the pools' rows out in the head, the first face's row past rows the limits size, or a buffer the pools' first slots do not meet.
 #[cfg(wz_face_spans)]
@@ -4909,10 +4909,11 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             .position(|name| matches!(name, ArenaPart::FaceRows))
             .expect("CONTROL: the plan lays the faces' rows out");
         assert!(
-            body[..faces]
-                .iter()
-                .all(|name| matches!(name, ArenaPart::AbiPlaces(_))),
-            "only the ABI's places lie ahead of the faces' rows"
+            body[..faces].iter().all(|name| match name {
+                ArenaPart::AbiPlaces(per) => per.with_the_open(),
+                name => matches!(name, ArenaPart::FaceClaims | ArenaPart::LinkAdmissionRows),
+            }),
+            "only what the open and the first link write lies ahead of the faces' rows"
         );
         let session = plan.session();
         let (rows, _) = session.face_rows_at();
@@ -4951,6 +4952,27 @@ fn the_rows_an_open_writes_lie_ahead_of_those_it_does_not() {
             #[cfg(not(wz_links_lent))]
             let _ = (past, of_pools, of_faces);
         }
+    }
+}
+
+/// The open of a session that dials places its link's two buffers by how far into its block its
+/// arena starts, so a handshake each way writes one page of the block. Turned red by an open that
+/// places none, or that places them by another start than its arena's.
+#[cfg(all(feature = "host-pages", wz_links_lent))]
+#[test]
+fn a_dialling_sessions_buffers_start_on_one_page_of_its_block() {
+    use crate::arena::LINK_HANDSHAKE_BYTES;
+    const PAGE: usize = wz_host_sync::pages::ALIGN;
+    let arena_at = SimEngine::open_holds(0, 0).arena_at;
+    for dials in [1, 2] {
+        let plan = sim_plan(&dialer_client(dials)).expect("lays an arena out");
+        let (rx, tx) = plan.link_buffers_at();
+        let last = arena_at + tx + LINK_HANDSHAKE_BYTES - 1;
+        assert!(
+            tx - rx + LINK_HANDSHAKE_BYTES <= PAGE,
+            "CONTROL: a page holds the two fronts"
+        );
+        assert_eq!((arena_at + rx) / PAGE, last / PAGE, "{dials} endpoints");
     }
 }
 

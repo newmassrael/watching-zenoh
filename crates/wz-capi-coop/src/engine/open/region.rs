@@ -200,6 +200,10 @@ pub(in crate::engine) fn lend_session<
     // over: taken first, so a heap that refuses what they keep takes nothing more of the open.
     #[cfg(not(feature = "app-transport"))]
     let waits = session_waits(links, handles)?;
+    #[cfg(all(feature = "host-pages", wz_face_spans))]
+    const {
+        Session::<L, C, Abi>::OPEN_ROWS_HELD
+    };
     // SAFETY: the arena was reserved by `plan` (`reserved`), whose offsets each table below is
     // made at, once, and nothing is lent of it but through these tables.
     let laid = unsafe { arena.laid(plan.head_bytes()) };
@@ -250,7 +254,11 @@ pub(in crate::engine) fn lend_session<
     });
     let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::laid(
         &laid,
-        Session::<L, C, Abi>::ABI_PLACES_AT,
+        wz_capi_port::PlacesAt {
+            record: Session::<L, C, Abi>::ABI_PLACES_AT.record,
+            opened: Session::<L, C, Abi>::ABI_PLACES_AT.cells,
+            kept: plan.places().kept_places_at(),
+        },
         &crate::arena::of_limits!(crate::arena::abi_rows, limits)?,
     );
     #[cfg(feature = "lookup-walk")]

@@ -10985,6 +10985,10 @@ pub(crate) struct OpenHolds {
     pub(crate) rooms: usize,
     /// The rows of the ABI's own places ([`AbiPlaces::ROWS`]).
     pub(crate) places: &'static [PlaceRow],
+    /// How far into the session's block its arena starts, past the state and the engine
+    /// (`crate::image::arena_at`): what the links' buffers are placed in a page by.
+    #[cfg(wz_links_lent)]
+    pub(crate) arena_at: usize,
     /// The place of the sockets of the session's lookup, where its dial role's walk looks its node
     /// up (`DialFrom::LookedUp`): the config's own where the open lays its plan out from it, the
     /// ABI's held one where a region's shape looks up, laid after the ABI's places; none for a
@@ -11107,12 +11111,18 @@ fn takeover_answer(policy: &SessionPolicy) -> Option<wz_session_core::link_admis
     wz_session_core::link_admission::takeover(policy.link_takeover())
 }
 
+/// The most bytes of rows the open of a session that dials writes ahead of its face's row, its
+/// runtime's span apart, which the build's own limits size: their share of the three pages all an
+/// open writes of its block is to lie in (docs/size/steps/tables-at-open.md, section 6.8).
+#[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
+const OPEN_ROWS_MOST: usize = 2600;
+
 /// Lay out on `plan`, a plan of no rows, the arena of a session of `shape` under `limits` whose
 /// engine holds `holds`: the records of the transport's tables, the faces' rooms, the span of its
-/// runtime and the ABI's places first,
+/// runtime and the ABI's places the open writes first,
 /// each sized by the engine's types alone, so where they lie is a constant of the engine
-/// (`Session::RUNTIME_AT`) and no word of the plan; then the faces' rows and the rows the limits
-/// size ([`ArenaPlan::lay_out`]), the cells `holds.cells` sizes for each link and the places of the
+/// (`Session::RUNTIME_AT`) and no word of the plan; then the claims, the admission's rows and the
+/// faces' rows, the rows the limits size ([`ArenaPlan::lay_out`]), the ABI's other places, the cells `holds.cells` sizes for each link and the places of the
 /// session's planes: the one plan an open reserves by. Laid out where the plan lies, which
 /// `lend_session` reads in its own frame: a plan handed back by value would be moved again, twice,
 /// by the open that reads it. A `const fn`, so a region laid out when the build is compiled holds
@@ -11144,16 +11154,25 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     ) {
         return Err(refused);
     }
-    // The faces' rows are the body's first past the ABI's places: the open writes the first face's
-    // row, which then lies beside the head's written rows.
-    #[cfg(wz_face_spans)]
-    {
+    #[cfg(any(wz_face_spans, all(wz_leaders, not(wz_on_use))))]
+    let sets = {
         let Some(faces) = shape.faces() else {
             return Err(ArenaRefused::TooLarge);
         };
-        let sets = crate::arena::FacePeers::sets_of(faces, shape.dial_role());
-        plan.lay_face_rows(sets, holds.face_row);
+        crate::arena::FacePeers::sets_of(faces, shape.dial_role())
+    };
+    // The body starts with the rows the open and the first link write, so that they lie beside the
+    // head's: the ABI's places of the session's own, the faces' claims, the admission's rows and
+    // then the faces' rows, whose first the open writes. More links than are counted are the
+    // walk's below to refuse.
+    #[cfg(all(wz_leaders, not(wz_on_use)))]
+    plan.lay_claims(sets, holds.claim);
+    #[cfg(all(feature = "link-admission", not(wz_on_use)))]
+    if let Some(links) = shape.links() {
+        plan.lay_admission_rows(links);
     }
+    #[cfg(wz_face_spans)]
+    plan.lay_face_rows(sets, holds.face_row);
     // The entity rows were judged by `abi_rows` above, which refused the open on them first.
     #[cfg(not(wz_on_use))]
     let laid = plan.lay_out_judged(shape, limits, None);
@@ -11162,6 +11181,8 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     if let Err(refused) = laid {
         return Err(refused);
     }
+    #[cfg(not(wz_on_use))]
+    plan.lay_kept_places(holds.places, &kinds);
     #[cfg(not(wz_on_use))]
     plan.lay_cells(holds.cells, holds.links_in_place);
     #[cfg(feature = "lookup-walk")]
@@ -11176,10 +11197,6 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_admission(holds.admission);
     #[cfg(not(wz_on_use))]
     plan.lay_entropy(holds.entropy);
-    // The claims of a session whose tables take their memory on use lie in an allocation of their
-    // own.
-    #[cfg(all(wz_leaders, not(wz_on_use)))]
-    plan.lay_claims(holds.claim);
     #[cfg(all(feature = "group", not(wz_on_use)))]
     plan.lay_group_rows(holds.group_row);
     #[cfg(all(feature = "listen", not(wz_on_use)))]
@@ -11190,6 +11207,9 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     // takes the arena's end off (`ArenaPlan::reserved_over`), and every row before it stands.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
     plan.lay_program_queues(holds.program_queues);
+    // The head is whole, so what lies past it is placed by its length.
+    #[cfg(wz_links_lent)]
+    plan.place_link_buffers(holds.arena_at);
     // Each hold keeps its refusal in the plan, the first one kept, so the plan is asked once,
     // after them all, and answers what the first refused hold would have.
     plan.settled()
@@ -14717,15 +14737,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     pub(crate) const RUNTIME_AT: wz_session_core::bounded::At =
         crate::arena::ROOMS_AT.past(link_rooms_bytes::<L>());
 
-    /// Where every plan of this engine lays the ABI's places out: their records past the
-    /// runtime's span, their links and places first in the body, which no row before them
-    /// reaches.
+    /// Where every plan of this engine lays out the ABI's records, past the runtime's span, and
+    /// the links and the places of those tables the open writes, first in the body, which no row
+    /// before them reaches. The others' lie where the plan says (`PlaceRows::kept_places_at`).
     #[cfg(not(wz_on_use))]
     pub(crate) const ABI_PLACES_AT: wz_session_core::bounded::CellsAt =
         wz_session_core::bounded::CellsAt {
             record: Self::RUNTIME_AT.past(Self::RUNTIME_BYTES),
             cells: wz_session_core::bounded::At::BODY,
         };
+
+    /// Holds the rows the open of a session that dials one endpoint writes ahead of its face's row to
+    /// [`OPEN_ROWS_MOST`], where the block's pages are the system's: read off the layout as the open
+    /// lays it out, so a row that passes them fails the build. A build whose limits admit no such
+    /// session opens none.
+    #[cfg(all(feature = "host-pages", wz_face_spans, not(wz_on_use)))]
+    pub(crate) const OPEN_ROWS_HELD: () = {
+        let shape = crate::arena::PlanShape::dial_only(
+            1,
+            1,
+            &wz_session_core::policy::SessionPolicy::defaults(),
+        );
+        let holds = Self::open_holds(0, Self::RUNTIME_BYTES);
+        let mut plan = ArenaPlan::vacant();
+        if lay_out_open(&mut plan, &holds, shape, &SessionLimits::BUILD).is_ok() {
+            let rows = plan
+                .bytes_before_faces()
+                .saturating_sub(Self::RUNTIME_BYTES);
+            assert!(
+                rows <= OPEN_ROWS_MOST,
+                "the rows an open writes ahead of its face's row pass their share of its pages"
+            );
+        }
+    };
 
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): the
     /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the
@@ -14745,6 +14789,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(wz_on_use))]
             rooms: link_rooms_bytes::<L>(),
             places: Self::PLACE_ROWS,
+            #[cfg(wz_links_lent)]
+            arena_at: crate::image::arena_at::<StateLayout<FaceRec<C, L, Abi>, Abi>, Self>(),
             #[cfg(not(wz_on_use))]
             runtime,
             #[cfg(all(feature = "link-admission", not(wz_on_use)))]
