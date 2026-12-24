@@ -243,17 +243,48 @@ impl<'r, D> ValuePlace<'r, D> {
     /// `value` written whole at the place.
     #[inline(always)]
     pub fn write(self, value: D) -> ValueWritten<'r, D> {
-        ValueWritten(self.0.write(value))
+        ValueWritten::at(self.0.write(value))
+    }
+
+    /// The value `write` writes at the place part by part (`write_fields!`), where a value of it
+    /// would lie in the frame of its making and be moved here from there.
+    ///
+    /// # Safety
+    /// `write` writes a whole valid `D` at the pointer it is given, which is aligned for `D` and
+    /// valid for writes of one.
+    #[inline(always)]
+    pub unsafe fn write_with(self, write: impl FnOnce(*mut D)) -> ValueWritten<'r, D> {
+        write(self.0.as_mut_ptr());
+        // SAFETY: the caller's contract: `write` wrote it whole.
+        ValueWritten::at(unsafe { self.0.assume_init_mut() })
     }
 }
 
 /// A value written at its place ([`ValuePlace::write`]), owned by this one until the making it
 /// is part of is whole ([`Self::keep`]): a making refused after it was written drops it where it
 /// lies, so no place is left holding half of what was made.
+///
+/// Its place may be a part of a larger one its making writes whole through that one's own pointer
+/// (a link's parameters in its kernel) while this one is an argument of the making. So it holds an
+/// address and no reference: a reference an argument holds is the only way to its value until the
+/// call returns, whether the call still uses it or not.
 #[must_use = "dropped, it drops the value at its place: `keep` it, or hold it until the making is whole"]
-pub struct ValueWritten<'r, D>(&'r mut D);
+pub struct ValueWritten<'r, D> {
+    // Named, so no part of the value a holder reads through it is hidden behind one of its own.
+    at: NonNull<D>,
+    _lent: PhantomData<&'r mut D>,
+}
 
-impl<D> ValueWritten<'_, D> {
+impl<'r, D> ValueWritten<'r, D> {
+    /// The owner of the value written at `value`.
+    #[inline(always)]
+    fn at(value: &'r mut D) -> Self {
+        Self {
+            at: NonNull::from(value),
+            _lent: PhantomData,
+        }
+    }
+
     /// The making is whole: the value stays at its place, its owner's to drop.
     #[inline(always)]
     pub fn keep(self) {
@@ -263,7 +294,7 @@ impl<D> ValueWritten<'_, D> {
     /// Where the value lies.
     #[inline(always)]
     pub fn lies_at(&self) -> NonNull<D> {
-        NonNull::from(&*self.0)
+        self.at
     }
 }
 
@@ -272,14 +303,17 @@ impl<D> Deref for ValueWritten<'_, D> {
 
     #[inline(always)]
     fn deref(&self) -> &D {
-        self.0
+        // SAFETY: the value was written whole at its place (`ValuePlace::write`), lent for the
+        // lifetime this one carries, and nothing else reaches it while this one is used.
+        unsafe { self.at.as_ref() }
     }
 }
 
 impl<D> core::ops::DerefMut for ValueWritten<'_, D> {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut D {
-        self.0
+        // SAFETY: as `deref`, and `self` is borrowed for the change.
+        unsafe { self.at.as_mut() }
     }
 }
 
@@ -287,7 +321,7 @@ impl<D> Drop for ValueWritten<'_, D> {
     fn drop(&mut self) {
         // SAFETY: the value was written whole at its place (`ValuePlace::write`) and is owned by
         // this one alone, which nothing reads after this.
-        unsafe { core::ptr::drop_in_place::<D>(&mut *self.0) }
+        unsafe { core::ptr::drop_in_place::<D>(self.at.as_ptr()) }
     }
 }
 
@@ -554,5 +588,51 @@ mod tests {
         // SAFETY: the kept value is whole at the place, and this is its one drop.
         unsafe { place.assume_init_drop() };
         assert_eq!(dropped.get(), 2, "the owner's drop is the kept value's one");
+    }
+
+    /// A value written at its place part by part is owned there as one written whole is: read where
+    /// it lies, and dropped once with a refused making. Turned red by a value written in parts that
+    /// its owner does not drop, or one read from another place.
+    #[test]
+    fn a_value_written_in_parts_is_owned_at_its_place() {
+        let dropped = Cell::new(0);
+        let mut place = core::mem::MaybeUninit::uninit();
+        let lies_at = place.as_ptr();
+        // SAFETY: the closure writes both fields of the value at the pointer it is given.
+        let written = unsafe {
+            ValuePlace::new(&mut place).write_with(|at: *mut Counted<'_>| {
+                core::ptr::addr_of_mut!((*at).0).write(&dropped);
+                core::ptr::addr_of_mut!((*at).1).write(7);
+            })
+        };
+        assert_eq!(written.1, 7);
+        assert!(core::ptr::eq(written.lies_at().as_ptr(), lies_at));
+        assert_eq!(dropped.get(), 0, "CONTROL: held");
+        drop(written);
+        assert_eq!(dropped.get(), 1);
+    }
+
+    /// A value written in its place in a larger one is read through the larger one's own pointer
+    /// inside the call that takes it as an argument, as a kernel is made around its parameters.
+    /// Red only under Miri, by a `ValueWritten` that holds a reference: the call's argument is then
+    /// the one way to the value until it returns.
+    #[test]
+    fn a_value_written_is_read_through_its_whole_by_the_call_that_takes_it() {
+        fn made_around(whole: *mut (u32, u32), mut part: ValueWritten<'_, u32>) -> (u32, u32) {
+            *part += 1;
+            part.keep();
+            // SAFETY: `whole` is the caller's value, its second part written, and the first is
+            // written here before the whole is read.
+            unsafe {
+                core::ptr::addr_of_mut!((*whole).0).write(core::ptr::addr_of!((*whole).1).read());
+                whole.read()
+            }
+        }
+        let mut whole = core::mem::MaybeUninit::<(u32, u32)>::uninit();
+        let at = whole.as_mut_ptr();
+        // SAFETY: the second part's place, a local's, which holds nothing and outlives the call.
+        let place =
+            unsafe { &mut *core::ptr::addr_of_mut!((*at).1).cast::<core::mem::MaybeUninit<u32>>() };
+        assert_eq!(made_around(at, ValuePlace::new(place).write(6)), (7, 7));
     }
 }

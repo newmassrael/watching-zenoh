@@ -44,10 +44,10 @@ use super::port::{
     Z_SAMPLE_KIND_DELETE,
 };
 use super::{
-    behind, clear_refusal, guarded, locked, node_of, read_in, utf8_arg, write_defaults,
-    write_refusal, z_owned_string_t, zid_of, Binding, SizedIn, State,
+    behind, clear_refusal, guarded, locked, node_of, read_in, utf8_arg, write_refusal,
+    z_owned_string_t, zid_of, Binding, SizedIn, State,
 };
-use crate::option_defaults::Defaults;
+use crate::option_defaults::{defaults, Defaults};
 
 /// How an endpoint is bound to its session, sized by the program: 16 bytes on every target, with
 /// no padding.
@@ -87,16 +87,8 @@ unsafe impl SizedIn for zext_transfer_binding_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-static BINDING_DEFAULTS: Defaults = Defaults::sized::<zext_transfer_binding_options_t>(&[]);
-
-/// Fill in the default binding options: the host's monotonic clock.
-///
-/// # Safety
-/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
-pub(super) unsafe fn options_default(this_: *mut zext_transfer_binding_options_t) {
-    // SAFETY: the caller's.
-    unsafe { write_defaults(this_.cast(), &BINDING_DEFAULTS) };
-}
+/// The defaults [`super::zext_transfer_binding_options_default`] writes.
+pub(super) const BINDING_DEFAULTS: Defaults = defaults!(sized zext_transfer_binding_options_t);
 
 /// The times a bound endpoint keeps, in milliseconds from its clock's origin.
 struct Times {

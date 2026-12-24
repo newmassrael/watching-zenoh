@@ -1,0 +1,16 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"E7 adminspace-to-pico-zget :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_adminspace_to_pico_zget::wz_router_adminspace_decoded_by_pico_z_get" = ""
+"E7 liveliness-history-pico :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_liveliness_history_pico_interop::wz_router_hat_replays_a_pico_token_to_a_history_subscriber" = ""
+"E7 liveliness-history-pico :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_liveliness_history_pico_interop::wz_router_hat_without_history_replays_nothing" = ""
+"E7 mesh :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_mesh::wz_router_hat_converges_with_a_peer" = ""
+"E7 mesh :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_mesh::wz_router_hat_federates_a_query_across_two_routers" = ""
+"E7 mesh :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_mesh::wz_router_hat_federates_data_across_two_routers" = ""
+"E7 mesh :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_mesh::wz_router_hat_non_master_defers_a_client_double_delivery" = ""
+"E7 mesh :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_mesh::wz_router_hat_region_peers_exchange_data_directly" = ""
+"E7 mesh :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_mesh::wz_router_hat_routes_a_client_query_to_a_client_queryable" = ""
+"E7 mesh :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_mesh::wz_router_hat_shares_a_router_across_both_meshes" = ""
+"E7 mesh :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_mesh::wz_router_hat_two_routers_converge" = ""

@@ -338,23 +338,6 @@ jobs:
           restore-keys: |
             lane-verdicts-
 
-      # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
-      # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
-      # tree or code is never read. On a miss the plan makes it; only main's own runs keep it.
-      - name: Name the table of this commit's lanes
-        id: table
-        run: |
-          key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" || key=""
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the table of this commit's lanes
-        id: table-restore
-        if: ${{ steps.table.outputs.key != '' }}
-        uses: actions/cache/restore@v4
-        with:
-          path: lane-table
-          key: lane-table-${{ steps.table.outputs.key }}
-
       - name: Plan the run against the manifest
         id: plan
         env:
@@ -368,7 +351,7 @@ jobs:
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow ci.yml --out lane-verdicts-plan \
-            --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
+            --rev "$WZ_JUDGED_SHA" \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --apply ${{ github.event_name == 'workflow_dispatch' && inputs.night && !inputs.change && '--audit' || '' }} || rc=$?
           if [ "$rc" != 0 ]; then
@@ -383,13 +366,6 @@ jobs:
                 context: {event: $event, inputs: ($inputs // {})}, failed: $failed, jobs: null, units: []}' \
               > lane-verdicts-plan/lane-plan.json
           fi
-
-      - name: Keep the table of this commit's lanes
-        if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
-        uses: actions/cache/save@v4
-        with:
-          path: lane-table
-          key: lane-table-${{ steps.table.outputs.key }}
 
       - name: Keep the plan for the record
         if: ${{ !cancelled() }}
@@ -2505,8 +2481,9 @@ jobs:
   # the control) and the single-threaded 2.5. A scenario starts only where the deadline leaves the
   # longest its plays can take, 930 s for the client test and the scripts that run it, so the run
   # plays the longest first (pico_upstream_programs.py `Runner.by_need`) and needs its scenarios'
-  # time and one short reservation: 30.4 min multi-threaded with the router restored (35.1 when it
-  # builds), 9 single-threaded, whose API tests reserve 430 s each. The programs steps' own 34 and
+  # time and one short reservation. The multi-threaded scenarios' own time was 30.4 min on push run
+  # 51443580156, longer than one play at a time has before the deadline, so they are built once and
+  # played in two parts at once (`parts`); the single-threaded take 9, their API tests reserving 430 s each. The programs steps' own 34 and
   # 11 keep the job inside the push's 60 (PUSH TIME) whatever a scenario does. No size is read here:
   # those are `package-windows`' own steps, every night.
   pico-dll-windows:
@@ -2596,6 +2573,7 @@ jobs:
           package: ${{ steps.package-mt.outputs.directory }}
           control: "false"
           minutes: "34"
+          parts: "2"
           save: ${{ !inputs.sha }}
 
       - name: zenoh-pico's single-threaded programs on the single-threaded DLL, without the control
@@ -7530,6 +7508,7 @@ jobs:
       actions: read
       checks: read
       contents: read
+      statuses: read
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash
@@ -7595,6 +7574,16 @@ jobs:
               echo "nightly-verdict: the jobs $wf run $id meant to run could not be read (exit $unread)" \
                 | tee -a "$GITHUB_STEP_SUMMARY"
             fi
+            # A test its record holds and the night's legs list no more is a red no job of the night
+            # shows: the reading of its logs says it on the commit (test_sets.py --gather, which
+            # lane-verdicts.yml runs when the night ends), with the night's run as its target.
+            lost="$(RUN="/actions/runs/$id" gh api "repos/$REPO/commits/$sha/statuses?per_page=100" \
+              --jq '[.[] | select((.context | startswith("tests kept (")) and (.target_url | endswith(env.RUN)))][0] | select(. != null and .state == "failure") | .description')"
+            if [ -n "$lost" ]; then
+              line="nightly red: $lost, $wf run $id (${sha:0:10}); its lane-verdicts.yml reading names them"
+              echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=nightly red::$line"
+            fi
             unjudged=0
             while IFS= read -r line; do
               case "$line" in
@@ -7607,7 +7596,7 @@ jobs:
               esac
             done < "$RUNNER_TEMP/nightly-unjudged.txt"
             if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
-              if [ "$unjudged" = 0 ] && [ "$unread" -le 1 ]; then
+              if [ "$unjudged" = 0 ] && [ "$unread" -le 1 ] && [ -z "$lost" ]; then
                 echo "nightly-verdict: $wf run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
               fi
               continue

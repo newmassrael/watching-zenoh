@@ -1,16 +1,23 @@
 title = "the engine's fields the open leaves zero, gathered at its end"
 design = "docs/size/steps/listener-face-at-open.md"
-section = "8.13"
+section = "8.15"
 status = "not-started"
 families = ["open-close"]
 cases = ["*"]
-owner = "alloc-open-1223"
-# Proposed, not taken up: "not-started" is the register's word for it, and the owner decides.
+owner = "ao-tail-1224"
+# Built by AO on the open's lane's landed tip, its rows laid by that lane's one body, and read by
+# that lane before it is submitted.
 # The engine lies on pages 8 to 13 of a session's block (release, the twin's features and limits):
 # 26,536 B, of which the open writes 1,293 that are not zero. The plans (6,512 B), what was
-# published (3,320), the answers owed (2,224) and the prepared puts (8,472) lie among the rest.
-# Laid at the engine's end and left as the block's zeros, they are written as they are used.
-# Estimated, not measured: 6 pages to 2 or 3, 12 to 16 KiB a session, dialling and listening.
+# published (3,320), the answers owed (2,224) and the periodic jobs (1,176) lie among the fields,
+# each written at the open with zeros or empty marks over the block's zeros; the memory report's
+# 672 B are a copy of the plan. Their heads stay, their rows go behind, the copy goes.
+# Estimated, not measured: 6 pages to 2 at the open (3 if the release fields fall otherwise), 12 to
+# 16 KiB a session, dialling and listening; a session that declares takes 1 or 2 of them back.
+# Completion: the head the open writes lies in its share of the run, held by an assertion of the
+# build. The share is 4,200 B and the fields come to about 4,340 (section 8.16), so ended_by and the
+# owners' rows leave it too. The nodes that wait for an answer joined the engine since the design:
+# their 32 rows, written at the open, go behind as well.
 estimate = [-128, 128]
-deletes = ["the plans, what was published, the answers owed and the prepared puts amid the engine's written fields"]
+deletes = ["the plans' slots made at the open and again as they are taken", "the rows of the nodes that wait for an answer, written at the open", "the empty heads of the replies held", "the periodic jobs' rows inline in the state", "the memory report's copy of the plan's rows"]
 after = ["AO-block-rows"]

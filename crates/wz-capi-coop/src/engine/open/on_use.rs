@@ -25,6 +25,7 @@ pub(in crate::engine) const fn image_block_layout<
     Abi: EngineCallbacks,
 >(
     _reserved: usize,
+    _limits: &SessionLimits,
 ) -> Option<core::alloc::Layout> {
     Some(core::alloc::Layout::new::<
         crate::image::ImageHead<StateLayout<FaceRec<C, L, Abi>, Abi>, Session<L, C, Abi>>,

@@ -133,7 +133,12 @@ struct Carried {
     recorded: Option<usize>,
     /// What the recorded transport's program was handed, by link, in order.
     handed: Vec<(zext_link_t, Handed)>,
+    /// What runs before each send of the recorded transport ([`Streams::before_each_send`]).
+    before_send: Option<BeforeSend>,
 }
+
+/// What a test runs inside a send of a transport, handed the send's bytes.
+type BeforeSend = Box<dyn FnMut(&[u8]) + Send>;
 
 impl Carried {
     /// Note that the program of `end`'s transport was handed `what` on its link, where that
@@ -182,6 +187,8 @@ pub(crate) struct Streams {
 struct Side {
     streams: Weak<Streams>,
     transport: usize,
+    /// Where the transport lies, the streams' again once its `drop` runs.
+    storage: *mut zext_transport_storage_t,
 }
 
 impl Streams {
@@ -219,9 +226,11 @@ impl Streams {
             }
             index
         };
+        let storage = Box::into_raw(Box::new(zext_transport_storage_t::new()));
         let side = Box::new(Side {
             streams: Arc::downgrade(self),
             transport: index,
+            storage,
         });
         let calls = zext_transport_t {
             struct_size: core::mem::size_of::<zext_transport_t>(),
@@ -238,14 +247,7 @@ impl Streams {
         // calls are copied; `config` is the caller's.
         unsafe {
             let owned: *mut zext_owned_transport_t = Box::into_raw(Box::new(core::mem::zeroed()));
-            assert_eq!(
-                zext_transport_new(
-                    owned,
-                    Box::leak(Box::new(zext_transport_storage_t::new())),
-                    &calls
-                ),
-                Z_OK
-            );
+            assert_eq!(zext_transport_new(owned, storage, &calls), Z_OK);
             self.carried().owned.push(owned as usize);
             assert_eq!(
                 zext_config_set_transport(z_config_loan_mut(config), zext_transport_loan(owned)),
@@ -259,6 +261,12 @@ impl Streams {
     /// ([`Self::handed`]).
     pub(crate) fn record_next(&self) {
         self.carried().record_next = true;
+    }
+
+    /// Run `act` inside each send of the recorded transport ([`Self::record_next`]), before its
+    /// bytes are carried: what another thread of the program does while the session sends.
+    pub(crate) fn before_each_send(&self, act: impl FnMut(&[u8]) + Send + 'static) {
+        self.carried().before_send = Some(Box::new(act));
     }
 
     /// What the program of the recorded transport ([`Self::record_next`]) was handed so far, by
@@ -526,6 +534,15 @@ impl Streams {
 
     /// Carry `bytes` from `from` to the other end of its stream: what the send answers.
     fn send(&self, from: End, bytes: &[u8]) -> zext_link_result_t {
+        let before = {
+            let mut carried = self.carried();
+            let recorded = carried.recorded == Some(from.transport);
+            recorded.then(|| carried.before_send.take()).flatten()
+        };
+        if let Some(mut act) = before {
+            act(bytes);
+            self.carried().before_send = Some(act);
+        }
         {
             let mut carried = self.carried();
             if carried.bare.contains(&from) {
@@ -753,7 +770,10 @@ unsafe extern "C" fn drained(context: *mut c_void, link: zext_link_t) {
 }
 
 unsafe extern "C" fn dropped(context: *mut c_void) {
-    // SAFETY: the context the streams made with `Box::into_raw`, let go of once, by the
-    // transport's last reference.
-    drop(unsafe { Box::from_raw(context.cast::<Side>()) });
+    // SAFETY: the context and the storage the streams made with `Box::into_raw`, each let go of
+    // once, by the transport's last reference, whose `drop` gives the storage back.
+    unsafe {
+        let side = Box::from_raw(context.cast::<Side>());
+        drop(Box::from_raw(side.storage));
+    }
 }

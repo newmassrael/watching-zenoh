@@ -5826,7 +5826,7 @@ pub unsafe extern "C" fn wz_dissect_live_session_table(
 /// replaces what it holds: at a cursor of 0, where the rows are the full
 /// door's in its order, and at a cursor this handle cannot answer from (past
 /// the last it handed back, or below a gone row it has let go). The members
-/// after the rows are the full door's. Session table revision 18.
+/// after the rows are the full door's. Session table revision 19.
 ///
 /// `handle` is `mut`, unlike the full door's: the handle's memory of what
 /// it has written moves with every call.
@@ -9295,7 +9295,7 @@ mod tests {
     /// third class an over-inclusive name sweep claims, and splitting it is
     /// how this workspace keeps such a literal out of the population.
     const NO_CAPS_NO_BITE: &str = "\"dropped_by_limits\":{\"frames\":0,\
-         \"stream_bytes\":0,\"skipped\":0,\"flows\":0,\"scouting\":0,\"scout_askers\":0,\
+         \"stream_bytes\":0,\"skipped\":0,\"flows\":0,\"scouting\":0,\"scout_askers\":0,\"bodies\":0,\"body_bytes\":0,\
          \"caps\":{\"frames_per_flow\":null,\"frames_total\":null,\
          \"stream_bytes_per_direction\":null,\"stream_bytes_total\":null,\
          \"chain_bytes\":65536,\
@@ -9309,7 +9309,7 @@ mod tests {
     /// `flows: 1` reads as `1 of 1024` and a reader can see which ceiling was
     /// nearest without one having to bite.
     const LIVE_TAP_ONE_FLOW_BIT: &str = "\"dropped_by_limits\":{\"frames\":0,\
-         \"stream_bytes\":0,\"skipped\":0,\"flows\":1,\"scouting\":0,\"scout_askers\":0,\
+         \"stream_bytes\":0,\"skipped\":0,\"flows\":1,\"scouting\":0,\"scout_askers\":0,\"bodies\":0,\"body_bytes\":0,\
          \"caps\":{\"frames_per_flow\":10000,\"frames_total\":100000,\
          \"stream_bytes_per_direction\":4194304,\"stream_bytes_total\":83886080,\
          \"chain_bytes\":65536,\
@@ -9724,6 +9724,27 @@ mod tests {
         let mut out = (wire.len() as u16).to_le_bytes().to_vec();
         out.extend_from_slice(&wire);
         out
+    }
+
+    /// A `Put` of `payload` on `demo/temp` in one Frame at `sn`, length-prefixed.
+    fn framed_put(sn: u8, payload: &[u8]) -> Vec<u8> {
+        framed_frame(
+            sn,
+            &wz_codecs::lent::Push {
+                header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
+                keyexpr: literal("demo/temp"),
+                body: wz_codecs::lent::PushVariant::CodecZenohMsgPut(wz_codecs::lent::MsgPut {
+                    payload_len: Some(payload.len() as u64).into(),
+                    extensions_has_0x12: wz_codecs::msg_put::MsgPutExtensionsHas0x12::NotHas0x12 {
+                        extensions: None,
+                        payload: wz_codecs::Bytes::try_from(payload).unwrap(),
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        )
     }
 
     /// A capture in which every analysis plane has something to say: two nodes
@@ -17580,6 +17601,10 @@ mod tests {
         unsafe { wz_dissect_live_close(handle) };
         docs.push(first);
         docs.push(second);
+        // And one whose oldest bodies the byte ceiling took before it was asked.
+        let handle = handle_with_bodies_let_go();
+        docs.push(live_selection_since(handle, OF_A_BODY, 0).expect("a selector over a body"));
+        unsafe { wz_dissect_live_close(handle) };
         docs
     }
 
@@ -17814,7 +17839,30 @@ mod tests {
         let handle = replay(&capture, WZ_DISSECT_LIMITS_NONE).expect("the replay opens");
         docs.push(live_selection(handle, "zid == cbf383be").expect("an ambiguous selector"));
         unsafe { wz_dissect_live_close(handle) };
+        let handle = handle_with_bodies_let_go();
+        docs.push(live_selection(handle, OF_A_BODY).expect("a selector over a body"));
+        unsafe { wz_dissect_live_close(handle) };
         docs
+    }
+
+    /// A selector no row answers once its body is gone.
+    const OF_A_BODY: &str = "Frame.sn >= 0";
+
+    /// A handle that holds four puts of one flow and, under its byte ceiling, the
+    /// bodies of the last two.
+    fn handle_with_bodies_let_go() -> *mut live::LiveDissection {
+        let units: Vec<Vec<u8>> = (0..4).map(|sn| framed_put(sn, &[7u8; 32])).collect();
+        let handle = Box::into_raw(Box::new(live::LiveDissection::new(
+            wz_capture::DissectionLimits {
+                stream_bytes_total: Some(2 * units[0].len()),
+                ..Default::default()
+            },
+        )));
+        for (i, unit) in units.iter().enumerate() {
+            let seq = 1000 + (i * unit.len()) as u32;
+            push_live(handle, i as u64 * 1_000_000, &tcp_packet(seq, unit));
+        }
+        handle
     }
 
     /// Two spellings of zids that share their first eight digits, and two that
@@ -21633,9 +21681,10 @@ mod tests {
         use wz_session_core::json5::Json5Value as V;
         let interleaved = pcap_prefix(&interleaved_packets(), interleaved_packets().len());
         let byte_ceiling = wz_capture::DissectionLimits {
-            stream_bytes_per_direction: Some(9),
+            stream_bytes_total: Some(200),
             ..Default::default()
         };
+        let bodied = pcap_prefix(&interleaved_puts(), interleaved_puts().len());
         let frame_ceiling = wz_capture::DissectionLimits {
             frames_per_flow: Some(4),
             ..Default::default()
@@ -21653,7 +21702,7 @@ mod tests {
             .collect();
         let captures = [
             ("interleaved", interleaved.clone(), Default::default(), ""),
-            ("interleaved, bytes", interleaved.clone(), byte_ceiling, ""),
+            ("interleaved, bytes", bodied, byte_ceiling, ""),
             ("interleaved, frames", interleaved, frame_ceiling, ""),
             (
                 "exchange",
@@ -22379,7 +22428,18 @@ mod tests {
     /// ISSUED in arrival order. A single flow cannot tell a row's position in the
     /// document from its sequence number, because the two coincide.
     fn interleaved_packets() -> Vec<Vec<u8>> {
-        let keepalive = [1u8, 0, 0x04];
+        interleaved_packets_of(|_| vec![1u8, 0, 0x04])
+    }
+
+    /// [`interleaved_packets`] whose stream messages have a body a byte ceiling
+    /// can take, which a keep-alive has not.
+    fn interleaved_puts() -> Vec<Vec<u8>> {
+        interleaved_packets_of(|sn| framed_put(sn, &[7u8; 32]))
+    }
+
+    /// The interleaving, with `unit` the framing unit each stream sends in the
+    /// round it is given.
+    fn interleaved_packets_of(unit: impl Fn(u8) -> Vec<u8>) -> Vec<Vec<u8>> {
         let (init_a, init_b, init_c) = (
             framed_init(&[1, 2, 3, 4]),
             framed_init(&[5, 6, 7, 8]),
@@ -22395,16 +22455,17 @@ mod tests {
         wz_packet_fixtures::set_tcp_source_port(&mut second, 1112);
         p.push(second);
         c += init_c.len() as u32;
-        for _ in 0..4 {
-            p.push(tcp_packet(a, &keepalive));
-            a += keepalive.len() as u32;
-            let mut on_second = tcp_packet(c, &keepalive);
+        for round in 0..4 {
+            let message = unit(round);
+            p.push(tcp_packet(a, &message));
+            a += message.len() as u32;
+            let mut on_second = tcp_packet(c, &message);
             wz_packet_fixtures::set_tcp_source_port(&mut on_second, 1112);
             p.push(on_second);
-            c += keepalive.len() as u32;
+            c += message.len() as u32;
             p.push(scout_to_group([192, 168, 1, 5], 43210));
-            p.push(tcp_packet_reverse(b, &keepalive));
-            b += keepalive.len() as u32;
+            p.push(tcp_packet_reverse(b, &message));
+            b += message.len() as u32;
         }
         p
     }
@@ -23894,7 +23955,7 @@ mod tests {
             ),
             (
                 "a trim of the frames",
-                interleaved.clone(),
+                interleaved,
                 wz_capture::DissectionLimits {
                     frames_per_flow: Some(3),
                     ..Default::default()
@@ -23904,9 +23965,9 @@ mod tests {
             ),
             (
                 "a trim of the bytes",
-                interleaved,
+                pcap_prefix(&interleaved_puts(), interleaved_puts().len()),
                 wz_capture::DissectionLimits {
-                    stream_bytes_per_direction: Some(9),
+                    stream_bytes_total: Some(200),
                     ..Default::default()
                 },
                 "",
@@ -24868,16 +24929,16 @@ mod tests {
     /// witness sits on the side that can name the limit.
     #[test]
     fn the_byte_door_tells_retained_retired_and_no_source_apart() {
-        // Eight bytes per direction, which two framed KeepAlives (three bytes
-        // each) walk past on the third push.
+        // Two messages' bytes, which the third push walks past.
+        let units: Vec<Vec<u8>> = (0..4).map(|sn| framed_put(sn, &[7u8; 32])).collect();
         let limits = wz_capture::DissectionLimits {
-            stream_bytes_per_direction: Some(8),
+            stream_bytes_total: Some(2 * units[0].len()),
             ..wz_capture::DissectionLimits::default()
         };
         let handle = Box::into_raw(Box::new(live::LiveDissection::new(limits)));
-        let unit = [1u8, 0, KIND_KEEPALIVE];
-        for (i, seq) in [1000u32, 1003, 1006, 1009].into_iter().enumerate() {
-            push_live(handle, i as u64 * 1_000_000, &tcp_packet(seq, &unit));
+        for (i, unit) in units.iter().enumerate() {
+            let seq = 1000 + (i * unit.len()) as u32;
+            push_live(handle, i as u64 * 1_000_000, &tcp_packet(seq, unit));
         }
         push_live(
             handle,
@@ -24912,7 +24973,7 @@ mod tests {
         // NEWEST: still held, and still the message it says it is.
         assert_eq!(
             live_bytes(handle, stream[stream.len() - 1]),
-            Ok(vec![KIND_KEEPALIVE]),
+            Ok(units[3][2..].to_vec()),
             "the bytes handed back are not the message the record names"
         );
         // DATAGRAM: never had a byte source here, and never will.

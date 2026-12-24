@@ -175,7 +175,8 @@ no second run that would find it made.
 The environment, the working directory and mutable statics are process-wide, and libtest runs a
 binary's tests on threads of one process: a write there is read by whichever test the schedule
 puts after it. A test takes its state by value (a config, a value of its own); a test whose
-subject is the environment runs it in a child process (as `open_refuses_a_refused_clock` does).
+subject is the environment runs it in a child process (as
+`open_takes_no_clock_bound_from_the_environment` does).
 Files live in a directory the test creates and owns. The order of tests is part of the seed
 (section 5.2), so an order dependence is found and is not luck.
 
@@ -235,8 +236,8 @@ cooperative engine's simulation, `crates/wz-capi-coop/src/tests`:
   lane's key holds: the verdict stays a function of the key (class D), and each change of the
   crate tries seeds no earlier run tried. The lane prints them before the first run.
 - A run takes them from `WZ_SIM_SEEDS` (decimal or `0x` hexadecimal, between commas or white
-  space), read once per process where the world takes its seeds (`run_seeds` in
-  `sim.rs`) and handed to each test as a value. A value that does not read fails the test that
+  space), read once per process where every world takes its seeds (`run_seeds` in
+  `crates/wz-host-test-support/src/seeds.rs`) and handed to each test as a value. A value that does not read fails the test that
   asked, so a lane that named seeds never passes on the fixed ones alone.
 
 Still to come, in this order: a digest of each run's trace compared between the two runs of one
@@ -247,8 +248,23 @@ to seed yet.
 
 ### 5.3 Repeats at one digest (F4)
 
-A lane runs the candidates of 1.1 several times at one digest and feeds the receipt store, so the
-flaky standing is measured rather than guessed; quarantine (`deploy/quarantine.json`) and its
+The candidates of 1.1 run again and again at one digest, so the flaky standing is measured rather
+than guessed. The hosted nights do it, since their record (`scripts/lib/lane_verdicts.py`, the
+manifest of verdicts by key) is the one every lane is judged into:
+
+- **Who.** A unit with a red on record at any key (`suspects`). One that passes at its key now was
+  repaired or fails now and then, and only more runs at one key tell which. The set is read from
+  the record, so no list of candidates is kept by hand; a unit leaves it when its last red ages out
+  (`KEEP_DAYS`).
+- **How often.** Every night, at a key it already passed at. A unit with no red on record is drawn on
+  a share of the nights, as the audit always drew it.
+- **What is kept.** How many runs passed and failed at each key (`runs`). A key that holds both is
+  flaky whichever came last, and is never reused as a pass; its plan says how many of its runs
+  failed.
+
+One night is one more run of each candidate, so a rare failure takes as many nights as its rate
+asks for, and a landing that moves the key starts the count again. A run that was cancelled at a
+key held as a pass drops that key and its count. Quarantine (`deploy/quarantine.json`) and its
 release (60 stress runs, two green promotions) stay as RFC 0001 defines them.
 
 ### 5.4 System-layer rules (F5)

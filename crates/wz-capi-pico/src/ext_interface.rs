@@ -35,6 +35,8 @@
 //! at run time.
 
 use core::ffi::c_void;
+#[cfg(feature = "replay-cache")]
+use core::mem::align_of;
 use core::mem::size_of;
 
 use crate::abi::z_loaned_bytes_t;
@@ -49,7 +51,7 @@ use wz_session_core::limit_binding::Quota;
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 9;
+pub const ZEXT_INTERFACE_MINOR: u16 = 11;
 
 /// What `replay_reply_shape` of the session facts says.
 pub type zext_replay_shape_kind_t = u8;
@@ -413,6 +415,149 @@ pub unsafe extern "C" fn zext_interface_declare_history_queryable(
     crate::query::declare_history_queryable(session, queryable, keyexpr, callback, options)
 }
 
+/// What runs once an answer is over, and what of it the library keeps while it waits
+/// (`zext_after_answer_t`): the caller sets `run` and `context` and zeroes the rest. Added in minor
+/// version 10.
+#[cfg(feature = "replay-cache")]
+#[repr(C)]
+pub struct zext_after_answer_t {
+    /// Called with `context` once for each answer waited for.
+    pub run: Option<unsafe extern "C" fn(context: *mut c_void)>,
+    pub context: *mut c_void,
+    /// Zero, then the library's.
+    pub reserved_next: *mut c_void,
+    /// Zero, then the library's.
+    pub reserved_waits: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+// The struct a program lends is the engine's node.
+#[cfg(feature = "replay-cache")]
+const _: () = {
+    use wz_capi_port::AfterAnswer;
+    assert!(size_of::<zext_after_answer_t>() == size_of::<AfterAnswer>());
+    assert!(align_of::<zext_after_answer_t>() == align_of::<AfterAnswer>());
+};
+
+/// Run `after`'s `run(context)` once the answer to `query` is over: its callbacks have returned, the
+/// program keeps no copy of it, and its final has left for the link, so what `run` sends is behind
+/// that final. It runs on the thread that ended the answer or found it over, as one of the program's
+/// callbacks and with no lock of the session held; a session closed first runs it as it closes.
+/// Several may wait for one query, and one for several queries of a session, run once for each;
+/// nothing is allocated for either. In a build with the replay cache, whose publisher sends what it
+/// held behind the answer it was held for. Added in minor version 10.
+///
+/// Returns `Z_OK` once it is to run for `query`. Every refusal runs nothing for it, and leaves what
+/// `after` waits for besides: `Z_ERR_NULL` for a null `query` or `after`, or no `run`;
+/// `Z_ERR_GENERIC` for a query no session answers; `Z_ERR_SESSION_CLOSED` for a session closed or
+/// gone; `Z_ERR_ENTITY_UNKNOWN` for a query whose answer is over already; `Z_EINVAL` where `after`
+/// waits for `query` already or its `reserved` is not zero; `ZEXT_ERR_BUSY` where 32 other queries
+/// of the session are waited for.
+///
+/// # Safety
+/// `query` is null or a live loaned query of this library. `after` is null or writable, zero past
+/// `context` before it is first handed over, and stands, unmoved and unwritten, until it has run for
+/// each query it was taken for, all of one session; its `run` may be called with its `context` once
+/// for each, on any thread.
+#[cfg(feature = "replay-cache")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_after_answer(
+    query: *const crate::query::z_loaned_query_t,
+    after: *mut zext_after_answer_t,
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's.
+        let Some(query) = (unsafe { crate::query::query_marshal(query) }) else {
+            return Z_ERR_NULL;
+        };
+        let Some(node) = core::ptr::NonNull::new(after) else {
+            return Z_ERR_NULL;
+        };
+        // SAFETY: the caller's. Each field is read where it lies, since the engine may be writing
+        // the ones it keeps.
+        let (run, reserved) = unsafe { ((*node.as_ptr()).run, (*node.as_ptr()).reserved) };
+        if run.is_none() {
+            return Z_ERR_NULL;
+        }
+        if reserved != 0 {
+            return Z_EINVAL;
+        }
+        let Some((session, row)) = query.answered_on() else {
+            return crate::result::Z_ERR_GENERIC;
+        };
+        let Some(engine) = session.upgrade() else {
+            return crate::result::Z_ERR_SESSION_CLOSED;
+        };
+        // SAFETY: the caller's; the struct is laid out as the node, its `run` set.
+        match unsafe { wz_capi_port::SessionApi::after_answer(&*engine, row, node.cast()) } {
+            Err(wz_capi_port::AfterRefused::Over) if query.session_closed() => {
+                crate::result::Z_ERR_SESSION_CLOSED
+            }
+            kept => kept_code(kept),
+        }
+    })
+}
+
+/// The code of what the engine did with a node, on a session that is open.
+#[cfg(feature = "replay-cache")]
+fn kept_code(kept: Result<(), wz_capi_port::AfterRefused>) -> ZResult {
+    use wz_capi_port::AfterRefused;
+    match kept {
+        Ok(()) => Z_OK,
+        Err(AfterRefused::Over) => crate::result::Z_ERR_ENTITY_UNKNOWN,
+        Err(AfterRefused::Waits) => Z_EINVAL,
+        Err(AfterRefused::Full) => crate::result::ZEXT_ERR_BUSY,
+    }
+}
+
+/// Tell every link of the subscriber's session that is up, and that the subscriber's links admit,
+/// the subscriber's declaration ahead of whatever else the link is owed, where it is not told it
+/// yet. A session that paces the declarations it tells a new link would tell it in its turn, after
+/// a query the same link is sent; what the session sends a link with no room for the declaration
+/// waits behind it, a query among them. In a build with the replay cache, whose subscriber asks a
+/// publisher for its history once the publisher's link knows the subscriber. Added in minor
+/// version 11.
+///
+/// Returns `Z_OK`, where every link knows it already or none is up too; `Z_ERR_NULL` for a null
+/// `subscriber`, or one that was undeclared through its handle; `Z_ERR_ENTITY_UNKNOWN` for one
+/// whose declaration no longer stands; `Z_ERR_SESSION_CLOSED` for a closed session;
+/// `ZEXT_ERR_UNSUPPORTED` for a session whose engine tells nothing ahead.
+///
+/// # Safety
+/// `subscriber` is null or a live loaned subscriber of this library.
+#[cfg(feature = "replay-cache")]
+#[no_mangle]
+pub unsafe extern "C" fn zext_interface_tell_subscriber_first(
+    subscriber: *const crate::pubsub::z_loaned_subscriber_t,
+) -> ZResult {
+    guarded(|| {
+        // SAFETY: the caller's.
+        let Some(handle) = (unsafe { crate::entity_handle::entity_of(subscriber.cast()) }) else {
+            return Z_ERR_NULL;
+        };
+        let Some(engine) = handle.engine() else {
+            return crate::result::Z_ERR_SESSION_CLOSED;
+        };
+        told_code(wz_capi_port::SessionApi::tell_entity_ahead(
+            &*engine,
+            handle.row(),
+        ))
+    })
+}
+
+/// What [`zext_interface_tell_subscriber_first`] answers for what the engine did.
+#[cfg(feature = "replay-cache")]
+fn told_code(told: Result<(), wz_capi_port::RedeclareRefusal>) -> ZResult {
+    use wz_capi_port::RedeclareRefusal;
+    match told {
+        Ok(()) => Z_OK,
+        Err(RedeclareRefusal::Closed) => crate::result::Z_ERR_SESSION_CLOSED,
+        Err(RedeclareRefusal::Unsupported) => crate::result::ZEXT_ERR_UNSUPPORTED,
+        Err(RedeclareRefusal::Undeclared) => crate::result::Z_ERR_ENTITY_UNKNOWN,
+    }
+}
+
 /// Another hold of the program's time base, written to `out`, which the caller ends with
 /// `zext_time_base_drop`: a door that keeps its deadlines by the time base holds it for as long as
 /// it lives, as a config and a session do. Added in minor version 5.
@@ -530,6 +675,92 @@ pub unsafe extern "C" fn zext_interface_run_in_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No query and a query no session answers are each refused, and nothing runs. Turned red by a
+    /// refusal read as `Z_OK`, whose caller waits for a run that never comes.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn nothing_runs_after_the_answer_to_no_query() {
+        unsafe extern "C" fn ran(context: *mut c_void) {
+            // SAFETY: the flag below.
+            unsafe { *context.cast::<bool>() = true };
+        }
+        let mut run = false;
+        let mut after = zext_after_answer_t {
+            run: Some(ran),
+            context: core::ptr::addr_of_mut!(run).cast::<c_void>(),
+            reserved_next: core::ptr::null_mut(),
+            reserved_waits: 0,
+            reserved: 0,
+        };
+        let after = core::ptr::addr_of_mut!(after);
+        // SAFETY: null is the case the door handles itself.
+        let null = unsafe { zext_interface_after_answer(core::ptr::null(), after) };
+        assert_eq!(null, Z_ERR_NULL);
+        crate::query::tests::with_a_query_no_session_answers(|query| {
+            // SAFETY: a loan and a struct that live for the call.
+            unsafe {
+                assert_eq!(
+                    zext_interface_after_answer(query, core::ptr::null_mut()),
+                    Z_ERR_NULL
+                );
+                assert_eq!(
+                    zext_interface_after_answer(query, after),
+                    crate::result::Z_ERR_GENERIC
+                );
+                (*after).reserved = 1;
+                assert_eq!(zext_interface_after_answer(query, after), Z_EINVAL);
+                (*after).run = None;
+                assert_eq!(zext_interface_after_answer(query, after), Z_ERR_NULL);
+            }
+        });
+        assert!(!run);
+    }
+
+    /// Each answer of the engine has its own code. Turned red by a refusal read as `Z_OK`, whose
+    /// caller waits for a run that never comes, or two refusals of one code.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_node_refused_says_why() {
+        use wz_capi_port::AfterRefused;
+        assert_eq!(kept_code(Ok(())), Z_OK);
+        assert_eq!(
+            kept_code(Err(AfterRefused::Over)),
+            crate::result::Z_ERR_ENTITY_UNKNOWN
+        );
+        assert_eq!(kept_code(Err(AfterRefused::Waits)), Z_EINVAL);
+        assert_eq!(
+            kept_code(Err(AfterRefused::Full)),
+            crate::result::ZEXT_ERR_BUSY
+        );
+    }
+
+    /// A null subscriber is refused before anything is read, and each answer of the engine has its
+    /// own code. Turned red by a refusal read as `Z_OK`, or two refusals of one code.
+    #[cfg(feature = "replay-cache")]
+    #[test]
+    fn a_subscriber_told_first_answers_what_the_engine_did() {
+        use crate::result::{ZEXT_ERR_UNSUPPORTED, Z_ERR_ENTITY_UNKNOWN, Z_ERR_SESSION_CLOSED};
+        use wz_capi_port::RedeclareRefusal;
+        // SAFETY: null is the case the door handles itself.
+        assert_eq!(
+            unsafe { zext_interface_tell_subscriber_first(core::ptr::null()) },
+            Z_ERR_NULL
+        );
+        assert_eq!(told_code(Ok(())), Z_OK);
+        assert_eq!(
+            told_code(Err(RedeclareRefusal::Closed)),
+            Z_ERR_SESSION_CLOSED
+        );
+        assert_eq!(
+            told_code(Err(RedeclareRefusal::Unsupported)),
+            ZEXT_ERR_UNSUPPORTED
+        );
+        assert_eq!(
+            told_code(Err(RedeclareRefusal::Undeclared)),
+            Z_ERR_ENTITY_UNKNOWN
+        );
+    }
 
     #[test]
     fn the_structs_have_the_layout_the_header_declares() {

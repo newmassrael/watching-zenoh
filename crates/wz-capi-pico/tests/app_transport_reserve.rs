@@ -10,7 +10,7 @@
 //! up; were each to reserve every admitted link's queues, together they would take more address
 //! space than a 32-bit process has, and their opens would be refused for want of memory. On Linux
 //! the address space the opens added is read from `/proc/self/status` (`VmSize`) and held to
-//! [`OPENS_ADD_AT_MOST`]. The form this measures is the one whose tables are laid out at the open
+//! [`OPENS_ADD_AT_MOST`], with the allocator held to one arena ([`one_allocator_arena`]). The form this measures is the one whose tables are laid out at the open
 //! (the release's); a build whose tables take their memory on use reserves no arena and passes
 //! as well. A test binary of its own, of one test, so no other test maps memory while it reads.
 
@@ -39,8 +39,8 @@ const LISTEN: &CStr = c"tcp/192.0.2.100:7447";
 const SESSIONS: usize = 8;
 
 /// The most address space the opens of [`SESSIONS`] listeners may add on Linux: each arena's
-/// other tables, the threads the opens start and the allocator's arenas for them, with room to
-/// spare, and far under one listener's queues at the build's limits.
+/// other tables and the stacks of the threads the opens start, with room to spare, and under one
+/// listener's queues at the build's limits.
 #[cfg(target_os = "linux")]
 const OPENS_ADD_AT_MOST: u64 = 512 << 20;
 
@@ -74,6 +74,20 @@ unsafe extern "C" fn on_close(_context: *mut c_void, _link: zext_link_t) {}
 unsafe extern "C" fn on_drained(_context: *mut c_void, _link: zext_link_t) {}
 
 unsafe extern "C" fn on_drop(_context: *mut c_void) {}
+
+/// Hold the C library's allocator to the arena it starts with. glibc gives a thread an arena of its
+/// own, 64 MiB of addresses, while the process has fewer than its count of processors allows, so
+/// the address space the opens add would otherwise be the host's processors' as much as the
+/// library's. musl has no such arena.
+#[cfg(target_os = "linux")]
+fn one_allocator_arena() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: called before the test opens a session or starts a thread; it changes how many
+    // arenas the allocator makes and no block given out.
+    let taken = unsafe { libc::mallopt(libc::M_ARENA_MAX, 1) };
+    #[cfg(target_env = "gnu")]
+    assert_eq!(taken, 1, "the allocator takes the count of its arenas");
+}
 
 /// The bytes of the process's address space now, `VmSize` of `/proc/self/status`.
 #[cfg(target_os = "linux")]
@@ -142,6 +156,8 @@ fn listeners_over_the_programs_transport_reserve_no_queue_of_a_link_not_given() 
             ),
             Z_OK
         );
+        #[cfg(target_os = "linux")]
+        one_allocator_arena();
         #[cfg(target_os = "linux")]
         let before = address_space();
         let mut sessions: Vec<z_owned_session_t> = Vec::with_capacity(SESSIONS);

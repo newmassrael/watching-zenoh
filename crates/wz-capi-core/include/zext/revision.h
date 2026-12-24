@@ -18,12 +18,13 @@
 /* The ABI major and the revision of this header, whose meaning
  * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 134
+#define ZEXT_ABI_REVISION 136
 
 /* The retired capability ids, each with the revision that retired it:
  *   15  advanced-miss-self-retract, revision 52
  *   79  tx-probe, revision 18
  *   83  tx-stream-owed, revision 18
+ *   84  dial-in-flight, revision 136
  *   98  outbound-key-canon, revision 127
  *   155  window-joins, revision 122
  *   159  rest-puts, revision 122
@@ -111,7 +112,6 @@
 #define ZEXT_CAP_TX_EXPIRY_RUN ((zext_capability_t)80)
 #define ZEXT_CAP_TX_FRAGMENT_CREDIT ((zext_capability_t)81)
 #define ZEXT_CAP_TX_HELD_WAIT ((zext_capability_t)82)
-#define ZEXT_CAP_DIAL_IN_FLIGHT ((zext_capability_t)84)
 #define ZEXT_CAP_DIAL_ADDRESS_READER ((zext_capability_t)85)
 #define ZEXT_CAP_CONFIG_LIMITS ((zext_capability_t)86)
 #define ZEXT_CAP_INTEREST_FUTURE ((zext_capability_t)87)

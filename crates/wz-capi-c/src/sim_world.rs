@@ -27,6 +27,7 @@
 //! session that opened it; a dial of a locator no session listens on is refused at once.
 
 use core::ffi::{c_char, c_void, CStr};
+use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::sync::Arc;
 
@@ -48,12 +49,9 @@ use crate::app_transport::{
 use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use crate::drive_mode::{wz_capi_c_config_drive, WZ_CAPI_C_DRIVE_APPLICATION};
 use crate::result::{ZResult, WZ_CAPI_C_E_LINK_FULL, Z_OK};
-use crate::session::{session_handle, z_open, z_session_drop, z_session_loan};
-#[cfg(all(
-    feature = "transfer-endpoint",
-    not(feature = "zenoh-c-no-unstable-api")
-))]
-use crate::session::{z_close, z_session_loan_mut};
+use crate::session::{
+    session_handle, z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut,
+};
 use crate::session_step::{wz_capi_c_session_step, wz_capi_c_session_step_report_t};
 #[cfg(feature = "time-base")]
 use crate::time_base::{
@@ -176,6 +174,19 @@ struct End {
     link: wz_capi_c_link_t,
 }
 
+/// The listens asked of a locator.
+#[derive(Default)]
+struct Asked {
+    /// How many were asked, refused ones with them.
+    asks: usize,
+    /// How many of those to come are refused, as a port another program holds refuses them.
+    to_refuse: u32,
+}
+
+/// The far end of a stream no session dialled ([`World::stranger_dials`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stranger(End);
+
 #[derive(Default)]
 struct State {
     /// The program's own reference to each transport the world made, by index, at a place of its
@@ -183,6 +194,8 @@ struct State {
     transports: Vec<usize>,
     /// Each locator a session of the world listens on, and its listener.
     listeners: Vec<(CString, End)>,
+    /// What was asked of each locator a session asked to listen on, or a test refuses.
+    asked: BTreeMap<CString, Asked>,
     /// The two ends of each stream the world carries.
     streams: Vec<[End; 2]>,
     /// The sessions a turn steps, by the address of their handle.
@@ -417,6 +430,46 @@ impl World {
         WZ_CAPI_C_LINK_OK
     }
 
+    /// Refuse the next `times` listens on the world's `n`th locator.
+    // The tests of what a session listens on are compiled in with features of their own.
+    #[allow(dead_code)]
+    pub(crate) fn refuse_listens(&self, n: u16, times: u32) {
+        let locator = CString::new(Self::locator(n)).expect("a locator");
+        self.state().asked.entry(locator).or_default().to_refuse = times;
+    }
+
+    /// How many listens the world's `n`th locator was asked for, refused ones with them.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn asks(&self, n: u16) -> usize {
+        let locator = CString::new(Self::locator(n)).expect("a locator");
+        self.state()
+            .asked
+            .get(&locator)
+            .map_or(0, |asked| asked.asks)
+    }
+
+    /// A stream dialled to the world's `n`th locator by no session: its far end says nothing and
+    /// reads nothing, and the listener's session takes it as it takes any other.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn stranger_dials(&self, n: u16) -> Stranger {
+        let end = End {
+            transport: usize::MAX,
+            link: wz_capi_c_link_t::from(self.state().accepted) + 1,
+        };
+        let locator = CString::new(Self::locator(n)).expect("a locator");
+        assert_eq!(self.dial(end, &locator), WZ_CAPI_C_LINK_OK);
+        Stranger(end)
+    }
+
+    /// Whether the stream of `stranger` stands: no session has closed it.
+    // As `Self::refuse_listens`.
+    #[allow(dead_code)]
+    pub(crate) fn is_up(&self, stranger: Stranger) -> bool {
+        self.state().peer_of(stranger.0).is_some()
+    }
+
     /// Carry `bytes` from `from` to the other end of its stream: `None` for an end with no
     /// stream, or one the other end's transport refused.
     fn carry(&self, from: End, bytes: &[u8]) -> Option<wz_capi_c_link_result_t> {
@@ -617,10 +670,6 @@ impl World {
 
     /// Close `node` (`z_close`), on the test's thread, which steps it: its links close, and the
     /// other end of each is told. The turns step it no more; the code the close answered.
-    #[cfg(all(
-        feature = "transfer-endpoint",
-        not(feature = "zenoh-c-no-unstable-api")
-    ))]
     pub(crate) fn close(&self, node: &mut Node) -> ZResult {
         let key = node.key();
         self.state().stepped.retain(|&session| session != key);
@@ -628,9 +677,8 @@ impl World {
         unsafe { z_close(z_session_loan_mut(&mut *node.0), core::ptr::null_mut()) }
     }
 
-    /// Let go of `nodes`, in order, then of the program's reference to every transport: each
-    /// transport goes, and its call's context with it, once the sessions over it are gone.
-    pub(crate) fn end(&self, nodes: impl IntoIterator<Item = Node>) {
+    /// Let go of `nodes`, in order: each session's links close, and the turns step it no more.
+    pub(crate) fn let_go(&self, nodes: impl IntoIterator<Item = Node>) {
         for mut node in nodes {
             let key = node.key();
             self.state().stepped.retain(|&session| session != key);
@@ -639,6 +687,12 @@ impl World {
                 z_session_drop((&mut *node.0 as *mut z_owned_session_t).cast::<z_moved_session_t>())
             };
         }
+    }
+
+    /// Let go of `nodes` ([`Self::let_go`]), then of the program's reference to every transport:
+    /// each transport goes, and its call's context with it, once the sessions over it are gone.
+    pub(crate) fn end(&self, nodes: impl IntoIterator<Item = Node>) {
+        self.let_go(nodes);
         let transports = core::mem::take(&mut self.state().transports);
         for owned in transports {
             let owned = owned as *mut wz_capi_c_owned_transport_t;
@@ -685,6 +739,12 @@ unsafe extern "C" fn opened(
     match kind {
         WZ_CAPI_C_LINK_STREAM_LISTEN => {
             let mut state = side.world.state();
+            let asked = state.asked.entry(locator.to_owned()).or_default();
+            asked.asks += 1;
+            if asked.to_refuse > 0 {
+                asked.to_refuse -= 1;
+                return WZ_CAPI_C_LINK_CLOSED;
+            }
             if state
                 .listeners
                 .iter()
@@ -780,14 +840,7 @@ mod tests {
         );
         world.turns_to_rest();
         assert!(world.rests(), "CONTROL: the listener alone rests");
-        // A dial from an end of no session's: the world pairs it with the stream the listener's
-        // transport accepts, and nothing steps the dialling end.
-        let dialling = End {
-            transport: usize::MAX,
-            link: 1,
-        };
-        let at = CString::new(at).expect("a locator");
-        assert_eq!(world.dial(dialling, &at), WZ_CAPI_C_LINK_OK);
+        let Stranger(dialling) = world.stranger_dials(0);
         assert_eq!(world.streams(), (1, 1));
         assert!(!world.rests(), "a stream accepted and not taken");
         assert!(

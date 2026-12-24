@@ -122,7 +122,7 @@ async fn acceptor_of_opens(
 }
 
 /// No bound announced: the auto table, `south:0:client`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn with_no_bound_a_peer_places_a_client_in_its_south() {
     let out = acceptor_opens(craft_opensyn_wire).await;
     assert!(out.established, "a plain OpenSyn is admitted");
@@ -131,7 +131,7 @@ async fn with_no_bound_a_peer_places_a_client_in_its_south() {
 
 /// A client that calls us SOUTH is in our NORTH: this is the arm a node
 /// ignoring the extension cannot pass.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_client_that_calls_us_south_is_in_our_north() {
     let out = acceptor_opens(|c| craft_opensyn_wire_with_remote_bound(c, 1)).await;
     assert!(out.established, "a valid bound is admitted");
@@ -140,7 +140,7 @@ async fn a_client_that_calls_us_south_is_in_our_north() {
 
 /// Called north, the auto answer stands, because the auto preset also calls
 /// a client our south's member with a north bound.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_client_that_calls_us_north_keeps_the_auto_region() {
     let out = acceptor_opens(|c| craft_opensyn_wire_with_remote_bound(c, 0)).await;
     assert!(out.established);
@@ -148,7 +148,7 @@ async fn a_client_that_calls_us_north_keeps_the_auto_region() {
 }
 
 /// `ext.value as u8` truncates: 257 is read as 1, south, and admitted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_value_past_one_byte_is_truncated_as_upstream_truncates_it() {
     let out = acceptor_opens(|c| craft_opensyn_wire_with_remote_bound(c, 257)).await;
     assert!(out.established, "257 truncates to a valid bound");
@@ -157,7 +157,7 @@ async fn a_value_past_one_byte_is_truncated_as_upstream_truncates_it() {
 
 /// Neither bound after truncation: the handshake is REFUSED with GENERIC,
 /// not admitted with the value ignored.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_invalid_bound_refuses_the_handshake() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let out = acceptor_of_opens(params, |c| craft_opensyn_wire_with_remote_bound(c, 2)).await;
@@ -296,7 +296,7 @@ async fn acceptor_announces(partition: SouthPartition) -> (Option<Option<Bound>>
 
 /// The control: a node on the `auto` preset announces nothing, in either role,
 /// which is what every stock node does.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_node_on_the_auto_preset_announces_no_bound() {
     let (announced, close, _) =
         initiator_answers(WhatAmI::Router, SouthPartition::Auto, WhatAmI::Router).await;
@@ -309,7 +309,7 @@ async fn a_node_on_the_auto_preset_announces_no_bound() {
 
 /// An initiator router whose rule places the remote router in a subregion tells
 /// it so: SOUTH, which the remote reads as "I am south of you".
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_initiator_announces_south_for_a_remote_its_rule_places_south() {
     let (announced, close, _) =
         initiator_answers(WhatAmI::Router, one_open_subregion(), WhatAmI::Router).await;
@@ -319,7 +319,7 @@ async fn an_initiator_announces_south_for_a_remote_its_rule_places_south() {
 
 /// A rule that matches no remote leaves it north, and the bound says so: an
 /// entry valued NORTH, not an absent one, because the node has a rule.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_initiator_with_a_rule_that_matches_nobody_announces_north() {
     let (announced, close, _) = initiator_answers(
         WhatAmI::Router,
@@ -333,7 +333,7 @@ async fn an_initiator_with_a_rule_that_matches_nobody_announces_north() {
 
 /// The rule reads the remote's zid as it arrived on the InitAck: the listener's
 /// zid is placed south, any other zid is not.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_rule_reads_the_zid_the_remote_sent() {
     let (announced, _, _) = initiator_answers(
         WhatAmI::Router,
@@ -349,7 +349,7 @@ async fn the_rule_reads_the_zid_the_remote_sent() {
 
 /// The acceptor announces too, on its OpenAck, decided from the facts its
 /// cookie brought back: a client placed in the one open subregion is SOUTH.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_acceptor_announces_its_bound_on_the_open_ack() {
     let (announced, established) = acceptor_announces(one_open_subregion()).await;
     assert_eq!(announced, Some(Some(Bound::South)));
@@ -362,7 +362,7 @@ async fn an_acceptor_announces_its_bound_on_the_open_ack() {
 /// The callback's one error: a router remote matched by a subregion of a node
 /// that is not a router. Upstream fails the handshake GENERIC instead of
 /// sending its Open, and so does wz.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_peer_whose_rule_places_a_router_in_its_south_refuses_the_handshake() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (announced, close, outcome) =

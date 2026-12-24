@@ -194,12 +194,12 @@ macro_rules! declare_options {
 }
 
 /// The defaults the `*_options_default` doors of options with a rule write: no set, no rule.
-static RULED_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_subscriber_options_t>(&[]);
+const RULED_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::defaults!(sized zext_subscriber_options_t);
 
 /// The defaults the `*_options_default` doors of options without a rule write: no set.
-static STATED_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_liveliness_token_options_t>(&[]);
+const STATED_DEFAULTS: crate::option_defaults::Defaults =
+    crate::option_defaults::defaults!(sized zext_liveliness_token_options_t);
 
 /// What a declaring door's options at `ext`, read as `shape` says, state, admitted on the session
 /// `zs` names: no set for null options or a set of no slot; the size rule's code for options it
@@ -347,7 +347,7 @@ declare_options!(zext_subscriber_options_t, ruled, hears: true);
 #[no_mangle]
 pub unsafe extern "C" fn zext_subscriber_options_default(options: *mut zext_subscriber_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &RULED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), RULED_DEFAULTS) };
 }
 
 /// The options of `zext_declare_queryable` beside upstream's, read from a struct the program sized
@@ -398,7 +398,7 @@ declare_options!(zext_queryable_options_t, ruled, hears: false);
 #[no_mangle]
 pub unsafe extern "C" fn zext_queryable_options_default(options: *mut zext_queryable_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &RULED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), RULED_DEFAULTS) };
 }
 
 /// The options of `zext_declare_querier` beside upstream's, read from a struct the program sized
@@ -449,7 +449,7 @@ declare_options!(zext_querier_options_t, ruled, hears: false);
 #[no_mangle]
 pub unsafe extern "C" fn zext_querier_options_default(options: *mut zext_querier_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &RULED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), RULED_DEFAULTS) };
 }
 
 /// The options of `zext_liveliness_declare_token` beside upstream's, read from a struct the program sized
@@ -492,7 +492,7 @@ pub unsafe extern "C" fn zext_liveliness_token_options_default(
     options: *mut zext_liveliness_token_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &STATED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), STATED_DEFAULTS) };
 }
 
 /// The options of `zext_liveliness_declare_subscriber` beside upstream's, read from a struct the program sized
@@ -535,7 +535,7 @@ pub unsafe extern "C" fn zext_liveliness_subscriber_options_default(
     options: *mut zext_liveliness_subscriber_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &STATED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), STATED_DEFAULTS) };
 }
 
 /// The options of `zext_declare_keyexpr` beside upstream's, read from a struct the program sized
@@ -581,7 +581,7 @@ declare_options!(zext_keyexpr_options_t, plain);
 #[no_mangle]
 pub unsafe extern "C" fn zext_keyexpr_options_default(options: *mut zext_keyexpr_options_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(options.cast(), &STATED_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(options.cast(), STATED_DEFAULTS) };
 }
 
 /// `z_declare_keyexpr`, the declaration told to the nodes behind the links `ext` states only
@@ -967,35 +967,35 @@ pub(crate) mod tests {
     #[test]
     fn the_declaring_options_keep_the_size_rule() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &RULED_DEFAULTS,
+            RULED_DEFAULTS,
             &zext_subscriber_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: the rule's buffers hold their `struct_size` bytes.
             |at| unsafe { zext_subscriber_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &RULED_DEFAULTS,
+            RULED_DEFAULTS,
             &zext_querier_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
             |at| unsafe { zext_querier_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &RULED_DEFAULTS,
+            RULED_DEFAULTS,
             &zext_queryable_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
             |at| unsafe { zext_queryable_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &STATED_DEFAULTS,
+            STATED_DEFAULTS,
             &zext_liveliness_token_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
             |at| unsafe { zext_liveliness_token_options_default(at) },
         );
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &STATED_DEFAULTS,
+            STATED_DEFAULTS,
             &zext_liveliness_subscriber_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.
@@ -1003,7 +1003,7 @@ pub(crate) mod tests {
         );
         #[cfg(feature = "keyexpr-on-links")]
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &STATED_DEFAULTS,
+            STATED_DEFAULTS,
             &zext_keyexpr_options_t::default(),
             |a, b| a.links == b.links && a.reserved_size == b.reserved_size,
             // SAFETY: as above.

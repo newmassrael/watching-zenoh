@@ -16,7 +16,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-# shellcheck source=lib/artifact-root.sh
+# shellcheck source=scripts/lib/artifact-root.sh
 source "$root/scripts/lib/artifact-root.sh"
 wz_artifact_root_init "$root"
 cd "$root"

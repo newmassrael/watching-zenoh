@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 134,
+ "revision": 136,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -576,6 +576,15 @@
     "type zext_pfn_entropy_new_t: typedef zext_pfn_entropy_new_t = z_result_t (*)(zext_owned_entropy_t *, const zext_entropy_t *) -> typedef zext_pfn_entropy_new_t = z_result_t (*)(zext_owned_entropy_t *, zext_entropy_storage_t *, const zext_entropy_t *)",
     "type zext_pfn_time_base_new_t: typedef zext_pfn_time_base_new_t = z_result_t (*)(zext_owned_time_base_t *, const zext_time_base_t *) -> typedef zext_pfn_time_base_new_t = z_result_t (*)(zext_owned_time_base_t *, zext_time_base_storage_t *, const zext_time_base_t *)",
     "type zext_pfn_transport_new_t: typedef zext_pfn_transport_new_t = z_result_t (*)(zext_owned_transport_t *, const zext_transport_t *) -> typedef zext_pfn_transport_new_t = z_result_t (*)(zext_owned_transport_t *, zext_transport_storage_t *, const zext_transport_t *)"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 136,
+   "reason": "dial-in-flight-capability: A break, approved by the owner's delegate, 2026-12-23: Without it a step that dialled a lost link again waited in the connect for up to ten seconds,\nwhatever bound its caller gave, and the thread's other sessions waited with it. A step is held to\nits bound in every build, so no build has a waiting dial to carry or leave out.; dial-in-flight-policy: A break, approved by the owner's delegate, 2026-12-23: Its `off` held the step that dialled again past the bound its caller gave, which no session does\nany more, and an `on` that answered `Z_OK` would choose nothing.",
+   "breaks": [
+    "macro ZEXT_CAP_DIAL_IN_FLIGHT removed",
+    "macro ZEXT_FEATURE_DIAL_IN_FLIGHT removed"
    ]
   }
  ],
@@ -1719,6 +1728,7 @@
   "struct <zext_advanced_publisher_options_t>": "struct <zext_advanced_publisher_options_t> size=56 {struct_size@0:size_t; storage@8:zext_history_storage_t; link_history_ms@48:uint32_t; reserved_link_history@52:uint8_t[4]}",
   "struct <zext_advanced_subscriber_losses_t>": "struct <zext_advanced_subscriber_losses_t> size=16 {struct_size@0:size_t; unattributed@8:uint64_t}",
   "struct <zext_advanced_subscriber_options_t>": "struct <zext_advanced_subscriber_options_t> size=56 {struct_size@0:size_t; storage@8:zext_history_storage_t; link_history@48:_Bool; reserved_link_history@49:uint8_t[7]}",
+  "struct <zext_after_answer_t>": "struct <zext_after_answer_t> size=32 {run@0:void (*)(void *); context@8:void *; reserved_next@16:void *; reserved_waits@24:uint32_t; reserved@28:uint32_t}",
   "struct <zext_channel_counts_t>": "struct <zext_channel_counts_t> size=88 {struct_size@0:size_t; capacity@8:size_t; held@16:size_t; most_held@24:size_t; taken@32:uint64_t; refused@40:uint64_t; dropped@48:uint64_t; not_kept@56:uint64_t; closed@64:_Bool; reserved@65:uint8_t[7]; held_bytes@72:size_t; most_held_bytes@80:size_t}",
   "struct <zext_channel_options_t>": "struct <zext_channel_options_t> size=40 {struct_size@0:size_t; capacity@8:size_t; full@16:zext_channel_full_t; reserved@17:uint8_t[7]; max_bytes@24:size_t; element_bytes@32:size_t}",
   "struct <zext_close_options_t>": "struct <zext_close_options_t> size=40 {struct_size@0:size_t; declarations@8:zext_declaration_t *; count@16:size_t; on_failure@24:zext_close_failure_t; pending@28:zext_close_pending_t; timeout_ms@32:uint32_t; reserved_timeout@36:uint32_t}",
@@ -2145,6 +2155,7 @@
   "zext_advanced_publisher_options_t": "typedef zext_advanced_publisher_options_t = struct <zext_advanced_publisher_options_t>",
   "zext_advanced_subscriber_losses_t": "typedef zext_advanced_subscriber_losses_t = struct <zext_advanced_subscriber_losses_t>",
   "zext_advanced_subscriber_options_t": "typedef zext_advanced_subscriber_options_t = struct <zext_advanced_subscriber_options_t>",
+  "zext_after_answer_t": "typedef zext_after_answer_t = struct <zext_after_answer_t>",
   "zext_capability_t": "typedef zext_capability_t = uint32_t",
   "zext_channel_counts_t": "typedef zext_channel_counts_t = struct <zext_channel_counts_t>",
   "zext_channel_full_t": "typedef zext_channel_full_t = uint8_t",
@@ -2492,12 +2503,14 @@
   "zext_pfn_instance_keyer_options_default_t": "typedef zext_pfn_instance_keyer_options_default_t = void (*)(zext_instance_keyer_options_t *)",
   "zext_pfn_instance_keyer_protect_t": "typedef zext_pfn_instance_keyer_protect_t = z_result_t (*)(const zext_loaned_instance_keyer_t *, const zext_loaned_e2e_sender_t *, const uint8_t *, size_t, uint64_t, uint8_t *, size_t, size_t *, uint64_t *, zext_instance_key_t *)",
   "zext_pfn_instance_keyer_set_last_t": "typedef zext_pfn_instance_keyer_set_last_t = z_result_t (*)(zext_loaned_instance_keyer_t *, size_t, const uint8_t *, size_t)",
+  "zext_pfn_interface_after_answer_t": "typedef zext_pfn_interface_after_answer_t = z_result_t (*)(const z_loaned_query_t *, zext_after_answer_t *)",
   "zext_pfn_interface_bytes_view_t": "typedef zext_pfn_interface_bytes_view_t = z_result_t (*)(const z_loaned_bytes_t *, const uint8_t * *, size_t *)",
   "zext_pfn_interface_declare_history_queryable_t": "typedef zext_pfn_interface_declare_history_queryable_t = z_result_t (*)(const z_loaned_session_t *, z_owned_queryable_t *, const z_loaned_keyexpr_t *, z_moved_closure_query_t *, const z_queryable_options_t *)",
   "zext_pfn_interface_major_1_t": "typedef zext_pfn_interface_major_1_t = uint16_t (*)(void)",
   "zext_pfn_interface_run_in_callback_t": "typedef zext_pfn_interface_run_in_callback_t = z_result_t (*)(void (*)(void *), void *)",
   "zext_pfn_interface_runtime_facts_t": "typedef zext_pfn_interface_runtime_facts_t = z_result_t (*)(zext_runtime_facts_t *)",
   "zext_pfn_interface_session_facts_t": "typedef zext_pfn_interface_session_facts_t = z_result_t (*)(const z_loaned_session_t *, zext_session_facts_t *)",
+  "zext_pfn_interface_tell_subscriber_first_t": "typedef zext_pfn_interface_tell_subscriber_first_t = z_result_t (*)(const z_loaned_subscriber_t *)",
   "zext_pfn_interface_time_base_hold_t": "typedef zext_pfn_interface_time_base_hold_t = z_result_t (*)(const zext_loaned_time_base_t *, zext_owned_time_base_t *)",
   "zext_pfn_interface_time_base_now_ms32_t": "typedef zext_pfn_interface_time_base_now_ms32_t = z_result_t (*)(const zext_loaned_time_base_t *, uint32_t *)",
   "zext_pfn_interface_time_base_now_ms64_t": "typedef zext_pfn_interface_time_base_now_ms64_t = z_result_t (*)(const zext_loaned_time_base_t *, uint64_t *)",
@@ -2902,7 +2915,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 134",
+  "ZEXT_ABI_REVISION": "= 136",
   "ZEXT_API": "text ",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -2938,7 +2951,6 @@
   "ZEXT_CAP_DECLARATION_SYNC_LOSE_LINK": "= 176",
   "ZEXT_CAP_DEVICE_REQUIRES": "= 78",
   "ZEXT_CAP_DIAL_ADDRESS_READER": "= 85",
-  "ZEXT_CAP_DIAL_IN_FLIGHT": "= 84",
   "ZEXT_CAP_E2E_CELL_EXPECT": "= 161",
   "ZEXT_CAP_E2E_RECEIVER": "= 50",
   "ZEXT_CAP_E2E_SENDER": "= 49",
@@ -3260,7 +3272,6 @@
   "ZEXT_FEATURE_DECLARATION_SYNC_LOSE_LINK": "= 0",
   "ZEXT_FEATURE_DEVICE_REQUIRES": "= 0",
   "ZEXT_FEATURE_DIAL_ADDRESS_READER": "= 0",
-  "ZEXT_FEATURE_DIAL_IN_FLIGHT": "= 0",
   "ZEXT_FEATURE_E2E_CELL_EXPECT": "= 0",
   "ZEXT_FEATURE_E2E_RECEIVER": "= 0",
   "ZEXT_FEATURE_E2E_SENDER": "= 0",
@@ -3423,7 +3434,7 @@
   "ZEXT_INSTANCE_KEY_NOT_LISTED": "= 3",
   "ZEXT_INSTANCE_KEY_UNDECODABLE": "= 1",
   "ZEXT_INTERFACE_MAJOR": "= 1",
-  "ZEXT_INTERFACE_MINOR": "= 9",
+  "ZEXT_INTERFACE_MINOR": "= 11",
   "ZEXT_LAYOUT": "= 35",
   "ZEXT_LAYOUT_ADMIN_SPACE": "= 16",
   "ZEXT_LAYOUT_HEADER_ADMIN_SPACE": "= 0",

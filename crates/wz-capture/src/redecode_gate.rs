@@ -124,6 +124,7 @@ fn reread(
                     },
                     prefix_width: first.prefix_width,
                     handshake,
+                    opened: None,
                 },
                 &facts,
             )
@@ -615,7 +616,7 @@ fn a_recovered_quic_stream_reads_again_from_its_kept_plaintext() {
                 other => panic!("{what}: message {index}: {other:?}"),
             }
         }
-        let kept: usize = stream.plaintext.iter().map(|p| p.bytes.len()).sum();
+        let kept: usize = stream.plaintext.iter().map(|p| p.len()).sum();
         let fed = streams[0].len() + streams[1].len();
         if limits.frames_per_flow.is_some() {
             assert!(
@@ -1149,7 +1150,7 @@ fn a_decrypted_tls_flows_entries_read_again_from_its_kept_plaintext() {
         let kept: usize = flow
             .plaintext
             .as_deref()
-            .map_or(0, |p| p.iter().map(|p| p.bytes.len()).sum());
+            .map_or(0, |p| p.iter().map(|p| p.len()).sum());
         let fed = streams[0].len() + streams[1].len();
         if limits.frames_total == Some(7) {
             assert!(

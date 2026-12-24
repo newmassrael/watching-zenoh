@@ -417,6 +417,7 @@ mod test_session;
 use crate::client_store;
 #[cfg(feature = "routing-token-tables")]
 use crate::client_store::ClientTokenStore;
+use crate::declared_rows::DeclaredRows;
 use crate::face::{FaceId, ReservedFace};
 use crate::future_interest::{FutureQablStore, FutureSubStore, InterestOrigin};
 use crate::hash::RemoteKeyHasher;
@@ -430,6 +431,8 @@ use crate::interceptor::{
     InterceptorChain, InterceptorConfig, InterceptorContext, InterceptorFlow, InterceptorVerdict,
     JudgedFacts,
 };
+#[cfg(feature = "routing-token-tables")]
+use crate::keyexpr_index::KeyexprIndex;
 use crate::linkstate_routes::{
     absorb_keyexpr_into, all_query_directions, bring_client_routes, bring_mesh_routes,
     build_declare_queryable_with_info, client_inputs, client_query_route, client_route,
@@ -440,9 +443,6 @@ use crate::linkstate_routes::{
     synthesize_expired_query_returns, Cached, ClientQablStore, ClientQueryable, ClientSubStore,
     QueryCandidate,
 };
-#[cfg(feature = "routing-token-tables")]
-use crate::persistent_map::PersistentSet;
-use crate::persistent_map::{AssignedKeyMap, PersistentMap};
 #[cfg(feature = "router-multicast-faces")]
 use crate::routing_region::is_primary_gateway;
 use crate::routing_region::{
@@ -1496,81 +1496,28 @@ pub struct RefusedDeclarations {
 /// resolved by, upstream's hat keeping `remote_subs`, `remote_qabls` and `remote_tokens` for every
 /// face. A linkstate flood names its key and does not read this.
 ///
-/// Held in [`PersistentMap`]s for the reason the client stores are: a version of the tables
-/// shares it, and a declaration writes it, so a `HashMap` was copied whole by the first
-/// declaration of each version (`docs/router-table-snapshots.md`, phase 6).
+/// The rows the client stores keep ([`DeclaredRows`]), with no value and no log of changes, as no
+/// route is cached against them. How many each plane holds is what its limit bounds
+/// ([`OnTables::admits_declaration`]).
 #[derive(Clone)]
 struct MeshDeclaredIds {
-    subscribers: DeclaredIdsOf,
-    queryables: DeclaredIdsOf,
+    subscribers: DeclaredRows<()>,
+    queryables: DeclaredRows<()>,
     #[cfg(feature = "routing-token-tables")]
-    tokens: DeclaredIdsOf,
-    /// How many ids of each plane the faces hold, together: what the plane's limit bounds the
-    /// index by ([`OnTables::admits_declaration`]).
-    held: DeclaredIdCounts,
-    /// The router's keys, which every face's map of ids hashes under.
-    keys: RemoteKeyHasher,
+    tokens: DeclaredRows<()>,
 }
-
-/// The ids [`MeshDeclaredIds`] holds of each plane, over every face.
-#[derive(Clone, Copy, Default)]
-struct DeclaredIdCounts {
-    subscribers: usize,
-    queryables: usize,
-    #[cfg(feature = "routing-token-tables")]
-    tokens: usize,
-}
-
-impl DeclaredIdCounts {
-    fn of_mut(&mut self, plane: DeclKind) -> &mut usize {
-        match plane {
-            DeclKind::Subscriber => &mut self.subscribers,
-            DeclKind::Queryable => &mut self.queryables,
-            #[cfg(feature = "routing-token-tables")]
-            DeclKind::Token => &mut self.tokens,
-        }
-    }
-
-    fn of(self, plane: DeclKind) -> usize {
-        match plane {
-            DeclKind::Subscriber => self.subscribers,
-            DeclKind::Queryable => self.queryables,
-            #[cfg(feature = "routing-token-tables")]
-            DeclKind::Token => self.tokens,
-        }
-    }
-}
-
-/// One plane's declarations of [`MeshDeclaredIds`]: per face, the key of each id. The ids are the
-/// remote's, so the inner map is keyed by a keyed hasher; the faces are the node's own numbers.
-type DeclaredIdsOf = AssignedKeyMap<FaceId, PersistentMap<u64, String>>;
 
 impl MeshDeclaredIds {
     fn new(keys: RemoteKeyHasher) -> Self {
         Self {
-            subscribers: DeclaredIdsOf::default(),
-            queryables: DeclaredIdsOf::default(),
+            subscribers: DeclaredRows::new(keys),
+            queryables: DeclaredRows::new(keys),
             #[cfg(feature = "routing-token-tables")]
-            tokens: DeclaredIdsOf::default(),
-            held: DeclaredIdCounts::default(),
-            keys,
+            tokens: DeclaredRows::new(keys),
         }
     }
 
-    /// How many ids of `plane` the faces hold.
-    fn held(&self, plane: DeclKind) -> usize {
-        self.held.of(plane)
-    }
-
-    /// Whether `face` holds `id` of `plane`: a declaration under it again moves its key and adds
-    /// no id.
-    fn holds(&self, plane: DeclKind, face: FaceId, id: u64) -> bool {
-        self.of(plane)
-            .get(&face)
-            .is_some_and(|ids| ids.contains_key(&id))
-    }
-
-    fn of(&self, plane: DeclKind) -> &DeclaredIdsOf {
+    fn of(&self, plane: DeclKind) -> &DeclaredRows<()> {
         match plane {
             DeclKind::Subscriber => &self.subscribers,
             DeclKind::Queryable => &self.queryables,
@@ -1579,7 +1526,7 @@ impl MeshDeclaredIds {
         }
     }
 
-    fn of_mut(&mut self, plane: DeclKind) -> &mut DeclaredIdsOf {
+    fn of_mut(&mut self, plane: DeclKind) -> &mut DeclaredRows<()> {
         match plane {
             DeclKind::Subscriber => &mut self.subscribers,
             DeclKind::Queryable => &mut self.queryables,
@@ -1588,48 +1535,11 @@ impl MeshDeclaredIds {
         }
     }
 
-    fn remember(&mut self, plane: DeclKind, face: FaceId, id: u64, keyexpr: &str) {
-        let keys = self.keys;
-        let replaced = self
-            .of_mut(plane)
-            .get_mut_or_insert_with(face, || PersistentMap::with_hasher(keys))
-            .insert(id, keyexpr.to_owned());
-        if replaced.is_none() {
-            *self.held.of_mut(plane) += 1;
-        }
-    }
-
-    fn recall(&self, plane: DeclKind, face: FaceId, id: u64) -> Option<String> {
-        self.of(plane).get(&face)?.get(&id).cloned()
-    }
-
-    /// Forget `id` of `face`. Looked up before it is written, so that an id the face does not
-    /// hold (every client's, whose ids its broker hat keeps) copies nothing.
-    fn forget(&mut self, plane: DeclKind, face: FaceId, id: u64) {
-        let by_face = self.of_mut(plane);
-        let Some(ids) = by_face.get_mut_if(&face, |ids| ids.contains_key(&id)) else {
-            return;
-        };
-        ids.remove(&id);
-        if ids.is_empty() {
-            by_face.remove(&face);
-        }
-        *self.held.of_mut(plane) -= 1;
-    }
-
     fn forget_face(&mut self, face: FaceId) {
-        for plane in [
-            DeclKind::Subscriber,
-            DeclKind::Queryable,
-            #[cfg(feature = "routing-token-tables")]
-            DeclKind::Token,
-        ] {
-            if self.of(plane).contains_key(&face) {
-                if let Some(ids) = self.of_mut(plane).remove(&face) {
-                    *self.held.of_mut(plane) -= ids.len();
-                }
-            }
-        }
+        self.subscribers.remove_face(face, |_| ());
+        self.queryables.remove_face(face, |_| ());
+        #[cfg(feature = "routing-token-tables")]
+        self.tokens.remove_face(face, |_| ());
     }
 }
 
@@ -2025,11 +1935,7 @@ impl DeclPlane for TokenPlane {
         keyexpr: &str,
         derived: Option<()>,
     ) -> Option<()> {
-        let sent = fwd
-            .tables
-            .advertised_tokens
-            .get(&target.to_string())
-            .is_some_and(|keys| keys.contains(keyexpr));
+        let sent = fwd.tables.advertised_tokens.contains(keyexpr, &target);
         (sent || derived.is_some()).then_some(())
     }
     fn remember<
@@ -2043,24 +1949,17 @@ impl DeclPlane for TokenPlane {
         keyexpr: &str,
         value: Option<()>,
     ) {
-        // Read before writing: a write to a persistent map copies its path even when it changes
-        // nothing, and most declarations leave the record as it was.
-        let region = target.to_string();
+        // Read before writing: a write copies the index where a version shares it even when it
+        // changes nothing, and most declarations leave the record as it was.
         let all = &mut fwd.tables.advertised_tokens;
-        let recorded = all.get(&region).is_some_and(|keys| keys.contains(keyexpr));
-        match value {
-            Some(()) if !recorded => {
-                let keys = *all.hasher();
-                all.get_mut_or_insert_with(region, || PersistentSet::with_hasher(keys))
-                    .insert(keyexpr.to_owned());
-            }
-            None if recorded => {
-                if let Some(keys) = all.get_mut(&region) {
-                    keys.remove(keyexpr);
-                }
-            }
-            _ => {}
+        if all.contains(keyexpr, &target) == value.is_some() {
+            return;
         }
+        let all = Arc::make_mut(all);
+        match value {
+            Some(()) => all.insert(keyexpr, target),
+            None => all.remove(keyexpr, &target),
+        };
     }
 }
 
@@ -3797,14 +3696,6 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// handed ([`Self::with_limits`]); the build's until it is stated. The replies a hosted
     /// queryable writes are staged under its reply bounds.
     limits: wz_session_core::limits::SessionLimits,
-    /// The longest message this node originates, in bytes as a receiver stages it: the bound
-    /// each face the node opens is handed for its own sends (`SessionLinkActions::set_max_reassembly_bytes`,
-    /// wired in the tokio engine's `session_glue::new_session_actions` from
-    /// the tokio engine's `reassembly::REASSEMBLY_CHAIN_CAP`), which the node's own publication is held to
-    /// before any face is sent it ([`Self::set_max_reassembly_bytes`]). `usize::MAX` declares
-    /// none, and that is the AP build's.
-    #[cfg(feature = "transport-fragmentation")]
-    max_reassembly_bytes: std::sync::atomic::AtomicUsize,
     /// R311y450 — THIS router's §5.18 wall-clock HLC, the source of the
     /// forward-path timestamp [`route_push`](Self::route_push) applies. A distinct
     /// axis from `clock` above (that one is the opaque MONOTONIC clock for query
@@ -4702,7 +4593,7 @@ where
                 plane: plane.admin_plane(),
                 limit: limit.most(),
                 rows: tables.declarations_held(plane),
-                ids: Some(tables.mesh_ids.held(plane)),
+                ids: Some(tables.mesh_ids.of(plane).declarations()),
                 refused: self.refusals.declarations.of(plane).get(),
             })
             .collect();
@@ -5603,37 +5494,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     pub fn publish_delete(&self, keyexpr: &str) -> Result<(), PublishError> {
         self.publishing(|on| on.publish_delete(keyexpr))
     }
-
-    /// Declare the longest message this node originates, in bytes as a receiver stages it: the
-    /// node twin of `SessionLinkActions::set_max_reassembly_bytes`, which every face the node
-    /// opens is handed the build's bound through. A publication of the node's own session past it
-    /// is refused before any face is sent it ([`PublishError::ExceedsCapacity`]), which a face
-    /// cannot do for the node: each face refuses on its own, a fragment chain on a thread of its
-    /// own, after the node has answered its caller.
-    ///
-    /// The build's bound is set at construction (the engine's `RouterEngine::REASSEMBLY_CHAIN_CAP`, none
-    /// on the tokio engine), so this is for a host whose faces are built with a smaller one.
-    #[cfg(feature = "transport-fragmentation")]
-    pub fn set_max_reassembly_bytes(&self, bytes: usize) {
-        self.max_reassembly_bytes
-            .store(bytes, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Refuse `push` when it is longer than [`Self::set_max_reassembly_bytes`] declared: the
-    /// one refusal a face would make for the message itself, whatever the face, so it is made
-    /// once here, before the node routes the message anywhere. Measured as a receiver stages it,
-    /// the Push's encoded body, which is what each face's own refusal measures
-    /// (`SessionLinkActions`' `emit_fragment_chain`).
-    #[cfg(feature = "transport-fragmentation")]
-    fn refuse_past_reassembly_bound(&self, push: &PushOwned) -> Result<(), PublishError> {
-        let bound = self
-            .max_reassembly_bytes
-            .load(std::sync::atomic::Ordering::Acquire);
-        if bound != usize::MAX && wz_codecs::push::PushWire::measure(push).len() > bound {
-            return Err(PublishError::ExceedsCapacity);
-        }
-        Ok(())
-    }
 }
 
 impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C> {
@@ -6223,7 +6083,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                     local_queryables: Arc::new(Vec::new()),
                     local_subscribers: Arc::new(Vec::new()),
                     #[cfg(feature = "routing-token-tables")]
-                    advertised_tokens: PersistentMap::with_hasher(keys),
+                    advertised_tokens: Arc::new(KeyexprIndex::new(keys)),
                     future_subs: Arc::new(FutureSubStore::new(keys)),
                     own_interests: Arc::new(Vec::new()),
                     future_qabls: Arc::new(FutureQablStore::new(keys)),
@@ -6350,8 +6210,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             epoch_us,
             policy: *policy,
             limits: wz_session_core::limits::SessionLimits::BUILD,
-            #[cfg(feature = "transport-fragmentation")]
-            max_reassembly_bytes: std::sync::atomic::AtomicUsize::new(L::REASSEMBLY_CHAIN_CAP),
         }
     }
 }
@@ -7179,10 +7037,17 @@ impl<
         // limit bounds: one key declared under ever new ids adds no row and an id each time.
         let adds_id = matches!(declared, Declared::Sourced(_))
             && self.numbers_declarations(region)
-            && !self.tables.mesh_ids.holds(plane, inbound, decl_id);
+            && !self.tables.mesh_ids.of(plane).holds(inbound, decl_id);
         let row_fits =
             !adds_row || limit.admits(self.tables.declarations_held(plane).saturating_add(1));
-        let id_fits = !adds_id || limit.admits(self.tables.mesh_ids.held(plane).saturating_add(1));
+        let id_fits = !adds_id
+            || limit.admits(
+                self.tables
+                    .mesh_ids
+                    .of(plane)
+                    .declarations()
+                    .saturating_add(1),
+            );
         if row_fits && id_fits {
             return true;
         }
@@ -8784,9 +8649,12 @@ impl<
         // (`zenoh/src/net/routing/hat/client/pubsub.rs` @ `.remote_subs.remove(&id)`).
         if let Declared::Sourced(sourced) = declared {
             if self.numbers_declarations(region) {
-                self.tables
-                    .mesh_ids_mut()
-                    .remember(kind, inbound, decl_id, &sourced.keyexpr);
+                self.tables.mesh_ids_mut().of_mut(kind).insert(
+                    inbound,
+                    decl_id,
+                    &sourced.keyexpr,
+                    (),
+                );
             }
         }
     }
@@ -8820,8 +8688,8 @@ impl<
                     resolve_ext_keyexpr(exts, t).filter(|keyexpr| !keyexpr.is_empty())
                 })
                 .or_else(|| {
-                    let keyexpr = self.tables.mesh_ids.recall(plane, inbound, decl_id)?;
-                    self.resolve_sourced(inbound, region, declare, |_| Some(keyexpr))
+                    let keyexpr = self.tables.mesh_ids.of(plane).key_of(inbound, decl_id)?;
+                    self.resolve_sourced(inbound, region, declare, |_| Some(keyexpr.to_string()))
                 })
                 .map(Declared::Sourced),
             Hat::Broker(hat) => stored(hat).map(Declared::Face),
@@ -9128,7 +8996,8 @@ impl<
         };
         self.tables
             .mesh_ids_mut()
-            .forget(DeclKind::Subscriber, inbound, decl_id);
+            .of_mut(DeclKind::Subscriber)
+            .remove_id(inbound, decl_id);
         let snapshot = self.snapshot_owned::<SubPlane>(declared.keyexpr(), region);
         if self.unregister_subscriber(inbound, region, reliable, &declared, decl_id) {
             self.repropagate_owned(snapshot);
@@ -9308,7 +9177,8 @@ impl<
         };
         self.tables
             .mesh_ids_mut()
-            .forget(DeclKind::Queryable, inbound, decl_id);
+            .of_mut(DeclKind::Queryable)
+            .remove_id(inbound, decl_id);
         let snapshot = self.snapshot_owned::<QablPlane>(declared.keyexpr(), region);
         if self.unregister_queryable(inbound, region, reliable, &declared, decl_id) {
             self.repropagate_owned(snapshot);
@@ -9564,7 +9434,8 @@ impl<
         };
         self.tables
             .mesh_ids_mut()
-            .forget(DeclKind::Token, inbound, decl_id);
+            .of_mut(DeclKind::Token)
+            .remove_id(inbound, decl_id);
         let snapshot = self.snapshot::<TokenPlane>(declared.keyexpr());
         if self.unregister_token(inbound, region, reliable, &declared, decl_id) {
             self.repropagate(snapshot);
@@ -12470,19 +12341,20 @@ impl<
                 .derived_cross_tier_tokens_into(target)
                 .into_iter()
                 .collect();
-            // A copy of a persistent set is one pointer, and it keeps what was sent while the
-            // loops below record what is sent now.
-            let sent: PersistentSet<String> = self
-                .tables
-                .advertised_tokens
-                .get(&target.to_string())
-                .cloned()
-                .unwrap_or_else(|| PersistentSet::with_hasher(self.tables.keys));
-            for keyexpr in desired.iter().filter(|keyexpr| !sent.contains(*keyexpr)) {
+            // A copy of the pointer keeps what was sent while the loops below record what is sent
+            // now.
+            let sent = Arc::clone(&self.tables.advertised_tokens);
+            for keyexpr in desired
+                .iter()
+                .filter(|keyexpr| !sent.contains(keyexpr, &target))
+            {
                 TokenPlane::remember(self, target, keyexpr, Some(()));
                 self.advertise_change::<TokenPlane>(target, keyexpr, Some(()));
             }
-            for keyexpr in sent.iter().filter(|keyexpr| !desired.contains(*keyexpr)) {
+            for keyexpr in sent
+                .keyexprs_of(&target)
+                .filter(|keyexpr| !desired.contains(&***keyexpr))
+            {
                 TokenPlane::remember(self, target, keyexpr, None);
                 self.advertise_change::<TokenPlane>(target, keyexpr, None);
             }
@@ -13918,11 +13790,13 @@ impl<
     /// if it has one ([`FaceRouter::with_local_namespace`]).
     ///
     /// Refused, with nothing sent and no subscriber handed it, when the codec cannot build the
-    /// Push or the Push is longer than the node may send
-    /// ([`FaceRouter::set_max_reassembly_bytes`]); either is the same on every face, and
-    /// the faces' own answers come too late to be this one (a face sends a fragment chain on a
-    /// thread of its own). What a face does with a message it was handed is not reported here, as
-    /// upstream's routed put reports none.
+    /// Push, which is the same on every face; the faces' own answers come too late to be this one
+    /// (a send that finds no room is made once the tables are let go). No bound of a receiver refuses it:
+    /// a face sends a message past its batch as a fragment chain, as upstream's pipeline cuts
+    /// what does not fit a batch (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `// too large for the current batch size: we need to fragment.`), and a receiver that
+    /// cannot stage the chain drops it. What a face does with a message it was handed is not
+    /// reported here, as upstream's routed put reports none.
     pub fn publish_with(
         &self,
         keyexpr: &str,
@@ -13979,8 +13853,6 @@ impl<
         }
         // The session's send answers a codec refusal so; the node's is the same refusal.
         .map_err(|e| PublishError::from(SendWireError::Codec(e)))?;
-        #[cfg(feature = "transport-fragmentation")]
-        self.refuse_past_reassembly_bound(&push)?;
         let egress = Egress {
             reliable: options.reliable_bool(),
             priority: options.priority_band(),
@@ -17867,12 +17739,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> EventSink
     // Nor does the router read a Request the engine leaves where it lies.
     fn leaves_request(&mut self) -> bool {
         self.host.leaves_request()
-    }
-
-    // A Request the engine hands apart is lent to this hand once the walk has returned, and
-    // routed then as the walk would have routed it.
-    fn hands_requests_apart(&self) -> bool {
-        self.host.hands_requests_apart()
     }
 
     fn reads_on(&self) -> bool {
@@ -26272,16 +26138,38 @@ mod tests {
         assert_eq!(told.lock().unwrap().len(), 3, "an ended watch is not told");
     }
 
-    /// A publication of the node's own session longer than the node may send is refused, and the
-    /// refusal is the publish's answer: no face is sent it and no subscriber of the session is
-    /// handed it. The faces cannot answer for the node, because a face refuses on its own and a
-    /// fragment chain on a thread of its own, after the publish has returned; before this the node
-    /// answered `Ok` whatever its faces refused (the fan-in lane, Round 4617).
+    /// A publication of the node's own session longer than a receiver stages leaves as a fragment
+    /// chain over a face whose batch it overruns, and the publish answers `Ok`: no bound of a
+    /// receiver refuses a send, as upstream's pipeline cuts what does not fit a batch
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `// too large for the current batch size: we need to fragment.`). The receiver alone drops
+    /// it: rejoined under a bound one byte shorter than the message the chain is dropped at its
+    /// last fragment, and under one as long as the message it is handed whole. Turned red by a
+    /// node that refuses its own publication for what a receiver stages.
     #[cfg(feature = "transport-fragmentation")]
     #[test]
-    fn a_publication_past_the_nodes_bound_is_refused_before_any_face_is_sent_it() {
+    fn a_publication_past_a_receivers_bound_leaves_as_a_chain_and_only_the_receiver_drops_it() {
+        use wz_session_core::chain_staging::{BuildsOwnStorage, HeapStaging};
+        use wz_session_core::driver_loop::ReassemblyDropReason;
+        use wz_session_core::face_rejoin::{FaceFragment, FaceRejoin, Rejoin, Rejoined};
+        use wz_session_core::inbound::{parse_inbound, InboundFrame};
+        use wz_session_core::network_message::parse_frame_payload;
+        use wz_session_core::reassembly_dispatch::FirstAfterGap;
+
+        /// The longest message the test's receiver stages at all.
+        const STAGED: usize = 1_024;
         let fwd = RouterForwarder::new(zid(0x01));
-        let (client, sink) = face(zid(0xAA), WIRE_CLIENT);
+        let sink = Arc::new(RecordingLinkDriver::default());
+        let mut params = super::test_session::fixture_session_init_params();
+        params.batch_size = 64;
+        let client = super::test_session::established_actions(sink.clone(), params);
+        client.fact_remote_peer_zid(|s| {
+            *s = Some(
+                wz_session_core::session_zid::SessionZid::new(zid(0xAA).as_slice())
+                    .expect("a 1 to 16 byte zid, not all zero"),
+            )
+        });
+        client.fact_peer_whatami(|s| *s = Some(WIRE_CLIENT));
         fwd.register(FaceId(0), &client);
         fwd.tick();
         forward_one(&fwd, FaceId(0), declare_sub("demo/pub"));
@@ -26293,36 +26181,90 @@ mod tests {
             wz_session_core::locality::Locality::Any,
             Box::new(move |_: &SampleRef<'_>| *counted.lock().unwrap() += 1),
         );
-
-        // The build's bound is none: a message of any length is routed.
         sink.reset();
+
         fwd.publish_with("demo/pub", &[0x5A; 200], &PublishOptions::put())
-            .expect("no bound, no refusal");
-        assert_eq!(sink.frame_count(), 1);
-        assert_eq!(*heard.lock().unwrap(), 1);
-
-        // A bound the Push of a 200-byte payload is past, and one a 20-byte payload's is within.
-        fwd.set_max_reassembly_bytes(100);
-        sink.reset();
-        assert_eq!(
-            fwd.publish_with("demo/pub", &[0x5A; 200], &PublishOptions::put()),
-            Err(PublishError::ExceedsCapacity),
-            "a publication past the bound is the publish's own refusal"
-        );
-        assert_eq!(
-            sink.frame_count(),
-            0,
-            "no face is sent a refused publication"
-        );
+            .expect("a publication no face can send whole is the publish's Ok");
         assert_eq!(
             *heard.lock().unwrap(),
             1,
-            "no subscriber of the session is handed a refused publication"
+            "the session's own subscriber is handed it"
         );
-        fwd.publish("demo/pub", &[0x5A; 20])
-            .expect("a publication within the bound is routed");
-        assert_eq!(sink.frame_count(), 1);
-        assert_eq!(*heard.lock().unwrap(), 2);
+
+        // The publisher sends the chain itself, before its publish returns.
+        let chain: Vec<(bool, bool, Priority, Vec<u8>)> = (0..sink.frame_count())
+            .filter_map(|i| match parse_inbound(&sink.frame_bytes(i)) {
+                Ok(InboundFrame::Fragment {
+                    reliable,
+                    more,
+                    priority,
+                    payload,
+                    ..
+                }) => Some((reliable, more, priority, payload)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            chain.last().is_some_and(|(_, more, _, _)| !more),
+            "the face was sent no last fragment ({} frames)",
+            sink.frame_count()
+        );
+        assert!(
+            chain.len() > 1,
+            "a message past the face's batch is cut into fragments"
+        );
+        let message: usize = chain.iter().map(|(_, _, _, payload)| payload.len()).sum();
+        assert!(message > 100 && message < STAGED, "{message} bytes");
+
+        // What a receiver that rejoins at most `bound` bytes answers the chain's last fragment, and
+        // the message it is handed.
+        let rejoin = |bound: usize| {
+            let mut face = FaceRejoin::<2, STAGED, HeapStaging<2, STAGED>>::new(HeapStaging::new());
+            let mut handed = None;
+            let mut last = None;
+            for (reliable, more, priority, payload) in &chain {
+                let fragment = FaceFragment {
+                    reliable: *reliable,
+                    follows: true,
+                    more: *more,
+                    priority: *priority,
+                    markers: None,
+                    first_after_gap: FirstAfterGap::Drop,
+                    payload,
+                };
+                last = Some(face.fragment(fragment, bound, |bytes| {
+                    handed = Some(bytes.as_slice().to_vec());
+                }));
+            }
+            (last, handed)
+        };
+        assert_eq!(
+            rejoin(message - 1),
+            (
+                Some(Rejoined {
+                    rejoin: Rejoin::Dropped,
+                    dropped: Some(ReassemblyDropReason::CapacityOverflow),
+                }),
+                None
+            ),
+            "a receiver whose bound is under the message drops the chain"
+        );
+        let (last, handed) = rejoin(message);
+        assert_eq!(
+            last,
+            Some(Rejoined {
+                rejoin: Rejoin::Handed,
+                dropped: None,
+            })
+        );
+        let handed = handed.expect("a receiver whose bound holds the message is handed it");
+        assert!(
+            matches!(
+                parse_frame_payload(&handed).as_deref(),
+                Ok([NetworkMessage::Push(_)])
+            ),
+            "the chain rejoins the Push the node published"
+        );
     }
 
     /// A publication of the node's own session goes where its destination admits: the session's
@@ -35083,7 +35025,7 @@ mod tests {
         fwd.register(FaceId(0), &peer);
         fwd.tick();
         let ids =
-            |fwd: &RouterForwarder| fwd.on_tables().tables.mesh_ids.held(DeclKind::Subscriber);
+            |fwd: &RouterForwarder| fwd.on_tables().tables.mesh_ids.subscribers.declarations();
         for id in 1..=most as u64 {
             forward_one(&fwd, FaceId(0), declare_sub_id(id, "demo/k"));
         }
@@ -35908,7 +35850,7 @@ mod tests {
             "two routers do not share their keys"
         );
         assert_eq!(
-            a.tables.mesh_ids.keys.hash_one(key),
+            a.tables.mesh_ids.subscribers.key_hasher().hash_one(key),
             a.tables.keys.hash_one(key),
             "a store hashes under its router's keys"
         );
@@ -35935,7 +35877,10 @@ mod tests {
         for router in [&session, &node] {
             let held = router.on_tables();
             assert_eq!(held.tables.keys.hash_one(key), keys.hash_one(key));
-            assert_eq!(held.tables.mesh_ids.keys.hash_one(key), keys.hash_one(key));
+            assert_eq!(
+                held.tables.mesh_ids.subscribers.key_hasher().hash_one(key),
+                keys.hash_one(key)
+            );
         }
     }
 

@@ -559,7 +559,6 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-scouting-ext-read-past",
             "carries-tx-fragment-credit",
             "carries-tx-held-wait",
-            "carries-dial-in-flight",
             "carries-dial-address-reader",
             "carries-interest-future",
             "carries-switch-doors",
@@ -730,6 +729,9 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # carries the feature.
             "tracing-spans",
             "transport-compression",
+            # `transport-fragmentation` gates no entry point below: a receiver alone bounds what
+            # it rejoins, and what the feature gates here is crate-private and tests.
+            "transport-fragmentation",
             "transport-link-tls-keylog",
             # `routing-interceptor-hotreload` is forwarded to `wz-router-core` (and brings
             # `routing-peer`) and gates nothing in this package: the interceptor cache it turns on
@@ -741,7 +743,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
         # The entry points b6d457a15e gave `RouterForwarder` when it compiled the router in
         # this crate (`router_forward/forwarder.rs`, `entry_points!`) are written as `fn`
         # lines inside the macro call, each under its feature, and the macro makes them `pub`:
-        # `attach_mcast_group`, `host_token` and the token readers, `set_max_reassembly_bytes`,
+        # `attach_mcast_group`, `host_token` and the token readers,
         # `linkstate_regions_text` and `routers_net_view`. No `#[cfg]` the census reads
         # attaches these features to an item written `pub`, and a method that goes is an
         # E0599, not the E0432/E0433 this axis adjudicates, so there is no path to probe. The
@@ -756,10 +758,7 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "the public methods it gates are `RouterForwarder`'s entry points, written as "
             "`fn` in the `entry_points!` call, which the census re-derives every run"
         )
-        for f in (
-            "router-multicast-faces",
-            "transport-fragmentation",
-        )
+        for f in ("router-multicast-faces",)
     },
     # The features that gate a crate-root module are probed off the root; this one
     # moved here from the core's list with the module whose fields it gates

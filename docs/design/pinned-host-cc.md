@@ -37,7 +37,7 @@ holds it:
 |---|---|---|
 | the size verdict's images of the cost gate (nostd, pdef, api) | `scripts/lib/size_image.py`, the program of the products `size-nostd`, `size-pdef` and `size-api`, which the verdict's commit drives, so a base older than the pin is built with it too; the actions declare the tool `cc` | `size_image.py build nostd`, `... pdef`, `... api` |
 | the size ledger's explanation | `scripts/size-explain.sh --here` | `size-explain.sh` |
-| the zenoh-pico comparison and the measurements (perf, parity, opprofile, opcount, fan-in, the arms of a landing's pair) | `scripts/pico-compare.sh`, every mode but `selftest` and `subprofile-calls` | `pico-compare.sh` |
+| the zenoh-pico comparison and the measurements (perf, parity, opprofile, opcount, fan-in, the arms of a landing's pair) | `scripts/pico-compare.sh`, every mode but `selftest` and `subprofile-calls`; `opcount-pair`, whose two arms one run builds and counts, takes the machine's own compiler where the pinned one is absent | `pico-compare.sh` |
 | the AP matrix | `scripts/host-bench/ap_matrix.py build` and `run` | `ap_matrix.py` |
 | the manifest of a machine's install (below) | `scripts/lib/cc_manifest.py --pinned`, `--digest --pinned` | `cc_manifest.py --pinned`, `cc_manifest.py --digest --pinned` |
 

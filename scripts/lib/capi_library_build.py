@@ -40,7 +40,7 @@ whose cdylib is the library, `PRESET` a preset file by its path: a profile of wz
 * the packaging rule of `build_normalization.py` is written into the repository's target
   directory and named beside it;
 * a configuration `--with-config` names (`capi-discard-unwind-tables`, `capi-sort-sections`,
-  `capi-packed-relocs`) is named by its path when it names no file by a relative path, and else
+  `capi-bind-now`, `capi-packed-relocs`) is named by its path when it names no file by a relative path, and else
   rendered into the target directory with each such path made absolute, since a linker script it
   names is found from the directory cargo runs the linker in, the pinning repository's;
 * `--release-form` names every configuration of the form wz releases the library in (`RELEASE_FORM`),
@@ -317,23 +317,30 @@ PACKED_RELOCS = "capi-packed-relocs"
 DISCARD_UNWIND = "capi-discard-unwind-tables"
 #: The input sections laid out by alignment, largest first, so no size follows their order.
 SORT_SECTIONS = "capi-sort-sections"
+#: Every import bound when the library is loaded, and its C compiled to call them as its Rust does.
+BIND_NOW = "capi-bind-now"
 #: The code a traced run executed laid out together (docs/size/win-budget/rss.md section 5.4), by a plan
 #: of the library's own build (`own_plan`) or a list the build is given: no configuration file, since a
 #: plan is made of the build it lays out (docs/design/rss-parity.md section 7.6).
 RUN_TEXT = "capi-run-text"
 #: The form wz packages a library without `std` in on GNU/Linux: the configurations named after
 #: `NOSTD_CONFIG`, in order. The size gate's package cases take this list.
-RELEASE_FORM = (PACKED_RELOCS, DISCARD_UNWIND, SORT_SECTIONS, RUN_TEXT)
+RELEASE_FORM = (PACKED_RELOCS, DISCARD_UNWIND, SORT_SECTIONS, BIND_NOW, RUN_TEXT)
 #: Those of the form a linked library holds no mark of, so `form_findings` cannot read them: the
-#: order of its input sections is gone once they are laid out. The size gate holds such a one by the
-#: arguments its linker was given and the linker that wrote the library (`link_findings`).
-UNMARKED_FORM = (SORT_SECTIONS,)
+#: order of its input sections is gone once they are laid out, and the C runtime's own objects keep a
+#: stub whatever the library's C does. The size gate holds the order by the arguments its linker was
+#: given and the linker that wrote the library (`link_findings`).
+UNMARKED_FORM = (SORT_SECTIONS, BIND_NOW)
 #: The configurations a build may add, by the name `--with-config` takes: the form's files.
 EXTRA_CONFIGS = tuple(name for name in RELEASE_FORM if name != RUN_TEXT)
 #: What those configurations hand the linker (the size gate's selftest holds each file to it).
 GNU_LD = "-fuse-ld=bfd"
 PACKED_RELOCS_LINK = "-Wl,-z,pack-relative-relocs"
 SORT_SECTIONS_LINK = "-Wl,--sort-section=alignment"
+BIND_NOW_LINK = "-Wl,-z,now"
+#: What the C of a library linked with `BIND_NOW_LINK` is compiled with (`NO_PLT_C_FLAG` of
+#: wz-cdylib-build, read by its build scripts), and so its reference's.
+NO_PLT_CFLAG = "-fno-plt"
 DISCARD_UNWIND_SCRIPT = "crates/wz-capi-pico/link/discard-unwind-tables.ld"
 #: The C compiler's like of the profile's `-C force-unwind-tables=no`: the file wz-cdylib-build
 #: reads for the build scripts that compile C into the library (`no_unwind_c_flags`), and
@@ -645,8 +652,8 @@ def release_configs(target: str, out_dir: pathlib.Path, without: Iterable[str] =
 def reference_form(target: str, without: Iterable[str] = ()) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The linker arguments and the C flags that build a C library, the reference a library built with
     `release_configs` is measured against, in the same form: GNU ld where the form names it, packed
-    relocations, no unwind tables, compiled without and the C runtime's own discarded at the link, and
-    its input sections sorted alike, an option of the linker any C library can be linked with. The
+    relocations, no unwind tables, compiled without and the C runtime's own discarded at the link, its
+    imports bound at load and called through their addresses on x86-64, and its input sections sorted alike, an option of the linker any C library can be linked with. The
     laid-out code has no like: its order is a trace of wz's own functions."""
     items = form_items(target, without)
     link: list[str] = []
@@ -658,6 +665,9 @@ def reference_form(target: str, without: Iterable[str] = ()) -> tuple[tuple[str,
         link.append(PACKED_RELOCS_LINK)
     if SORT_SECTIONS in items:
         link.append(SORT_SECTIONS_LINK)
+    if BIND_NOW in items and target.startswith("x86_64-"):
+        link.append(BIND_NOW_LINK)
+        cflags += (NO_PLT_CFLAG,)
     return tuple(link), cflags
 
 
@@ -1164,7 +1174,7 @@ def selftest() -> int:
     expect("the package form is every configuration on GNU/Linux but those left out, and none elsewhere",
            form_items(linux) == RELEASE_FORM
            and form_items("armv7-unknown-linux-gnueabihf", [PACKED_RELOCS])
-           == (DISCARD_UNWIND, SORT_SECTIONS, RUN_TEXT)
+           == (DISCARD_UNWIND, SORT_SECTIONS, BIND_NOW, RUN_TEXT)
            and form_items(windows) == () and form_items("x86_64-unknown-linux-musl") == ())
     expect("a configuration the form does not hold cannot be left out of it",
            refused(lambda: form_items(linux, ["capi-nostd"]), "not a configuration of the package form")
@@ -1197,8 +1207,13 @@ def selftest() -> int:
     expect("a C reference is built in the same form, each part left out where the library leaves it out",
            reference_form(linux)
            == ((GNU_LD, f"-Wl,-T,{(ROOT / DISCARD_UNWIND_SCRIPT).as_posix()}", PACKED_RELOCS_LINK,
-                SORT_SECTIONS_LINK), no_unwind_cflags())
-           and reference_form(linux, [DISCARD_UNWIND]) == ((PACKED_RELOCS_LINK, SORT_SECTIONS_LINK), ())
+                SORT_SECTIONS_LINK, BIND_NOW_LINK), (*no_unwind_cflags(), NO_PLT_CFLAG))
+           and reference_form(linux, [DISCARD_UNWIND])
+           == ((PACKED_RELOCS_LINK, SORT_SECTIONS_LINK, BIND_NOW_LINK), (NO_PLT_CFLAG,))
+           and reference_form(linux, [BIND_NOW])[1] == no_unwind_cflags()
+           and BIND_NOW_LINK not in reference_form(linux, [BIND_NOW])[0]
+           and BIND_NOW_LINK not in reference_form("aarch64-unknown-linux-gnu")[0]
+           and NO_PLT_CFLAG not in reference_form("aarch64-unknown-linux-gnu")[1]
            and PACKED_RELOCS_LINK not in reference_form(linux, [PACKED_RELOCS])[0]
            and SORT_SECTIONS_LINK not in reference_form(linux, [SORT_SECTIONS])[0]
            and reference_form(linux, [RUN_TEXT]) == reference_form(linux)
@@ -1359,6 +1374,10 @@ def selftest() -> int:
         expect("--form-of prints the facts, ends 1 on a finding, and refuses a file that is no ELF",
                codes == [1, 0] and cut
                and json.loads(said.getvalue().splitlines()[0]) == form_facts(plain))
+    expect("the flag of the C reference and of the library's C is one, under the one argument that asks it",
+           f'NO_PLT_C_FLAG: &str = "{NO_PLT_CFLAG}"'
+           in (CRATES / "wz-cdylib-build" / "src" / "bind.rs").read_text("utf-8")
+           and f"link-arg={BIND_NOW_LINK}" in (CRATES / ".cargo" / f"{BIND_NOW}.toml").read_text("utf-8"))
     for name in EXTRA_CONFIGS:
         expect(f"the configuration {name} is a file of this checkout", (CRATES / ".cargo" / f"{name}.toml").is_file())
     expect("the profile is defined by the configuration the build names first",

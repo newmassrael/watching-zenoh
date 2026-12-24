@@ -305,7 +305,7 @@ fn rig<const S: usize>(s: &'static Statics<S>, link: LinkRef, zid: u8, port: u16
         CoopLocalSet::try_new(&runtime).expect("the heap has room"),
         &s.sessions,
         &s.pumps,
-        stack,
+        stack.clone(),
     )));
     let factory: &'static RefCell<Factory<S>> =
         Box::leak(Box::new(RefCell::new(Factory { zid, observer })));

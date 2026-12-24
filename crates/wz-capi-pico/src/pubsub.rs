@@ -58,7 +58,7 @@ use crate::ffi::{guarded, CClosure as FfiClosure};
 #[cfg(any(feature = "advanced", feature = "config-e2e"))]
 use crate::keyexpr::DeclaredKeyexpr;
 use crate::keyexpr::{keyexpr_str, wire_key_of};
-use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::option_fields::{field, field_at, unstable_option_fields};
 use crate::publication::WriteStatements;
 use crate::result::{
@@ -91,21 +91,31 @@ use wz_capi_port::{FanoutError, FilteredPut, FilteredWrite};
 /// tells any failure of its send, its encoding's too, so
 /// (`vendor/zenoh-pico/src/net/primitives.c` @
 /// `if (_z_send_n_msg(zn, &msg, reliability, cong_ctrl, NULL) != _Z_RES_OK) {`).
+#[inline]
 pub(crate) fn publish_code(sent: Result<usize, FanoutError>) -> ZResult {
     match sent {
         Ok(_) => Z_OK,
+        Err(refused) => refused_code(refused),
+    }
+}
+
+/// [`publish_code`] of a publication that was refused, one body for the doors that answer it.
+#[cold]
+#[inline(never)]
+fn refused_code(refused: FanoutError) -> ZResult {
+    match refused {
         // A write to a set of nodes one of which nothing reached is sent to none, which its report
         // says (`ZEXT_SEND_NO_ROUTE`), and answered as a write to one node no link reaches is.
         #[cfg(feature = "publication-targets")]
-        Err(FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached)) => Z_OK,
+        FanoutError::NotHonoured(wz_capi_port::StatementNotHonoured::NodesUnreached) => Z_OK,
         // Only a write that states a retry is answered so: its passes are spent and nothing took
         // it, which the program may act on where pico's congestion drop tells it nothing.
         #[cfg(feature = "publish-retry")]
-        Err(FanoutError::RetrySpent) => crate::result::ZEXT_ERR_BUSY,
-        Err(FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush) => {
+        FanoutError::RetrySpent => crate::result::ZEXT_ERR_BUSY,
+        FanoutError::NotHonoured(_) | FanoutError::RetriedChain | FanoutError::NoPush => {
             crate::result::ZEXT_ERR_UNSUPPORTED
         }
-        Err(_) => Z_ERR_TRANSPORT_TX_FAILED,
+        _ => Z_ERR_TRANSPORT_TX_FAILED,
     }
 }
 
@@ -1862,14 +1872,13 @@ static ADVANCED_DELETE_SEND: SendFacts = SendFacts {
 pub(crate) const PUBLISHER_PUT_SET: &[Preset] = &[];
 
 /// The defaults [`z_publisher_put_options_default`] writes.
-static PUBLISHER_PUT_DEFAULTS: Defaults =
-    Defaults::of::<z_publisher_put_options_t>(image!(PUBLISHER_PUT_SET));
+const PUBLISHER_PUT_DEFAULTS: Defaults = defaults!(z_publisher_put_options_t, PUBLISHER_PUT_SET);
 
 /// Fill default publisher-put options (pico `z_publisher_put_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_put_options_default(options: *mut z_publisher_put_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_PUT_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_PUT_DEFAULTS) };
 }
 
 // --- publisher -------------------------------------------------------------
@@ -1920,22 +1929,27 @@ pub(crate) trait PicoLevels: Sized {
     unsafe fn declared_by(options: *const z_publisher_options_t) -> Result<Self, ZResult>;
 }
 
-/// The levels `z_publisher_options_default` writes, read through the conversions a program's are
-/// read through, so the defaults are stated once, as the C values the options carry.
-const PICO_LEVELS: QosLevels = match (
-    crate::qos::congestion_of(crate::qos::Z_CONGESTION_CONTROL_DROP),
-    crate::qos::priority_of(crate::qos::Z_PRIORITY_DEFAULT),
-    crate::qos::reliability_of(Z_RELIABILITY_RELIABLE),
-) {
-    (Ok(congestion_control), Ok(priority), Ok(reliability)) => QosLevels {
-        congestion_control,
-        priority,
-        is_express: false,
-        reliability,
-        destination: crate::locality::default_locality!("local-subscriber"),
-    },
-    _ => panic!("pico's defaults are values of its enums"),
+/// The levels `z_publisher_options_default` writes, as a publish carries them.
+const PICO_LEVELS: QosLevels = QosLevels {
+    congestion_control: wz_session_core::qos::CongestionControl::Drop,
+    priority: wz_session_core::qos::Priority::DEFAULT,
+    is_express: false,
+    reliability: Reliability::Reliable,
+    destination: crate::locality::default_locality!("local-subscriber"),
 };
+// Each is what the C value the default door writes reads as.
+const _: () = assert!(
+    matches!(
+        crate::qos::congestion_of(crate::qos::Z_CONGESTION_CONTROL_DROP),
+        Ok(wz_session_core::qos::CongestionControl::Drop)
+    ) && matches!(
+        crate::qos::priority_of(crate::qos::Z_PRIORITY_DEFAULT),
+        Ok(wz_session_core::qos::Priority::DEFAULT)
+    ) && matches!(
+        crate::qos::reliability_of(Z_RELIABILITY_RELIABLE),
+        Ok(Reliability::Reliable)
+    )
+);
 
 impl PicoLevels for QosLevels {
     #[inline(never)]
@@ -3254,6 +3268,20 @@ pub(crate) mod send_rows {
         HANDED.with(|handed| handed.set(facts));
     }
 
+    std::thread_local! {
+        static KEPT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A bare put was sent from its publisher's plan (`super::bare_put`).
+    pub(super) fn keep() {
+        KEPT.with(|kept| kept.set(kept.get() + 1));
+    }
+
+    /// How many bare puts of this thread were sent from their publisher's plan.
+    pub(crate) fn kept() -> usize {
+        KEPT.with(Cell::get)
+    }
+
     /// The row last handed to the write family's body, null before any.
     pub(crate) fn handed() -> *const SendFacts {
         HANDED.with(Cell::get)
@@ -3334,14 +3362,14 @@ mod put_options_tests {
         parts.sent_attachment().ok().flatten().map(<[u8]>::to_vec)
     }
 
-    /// A publisher's put with no options goes through the write family's one body with its row,
-    /// reads no options row there, and answers as one with the default options does: refused for
+    /// A publisher's put with no options that no plan sends goes through the write family's one body
+    /// with its row, reads no options row there, and answers as one with the default options does: refused for
     /// no publisher with its payload spent first, and for no payload. Turned red by a put with no
     /// options that reads an options row (`SendParts::of` taking from NULL options), or one sent by
     /// a body of its own (it hands the one body no row).
     #[test]
     fn a_publisher_put_with_no_options_reads_no_options() {
-        use super::send_rows::{handed, last};
+        use super::send_rows::{handed, kept, last};
         use super::z_publisher_put;
         use crate::result::Z_ERR_NULL;
         // SAFETY: each options struct is a live local its door filled; each moved value is moved
@@ -3382,6 +3410,7 @@ mod put_options_tests {
                 core::ptr::from_ref(&PUT_SEND),
                 "no options row is read"
             );
+            assert_eq!(kept(), 0, "no plan sends what names no publisher");
             assert_eq!(
                 z_publisher_put(core::ptr::null(), core::ptr::null_mut(), core::ptr::null()),
                 Z_ERR_NULL,
@@ -3647,7 +3676,7 @@ mod put_options_tests {
         // SAFETY: each door fills a struct of its own type; each expected value is a zeroed
         // struct given pico's defaults by name.
         unsafe {
-            let put = defaulted(&PUT_DEFAULTS, |at| z_put_options_default(at.cast()));
+            let put = defaulted(PUT_DEFAULTS, |at| z_put_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_put_options_t| {
                 want.congestion_control = Z_CONGESTION_CONTROL_DROP;
                 want.priority = Z_PRIORITY_DEFAULT;
@@ -3662,7 +3691,7 @@ mod put_options_tests {
             });
             assert_eq!(put, want, "pico's put defaults");
 
-            let del = defaulted(&DELETE_DEFAULTS, |at| z_delete_options_default(at.cast()));
+            let del = defaulted(DELETE_DEFAULTS, |at| z_delete_options_default(at.cast()));
             let want = zeroed_with(|want: &mut z_delete_options_t| {
                 want.congestion_control = Z_CONGESTION_CONTROL_DROP;
                 want.priority = Z_PRIORITY_DEFAULT;
@@ -3677,7 +3706,7 @@ mod put_options_tests {
             });
             assert_eq!(del, want, "pico's delete defaults");
 
-            let publisher = defaulted(&PUBLISHER_DEFAULTS, |at| {
+            let publisher = defaulted(PUBLISHER_DEFAULTS, |at| {
                 z_publisher_options_default(at.cast());
             });
             let want = zeroed_with(|want: &mut z_publisher_options_t| {
@@ -3694,13 +3723,13 @@ mod put_options_tests {
             });
             assert_eq!(publisher, want, "pico's publisher defaults");
 
-            let options = defaulted(&PUBLISHER_PUT_DEFAULTS, |at| {
+            let options = defaulted(PUBLISHER_PUT_DEFAULTS, |at| {
                 z_publisher_put_options_default(at.cast());
             });
             let want = zeroed_with(|_: &mut z_publisher_put_options_t| {});
             assert_eq!(options, want, "every publisher put option null");
 
-            let options = defaulted(&PUBLISHER_DELETE_DEFAULTS, |at| {
+            let options = defaulted(PUBLISHER_DELETE_DEFAULTS, |at| {
                 z_publisher_delete_options_default(at.cast());
             });
             let want = zeroed_with(|_: &mut z_publisher_delete_options_t| {});
@@ -3714,7 +3743,7 @@ mod put_options_tests {
     /// left out, or one laid at another level's field.
     #[test]
     fn a_levels_default_lies_where_its_row_reads_it() {
-        use crate::option_defaults::{defaulted, image, write_defaults, Defaults};
+        use crate::option_defaults::{defaulted, defaults, write_defaults, Defaults};
         use crate::qos::{Z_CONGESTION_CONTROL_DROP, Z_PRIORITY_DEFAULT};
 
         #[repr(C)]
@@ -3735,10 +3764,10 @@ mod put_options_tests {
             #[cfg(feature = "locality-options-sub")]
             destination: core::mem::offset_of!(Shuffled, destination),
         };
-        static ROW: Defaults = Defaults::of::<Shuffled>(image!(&FACTS.defaults()));
+        const ROW: Defaults = defaults!(Shuffled, &FACTS.defaults());
 
         // SAFETY: the door hands the writer a buffer of the row's size and more.
-        let bytes = defaulted(&ROW, |at| unsafe { write_defaults(at, &ROW) });
+        let bytes = defaulted(ROW, |at| unsafe { write_defaults(at, ROW) });
         // SAFETY: the bytes are a `Shuffled` the writer filled, every field written.
         let read = unsafe { bytes.as_ptr().cast::<Shuffled>().read_unaligned() };
         assert_eq!(read.own, 0, "a byte no level names is zero");
@@ -4894,15 +4923,14 @@ macro_rules! default_levels {
 
 /// The defaults [`z_put_options_default`] writes: pico's levels, where [`PUT_SEND`] reads
 /// them, over a null encoding, stamps and attachment.
-static PUT_DEFAULTS: Defaults = Defaults::of::<z_put_options_t>(image!(&PUT_LEVELS.defaults()));
+const PUT_DEFAULTS: Defaults = defaults!(z_put_options_t, &PUT_LEVELS.defaults());
 
 /// The defaults [`z_delete_options_default`] writes: pico's levels, where [`DELETE_SEND`]
 /// reads them, over null stamps.
-static DELETE_DEFAULTS: Defaults =
-    Defaults::of::<z_delete_options_t>(image!(&DELETE_LEVELS.defaults()));
+const DELETE_DEFAULTS: Defaults = defaults!(z_delete_options_t, &DELETE_LEVELS.defaults());
 
 /// The defaults [`z_publisher_delete_options_default`] writes: null stamps.
-static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_options_t>(&[]);
+const PUBLISHER_DELETE_DEFAULTS: Defaults = defaults!(z_publisher_delete_options_t);
 
 /// Fill default put options (pico `z_put_options_default`).
 ///
@@ -4911,7 +4939,7 @@ static PUBLISHER_DELETE_DEFAULTS: Defaults = Defaults::of::<z_publisher_delete_o
 #[no_mangle]
 pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUT_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUT_DEFAULTS) };
 }
 
 /// Fill default delete options (pico `z_delete_options_default`).
@@ -4921,7 +4949,7 @@ pub unsafe extern "C" fn z_put_options_default(options: *mut z_put_options_t) {
 #[no_mangle]
 pub unsafe extern "C" fn z_delete_options_default(options: *mut z_delete_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &DELETE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), DELETE_DEFAULTS) };
 }
 
 /// Fill default publisher-delete options (pico
@@ -4934,7 +4962,7 @@ pub unsafe extern "C" fn z_publisher_delete_options_default(
     options: *mut z_publisher_delete_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_DELETE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_DELETE_DEFAULTS) };
 }
 
 /// pico `z_reliability_t`, as wide as the target's C ABI makes it (`crate::c_enum`).
@@ -5139,17 +5167,6 @@ pub(crate) unsafe fn write_family(
         } else {
             Ok(None)
         };
-        // A publisher's put that brings nothing of its own is sent from the plan a take of its
-        // filter kept where one stands, before anything else of the write is judged: the plan
-        // stands for every answer those judgements give such a put (`publisher_kept`). Its options
-        // are null, so they move nothing in.
-        if let (WriteSource::Publisher(publisher), Ok(Some(buf))) = (source, &taken) {
-            if write.options.is_null() && stated.is_none() && matches!(retry.admitted(), Ok(None)) {
-                if let Some(sent) = publisher_kept(publisher, buf.flat().unwrap_or_default()) {
-                    return publish_code(sent);
-                }
-            }
-        }
         let parts = SendParts::of(write.options, write.facts);
         if let Err(no_room) = parts.sent_attachment() {
             return no_room.code();
@@ -5208,6 +5225,35 @@ pub(crate) unsafe fn write_family(
             ),
         }
     })
+}
+
+/// A bare put of `payload` on the publisher at `publisher`, one that brings nothing of its own, sent
+/// from the plan a take of its filter kept (`publisher_kept`), before the write is made the
+/// family's ([`write_family`]) and in the door's own frame: the plan stands for every answer the
+/// family's judgements give such a put. The payload is read where the program holds it and spent
+/// once the put is answered. `None`, with nothing sent and nothing spent, for what the family
+/// answers: no plan, no payload, or one of several pieces.
+///
+/// # Safety
+/// `publisher` is null or a live loan; `payload` as [`write_family`] requires a put's.
+#[inline(always)]
+unsafe fn bare_put(
+    publisher: *const z_loaned_publisher_t,
+    payload: *mut z_moved_bytes_t,
+) -> Option<ZResult> {
+    if payload.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's: a live place of a payload, which nothing else reads or takes until the
+    // put is answered.
+    let held = unsafe { crate::bytes::bytes_ref(core::ptr::addr_of!((*payload)._this).cast()) }?;
+    // SAFETY: the caller's.
+    let sent = unsafe { publisher_kept(publisher, held.flat()?) }?;
+    #[cfg(test)]
+    send_rows::keep();
+    // SAFETY: the caller's payload, let go of once: its bytes were read above and not kept.
+    unsafe { crate::bytes::z_bytes_drop(payload) };
+    Some(publish_code(sent))
 }
 
 /// A bare put of the publisher at `publisher` sent from the plan a take of its filter kept
@@ -5524,7 +5570,7 @@ crate::locality::locality_option_field!(
 pub(crate) const PUBLISHER_SET: &[Preset] = &default_levels!(z_publisher_options_t);
 
 /// The defaults [`z_publisher_options_default`] writes.
-static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(image!(PUBLISHER_SET));
+const PUBLISHER_DEFAULTS: Defaults = defaults!(z_publisher_options_t, PUBLISHER_SET);
 
 /// Default publisher options (pico `z_publisher_options_default`,
 /// `vendor/zenoh-pico/src/api/api.c` @
@@ -5537,7 +5583,7 @@ static PUBLISHER_DEFAULTS: Defaults = Defaults::of::<z_publisher_options_t>(imag
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_options_default(options: *mut z_publisher_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &PUBLISHER_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), PUBLISHER_DEFAULTS) };
 }
 
 /// Declare a publisher (pico `z_declare_publisher`): a row of the one declaration body
@@ -5692,6 +5738,11 @@ pub unsafe extern "C" fn z_publisher_put(
     payload: *mut z_moved_bytes_t,
     options: *const z_publisher_put_options_t,
 ) -> ZResult {
+    if options.is_null() {
+        if let Some(answer) = bare_put(publisher, payload) {
+            return answer;
+        }
+    }
     write_family(
         WriteSource::Publisher(publisher),
         payload,

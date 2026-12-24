@@ -146,11 +146,13 @@ jobs:
           APPLY: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}
         shell: bash
         run: |
-          args=(--confirm --repo "$GITHUB_REPOSITORY")
+          # Each call spells its options: the ledger reads what a job runs off the step's words
+          # (scripts/lib/lane_digest.py, `call_modes`), and a computed list reads as every mode.
           if [ "$APPLY" = "true" ]; then
-            args+=(--apply)
+            python3 scripts/lib/red_life.py --confirm --apply --repo "$GITHUB_REPOSITORY"
+          else
+            python3 scripts/lib/red_life.py --confirm --repo "$GITHUB_REPOSITORY"
           fi
-          python3 scripts/lib/red_life.py "${args[@]}"
 
   # THE CULPRIT OF A CHANGE RUN'S RED (scripts/lib/hosted_ranges.py, "The change runs"). A change
   # run judges the newest commit when it was asked, so the commits between two change runs were

@@ -35,6 +35,15 @@ advanced-publisher = [
     "wz-ext-pubsub/advanced-publisher",
     "wz-ext-pubsub/transport-shm",
 ]
+# The model checker (`wz-host-sync`'s `model`): the locks, waits and thread of the reactor are its,
+# so a test searches every schedule of the thread beside its holds up to the search's bound, on a
+# clock of the search's own. Outside a search each is the host's. The crate's tests turn it on; no
+# library a program links carries it.
+model = ["wz-host-sync/model"]
+
+# The basis of a feature no upstream has (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+model = "use: A program that shares memory with its peers searches every order the thread that lets go of its buffers can run in and finds a wait that never ends before it ships."
 
 [dependencies]
 # The seams this crate implements (`extshm`: the descriptor, the send buffer, the reservation, the
