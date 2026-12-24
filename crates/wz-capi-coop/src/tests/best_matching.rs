@@ -211,7 +211,7 @@ fn a_query_whose_chosen_peer_goes_ends_with_it() {
 /// miss is unknown, so every peer is asked, and the reply of the others is not lost. The CONTROL
 /// is the same peers under a quota that holds both declarations, where the one that covers the key
 /// is asked alone. Turned red by a choice that reads a missed declaration as a match, as a write's
-/// filter does (`RemoteQueryables::answers_query` in place of `covers`).
+/// filter does (`RemoteQueryables::misses` not asked).
 #[test]
 fn a_peer_whose_declarations_were_missed_is_not_chosen() {
     // A build whose domain is one value states no lower quota.
@@ -256,8 +256,8 @@ fn a_peer_whose_declarations_were_missed_is_not_chosen() {
 /// peer whose declarations were missed is asked too, as what it lacks is unknown. The CONTROL is
 /// the same peers under a query that asks every one. Turned red by a query sent whichever its target
 /// (`narrow_to_target` not asked), by a choice of the first one alone, or by one that reads a
-/// peer's held rows for all it declared (`RemoteQueryables::covers` in place of
-/// `answers_query`).
+/// peer's held rows for all it declared (`RemoteQueryables::misses`
+/// read as no answer).
 #[test]
 fn a_query_of_the_complete_ones_asks_every_peer_that_may_hold_one() {
     let lowers = wz_session_core::limits::SessionLimits::defaults()

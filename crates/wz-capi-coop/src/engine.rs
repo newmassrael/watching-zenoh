@@ -10818,54 +10818,23 @@ fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: Engin
     complete: bool,
     asked: &mut AskedFaces,
 ) -> bool {
-    #[cfg(wz_request_after_take)]
-    let mut kept = DroppedOn::none(asked.as_of());
-    #[cfg(not(wz_request_after_take))]
-    let mut kept = registry::LinkLegs::NONE;
-    let mut from = 0;
-    loop {
-        #[cfg(wz_request_after_take)]
-        let next = asked.next_from(from);
-        #[cfg(not(wz_request_after_take))]
-        let next = asked.next_owed(from);
-        let Some(at) = next else {
-            break;
-        };
-        from = at.saturating_add(1);
-        let Some(face) = core.faces.face(at) else {
-            continue;
-        };
-        let told = face.row.peer.remote_queryables();
-        let asks = if complete {
-            !told_whole(face) || told.answers_query(keyexpr, true)
-        } else {
-            told.covers(keyexpr)
-        };
-        if !asks {
-            continue;
-        }
-        #[cfg(wz_request_after_take)]
-        kept.insert(at);
-        #[cfg(not(wz_request_after_take))]
-        let _ = wz_session_core::get_legs::LegColumn::owe(
-            &mut kept,
-            at,
-            wz_session_core::get_legs::LegOwes::Final,
-        );
-        if !complete {
-            *asked = kept;
-            return true;
-        }
-    }
-    if complete {
-        *asked = kept;
-    }
-    false
+    asked.narrow(!complete, |at| {
+        core.faces.face(at).is_some_and(|face| {
+            let told = face.row.peer.remote_queryables();
+            // Answered `true` where the rows miss a declaration too.
+            let covers = told.answers_query(keyexpr, true);
+            if complete {
+                covers || !told_whole(face)
+            } else {
+                covers && !told.misses()
+            }
+        })
+    })
 }
 
-/// Whether the peer of `face` told all it declares, so what it did not name it does not declare:
-/// it ended its initial declarations, or is a client, which tells each as it makes it and ends
-/// none. A router tells a declaration only where it is asked, so it is never one.
+/// Whether the peer of `face`, whose link is up, told all it declares, so what it did not name it
+/// does not declare: it ended its initial declarations, or is a client, which tells each as it
+/// makes it and ends none. A router tells a declaration only where it is asked, so it is never one.
 #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
 fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
     face: &FaceLocked<C, L, Abi>,
@@ -10874,9 +10843,10 @@ fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallb
         .peer
         .remote_subscribers()
         .initial_declarations_final()
-        || FaceRec::facts(face).is_some_and(|facts| {
-            facts.whatami.and_then(wz_session_core::WhatAmI::from_wire) == Some(WhatAmI::Client)
-        })
+        || face
+            .facts
+            .get()
+            .is_some_and(|facts| facts.whatami == Some(WhatAmI::Client.to_wire()))
 }
 
 #[cfg(all(test, feature = "query", feature = "std"))]
@@ -21255,13 +21225,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let one = asks_one(asked);
                     #[cfg(feature = "group")]
                     let one = one && (!beside || reach.addresses_a_node());
-                    match query.map(|query| query.parts.target) {
-                        Some(None) if !one => narrow_to_target(core, keyexpr, false, asked),
-                        Some(Some(wz_session_core::query_mode::QueryTarget::AllComplete)) => {
-                            narrow_to_target(core, keyexpr, true, asked)
+                    let target = query.map(|query| query.parts.target);
+                    let narrows = match target {
+                        Some(None) => !one,
+                        Some(Some(target)) => {
+                            target == wz_session_core::query_mode::QueryTarget::AllComplete
                         }
-                        _ => false,
-                    }
+                        None => false,
+                    };
+                    narrows
+                        && narrow_to_target(core, keyexpr, target != Some(None), asked)
                 };
                 #[cfg(all(feature = "listen", not(feature = "group")))]
                 let _ = chosen;

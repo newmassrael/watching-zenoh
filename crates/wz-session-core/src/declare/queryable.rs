@@ -330,15 +330,14 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryables<P>> {
         table.answers_query(keys, query_keyexpr, complete_required)
     }
 
-    /// Whether a complete queryable the peer declared covers `query_keyexpr`, its key including
-    /// it, by rows that miss nothing: what a query asked of this peer and of no other stands on.
-    /// Not [`Self::answers_query`], which answers `true` for a peer whose rows miss a declaration:
-    /// a write is then sent rather than lost, where a query kept from the other peers on that word
-    /// would lose the answers they hold.
+    /// Whether the peer declared a queryable the rows do not hold since its link came up.
+    /// [`Self::answers_query`] then answers `true` whatever it is asked, so a query is sent
+    /// rather than lost; a query kept from the other peers on that word would lose the answers
+    /// they hold, so who chooses one peer by it asks this too.
     #[cfg(feature = "storage-profile")]
-    pub fn covers(self, query_keyexpr: &str) -> bool {
-        let (table, keys) = self.parts();
-        !table.0.misses(KIND) && table.answers_query(keys, query_keyexpr, true)
+    pub fn misses(self) -> bool {
+        let (table, _) = self.parts();
+        table.0.misses(KIND)
     }
 
     /// Whether a queryable the peer declared answers a querier on `query_keyexpr` that admits
