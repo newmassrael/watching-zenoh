@@ -385,7 +385,7 @@ impl PolicySet {
 /// The byte a [`PolicySet`] holds for `value` of the policy `entry`: one more than its place among
 /// the policy's values; `None` for a value the policy does not have.
 fn byte_of(entry: &PolicyEntry, value: &str) -> Option<u8> {
-    let place = entry.values().position(value)?;
+    let place = entry.values().place_of(value)?;
     u8::try_from(place.checked_add(1)?).ok()
 }
 
@@ -1685,7 +1685,7 @@ fn select_at<'a>(
     if entry.binding() == Binding::Build {
         return Err(Reason::BuildBound { policy: id, value });
     }
-    let Some(place) = entry.values().position(value) else {
+    let Some(place) = entry.values().place_of(value) else {
         return Err(Reason::UnknownValue {
             policy: id,
             value,

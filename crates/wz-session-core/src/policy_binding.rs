@@ -707,32 +707,16 @@ impl ValueNames {
         None
     }
 
-    /// The place in the declaration's order of the value whose id is `id`.
-    #[inline(never)]
-    pub fn position(&self, id: &str) -> Option<usize> {
-        let mut rest = self.names.as_bytes().get(usize::from(self.from)..)?;
-        let mut place = 0usize;
-        while let [0, after @ ..] = rest {
-            let len = after
-                .iter()
-                .position(|byte| *byte == 0)
-                .unwrap_or(after.len());
-            let (name, tail) = after.split_at_checked(len)?;
-            if name == id.as_bytes() {
-                return Some(place);
-            }
-            place = place.saturating_add(1);
-            rest = tail;
-        }
-        None
-    }
-
     /// Whether the policy has a value whose id is `id`.
     pub fn contains(&self, id: &str) -> bool {
-        self.position(id).is_some()
+        self.place_of(id).is_some()
     }
 
-    /// [`Self::position`] where the language allows it in a constant.
+    /// The place in the declaration's order of the value whose id is `id`: the one search of a
+    /// policy's values by an id, in a constant too. It compares each id as it reads it, so no byte
+    /// is read to find where an id ends and again to compare it.
+    // One body for every reader at run time, rather than the walk copied into each.
+    #[inline(never)]
     pub const fn place_of(&self, id: &str) -> Option<usize> {
         let Some((_, mut rest)) = self.names.as_bytes().split_at_checked(self.from as usize) else {
             return None;
@@ -1181,7 +1165,7 @@ impl PolicyEntry {
     /// Selects the value whose id is `value` in `policy`, through the field's `select_*`. A
     /// refusal leaves `policy` as it was.
     pub fn select(&self, policy: &mut SessionPolicy, value: &str) -> Result<(), SelectError> {
-        let Some(index) = self.values().position(value) else {
+        let Some(index) = self.values().place_of(value) else {
             return Err(SelectError::NoSuchValue);
         };
         if self.select_place(policy, index) {
@@ -1679,12 +1663,22 @@ mod tests {
             for (place, value) in values.iter().enumerate() {
                 assert!(!value.is_empty() && !value.contains('\0'), "{id}");
                 assert_eq!(values.get(place), Some(value), "{id}");
-                assert_eq!(values.position(value), Some(place), "{id}");
                 assert_eq!(values.place_of(value), Some(place), "{id}");
                 assert!(values.contains(value), "{id}");
+                // A part of an id, more than it and one that runs into the next are no id of it,
+                // unless the policy has a value of that name too.
+                for other in [
+                    std::string::String::from(&value[..value.len() - 1]),
+                    std::format!("{value}x"),
+                    std::format!("{value}\0"),
+                ] {
+                    let listed = values.iter().position(|each| each == other);
+                    assert_eq!(values.place_of(&other), listed, "{id} {other:?}");
+                }
             }
             assert_eq!(values.get(values.len()), None, "{id}");
-            assert_eq!(values.position(id), None, "{id}");
+            assert_eq!(values.place_of(id), None, "{id}");
+            assert_eq!(values.place_of(""), None, "{id}");
             assert_eq!(values.place_of("no-such-value"), None, "{id}");
             assert_eq!(entry.value_in(&SessionPolicy::defaults()), {
                 let held = entry.field.held(&SessionPolicy::defaults());
