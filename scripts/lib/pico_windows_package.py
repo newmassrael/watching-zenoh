@@ -252,7 +252,8 @@ its DLL, its config.h, its CMake cache entries, the linker and the toolchain in 
 section table, and grades the ratio of their texts. The text is `pe_sizes`' (the sections loaded
 read-only, the unwind data, import, export and debug directories among them; not the relocations,
 which a loaded image drops), as `size` reads a library on Linux. The two DLLs are compared only when
-they are of the width's machine, were written by one linker of one version, both hold unwind data or
+the C of both was compiled by one build of cl (`one_compiler`: the reading states the reference's, and the
+record of the package's build, kept beside the zip, the package's), they are of the width's machine, were written by one linker of one version, both hold unwind data or
 neither does, and the reference's CMake cache holds every argument the plan asked; any other reading
 is a finding and no figure. A switch zenoh-pico built otherwise than asked is printed, as on Linux.
 The Platform workflow's package job runs the three steps for each width on the package it built;
@@ -1045,6 +1046,9 @@ INPUTS_DIR = "inputs"
 INPUTS_SUFFIX = ".inputs.json"
 # How the manifest states the digest of what its build read (`build_inputs.digest_of`).
 INPUT_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+# The tool of that record that is the version line of the cl the build's C was compiled with
+# (`cl_banner`), by which the size lane holds the package and its reference to one compiler.
+CL_TOOL = "cl"
 STATEMENT = "build-statement.json"
 
 # Full debug information in the build a package carries (`NOSTD_BUILDS`): the symbols are in the
@@ -5440,13 +5444,15 @@ def input_tools(target: str, c_compiler: Mapping[str, str]) -> dict[str, str]:
             "target": target, **c_compiler}
 
 
-def c_compiler_identity(instances: list[dict], cmake_said: str | None) -> dict[str, str]:
-    """The C compiler a crate's build script compiles with on a Windows host, by the MSVC toolset of the
-    pinned installation (`pinned_instance`), which `toolset_env` holds cc to, and the first line of what
-    its cmake printed (`host_toolchain`)."""
+def c_compiler_identity(instances: list[dict], cmake_said: str | None, banner: str) -> dict[str, str]:
+    """The C compiler a crate's build script compiles with on a Windows host: the MSVC toolset of the
+    pinned installation (`pinned_instance`), which `toolset_env` holds cc to, the `banner` its cl
+    states (`cl_banner`), since two builds of the compiler are installed under one toolset's name, and
+    the first line of what its cmake printed (`host_toolchain`)."""
     chosen = pinned_instance(instances)
     lines = (cmake_said or "").strip().splitlines()
-    return {"msvc": f"MSVC {chosen['toolset']}" if chosen else "none", "cmake": lines[0].strip() if lines else "none"}
+    return {"msvc": f"MSVC {chosen['toolset']}" if chosen else "none", CL_TOOL: banner if chosen else "none",
+            "cmake": lines[0].strip() if lines else "none"}
 
 
 def input_record(runs: list[build_inputs.CargoRun], roots: build_inputs.Roots, more: build_inputs.Reads,
@@ -6558,7 +6564,8 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     packager = build_inputs.Reads()
     for log in logs:
         packager.merge(log.reads(roots))
-    inputs = input_record(cargo_runs, roots, packager, env, input_tools(target, c_compiler_identity(*host_toolchain())))
+    inputs = input_record(cargo_runs, roots, packager, env, input_tools(target, c_compiler_identity(
+        *host_toolchain(), cl_banner(vs_root(), ARCHES[arch_of_target(target)][1]))))
     (out / INPUTS_DIR).mkdir(exist_ok=True)
     (out / INPUTS_DIR / f"{name}{INPUTS_SUFFIX}").write_text(render_json(inputs), encoding="utf-8", newline="\n")
 
@@ -6764,6 +6771,40 @@ def read_reading(reading_dir: pathlib.Path) -> tuple[dict, dict]:
     return plan, reading
 
 
+def package_compiler(package: pathlib.Path, manifest: dict) -> str:
+    """The version line of the cl the package zip `package` of the manifest `manifest` was built with, as
+    the record of its build states it (`CL_TOOL` of the record `INPUTS_DIR` beside the zip holds). The
+    record is held to the digest the manifest names, so it is this package's; one that is not there, or
+    that states no compiler, is refused, since a side whose compiler is not known is compared with none."""
+    path = package.parent / INPUTS_DIR / f"{manifest.get('name')}{INPUTS_SUFFIX}"
+    if not path.is_file():
+        raise Refusal(f"{package.name} has no record of its build beside it ({INPUTS_DIR}/{path.name}), which "
+                      f"states the compiler of its C: judge the package in the directory its build left it in")
+    held = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        digest = build_inputs.digest_of(held)
+    except (KeyError, TypeError):
+        digest = None
+    if digest is None or digest != manifest.get("input_digest"):
+        raise Refusal(f"{INPUTS_DIR}/{path.name} is not the record of {package.name}: its manifest names "
+                      f"{manifest.get('input_digest')}, and the record reads {digest}")
+    banner = held["tools"].get(CL_TOOL)
+    if not isinstance(banner, str) or not READING_MSVC_RE.match(banner):
+        raise Refusal(f"{INPUTS_DIR}/{path.name} states no version of the cl that compiled its C ({banner!r}): "
+                      f"build the package again")
+    return banner
+
+
+def one_compiler(wz: str, toolchain: str) -> None:
+    """Refuse a comparison of two libraries of different compilers: `wz` is the version line of the cl
+    that compiled wz's C, `toolchain` the reading's, whose first part is the reference's
+    (docs/upstream-parity.md D9 rule 1)."""
+    pico = toolchain.split(";")[0].strip()
+    if wz != pico:
+        raise Refusal(f"the two sides were built by two compilers, wz's library by {wz!r} and zenoh-pico by "
+                      f"{pico!r}: the ratio of their texts is no comparison of the libraries. Build both in one run")
+
+
 def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[list[str], list[str]]:
     """The findings and the notes of the reading `point` of `case` against its row of the ceiling
     table, the row the reading sets printed first; a case with no row, or with a malformed one, is a
@@ -6799,6 +6840,7 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     toolchain, date, cache = reading["toolchain"], reading["date"], reading["reference_cache"]
     manifest, statement, wz_image = read_package(package)
     facts = package_facts(manifest, statement)
+    one_compiler(package_compiler(package, manifest), toolchain)
     differ = plan_mismatch(plan, facts)
     if differ:
         raise Refusal(f"the plan's {', '.join(differ)} differ from what this tree derives for the "
@@ -6858,6 +6900,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
     unread = features_arm_refusal(plan)
     if unread:
         raise Refusal(f"{reading_dir.name}/{SIZE_PLAN}: {unread}")
+    one_compiler(cl_banner(vs_root(), ARCHES[arch][1]), toolchain)
     decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     like_plan = resolve_profile(decl, LIKE_PROFILE)
@@ -7241,6 +7284,34 @@ def run_cl_said(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, ar
     done = subprocess.run(["cmd.exe", "/c", str(cl_bat(vs, vcvars, work, name, args, std))],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
     return done.returncode == 0, done.stdout
+
+
+def cl_banner_script(vs: pathlib.Path, vcvars: str) -> str:
+    """A batch file that runs `cl` alone, in the environment `vcvars_line` sets up, which prints its
+    version line. `VSLANG` 1033 asks for it in English, which `READING_MSVC_RE` reads: Visual Studio
+    prints it in the language of its installation otherwise."""
+    return "@echo off\r\nset VSLANG=1033\r\n" + vcvars_line(vs, vcvars) + "cl\r\n"
+
+
+def stated_banner(said: str) -> str | None:
+    """The version line of cl in what a batch printed, or None where it holds none."""
+    return next((line.strip() for line in said.splitlines() if READING_MSVC_RE.match(line.strip())), None)
+
+
+def cl_banner(vs: pathlib.Path, vcvars: str) -> str:
+    """The version line of the `cl` the environment `vcvars` sets up from `vs`, as
+    `size_ceiling.ps1` states the reference's. cl ends non-zero with no input, so the line is the answer
+    and not the status; a cl that states none is refused."""
+    with tempfile.TemporaryDirectory() as tmp:
+        bat = pathlib.Path(tmp) / "cl-banner.bat"
+        bat.write_text(cl_banner_script(vs, vcvars), encoding="ascii")
+        said = subprocess.run(["cmd.exe", "/c", str(bat)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              encoding="utf-8", errors="replace").stdout
+    banner = stated_banner(said)
+    if banner is None:
+        raise Refusal(f"the cl vcvarsall.bat {vcvars} sets up from {vs} states no version: "
+                      f"{' / '.join(line.strip() for line in said.splitlines() if line.strip())!r}")
+    return banner
 
 
 def cl_script_finds(vs: pathlib.Path, vcvars: str, work: pathlib.Path) -> str:
@@ -8455,11 +8526,53 @@ def repro_cases(expect: Callable[[str, bool], None]) -> None:
            and stable_link_program(pathlib.Path("/t"), True).name == "wz-stable-link.exe"
            and stable_link_program(pathlib.Path("/t"), False) == pathlib.Path("/t/wz-stable-link/release/wz-stable-link"))
     pinned = {"path": "C:/VS/18", "version": "18.0.1", "toolset": MSVC_TOOLSET}
-    expect("the C compiler a package's input digest states is the pinned installation's toolset and the "
-           "first line its cmake printed, none where there is none",
-           c_compiler_identity([pinned, {**pinned, "toolset": "14.0.1"}], f"cmake version {CMAKE_VERSION}\n\nmore\n")
-           == {"msvc": f"MSVC {MSVC_TOOLSET}", "cmake": f"cmake version {CMAKE_VERSION}"}
-           and c_compiler_identity([{**pinned, "toolset": "14.0.1"}], None) == {"msvc": "none", "cmake": "none"})
+    said_by_cl = "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37032 for x64"
+    expect("the C compiler a package's input digest states is the pinned installation's toolset, the version "
+           "its cl states and the first line its cmake printed, none where there is none",
+           c_compiler_identity([pinned, {**pinned, "toolset": "14.0.1"}],
+                               f"cmake version {CMAKE_VERSION}\n\nmore\n", said_by_cl)
+           == {"msvc": f"MSVC {MSVC_TOOLSET}", CL_TOOL: said_by_cl, "cmake": f"cmake version {CMAKE_VERSION}"}
+           and c_compiler_identity([{**pinned, "toolset": "14.0.1"}], None, said_by_cl)
+           == {"msvc": "none", CL_TOOL: "none", "cmake": "none"})
+    expect("cl's version line is read out of what its batch printed, and a batch that printed none has none",
+           stated_banner(f"\r\n{said_by_cl}\r\nCopyright (C) Microsoft Corporation.\r\n\r\nusage: cl\r\n")
+           == said_by_cl and stated_banner("'cl' is not recognized\r\n") is None)
+    banner_script = cl_banner_script(pathlib.Path("C:/VS"), "x86")
+    expect("cl is asked for that line in English, by the environment the width's C is compiled in",
+           banner_script.index("set VSLANG=1033\r\n") < banner_script.index("vcvarsall.bat")
+           and vcvars_line(pathlib.Path("C:/VS"), "x86") in banner_script and banner_script.endswith("\r\ncl\r\n"))
+    one_compiler(said_by_cl, f"{said_by_cl}; cmake version {CMAKE_VERSION}; linker LLD 1")
+    try:
+        one_compiler(said_by_cl.replace("37032", "37029"), f"{said_by_cl}; cmake version {CMAKE_VERSION}")
+        expect("two sides of two builds of the compiler are refused", False)
+    except Refusal as err:
+        expect(f"two sides of two builds of the compiler are refused, naming both ({err})",
+               "37029" in str(err) and "37032" in str(err))
+    with tempfile.TemporaryDirectory() as tmp:
+        zipped = pathlib.Path(tmp) / "p.zip"
+        body = {"files": {}, "trees": {}, "listed": {}, "env": {}, "commands": [], "tools": {CL_TOOL: said_by_cl}}
+        kept_record = zipped.parent / INPUTS_DIR / f"p{INPUTS_SUFFIX}"
+
+        def compiler_of(held: dict | None, manifest: dict) -> str:
+            shutil.rmtree(kept_record.parent, ignore_errors=True)
+            if held is not None:
+                kept_record.parent.mkdir()
+                kept_record.write_text(render_json(held), encoding="utf-8")
+            try:
+                return package_compiler(zipped, manifest)
+            except Refusal as err:
+                return f"refused: {err}"
+
+        named = {"name": "p", "input_digest": build_inputs.digest_of(body)}
+        old = {**body, "tools": {"msvc": f"MSVC {MSVC_TOOLSET}"}}
+        expect("a package's compiler is the one the record of its build states",
+               compiler_of(body, named) == said_by_cl)
+        expect("a package without its record is refused", "no record of its build" in compiler_of(None, named))
+        expect("another package's record, and a file that is none, are refused",
+               all("is not the record" in compiler_of(held, {**named, "input_digest": digest})
+                   for held, digest in ((body, "sha256:" + "0" * 64), ({}, None))))
+        expect("a record that states a toolset's name and no version of its cl is refused",
+               "states no version" in compiler_of(old, {**named, "input_digest": build_inputs.digest_of(old)}))
     with tempfile.TemporaryDirectory() as tmp:
         place = pathlib.Path(tmp).resolve() / "w"
         # The library as cargo 1.100 leaves it: linked in its unit's directory beside rustc's dep-info,

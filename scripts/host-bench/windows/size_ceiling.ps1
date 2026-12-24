@@ -59,7 +59,8 @@ Platform run, the single library without std of the width (x86 alike, with its a
   scp -r pc3-win:C:/wzsize/reading "$out/"
   python3 scripts/lib/pico_windows_package.py --size-judge "$zip" "$out/reading"
 
-The judge holds the two DLLs to one linker: a reference linked by another linker than the one that
+The judge holds the two DLLs to one compiler, by the record of the package's build the artifact holds
+beside the zip (inputs\), so this host's cl is the one the package was built with, and to one linker: a reference linked by another linker than the one that
 linked the package (MSBuild's own link.exe above all) is a finding and not a figure.
 
 The like-for-like verdict (pico_windows_package.py --size-features) builds wz's libraries, so it runs on

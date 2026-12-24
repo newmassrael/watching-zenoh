@@ -1725,6 +1725,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -1886,6 +1887,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -1960,6 +1962,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -2007,6 +2010,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
@@ -2061,6 +2065,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
+            ${{ steps.package.outputs.directory }}/inputs/*.inputs.json
           if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
