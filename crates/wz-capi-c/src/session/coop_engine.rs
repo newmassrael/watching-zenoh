@@ -2300,8 +2300,9 @@ mod tests {
         assert_eq!(connects(&[]), [true; 3], "CONTROL");
         assert!(scouting(&[("scouting/multicast/enabled", "false")]).is_none());
 
+        let named = "239.255.77.36:7532";
         let stated = scouting(&[
-            ("scouting/multicast/address", "\"239.255.77.36:7532\""),
+            ("scouting/multicast/address", &format!("\"{named}\"")),
             ("scouting/multicast/interface", "\"lo\""),
             ("scouting/multicast/ttl", "7"),
             ("scouting/multicast/listen", "false"),
@@ -2310,7 +2311,7 @@ mod tests {
         ])
         .expect("the session scouts");
         let group = std::net::SocketAddr::new(stated.group, stated.port);
-        assert_eq!(group.to_string(), "239.255.77.36:7532");
+        assert_eq!(group.to_string(), named);
         assert_eq!(stated.interface.as_deref(), Some("lo"));
         assert_eq!(stated.ttl, Some(7));
         assert!(!stated.answers);
