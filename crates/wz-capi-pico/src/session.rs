@@ -3446,6 +3446,24 @@ mod open_config_tests {
         open_config(&config(entries)).map(|open| open.dial_whatami)
     }
 
+    /// The link of the listen locator and the count of its key's values are read with the config by a
+    /// build that listens, and by a client build, which refuses the locator, neither. Turned red by a
+    /// client build that reads either, or by a group read as an endpoint of its own.
+    #[test]
+    fn the_listen_locator_is_read_by_a_build_that_listens() {
+        let read = |endpoint| {
+            let cfg = config(&[(Z_CONFIG_LISTEN_KEY, endpoint)]);
+            open_config(&cfg).map(|open| (open.joins_group(), open.listens))
+        };
+        let listens = usize::from(cfg!(feature = "peer"));
+        assert_eq!(
+            read("udp/224.0.0.224:7447#iface=lo"),
+            Ok((cfg!(feature = "peer"), listens))
+        );
+        assert_eq!(read("udp/127.0.0.1:7447"), Ok((false, listens)));
+        assert_eq!(read("tcp/127.0.0.1:7447"), Ok((false, listens)));
+    }
+
     /// zenoh-pico has no router role: its open refuses `mode=router` with
     /// `_Z_ERR_CONFIG_INVALID_MODE` (-90), and so does this ABI.
     #[test]
@@ -6625,13 +6643,13 @@ unsafe fn place_session(
 ) -> Result<Opening, ZResult> {
     let open = open_config(&placed);
     #[cfg(wz_open_ahead)]
-    let ahead = match &open {
+    let mut ahead = match &open {
         Ok(open) => ahead_of(&placed, open, placed.purpose()),
         Err(_) => None,
     };
     #[cfg(not(wz_open_ahead))]
-    let ahead = None;
-    wz_capi_coop::open_ahead::read_into(ahead, |places| {
+    let mut ahead = None;
+    wz_capi_coop::open_ahead::read_into(&mut ahead, |places| {
         #[cfg(all(test, wz_open_ahead))]
         open_ahead_tests::READS.with_borrow_mut(|reads| reads.push(places.ahead.is_some()));
         place_in(
