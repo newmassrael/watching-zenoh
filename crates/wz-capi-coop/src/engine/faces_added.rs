@@ -7,9 +7,9 @@
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
-use wz_runtime_coop::faces::{DialNamed, NodeZid};
+use wz_runtime_coop::dial::Begun;
+use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
 use wz_runtime_coop::session_drive::InPlace;
-use wz_runtime_coop::stream_link::DialPeer;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
 use wz_session_core::link_life::{LinkInput, LinkPhase};
@@ -469,12 +469,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row's place for a link is free (`RowFor::Free`) and lies in the row, which
         // is kept while the session is; the session's lock, held here, lets nothing else write it.
         let mut place = unsafe { InPlace::new(room) };
+        let mut dial = Dial::named(
+            match node {
+                Some(node) => DialNamed::for_node(named.clone(), node),
+                None => DialNamed::apart(named.clone()),
+            },
+            Begun::default(),
+        );
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
-        let begun = self
+        let made = self
             .engine
             .transport
-            .begin_dial(DialPeer::of(named.as_str()), &mut place)?;
+            .begin_dial(&mut dial, named.as_str(), &mut place)?;
         let at = held.at();
         // What its dial's endpoint states of the link's life.
         #[cfg(feature = "link-settings")]
@@ -489,15 +496,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A dial that wakes the session itself is looked at then, not at a dial's pace
         // (`LinkSupervisor::under_way`).
-        let named = match node {
-            Some(node) => DialNamed::for_node(named.clone(), node),
-            None => DialNamed::apart(named.clone()),
-        };
         let answer = self
             .engine
             .transport
             .links
-            .put_begun(&mut self.faces, at, named, begun);
+            .put_begun(&mut self.faces, at, dial, made);
         let now_us = self.now_us();
         if let Some(place) = self.faces.get_mut(at) {
             // The life dials its endpoint at its open, the dial begun above.

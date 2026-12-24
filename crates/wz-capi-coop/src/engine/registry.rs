@@ -634,7 +634,7 @@ pub(super) enum TokenLent {
     /// No token to hand: a declaration of another kind, or a face the session no longer holds.
     Nothing,
     /// An alive token answering the pending liveliness get this interest id names, its key
-    /// written into the key the caller lent.
+    /// written into the key of the news the caller lent.
     #[cfg(feature = "liveliness-get")]
     Token(u64),
     /// A peer token bound or unbound in the face's peer table, what the liveliness subscribers
@@ -648,10 +648,8 @@ pub(super) enum TokenLent {
 pub(super) struct TokenRoom {
     /// What the token was read as.
     pub(super) lent: TokenLent,
-    /// The key of a token that answers a pending liveliness get.
-    #[cfg(feature = "liveliness-get")]
-    pub(super) key: wz_session_core::wireexpr_resolve::KeyexprRow,
-    /// What the liveliness subscribers are told of any other token.
+    /// What the liveliness subscribers are told of the token, or its key alone for one that answers a
+    /// pending liveliness get (`TokenNews::key_room`).
     pub(super) news: wz_session_core::declare::liveliness_subscriber::TokenNews,
 }
 
@@ -660,8 +658,6 @@ impl Default for TokenRoom {
     fn default() -> Self {
         Self {
             lent: TokenLent::Nothing,
-            #[cfg(feature = "liveliness-get")]
-            key: wz_session_core::wireexpr_resolve::KeyexprRow::new_static(),
             news: wz_session_core::declare::liveliness_subscriber::TokenNews::default(),
         }
     }
@@ -1922,10 +1918,10 @@ impl<Abi: EngineCallbacks, F: FaceSets> ControlParts<'_, Abi, F> {
 /// face at place `at`, under the one lookup of the face its Declare's entry made
 /// (`ControlParts::dispatch_declare_record`). It marks no write of the face's tables
 /// (`MatchingRead::written`): most Declares carry no token, and the entry marks what the planes
-/// moved. An alive token answering a pending liveliness get is that get's, its key written into
-/// `room`'s (`TokenLent::Token`), and any other token bound or unbound is news for the liveliness
-/// subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a token whose
-/// interest a pending get names. Called with a token's record alone.
+/// moved. An alive token answering a pending liveliness get is that get's, its key written into the
+/// key of `room`'s news (`TokenLent::Token`), and any other token bound or unbound is news for the
+/// liveliness subscribers, written into `room`'s news (`TokenLent::News`). Nothing for a token
+/// whose interest a pending get names. Called with a token's record alone.
 #[cfg(feature = "liveliness")]
 fn lend_token<Abi: EngineCallbacks>(
     app: &App<Abi>,
@@ -1959,7 +1955,7 @@ fn lend_token<Abi: EngineCallbacks>(
             declare,
             pending,
             spaces,
-            (&mut room.key).into(),
+            room.news.key_room().into(),
             &mut oversize,
         );
         if let Some(interest_id) = claimed {
@@ -3911,6 +3907,25 @@ pub(super) mod test_faces {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "liveliness"))]
+mod token_room_tests {
+    use super::TokenRoom;
+    use wz_session_core::wireexpr_resolve::KeyexprRow;
+
+    /// The room a peer's token is lent in holds the text of one key: the token answers a get or is news
+    /// for the subscribers, never both, and the room stands on the stack of every Declare's hand. Turned
+    /// red by a second key beside the news's (`TokenRoom`).
+    #[test]
+    fn a_tokens_room_holds_one_key() {
+        let key = core::mem::size_of::<KeyexprRow>();
+        let room = core::mem::size_of::<TokenRoom>();
+        assert!(
+            (key..2 * key).contains(&room),
+            "a room of {room} bytes for keys of {key}"
+        );
     }
 }
 

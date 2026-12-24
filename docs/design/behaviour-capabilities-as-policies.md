@@ -110,7 +110,7 @@ the policies 4.8 names, runs the five 4.7 names one way, and keeps its own behav
 | tx-fragment-credit | deploy/wz-config.toml:2137 | off: a chain draws on no budget (the stop fragment of a cut chain is the capability's, sent whatever the policy) | none | yes: session, open, visible (the stop fragment) |
 | tx-held-wait | deploy/wz-config.toml:2149 | off: a dropping send that finds the lock held drops | held-publish-drop deploy/wz-config.toml:6986 decides where a held publish is dropped, not whether it waits | yes: session, open, timing |
 | tx-stream-owed | deploy/wz-config.toml:2162 | off: a link write waits until the batch is taken whole | none | yes: link, open, timing |
-| dial-in-flight | deploy/wz-config.toml:2176 | off: connect and wait in one call | none | yes: link, open, timing |
+| dial-in-flight (retired) | none | every build begins a stream's connect and asks it later (`docs/design/coop-dial-paths.md`) | none | retired with it |
 | dial-address-reader | deploy/wz-config.toml:2190 | off: every host to `getaddrinfo` | none | yes: link, open, visible (another host may be dialled for the same text) |
 | interest-future | deploy/wz-config.toml:2218 | off: `vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_interest(` | none | yes: session, open, visible |
 | interest-answer | deploy/wz-config.toml:2234 | off: `vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast` | none | yes: session, open, visible; on requires interest-future on |

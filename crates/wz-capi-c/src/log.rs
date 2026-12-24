@@ -427,7 +427,20 @@ mod handed {
             for record in dropped.iter().chain(records.iter()) {
                 deliver(out, record);
             }
+            #[cfg(test)]
+            DELIVERIES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
+    }
+
+    /// The deliveries that have ended, counted before each lets the next one begin.
+    #[cfg(test)]
+    static DELIVERIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// How many deliveries have ended, once the one under way has.
+    #[cfg(test)]
+    pub(super) fn deliveries_ended() -> u64 {
+        let _none_under_way = DELIVERING.lock();
+        DELIVERIES.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Hand `record` to `out`.
@@ -732,22 +745,23 @@ mod tests {
         REFUSED_DROPS.fetch_add(1, Ordering::SeqCst);
     }
 
-    /// Whether `message` was handed at `severity`, flushing until it is or a while passed: a
-    /// flush another thread's delivery holds leaves its records to the next.
+    /// Whether a flush hands `message` on at `severity`. A flush that finds another thread's
+    /// delivery under way leaves its records to the next, so it is made again once that one has
+    /// ended, and only then: a flush beside no other either handed the message on or never does.
     #[cfg(feature = "os-host")]
     fn handed(severity: zc_log_severity_t, message: &str) -> bool {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
+            let before = handed::deliveries_ended();
             wz_session_core::diag::flush();
+            let ended = handed::deliveries_ended();
             let found = HANDED
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
                 .any(|(at, text)| *at == severity && text == message);
-            if found || std::time::Instant::now() >= until {
+            if found || ended == before {
                 return found;
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
 

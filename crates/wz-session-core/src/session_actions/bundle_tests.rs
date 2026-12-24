@@ -622,6 +622,35 @@ fn a_kernel_made_around_its_written_parameters_holds_them_as_a_value() {
     );
 }
 
+/// The place of a kernel's parameters is taken with every other byte of the kernel zeroed, which
+/// `init_core` asks, and the parameters' own bytes left as they were, for their writer alone.
+/// Turned red by either span of `params_place` stopping short, or by one reaching over the
+/// parameters.
+#[test]
+fn the_place_of_the_parameters_is_taken_with_the_rest_of_the_kernel_zeroed() {
+    type Kernel = super::SessionCore<PlainRuntime, StillClock>;
+    const LEFT: u8 = 0xA5;
+    let mut kernel = core::mem::MaybeUninit::<Kernel>::uninit();
+    let at = kernel.as_mut_ptr();
+    // SAFETY: the kernel's place is this test's, holding nothing, and reached by nothing else;
+    // every byte of it is written before one is read, and each is read as a byte.
+    let bytes = unsafe {
+        core::ptr::write_bytes(at, LEFT, 1);
+        let _ = Kernel::params_place(at);
+        core::slice::from_raw_parts(at.cast::<u8>(), core::mem::size_of::<Kernel>())
+    };
+    let from = core::mem::offset_of!(Kernel, params);
+    let past = from + core::mem::size_of::<SessionInitParams>();
+    assert!(
+        past > from && bytes.len() > past - from,
+        "CONTROL: both hold bytes"
+    );
+    for (at, byte) in bytes.iter().enumerate() {
+        let of_params = (from..past).contains(&at);
+        assert_eq!(*byte, if of_params { LEFT } else { 0 }, "byte {at}");
+    }
+}
+
 /// A kernel made of its parameters as a value keeps what the value owned: the cookie's bytes, on
 /// the heap in a build without `session-fixed-storage`, and the key its cookies are signed with,
 /// which wipes itself as it goes. Turned red by `KernelParams::lay` of a value letting go of the
@@ -4188,7 +4217,7 @@ mod handshake_records {
     ))]
     #[test]
     fn an_init_ack_records_the_zid_its_read_made() {
-        use crate::inbound::{read_control, ControlFacts, InitFacts};
+        use crate::inbound::{control_read_of, ControlFacts, InitFacts};
         use wz_codecs::wire_const::{FLAG_T_INIT_A, PROTOCOL_VERSION, T_MID_INIT};
         const ZID: [u8; 2] = [0xAA, 0xBB];
         let (actions, _link) = bundle();
@@ -4205,7 +4234,7 @@ mod handshake_records {
             0x03,
         ];
         let (read, _) =
-            read_control(crate::ext_admit::ChainRules::BUILD, &wire).expect("an InitAck");
+            control_read_of(crate::ext_admit::ChainRules::BUILD, &wire).expect("an InitAck");
         let facts = *read.facts();
         actions.observe_control(&facts, crate::session_actions::TurnTime(0));
         assert_eq!(
@@ -4587,7 +4616,7 @@ mod lent_handshake {
     #[test]
     fn a_lent_open_syn_carries_the_bound_the_session_decided() {
         use crate::extbound::Bound;
-        use crate::inbound::{read_control, ExtChainRead};
+        use crate::inbound::{control_read_of, ExtChainRead};
         let link = LendingLink::of_width(512);
         let (actions, mut binding) = opener(&link);
         binding.link_driver_open();
@@ -4598,7 +4627,7 @@ mod lent_handshake {
         let sent = link.sent.lock().expect("the sends");
         assert_eq!(sent.len(), 2, "both OpenSyns were sent");
         let bound_of = |bytes: &[u8]| {
-            let (read, _) = read_control(crate::ext_admit::ChainRules::BUILD, bytes)
+            let (read, _) = control_read_of(crate::ext_admit::ChainRules::BUILD, bytes)
                 .expect("an Open the reader reads");
             read.chain().remote_bound().ok()
         };
@@ -6722,6 +6751,295 @@ mod kept_at_close {
             wz_codecs::wire_const::T_MID_CLOSE,
             "the Close behind it"
         );
+    }
+}
+
+/// A message longer than a batch, sent as a chain of fragments on the DataHigh conduit over a link
+/// that sends its slots in the order it lent them, leaves while the Data conduit's window holds a
+/// message in a slot lent before the chain's. The CONTROL is that message, held in its slot before
+/// the chain. Turned red by a chain that leaves that slot out (`PlaceWire::filled` not told of it).
+#[cfg(all(
+    wz_bands_share_ring,
+    feature = "transport-fragmentation",
+    feature = "codec-push",
+    feature = "alloc"
+))]
+mod chain_behind_a_window {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use std::sync::Mutex;
+
+    use super::{params, PlainRuntime, StillClock};
+    use crate::link::{BoxedLinkDriver, LinkSendOutcome, TxSlot, TxSlotGrant};
+    use crate::qos::Priority;
+    use crate::reliability::Reliability;
+    use crate::session_actions::{SendAs, SessionLinkActions};
+
+    /// A link that lends a slot of its own to each ask, named by its turn, and sends the slots
+    /// handed back in that order: whether each was handed back, and its bytes.
+    #[derive(Default)]
+    struct OrderedLink {
+        slots: Mutex<Vec<(bool, Vec<u8>)>>,
+    }
+
+    impl OrderedLink {
+        fn end(&self, slot: TxSlot) {
+            let index = usize::try_from(slot.0).expect("a slot's turn");
+            self.slots.lock().expect("the slots")[index].0 = true;
+        }
+    }
+
+    impl BoxedLinkDriver for OrderedLink {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close(&self, _: crate::link::CloseWait) {}
+
+        fn tx_held_back(&self) -> bool {
+            let slots = self.slots.lock().expect("the slots");
+            slots
+                .iter()
+                .skip_while(|(handed, _)| *handed)
+                .any(|(handed, _)| *handed)
+        }
+
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            let mut slots = self.slots.lock().expect("the slots");
+            let slot = TxSlot(slots.len().try_into().expect("few slots"));
+            slots.push((false, alloc::vec![0; 2048]));
+            Some(TxSlotGrant { slot, headroom: 0 })
+        }
+
+        fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
+            let index = usize::try_from(slot.0).expect("a slot's turn");
+            let mut slots = self.slots.lock().expect("the slots");
+            let bytes = &mut slots[index].1;
+            (bytes.as_mut_ptr(), bytes.len())
+        }
+
+        fn tx_slot_send(
+            &self,
+            slot: TxSlot,
+            _start: usize,
+            _len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            self.end(slot);
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_slot_abort(&self, slot: TxSlot) {
+            self.end(slot);
+        }
+    }
+
+    #[test]
+    fn a_chain_of_fragments_waits_for_no_window_of_a_less_urgent_conduit() {
+        let link = Arc::new(OrderedLink::default());
+        let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params(), StillClock)
+                .expect("the heap has room");
+        assert!(actions.set_qos_offer(true), "a conduit for each priority");
+        actions.enter_established();
+        assert_eq!(actions.batch_start(), Ok(()));
+        let put = |value: &[u8], priority: Priority| {
+            let key = crate::named_key::NamedKey::literal("home/chain").expect("a key");
+            actions.send_plain_put_qos(
+                key,
+                value,
+                None,
+                SendAs {
+                    reliable: true,
+                    express: false,
+                    priority,
+                },
+            )
+        };
+        let handed = || {
+            let slots = link.slots.lock().expect("the slots");
+            slots.iter().map(|(handed, _)| *handed).collect::<Vec<_>>()
+        };
+        assert_eq!(put(b"v", Priority::Data), Some(Ok(())));
+        assert_eq!(handed(), [false], "CONTROL: the window holds its slot");
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let long = alloc::vec![0x5a; budget * 2];
+        assert_eq!(put(&long, Priority::DataHigh), Some(Ok(())));
+        let handed = handed();
+        assert!(handed.len() > 2, "CONTROL: a chain of slots, {handed:?}");
+        assert!(
+            handed.iter().all(|handed| *handed),
+            "a slot in front of the chain is still held: {handed:?}"
+        );
+    }
+}
+
+/// An express message whose drain waits for the conduit of a less urgent sender, which waits for its
+/// link's room, comes back once the link closes, in every schedule of the two senders and the close:
+/// the drain waits for one conduit at a time and holds none, and the close frees the one it waits
+/// for. The express message left ahead of that wait, or its session was closed before it. Turned
+/// red by a drain that repeats until its link says nothing is held back, which a link that closed
+/// under what it lent never says.
+#[cfg(all(
+    feature = "model",
+    wz_bands_share_ring,
+    feature = "codec-push",
+    feature = "alloc"
+))]
+mod drain_at_close {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+
+    use wz_host_sync::{model, spawn_fn, Condvar, Mutex};
+
+    use super::{params, PlainRuntime, StillClock};
+    use crate::link::{
+        BoxedLinkDriver, LinkRoom, LinkSendOutcome, RoomAnswer, RoomWait, TxSlot, TxSlotGrant,
+    };
+    use crate::qos::{CongestionControl, Priority};
+    use crate::reliability::Reliability;
+    use crate::sample::QosLevel;
+    use crate::session_actions::{SendAs, SessionLinkActions};
+
+    /// A link with room for the DataHigh lane and none for any other until it closes, that says a
+    /// frame is held back whenever it is asked. Its slot is std's lock: no other thread's step
+    /// falls inside it.
+    struct BlockedLink {
+        closed: Mutex<bool>,
+        changed: Condvar,
+        slot: std::sync::Mutex<Vec<u8>>,
+        sent: std::sync::Mutex<usize>,
+    }
+
+    impl BoxedLinkDriver for BlockedLink {
+        fn send_blocking(&self, _bytes: &[u8], _reliability: Reliability) -> LinkSendOutcome {
+            LinkSendOutcome::Sent
+        }
+
+        fn open_blocking(&self) {}
+
+        fn close(&self, _: crate::link::CloseWait) {
+            *self.closed.lock() = true;
+            self.changed.notify_all();
+        }
+
+        fn wait_for_room_for(
+            &self,
+            _class: Reliability,
+            priority: Priority,
+            wait: RoomWait,
+        ) -> RoomAnswer {
+            if priority == Priority::DataHigh {
+                return RoomAnswer::at_once(LinkRoom::Free);
+            }
+            let mut closed = self.closed.lock();
+            if !*closed && wait.wait_us() == 0 {
+                return RoomAnswer::at_once(LinkRoom::Congested);
+            }
+            while !*closed {
+                closed = self.changed.wait(closed);
+            }
+            RoomAnswer::at_once(LinkRoom::Gone)
+        }
+
+        fn tx_held_back(&self) -> bool {
+            true
+        }
+
+        fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
+            Some(TxSlotGrant {
+                slot: TxSlot(0),
+                headroom: 0,
+            })
+        }
+
+        fn tx_slot_storage(&self, _slot: TxSlot) -> (*mut u8, usize) {
+            let mut slot = self.slot.lock().expect("the slot");
+            (slot.as_mut_ptr(), slot.len())
+        }
+
+        fn tx_slot_send(
+            &self,
+            _slot: TxSlot,
+            _start: usize,
+            _len: usize,
+            _reliability: Reliability,
+            _priority: Priority,
+        ) -> LinkSendOutcome {
+            *self.sent.lock().expect("the sends") += 1;
+            LinkSendOutcome::Sent
+        }
+
+        fn tx_slot_abort(&self, _slot: TxSlot) {}
+    }
+
+    /// A put that may not be dropped, on `priority`: whether it was answered as sent.
+    fn put(
+        actions: &SessionLinkActions<PlainRuntime, StillClock>,
+        express: bool,
+        priority: Priority,
+    ) -> bool {
+        let key = crate::named_key::NamedKey::literal("home/close").expect("a key");
+        actions.send_plain_put_qos(
+            key,
+            b"v",
+            Some(QosLevel::DEFAULT.with_congestion(CongestionControl::Block)),
+            SendAs {
+                reliable: true,
+                express,
+                priority,
+            },
+        ) == Some(Ok(()))
+    }
+
+    #[test]
+    fn an_express_drain_that_waits_for_a_sender_comes_back_as_the_link_closes() {
+        model::check(|| {
+            let link = Arc::new(BlockedLink {
+                closed: Mutex::new(false),
+                changed: Condvar::new(),
+                slot: std::sync::Mutex::new(alloc::vec![0; 2048]),
+                sent: std::sync::Mutex::new(0),
+            });
+            let sink: Arc<dyn BoxedLinkDriver + Send + Sync> = link.clone();
+            let actions = SessionLinkActions::<PlainRuntime, StillClock>::new_generic(
+                sink,
+                params(),
+                StillClock,
+            )
+            .expect("the heap has room");
+            assert!(actions.set_qos_offer(true), "a conduit for each priority");
+            actions.enter_established();
+            let waiting = {
+                let actions = Arc::clone(&actions);
+                spawn_fn(move || {
+                    assert!(
+                        !put(&actions, false, Priority::Data),
+                        "CONTROL: the link takes nothing of the Data lane"
+                    );
+                })
+                .expect("a thread of the model")
+            };
+            let closer = {
+                let link = Arc::clone(&link);
+                spawn_fn(move || link.close(crate::link::CloseWait::PeerEnd))
+                    .expect("a thread of the model")
+            };
+            let answered = put(&actions, true, Priority::DataHigh);
+            waiting.join();
+            closer.join();
+            assert_eq!(
+                *link.sent.lock().expect("the sends"),
+                usize::from(answered),
+                "the express message left where it was answered as sent"
+            );
+        });
     }
 }
 

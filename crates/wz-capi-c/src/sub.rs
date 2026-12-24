@@ -41,7 +41,7 @@ use crate::abi::{
 };
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::keyexpr_str;
-use crate::option_defaults::{image, preset, write_defaults, Defaults, Preset};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults, Preset};
 use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
 use crate::sample::MarshalCache;
 use crate::session::session_handle;
@@ -229,7 +229,7 @@ unsafe fn subscriber_allowed_origin(
 #[no_mangle]
 pub unsafe extern "C" fn z_subscriber_options_default(this_: *mut z_subscriber_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &SUBSCRIBER_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), SUBSCRIBER_DEFAULTS) };
 }
 
 /// The defaults [`z_subscriber_options_default`] writes: any origin.
@@ -239,8 +239,7 @@ pub(crate) const SUBSCRIBER_SET: &[Preset] = &[preset!(
 )];
 
 /// The defaults [`z_subscriber_options_default`] writes ([`SUBSCRIBER_SET`]).
-static SUBSCRIBER_DEFAULTS: Defaults =
-    Defaults::of::<z_subscriber_options_t>(image!(SUBSCRIBER_SET));
+const SUBSCRIBER_DEFAULTS: Defaults = defaults!(z_subscriber_options_t, SUBSCRIBER_SET);
 
 /// Construct a sample closure from its parts (zenoh-c `z_closure_sample`).
 ///

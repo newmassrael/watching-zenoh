@@ -128,6 +128,32 @@ use super::{EngineHalf, EngineState};
 #[cfg(wz_told_at_once)]
 mod at_once;
 
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    not(wz_told_at_once)
+))]
+std::thread_local! {
+    /// How many declarations' rows this thread read to tell a group (`rows_read_for_groups`).
+    static ROWS_READ_FOR_GROUPS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// How many declarations' rows this thread read to tell a group of them.
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    not(wz_told_at_once)
+))]
+pub(crate) fn rows_read_for_groups() -> usize {
+    ROWS_READ_FOR_GROUPS.get()
+}
+
 /// The one walk of what a face is owed (`wz_session_control::owed::write_owed`), out of line where
 /// a row is also written ahead of a replay's turns: the two writes share one body of it.
 #[cfg(all(feature = "replay-cache", not(wz_told_at_once)))]
@@ -1143,6 +1169,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 return;
             }
+            #[cfg(all(test, feature = "std", feature = "app-transport", feature = "threads"))]
+            ROWS_READ_FOR_GROUPS.set(ROWS_READ_FOR_GROUPS.get() + 1);
             let tables = super::tables(&self.app);
             if let Some(delta) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) {
                 // An entity declared on a set is told to the groups its links admit alone.
@@ -1322,9 +1350,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Some(&mut face.replay)
     }
 
-    // Out of line: the one body of every transfer, a link brought up, a redeclare and a paced turn
-    // alike.
-    #[inline(never)]
+    // Out of line where it writes the changes itself: the one body of every transfer, a link brought
+    // up, a redeclare and a paced turn alike. Elsewhere that body is `tell_owed`, and this a call of
+    // it.
+    #[cfg_attr(wz_told_at_once, inline(never))]
     fn transfer(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> TurnEnd {
         #[cfg(feature = "router")]
         if !self.engine.speaks_on_faces() {
@@ -4942,6 +4971,7 @@ mod tests {
     #[cfg(not(wz_on_use))]
     const ONE_TABLE_BYTES: usize = match wz_session_core::bounded::laid_out_bytes(
         super::super::CoopTables::<wz_capi_port::PortCallbacks>::places(0).seq_lines(),
+        false,
     ) {
         Ok(bytes) => bytes,
         Err(refused) => panic!("{}", refused.reason()),
