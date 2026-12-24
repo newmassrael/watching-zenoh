@@ -851,7 +851,9 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
             why = ("no one commit is merged (a pick, a rebase, an octopus merge, or the merge of a history's two "
                    "merge bases), so there is no merged tree")
         else:
-            tree, unmerged = host.merged_tree(commit)
+            # What a lock is resolved by is a handful of manifests: a table's driver, which can take as
+            # long as the resolution, is run for the merge itself and not again for this one.
+            tree, unmerged = host.merged_tree(commit, LOCK_READS if is_lock else None)
             read = unmerged if reads is None else [p for p in unmerged if _covered(list(reads), p)]
             if read:
                 shown = ", ".join(read[:3]) + (", ..." if len(read) > 3 else "")
@@ -974,9 +976,11 @@ class GitHost:
                                             what the checkout's landing derive of the generated
                                             files reads and writes (`generation`)
         theirs() -> str | None              the one commit `git merge` merges
-        merged_tree(commit) -> (tree, unmerged paths)
+        merged_tree(commit, reads) -> (tree, unmerged paths)
                                             git's merge of HEAD and the commit, made in a
-                                            scratch work tree of links to the checkout
+                                            scratch work tree of links to the checkout; with
+                                            `reads`, a path it leaves out that both sides
+                                            changed and a driver merges is our copy
         merge_bases(commit) -> [commit]     the merge bases of HEAD and the commit
         materialize(tree, reads)            a context: the tree written out, its root; with `reads`,
                                             what those globs name of it (`_write_reads`)
@@ -1095,12 +1099,24 @@ class GitHost:
         objects.mkdir(parents=True, exist_ok=True)
         self.env = {**self.env, **object_dirs_env(objects, reads)}
 
-    def merged_tree(self, commit: str) -> tuple[str, list[str]]:
+    def _unread(self, commit: str, reads: tuple[str, ...]) -> list[str]:
+        """The words that have git run no driver whose paths `reads` leaves out in the merge asked for:
+        such a path is our copy there, which nothing that reads only `reads` can see."""
+        listed = {p for at in ("HEAD", commit)
+                  for p in self._git("ls-tree", "-r", "-z", "--name-only", at).split("\0") if p}
+        read = [p for p in sorted(listed) if _covered(list(reads), p)]
+        words = self._git("check-attr", "-z", "--stdin", "merge", given="".join(p + "\0" for p in read)).split("\0")
+        used = set(words[2::3])
+        return [word for name, _ in self._drivers() if name not in used
+                for word in ("-c", f"merge.{name}.driver=true")]
+
+    def merged_tree(self, commit: str, reads: tuple[str, ...] | None = None) -> tuple[str, list[str]]:
         entry = self._kept_entry(commit)
         self.__dict__["_entry"] = entry
         self._keep_objects(entry)
-        held = _read_json(entry / "merged.json")
-        if held is not None:
+        whole, part = entry / "merged.json", entry / "merged-in-part.json"
+        held = _read_json(whole) or (_read_json(part) if reads is not None else None)
+        if held is not None and (reads is None or held.get("reads") in (None, list(reads))):
             return held["tree"], held["unmerged"]
         gitdir = self._git("rev-parse", "--absolute-git-dir").strip()
         with in_scratch("merge") as made:
@@ -1112,6 +1128,8 @@ class GitHost:
             named_there = f"printf '%%s\\0' %P >>{shlex.quote(str(asked))}"
             own = [word for name, command in self._drivers() if OWN_COMMAND.search(command)
                    for word in ("-c", f"merge.{name}.driver={named_there}")]
+            # Before the driver's own, which names what it is asked for whatever `reads` holds.
+            own = [*(self._unread(commit, reads) if reads is not None else []), *own]
             run = subprocess.run(["git", *own, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
                                   "HEAD", commit], cwd=tree,
                                  env={**self.env, "GIT_DIR": gitdir, "GIT_WORK_TREE": str(tree), NESTED: "1",
@@ -1132,7 +1150,8 @@ class GitHost:
             for other in entry.parent.iterdir():
                 if other != entry:
                     shutil.rmtree(other, ignore_errors=True)
-        _keep(entry / "merged.json", json.dumps({"tree": fields[0], "unmerged": unmerged, "asked": named}).encode())
+        _keep(whole if reads is None else part,
+              json.dumps({"tree": fields[0], "unmerged": unmerged, "asked": named, "reads": reads}).encode())
         return fields[0], unmerged
 
     def merge_bases(self, commit: str) -> list[str]:
@@ -2016,8 +2035,8 @@ class _Host:
     def theirs(self) -> str | None:
         return self._theirs
 
-    def merged_tree(self, commit: str) -> tuple[str, list[str]]:
-        self.asked.append(("merged_tree", commit))
+    def merged_tree(self, commit: str, reads: tuple[str, ...] | None = None) -> tuple[str, list[str]]:
+        self.asked.append(("merged_tree", commit, reads))
         return "tree-of-" + commit, self._unmerged
 
     def merge_bases(self, commit: str) -> list[str]:
@@ -2563,7 +2582,7 @@ def selftest() -> int:
     # other crates than those.
     sides = [("ours", "HEAD"), ("theirs", "c0ffee"), ("ancestor", "ba5e")]
     expect("a lock is what cargo resolves from stage 1's, from the crates the copies pin", out == Outcome("cargo's lock")
-           and host.asked == [("merged_tree", "c0ffee"), ("materialize", "tree-of-c0ffee", LOCK_READS),
+           and host.asked == [("merged_tree", "c0ffee", LOCK_READS), ("materialize", "tree-of-c0ffee", LOCK_READS),
                               ("merge_bases", "c0ffee"), ("fetch", "crates/Cargo.lock", sides),
                               ("resolve", "crates/Cargo.lock", stage1, pathlib.Path("pinned.toml"))],
            (out, host.asked))
@@ -2593,7 +2612,7 @@ def selftest() -> int:
     # Red if cargo runs on a tree whose manifests no one merged.
     expect("with a manifest unmerged a lock is stage 1's", out.text == stage1
            and "4 path(s) it derives from unmerged" in (out.note or "") and ", ..." in (out.note or "")
-           and "src/a.rs" not in (out.note or "") and host.asked == [("merged_tree", "c0ffee")], (out, host.asked))
+           and "src/a.rs" not in (out.note or "") and host.asked == [("merged_tree", "c0ffee", LOCK_READS)], (out, host.asked))
     host = _Host(unmerged=("src/a.rs", "crates/x/build.rs"), resolved="cargo's lock")
     out = merge_path("crates/Cargo.lock", b_text, o_text, t_text, host)
     # Red if a source both sides changed, which the resolution does not read, keeps the lock from cargo.
@@ -2918,6 +2937,28 @@ def selftest() -> int:
                (unmerged, where))
         expect("the nested merge runs outside the checkout, in a scope gone after it",
                where is not None and checkout not in (where, *where.parents) and not where.exists(), where)
+        # Red if the merge asked for a lock runs a driver of no path the lock is resolved by, leaves out
+        # one of a manifest, or is taken for the whole merge by what derives from more.
+        ran = pathlib.Path(held, "ran")
+        git(fx.root, "config", "merge.fx-nested.driver", f"echo table >> {shlex.quote(str(ran))}; echo merged > %A")
+        git(fx.root, "config", "merge.fx-manifest.driver", f"echo manifest >> {shlex.quote(str(ran))}; echo both > %A")
+        first = fx.commit({".gitattributes": "k.txt merge=fx-nested\nCargo.toml merge=fx-manifest\n",
+                           "k.txt": "0\n", "Cargo.toml": "0\n"})
+        beside = fx.commit({"k.txt": "theirs\n", "Cargo.toml": "theirs\n"})
+        git(fx.root, "reset", "-q", "--hard", first)
+        fx.commit({"k.txt": "ours\n", "Cargo.toml": "ours\n"})
+        got = []
+        for reads in (LOCK_READS, LOCK_READS, None, LOCK_READS):
+            ran.write_text("", encoding="utf-8")
+            tree, unmerged = host.merged_tree(beside, reads)
+            got.append((sorted(ran.read_text(encoding="utf-8").split()), unmerged,
+                        [host._git("cat-file", "blob", f"{tree}:{p}").strip() for p in ("k.txt", "Cargo.toml")]))
+        expect("a lock's merge runs the drivers of the manifests alone, once",
+               got[:2] == [(["manifest"], [], ["ours", "both"]), ([], [], ["ours", "both"])], got)
+        expect("what derives from more than a lock has every driver run, and a lock takes that merge too",
+               got[2:] == [(["manifest", "table"], [], ["merged", "both"]), ([], [], ["merged", "both"])], got)
+        git(fx.root, "reset", "-q", "--hard", start)
+        fx.commit({"k.txt": "ours\n"})
         seen.unlink(missing_ok=True)
         git(fx.root, "config", "merge.fx-nested.driver", f"pwd -P > {shlex.quote(str(seen))}; kill -KILL $PPID")
         try:
