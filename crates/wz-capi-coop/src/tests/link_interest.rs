@@ -530,6 +530,55 @@ fn a_links_current_interest_is_answered_in_its_arm_with_its_final() {
     });
 }
 
+/// A link's Interest is answered under the hold the program's sends on that link are written under,
+/// whichever locks the form gives the face: the messages of both go into one conduit, which has no
+/// lock of its own. A thread of the program's puts before the Interest and after its answer, so
+/// two threads write the conduit. The CONTROL is the answer and both puts, which the client hears.
+/// Turned red by an answer written under the session's lock alone in a form whose puts are written
+/// once it is let go of (`DirectSink::answer_under_place`): the lockset check of a debug build
+/// fails the second thread's take.
+#[cfg(all(feature = "interest-answer", feature = "push", feature = "threads"))]
+#[test]
+fn a_links_interest_is_answered_under_the_hold_its_links_puts_are_written_under() {
+    const ASKED: u64 = 5;
+    fn put_beside(listener: &HandedSession) {
+        let session: &super::sim::IpEngine = listener;
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| super::listen::put(session, "demo/beside", b"x"))
+                .join()
+                .expect("the putting thread returns");
+        });
+    }
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, _heard) =
+            a_client_dials_the_listener(&sim, answering(), |listener| {
+                subscribe(listener, "live/a");
+            });
+        for round in 0..2 {
+            put_beside(&listener);
+            client.send(Command::Ask(
+                ASKED + round,
+                of_subscribers(true, false, false),
+                "live/*",
+            ));
+            sim.turns_until("the DeclareFinal of the Interest", || {
+                client.seen(|s| s.interest_finals.contains(&(ASKED + round)))
+            });
+            assert_eq!(
+                told_keys(&client, Some(ASKED + round)),
+                [whole("live/a")],
+                "CONTROL: the Interest is answered"
+            );
+        }
+        put_beside(&listener);
+        sim.turns_until("the client to hear the three puts", || {
+            client.seen(|s| s.pushes) >= 3
+        });
+    });
+}
+
 /// A subscriber that takes the session's own traffic alone answers no Interest, plain or
 /// AGGREGATE: each ends with its `DeclareFinal` alone. The CONTROL is the same Interest once a
 /// subscriber that hears a peer stands on the key, answered by it alone. Turned red by an answer
