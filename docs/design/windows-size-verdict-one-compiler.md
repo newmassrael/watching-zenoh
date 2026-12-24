@@ -1,7 +1,7 @@
 # The Windows size verdict read from one run's compiler
 
-Status: proposal, 2026-12-24. Nothing of it is built. It changes the text of D9 in
-`docs/upstream-parity.md` (rules 4, 7 and 11), so it waits for that decision.
+Status: decided and built, 2026-12-24 (section 8). The rule is D9's, in `docs/upstream-parity.md`
+rules 4, 7 and 11; this note is the reason for it. No Windows run of it has been read yet.
 
 ## 1. The question the comparison answers
 
@@ -118,9 +118,34 @@ from one `reading` to readings by version, and `--view` with it, which a consume
   too, `--pinned-toolchain` refuses the package build itself. The same rule could serve it, but it
   is a promise about the package that ships, so it is a decision of its own.
 
-## 7. The decisions
+## 7. The questions
 
 1. Growth: the recorded commit built again in the run (section 4), or rows that are only looked at,
    with growth on Windows refused by nothing.
 2. A door over its budget only by the compiler: reported to the owner (section 4), or a failure.
 3. Which commit the first readings of the new version are taken from.
+
+## 8. What was decided, and how it is built
+
+Decided by the coordinator under the owner's delegation, 2026-12-24:
+
+1. Growth is compared with the recorded commit built in the same run. The code's part is judged and
+   the compiler's is written down.
+2. A door over its budget only by the compiler is reported. A case held to WIN can still fail, since
+   the two sides of one compiler are what it is judged by.
+3. The first readings of a new version are of commits that stand on `main`, and from here each
+   reading states its commit and the compiler of both sides.
+
+What differs from the proposal:
+
+- **The commits of the 210 rows, which stated none, are the ones the readings were made at**, and
+  not the landings that wrote the rows. The commits that wrote them name a run or a commit: d15c50cbd2
+  (77 rows), f1692ff68a (75), 07d70d2cd9 (4), the Platform runs 47994178989 at 88c2ab6ef5 (52) and
+  48194602401 at bdb818ed19 (2). All five stand on `main`.
+- **A recorded commit builds its own reference too.** Its build asks zenoh-pico for other switches
+  than today's (`BATCH_UNICAST_SIZE`, and `Z_FEATURE_RX_CACHE` at f1692ff68a), so this run's
+  reference is no same build of its libraries.
+- **It is read by its own size lane** (`scripts/lib/pico_windows_recorded.py`), from the libraries its
+  rows need alone: 77 of the 110 its lane builds, at each width.
+
+The run prints the seconds each recorded commit took; the first run's are to be written here.

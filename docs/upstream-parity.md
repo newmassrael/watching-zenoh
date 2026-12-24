@@ -437,11 +437,16 @@ derived from the declaration and never chosen by hand:
      read alike, so the ratio does not cancel what a host does to wz's own build. It narrows when
      every host builds in the image the tree declares. A failure names both toolchains; a row is
      filled from the hosts that grade it. The tolerance is no spread between compilers: a compiler
-     builds zenoh-pico, the denominator (MSVC 19.44 to 19.52 moved it 2.1 percent on x64), so a
-     lane that declares its toolchain (the Windows lane's MSVC toolset, the version its compiler
-     states and CMake, `pico_windows_package.py` `MSVC_TOOLSET`, `MSVC_COMPILER`) holds its rows to
-     that toolchain in `--check`, refuses a reading of another, and a move of the pin reads the
-     rows again in the change that moves it. A reading under the
+     builds zenoh-pico, the denominator (MSVC 19.44 to 19.52 moved it 2.1 percent on x64), and the
+     Windows runner moves its own. So on the Windows lane a reading is compared with a reading of the
+     same compiler alone. Both sides of a reading state the version their compiler states, and two
+     that differ, or a side that states none, are refused. A row states the commit of wz its reading
+     measured, and beside it a reading by each other compiler the case has been read with. By a
+     compiler the row has no reading of, the recorded commit is built in the same run too: what it
+     reads now against what it read is the compiler's part, printed and held by nothing, and what the
+     tip reads over it is the library's, which is what the ratchet holds. Without that build the case
+     is a finding and not a size. CMake stays pinned (`pico_windows_package.py` `CMAKE_VERSION`). A
+     reading under the
      ratchet by more than the tolerance passes and prints the tighter row, which the round commits:
      every gain is kept. A ratchet case that reads WIN fails until its row is locked (the gate
      prints the locked row), so a case that reaches WIN is held there from that commit on.
@@ -453,7 +458,8 @@ derived from the declaration and never chosen by hand:
   6. **The byte budget stays.** A case's text budget in the gate still holds its own size, with
      its reason, as before. The ceiling adds the reference to it; it does not replace it.
   7. **Unfilled rows do not land.** A row whose `ratio_at_most` is null fails `--check` with the
-     row this run reads. `--measure` prints the rows of every pico case it builds, to paste, and
+     row this run reads. It is a case with no reading by any compiler; one read by another compiler
+     than the run's is not unfilled (rule 4). `--measure` prints the rows of every pico case it builds, to paste, and
      so does `--check` after its findings.
   8. **The Windows package's DLL has its rows too.** `pico-release-windows-x64` and
      `pico-release-windows-x86` hold the DLL of the Windows package (`--stdlib nostd`,
@@ -585,7 +591,13 @@ derived from the declaration and never chosen by hand:
      compiler that judges it, the hosted run's. A lock that the other compiler's reading does not
      hold (a LOSS or a TIE, a door over its budget) fails as it would, naming both compilers, and
      prints no row: no row move clears a lock (rules 3 and 10). A ratchet is not refused for its
-     compiler, since its tolerance is the spread between hosts (rule 4).
+     compiler, since its tolerance is the spread between hosts (rule 4). This holds the Linux rows,
+     whose compiler the tree builds. On the Windows lane one run builds both sides, so a lock is judged
+     on that run's sides by whatever compiler built them (the coordinator under the owner's delegation,
+     ruled 2026-12-24): a case locked at WIN reads WIN or fails, and a door within its budget passes. A
+     door over its budget whose recorded commit, built by the same compiler in the same run, is over it
+     too is over it by the compiler: it is reported with both figures, refused any growth over that
+     commit, and its budget goes to the owner. One whose recorded commit is within the budget fails.
   12. **The control's extensions told apart (the coordinator under the owner's delegation, ruled
      2026-12-17).** `host-peer-all` is the superset every library a repository builds subsets, so an
      extension of the pico ABI joins it when it lands, `link-dtls` and `link-tls-psk` the first that

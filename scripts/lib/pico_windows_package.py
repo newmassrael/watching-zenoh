@@ -126,8 +126,8 @@ stages them, in the default names
 and a pinning repository's and for each threading arm, and holds them to what `--build` refuses a
 package for in them: a name of the core, a directory of the source tree, wz's header by a name the
 package does not carry it under (`source_text_findings`). It holds the ceiling table's rows of this
-lane's cases to the toolset and the CMake the lane builds with (`off_pin_findings`): a row read on
-another toolchain is one no run of the lane can grade. It builds nothing and runs on any host, in
+lane's cases to the CMake the lane builds with and to a stated commit of wz (`off_pin_findings`): a row
+read otherwise is one no run of the lane can grade. It builds nothing and runs on any host, in
 Layer C0. One line a finding; exit 1 when any.
 
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
@@ -837,7 +837,7 @@ MACHINES = {"x64": 0x8664, "x86": 0x014C}
 CMAKE_PLATFORMS = {"x64": "x64", "x86": "Win32"}
 # What `--size-plan` writes, what scripts/host-bench/windows/size_ceiling.ps1 leaves beside a copy
 # of it, and the names of the files of that reading directory.
-SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/3"
+SIZE_PLAN_SCHEMA = "wz-pico-size-windows-plan/4"
 SIZE_READING_SCHEMA = "wz-pico-size-windows-reading/2"
 # The linker a reading's reference is linked with, as its `--version` names itself: the package DLL is
 # linked by the Rust toolchain's `rust-lld` with no library of Visual Studio (`NOSTD_CONFIG`), so the
@@ -887,20 +887,17 @@ REFERENCE_CMAKE = ("-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON", "-DBU
                    "-DCMAKE_SHARED_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /OPT:REF /OPT:ICF")
 REFERENCE_CONFIG = "Release"
 # The MSVC toolset and the CMake every Windows build this lane grades is made with, on a hosted runner
-# and on a host given a plan by hand alike: a row's ratio is a reading of one compiler, which builds
-# zenoh-pico, its denominator, so a runner image that moved to the next compiler or CMake would grade
-# every row against another compiler's reading (`off_pin_findings` holds the rows to this pin). The
+# and on a host given a plan by hand alike (`off_pin_findings` holds the rows to this CMake). The
 # toolset is the one `vcvarsall.bat` sets up (`-vcvars_ver`), of an installation whose default it is
 # (`pinned_instance`), since the C a crate's build script compiles (Mbed TLS, through the cc and cmake
 # crates) is compiled with a default toolset; CMake is the one `CMAKE_REQUIREMENTS` pins by version
 # and hash, first on PATH. Moving either moves the toolchain every row states, so the rows are read
 # again on the new one in the same change.
 # The toolset is named in full: a runner image's servicing moves its build within one minor version.
-# The compiler is the version the toolset's cl states in its banner, which a reading states and a row
-# is compared by; it is not derived from the toolset's name, as the two builds differ (14.52.37025's
-# cl states 19.52.37029), so a reading of another compiler is refused (`reading_pin_findings`).
+# The version its cl states is not pinned: servicing moves it under one toolset's name, and a host
+# cannot be given the build it moved from. Both sides of a reading state it (`one_compiler`), and a row
+# is compared with a reading of the same one (`pico_host_ceiling.grade_by_compiler`).
 MSVC_TOOLSET = "14.52.37025"
-MSVC_COMPILER = "19.52.37029"
 CMAKE_VERSION = "4.5.1"
 # The compiler and the CMake a reading's toolchain states (`size_ceiling.ps1` writes the compiler's
 # banner first, then CMake's version).
@@ -3927,7 +3924,7 @@ def reference_facts(arch: str, features: list[str], table: dict, decl: dict, lim
             "reference_switches": {**wz_config.pico_reference(decl, enabled, ARCHES[arch][0]),
                                    **wz_config.pico_reference_values(decl, limits)},
             "reference_cmake": list(REFERENCE_CMAKE), "reference_config": REFERENCE_CONFIG,
-            "msvc_toolset": MSVC_TOOLSET, "msvc_compiler": MSVC_COMPILER, "cmake_version": CMAKE_VERSION}
+            "msvc_toolset": MSVC_TOOLSET, "cmake_version": CMAKE_VERSION}
 
 
 def features_arm_refusal(plan: dict) -> str | None:
@@ -3952,7 +3949,7 @@ def plan_mismatch(plan: dict, facts: dict) -> list[str]:
 # features of the DLL it was made for. A DLL is judged against a reading made for another only when
 # these are the same for it.
 REFERENCE_KEYS = ("arch", "vcvars", "cmake_platform", "reference_switches", "reference_cmake",
-                  "reference_config", "msvc_toolset", "msvc_compiler", "cmake_version")
+                  "reference_config", "msvc_toolset", "cmake_version")
 
 
 def reference_mismatch(plan: dict, facts: dict) -> list[str]:
@@ -4777,7 +4774,7 @@ def git(*args: str) -> str:
 SOURCE_ENV = "WZ_BUILD_SOURCE"
 SOURCE_RE = re.compile(r"commit=([0-9a-f]{40}),clean=(yes|no),date=([0-9]{1,12}),zenoh-pico=([0-9a-f]{40})")
 #: The functions that ask git, each with an answer for a tree that has none; the selftest refuses another.
-GIT_READERS = ("derivation_drift", "git", "git_source", "pico_pin")
+GIT_READERS = ("derivation_drift", "git", "git_source", "pico_pin", "read_recorded")
 
 
 @dataclass(frozen=True)
@@ -5044,14 +5041,12 @@ CHECK_LICENSING = Licensing((pathlib.Path("LICENSE"),), "Checked Library", "Lice
 
 def reading_pin_findings(toolchain: str) -> list[str]:
     """What of the toolchain a reading states (`size_ceiling.ps1`'s `toolchain`) is not the lane's
-    pin: its cl's version other than `MSVC_COMPILER`, or its CMake other than `CMAKE_VERSION`, or
-    either not stated."""
+    pin: its CMake other than `CMAKE_VERSION`, or that or an MSVC compiler not stated."""
     compiler = READING_MSVC_RE.match(toolchain)
     cmake = READING_CMAKE_RE.search(toolchain)
     found = []
-    if not compiler or compiler.group(1) != MSVC_COMPILER:
-        found.append(f"its compiler is {compiler.group(1) if compiler else 'not MSVC as stated'}, not the "
-                     f"pinned MSVC_COMPILER {MSVC_COMPILER}")
+    if not compiler:
+        found.append("it states no version of MSVC's cl")
     if not cmake or cmake.group(1).strip() != CMAKE_VERSION:
         found.append(f"its CMake is {cmake.group(1).strip() if cmake else 'not stated'}, not the pinned "
                      f"CMAKE_VERSION {CMAKE_VERSION}")
@@ -5059,28 +5054,26 @@ def reading_pin_findings(toolchain: str) -> list[str]:
 
 
 def off_pin_findings(rows: dict) -> list[str]:
-    """The rows of this lane's cases (`CASE_TARGETS`) whose reading was not made with the compiler and
-    the CMake the lane builds with (`reading_pin_findings`), the unit a row is compared by. Every run
-    of the lane builds
-    on the pin (`pinned_instance`), so such a row is graded against a reading of another compiler:
-    a lock fails whatever it reads (`pico_host_ceiling.moved_compiler`), and a ratchet, whose
-    tolerance is the spread between hosts of one compiler, reads the compiler's move as the library's
-    growth or gain. It is found on the tree that commits it, not first by a hosted run, and is read
-    again on the pin in the change that moves the pin. A row with no reading yet is left to its own
-    rule."""
+    """The rows of this lane's cases (`CASE_TARGETS`) with a reading, its own or one by another
+    compiler, that was not made with the CMake the lane builds with (`reading_pin_findings`), or that
+    names no commit of wz (`pico_host_ceiling.COMMIT`): a compiler the case has no reading of is
+    answered by building that commit. It is found on the tree that commits it, not first by a hosted
+    run. A row with no reading yet is left to its own rule."""
     out: list[str] = []
     for case in sorted(CASE_TARGETS):
         row = rows.get(case)
         reading = row.get("reading") if isinstance(row, dict) else None
         if not isinstance(reading, dict):
             continue
-        toolchain = str(reading.get("toolchain", ""))
-        off = reading_pin_findings(toolchain)
-        if not off:
-            continue
-        out.append(f"{case}: its row was read with {toolchain or 'no stated toolchain'}: {'; '.join(off)}, so "
-                   f"no run of the lane grades it: read it again on the pin (the Platform workflow's package "
-                   f"jobs print the row each reading sets)")
+        for one in (reading, *(row.get(ceiling.OTHERS) or [])):
+            toolchain = str(one.get("toolchain", ""))
+            off = reading_pin_findings(toolchain)
+            if ceiling.COMMIT not in one:
+                off.append(f"it names no `{ceiling.COMMIT}` of wz it measured")
+            if off:
+                out.append(f"{case}: its row was read with {toolchain or 'no stated toolchain'}: "
+                           f"{'; '.join(off)}, so no run of the lane grades it: read it again on the pin (the "
+                           f"Platform workflow's package jobs print the row each reading sets)")
     return out
 
 
@@ -5168,8 +5161,8 @@ def check(notes: pathlib.Path | None) -> int:
     off_pin = off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling()))
     for finding in off_pin:
         print(f"  pico-package check: {finding}", file=sys.stderr)
-    print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases on MSVC {MSVC_COMPILER} "
-          f"and CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
+    print(f"  pico-package check: the rows of the lane's {len(CASE_TARGETS)} cases, each of a commit "
+          f"and on CMake {CMAKE_VERSION}: {'FAIL' if off_pin else 'OK'}")
     upstream = upstream_disagreement_findings(PICO_TREE)
     for finding in upstream:
         print(f"  pico-package check: {finding}", file=sys.stderr)
@@ -6767,7 +6760,7 @@ def read_reading(reading_dir: pathlib.Path) -> tuple[dict, dict]:
     if off_pin:
         raise Refusal(f"{reading_dir.name}/{SIZE_READING} is a reading off the lane's pin, which no row is "
                       f"compared with: {'; '.join(off_pin)}. Build on the pin, or move the pin "
-                      f"(MSVC_TOOLSET, MSVC_COMPILER, CMAKE_VERSION) and read the rows again in that change")
+                      f"(CMAKE_VERSION) and read the rows again in that change")
     return plan, reading
 
 
@@ -6805,10 +6798,112 @@ def one_compiler(wz: str, toolchain: str) -> None:
                       f"{pico!r}: the ratio of their texts is no comparison of the libraries. Build both in one run")
 
 
-def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[list[str], list[str]]:
+# The licence a recorded commit's package is made with, which its size does not read: the core's own, as
+# the package action gives it.
+RECORDED_LICENCE = ("--license-file", "LICENSE", "--license-file", "LICENSE-COMMERCIAL.md", "--notice-name",
+                    "watching-zenoh", "--spdx-id",
+                    "LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial",
+                    "--copyright", "Copyright (c) 2026 newmassrael")
+
+
+def recorded_wanted(points: Mapping[str, dict], rows: dict) -> dict[tuple[str, str | None], list[str]]:
+    """The commits to build with this run's compiler to grade `points` (case -> reading) by `rows`
+    (`pico_host_ceiling.commit_to_build`), each with the profile of the package its cases are read
+    from, None for the libraries `--size-features` builds, and those cases."""
+    wanted: dict[tuple[str, str | None], list[str]] = {}
+    for case, point in points.items():
+        commit = ceiling.commit_to_build(case, rows.get(case), point)
+        if commit is not None:
+            profile = None if case in FEATURE_CASES else \
+                RELEASE_PROFILES[0 if case.startswith(CEILING_STEMS[True] + "-") else 1]
+            wanted.setdefault((commit, profile), []).append(case)
+    return wanted
+
+
+def recorded_readings(points: Mapping[str, dict], reading_dir: pathlib.Path, compiler: str, where: str,
+                      read: Callable[..., dict[str, dict]], clock: Callable[[], float]) -> dict[str, dict]:
+    """The reading of each case of `points` that is graded beside its recorded commit
+    (`recorded_wanted`), that commit and its own reference built here by `compiler` for the width of
+    the plan in `reading_dir`, by `read` (`read_recorded`), timed on `clock`. A commit that could not be built or read
+    is said, and its cases have no reading, which their grade is a finding of."""
+    out: dict[str, dict] = {}
+    for (commit, profile), cases in recorded_wanted(points, ceiling.ceiling_rows(ceiling.load_ceiling())).items():
+        say(f"{where}: {len(cases)} rows have no reading by {compiler}: building commit {commit[:12]}, which "
+            f"they measure, with it")
+        began = clock()
+        try:
+            got = read(commit, profile, cases, reading_dir, compiler)
+        except (Refusal, OSError, subprocess.CalledProcessError) as err:
+            say(f"{where}: commit {commit[:12]} was not read: {err}")
+            got = {}
+        out.update({case: {**point, ceiling.COMMIT: commit, ceiling.WZ_COMPILER: compiler}
+                    for case, point in got.items() if case in cases})
+        say(f"{where}: commit {commit[:12]} gave {len(got)} of {len(cases)} readings in "
+            f"{clock() - began:.0f} s")
+    return out
+
+
+def read_recorded(commit: str, profile: str | None, cases: list[str], reading_dir: pathlib.Path,
+                  compiler: str) -> dict[str, dict]:
+    """What `cases` read at `commit`, by that commit's own size lane (`pico_windows_recorded.py`) in a
+    checkout of it outside this one, with a target directory of its own: its package of `profile`
+    first, for a case of the all-doors DLL, then its reference by its own `size_ceiling.ps1`, since
+    a commit whose build asks zenoh-pico for other switches is a same build of no other reference."""
+    if not holds_git(ROOT):
+        raise Refusal("this tree has no git to check the commit out of")
+    base = pathlib.Path(tempfile.mkdtemp(prefix="wzr", dir=os.environ.get("RUNNER_TEMP")))
+    tree = base / "w"
+    # What the commit's lane prints for its own job is not this job's summary.
+    env = {name: value for name, value in os.environ.items() if name != "GITHUB_STEP_SUMMARY"}
+    env["CARGO_TARGET_DIR"] = str(base / "t")
+
+    def step(words: list[str], cwd: pathlib.Path) -> None:
+        trace(words)
+        done = subprocess.run(words, cwd=cwd, env=env)
+        if done.returncode != 0:
+            raise Refusal(f"`{' '.join(words[:4])}` at the commit ended {done.returncode}")
+
+    try:
+        if subprocess.run(git_command("cat-file", "-e", f"{commit}^{{commit}}"), capture_output=True).returncode != 0:
+            step(git_command("fetch", "--no-tags", "--depth", "1", "origin", commit), ROOT)
+        step(git_command("worktree", "add", "--detach", str(tree), commit), ROOT)
+        step(["git", "-c", "core.longpaths=true", "submodule", "update", "--init", "--recursive", "--depth", "1"], tree)
+        package = "-"
+        arch = json.loads((reading_dir / SIZE_PLAN).read_text(encoding="utf-8"))["arch"]
+        if profile is not None:
+            step([sys.executable, str(tree / "scripts" / "lib" / "pico_windows_package.py"), "--build", str(base / "p"),
+                  "--profile", profile, "--arch", arch, "--form", "single", *RECORDED_LICENCE], tree)
+            made = sorted((base / "p").glob("*.zip"))
+            if len(made) != 1:
+                raise Refusal(f"the commit's build left {len(made)} packages, not one")
+            package = str(made[0])
+        reader = [sys.executable, str(ROOT / "scripts" / "lib" / "pico_windows_recorded.py")]
+        step([*reader, "--plan", str(tree), str(base / "plan.json"), compiler, package, arch], tree)
+        host = re.search(r"^host: (\S+)$", run(["rustc", "-vV"], tree, env), re.MULTILINE).group(1)
+        linker = pathlib.Path(run(["rustc", "--print", "sysroot"], tree, env).strip()) / "lib" / "rustlib" / host / \
+            "bin" / "gcc-ld" / "lld-link.exe"
+        step(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+              str(tree / "scripts" / "host-bench" / "windows" / "size_ceiling.ps1"), "-Plan", str(base / "plan.json"),
+              "-PicoSource", str(tree / "vendor" / "zenoh-pico"), "-Linker", str(linker), "-Work", str(base / "b"),
+              "-Out", str(base / "r")], tree)
+        out = base / "readings.json"
+        words = [*reader, "--read", str(tree), str(out), compiler, package, str(base / "r"), *cases]
+        trace(words)
+        done = subprocess.run(words, cwd=tree, env=env)
+        if not out.is_file():
+            raise Refusal(f"its own size lane ended {done.returncode} with no reading")
+        return json.loads(out.read_text(encoding="utf-8"))
+    finally:
+        subprocess.run(git_command("worktree", "remove", "--force", "--force", str(tree)), capture_output=True)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def ceiling_grade(case: str, point: dict, where: str, remeasure: str,
+                  recorded: Mapping[str, dict] | None = None) -> tuple[list[str], list[str]]:
     """The findings and the notes of the reading `point` of `case` against its row of the ceiling
     table, the row the reading sets printed first; a case with no row, or with a malformed one, is a
-    finding. `remeasure` names the command that prints the row again."""
+    finding. `remeasure` names the command that prints the row again, and `recorded` the readings of
+    the recorded commits this run built (`recorded_readings`)."""
     table = ceiling.load_ceiling()
     row = ceiling.ceiling_rows(table).get(case)
     debt = row.get("debt") if isinstance(row, dict) else None
@@ -6827,7 +6922,8 @@ def ceiling_grade(case: str, point: dict, where: str, remeasure: str) -> tuple[l
     shape = ceiling.row_findings(case, row, target)
     if shape:
         return shape, []
-    return ceiling.grade_ceiling(case, row, point, remeasure, owed=ceiling.table_owed(table))
+    return ceiling.grade_by_compiler(case, row, point, remeasure, owed=ceiling.table_owed(table),
+                                     recorded=(recorded or {}).get(case))
 
 
 def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
@@ -6840,7 +6936,8 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     toolchain, date, cache = reading["toolchain"], reading["date"], reading["reference_cache"]
     manifest, statement, wz_image = read_package(package)
     facts = package_facts(manifest, statement)
-    one_compiler(package_compiler(package, manifest), toolchain)
+    wz_compiler = package_compiler(package, manifest)
+    one_compiler(wz_compiler, toolchain)
     differ = plan_mismatch(plan, facts)
     if differ:
         raise Refusal(f"the plan's {', '.join(differ)} differ from what this tree derives for the "
@@ -6857,9 +6954,12 @@ def size_judge(package: pathlib.Path, reading_dir: pathlib.Path) -> int:
     say(f"{where}: wz text {wz_text} against {pico_text}, {wz_text / pico_text:.4f} times it ({toolchain})")
     if not findings:
         point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date,
-                                        build_digest=wz_config.build_digest(statement))
+                                        build_digest=wz_config.build_digest(statement),
+                                        commit=manifest["built_from"]["commit"], wz_compiler=wz_compiler)
         graded, more = ceiling_grade(case, point, where,
-                                     f"`pico_windows_package.py --size-judge` on a reading of {arch}")
+                                     f"`pico_windows_package.py --size-judge` on a reading of {arch}",
+                                     recorded_readings({case: point}, reading_dir, wz_compiler, where, read_recorded,
+                                                       time.monotonic))
         findings += graded
         notes += more
     for note in notes:
@@ -6900,7 +7000,9 @@ def size_features(reading_dir: pathlib.Path) -> int:
     unread = features_arm_refusal(plan)
     if unread:
         raise Refusal(f"{reading_dir.name}/{SIZE_PLAN}: {unread}")
-    one_compiler(cl_banner(vs_root(), ARCHES[arch][1]), toolchain)
+    wz_compiler = cl_banner(vs_root(), ARCHES[arch][1])
+    one_compiler(wz_compiler, toolchain)
+    commit = tree_source().commit
     decl = wz_config.load_decl()
     table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
     like_plan = resolve_profile(decl, LIKE_PROFILE)
@@ -7013,8 +7115,10 @@ def size_features(reading_dir: pathlib.Path) -> int:
     print(f"{where}: {reused} of {len(libraries)} libraries are of an earlier run of the same sources", flush=True)
     for line in memory_lines(memory):
         print(f"{where}: {line}", flush=True)
-    # Each case graded once every library it reads is built: the twin on its own text, a feature on
+    # Each case read once every library it is of is built: the twin on its own text, a feature on
     # the most it adds over any of its bases, the text of the library it adds that much in.
+    points: dict[str, dict] = {}
+    over_base: dict[str, tuple[str, ...]] = {}
     for case, (width, feature) in FEATURE_CASES.items():
         if width != arch:
             continue
@@ -7039,8 +7143,14 @@ def size_features(reading_dir: pathlib.Path) -> int:
         # A door's budget is the bytes it adds over its base, built in this run; a behaviour's row is
         # a ratchet of its ratio alone, so its reading states none.
         point = ceiling.ceiling_reading(wz_text, pico_text, pin, toolchain, date,
-                                        adds if feature in RELEASE_DOORS else None)
-        graded, notes = ceiling_grade(case, point, said, remeasure)
+                                        adds if feature in RELEASE_DOORS else None,
+                                        commit=commit, wz_compiler=wz_compiler)
+        points[case], over_base[case] = point, base
+    # Graded once each is read, so a commit rows of an earlier compiler measure is built once for all.
+    recorded = recorded_readings(points, reading_dir, wz_compiler, where, read_recorded, time.monotonic)
+    for case, point in points.items():
+        said, feature, base = f"{where}: {case}", FEATURE_CASES[case][1], over_base[case]
+        graded, notes = ceiling_grade(case, point, said, remeasure, recorded)
         for note in notes:
             say(f"{said}: {note}")
         for finding in graded:
@@ -8866,36 +8976,39 @@ def selftest() -> int:
     serviced = {**vs26, "toolset": f"{pin_build[0]}.{int(pin_build[1]) + 4}"}
     expect("an installation of another build of the pin's minor version is not the pin",
            pinned_instance([serviced]) is None and len(toolchain_findings([serviced], pinned_cmake)) == 1)
-    compiler_build = MSVC_COMPILER.rsplit(".", 1)
-    other_build = f"{compiler_build[0]}.{int(compiler_build[1]) + 1}"
+    one_build, other_build = "19.52.37029", "19.52.37032"
 
     def read_with(compiler: str, cmake: str) -> dict:
-        return {"ratio_at_most": 1.5, "reading": {"toolchain": (
+        return {"ratio_at_most": 1.5, "reading": {ceiling.COMMIT: "c" * 40, "toolchain": (
             f"Microsoft (R) C/C++ Optimizing Compiler Version {compiler} for x64; cmake version {cmake}; "
             "generator Visual Studio 18 2026 x64; linker LLD 22.1.6")}}
 
-    on_pin = read_with(MSVC_COMPILER, CMAKE_VERSION)
+    on_pin = read_with(one_build, CMAKE_VERSION)
     case, other_case = "pico-api-windows-x64", "pico-api-windows-x86"
-    expect("a row of the lane read on the pinned compiler and CMake is no finding, nor is an unfilled "
-           "row or a case of another lane",
-           off_pin_findings({case: on_pin, other_case: on_pin,
+    expect("a row of the lane read on the pinned CMake is no finding, by whatever compiler, nor is an "
+           "unfilled row or a case of another lane",
+           off_pin_findings({case: on_pin, other_case: {**read_with(other_build, CMAKE_VERSION),
+                                                        ceiling.OTHERS: [on_pin["reading"]]},
                              "pico-release-windows-x64": {"target": "ratchet", "ratio_at_most": None},
                              "not-a-windows-case": read_with("19.44.35216", "4.2.1")}) == [])
-    off = {case: read_with("19.44.35216", CMAKE_VERSION), other_case: read_with(MSVC_COMPILER, "4.2.1"),
-           "pico-api-windows-x64-with-scout-rx-verdicts": read_with(other_build, CMAKE_VERSION),
+    off = {case: {**on_pin, ceiling.OTHERS: [read_with(other_build, "4.2.0")["reading"]]},
+           other_case: read_with(one_build, "4.2.1"),
+           "pico-api-windows-x64-with-scout-rx-verdicts": {"ratio_at_most": 1.5, "reading": {
+               "toolchain": on_pin["reading"]["toolchain"]}},
            "pico-api-windows-x64-with-udp-listen": {"ratio_at_most": 1.5, "reading": {"toolchain": "gcc 13"}},
            "pico-release-windows-x86": {"ratio_at_most": 1.5, "reading": {}}}
     found_off = off_pin_findings(off)
-    expect("a row of the lane read on another compiler, another build of the pinned compiler's minor "
-           "version, another CMake, a toolchain that is not MSVC's or none stated is a finding each, "
-           "naming the case, what it was read with and the pin it misses",
+    expect("a row of the lane read with another CMake, its reading by another compiler among them, one that "
+           "names no commit, a toolchain that is not MSVC's or none stated is a finding each, naming the "
+           "case, what it was read with and the pin it misses",
            len(found_off) == 5
            and all(any(f.startswith(f"{c}: ") for f in found_off) for c in off)
-           and any("19.44.35216" in f and MSVC_COMPILER in f for f in found_off)
-           and any(other_build in f and MSVC_COMPILER in f for f in found_off)
+           and any(other_build in f and "CMake is 4.2.0" in f for f in found_off)
+           and any(one_build in f and "names no `commit`" in f for f in found_off)
            and any("CMake is 4.2.1" in f and CMAKE_VERSION in f for f in found_off)
+           and any("no version of MSVC's cl" in f and "gcc 13" in f for f in found_off)
            and any("no stated toolchain" in f for f in found_off))
-    expect("the committed table's rows of the lane are all read on the pin",
+    expect("the committed table's rows of the lane are all read on the pinned CMake, each of a commit",
            off_pin_findings(ceiling.ceiling_rows(ceiling.load_ceiling())) == [])
     expect("a host whose newest installation's default is the pin and whose cmake is the pinned one is held "
            "to nothing, another installation beside it kept at its own default",
@@ -8930,7 +9043,7 @@ def selftest() -> int:
     expect("size_ceiling.ps1 reads plans of this schema and holds its build to the toolset and the CMake "
            "the plan states, the toolset's default and vcvarsall's alike",
            f"$PlanSchema = '{SIZE_PLAN_SCHEMA}'" in ps1 and "$planDoc.msvc_toolset" in ps1
-           and "$planDoc.msvc_compiler" in ps1
+           and "msvc_compiler" not in ps1
            and "$planDoc.cmake_version" in ps1 and "-vcvars_ver=" in ps1
            and "Microsoft.VCToolsVersion.default.txt" in ps1 and "-all -products" in ps1
            and "-latest" not in ps1)
@@ -11912,7 +12025,7 @@ def selftest() -> int:
                      "cmake_platform": "x64", "features": ["multi-thread", "os-host", "query"],
                      "reference_switches": asked, "reference_cmake": list(REFERENCE_CMAKE),
                      "reference_config": "Release", "msvc_toolset": MSVC_TOOLSET,
-                     "msvc_compiler": MSVC_COMPILER, "cmake_version": CMAKE_VERSION})
+                     "cmake_version": CMAKE_VERSION})
     # The single-threaded library is read as the multi-threaded one is, by the arm its statement
     # states and not by its profile's name, beside zenoh-pico built in that arm.
     single = {**shipped, "profile": RELEASE_PROFILES[1], "features": ["query", "os-host"]}
@@ -12001,10 +12114,12 @@ def selftest() -> int:
         reading_dir = pathlib.Path(tmp)
         (reading_dir / SIZE_PLAN).write_text(json.dumps({"schema": SIZE_PLAN_SCHEMA}), encoding="utf-8")
         stated = {"schema": SIZE_READING_SCHEMA, "date": "d", "reference_cache": {}, "linker": "LLD 20.1.8",
-                  "toolchain": read_with(MSVC_COMPILER, CMAKE_VERSION)["reading"]["toolchain"]}
-        (reading_dir / SIZE_READING).write_text(json.dumps(stated), encoding="utf-8")
-        expect("a reading whose reference the Rust toolchain's lld-link linked is read",
-               read_reading(reading_dir)[1]["linker"] == "LLD 20.1.8")
+                  "toolchain": read_with(one_build, CMAKE_VERSION)["reading"]["toolchain"]}
+        for compiler in (other_build, one_build):
+            (reading_dir / SIZE_READING).write_text(json.dumps(
+                {**stated, "toolchain": read_with(compiler, CMAKE_VERSION)["reading"]["toolchain"]}), encoding="utf-8")
+            expect(f"a reading whose reference the Rust toolchain's lld-link linked is read, by cl {compiler}",
+                   read_reading(reading_dir)[1]["linker"] == "LLD 20.1.8")
         for linker in ("Microsoft (R) Incremental Linker Version 14.52.37029.0", None):
             (reading_dir / SIZE_READING).write_text(json.dumps({**stated, "linker": linker}), encoding="utf-8")
             try:
@@ -12012,8 +12127,8 @@ def selftest() -> int:
                 expect(f"a reading whose reference was linked by {linker!r} is refused", False)
             except Refusal as err:
                 expect(f"the refusal names the linker to give ({err})", "-Linker" in str(err))
-        for toolchain in (read_with(other_build, CMAKE_VERSION)["reading"]["toolchain"],
-                          read_with(MSVC_COMPILER, "4.2.1")["reading"]["toolchain"]):
+        for toolchain in (f"gcc 13; cmake version {CMAKE_VERSION}; linker LLD 20.1.8",
+                          read_with(one_build, "4.2.1")["reading"]["toolchain"]):
             (reading_dir / SIZE_READING).write_text(json.dumps({**stated, "toolchain": toolchain}),
                                                     encoding="utf-8")
             try:
@@ -12021,7 +12136,7 @@ def selftest() -> int:
                 expect(f"a reading off the pin ({toolchain}) is refused", False)
             except Refusal as err:
                 expect(f"a reading off the pin is refused, naming what it misses ({err})",
-                       "off the lane's pin" in str(err) and (MSVC_COMPILER in str(err) or CMAKE_VERSION in str(err)))
+                       "off the lane's pin" in str(err) and ("MSVC's cl" in str(err) or CMAKE_VERSION in str(err)))
         (reading_dir / SIZE_READING).write_text(
             json.dumps({**stated, "schema": "wz-pico-size-windows-reading/1"}), encoding="utf-8")
         try:
@@ -12132,6 +12247,42 @@ def selftest() -> int:
         "link-set-reads": (1_107, 919), "matching-links": (10_652, 11_341),
         "proto-text": (102_062, 93_300), "publish-retry": (10_484, 11_165),
     }
+    # A run by a compiler the committed rows have no reading of asks each commit once, by the lane its
+    # cases are read in, and grades beside what that commit read.
+    by_other = f"Microsoft (R) C/C++ Optimizing Compiler Version {other_build} for x64"
+    twin_case, all_case = "pico-api-windows-x64", ceiling_case("x64", True)
+
+    def read_by_other(case: str, grown: int = 0) -> dict:
+        was = committed_rows[case]["reading"]
+        return {**was, "toolchain": f"{by_other}; cmake version {CMAKE_VERSION}; linker LLD 1",
+                "wz_text": was["wz_text"] * (100 + grown) // 100, ceiling.COMMIT: "d" * 40}
+
+    asked_points = {case: read_by_other(case) for case in (twin_case, all_case, f"{twin_case}-with-udp-listen")}
+    wanted = recorded_wanted(asked_points, committed_rows)
+    expect("a compiler the committed rows have no reading of asks for the commits they measure, the "
+           "all-doors DLL's from its package's profile, and one they have asks for none",
+           wanted == {(committed_rows[twin_case]["reading"][ceiling.COMMIT], None):
+                      [twin_case, f"{twin_case}-with-udp-listen"],
+                      (committed_rows[all_case]["reading"][ceiling.COMMIT], RELEASE_PROFILES[0]): [all_case]}
+           and recorded_wanted({case: committed_rows[case]["reading"] for case in asked_points}, committed_rows) == {})
+    asked_of: list[tuple] = []
+
+    def stand_in(commit: str, profile: str | None, cases: list[str], *_: object) -> dict[str, dict]:
+        asked_of.append((commit, profile))
+        if profile is not None:
+            raise Refusal("its build ended 1")
+        return {case: read_by_other(case, 10) for case in cases}
+
+    beside = recorded_readings(asked_points, pathlib.Path("."), by_other, "selftest", stand_in, lambda: 0.0)
+    grown_code, _ = ceiling_grade(twin_case, read_by_other(twin_case, 14), "selftest", "", beside)
+    by_the_compiler, _ = ceiling_grade(twin_case, read_by_other(twin_case, 10), "selftest", "", beside)
+    not_read, _ = ceiling_grade(all_case, asked_points[all_case], "selftest", "", beside)
+    expect("each commit is built once, and one that was not leaves its cases a finding that names it",
+           sorted(asked_of, key=str) == sorted(wanted, key=str) and all_case not in beside
+           and len(not_read) == 1 and committed_rows[all_case]["reading"][ceiling.COMMIT] in not_read[0])
+    expect("a case the new compiler made a tenth larger passes at its recorded commit's size, and one the "
+           "library grew over it fails",
+           by_the_compiler == [] and len(grown_code) == 1 and "over its ratchet" in grown_code[0])
     expect("each door's committed row states the budget the owner approved for its width, or none",
            set(approved) <= set(RELEASE_DOORS)
            and all(committed_rows[case].get("budget")
