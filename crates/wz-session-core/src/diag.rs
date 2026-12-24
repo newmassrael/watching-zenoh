@@ -35,8 +35,32 @@
 #[doc(hidden)]
 pub use log as __log;
 
+/// A peer by its id in a record, as zenoh prints one, so a record of either end names the peer the
+/// other end's records do; `none` where the handshake told of no id. Written through the core's one
+/// writer of hexadecimal digits: a slice's `Debug` brings the formatter's builders into the library.
+#[cfg(feature = "codec-close")]
+pub(crate) struct PeerId<'a>(pub(crate) Option<&'a [u8]>);
+
+#[cfg(feature = "codec-close")]
+impl core::fmt::Display for PeerId<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let Some(zid) = self.0 else {
+            return f.write_str("none");
+        };
+        let mut id = [0u8; 16];
+        for (into, byte) in id.iter_mut().zip(zid) {
+            *into = *byte;
+        }
+        f.write_str(crate::text_out::hexadecimal(
+            u128::from_le_bytes(id),
+            &mut [b'0'; 32],
+        ))
+    }
+}
+
 /// The target of the records of a link's end and of an endpoint that came to no link, with their
-/// causes, which a program's sink may keep apart from the rest.
+/// causes, and of a message that may not be dropped lost for its link's want of room, which a
+/// program's sink may keep apart from the rest.
 pub const LINK_TARGET: &str = "link";
 
 /// The target of every diagnostic written without one: a record of the session's own work. A
@@ -378,6 +402,19 @@ mod tests {
             self.0.set(self.0.get() + 1);
             f.write_str("counted")
         }
+    }
+
+    /// A peer is named by its id's digits from the high end, no zero before them, whether or not the
+    /// wire form ends in zero bytes, and a peer of no known id by `none`. Turned red by digits in
+    /// the order of the bytes, or by an absent id written as an empty text.
+    #[cfg(feature = "codec-close")]
+    #[test]
+    fn a_peer_is_named_as_zenoh_prints_its_id() {
+        let text = |zid: Option<&[u8]>| alloc::format!("{}", super::PeerId(zid));
+        assert_eq!(text(Some(&[0xab, 0x0c])), "cab");
+        assert_eq!(text(Some(&[0xab, 0x0c, 0x00])), "cab");
+        assert_eq!(text(Some(&[0x11; 16])), "1".repeat(32));
+        assert_eq!(text(None), "none");
     }
 
     /// Both macros take a format string with inline and positional arguments, stand where a

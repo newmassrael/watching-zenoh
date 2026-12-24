@@ -48,11 +48,6 @@ pub trait RouterEngine: RouterLocks {
     /// node asks it.
     type Runtime: wz_runtime_core::Runtime;
 
-    /// The longest message, in bytes, a receiver of this engine stages from a chain of fragments:
-    /// the bound the node's own publications are held to before any face is sent them.
-    /// `usize::MAX` declares none.
-    const REASSEMBLY_CHAIN_CAP: usize;
-
     /// Put `send` on the group `tx` is the producer of. `true` when it is on the group's queue;
     /// `false` when it was dropped (no link attached, no room in its deadline, or refused).
     #[cfg(feature = "router-multicast-faces")]

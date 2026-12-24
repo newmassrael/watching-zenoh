@@ -60,7 +60,7 @@ to, and it is still tied to the tokio engine in these places, each read from the
    `PlainRwLock` read by every forwarding thread at once, `route_cache.rs:177`; `at`, a `PlainMutex`,
    `:437`), and `linkstate_routes` computes through it, so neither is free of the engine's locks. Of the engine: `accept_loop` (`FaceId`, `SessionAuth`,
    `DialIntentReceiver`), `multicast_pipeline` (the group's transmit producer, `:2061`, `:4815`),
-   `link_registry`, `session_lifecycle_open::NodeLocators`, `reassembly::REASSEMBLY_CHAIN_CAP`.
+   `link_registry`, `session_lifecycle_open::NodeLocators`.
 7. **The admin rows** are the forwarder's: `admin_sessions` (`:2289`, `:5916`), `admin_subscribers`
    (`:12916`), `admin_queryables` (`:12923`) and the views beside them (`RouterSessionsView`,
    `RouterDeclarationsView`, `RouterSessionDirectory`). They read the tables and name no engine, but

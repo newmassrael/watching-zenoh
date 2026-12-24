@@ -459,6 +459,65 @@ plan's arithmetic and not a result. A target is section 1.1's.
   on wz, so at most 214 is wz's and 149 stays unnamed after it. It is to be counted line by line from
   the compiled bodies.
 
+**Where a get stands against zenoh-pico, function by function.** Counted at `8973c7d13ee` (opcount,
+host-peer-admin, tcp, 8 B, zenoh-pico 1.10.2, 800 gets by difference): asking 11,128.5 against
+10,555.2, answering 9,526.9 against 8,961.6. A get loses on both sides, by 573 and by 565. Each stage
+lists at most the fourteen bodies the count names, each its own lines, so a list may fall short of its
+stage's total.
+
+Asking:
+
+| stage | zenoh-pico | wz | over | zenoh-pico's bodies | wz's bodies |
+|---|---:|---:|---:|---|---|
+| entry | 258 | 459 | +201 | `z_get_with_parameters_substr` 90, `z_get` 43, `_z_strstr` 32, `_z_bstrstr` 30, `z_get_options_default` 21, `_z_parameters_has_anyke` 18 | `get_on_session` 225, `write_defaults` 71, `stated_by` 46, `z_get` 36, `write_query` 18, `c_str_len` 17, `from_parameter_bytes_in` 16, `issue` 13 |
+| register | 1,031 | 972 | -59 | `_z_unsafe_register_pending_query` 461, `_z_query` 440, `_z_n_msg_make_query` 60 | `issue_order` 930, `faces_reached` 42 |
+| request | 1,971 | 1,823 | -148 | `_z_wbuf_write_bytes` 435, `_z_transport_tx_send_n_msg` 200, `_z_send_n_msg` 150 | `RequestWriter::write_wire` 260, `encode_zint_out` 182, `dispatch_network_message_in` 150 |
+| wait | 677 | 696 | +19 | `_zp_unicast_read_task_fn` 255, `_z_socket_wait_readable` 126, `select` 124 | `seat_wait` 318, `poll_on` 139, `wait_rows` 91, `monotonic_ns` 63, `poll` 57 |
+| executor | 173 | 391 | +218 | `_z_executor_spin` 70, `_z_executor_get_next_fut` 63, `_z_executor_get_status` 21, `_z_background_executor_inner_run_forever` 19 | `Session::pump` 214, `Session::row_turn` 177 |
+| read | 1,235 | 1,379 | +144 | `_z_unicast_handle_frame` 208, `__z_iosli_init` 201, `_z_zbuf_make` 141, `_z_unicast_process_messages` 118, `_z_unicast_update_rx_buffer` 72, `recv` 64 | `StreamFlow::receive` 827, `walk_lent` 218, `walk_read` 117, `take_held` 110, `recv` 64, `holds_input` 30, `waits_for_buffer` 13 |
+| **decode** | 1,434 | 2,236 | **+802** | section 1.1 | section 1.1 |
+| reply | 1,299 | 1,200 | -99 | `_z_trigger_query_reply_partial_inner` 385, `_z_sample_move` 239, `_z_declared_keyexpr_move` 178 | `admit_to` 315, `hand_reply` 305, `call_pinned` 240 |
+| final | 1,637 | 1,123 | -514 | `_z_trigger_query_reply_final` 518, `_z_default_deleter` 403, `_z_sample_clear` 366 | `take_get` 288, `settle_leg` 197, `retire_marked` 192 |
+| no stage | 2 | 12 | +10 | | |
+
+The probe's own 839 and 838 are left out.
+
+Answering:
+
+| stage | zenoh-pico | wz | over | zenoh-pico's bodies | wz's bodies |
+|---|---:|---:|---:|---|---|
+| send and reply-encode, one work (`get.md` 10.8) | 3,359 | 2,791 | -568 | `_z_wbuf_write_bytes` 795, `_z_transport_tx_send_n_msg` 399, `_z_send_n_msg` 254 | `dispatch_network_message_in` 300, `encode_zint_out` 272, `commit_record` 254 |
+| wait | 632 | 806 | +174 | `_zp_unicast_read_task_fn` 233, `_z_socket_wait_readable` 126, `select` 124 | `seat_wait` 410, `poll_on` 171, `wait_rows` 109, `poll` 57, `monotonic_ns` 42 |
+| executor | 169 | 418 | +249 | `_z_executor_spin` 70, `_z_executor_get_next_fut` 61, `_z_executor_get_status` 21 | `Session::pump` 241, `Session::row_turn` 177 |
+| read | 451 | 789 | +338 | `_z_unicast_handle_frame` 104, `recv` 64, `_z_unicast_process_messages` 59, `_z_iosli_to_bytes` 44 | `StreamFlow::receive` 488, `walk_read` 97, `recv` 64, `take_held` 55, `lend_left_request` 52, `holds_input` 20 |
+| **decode** | 861 | 1,827 | **+966** | below | below |
+| trigger | 3,458 | 2,740 | -718 | `_z_trigger_queryables` 1,293, `_z_queryable_cache_data_clear` 371, `z_bytes_drop` 232 | `write_at_query_place` 382, `pin_request` 344, `send_reply` 230 |
+| no stage | 1 | 125 | +125 | | `frame_head_in_place` 77, `take_row_erased` 16, a drop of `Owed` 12 |
+
+- **The decode alone is more than either side's whole excess.** Taken to zenoh-pico's own count and
+  nothing else moved, a get would stand 229 under asking and 401 under answering.
+- **The rest that is over is the shell of a step**: wait, executor and read are 381 over asking and 761
+  answering. They belong to the receive lane, and this note takes no step in them; its own are in
+  the bodies under `Session::row_turn` that turn bytes into fields.
+- `frame_head_in_place` (77) reads the frame's header and is named by no stage; zenoh-pico's
+  `_z_frame_decode` and `_z_transport_message_decode` (53 together) are counted in its read.
+
+The answering side's decode, part by part, as section 1.1 reads the asking side's:
+
+| part | zenoh-pico | Ir | wz | Ir | wz less zenoh-pico |
+|---|---|---:|---|---:|---:|
+| the message's kind, its record's place, its hand | `_z_network_message_decode` | 82 | `lend_view` 116, `lent_projection` 47, `end_frame` 26 | 189 | +107 |
+| the Request's own fields | `_z_request_decode` | 66 | `read_request` | 314 | +248 |
+| the key | `_z_wireexpr_decode` 44, `_z_string_decode` 29 | 73 | `WireexprView::read_into` | 119 | +46 |
+| the Request's chain, two entries | `_z_msg_ext_decode_iter` 66, `_z_msg_ext_decode` 56, `_z_request_decode_extensions` 33, `_z_msg_ext_unknown_body_decode` 12 | 167 | `walk_chain_with` 309, `admit_judged` 206, `judge_entry_body` 86, `ExtEntryView::read_into` 62, `ChainAdmission::show` 34 | 697 | **+530** |
+| the Query | `_z_query_decode` | 26 | the two `read_with`, 108 and 54 | 162 | +136 |
+| the ZInts and the single bytes | `_z_zint64_decode` 240, `_z_uint8_decode` 140, `_z_zsize_decode` 39, `_z_zint16_decode` 15, `_z_uint8_decode_as_ref` 9 | 443 | `SceReader::read_vle_inner` 125, `SceCursor::read_vle_inner` 111 | 236 | **-207** |
+| bodies the count does not name | | 4 | | 110 | +106 |
+| **sum** | | **861** | | **1,827** | **+966** |
+
+The Query's copy (`memcpy`, 154 on an older tree) is not among the bodies this count names, so the
+-154 above is not to be taken from 1,827 before the step has read where it is counted now.
+
 **The request to SCE (S1) and its answer.** The pin `d92d927eb41` holds nothing that answers the
 walk. The request asks for the straight read and names four costs beside it: the Put's shared-memory
 group built twice, the key's arm, the body's tag read twice, the frame's open and close. The answer

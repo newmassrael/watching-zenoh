@@ -43,12 +43,28 @@ impl ThreadRole {
     pub fn builder(&self) -> Builder {
         Builder::new().name(self.next_name())
     }
+
+    /// Run `body` on the role's next thread, which has its name with or without `thread-names`, as
+    /// [`Self::builder`]'s has: the thread, or the host's refusal of one. Started from a thread of a
+    /// model's run it is one of the run's, which a thread of the builder's is not.
+    pub fn spawn(&self, body: impl FnOnce() + Send + 'static) -> io::Result<StdThread> {
+        start(self, true, body)
+    }
 }
 
 /// Run `body` on a thread of `std`'s of `role`, named by it where `thread-names` is on: the thread,
 /// or the host's refusal of one.
 pub fn spawn(
     role: &'static ThreadRole,
+    body: impl FnOnce() + Send + 'static,
+) -> io::Result<StdThread> {
+    start(role, cfg!(feature = "thread-names"), body)
+}
+
+/// Run `body` on a thread of `role`, which has its name where `named`.
+fn start(
+    role: &ThreadRole,
+    named: bool,
     body: impl FnOnce() + Send + 'static,
 ) -> io::Result<StdThread> {
     #[cfg(feature = "model")]
@@ -69,7 +85,7 @@ pub fn spawn(
             crate::host::Lent::bound().map_err(|code| io::Error::from_raw_os_error(code as i32))?;
         move || lent.run(body)
     };
-    let builder = if cfg!(feature = "thread-names") {
+    let builder = if named {
         role.builder()
     } else {
         Builder::new()
@@ -99,6 +115,11 @@ impl StdThread {
             return crate::model::place_ended(place);
         }
         self.handle.is_finished()
+    }
+
+    /// Whether the calling thread is this one, which cannot wait for itself to end.
+    pub fn is_current(&self) -> bool {
+        self.handle.thread().id() == std::thread::current().id()
     }
 }
 
@@ -146,5 +167,30 @@ mod tests {
         static ROLE: ThreadRole = ThreadRole::new("zext-spawned");
         let named = cfg!(feature = "thread-names").then(|| String::from("zext-spawned-00"));
         assert_eq!(seen_on(&ROLE), named);
+    }
+
+    /// A thread a role starts itself is named in every build, and is told from the thread that
+    /// started it. Turned red by a name left to `thread-names`, or by a thread that takes another
+    /// for itself.
+    #[test]
+    fn a_thread_its_role_starts_is_named_in_every_build_and_knows_itself() {
+        static ROLE: ThreadRole = ThreadRole::new("zext-own");
+        let (tx, rx) = channel();
+        let (hand, handed) = channel::<StdThread>();
+        let (tell, told) = channel();
+        let thread = ROLE
+            .spawn(move || {
+                let _ = tx.send(std::thread::current().name().map(String::from));
+                let own = handed.recv().expect("its own handle is handed to it");
+                let _ = tell.send(own.is_current());
+            })
+            .expect("a host gives a thread");
+        assert_eq!(
+            rx.recv().expect("the thread answers").as_deref(),
+            Some("zext-own-00")
+        );
+        assert!(!thread.is_current());
+        hand.send(thread).expect("the thread waits for its handle");
+        assert!(told.recv().expect("the thread answers"));
     }
 }

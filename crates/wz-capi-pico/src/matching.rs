@@ -346,10 +346,24 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
 /// A publisher whose settings say it takes none (`crate::publisher_settings`,
 /// `ZEXT_QOS_MATCHING`) refuses it with `ZEXT_ERR_POLICY_OFF`, the closure let go as any refusal
 /// lets it, and the background door refuses it alike.
-// Out of line: the background door is a jump to it.
-#[inline(never)]
 #[no_mangle]
 pub unsafe extern "C" fn z_publisher_declare_matching_listener(
+    publisher: *const z_loaned_publisher_t,
+    listener: *mut z_owned_matching_listener_t,
+    callback: *mut z_moved_closure_matching_status_t,
+) -> ZResult {
+    listen_on_publisher(publisher, listener, callback)
+}
+
+/// [`z_publisher_declare_matching_listener`], which the background door asks for too, with a null
+/// slot.
+///
+/// # Safety
+/// As [`z_publisher_declare_matching_listener`]'s.
+// Out of line: the one body both doors enter. Not the exported name itself: a call of one goes
+// through the image's address table.
+#[inline(never)]
+unsafe fn listen_on_publisher(
     publisher: *const z_loaned_publisher_t,
     listener: *mut z_owned_matching_listener_t,
     callback: *mut z_moved_closure_matching_status_t,
@@ -379,7 +393,7 @@ pub unsafe extern "C" fn z_publisher_declare_background_matching_listener(
     callback: *mut z_moved_closure_matching_status_t,
 ) -> ZResult {
     // pico's background door is its handle door with a null slot, one body for both.
-    z_publisher_declare_matching_listener(publisher, core::ptr::null_mut(), callback)
+    listen_on_publisher(publisher, core::ptr::null_mut(), callback)
 }
 
 crate::abi::retire_doors! {
