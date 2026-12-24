@@ -12,5 +12,13 @@ owner = "one-owner"
 # over the zeros. Nobody reads a zero as a promise: init_core writes every field, and the zeros
 # beside the parameters let the compiler leave out the stores of zero, so those stay.
 # Estimated 2,550 instructions less a link. The gain is of the count and not of time: a fill of
-# 2,048 B and more is one repeated store that the counter counts once a byte. Measured: not yet.
+# 2,048 B and more is one repeated store that the counter counts once a byte. Measured at
+# 184acf00328, session 2, main 9abbb284680 to the branch, this step and the steps under it (RL-10a2,
+# RL-10b, RL-10dhik and the clock's bound): the single-threaded form 91,606 to 77,647 against a
+# reference of 27,042, of which this step is the last 3,120 with the clock's bound, 80,767 having
+# been read at d2cae01c119; the multi-threaded form 50,405 to 41,167 against 40,616, mispredictions
+# 1,285 to 1,219 against 1,215, first-level misses 2,590 to 2,391 against 2,021. Every one of them
+# is still lost.
+# Flash over 9abbb284680: nostd 0, pdef -16, api +32, RAM 0. The 32 are owed by RL-10; 20 of them
+# are named, in the bodies that place a group's link and a dialled one.
 deletes = ["the zeros under a kernel's parameters, written before them"]

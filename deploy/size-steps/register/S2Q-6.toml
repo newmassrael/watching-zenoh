@@ -1,0 +1,29 @@
+title = "a build that keeps no Request reads none as a kept one, and a pin's place and fence are one value"
+design = "docs/size/steps/session2-stack.md"
+section = "9.2"
+status = "branch"
+branch = "s2q6-kept-1224"
+change = "I9b478a5a2d1ed51656ec2a8b5bac4ca0b705cdbc"
+families = ["query", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# What S2 cost on one main, 23e56125455, is read by its steps in and reversed: nostd +176, pdef -296, and
+# near api +312 and ship +368, whose full side was read over main 399f0a003b8. Static RAM 0.
+# Estimated from the code of the bodies, nostd, api, ship: the kept Request's read -118, -92, -90; the
+# pin's place and fence -80, -100, -110.
+# Withdrawn: a group's join and its session's open as one body (at most -265, in the ship alone, for the
+# frame S2Q-4 took off the look), and the key's room, which is stack and not code (S2Q-2b, after the calls
+# leave the receive).
+# Left to others: the look's division (+265 of the ship, AO's), and issue_order's other layout (+177
+# of the api), which S2 does not write.
+# Read at 0dc9544924d with S2Q-3 in it, against main 9abbb284680: nostd -144, pdef -504, api -104, ship
+# -168, static RAM 0 in each. S2Q-3 alone read +16, -328, -24, +24 over an earlier main, so this step is
+# near nostd -160, pdef -176, api -80, ship -192. walk_lending_requests' third share is S2Q-6b.
+estimate = [-320, -190]
+deletes = [
+    "the read of a Request as a kept one in a build that keeps none: the kept key's write into the view and the second hand in lend_view",
+    "DirectSink::kept_request's empty hand of a build that keeps none",
+    "PinReach's next, resume_at, fence and fence_at, each asking which walk it is, with their copies in PinnedFanOut and PinnedQuery",
+]
+adds = []
+after = ["S2Q-3"]

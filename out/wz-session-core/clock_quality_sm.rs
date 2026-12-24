@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 603050631ebc91df4b39fc0e3a5fd67684d27d38f068f17363696d7cb7723959
+// source-hash: 06484e62d05cf6c352bd1443c8f4e8321a20edbc6dc7af8525e363f2c9e6656b
 // source: clock_quality.scxml
 
 
@@ -1293,6 +1293,8 @@ compile_error!("feature `link-settings` requires `codec-open-body`, which this b
 compile_error!("feature `link-times` requires `link-settings`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "listener-sets", not(feature = "alloc")))]
 compile_error!("feature `listener-sets` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "liveliness-by-key", not(feature = "liveliness-subscriber")))]
+compile_error!("feature `liveliness-by-key` requires `liveliness-subscriber`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
 compile_error!("feature `liveliness-get` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "rx-control")))]

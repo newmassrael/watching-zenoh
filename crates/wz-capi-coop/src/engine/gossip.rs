@@ -148,6 +148,19 @@ impl SessionGossip {
         self.owed.owes()
     }
 
+    /// Whether each record the table owed was carried out: every node it named was dialled, or is
+    /// not to be.
+    #[cfg(feature = "open-plan")]
+    pub(super) fn rests(&self) -> bool {
+        !self.owed.owes() && !self.owed.carries()
+    }
+
+    /// Whether the far end of the face `face` told this session a list since the face came up.
+    #[cfg(feature = "open-plan")]
+    pub(super) fn told_by(&self, face: FaceId) -> bool {
+        self.table.told_by(face)
+    }
+
     /// The records owed so far, for the session's turn to carry out with the session's lock let
     /// go of: none while another carrier reads its own, or when nothing is owed. The table owes
     /// past them until the carrier ends its carry ([`Self::end_carry`]).

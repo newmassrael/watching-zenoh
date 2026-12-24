@@ -73,8 +73,8 @@ A wz link may owe something after a call, so every side of it carries a state fo
 The images do not use this. They are builds without `reader-never-waits`: a send ends in the call
 that makes it and waits there for its link's room, whoever makes it, under the transmit lock and not
 under the lock the read needs (`docs/design/reader-stops-for-room.md` section 7, `wz_in_place` and
-`wz_one_link` in `crates/wz-capi-coop/build.rs`). They are also builds without `dial-in-flight`. So
-a blocking write adds no wait they do not already make, and the rejection of it in
+`wz_one_link` in `crates/wz-capi-coop/build.rs`). They also waited in a dial's connect when
+this was written. So a blocking write adds no wait they do not already make, and the rejection of it in
 `docs/design/link-tx-ring.md` section 6.4 does not hold for them: it was written of a place the
 reader waits for.
 

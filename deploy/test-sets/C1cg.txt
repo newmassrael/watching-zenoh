@@ -1,0 +1,27 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::a_blocking_caller_reaches_its_subsystems_blocking_pool" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::a_listener_pump_is_paced_by_the_acceptor_subsystem" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::a_released_holder_gives_its_worker_back" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::a_stopped_pool_ends_its_threads_and_runs_nothing_more" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::ambient_runtime_names_every_subsystem_alike" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::block_in_place_drives_the_future_in_its_subsystem_context" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::block_in_place_refuses_the_current_thread_scheduler" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::config_overrides_only_what_it_names" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::config_tolerates_whitespace_and_empty_groups" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::defaults_match_upstream_worker_counts" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::each_subsystem_runs_on_threads_named_for_it" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::empty_config_is_the_defaults" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::handover_chain_is_refused" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::handover_puts_two_subsystems_on_one_runtime" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::holders_that_arrive_far_apart_still_hold_together" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::malformed_config_is_refused_by_token" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::partitioned_runtime_routes_to_its_named_subsystem" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::saturated_rx_does_not_starve_tx_when_partitioned" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::saturated_rx_starves_tx_on_one_shared_runtime" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::saturated_tx_does_not_starve_control_when_partitioned" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::the_link_writer_task_runs_on_the_tx_subsystem" = ""
+"C1cg :: wz-runtime-tokio|tests/it/main.rs|files::runtime_partition::writer_spawn_on_stays_on_the_callers_runtime" = ""
