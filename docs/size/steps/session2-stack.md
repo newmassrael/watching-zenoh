@@ -789,6 +789,13 @@ program's answer (`AppTransport::ask_open`), and has `AppLinks::begin` answer th
 `begin_on_side` made of three parts and then moved into the side's. What each frame falls to is not
 read. The open owes 168 and the recover none.
 
+At `ece50d03909`, S2Q-8 alone, the open reads 5,904 B and the recover 5,696 **M**, 64 over the main
+under each: `begin_open` fell from 448 to 64, `ask_open` stands below it at 416, and `begin_on_side`
+grew from 720 to 832 by two copies of the dial, 60 instructions **M**. OE-2b1
+(`open-engine-driven.md`, 8.1) hands the dial to its place through that body and takes the begin from
+under `answer_dial`, 816. Both paths have to read below 5,656 with it, and the two copies to be
+gone; not read.
+
 The images of S2Q-7 with S2Q-6b and the answer's commit under them, at `ba48229aba9` against main
 `cbb475cae40`, which holds S2Q-3 and S2Q-6 **M**: nostd +1,040, pdef +1,648, api +1,648, ship +1,616,
 static RAM 0 in each. The symbols that hold them **M**:
