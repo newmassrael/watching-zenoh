@@ -23,7 +23,7 @@ use core::mem::ManuallyDrop;
 use core::ptr::addr_of_mut;
 
 use wz_session_core::bounded::Static;
-use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage};
+use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, SeqsGrow, Storage, ZeroOption};
 #[cfg(feature = "listen")]
 use wz_session_core::bounded::{Arena, At, Laid};
 use wz_session_core::caps;
@@ -2745,7 +2745,7 @@ fn end_dialing<W, M>(link: &mut Link<W, M>) -> bool {
 }
 
 /// The dial under way of the face of a row ([`PeerLocked::dial`]), or none.
-pub type DialPlace<D> = Option<Dial<D>>;
+pub type DialPlace<D> = ZeroOption<Dial<D>>;
 
 /// The texts of the endpoints a session dials and listens on, each written once when the session
 /// opens into a row of the memory it reserved then (`docs/c-abi-architecture.md`, P1 and P3):
@@ -3133,7 +3133,7 @@ impl<D> Dial<D> {
     /// dialled, the session's own in `row` unless it names one apart; `None` for a row that
     /// holds no dial.
     #[inline]
-    fn end_in(dials: &mut Option<Self>, row: usize) -> Option<DialEndpoint> {
+    fn end_in(dials: &mut DialPlace<D>, row: usize) -> Option<DialEndpoint> {
         let endpoint = dials.as_mut()?.take_endpoint(row);
         Self::let_go_in(dials);
         Some(endpoint)
@@ -3143,8 +3143,8 @@ impl<D> Dial<D> {
     // Out of line: every place a dial is let go of (its end, a link put over it, the session's
     // end, its face's place freed) keeps a call here, and the dial's drop is this body alone.
     #[inline(never)]
-    fn let_go_in(row: &mut Option<Self>) {
-        *row = None;
+    fn let_go_in(row: &mut DialPlace<D>) {
+        row.clear();
     }
 
     /// Ask the dial whether its link is made: the link, the refusal, or `None` while it is still
@@ -3694,7 +3694,7 @@ pub trait FacePlaces<K: PeerLink<N>, N: CountKind = OneTask> {
 #[inline(never)]
 fn clear<K: PeerLink<N>, N: CountKind>(row: &mut PeerLocked<K>) -> bool {
     // The next face at the place holds no dial.
-    row.dial = None;
+    row.dial.clear();
     if !core::mem::take(&mut row.held) {
         return false;
     }
@@ -4746,7 +4746,7 @@ impl<
     /// says it lies. A dial for a face past the table is let go of.
     pub fn put_dial<P: FacePlaces<K, N>>(&mut self, faces: &mut P, at: usize, dial: Dial<L::Dial>) {
         if let Some(place) = self.relink(faces, at, Link::Dialing) {
-            place.dial = Some(dial);
+            place.dial.put(dial);
         }
     }
 
@@ -4847,7 +4847,9 @@ impl<
         let Some(place) = faces.face_mut(at) else {
             return LinkInput::DialPending;
         };
-        place.dial = Some(Dial::named(DialNamed::default(), Begun::default()));
+        place
+            .dial
+            .put(Dial::named(DialNamed::default(), Begun::default()));
         // The life counts the dial's time from the report this call answers.
         let answered = self.answer_dial(place, 0, Some(over), texts, hold);
         answered.unwrap_or(LinkInput::DialPending)
@@ -5825,7 +5827,7 @@ mod tests {
             core::ptr::addr_of_mut!((*at).told).write(());
             core::ptr::addr_of_mut!((*at).up).write(FaceUp::default());
             core::ptr::addr_of_mut!((*at).held).write(held);
-            core::ptr::addr_of_mut!((*at).dial).write(None);
+            ZeroOption::write_none(core::ptr::addr_of_mut!((*at).dial));
             core::ptr::addr_of_mut!((*at).link).write(link);
             core::ptr::addr_of_mut!((*at).replay).write(());
             core::ptr::addr_of_mut!((*at).facts).write(());
@@ -15699,7 +15701,7 @@ mod tests {
         let made = FacePlaces::vacant(&mut table, 1).map(|row| {
             face_numbered(1).seed_into(row);
             row.link = Link::Dialing;
-            row.dial = Some(Dial::new(Answer(None, None)));
+            row.dial.put(Dial::new(Answer(None, None)));
             row as *const PeerLocked<TestFace>
         });
         assert_eq!(made, Some(place));
@@ -15861,7 +15863,7 @@ mod tests {
         for at in 0..2 {
             let place = FacePlaces::face_mut(&mut table, at).expect("a held place");
             assert!(place.dial.is_none(), "a face is put with no dial");
-            place.dial = Some(dialing(None));
+            place.dial.put(dialing(None));
         }
         assert!(
             FacePlaces::face(&table, 2).is_none(),
@@ -15875,7 +15877,7 @@ mod tests {
             "the next face at the place holds no dial"
         );
         if let Some(place) = FacePlaces::face_mut(&mut table, 1) {
-            place.dial = Some(dialing(None));
+            place.dial.put(dialing(None));
         }
         for at in 0..FacePlaces::places(&table) {
             FacePlaces::let_go_place(&mut table, at);

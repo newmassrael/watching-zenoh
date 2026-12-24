@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A face's row is made in a front that lies under a page, so a session takes a page for a row no link was placed in. The front held the room of a dial under way, 600 to 624 bytes, so it was past a page in the builds with routing or link admission, and the assertion that said so was a constant of a test, which stopped every test of those builds from compiling. The room of a dial moves past the front, with its flag alone before it, and the test reads the front as it runs.
+'''
+changes = '''
+- crates/wz-session-core/src/peer_row.rs: the locked part ends the row's front and the room of a dial ends the locked part; PeerLocked lets go of the dial ahead of its link; MADE_BYTES counts to the dial's flag
+- crates/wz-session-core/src/bounded.rs: ZeroOption lays its flag first, writes none by it alone (write_none) and lets go of its value where it lies (put, clear)
+- crates/wz-runtime-coop/src/faces.rs: a dial's place is a ZeroOption
+- crates/wz-capi-coop/src/engine/direct.rs: the front's test writes the locked part's parts too and reads its bound at the run; the measurement prints the locked part's fields
+- crates/wz-capi-coop/src/arena.rs: ROWS_BESIDE may lie unread in a build whose tables take their memory on use
+'''
+verification = '''
+- At 6dee45f4a3f over main 673a74dc849: wz-capi-coop with connectivity, gossip, router and south-bound, the front's test, the measurement and south_bound, 5 passed; with liveliness, query, queryable, routing-namespace, listen, connectivity, link-admission, threads, scout-answer and scout-autoconnect, the front's test and the measurement, 2 passed
+- wz-session-core, zero_option and peer_row, 10 passed; wz-runtime-coop with alloc, session-unicast and listen, faces::, 143 passed
+- clippy with all targets, exit 0: wz-session-core default, wz-runtime-coop with every feature, wz-capi-coop default and with every feature
+- Not run: the images' sizes, Miri, a whole suite, the instructions of any call
+'''
+carry = '''
+- With every feature of wz-capi-coop, a_rows_making_writes_its_front_alone alone is red at the run: the front is 7,656 bytes, of which what the watchers are told is 2,040, what the link said 688 and what the life left of it 608. They move past the front the same way in the next step, which then holds the bound beside the type as a constant.
+'''
