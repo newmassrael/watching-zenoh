@@ -20818,8 +20818,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionFsmUnicastActionsTrait
 
     #[inline]
     fn start_keepalive_worker(&mut self) {
-        // R311cb — transport-keepalive gates the keepalive worker. Wire-level
-        // KeepAlive parse is a separate axis (codec-keep-alive). cfg-off the
+        // R311cb — transport-keepalive gates the keepalive worker. cfg-off the
         // body is empty and the binding declares that it simulates
         // (`SESSION_HOST_REALIZATION`).
         #[cfg(feature = "transport-keepalive")]
