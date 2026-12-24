@@ -1415,6 +1415,13 @@ if [[ -n "${WZ_LEGS_TIMES_DIR:-}" ]]; then
     [[ "$times_dir" == /* ]] || times_dir="$repo/$times_dir"
     times=(--times "$times_dir/shard-$legs_shard-of-$legs_shards.log")
 fi
+# The record of times is of the hosted machines alone: their shards are what the weights balance, and
+# a row a machine of the fleet for each leg would hold it to no use.
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    # shellcheck source=scripts/lib/host-tier.sh
+    source "$here/host-tier.sh"
+    times+=(--timed-tier "$(wz_host_tier)")
+fi
 python3 "$here/nondefault_legs.py" run "${legs_plan[@]}" --repo "$repo" \
     --target "${CARGO_TARGET_DIR:-$WZ_ARTIFACTS/target}" \
     --slots "$WZ_ARTIFACTS/target/nondefault-legs" "${times[@]}" || rc=1
