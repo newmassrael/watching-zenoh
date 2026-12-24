@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open no one answers is -120 in zenoh-pico, and wz answered -102 now and then. The bound of a dialled handshake had two owners within a millisecond of each other, the face's life and the session's machine, and a read that woke past both stepped the link first, so the machine ended the exchange as a close before the life could say no one answered. The whole bound has one owner now, the face's life; the machine keeps the bounds of the accepting side and of the exchange's phases.
+'''
+changes = '''
+- crates/wz-runtime-coop/src/transport/state.rs: the machine of a dialled link is given no whole bound
+- crates/wz-capi-coop/src/open_plan.rs, crates/wz-capi-pico/src/session.rs: neither states it to the machine, and the connect timeout is read by a function of its own
+- docs/design/link-paths.md, docs/session-fsm.md: who holds the bound
+'''
+verification = '''
+- The new test an_open_given_up_late_is_told_no_one_answered was red as predicted, HandshakeClosed of a generic close, while the machine held the bound, and green after
+- At 90bcf68627c, the merge of this night's eight tips over main 673a74dc849: the open turn, open plan, redial and unanswered exchange tests of wz-capi-coop 52 passed; pico_open_failure_on_wz_capi passed against the real library, where two of five runs had been red before; clippy of wz-runtime-coop, default form and with link-times, of wz-capi-coop in two forms and of wz-capi-pico in two forms, exit 0
+- The static gates of a lane at 90bcf68627c: exit 0 each, except fact_owner_gate --entities, whose exit 1 names types this item does not touch
+- Size of the four judged images over main 1edd67eafbb, measured once with three sibling fixes and split by symbol, place_link_session: nostd +11, pdef -26, api -26, ship -23; RAM as it was
+'''
+carry = '''
+- A bound of one phase of the exchange (link-times) still ends as a close of this end, -102, as its design has it
+- The accepting side keeps both bounds; its end is not told apart by the C interface
+'''
