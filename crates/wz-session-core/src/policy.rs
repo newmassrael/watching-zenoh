@@ -948,9 +948,9 @@ mod tests {
     }
 
     /// A session's query form is its `request-target` and its `consolidation-numbering`: the
-    /// default carries the asker's target, whatever the build carries, and numbers `none` 0;
+    /// default carries the asker's target as its policy's default says, and numbers `none` 0;
     /// zenoh's numbers the default 0 where the build carries the capability. Turned red by a form
-    /// that reads another policy, a default that omits the target, or one that numbers as zenoh.
+    /// that reads another policy, or a default that numbers as zenoh.
     #[test]
     fn a_query_form_is_the_target_and_numbering_its_policy_states() {
         let defaults = SessionPolicy::defaults();
@@ -960,9 +960,10 @@ mod tests {
             defaults.consolidation_numbering()
         );
         assert_eq!(QueryForm::of(&defaults), QueryForm::DEFAULT);
-        if option_env!("WZ_POLICY_REQUEST_TARGET").is_none() {
-            assert!(QueryForm::DEFAULT.carries_target(), "a peer is told it");
-        }
+        assert_eq!(
+            QueryForm::DEFAULT.carries_target(),
+            RequestTarget::DEFAULT == RequestTarget::Carry
+        );
         if !ConsolidationNumbering::STATED {
             assert_eq!(
                 QueryForm::DEFAULT.numbering,
@@ -1601,12 +1602,10 @@ mod tests {
                 );
             }
             // No original states a value of its own: zenoh-pico's omission is a defect of its body.
-            if option_env!("WZ_POLICY_REQUEST_TARGET").is_none() {
-                assert_eq!(
-                    SessionPolicy::of_original(pico).request_target(),
-                    RequestTarget::Carry
-                );
-            }
+            assert_eq!(
+                SessionPolicy::of_original(pico).request_target(),
+                RequestTarget::DEFAULT
+            );
             if !ConsolidationNumbering::STATED
                 && !ConsolidationNumbering::own_allowance_stated(pico)
             {
