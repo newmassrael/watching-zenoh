@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The host links and multicast groups of a C ABI session were tested on ports the test had read as free, against the clock, and beside every other test of the crate. They stand in one executable of their own now, tests/system, whose waits have no limit of their own and whose ports the host picks, so what they say follows from what the session does.
+
+What a session scouts with is read off its open's plan, and the engine's own tests in the simulated world hold what an open then does with it: whom it looks for, whom it dials, when it ends. Scouting on the host keeps one test per fact: a client finds a peer, a peer connects to a peer it finds, a survey finds the node on the group its config names, a Scout leaves with the stated time to live, and a group the host refuses fails the open.
+
+A peer that connects to nobody waits out its scouting delay all the same, since another node may connect to it; the test of two scouting peers held that delay without end on the wrong one of the two and is right now.
+'''
+changes = '''
+- wz-capi-c tests/system: tcp, udp, ws, unix socket, vsock, tls, quic, unixpipe and serial links, and the groups of a session, each opened once on a port the host picks
+- wz-capi-c src/session/coop_engine.rs: what a session scouts with is read from its plan; the tests that opened host links or timed a scout are gone, each named beside what holds its fact in deploy/test-sets/removed.toml
+- wz-capi-c tests/it: link_kinds_roundtrip, scouting_open, scouting_ttl, scouting_autoconnect and their stand-in are gone; docs/config-key-effect-witnesses.tsv names the tests that show the three scouting keys now
+- wz-capi-coop src/tests/walk_lookup.rs: a client whose node is not where it answers opens nothing
+- bx.toml, vsock-loopback: the C ABI's vsock test is built with the peer it asks for, without which the command ran none; the census names that command as its run
+- scripts/run-ci.sh, Layer M: one leg for the C ABI's group on the host where three scouted
+- scripts/lib/nondefault_test_legs.toml: nine legs name the places their tests went to; the leg of two peers introduced by a third is gone, its fact held by the simulated world's leg
+'''
+verification = '''
+- wz-capi-c, the system executable: 19 passed; its files::groups:: with the one test that enters a network of its own, over main 4023e06d37b: 6 passed
+- wz-capi-c, the vsock link on a machine with vsock_loopback, over main 4023e06d37b: 1 passed
+- wz-capi-c quic:: in the form of leg 63e46b89: 4 passed; the peer that scouts nothing in the form of leg 49f86ec1: 1 passed
+- wz-capi-coop tests::walk_lookup:: in the form of its leg: 9 passed
+- clippy, all targets and warnings denied, exit 0: wz-capi-c by default and in the forms os-host,peer,transport_vsock / os-host,peer,scout / local-subscriber,os-host,peer,rx-callback-offload / local-subscriber,os-host,peer,query,queryable,timestamping / app-transport,config-drive,os-host,session-step; wz-capi-coop with lookup-walk,scout-datagram
+- the static gates and the ported gates a lane may run: exit 0, but for the entity-holders census, which exits 1 as before
+- not run: the other forms the change reaches, the whole suites, Layer M itself, sizes
+'''
+carry = '''
+- wz-capi-c still opens host links in the unit tests of src/session/coop_engine.rs, and three of its files meet a stock zenohd from tests/it.
+'''
