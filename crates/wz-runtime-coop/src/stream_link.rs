@@ -2903,9 +2903,24 @@ mod tx_half {
         #[cfg(feature = "keeps-rest")]
         #[inline(never)]
         pub(super) fn try_hold(&self) -> Option<TxHold<'_, C>> {
-            let was = self.word.fetch_or(HELD, Ordering::Acquire);
+            let was = self.mark_held();
             // Made only where the take won: a hold made and dropped here would let go of another's.
             (was & HELD == 0).then(|| TxHold { half: self })
+        }
+
+        /// Mark the half held: the word as it stood before.
+        #[cfg(feature = "keeps-rest")]
+        #[inline(always)]
+        fn mark_held(&self) -> u8 {
+            // Every reach of the half is a library call's or a step's, so in a host's build of one
+            // thread none lies between the read and the write.
+            #[cfg(any(unix, windows))]
+            if wz_host_sync::ONE_THREAD {
+                let was = self.word.load(Ordering::Acquire);
+                self.word.store(was | HELD, Ordering::Relaxed);
+                return was;
+            }
+            self.word.fetch_or(HELD, Ordering::Acquire)
         }
 
         /// Let go of the hold the caller has: the word kept with what the ring owes its stream,
