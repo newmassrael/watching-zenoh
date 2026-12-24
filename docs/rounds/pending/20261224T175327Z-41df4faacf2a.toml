@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The host profile's unit tests run on a 64-bit host as well. Layer C1p32 alone ran them, for a 32-bit target, which leaves out the seven tests a 64-bit target alone compiles, so one of them stayed red on main unseen.
+'''
+changes = '''
+- Layer C1pc has a leg host-profile-tests: the unit tests of wz-capi-pico in the build of host-peer-ext-admin
+- pico_host_profile_tests resolves the profile for this leg and for C1p32's; C1p32's own body is deleted
+'''
+verification = '''
+- the leg's build at 41df4faacf2, by name filters: 476 tests passed and 1 failed, a_listener_of_the_preset_reserves_the_arena_of_its_region, which main fails in Layer C1p32's form as well
+- not run: the leg whole, 1,207 tests being outside the filters; Layer C1p32 with the shared body
+'''
+carry = '''
+- the arena an open of the listener lays out is 80 bytes past its region on a 64-bit target and 64 on a 32-bit one
+'''
