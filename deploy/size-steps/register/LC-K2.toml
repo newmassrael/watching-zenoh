@@ -7,8 +7,12 @@ change = "I4a8fe12cab8112c7dfb55ee8e1aec7c61865c0fd"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "rx-session-1223"
-# Judged on the instructions of a bare put with threads, which LC-K raised by 24, of one that states its
-# levels or a report, by 49, and of one with an encoding and an attachment, by 93; and on a delete with a
-# report, 57,545 over the reference's 57,547 for sixteen. Not measured yet.
+# Judged on sixteen bare puts gathered in one batch in one thread, a cell lost before LC-K and lost by more
+# since: 20,922 instructions before it, 21,402 at 5a894eee131, against 20,358, so 65 a put are to be paid
+# back, 30 of them LC-K's own. The rest is the send's below the leg, which lc9-p1c changes (the deadline,
+# PushOn, the flush of an express put): the two are measured together before the row is closed. Also on what
+# LC-K raised with threads: a bare put by 24, one that states its levels or a report by 49, one with an
+# encoding and an attachment by 93, a delete with a report 57,545 over 57,547 for sixteen; and on the same
+# delete in one thread, 56,938 against 49,586, which is not told apart by function yet. Not measured yet.
 deletes = ["Session::lend_kept", "the report handed by value with each leg of a kept put"]
 after = ["LC-K"]
