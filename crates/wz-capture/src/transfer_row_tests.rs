@@ -32,7 +32,7 @@ use crate::transfer_rule_tests::declarations;
 const MESSAGE: &[u8] = br#"{"temp":21}"#;
 
 /// Offer `bytes` as the message numbered 257 and move it in pieces of 4.
-fn transfer(wire: &mut Wire, id: u64, ns: Option<u64>, bytes: &[u8]) {
+pub(crate) fn transfer(wire: &mut Wire, id: u64, ns: Option<u64>, bytes: &[u8]) {
     let opened = offer(id, 257, bytes.len() as u64);
     wire.put(true, ns, "demo/ctl/open", &opened);
     let count = bytes.len().div_ceil(4);
@@ -306,7 +306,8 @@ fn values(
             declarations: text,
             selector,
             filter: &filter,
-            paths,
+            asked: paths.into(),
+            limit: crate::value_limit::ValueLimit::NONE,
             after_seq: after,
             through_seq: u64::MAX,
         },

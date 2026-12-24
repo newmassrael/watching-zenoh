@@ -368,6 +368,7 @@ mod rendered {
             type_hash: None,
             chosen_by: crate::payload_decode::ChosenBy::Rule,
             encoding_schema: None,
+            sized: false,
         };
         let mut out = String::new();
         push_decoding(&decoded, &mut out);
@@ -410,6 +411,7 @@ mod rendered {
             type_hash: None,
             chosen_by: crate::payload_decode::ChosenBy::Rule,
             encoding_schema: None,
+            sized: false,
         };
         let mut out = String::new();
         push_decoding(&decoded, &mut out);

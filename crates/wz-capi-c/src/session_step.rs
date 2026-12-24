@@ -24,7 +24,7 @@ use crate::sized::{Out, SizedOut};
 /// What a step did and left, as the session's handle answers it.
 pub(crate) struct Stepped {
     pub(crate) next_due_ms: u32,
-    pub(crate) faces_up: usize,
+    pub(crate) faces_up: u16,
     pub(crate) writes_not_sent: u32,
     pub(crate) sends_not_made: u32,
 }
@@ -133,7 +133,7 @@ pub unsafe extern "C" fn wz_capi_c_session_step(
                         next_due_ms: done.next_due_ms,
                         sends_not_made: done.sends_not_made,
                         writes_not_sent: done.writes_not_sent,
-                        faces_up: u16::try_from(done.faces_up).unwrap_or(u16::MAX),
+                        faces_up: done.faces_up,
                         ..Default::default()
                     });
                 }

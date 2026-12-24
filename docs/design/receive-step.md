@@ -45,7 +45,7 @@ transport. Bodies in the order the step runs them, each with what it does there:
 
 | body | what it does in the step | zenoh-pico's pair | verdict |
 |---|---|---|---|
-| `Session::step_reported`, `step_at`, `read_within`, `read_direct`, `read_seated` | a step inside a callback refused, the seat taken | `zp_read`, `_zp_read` | stays: the refusal by name (`one-read.md` 3.10) |
+| `Session::step_reported`, `step_at`, `read_for_program`, `read_direct`, `read_seated` | a step inside a callback refused, the seat taken | `zp_read`, `_zp_read` | stays: the refusal by name (`one-read.md` 3.10) |
 | `Session::pump` (rows form) | the loop of a wait and a turn, the seat let go | `_zp_unicast_read` | stays |
 | `Session::seat_wait`: the clock | one reading of the clock for the pass | none in the read; the lease task reads it | stays: one reading a step |
 | `Session::seat_wait`: `face_entries` | each face's due word read anew where stale, its due, its entry, whether it owes a turn | the peer read's wait iterator | stays (section 3.3) |
