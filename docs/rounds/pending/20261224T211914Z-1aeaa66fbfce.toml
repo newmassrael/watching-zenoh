@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A publisher's write that names nodes or asks a report of its sends is now sent from the plan a take of its filter kept, as a bare put is. Until now such a write was made the options of a whole publish and decided again under the session's lock, each time. What it asks of the faces it goes to is stated beside what it brings, its levels and its body, and the send narrows the kept faces to those the named nodes are at and notes each face left in the report before it sends. The plan is therefore kept for every face the entity's puts reach, and not for the ones the first put named. Each face's row says the slot of its link, so a report is written with nothing of the session held. A bare put goes by a call of its own that is handed none of this. What a kept plan cannot answer goes to the take as before: a set of nodes sent to all or to none, a session that joins groups, a router, a face that tells no node, and a named set no face is at. This is step LC-K of the put's link choice, a structural replacement.
+'''
+changes = '''
+- crates/wz-session-core/src/publish_options.rs: WriteAsks, the nodes and the report a write asks, held by WriteOwn
+- crates/wz-capi-coop/src/engine/direct.rs and engine/push/{put,deciding,statements}.rs: narrow_kept narrows the kept faces and notes the report, KeptAsks holds what is asked in the frame of the one call that sends it, and the plan is kept for the entity's whole reach, and one body settles a face for a kept leg and a taken one; engine/{filter_scope,link_report,link_sets}.rs and build.rs name the forms
+- crates/wz-capi-pico/src/{pubsub,publication}.rs and crates/wz-capi-port/src/lib.rs: a publisher's put and delete hand what they ask to that call, and make no options of a whole publish for it; the question whether a write states its levels alone (WriteStatements::states_levels_alone) is gone
+- Tests: the puts to named nodes, their reports, and the publisher's writes from its plan, among them a filter addressed to one node, which keeps no plan
+- docs/design/put-link-choice.md 12.7 and deploy/size-steps rows LC-K
+'''
+verification = '''
+- On 5a894eee131, with threads, twenty orders of linking, 95% intervals, sixteen writes in one batch, before to after and the reference in brackets: a delete with a report 79,337 to 57,545 instructions (57,547) and 4,133 to 758 L1 misses (1,293); a put to one node of four 118,875 to 67,211 (139,841) and 3,727 to 515 (2,680); the same with a report 124,075 to 72,411 (140,447) and 4,019 to 547 (2,686). No cell turned from won to lost
+- On 330583e2d79, which has 29c71709cc3 and main 5ef54e15bd9: wz-capi-coop put_targets ran 16, none failed; cargo clippy --all-targets -D warnings exit 0 for wz-capi-coop --all-features and for wz-session-core with no session codec
+- On 5a894eee131: wz-capi-coop put_targets ran 14 with one send lock, wz-capi-pico publication ran 32 with face-send-places, none failed; cargo clippy exit 0 for wz-capi-coop in its default build, with --all-features and with the list of nodes, wz-capi-pico in its default build and one leg, and wz-session-core default
+- Images from 622af4ae891 to 5a894eee131: nostd +0, pdef, api and ship +32 each, RAM +0 in all four. From main a3c5f5a8c1c, with the put's own body in them: +2,304, +4,672, +4,528 and +4,896
+- Static gates on 2ffc115d899: 18 exit 0
+- Not run after the merge of 29c71709cc3: the images, and the clippy and tests of wz-capi-pico
+'''
+carry = '''
+- A put that asks nothing pays for the place of what it did not say: 24 instructions a bare put, 49 a put that states its levels or a report, 93 one with an encoding and an attachment; to four neighbours 33, 58 and 81. The L1 misses of these are not told apart. The next step holds the report in the kept put and narrows the faces before that put is made.
+- A delete with a report is level with the reference by instructions, 2 apart, until that is paid back.
+- Not measured yet: the same cells in one thread, and a gathered put with a report.
+'''
