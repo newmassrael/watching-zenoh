@@ -1136,7 +1136,6 @@ mod tests {
     /// Each send is given a name of its own, marked as one the count gave, in a build of one
     /// thread too. Turned red by an arm of `next_sender` that does not count, on which a second
     /// send goes on with the first one's kept chain.
-    #[cfg(any(wz_send_legs, all(wz_plans, feature = "queryable")))]
     #[test]
     fn each_send_is_named_apart() {
         let count = super::AtomicU64::new(0);
