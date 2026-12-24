@@ -241,6 +241,35 @@ fn each_push_after_the_first_on_a_key_is_handed_as_a_repeat() {
     });
 }
 
+/// The Push repeated last is compared first, so the Pushes of one publisher are each known by one
+/// compare, however many others the link keeps and whichever place theirs was kept in. The CONTROL
+/// is that each was handed as a repeat. Red on a search that begins at the first place at each
+/// record, where several are kept.
+#[cfg(feature = "std")]
+#[test]
+fn the_pushes_of_one_publisher_are_each_known_by_one_compare() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let heard = Heard::default();
+        hear(&engine, &heard, b'a', "demo/**");
+        let count = || heard.lock().unwrap().len();
+        for (at, key) in ["demo/x", "demo/y", "demo/y"].into_iter().enumerate() {
+            router.send(Command::Push(key, b"v"));
+            sim.reads_until(&engine, "a publisher's", || count() == at + 1);
+        }
+        assert_eq!(repeats(&engine), 1, "CONTROL: the second of demo/y's");
+        for n in 1..=4 {
+            let compared = crate::engine::compared_here();
+            router.send(Command::Push("demo/y", b"v"));
+            sim.reads_until(&engine, "a repeat", || count() == 3 + n);
+            assert_eq!(repeats(&engine), 1 + n, "CONTROL: a repeat");
+            assert_eq!(crate::engine::compared_here() - compared, 1);
+        }
+    });
+}
+
 /// The takes of the session's lock that handing the Pushes of one frame on one key made: those of
 /// the Pushes a record's dispatch handed, each under a take of its own, and those a run made
 /// (`repeats`), beside the repeats it handed.

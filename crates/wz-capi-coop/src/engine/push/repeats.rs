@@ -79,6 +79,19 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     joins: usize,
 }
 
+#[cfg(all(test, feature = "std"))]
+std::thread_local! {
+    /// How many times a Push kept was compared with a record on this thread
+    /// ([`Kept::known_by`]).
+    static COMPARED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// How many times this thread compared a Push kept with a record.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn compared_here() -> usize {
+    COMPARED.with(core::cell::Cell::get)
+}
+
 struct Kept<Abi: EngineCallbacks> {
     push: RepeatedPush,
     row: Option<NonNull<EntityLatched<Abi>>>,
@@ -101,6 +114,8 @@ impl<Abi: EngineCallbacks> Kept<Abi> {
     #[inline(always)]
     fn known_by(&self, rest: &[u8], reliable: bool, priority: Priority) -> Option<FrameRepeat<'_>> {
         let frame = self.push.on_frame(reliable, priority)?;
+        #[cfg(all(test, feature = "std"))]
+        COMPARED.with(|count| count.set(count.get().wrapping_add(1)));
         frame.begins(rest).then_some(frame)
     }
 }
@@ -500,5 +515,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = unsafe { row.as_ref() }.begin();
         drop(reading);
         call
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use core::mem::size_of;
+    use wz_capi_port::PortCallbacks;
+
+    /// A link holds the Pushes its read keeps, each with its subscriber's row, and two words and a
+    /// link count that say which stand: nothing that says the same for every link of the session.
+    /// Red on the pool of the receive buffers held here again, and on a place counted in a word.
+    #[test]
+    fn a_link_holds_its_kept_pushes_and_two_words() {
+        let word = size_of::<usize>();
+        let kept = size_of::<Kept<PortCallbacks>>();
+        let all = size_of::<PushRepeats<PortCallbacks>>();
+        std::println!(
+            "a link's kept Pushes: {all} B, {KEPT} of {kept} B, each a Push of {} B",
+            size_of::<RepeatedPush>()
+        );
+        assert_eq!(
+            kept,
+            size_of::<RepeatedPush>().next_multiple_of(word) + word
+        );
+        let joins = if cfg!(wz_face_joins) { word } else { 0 };
+        assert_eq!(all, KEPT * kept + 2 * word + joins);
     }
 }
