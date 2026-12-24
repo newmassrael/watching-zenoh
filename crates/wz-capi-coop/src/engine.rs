@@ -17541,6 +17541,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// Whether the session's endpoint in `row` was tried: its first dial made a link that is up, or
+    /// came to none (`AddedFaces::tried`). Of a session that is closed, each was.
+    #[cfg(all(feature = "listen", feature = "open-plan"))]
+    pub fn endpoint_tried(&self, row: usize) -> bool {
+        self.live().is_none_or(|core| core.0.tried(row))
+    }
+
     /// Whether a face the session dials to a node its gossip named is still dialling or in its
     /// handshake (`AddedFaces::told_pending`): what an open that waits for its start conditions
     /// waits for beside its endpoints.

@@ -447,6 +447,8 @@ impl CoopSession {
             listen: plan.listen.to_vec(),
             listen_deadline: plan.listen_phase.policy.budget.deadline().is_some(),
         };
+        // The rows of its endpoints are the engine's from here.
+        plan = wz_capi_coop::open_plan::tried_once_first(plan);
         // What the session's scouting reads of the plan once the session is open: the nodes it
         // autoconnects to and the window its open waits for them, as upstream's runtime starts
         // its scouting beside the open.

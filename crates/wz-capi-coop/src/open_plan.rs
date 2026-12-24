@@ -769,15 +769,38 @@ pub(crate) fn dialled_behind(plan: &OpenPlan, endpoint: &str) -> bool {
             == PhaseArm::RetryInBackground
 }
 
-/// Whether the open of `plan` waits for none of the endpoints it dials, each connected behind it
-/// ([`dialled_behind`]): what it waits for after that is its start window
-/// (`crate::start_window`).
+/// Whether the engine's open of `plan` returns with its dials under way, since an endpoint is
+/// connected behind it ([`dialled_behind`]): what the open waits for after that is each endpoint
+/// tried once and its start window (`crate::start_window`). None beside such a one fails the open,
+/// the endpoints of a plan being dialled under one failure policy (`EndpointsPhase::of`).
 fn dials_behind(plan: &OpenPlan) -> bool {
-    !plan.connect.is_empty()
-        && plan
-            .connect
-            .iter()
-            .all(|endpoint| dialled_behind(plan, endpoint))
+    plan.connect
+        .iter()
+        .any(|endpoint| dialled_behind(plan, endpoint))
+}
+
+/// `plan` with the endpoints its open tries once before those it connects behind it
+/// ([`dialled_behind`]), each in the order stated: the engine dials one endpoint at a time until a
+/// link is up, and zenoh's open tries the first whatever becomes of the others, which it connects on
+/// tasks of their own (`zenoh/src/net/runtime/orchestrator.rs` @
+/// `self.spawn_peer_connector(endpoint.clone()).await`). The material an endpoint states goes with
+/// it, named by its row. An ABI asks it before it reads a row of the plan; a client's plan, and one
+/// whose endpoints are all of a kind, is as it was.
+pub fn tried_once_first(mut plan: OpenPlan) -> OpenPlan {
+    let stated = core::mem::take(&mut plan.connect);
+    let mut rows: Vec<usize> = (0..stated.len()).collect();
+    if plan.role != WhatAmI::Client {
+        rows.sort_by_key(|row| dialled_behind(&plan, &stated[*row]));
+    }
+    for material in &mut plan.endpoint_tls {
+        if material.role == wz_platform::tls_material::TlsRole::Dial {
+            if let Some(row) = rows.iter().position(|stated| *stated == material.row) {
+                material.row = row;
+            }
+        }
+    }
+    plan.connect = rows.iter().map(|row| stated[*row].clone()).collect();
+    plan
 }
 
 /// The failure policy and the retry schedules every endpoint of a phase runs under: the phase's
@@ -1571,6 +1594,64 @@ mod tests {
             OpenRetry::Endless,
             "a client"
         );
+    }
+
+    /// The open of a peer connects behind it the endpoints that are dialled again, beside one tried
+    /// once, which it tries first and waits for itself whichever is stated first; the material an
+    /// endpoint states stays its own. The CONTROLs are a list all of which is tried once, which the
+    /// engine's open waits for, and a client's, dialled in the order stated. Turned red by an open
+    /// that waits for each endpoint because one is tried once (`dials_behind`), by an order that
+    /// keeps the one behind first or takes a row's material to another (`tried_once_first`), or by a
+    /// window that waits for no try (`StartWindow::of`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_peers_open_tries_once_first_and_connects_the_others_behind_it() {
+        const ONCE: &str = "tcp/127.0.0.1:7447#retry_period_init_ms=0";
+        const AGAIN: &str = "tcp/127.0.0.1:7448";
+        let peer = r#"{ mode: "peer" }"#;
+        let opened_as = |document: &str, mode, endpoints: &[&str]| {
+            let mut plan = plan(document, Some(mode), endpoints).expect("a document it reads");
+            plan.endpoint_tls = (0..endpoints.len())
+                .map(|row| wz_open_plan::open_plan::EndpointMaterial {
+                    row,
+                    role: wz_platform::tls_material::TlsRole::Dial,
+                    tls: Default::default(),
+                    unread: Default::default(),
+                    handshake_timeout_ms: Some(row as u64),
+                })
+                .collect();
+            let plan = tried_once_first(plan);
+            let own: Vec<_> = plan
+                .endpoint_tls
+                .iter()
+                .map(|own| (own.handshake_timeout_ms, plan.connect[own.row].clone()))
+                .collect();
+            for (row, (stated, (named, endpoint))) in endpoints.iter().zip(own).enumerate() {
+                assert_eq!((named, endpoint.as_str()), (Some(row as u64), *stated));
+            }
+            let window = crate::start_window::StartWindow::of(&plan);
+            let (once, behind) = window.rows();
+            let rows = (once.to_vec(), behind.to_vec());
+            let texts = plan.connect.clone();
+            let open = PlannedOpen::of(plan, choices()).expect("a plan this engine opens");
+            (texts, rows, open.config.persistence.connect)
+        };
+        let mixed = (
+            vec![ONCE.to_owned(), AGAIN.to_owned()],
+            (vec![0], vec![1]),
+            OpenRetry::Behind,
+        );
+        assert_eq!(opened_as(peer, "peer", &[ONCE, AGAIN]), mixed);
+        assert_eq!(opened_as(peer, "peer", &[AGAIN, ONCE]), mixed);
+        assert_eq!(
+            opened_as(peer, "peer", &[ONCE]),
+            (vec![ONCE.to_owned()], (vec![], vec![]), OpenRetry::Endless),
+            "CONTROL: the engine's open waits"
+        );
+        let client = r#"{ mode: "client", connect: { timeout_ms: -1 } }"#;
+        let (texts, rows, _) = opened_as(client, "client", &[AGAIN, ONCE]);
+        assert_eq!(texts, [AGAIN, ONCE], "CONTROL: in the order stated");
+        assert_eq!(rows, (vec![], vec![]));
     }
 
     #[test]

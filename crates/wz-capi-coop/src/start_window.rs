@@ -21,6 +21,12 @@ const WINDOW_LOOK: Duration = Duration::from_millis(10);
 
 /// What a session's open waits for once its read runs, read off its plan.
 pub struct StartWindow {
+    /// The rows of the endpoints the open tries once beside those it connects behind it, each of
+    /// which it waits for whatever its window: that it was reached, refused or given up.
+    once: Vec<usize>,
+    /// The longest those tries take on the session's clock, one after another, each a dial and the
+    /// handshake of its link.
+    tries: Duration,
     /// How long a peer's open waits for its start conditions, where it waits.
     window: Option<Duration>,
     /// The rows of the endpoints the peer connects behind its open, each of which its start
@@ -42,17 +48,23 @@ impl StartWindow {
     /// (`self.spawn_peer_connector(endpoint.clone()).await`) among those reached. A router's
     /// open is held `scouting/delay` in full, as zenoh's `start_router` ends
     /// (`tokio::time::sleep(delay).await;`).
+    ///
+    /// Before that, the open waits for the one try of each endpoint that is not dialled again, as
+    /// zenoh's makes it itself (`if let Err(e) = self.peer_connector(endpoint).await {`). An open
+    /// that connects none behind it waited for them in the engine.
     pub fn of(plan: &OpenPlan) -> Self {
         let waits =
             plan.role == WhatAmI::Peer && (plan.scouting.is_some() || !plan.connect.is_empty());
-        let behind = plan
-            .connect
-            .iter()
-            .enumerate()
-            .filter(|(_, endpoint)| crate::open_plan::dialled_behind(plan, endpoint))
-            .map(|(row, _)| row)
-            .collect();
+        let (behind, once): (Vec<usize>, Vec<usize>) = (0..plan.connect.len())
+            .partition(|row| crate::open_plan::dialled_behind(plan, &plan.connect[*row]));
+        let once = if behind.is_empty() { Vec::new() } else { once };
+        let dials = u32::try_from(once.len()).unwrap_or(u32::MAX);
         Self {
+            tries: plan
+                .dial
+                .open_timeout
+                .saturating_mul(dials.saturating_mul(2)),
+            once,
             window: plan.dial.start_window.filter(|_| waits),
             behind,
             declares: plan.dial.wait_declares,
@@ -73,27 +85,36 @@ impl StartWindow {
         C: ClockSource + Clone + 'static,
         Abi: EngineCallbacks,
     {
+        turn_until(engine, self.tries, || {
+            self.once.iter().all(|row| engine.endpoint_tried(*row))
+        });
         let (wait, until_started) = match (self.router_hold, self.window) {
             (Some(hold), _) => (hold, false),
             (None, Some(window)) => (window, true),
             (None, None) => return,
         };
-        // Measured on the session's own clock, the program's on a time base: a window whose time
-        // the program has not moved past has not ended, whatever the wall clock reads. A window
-        // past the clock's reach has no end but the start it waits for.
-        let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
-        let from_ms = engine.now_ms();
-        while !(until_started && self.started(engine)) {
-            let left_ms = wait_ms.saturating_sub(engine.now_ms().saturating_sub(from_ms));
-            if left_ms == 0 {
-                return;
-            }
-            match engine.step_once(u32::try_from(left_ms).unwrap_or(u32::MAX)) {
-                Ok(()) => {}
-                Err(StepRefused::Closed) => return,
-                Err(_) => wz_host_sync::sleep(WINDOW_LOOK),
-            }
+        turn_until(engine, wait, || until_started && self.started(engine));
+    }
+
+    /// The hold of an open that tries the endpoints in the rows `once` beside others behind it,
+    /// each bounded by `tries` in all, with no window after: what a test holds an open for without
+    /// a plan.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn tried_once(once: Vec<usize>, tries: Duration) -> Self {
+        Self {
+            once,
+            tries,
+            window: None,
+            behind: Vec::new(),
+            declares: false,
+            router_hold: None,
         }
+    }
+
+    /// The rows the open tries once and waits for, and those it connects behind it.
+    #[cfg(all(test, feature = "std"))]
+    pub(crate) fn rows(&self) -> (&[usize], &[usize]) {
+        (&self.once, &self.behind)
     }
 
     /// A peer's window of `window` for the first endpoint its session dials behind its open,
@@ -101,6 +122,8 @@ impl StartWindow {
     #[cfg(all(test, feature = "std", feature = "scout-autoconnect"))]
     pub(crate) fn first_endpoint_within(window: Duration) -> Self {
         Self {
+            once: Vec::new(),
+            tries: Duration::ZERO,
             window: Some(window),
             behind: Vec::from([0]),
             declares: false,
@@ -113,6 +136,8 @@ impl StartWindow {
     #[cfg(all(test, feature = "gossip", feature = "liveliness"))]
     pub(crate) fn of_a_peer(declares: bool) -> Self {
         Self {
+            once: Vec::new(),
+            tries: Duration::ZERO,
             window: None,
             behind: Vec::new(),
             declares,
@@ -149,5 +174,31 @@ impl StartWindow {
         engine.faces_up() > 0
             && self.behind.iter().all(|row| engine.endpoint_up(*row))
             && engine.connectors_told(self.declares)
+    }
+}
+
+/// Turn `engine`'s session until `done`, for at most `wait`.
+///
+/// Measured on the session's own clock, the program's on a time base: a wait whose time the program
+/// has not moved past has not ended, whatever the wall clock reads. One past the clock's reach has
+/// no end but `done`.
+fn turn_until<L, C, Abi>(engine: &Session<L, C, Abi>, wait: Duration, done: impl Fn() -> bool)
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+{
+    let wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+    let from_ms = engine.now_ms();
+    while !done() {
+        let left_ms = wait_ms.saturating_sub(engine.now_ms().saturating_sub(from_ms));
+        if left_ms == 0 {
+            return;
+        }
+        match engine.step_once(u32::try_from(left_ms).unwrap_or(u32::MAX)) {
+            Ok(()) => {}
+            Err(StepRefused::Closed) => return,
+            Err(_) => wz_host_sync::sleep(WINDOW_LOOK),
+        }
     }
 }

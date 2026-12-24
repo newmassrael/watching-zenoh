@@ -841,3 +841,80 @@ fn a_port_that_states_no_first_wait_is_listened_on_once() {
     assert_eq!(next("udp/10.0.0.2:7447#retry_period_init_ms=0"), None);
     assert_eq!(next("udp/10.0.0.2:7447"), Some(100_000), "CONTROL");
 }
+
+/// The open of a peer that tries an endpoint once and connects another behind it is held until that
+/// try is over, and no longer for the other, which nobody answers: with the endpoint up once its
+/// dial made the link, with none once it was refused, and at the dial's bound where nobody answers
+/// it either. The CONTROL is a hold that waits for no try. Turned red by a hold that waits for no
+/// row (`StartWindow::hold`), or by a try told over before its dial was answered, or never
+/// (`AddedFaces::tried`).
+#[cfg(feature = "open-plan")]
+#[test]
+fn an_open_is_held_until_the_endpoint_it_tries_once_was_tried() {
+    use crate::start_window::StartWindow;
+    use std::time::Duration;
+
+    let held_ms = |met: DialPlan, once: Vec<usize>| {
+        let sim = Sim::new(0x5eed_d1ab);
+        let _once = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(SECOND_AT), met);
+        let to = vec![
+            format!("udp/{SECOND_AT}{NO_WAIT}"),
+            format!("udp/{STAND_IN_AT}"),
+        ];
+        let engine = Lists::Peer
+            .open(&sim, to, &dials)
+            .expect("an open that waits for no link");
+        let began = sim.clock().now_us();
+        StartWindow::tried_once(once, Duration::from_secs(1)).hold(&engine);
+        let held = (sim.clock().now_us() - began) / 1_000;
+        (held, engine.endpoint_up(0))
+    };
+    assert_eq!(held_ms(DialPlan::MadeAfter(20), vec![0]), (20, true));
+    assert_eq!(held_ms(DialPlan::RefusedAfter(20), vec![0]), (20, false));
+    assert_eq!(held_ms(DialPlan::Unanswered, vec![0]), (50, false));
+    assert_eq!(
+        held_ms(DialPlan::Unanswered, Vec::new()),
+        (0, false),
+        "CONTROL"
+    );
+}
+
+/// An endpoint dialled beside the dial role's is tried once its face came up or went, and not while
+/// it dials: the open that tries it is held until then. Turned red by a face under way told as
+/// tried, or an endpoint not given its face yet (`AddedFaces::tried`).
+#[cfg(feature = "open-plan")]
+#[test]
+fn an_endpoint_beside_the_dial_role_is_tried_once_its_face_is_settled() {
+    for (met, up) in [
+        (DialPlan::MadeAfter(20), true),
+        (DialPlan::RefusedAfter(20), false),
+    ] {
+        let sim = Sim::new(0x5eed_d1ac);
+        let _first = sim.stand_in(CatchAll::None);
+        let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+        let dials = Dials::new();
+        dials.plan_to(Locator::udp(SECOND_AT), met);
+        let to = vec![
+            format!("udp/{STAND_IN_AT}"),
+            format!("udp/{SECOND_AT}{NO_WAIT}"),
+        ];
+        let engine = Lists::Peer
+            .open(&sim, to, &dials)
+            .expect("an open that waits for no link");
+        assert!(!engine.endpoint_tried(1), "{met:?}: no dial of it yet");
+        sim.steps_with_time(&engine, 1, "the endpoint to be dialled", || {
+            dials.count() == 1
+        });
+        assert!(engine.endpoint_tried(0), "{met:?}: the dial role's is up");
+        assert!(!engine.endpoint_tried(1), "{met:?}: under way");
+        let began = sim.clock().now_us();
+        sim.steps_with_time(&engine, 1, "the endpoint to be tried", || {
+            engine.endpoint_tried(1)
+        });
+        assert!(sim.clock().now_us() - began >= 15_000, "{met:?}: too soon");
+        assert_eq!(engine.endpoint_up(1), up, "{met:?}");
+        assert_eq!(dials.count(), 1, "{met:?}");
+    }
+}

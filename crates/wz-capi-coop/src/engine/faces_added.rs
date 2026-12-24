@@ -189,6 +189,12 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     #[cfg(feature = "gossip")]
     fn told_pending(&self) -> bool;
 
+    /// Whether the first dial of the session's endpoint in `row` was made and answered, with a link
+    /// that is up or with none: on the dial role's walk, or as a face beside it, which waits for a
+    /// place first where the session has none.
+    #[cfg(feature = "open-plan")]
+    fn tried(&self, row: usize) -> bool;
+
     /// The faces whose links are up of those the session dialled, its own endpoints' and those to
     /// the nodes its gossip named: the place of each, its id, and whether its peer ends its
     /// initial declarations (`UpFacts::peer_hat`).
@@ -391,6 +397,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     LinkPhase::Idle | LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }
                 )
         })
+    }
+
+    #[cfg(feature = "open-plan")]
+    fn tried(&self, row: usize) -> bool {
+        let Besides::Dialled { settled, next, .. } = self.engine.besides else {
+            return self.faces.get(0).is_none_or(|place| {
+                let life = &place.life;
+                row < life.rows_walked()
+                    || (row == life.endpoint_row()
+                        && matches!(life.phase(), LinkPhase::Up | LinkPhase::Held))
+            });
+        };
+        let under_way = |life: &wz_session_core::link_life::FaceLife| {
+            matches!(life.role(), LinkRole::Added { row: added } if usize::from(added) == row)
+                && matches!(
+                    life.phase(),
+                    LinkPhase::Idle | LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }
+                )
+        };
+        row == usize::from(settled)
+            || (row < usize::from(next)
+                && !self.faces.placed().any(|(_, place)| under_way(&place.life)))
     }
 
     #[cfg(feature = "open-plan")]
