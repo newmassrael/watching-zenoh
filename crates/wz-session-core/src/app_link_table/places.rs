@@ -141,16 +141,20 @@ impl Places {
         self.loan.is_some()
     }
 
-    /// Each place that went free takes its next bytes at its front, and the front is the place the
-    /// oldest unread byte lies in: with none in it, the one written last.
-    fn settle(&mut self) {
-        for side in [Side::A, Side::B] {
-            if self.is_free(side) {
-                let place = self.place_mut(side);
-                place.from = 0;
-                place.to = 0;
-            }
+    /// The place at `side`, of which a read or a loan just ended, takes its next bytes at its front
+    /// where it went free by it. No other place went free: nothing else frees one.
+    fn settle(&mut self, side: Side) {
+        if self.is_free(side) {
+            let place = self.place_mut(side);
+            place.from = 0;
+            place.to = 0;
         }
+        self.follow();
+    }
+
+    /// The front is the place the oldest unread byte lies in: with none in it, the one written
+    /// last.
+    fn follow(&mut self) {
         if !self.being_read && self.place(self.front).held() == 0 {
             self.front = self.last;
         }
@@ -205,12 +209,12 @@ impl Places {
             return false;
         };
         let within = taken <= loan.len;
+        let last = self.last;
         if within {
-            let last = self.last;
             let place = self.place_mut(last);
             place.to = place.to.saturating_add(taken);
         }
-        self.settle();
+        self.settle(last);
         within
     }
 
@@ -256,7 +260,7 @@ impl Places {
             self.place_mut(side).to = to.saturating_add(part.len());
             self.last = side;
         }
-        self.settle();
+        self.follow();
     }
 
     /// The oldest unread bytes that lie in one piece, which the session reads where they are until
@@ -278,7 +282,7 @@ impl Places {
         let front = self.front;
         let place = self.place_mut(front);
         place.from = place.from.saturating_add(n).min(place.to);
-        self.settle();
+        self.settle(front);
     }
 
     /// Move the oldest bytes into `out`, as many as it holds: how many were moved.
@@ -403,6 +407,76 @@ mod tests {
         assert_eq!(places.reading(), span(0, 2));
         places.read(2);
         assert_eq!(places.reading(), span(4, 3));
+    }
+
+    /// Whatever loans, reads and calls came before, in any order, a place with nothing unread, read
+    /// or lent takes its next bytes at its front, and the front is the place written last where it
+    /// holds nothing: every state five bytes of storage reach is looked at. Turned red by a settle
+    /// of the other place, or by a call that frees a place and settles none.
+    #[test]
+    fn a_free_place_starts_at_its_front_after_any_calls() {
+        type Seen = ([usize; 4], [bool; 3], Option<usize>);
+        fn seen(places: &Places) -> Seen {
+            (
+                [places.a.from, places.a.to, places.b.from, places.b.to],
+                [
+                    places.front == Side::B,
+                    places.last == Side::B,
+                    places.being_read,
+                ],
+                places.loan.map(|loan| loan.len),
+            )
+        }
+        fn made(at: Seen) -> Places {
+            let ([a_from, a_to, b_from, b_to], [front, last, being_read], loan) = at;
+            let side = |b| if b { Side::B } else { Side::A };
+            let mut places = Places::over(5);
+            (places.a.from, places.a.to) = (a_from, a_to);
+            (places.b.from, places.b.to) = (b_from, b_to);
+            (places.front, places.last) = (side(front), side(last));
+            places.being_read = being_read;
+            places.loan = loan.map(|len| Loan { id: 1, len });
+            places
+        }
+        let mut storage = [0u8; 5];
+        let mut reached = alloc::collections::BTreeSet::new();
+        let mut left = alloc::vec![seen(&Places::over(5))];
+        while let Some(at) = left.pop() {
+            if !reached.insert(at) {
+                continue;
+            }
+            let places = made(at);
+            for side in [Side::A, Side::B] {
+                let place = places.place(side);
+                assert!(
+                    !places.is_free(side) || (place.from, place.to) == (0, 0),
+                    "{places:?}"
+                );
+            }
+            if !places.being_read && places.place(places.front).held() == 0 {
+                assert_eq!(places.front, places.last, "{places:?}");
+            }
+            let mut after = |call: &mut dyn FnMut(&mut Places)| {
+                let mut places = made(at);
+                call(&mut places);
+                left.push(seen(&places));
+            };
+            after(&mut |places| _ = places.lend(1));
+            after(&mut |places| _ = places.reading());
+            for n in 0..=5 {
+                if places.is_lent() {
+                    after(&mut |places| _ = places.end_loan(n));
+                }
+                if places.being_read {
+                    after(&mut |places| places.read(n));
+                }
+                if n <= places.room() {
+                    // SAFETY: the storage is the places', and this test's alone.
+                    after(&mut |places| unsafe { places.push(storage.as_mut_ptr(), &[7; 5][..n]) });
+                }
+            }
+        }
+        assert!(reached.len() > 100, "CONTROL: {} states", reached.len());
     }
 
     /// Bytes handed in fill both places in order, up to every byte of the storage, and are read
