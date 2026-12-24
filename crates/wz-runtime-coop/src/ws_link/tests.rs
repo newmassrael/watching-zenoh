@@ -15,7 +15,7 @@ use wz_session_core::ws_link::MASK_SEED_LEN;
 
 use super::*;
 use crate::link_storage::{RxRegion, TxRegion};
-use crate::session_drive::LinkProto;
+use crate::session_drive::{AfterUnit, LinkProto, OnUnit};
 use crate::stream_link::{StreamFlow, StreamFraming, StreamSocket};
 
 /// What the peer sent, in the pieces the stream cuts it into, and what the link wrote.
@@ -212,10 +212,10 @@ fn a_kept_batch_is_lent_again_unchanged() {
     bytes.extend(frame(true, OP_BINARY, b"next", Some(KEY)));
     wire.pieces.borrow_mut().push_back(bytes);
     let mut first = Vec::new();
-    link.recv_with(&mut |bytes| {
+    link.lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
         first = bytes.to_vec();
-        link.keep();
-    });
+        AfterUnit::Keep
+    }));
     assert_eq!(first, b"kept");
     assert!(link.holds_input());
     assert_eq!(received(&link).as_deref(), Some(&b"kept"[..]));

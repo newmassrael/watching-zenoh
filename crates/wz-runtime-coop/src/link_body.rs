@@ -30,7 +30,7 @@ use wz_session_core::reliability::Reliability;
 use crate::erased_socket::{PlacedSockets, SocketFault};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::WaitOn;
-use crate::session_drive::{CloseTurn, OnUnit, SessionDatagramLink};
+use crate::session_drive::{AfterUnit, CloseTurn, OnUnit, SessionDatagramLink};
 use crate::stream_link::StreamFlow;
 
 /// The discriminant of [`LinkBody::Flow`].
@@ -582,7 +582,10 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
     }
 
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        self.lend(OnUnit::new(&mut |unit: &[u8]| f(unit)))
+        self.lend(OnUnit::new(&mut |unit: &[u8], _kept: bool| {
+            f(unit);
+            AfterUnit::Passed
+        }))
     }
 
     fn lend(&self, f: OnUnit<'_>) -> bool {
@@ -624,18 +627,6 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         on_flow!(self, flow => flow.close_turn(now_us))
-    }
-
-    fn keeps_input(&self) -> bool {
-        on_flow!(self, flow => flow.keeps_input())
-    }
-
-    fn keep(&self) {
-        on_flow!(self, flow => flow.keep())
-    }
-
-    fn read_on(&self) {
-        on_flow!(self, flow => flow.read_on())
     }
 
     fn leaves_lent(&self) -> bool {

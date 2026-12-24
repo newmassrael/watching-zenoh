@@ -1297,7 +1297,7 @@ mod tests {
     use crate::ip_stack::OwnedHeapLink;
     use crate::link_cells::{CellOwner, CellRc};
     use crate::session_drive::{
-        Dialled, HeapBody, HeldDial, OnUnit, OpenedLink, SessionDatagramLink,
+        AfterUnit, Dialled, HeapBody, HeldDial, OnUnit, OpenedLink, SessionDatagramLink,
     };
 
     const AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7)), 7447);
@@ -1776,9 +1776,12 @@ mod tests {
                 }
             }));
             let mut thin = None;
-            assert!(opened.pump().lend(OnUnit::new(
-                &mut |bytes: &[u8]| thin = bytes.first().copied()
-            )));
+            assert!(opened
+                .pump()
+                .lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
+                    thin = bytes.first().copied();
+                    AfterUnit::Passed
+                })));
             assert_eq!(thin, tag, "both entries of the link lend the one datagram");
             tag
         }

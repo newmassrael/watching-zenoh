@@ -1108,7 +1108,8 @@ mod tests {
     use super::super::framing::{payload_bound, DATA_HEADER};
     use crate::ip_stack::OwnedHeapLink;
     use crate::session_drive::{
-        Dialled, NoWaits, OpenedLink, SerialLine, SerialPath, SessionDatagramLink,
+        AfterUnit, Dialled, NoWaits, OnUnit, OpenedLink, SerialLine, SerialPath,
+        SessionDatagramLink,
     };
 
     /// One direction of a line: the bytes written into it and not read yet.
@@ -1696,10 +1697,10 @@ mod tests {
         open.peer_sends(DATA_HEADER, b"xyz");
         open.peer_sends(DATA_HEADER, b"uvw");
         let mut first = Vec::new();
-        assert!(link.pump().recv_with(&mut |batch| {
+        assert!(link.pump().lend(OnUnit::new(&mut |batch: &[u8], _: bool| {
             first.extend_from_slice(batch);
-            link.pump().keep();
-        }));
+            AfterUnit::Keep
+        })));
         let mut again = Vec::new();
         assert!(link
             .pump()

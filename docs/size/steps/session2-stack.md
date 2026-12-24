@@ -121,7 +121,7 @@ frame, so what a run of Pushes before it put off is done before its callback run
 walk handed it.
 
 The lend happens inside the link's lend of its unit, not after it, because most links keep
-nothing they read (`SessionDatagramLink::keeps_input` is false by default: a memory link, the
+nothing they read (`SessionDatagramLink::lend` says so of each unit by default: a memory link, the
 acceptor of a board, a fuzz feed, the simulator's links that keep nothing): once the link's lend
 returned, no turn can borrow their bytes again. Lending in the link's lend is one body for every
 link and every build, with no copy and no RAM.

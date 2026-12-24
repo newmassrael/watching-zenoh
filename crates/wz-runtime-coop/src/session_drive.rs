@@ -202,8 +202,29 @@ impl<T: SessionDatagramLink> LinkReadiness for T {
 }
 
 wz_session_core::thin_fn_mut! {
-    /// What a link lends each unit of its input to ([`SessionDatagramLink::lend`]).
-    pub struct OnUnit: FnMut(unit: &[u8]);
+    /// What a link lends each unit of its input to ([`SessionDatagramLink::lend`]): the unit,
+    /// whether the link lends the same bytes again where it is asked to keep them
+    /// ([`AfterUnit::Keep`]), and what the link does with them once the call returned.
+    ///
+    /// A link says it keeps a unit where it receives into a buffer of its own, which nothing
+    /// writes until it reads the next. A session whose delivery cannot take all of a datagram then
+    /// stops part-way and goes on from there on a later step, and nothing is copied to wait. One
+    /// that is told the link keeps none reads the datagram on to its end.
+    pub struct OnUnit: FnMut(unit: &[u8], kept: bool) -> AfterUnit;
+}
+
+/// What a link does with the unit it lent, as whoever it was lent to answers it ([`OnUnit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterUnit {
+    /// The unit is passed over, and the receive returns.
+    Passed,
+    /// The unit is passed over, and the next one is lent in the same receive where the link holds
+    /// it whole already: the link reads nothing of its stack for it. A link whose receive lends
+    /// one unit returns.
+    ReadOn,
+    /// The unit stays, and the next receive lends the same bytes again, before any other. Answered
+    /// of a unit its link keeps alone.
+    Keep,
 }
 
 /// What the drive loop needs from a network stack: advance its input path,
@@ -275,9 +296,12 @@ pub trait SessionDatagramLink: LinkReadiness {
     /// [`Self::recv_with`] into a thin callback, which the session's own receive calls: its
     /// closure is the whole read of a unit, and the vtable of a `dyn FnMut` holds a second copy of
     /// it ([`wz_session_core::thin_call`]). A link of a packaged image answers it with the receive
-    /// itself; the provided form is a link's that has only the other.
+    /// itself; the provided form is a link's that has only the other, which lends one unit and
+    /// keeps none.
     fn lend(&self, mut f: OnUnit<'_>) -> bool {
-        self.recv_with(&mut |unit| f.call(unit))
+        self.recv_with(&mut |unit| {
+            f.call(unit, false);
+        })
     }
 
     /// Whether the link under the session is gone, and how: a stream whose peer
@@ -365,29 +389,9 @@ pub trait SessionDatagramLink: LinkReadiness {
         CloseTurn::Ended
     }
 
-    /// Whether the link can keep the datagram it is lending ([`Self::keep`]) and lend the same
-    /// bytes again: a link that receives into a buffer of its own, which nothing writes until it
-    /// reads the next datagram. A session whose delivery cannot take all of a datagram then stops
-    /// part-way and goes on from there on a later step, and nothing is copied to wait. The
-    /// provided form answers `false`, and the session reads the datagram on to its end.
-    fn keeps_input(&self) -> bool {
-        false
-    }
-
-    /// Keep the datagram being lent: called from inside the `f` of [`Self::recv_with`], it has
-    /// the next `recv_with` lend the same bytes again, before any other datagram. Does nothing on
-    /// a link that does not keep ([`Self::keeps_input`]).
-    fn keep(&self) {}
-
-    /// Lend the next whole unit this link holds already within the same [`Self::recv_with`]: called
-    /// from inside its `f`, for the unit that call was lent, once its owner is done with it. The
-    /// link reads nothing of its stack for it, and lends it to the same `f` before the receive
-    /// returns. Does nothing on a link whose receive lends one unit.
-    fn read_on(&self) {}
-
-    /// Whether the datagram being lent, passed over rather than kept ([`Self::keep`]), lies where
+    /// Whether the datagram being lent, passed over rather than kept ([`AfterUnit`]), lies where
     /// it was lent, unwritten, until the link is next asked to receive: asked from inside the `f` of
-    /// [`Self::recv_with`]. What a session read to its end but has not handed yet is then handed
+    /// [`Self::lend`]. What a session read to its end but has not handed yet is then handed
     /// once the receive returned, with no second lend of a datagram nothing is left of. The provided
     /// form answers `false`, and the session has the link keep the datagram.
     fn leaves_lent(&self) -> bool {
@@ -1118,18 +1122,6 @@ impl<T: SessionDatagramLink + ?Sized> SessionDatagramLink for Rc<T> {
         (**self).close_turn(now_us)
     }
 
-    fn keeps_input(&self) -> bool {
-        (**self).keeps_input()
-    }
-
-    fn keep(&self) {
-        (**self).keep()
-    }
-
-    fn read_on(&self) {
-        (**self).read_on()
-    }
-
     fn leaves_lent(&self) -> bool {
         (**self).leaves_lent()
     }
@@ -1232,18 +1224,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
         (**self).close_turn(now_us)
     }
 
-    fn keeps_input(&self) -> bool {
-        (**self).keeps_input()
-    }
-
-    fn keep(&self) {
-        (**self).keep()
-    }
-
-    fn read_on(&self) {
-        (**self).read_on()
-    }
-
     fn leaves_lent(&self) -> bool {
         (**self).leaves_lent()
     }
@@ -1344,18 +1324,6 @@ impl<T: SessionDatagramLink + ?Sized, N: crate::link_cells::CountKind> SessionDa
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         (**self).close_turn(now_us)
-    }
-
-    fn keeps_input(&self) -> bool {
-        (**self).keeps_input()
-    }
-
-    fn keep(&self) {
-        (**self).keep()
-    }
-
-    fn read_on(&self) {
-        (**self).read_on()
     }
 
     fn leaves_lent(&self) -> bool {
@@ -5143,18 +5111,16 @@ impl<
             on_event.takes_units(true);
         }
         let mut units = 0_usize;
-        link.lend(OnUnit::new(&mut |unit: &[u8]| {
+        link.lend(OnUnit::new(&mut |unit: &[u8], kept: bool| {
             // Asked of a unit the link found and not after the one before it: most takes find one
             // unit, and those ask nothing.
             if units != 0 && !on_event.reads_on() {
-                link.keep();
-                return;
+                return AfterUnit::Keep;
             }
             units = units.wrapping_add(1);
             // Whether another record is taken is the session's sink's to say; whether the
-            // datagram stays where it lies is the link's, read once for the datagram.
-            let datagram =
-                wz_session_core::drive::LentDatagram::bytes(unit).kept_by_link(link.keeps_input());
+            // datagram stays where it lies is the link's, said with it.
+            let datagram = wz_session_core::drive::LentDatagram::bytes(unit).kept_by_link(kept);
             turn.datagram(datagram, engine, actions, peer, &mut *on_event);
             // The unit that established the lean transport is the last one of the universal
             // framing: the link reads the front of the next one after this returns.
@@ -5168,13 +5134,16 @@ impl<
             if turn.resumes_datagram() {
                 // One read to its end, which left its last Query for the session's sink, needs no
                 // second lend where it lies on until the Query is handed.
-                if !link.leaves_lent() || !turn.ends_datagram(unit.len()) {
-                    link.keep();
-                }
-                return;
+                return if link.leaves_lent() && turn.ends_datagram(unit.len()) {
+                    AfterUnit::Passed
+                } else {
+                    AfterUnit::Keep
+                };
             }
             if runs && units < most {
-                link.read_on();
+                AfterUnit::ReadOn
+            } else {
+                AfterUnit::Passed
             }
         }));
         if runs {
@@ -5826,18 +5795,6 @@ impl<D: SessionDatagramLink + 'static, A: 'static> SessionDatagramLink for Drive
 
     fn close_turn(&self, now_us: u64) -> CloseTurn {
         self.0.close_turn(now_us)
-    }
-
-    fn keeps_input(&self) -> bool {
-        self.0.keeps_input()
-    }
-
-    fn keep(&self) {
-        self.0.keep()
-    }
-
-    fn read_on(&self) {
-        self.0.read_on()
     }
 
     fn leaves_lent(&self) -> bool {
@@ -7848,40 +7805,31 @@ mod wake_budget_tests {
         /// the same receive where it is asked to, as a stream's buffer does.
         struct Whole {
             left: Cell<usize>,
-            on: Cell<bool>,
-            kept: Cell<bool>,
         }
 
         impl SessionDatagramLink for Whole {
             fn service(&self) {}
 
             fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+                self.lend(OnUnit::new(&mut |unit: &[u8], _kept: bool| {
+                    f(unit);
+                    AfterUnit::Passed
+                }))
+            }
+
+            fn lend(&self, mut f: OnUnit<'_>) -> bool {
                 let lent = self.left.get() != 0;
                 while self.left.get() != 0 {
-                    self.on.set(false);
-                    self.kept.set(false);
-                    f(&encode_keep_alive());
-                    if self.kept.get() {
+                    let after = f.call(&encode_keep_alive(), true);
+                    if after == AfterUnit::Keep {
                         break;
                     }
                     self.left.set(self.left.get() - 1);
-                    if !self.on.get() {
+                    if after != AfterUnit::ReadOn {
                         break;
                     }
                 }
                 lent
-            }
-
-            fn keeps_input(&self) -> bool {
-                true
-            }
-
-            fn keep(&self) {
-                self.kept.set(true);
-            }
-
-            fn read_on(&self) {
-                self.on.set(true);
             }
         }
 
@@ -7912,8 +7860,6 @@ mod wake_budget_tests {
             let (actions, _hold, _key) = held(super::Null, clock);
             let link = Rc::new(Whole {
                 left: Cell::new(held_units),
-                on: Cell::new(false),
-                kept: Cell::new(false),
             });
             let config = SessionDriveConfig {
                 timeouts: SessionTimeouts::from_build(),
@@ -8208,7 +8154,7 @@ mod lend_tests {
     use alloc::rc::Rc;
     use core::cell::Cell;
 
-    use super::{OnUnit, SessionDatagramLink};
+    use super::{AfterUnit, OnUnit, SessionDatagramLink};
     use crate::link_cells::{CellRc, OneTask};
 
     /// A link that lends one unit and counts the lends asked of its thin entry.
@@ -8222,7 +8168,7 @@ mod lend_tests {
         }
         fn lend(&self, mut f: OnUnit<'_>) -> bool {
             self.0.set(self.0.get() + 1);
-            f.call(b"unit");
+            f.call(b"unit", true);
             true
         }
     }
@@ -8241,9 +8187,10 @@ mod lend_tests {
 
     fn lent(link: &impl SessionDatagramLink) -> (bool, usize) {
         let mut read = 0;
-        let took = link.lend(OnUnit::new(&mut |unit: &[u8]| {
+        let took = link.lend(OnUnit::new(&mut |unit: &[u8], _kept: bool| {
             assert_eq!(unit, b"unit");
             read += 1;
+            AfterUnit::Passed
         }));
         (took, read)
     }

@@ -24,11 +24,12 @@ use wz_capi_port::{
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::owned_session::{owned_actions, spawn_owned_session};
+use wz_runtime_coop::session_drive::{
+    AfterUnit, OnUnit, OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks,
+    SessionRole, SharedPump,
+};
 #[cfg(all(feature = "push", feature = "threads"))]
 use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
-use wz_runtime_coop::session_drive::{
-    OpenedLink, SessionDatagramLink, SessionDriveConfig, SessionLinks, SessionRole, SharedPump,
-};
 use wz_runtime_coop::session_runtime::SessionHandle;
 use wz_runtime_coop::sync::Shared;
 #[cfg(all(feature = "push", feature = "threads"))]
@@ -1379,7 +1380,7 @@ fn first_datagram(
 ) -> bool {
     loop {
         link.service();
-        if link.recv_with(&mut |_| link.keep()) {
+        if link.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)) {
             return true;
         }
         loop {

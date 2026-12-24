@@ -108,8 +108,9 @@ use wz_runtime_coop::session_drive::LinkListener;
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_runtime_coop::session_drive::ReadySet;
 use wz_runtime_coop::session_drive::{
-    BodyPlace, DialBegun, Dialled, HeapBody, HeldDial, LinkProto, LinkWait, LinkWaits, Locator,
-    OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole, StackWake, WaitOn,
+    AfterUnit, BodyPlace, DialBegun, Dialled, HeapBody, HeldDial, LinkProto, LinkWait, LinkWaits,
+    Locator, OnUnit, OpenedLink, PendingDial, SessionDatagramLink, SessionLinks, SessionRole,
+    StackWake, WaitOn,
 };
 use wz_runtime_coop::stream_link::{
     NoDial, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
@@ -1146,7 +1147,6 @@ impl Net {
             tx: TxRegion::heap(SESSION_TX_SLOTS, DEFAULT_LINK_MTU),
             rx: RefCell::new(Vec::new()),
             kept: Cell::new(false),
-            keeping: Cell::new(false),
         };
         CellRc::<SimEnd, N>::try_on_heap(end).ok_or(LinkOpenError::Exhausted)
     }
@@ -1350,8 +1350,6 @@ pub(super) struct SimEnd {
     rx: RefCell<Vec<u8>>,
     /// Whether the datagram lent is kept, for the next receive to lend again.
     kept: Cell<bool>,
-    /// Whether the receive under way was asked to keep its datagram.
-    keeping: Cell<bool>,
 }
 
 impl SimEnd {
@@ -1458,6 +1456,13 @@ impl SessionDatagramLink for SimEnd {
     fn service(&self) {}
 
     fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
+        self.lend(OnUnit::new(&mut |unit: &[u8], _kept: bool| {
+            f(unit);
+            AfterUnit::Passed
+        }))
+    }
+
+    fn lend(&self, mut f: OnUnit<'_>) -> bool {
         // A receive from inside `f` finds the buffer lent and reads nothing.
         let Ok(mut rx) = self.rx.try_borrow_mut() else {
             return false;
@@ -1470,14 +1475,26 @@ impl SessionDatagramLink for SimEnd {
             *rx = datagram;
             uncounted(|| run_beside_the_last_receive(&self.net, self.local));
         }
-        self.keeping.set(false);
-        WORLD.with(|world| {
+        // Unless the test has the world's links keep nothing (`Sim::links_keep_nothing`), as a link
+        // that receives into no buffer of its own does.
+        let keeps = WORLD.with(|world| {
             world.lending.set(true);
             world.lends.set(world.lends.get() + 1);
+            !world.keeps_nothing.get()
         });
-        f(rx.as_slice());
-        WORLD.with(|world| world.lending.set(false));
-        self.kept.set(self.keeping.replace(false));
+        let after = f.call(rx.as_slice(), keeps);
+        WORLD.with(|world| {
+            world.lending.set(false);
+            // A datagram is a receive of its own: what a session answers is counted alone.
+            if after == AfterUnit::ReadOn {
+                world.read_ons.set(world.read_ons.get() + 1);
+            }
+        });
+        assert!(
+            keeps || after != AfterUnit::Keep,
+            "a session has a link keep what the link said it keeps"
+        );
+        self.kept.set(after == AfterUnit::Keep);
         true
     }
 
@@ -1487,27 +1504,10 @@ impl SessionDatagramLink for SimEnd {
         self.kept.get()
     }
 
-    // Unless the test has the world's links keep nothing (`Sim::links_keep_nothing`), as a link
-    // that receives into no buffer of its own does.
-    fn keeps_input(&self) -> bool {
-        !WORLD.with(|world| world.keeps_nothing.get())
-    }
-
-    fn keep(&self) {
-        if self.keeps_input() {
-            self.keeping.set(true);
-        }
-    }
-
-    // A datagram is a receive of its own: what a session asks is counted alone.
-    fn read_on(&self) {
-        WORLD.with(|world| world.read_ons.set(world.read_ons.get() + 1));
-    }
-
     // The buffer is the end's own, written by a receive alone; unless the test has the world's
     // links say nothing of it (`Sim::links_lend_again`), as a link of a pool's buffers does.
     fn leaves_lent(&self) -> bool {
-        self.keeps_input() && !WORLD.with(|world| world.lends_again.get())
+        WORLD.with(|world| !world.keeps_nothing.get() && !world.lends_again.get())
     }
 
     // The buffer is written by a receive alone, so what a receive lent lies there until the next.
@@ -4962,8 +4962,7 @@ impl Sim {
         );
     }
 
-    /// Have the world's links keep no datagram from now on (`SessionDatagramLink::keeps_input`):
-    /// a read that stops part-way cannot read on from where it stopped, as on a link that receives
+    /// Have the world's links say they keep no datagram from now on (`OnUnit`): a read that stops part-way cannot read on from where it stopped, as on a link that receives
     /// into no buffer of its own.
     #[cfg(all(
         feature = "listen",
@@ -4995,8 +4994,7 @@ impl Sim {
         WORLD.with(|world| world.lends.get())
     }
 
-    /// How many datagrams the world's links were asked to read on from
-    /// (`SessionDatagramLink::read_on`).
+    /// How many datagrams the world's links were answered to read on from (`AfterUnit::ReadOn`).
     #[cfg(feature = "push")]
     pub(super) fn read_ons(&self) -> usize {
         WORLD.with(|world| world.read_ons.get())
@@ -6469,17 +6467,17 @@ fn an_end_lends_what_it_received_where_it_lies_until_its_next_receive() {
         end.lends_until_next_receive(),
         "what an end lends stays where it lies until its next receive"
     );
-    assert!(end.keeps_input(), "an end keeps a datagram it is told to");
     net.deliver(peer, STAND_IN_AT, b"first");
     net.deliver(stranger, STAND_IN_AT, b"stray");
     net.deliver(peer, STAND_IN_AT, b"second");
     net.deliver(peer, STAND_IN_AT, b"third");
 
     let mut lent = None;
-    assert!(end.recv_with(&mut |datagram: &[u8]| {
+    assert!(end.lend(OnUnit::new(&mut |datagram: &[u8], kept: bool| {
+        assert!(kept, "an end keeps a datagram it is told to");
         lent = Some((datagram.as_ptr(), datagram.to_vec()));
-        end.keep();
-    }));
+        AfterUnit::Keep
+    })));
     assert_eq!(
         lent.as_ref().map(|(_, bytes)| bytes.as_slice()),
         Some(&b"first"[..])

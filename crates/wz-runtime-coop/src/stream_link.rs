@@ -92,7 +92,7 @@ use crate::erased_socket::{
     StreamSide,
 };
 use crate::link_storage::{RxRegion, TxRegion};
-use crate::session_drive::{CloseClock, CloseTurn, LinkProto, OnUnit, PostedRead};
+use crate::session_drive::{AfterUnit, CloseClock, CloseTurn, LinkProto, OnUnit, PostedRead};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::session_drive::{LinkWait, WaitOn};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2763,29 +2763,28 @@ struct RxHalf<C: CellFlag> {
     /// count.
     #[cfg(test)]
     switches: Cell<usize>,
-    /// What the receive under way lends next, as the session asks while it is lent a batch.
+    /// What the receive under way lends next, as the session answers the batch it is lent.
     asked: Cell<Asked>,
     /// Whether the link's owner waits on its socket for input ([`StreamFlow::wait_by_owner`]), so
     /// its loop does not.
     owner_waits: bool,
 }
 
-/// What a receive does next: lend its first batch, and then what the session asked of the batch it
-/// was lent.
+/// What a receive does next: lend its first batch, and then what the session answered to the batch
+/// it was lent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asked {
     /// Nothing is lent yet: the next batch is, read from the stream where the buffer holds none.
     Lend,
     /// The batch is passed over, and the next one lent where the buffer holds it whole
-    /// ([`SessionDatagramLink::read_on`]).
+    /// ([`AfterUnit::ReadOn`]).
     ReadOn,
     /// The batch is passed over, and the receive returns.
     Nothing,
     /// As [`Self::Nothing`], where the batch lies in a buffer of the link's own, which the next
     /// receive alone writes ([`SessionDatagramLink::leaves_lent`]).
     Left,
-    /// The batch stays at the front, lent again by the next receive
-    /// ([`SessionDatagramLink::keep`]).
+    /// The batch stays at the front, lent again by the next receive ([`AfterUnit::Keep`]).
     Keep,
 }
 
@@ -3780,7 +3779,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
         // Once a batch is lent, the front is read once more and only to say what lies behind it
         // for what asks before the next receive (`behind`).
-        // A batch the session asks to be read on from (`SessionDatagramLink::read_on`) is followed
+        // A batch the session answers to be read on from (`AfterUnit::ReadOn`) is followed
         // by the next where the buffer holds it whole: the stream is not read for it.
         //
         // What was lent is kept in the link and not in a flag of the loop: a flag the first turn
@@ -3809,10 +3808,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                     } else {
                         Asked::Left
                     });
-                    f.call(bytes.get(body..end).unwrap_or_default());
-                    // A batch kept is lent again by the next receive; one let go is passed over
-                    // there.
-                    if self.rx.asked.get() != Asked::Keep {
+                    // A batch lies in the link's own receive buffer until the link moves what
+                    // follows it to the front: one kept is left where it lies, costs no copy, and is
+                    // lent again by the next receive.
+                    let after = f.call(bytes.get(body..end).unwrap_or_default(), true);
+                    if after == AfterUnit::Keep {
+                        self.rx.asked.set(Asked::Keep);
+                    } else {
+                        if after == AfterUnit::ReadOn {
+                            self.rx.asked.set(Asked::ReadOn);
+                        }
                         start = start.wrapping_add(used);
                         self.framing().passed();
                         #[cfg(feature = "handshake-sieve")]
@@ -4051,7 +4056,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let held = self.rx.held.get();
         let unread = held.saturating_sub(start);
         // A batch its session keeps may be borrowed until the next receive
-        // (`SessionDatagramLink::keep`).
+        // (`AfterUnit::Keep`).
         let lent = self.rx.asked.get() == Asked::Keep;
         let posted = self.stream_socket().completes_into_buffer()
             && self.stream_socket().posted_read() != PostedRead::None;
@@ -5410,20 +5415,6 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         }
     }
 
-    // A batch lies in the link's own receive buffer until the link moves what follows it to the
-    // front: a batch kept is left where it lies, and costs no copy.
-    pub(crate) fn keeps_input(&self) -> bool {
-        true
-    }
-
-    pub(crate) fn keep(&self) {
-        self.rx.asked.set(Asked::Keep);
-    }
-
-    pub(crate) fn read_on(&self) {
-        self.rx.asked.set(Asked::ReadOn);
-    }
-
     // The end of the receive that takes the session's pool lets go of the buffer the batch lies in
     // (`Self::keep_pool`).
     pub(crate) fn leaves_lent(&self) -> bool {
@@ -5511,7 +5502,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     /// [`Self::lend`] into a closure, as the tests read a link.
     #[cfg(test)]
     pub(crate) fn recv_with(&self, f: &mut dyn FnMut(&[u8])) -> bool {
-        self.lend(OnUnit::new(&mut |unit: &[u8]| f(unit)))
+        self.lend(OnUnit::new(&mut |unit: &[u8], _kept: bool| {
+            f(unit);
+            AfterUnit::Passed
+        }))
     }
 
     /// Whether the link carries the session's messages yet (`SessionDatagramLink::sealed`): a
@@ -6827,13 +6821,13 @@ mod tests {
     fn a_piped_link_takes_its_pool_once_its_session_keeps_no_batch() {
         let link = piped(256);
         queue(&link, &batch(b"kept"));
-        assert!(link.recv_with(&mut |_| {
-            link.keep();
+        assert!(link.lend(OnUnit::new(&mut |_: &[u8], _: bool| {
             link.shape_rx_pool(wz_session_core::link::RxPoolShape {
                 buffers: 3,
                 batch_bytes: 64,
             });
-        }));
+            AfterUnit::Keep
+        })));
         assert_eq!(link.rx.buf.borrow().buffers(), 1, "kept where it was lent");
         assert_eq!(received(&link), Some(b"kept".to_vec()), "lent again");
         assert_eq!(link.rx.buf.borrow().buffers(), 3, "let go of: the pool");
@@ -7597,7 +7591,7 @@ mod tests {
         assert_eq!(pool.in_use(), 0);
 
         queue(&a, &batch(b"kept"));
-        assert!(a.recv_with(&mut |_| a.keep()));
+        assert!(a.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)));
         assert_eq!(pool.in_use(), 1, "a kept batch holds the buffer");
         queue(&b, &batch(b"waits"));
         assert_eq!(received(&b), None);
@@ -8782,22 +8776,21 @@ mod tests {
         assert_eq!(received(&link).as_deref(), Some(&b"two"[..]));
     }
 
-    /// A batch the session asks the link to keep, from inside the lend, is lent again whole by the
-    /// next receive, before the batch behind it and with no read of the stream; one not kept is
-    /// let go, and the next receive hands the batch behind it.
+    /// A batch the session answers the lend of with a keep, as the link says it can, is lent again
+    /// whole by the next receive, before the batch behind it and with no read of the stream; one not
+    /// kept is let go, and the next receive hands the batch behind it.
     #[test]
     fn a_kept_batch_is_lent_again_before_the_next() {
         let link = link();
-        assert!(link.keeps_input());
         let mut wire = batch(b"one");
         wire.extend(batch(b"two"));
         queue(&link, &wire);
         let mut got = None;
-        assert!(link.recv_with(&mut |bytes| {
-            got = Some(bytes.to_vec());
-            link.keep();
-        }));
-        assert_eq!(got.as_deref(), Some(&b"one"[..]));
+        assert!(link.lend(OnUnit::new(&mut |bytes: &[u8], kept: bool| {
+            got = Some((bytes.to_vec(), kept));
+            AfterUnit::Keep
+        })));
+        assert_eq!(got, Some((b"one".to_vec(), true)), "and it can be kept");
         let reads = link.pipe().reads.get();
         assert_eq!(
             received(&link).as_deref(),
@@ -8877,11 +8870,10 @@ mod tests {
         }
     }
 
-    /// A batch the session asks the link to read on from, from inside the lend, is followed in the
-    /// same receive by the next one the buffer holds whole, an empty batch passed over between,
+    /// A batch the session answers to be read on from is followed in the same receive by the next one the buffer holds whole, an empty batch passed over between,
     /// with no read of the stream: the part of a batch behind waits for the next receive, though
-    /// the stream holds its rest. A receive not asked lends one batch. Turned red by a receive
-    /// that returns after its first batch though asked, one that goes on unasked, or one that
+    /// the stream holds its rest. A receive not answered so lends one batch. Turned red by a receive
+    /// that returns after its first batch all the same, one that goes on unasked, or one that
     /// reads the stream for the part.
     #[test]
     fn a_batch_read_on_from_is_followed_by_the_next_the_buffer_holds_whole() {
@@ -8896,10 +8888,10 @@ mod tests {
         queue(&link, &batch(b"four")[3..]);
         let reads = link.pipe().reads.get();
         let mut got = Vec::new();
-        assert!(link.recv_with(&mut |bytes| {
+        assert!(link.lend(OnUnit::new(&mut |bytes: &[u8], _: bool| {
             got.push(bytes.to_vec());
-            link.read_on();
-        }));
+            AfterUnit::ReadOn
+        })));
         assert_eq!(got, [b"two".to_vec(), b"three".to_vec()]);
         assert_eq!(link.pipe().reads.get(), reads, "from the buffer alone");
         assert_eq!(
@@ -8991,7 +8983,7 @@ mod tests {
 
         let kept = link();
         queue(&kept, &batch(b"two"));
-        assert!(kept.recv_with(&mut |_| kept.keep()));
+        assert!(kept.lend(OnUnit::new(&mut |_: &[u8], _: bool| AfterUnit::Keep)));
         assert!(kept.holds_input(), "the batch kept is lent again");
 
         let long = link();

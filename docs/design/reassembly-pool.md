@@ -93,7 +93,7 @@ whose own continuation lies behind the held fragment; and a rejoined message kep
 delivery, whose buffer stays out of the pool while it is kept.
 
 Where the link cannot hold the fragment, the session fails stop instead of losing the message: a
-link that keeps no datagram (`keeps_input` false, and a datagram its owner read and lends for
+link that keeps no datagram (said with the unit it lends, `OnUnit`; and a datagram its owner read and lends for
 one walk) and a build with no allocator (whose reader keeps no place to read on from) have no
 storage to leave the fragment in, so the session is closed before the fragment's SN is judged
 (`DatagramPath::FragmentClosed`), as zenoh-pico closes one. Giving those links a keep would mean
