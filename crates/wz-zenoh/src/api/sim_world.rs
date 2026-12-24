@@ -1103,7 +1103,9 @@ mod tests {
     fn a_run_of_one_seed_carries_the_same_bytes_and_another_seed_others() {
         let run = |seed: u64| {
             let world = World::seeded(seed);
-            let [listening, dialling] = world.two_peers(["", ""]);
+            // The segment a session offers its peers shared memory by is the host's to name.
+            let no_shm = "transport: { shared_memory: { enabled: false } }";
+            let [listening, dialling] = world.two_peers([no_shm, no_shm]);
             let _subscriber = listening
                 .declare_subscriber("lab/world/run")
                 .callback(|_| {})

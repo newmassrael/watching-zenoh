@@ -27,7 +27,8 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use zenoh_core::Wait;
 use zenoh_shm::api::client_storage::ShmClientStorage;
-use zenoh_shm::api::provider::shm_provider::ShmProviderBuilder;
+use zenoh_shm::api::protocol_implementations::posix::posix_shm_provider_backend::PosixShmProviderBackend;
+use zenoh_shm::api::provider::shm_provider::{ShmProvider, ShmProviderBuilder};
 
 use super::two_peers::told;
 use crate::api::bytes::ZBytes;
@@ -50,6 +51,8 @@ struct Linked {
     world: Arc<World>,
     listener: Node,
     dialler: Node,
+    /// The program's provider, whose buffers are over when it is dropped.
+    provider: ShmProvider<PosixShmProviderBackend>,
 }
 
 impl Linked {
@@ -87,7 +90,17 @@ impl Linked {
             world,
             listener,
             dialler,
+            provider: ShmProviderBuilder::default_backend(1usize << 16)
+                .wait()
+                .expect("a provider"),
         }
+    }
+
+    /// `body` in a buffer of shared memory of the program's provider.
+    fn in_shm(&self, body: &[u8]) -> ZBytes {
+        let mut buffer = self.provider.alloc(body.len()).wait().expect("a buffer");
+        buffer.copy_from_slice(body);
+        ZBytes::from(buffer)
     }
 
     /// Put `payload` on `key` from `from`, and what the one subscriber of `to`, and one of
@@ -149,15 +162,6 @@ fn telling(
     (subscriber, heard)
 }
 
-/// `body` in a buffer of shared memory of a provider of the program's.
-fn in_shm(body: &[u8]) -> ZBytes {
-    let provider = ShmProviderBuilder::default_backend(1usize << 16).wait();
-    let provider = provider.expect("a provider");
-    let mut buffer = provider.alloc(body.len()).wait().expect("a buffer");
-    buffer.copy_from_slice(body);
-    ZBytes::from(buffer)
-}
-
 /// A plain payload of `size` bytes.
 fn plain(size: usize) -> Vec<u8> {
     (0..size).map(|i| (i % 251) as u8).collect()
@@ -190,7 +194,13 @@ fn a_value_and_a_reply_in_shared_memory_cross_the_link_as_shared_memory() {
             "lab/shm/out",
         ),
     ] {
-        let (value, reply) = linked.get(asker, answerer, key, in_shm(VALUE), in_shm(REPLY));
+        let (value, reply) = linked.get(
+            asker,
+            answerer,
+            key,
+            linked.in_shm(VALUE),
+            linked.in_shm(REPLY),
+        );
         assert_eq!(
             value,
             [(VALUE.to_vec(), true)],
@@ -223,7 +233,7 @@ fn a_put_in_shared_memory_reaches_each_subscriber_as_shared_memory() {
         ),
     ] {
         let as_put = [(BODY.to_vec(), true)];
-        let [heard, own] = linked.put(from, to, key, in_shm(BODY));
+        let [heard, own] = linked.put(from, to, key, linked.in_shm(BODY));
         assert_eq!(heard, as_put, "the put {who} sent, at its peer");
         assert_eq!(own, as_put, "the put {who} sent, at itself");
     }
@@ -263,7 +273,7 @@ fn a_publishers_put_reaches_the_subscriber_in_shared_memory() {
     linked.world.turns_to_rest();
     let large = plain(2048);
     for (what, payload, expected) in [
-        ("a buffer", in_shm(BODY), BODY),
+        ("a buffer", linked.in_shm(BODY), BODY),
         ("a large plain put", ZBytes::from(&large[..]), &large[..]),
     ] {
         publisher.put(payload).wait().expect("puts");
@@ -281,14 +291,14 @@ fn with_shared_memory_disabled_a_buffer_crosses_as_its_bytes() {
     let linked = Linked::over(false, "");
     let (listener, dialler) = (&linked.listener, &linked.dialler);
     let as_bytes = [(BODY.to_vec(), false)];
-    let [put, _] = linked.put(dialler, listener, "lab/shm/off/put", in_shm(BODY));
+    let [put, _] = linked.put(dialler, listener, "lab/shm/off/put", linked.in_shm(BODY));
     assert_eq!(put, as_bytes, "the put");
     let (value, reply) = linked.get(
         dialler,
         listener,
         "lab/shm/off/get",
-        in_shm(BODY),
-        in_shm(BODY),
+        linked.in_shm(BODY),
+        linked.in_shm(BODY),
     );
     assert_eq!(value, as_bytes, "the value");
     assert_eq!(reply, as_bytes, "the reply");

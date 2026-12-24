@@ -189,7 +189,7 @@ fn the_read_permission_of_a_node_is_not_written_through_its_admin_space() {
         let config = format!("@/{}/peer/config", admin.zid());
         for (key, value) in [
             ("adminspace/permissions/read", "true"),
-            ("plugins/after", "1"),
+            ("plugins/after/value", "1"),
         ] {
             admin
                 .put(format!("{config}/{key}"), value)
@@ -197,7 +197,7 @@ fn the_read_permission_of_a_node_is_not_written_through_its_admin_space() {
                 .expect("puts");
         }
         world.turns_to_rest();
-        assert_eq!(held(&admin, "plugins/after").as_deref(), Some("1"));
+        assert_eq!(held(&admin, "plugins/after/value").as_deref(), Some("1"));
         assert_eq!(
             held(&admin, "adminspace/permissions/read").as_deref(),
             Some("false")
