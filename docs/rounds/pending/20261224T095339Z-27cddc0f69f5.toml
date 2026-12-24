@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- The engine's test programs are linked with their debug sections compressed. Their names, one set for each transport and clock a test opens the engine over, made the all-features program 1,787 MB; it is 663 MB with the same symbols and the same files and lines in a backtrace.
+- It is paid for by the process that prints a backtrace: 0.8 s and 1.4 GB at its first, where it was 0.1 s and 0.3 GB.
+'''
+changes = '''
+- wz-capi-coop: the build script hands the linker the compression of debug sections, for this package's own links on Linux in the debug profile
+'''
+verification = '''
+- both programs built of today's main in every feature and measured by themselves: 1,786,787,968 B before, 662,712,664 B after; a backtrace names the same six lines in both; the close mark's test passes in both
+- the open plan's arena tests in the default form: 2 passed; clippy of every target in the default form, warnings denied: rc 0; the static gates: rc 0
+- not run: the size of the images, none of which is linked with it; a cross-target or sanitizer link
+'''
+carry = '''
+- none
+'''
