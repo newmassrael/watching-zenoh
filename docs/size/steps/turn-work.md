@@ -1,0 +1,172 @@
+# A turn runs only what has work (replacement ST-RX3)
+
+Status: design, 2026-12-24, before any code; replacement **ST-RX3** (`deploy/size-steps/register/ST-RX3.toml`).
+Kind: a structural replacement, judged at its completion (section 6).
+Figures are **M** for a count of a run, **R** read from the source on `st-rx-door` 9e1b333940e, **E** estimated.
+The bodies the questions stand in (`turn_marked`, `row_turn`) and the taking of rare branches out of them are
+`rx-session.md`'s (rxs-O, rxs-U); this note owns the marks: who sets each, who clears it, and what a turn reads.
+
+## 0. The cell
+
+Receiving loses on first-level cache misses in 62 of the family's cells, 31 in each form, by 1.05 to 1.9 times, on
+code lines and not on data **M** (`aa2dd155ce0`): with threads 8 B misses 248 code lines against 224, with an encoding
+287 against 229, with an attachment 423 against 306; the build of one thread 211 against 199, 250 against 207, 408
+against 283. The lines are about 60% full in both libraries **M**, so what is paid is distinct code passed.
+
+One cause is code that runs at every turn whatever the message is. A turn that finds one Put asks the row, the link and
+the session some twenty times whether something else is owed, and the answer is no each time.
+
+## 1. What a marked turn asks, and who could have said
+
+Instructions are of one 8 B Put received in the program's transport with threads, by inlined call chain **M**
+(`22299b8a538`; 5,037 in all). A code byte is counted at 4.08 an instruction, the run's mean **M**. Since then rxs-O and
+rxs-U took part of it, so the sums are counted anew on the sha the code is written on.
+
+### 1.1 The row's step (`walk` in `row_turn`, 256 instructions, 1,378 B on 36 lines)
+
+| # | asked, every turn | instr | about B | set by, on which thread | cleared by | kept today in |
+|---|---|---:|---:|---|---|---|
+| 1 | a refused Request's Final is kept | \ | | the row's read (`keep_refused`) | the sender of the row's answers, with its last (`pop_refused`) | `OwesMark`, `FINAL` |
+| 2 | a reply is held for want of room | 11 | 45 | any thread that answers, under the store's lock (`hold`) | the sender, with the row's last, under that lock | `OwesMark`, `REPLIES` |
+| 3 | changes of the declarations are owed | / | | any thread, under the session's lock (`note_owing`) | the same writer, once written | `OwesMark`, `TOLD` |
+| 4 | a Final is left in its query's row | | | whoever left it (`mark_row`) | the sender, before it reads the rows (`take_row`) | `OwesMark`, `ROW` |
+| 5 | Requests are kept undispatched | | | the row's read (`keep_requests`) | the row's read (`kept_none`) | `OwesMark`, `KEPT` |
+| 6 | any row owes answers, asked twice | 3 | 12 | with 1, 2 and 4 | with them | `OwedAnswers::owing` |
+| 7 | a wait for room began, asked twice | 6 | 24 | the row's read (`mark_owed`) | the row's read (`end_owed_wait`) | `owed_since_us` |
+| 8 | the rest of an Interest's answer is owed, asked twice | 7 | 29 | the row's read, as its answer finds no room | the row's read, as the last part is written | `OwedAnswers::head` of `replay.rs` |
+| 9 | the router does not read the row | 2 | 8 | the row's read, after a walk (`gate_face`) | the thread that carries the router's turn (`ungate`) | `gated` |
+| 10 | the link was asked to end, or its pump ended | 5 | 20 | any thread (`DirectEnd::abort`); the row's read (`walk`) | the placing of the next link (`EndFlags::ready`) | `EndFlags` |
+| 11 | the placing of the link was left to its place | 3 | 12 | the row's read (`leave_to_place`) | the look that places it (`take_placing`) | `LeftWord` |
+| 12 | a request from outside the link's loop stands, asked twice | 9 | 37 | any thread (`OutOfBand::raise`) | the link's service (`OutOfBand::take`) | `OutOfBand::any` |
+| 13 | the link's due is to be read anew, and the link is established | 13 | 53 | any thread (`DueWord::rearm`) | the row's read, as it reads the deadlines (`DueWord::hold`) | the row's due word |
+| 14 | what the link is (established, its Close, its peer's Close, its node), read off its session and told | 80 | 326 | the row's read: the step of the link's machine | the same | the session's own words, then `SiteFacts::read` |
+| 15 | the link owes its stack a write | 16 | 65 | a send on any thread; the row's read | the writer that drained it, by the count it began at | `SiteFacts::written`, `drained` |
+| 16 | input was sorted for the link by another's read | 4 | 16 | the other link's read (`tell_sorted`) | the row's read (`take_sorted`) | `SiteFacts::sorted` |
+| 17 | a chain of fragments is past its deadline, or gave a buffer back | in 18 | | the row's read, as it stages | the row's read, as the chain ends | the row's Router |
+| 18 | the branches that put these answers together | 60 | 245 | | | |
+| 19 | the frame, the call of the link's read, the look asked for | 37 | 151 | | | |
+
+Rows 1 to 5 share one word already and one load. Every other row is a word of its own or a walk to one.
+
+### 1.2 The step's door (`stands_quiet`, asked by both steps of a message)
+
+| # | asked of each row | instr a message | set by | cleared by |
+|---|---|---:|---|---|
+| 20 | the row's face is turned | 12 | the seat | the seat |
+| 21 | a write is owed (15) | 6 | as 15 | as 15 |
+| 22 | the link was asked to end (10) | 2 **R** | as 10 | as 10 |
+| 23 | the due word (13), under the fact that the link is established (14) | 38 | as 13 | as 13 |
+
+### 1.3 After the turn (`turn_marked`)
+
+| # | asked of the row turned | instr | what it is |
+|---|---|---:|---|
+| 24 | whether the row waits on anything but input (`look_row`, `look_unwaited`) | 31 | 9, 10, 11 and 15 again, and the facts 14 just told |
+| 25 | the row's three dues | 24 | 13 again, the pump's and the life's |
+
+## 2. The form
+
+Work is made at one place and done at one place. The maker writes what is to be done, then marks it; the turn reads
+marks and nothing else, and what a mark says is done where it is found. There are four marks, and each is a word that
+stands today:
+
+| mark | says | words it takes in |
+|---|---|---|
+| the stack's ready word | which links hold input | none new |
+| the row's work word: `OwesMark`, widened | everything a row owes that its link's session does not know of | 1 to 5, 7 to 11, 17 |
+| the row's due word | the link's session has something to do or to tell, now or at an instant | 12, 13, 14 |
+| the session's due word and `Stirred` | the session's own work; a due of a row was moved | none new |
+
+**The row's work word.** New bits: `ANSWER` (8), `WAITS` (7), `CHAINS` (17), `GATED` (9), `ENDED` and `ASKED` (10),
+`PLACING` (11). A turn reads the word once before the link's read and once after it. A word with none of the bits set, as
+most are, is one load and one branch. The door reads it once for a row, in place of 21's neighbour 22.
+What it deletes: `gated`, both words of `EndFlags`, `Left::Placing`, the two asks of `owing_any` around a walk (a row
+that owes is owed its own turn, which its bit says, and it sends its own), `end_owed_wait` where no wait began,
+`resume_answer_owed` where no answer is owed.
+
+**The row's due word.** It has the protocol already: a re-arm written while the deadlines are read has them read again
+(`DueWord::begin_read`, `rearm`, `hold`). Two kinds of work join it:
+
+- A request from outside (12) is a duty due now: `OutOfBand::raise` re-arms the due of the link it is made on, and
+  `LinkSession::due_ms` answers now while a request stands. The two asks of `owes_out_of_band` go. A transport deleted on
+  another link is owed to each link of the session (`transport-multilink`): that build keeps the question, for no link
+  knows the others' words.
+- A move of the link's session (14). A step of the link's machine that leaves it in another state re-arms the due today
+  already, after everything the step wrote (`wz_session_core::drive::step_session`) **R**: the phase, the Close staged, the
+  cause of the end and the node are all written inside such a step. So a due word that is not to be read anew says the link
+  is what its facts told, and the facts are read off the session (80) only where the turn finds the word re-armed, the work
+  word names a wait, or what the link holds is not what the facts say. No setter gains a write for it. The one thing to
+  hold: a reading of the deadlines inside the link's service takes the re-arm (`DueWord::hold`), so the service answers
+  that it took one, and the turn tells the facts for it. A face of a group has no such machine and tells as now.
+
+**What stays a word of its own**, with the reason:
+
+- 15. Two writers drain the link at once, a send and the read, and the counts say which writes a drain reached. One bit
+  would have to be written under the hold of the link's send half, which is the transport's to change. It is read at the
+  door and told after the read, as now.
+- 16. It is taken before the link is read and is told by a thread that holds nothing of the row, into the facts' own
+  words. It is 4 instructions, and only in a build that shares a port's socket.
+- 6 as a count: `send_owed_places` finds the rows by it at a look and at the pass of a room that came.
+
+## 3. Marks and what may interleave
+
+A mark is one of four kinds, and the kind says its rule.
+
+| kind | bits | the maker | who clears it |
+|---|---|---|---|
+| a debt | `ROW`, `KEPT`, `ANSWER`, `CHAINS`, `PLACING`, `ASKED` | writes the work, then sets the bit, whatever the word holds: one exchange (`AcqRel`) | clears the bit **before** it reads the work, one exchange, and sets it again for what it leaves |
+| a debt under its maker's lock | `REPLIES` (the store's), `TOLD` (the session's) | the same, with the lock held | clears it after the work, with the same lock held |
+| a debt whose work is in the word | `FINAL`: the ring's head and tail | one exchange writes both | one exchange takes both (`pop_refused`) |
+| a state | `GATED`, `WAITS`, `ENDED` | sets it as the state begins | clears it as the state ends; a state whose end may come before its begin is written is asked again after the set |
+
+The five ways a mark could be lost, each with the test that searches every order of the two threads
+(`wz_host_sync::model::check`) and the control in which the rule is broken and the search finds the loss:
+
+| interleaving | the rule | test | control |
+|---|---|---|---|
+| the maker marks while the doer clears | the clear comes before the read of the work | a debt marked beside its doer is done by it or by the next turn | a doer that clears after it read the work |
+| the maker finds the bit set and leaves the word alone | the maker's exchange is made whatever the word holds | the same, two debts of one bit | a maker that sets the bit only where it is clear |
+| the work is made after the turn read the word and before it ends | the turn reads the word after its read too; what comes after that stands for the door | a debt made beside a turn is found by that turn or the next door | a door that keeps a look without reading the word |
+| a request is raised while the deadlines are read | the re-arm takes `DUE_READING` away, so `hold` holds nothing; a raise before it is read by `due_ms` | a request raised beside a reading of the due is due at once after it | a raise that re-arms before it writes the request |
+| the router lets a row go as the read marks it gated | `gate_face` asks the gate again after it set the bit, as now | a row gated beside its gate's end is read again | a `gate_face` that does not ask again |
+
+A debt marked beside the maker's wake: the wake comes after the mark, as every wake does now, so a read that sleeps is
+ended after the word can be read. No wake moves.
+
+`ROW` is set today only where the word read first says it is clear (`mark_row`), the second row's broken form. It stands
+there because the rows are written and read under one lock (`QueryPlane::with_holds`): a sender that read them before the
+Final was left took the bit before that lock, so the maker that comes after it reads the bit clear **R**. No new bit
+has such a lock over its work, so each is set by the exchange alone, and `ROW` keeps its form with this reason written at
+it.
+
+## 4. Data
+
+The new bits take no room: the word is a `usize` whose low 15 bits are used and whose rest counts the drops of a group.
+Seven bits more leave that count 10 bits on a target of 32, over the 4 the build asserts; it saturates, as now. `gated` and the two of `EndFlags` go, 3 B a row in room
+the row's alignment leaves. RAM +0.
+
+## 5. Steps
+
+| step | what | deletes | estimate |
+|---|---|---|---|
+| ST-RX3a | the marks' rule: `OwesMark` widened, its model tests and their controls, no reader moved | | code of the setters alone, 0 to 40 B |
+| ST-RX3b | `GATED`, `ENDED`, `ASKED`, `PLACING`, `ANSWER`, `WAITS` and `CHAINS` moved to the word, one at a time; the turn and the door read the word | the words of 9 to 11, the asks of 6 to 11 and 22, 24's asks of them | 50 to 70 instructions |
+| ST-RX3c | a request from outside and a move of the link's session told by the due word; the facts told only where a mark says so | the asks of 12, 13's second, 14 where nothing moved, 24's of the facts | 80 to 110 instructions |
+
+Together 130 to 180 of the message's 5,037, 530 to 730 B of code **E**. At 38 B a line, the fullness of `row_turn` **M**, that is 14
+to 19 lines if the branches left are taken out of the turn's lines (rxs), and about half of it if they stay between them.
+Against the distances of section 0 (24 with threads, 12 in one) it is not shown to win a cell by itself.
+
+## 6. Done when
+
+- a marked turn of a row that owes nothing loads the work word twice, the due word once and the facts' word once, and asks nothing else
+  of the row, the link's session or the engine's store: held by a test that counts what a turn asks;
+- every word this note says goes is gone, with no second place for its fact;
+- the row's lines and the message's instructions, counted by the same runs as section 1, are less in both forms, and RAM
+  +0 in the four images.
+
+## 7. What this note does not claim
+
+- That the 62 cells are won by it. The record's reading and the hand-out hold more lines than the turn does.
+- Any count on the sha the code will be written on: rxs-O and rxs-U moved some of these lines.
+- That `stirred` can go. The dues of the life and the pump are still written beside the row's words.

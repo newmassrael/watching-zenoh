@@ -922,6 +922,10 @@ path = "docs/size/steps/tx-sys.md"
 about = "Replacement TX-sys: the sending thread's kernel calls a message against the reference's and zenoh-pico's"
 
 [[document]]
+path = "docs/size/steps/turn-work.md"
+about = "ST-RX3: a turn of the read runs only what has work, told by one word a row (replacement ST-RX3)"
+
+[[document]]
 path = "docs/size/steps/look-by-events.md"
 about = "The look told by its events: the read's part P2, one body tells a face's life (RD-1-P2)"
 

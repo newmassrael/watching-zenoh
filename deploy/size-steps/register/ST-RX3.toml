@@ -1,0 +1,19 @@
+title = "a turn of the read runs only what has work, told by one word a row"
+design = "docs/size/steps/turn-work.md"
+section = "5"
+status = "not-started"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the instructions and the code lines of a received message, not on the images: 130 to 180 of
+# 5,037 instructions and 530 to 730 B of code a message, estimated from the inlined call chains counted at
+# 22299b8a538 (note, section 1). It is not shown to win a cell by itself: 62 cells of the receive lose on
+# code lines, by 24 with threads and 12 in the one-thread form.
+estimate = [-400, 200]
+deletes = [
+    "the row's gated flag, the two flags of its link's end and the placing left, each a word of its own",
+    "the two asks of a turn whether any face owes answers, and the ends of a wait that never began",
+    "the two asks of a turn whether the link was asked something from outside its loop",
+    "the facts of a link read off its session where nothing of it moved",
+]
+after = ["ST-RX2"]
