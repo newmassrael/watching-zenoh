@@ -1184,9 +1184,27 @@ fn a_config_get_answers_the_default_of_what_the_config_does_not_state() {
     let file = dir.path().join("default.json5");
     reference.run(&["emit", file.to_str().expect("utf-8 path")]);
     let document = std::fs::read_to_string(&file).expect("the reference's default document");
-    let mut keys: BTreeSet<String> = ["", "scout", "connect/endpoints/0", "mode/router"]
-        .map(String::from)
-        .into();
+    // Names it answers nothing for, and members it answers at their own key and writes in no
+    // subtree.
+    let mut keys: BTreeSet<String> = [
+        "",
+        "scout",
+        "connect/endpoints/0",
+        "connect/endpoints/peer",
+        "connect/timeout_ms/peer",
+        "listen/endpoints/client",
+        "metadata/wz-fixture",
+        "mode/router",
+        "plugins/wz-fixture",
+        "plugins/wz-fixture/depth",
+        "routing/peer",
+        "routing/peer/mode",
+        "routing/router/peers_failover_brokering",
+        "transport/link/tls/connect_certificate_base64",
+        "transport/link/tls/root_ca_certificate_base64",
+    ]
+    .map(String::from)
+    .into();
     for (path, _) in leaves_of(&document).expect("the default document splits") {
         keys.extend((1..=path.len()).map(|depth| key_of(&path[..depth])));
     }
@@ -1196,7 +1214,7 @@ fn a_config_get_answers_the_default_of_what_the_config_does_not_state() {
         keys.len()
     );
 
-    let statements: [&[&str]; 5] = [
+    let statements: [&[&str]; 9] = [
         &[],
         &[
             r#"mode="peer""#,
@@ -1209,7 +1227,23 @@ fn a_config_get_answers_the_default_of_what_the_config_does_not_state() {
         // A value by the node's role is one value: what it states replaces the default whole.
         &[
             r#"listen/endpoints={"router":["tcp/127.0.0.1:17448"]}"#,
-            r#"connect/timeout_ms={"peer":-1}"#,
+            r#"connect/endpoints={"peer":["tcp/127.0.0.1:17449"]}"#,
+            r#"connect/timeout_ms={"router":5,"peer":-1}"#,
+        ],
+        // A section stated with no member keeps its defaults; a value by role holds no role.
+        &["scouting={}", "listen/endpoints={}", "gateway={}"],
+        &[
+            "plugins/wz-fixture/depth=1",
+            r#"plugins/wz-fixture/breadth=[2,"two"]"#,
+        ],
+        &[
+            r#"transport/link/tls/root_ca_certificate_base64="cm9vdA==""#,
+            r#"transport/link/tls/connect_certificate_base64="Y2VydA==""#,
+        ],
+        &[
+            r#"metadata={"wz-fixture":{"depth":1}}"#,
+            r#"routing/peer={"mode":"linkstate"}"#,
+            "routing/router/peers_failover_brokering=true",
         ],
         &["transport/link/tx/threads=3"],
     ];
