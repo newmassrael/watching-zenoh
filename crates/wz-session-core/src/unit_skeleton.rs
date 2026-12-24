@@ -253,10 +253,9 @@ impl crate::dissect::Field {
 /// that ends in none.
 #[cfg(not(feature = "dissect"))]
 fn trailing_payload(message: &crate::network_message::NetworkMessage) -> usize {
-    use crate::network_message::NetworkMessage;
     match message {
         #[cfg(feature = "codec-push")]
-        NetworkMessage::Push(push) => {
+        crate::network_message::NetworkMessage::Push(push) => {
             use wz_codecs::push::PushOwnedVariant;
             match &push.body {
                 PushOwnedVariant::CodecZenohMsgPut(put)
@@ -265,7 +264,7 @@ fn trailing_payload(message: &crate::network_message::NetworkMessage) -> usize {
             }
         }
         #[cfg(feature = "codec-response")]
-        NetworkMessage::Response(response) => {
+        crate::network_message::NetworkMessage::Response(response) => {
             use wz_codecs::reply::ReplyOwnedVariant;
             use wz_codecs::response::ResponseOwnedVariant;
             match &response.body {
