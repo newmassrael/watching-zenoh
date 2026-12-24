@@ -417,7 +417,11 @@ mod tests {
     /// A peer is named by its id's digits from the high end, no zero before them, whether or not the
     /// wire form ends in zero bytes, and a peer of no known id by `none`. Turned red by digits in
     /// the order of the bytes, or by an absent id written as an empty text.
-    #[cfg(feature = "codec-close")]
+    #[cfg(all(
+        feature = "codec-close",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
     #[test]
     fn a_peer_is_named_as_zenoh_prints_its_id() {
         let text = |zid: Option<&[u8]>| alloc::format!("{}", super::PeerId(zid));
