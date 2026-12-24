@@ -376,7 +376,7 @@ mod tests {
     /// done, under every schedule of the two, and the act done once the lock is let go. In some
     /// schedule the actor came to the lock while it was held, or the search proves nothing.
     fn waits_for_the_one_at_a_time(
-        held: impl Fn(&EventLog<'static>) -> &Mutex<()> + Send + Sync + 'static,
+        held: impl for<'a> Fn(&'a EventLog<'static>) -> &'a Mutex<()> + Send + Sync + 'static,
         act: impl Fn(&EventLog<'static>) + Send + Sync + 'static,
         done: impl Fn(&EventLog<'static>) -> bool + Send + Sync + 'static,
     ) {
