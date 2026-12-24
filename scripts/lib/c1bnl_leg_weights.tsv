@@ -192,6 +192,7 @@ wz-capi-coop:tests::app_listen:::d0f00013 3  # wz-capi-coop --features <8> tests
 wz-capi-coop:tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy:0bc96214 1  # wz-capi-coop --features <2> tests::app_listen::under_way::a_port_refused_at_the_open_is_listened_on_behind_it_only_under_the_policy
 wz-capi-coop:tests::arena:5b89fa93 0  # wz-capi-coop --features <8> tests::arena
 wz-capi-coop:tests::arena:747397d5 0  # wz-capi-coop --features <2> tests::arena
+wz-capi-coop:tests::arena:::06b6484d 0  # wz-capi-coop --features <1> tests::arena::
 wz-capi-coop:tests::arena:::3eccc9ea 0  # WZ_COOP_VALUE_LOCKS=off wz-capi-coop --features <3> tests::arena::
 wz-capi-coop:tests::arena:::8ddc8707 0  # wz-capi-coop --features <1> tests::arena::
 wz-capi-coop:tests::arena:::b791bf90 0  # wz-capi-coop --features <6> tests::arena::
@@ -231,6 +232,8 @@ wz-capi-coop:tests::filter_scope:::da050f60 0  # wz-capi-coop --features <6> tes
 wz-capi-coop:tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end:337510bc 0  # wz-capi-coop --features <2> tests::get::a_close_begun_refuses_new_gets_and_lets_the_standing_one_end
 wz-capi-coop:tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room:c26276dc 0  # wz-capi-coop --features <4> tests::get::a_gets_report_names_its_face_by_its_peer_and_counts_a_send_past_its_room
 wz-capi-coop:tests::get_target:::81d94584 0  # wz-capi-coop --features <5> tests::get_target::
+wz-capi-coop:tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends:32dbcbdb 0  # wz-capi-coop --features <6> tests::gossip::a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends
+wz-capi-coop:tests::gossip::searches:::32dbcbdb 102  # wz-capi-coop --features <6> tests::gossip::searches::
 wz-capi-coop:tests::group:::273be786 26  # wz-capi-coop --features <3> tests::group::
 wz-capi-coop:tests::group:::321a6a5d 21  # wz-capi-coop --features <3> tests::group::
 wz-capi-coop:tests::group:::3e3eb178 32  # wz-capi-coop --features <6> tests::group::
