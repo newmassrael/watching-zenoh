@@ -702,9 +702,11 @@ fn hold(messages: usize, ceiling: usize) -> Held {
     }
     let (now, peak) = (outstanding() - base, PEAK.with(Cell::get) - base);
     let reported = report(handle, &mut scratch);
-    eprintln!("{messages} messages of {LARGE} B: {now} B held, {peak} B at most, {scratch}");
     unsafe { wz_dissect_live_close(handle) };
-    assert_eq!(outstanding() - base, 0, "bytes left after the close");
+    // Counted before the line below: a test's captured output is allocated on its thread.
+    let left = outstanding() - base;
+    eprintln!("{messages} messages of {LARGE} B: {now} B held, {peak} B at most, {scratch}");
+    assert_eq!(left, 0, "bytes left after the close");
     Held {
         records: drained,
         values,
