@@ -1,0 +1,7 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"Qza :: wz-integration-tests|tests/it/main.rs|files::wz_declared_commander_zenohd_target_matrix::zenohd_zephyr_image_passive_intent_holds_the_session_a_stock_client_opens_and_not_a_claim_of_its_zid" = ""
+"Qza :: wz-integration-tests|tests/it/main.rs|files::wz_declared_commander_zenohd_target_matrix::zenohd_zephyr_image_verifies_the_sealed_commands_of_its_listed_commander" = ""
