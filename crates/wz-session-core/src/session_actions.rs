@@ -19252,7 +19252,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                     let named =
                         names_key.then(|| (*mapping_id, suffix.as_deref().unwrap_or_default()));
                     let names = self.retraction_names(kind, named, &mut whole);
-                    self.write_retraction(kind, *id, names)
+                    self.write_retraction(kind, *id, names, None)
                 }
                 #[cfg(not(all(
                     feature = "declare-undeclare",
