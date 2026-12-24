@@ -330,6 +330,7 @@ the arms and counted in none.
 4. The model: `LentPlaces` in `docs/formal/app-transport`, a module beside the table's, with a part
    taken out for each promise.
 5. A datagram handed in as in a build without the places (section 7, arm B1), and the ABI record.
+6. The let go settles the one place it read (section 7).
 
 Tests, the first in the model too: no place goes free with the program told full and owed nothing;
 messages one at a time cost one commit each and no `drained`; receives that fill each place to its
