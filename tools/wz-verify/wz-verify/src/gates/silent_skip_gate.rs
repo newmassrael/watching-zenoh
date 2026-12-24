@@ -68,9 +68,13 @@ static TEST_ATTR: LazyLock<Re> =
 static IGNORE_ATTR: LazyLock<Re> = LazyLock::new(|| Re::new(r"#\[\s*ignore\b", pyre::NONE));
 static DOOR_LITERAL: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#""([A-Z][A-Z0-9_]*_REQUIRE)""#, pyre::NONE));
+/// The pattern inside `Some(..)` may hold parentheses of its own, a tuple of tuples at the most.
 static LET_ELSE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
-        r"\blet\s+Some\s*\([^)]*\)\s*=\s*(?P<expr>[^;{}]*?)\s+else\s*\{\s*return\b",
+        concat!(
+            r"\blet\s+Some\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)",
+            r"\s*=\s*(?P<expr>[^;{}]*?)\s+else\s*\{\s*return\b"
+        ),
         pyre::NONE,
     )
 });
@@ -616,6 +620,15 @@ fn consumer() {
     let Some(x) = quiet() else { return; };
 }
 "#;
+const FIXTURE_SILENT_TUPLES: &str = r#"
+fn pair() -> Option<(u32, u32)> { None }
+fn nested() -> Option<(u32, (u32, u32))> { None }
+#[test]
+fn consumer() {
+    let Some((a, b)) = pair() else { return; };
+    let Some((c, (d, _))) = nested() else { return };
+}
+"#;
 const FIXTURE_LANE_OWNED: &str = r#"
 fn oracle() -> Option<u32> {
     eprintln!("skip: oracle absent");
@@ -643,6 +656,7 @@ const CASES: &[(&str, Case)] = &[
     ("unarmed", case_unarmed),
     ("no_door", case_no_door),
     ("silent", case_silent),
+    ("silent_tuples", case_silent_tuples),
     ("lane_owned", case_lane_owned),
     ("offsets", case_offsets),
     ("empty", || Vec::new()),
@@ -687,6 +701,14 @@ fn case_silent() -> Vec<(&'static str, bool)> {
     vec![(
         "a quiet Option helper behind a let-else is a finding",
         findings.len() == 1 && findings[0].contains("says nothing"),
+    )]
+}
+
+fn case_silent_tuples() -> Vec<(&'static str, bool)> {
+    let (findings, pop) = run(FIXTURE_SILENT_TUPLES, ARMED);
+    vec![(
+        "a quiet helper of a tuple is read as one of a value is",
+        findings.len() == 2 && pop.consumers == 2 && pop.silent_consumers == 2,
     )]
 }
 
@@ -741,6 +763,11 @@ mod tests {
     #[test]
     fn silent_skip_gate_refuses_a_quiet_option_helper() {
         holds(case_silent);
+    }
+
+    #[test]
+    fn silent_skip_gate_refuses_a_quiet_helper_of_a_tuple() {
+        holds(case_silent_tuples);
     }
 
     #[test]
