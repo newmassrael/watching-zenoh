@@ -486,14 +486,12 @@ impl PlannedOpen {
             #[cfg(not(feature = "liveliness-get"))]
             interest_timeout: None,
             namespace,
-            // The open waits for the nodes its gossip names within the window the plan read off
-            // `scouting/delay`, and for none where the document's open does not wait.
+            // The nodes its gossip names are waited for once the session is open, in the one window
+            // of its start conditions (`crate::start_window`), and not in its dials.
             #[cfg(feature = "gossip")]
             gossip: plan.gossip.map(|policy| crate::GossipAsk {
                 policy,
-                start_window_ms: plan.dial.start_window.map_or(0, |window| {
-                    u32::try_from(window.as_millis()).unwrap_or(u32::MAX)
-                }),
+                start_window_ms: 0,
             }),
             // A plan read for a build without gossip holds none.
             #[cfg(not(feature = "gossip"))]
@@ -784,7 +782,7 @@ fn dials_behind(plan: &OpenPlan) -> bool {
 /// own, with each endpoint's `#exit_on_failure` on top, as zenoh resolves it per endpoint
 /// (`commons/zenoh-config/src/connection_retry.rs` @ `pub fn get_retry_config(`). An endpoint's
 /// `#retry_period_*` is its link's own, read by the link from the text it is handed
-/// (`LinkSettings::with_endpoint_config`) over these schedules, so endpoints that state
+/// (`LinkSettings::read_endpoint_config`) over these schedules, so endpoints that state
 /// different waits share a phase.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct EndpointsPhase {
@@ -1359,8 +1357,8 @@ mod tests {
             plain.config.persistence.connect_pace
         );
         assert_eq!(dial, [tailed]);
-        let link =
-            wz_session_core::link_settings::LinkSettings::default().with_endpoint_config(tailed);
+        let mut link = wz_session_core::link_settings::LinkSettings::default();
+        link.read_endpoint_config(tailed);
         let pace = open.config.persistence.connect_pace.of_endpoint(&link);
         assert_ne!(pace, open.config.persistence.connect_pace, "the link's own");
         assert_eq!(
@@ -2580,45 +2578,45 @@ mod tests {
         assert_eq!(told.config.max_faces, admitted.saturating_sub(1));
     }
 
-    /// A peer's open waits for the nodes its gossip names for the document's `scouting/delay`,
+    /// A peer's open waits for its start conditions for the document's `scouting/delay`,
     /// upstream's 500 ms where it states none, and for none where its
-    /// `open/return_conditions/connect_scouted` is off. Turned red by a gossip ask that does not
-    /// take the plan's start window.
+    /// `open/return_conditions/connect_scouted` is off; the declarations of the peers it reaches
+    /// are among them unless its `declares` is off. The nodes its gossip names are waited for in
+    /// that window and in no other. Turned red by a window that does not take the plan's delay or
+    /// key, or a gossip ask that waits beside it.
     #[cfg(feature = "gossip")]
     #[test]
-    fn a_peers_open_waits_for_the_nodes_its_gossip_names_for_its_scouting_delay() {
-        let window = |extra: &str| {
-            opened(
-                &format!(
-                    r#"{{ mode: "peer", listen: {{ endpoints: [] }}, scouting: {{ multicast: {{ enabled: false }}{extra} }} }}"#
-                ),
-                Some("peer"),
-                ROUTER,
-            )
-            .config
-            .gossip
-            .map(|ask| ask.start_window_ms)
-        };
-        assert_eq!(
-            window(""),
-            Some(500),
-            "a document that states no delay waits upstream's"
-        );
-        assert_eq!(
-            window(", delay: 1500"),
-            Some(1500),
-            "a stated delay is the window"
-        );
-        let unwaited = opened(
-            r#"{ mode: "peer", listen: { endpoints: [] }, scouting: { multicast: { enabled: false } }, open: { return_conditions: { connect_scouted: false } } }"#,
-            Some("peer"),
-            ROUTER,
-        );
-        assert_eq!(
-            unwaited.config.gossip.map(|ask| ask.start_window_ms),
-            Some(0),
-            "an open that does not wait for what it connects behind it waits for no told node"
-        );
+    fn a_peers_open_waits_for_its_start_conditions_in_one_window() {
+        let ms = |ms| Some(core::time::Duration::from_millis(ms));
+        for (keys, waits) in [
+            (
+                "scouting: { multicast: { enabled: false } }",
+                (ms(500), true),
+            ),
+            (
+                "scouting: { multicast: { enabled: false }, delay: 1500 }",
+                (ms(1500), true),
+            ),
+            (
+                "open: { return_conditions: { connect_scouted: false } }",
+                (None, true),
+            ),
+            (
+                "open: { return_conditions: { declares: false } }",
+                (ms(500), false),
+            ),
+        ] {
+            let document = format!(r#"{{ mode: "peer", listen: {{ endpoints: [] }}, {keys} }}"#);
+            let plan = plan(&document, Some("peer"), ROUTER).expect("a document this engine reads");
+            let window = crate::start_window::StartWindow::of(&plan);
+            assert_eq!(window.waits(), waits, "{keys}");
+            let open = PlannedOpen::of(plan, choices()).expect("a plan this engine opens");
+            assert_eq!(
+                open.config.gossip.map(|ask| ask.start_window_ms),
+                Some(0),
+                "{keys}: its dials wait for no node the gossip names"
+            );
+        }
     }
 
     /// A peer's document has its session answer Scouts on its scouting group, as upstream's node

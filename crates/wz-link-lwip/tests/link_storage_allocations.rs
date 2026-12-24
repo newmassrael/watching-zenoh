@@ -171,6 +171,15 @@ impl Drop for Measurement {
     }
 }
 
+/// Run `f` as a thread that works for no measurement does: what a thread allocates is
+/// attributed by its `OWNER` alone, which is a thread's own.
+fn owned_by_none<R>(f: impl FnOnce() -> R) -> R {
+    let owner = OWNER.with(|owner| owner.replace(None));
+    let out = f();
+    OWNER.with(|own| own.set(owner));
+    out
+}
+
 /// Judge a window against the profile it ran in: nothing at all on the fixed one,
 /// and, on the default one, something (the control: the shape that boxes is seen
 /// to box).
@@ -812,29 +821,23 @@ fn control_a_box_inside_the_window_is_counted() {
     assert!(cost.bytes >= 100);
 }
 
-/// And it counts nothing another thread allocates, which is what lets libtest run
-/// its own threads beside a measurement.
+/// And it counts nothing allocated on behalf of no measurement, which is what every
+/// thread of libtest's own is: the window of this one is open while the allocation is
+/// made. Turned red by `count_one` reading a window without its owner.
 #[test]
-fn control_another_threads_allocation_is_not_counted() {
-    static GO: AtomicBool = AtomicBool::new(false);
+fn control_an_allocation_no_measurement_owns_is_not_counted() {
     let m = Measurement::new();
-    // The thread is started before the window, so spawning it (which allocates on
-    // THIS thread) is not what is measured; it allocates once the window is open.
-    let other = std::thread::spawn(|| {
-        while !GO.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
-        std::hint::black_box(Box::new([0u8; 100]));
-    });
-    let (_, cost) = m.count(|| {
-        GO.store(true, Ordering::SeqCst);
-        other.join().expect("the other thread")
-    });
+    let (_, cost) = m.count(|| owned_by_none(|| std::hint::black_box(Box::new([0u8; 100]))));
     assert_eq!(
         cost,
         Cost {
             allocations: 0,
             bytes: 0
         }
+    );
+    let (_, cost) = m.count(|| std::hint::black_box(Box::new([0u8; 100])));
+    assert_eq!(
+        cost.allocations, 1,
+        "the thread works for its measurement again"
     );
 }

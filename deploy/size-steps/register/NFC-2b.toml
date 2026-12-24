@@ -1,0 +1,17 @@
+title = "a mesh's declared ids and the future interests as declarations in the clients' rows"
+design = "docs/design/node-on-first-client.md"
+section = "10"
+status = "branch"
+branch = "router-decls-e-1224"
+change = "I1305179b20dbe1aec733cee6ebd3c448049e0753"
+families = ["declare", "peers"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-2a"]
+# Step 2 of 4 of the replacement node-on-first-client, its part b, judged with the replacement
+# finished. What it takes back is heap a future interest of a node, 378 bytes to 272 past the 64th
+# (the note, section 10), and no image of the verdict carries a router.
+deletes = [
+  "MeshDeclaredIds' persistent maps of ids, a map a face",
+  "FutureInterestStore's persistent maps of interests and of what each was told",
+]

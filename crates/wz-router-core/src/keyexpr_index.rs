@@ -21,7 +21,7 @@ use core::fmt;
 use core::hash::{BuildHasher, Hash};
 
 use crate::hash::RemoteKeyHasher;
-use crate::key_tree::KeyTree;
+use crate::key_tree::{HeldKey, KeyTree};
 use crate::rows::{Chained, Chains, Place, Rows};
 
 /// An index of members of type `M` by keyexpr. See the module documentation.
@@ -106,9 +106,18 @@ impl<M> KeyexprIndex<M> {
 }
 
 impl<M: Hash + Eq> KeyexprIndex<M> {
-    /// Whether `member` is stored under `keyexpr`: the tests' view of the index.
+    /// Whether `member` is stored under `keyexpr`.
     pub fn contains(&self, keyexpr: &str, member: &M) -> bool {
         self.place_of(keyexpr, member).is_some()
+    }
+
+    /// The keyexprs `member` is stored under, found by asking every keyexpr.
+    pub fn keyexprs_of<'s>(&'s self, member: &'s M) -> impl Iterator<Item = &'s HeldKey> + 's {
+        self.keys
+            .heads()
+            .into_iter()
+            .filter(move |node| self.members_of(*node).any(|held| held == member))
+            .map(|node| self.keys.key(node))
     }
 
     fn hash_of(&self, node: Place, member: &M) -> u32 {
@@ -270,6 +279,39 @@ mod tests {
     /// Drive the index and a plain map of members to keyexprs through the same random inserts and
     /// removals, and after each step require: the same members held, and for random queries every
     /// member the exact matcher accepts among the found ones, each found once.
+    /// Turned red by a listing that gives a keyexpr another member alone stands under, or that
+    /// loses a key under a verbatim chunk, which no wildcard meets.
+    #[test]
+    fn a_member_names_each_keyexpr_it_stands_under() {
+        let mut index: KeyexprIndex<u32> = KeyexprIndex::new(keys());
+        for (keyexpr, member) in [("a/b", 1), ("a/*", 1), ("a/*", 2), ("c", 2), ("@v/x", 1)] {
+            assert!(index.insert(keyexpr, member));
+        }
+        let kept = index.clone();
+        let of = |index: &KeyexprIndex<u32>, member: u32| {
+            index
+                .keyexprs_of(&member)
+                .map(|keyexpr| keyexpr.to_string())
+                .collect::<BTreeSet<_>>()
+        };
+        let named = |keyexprs: &[&str]| keyexprs.iter().map(|k| k.to_string()).collect();
+        assert_eq!(of(&index, 1), named(&["a/b", "a/*", "@v/x"]));
+        assert_eq!(of(&index, 2), named(&["a/*", "c"]));
+        assert_eq!(of(&index, 3), BTreeSet::new());
+        assert!(index.remove("a/*", &1));
+        assert_eq!(of(&index, 1), named(&["a/b", "@v/x"]));
+        assert_eq!(
+            of(&index, 2),
+            named(&["a/*", "c"]),
+            "the other kept its key"
+        );
+        assert_eq!(
+            of(&kept, 1),
+            named(&["a/b", "a/*", "@v/x"]),
+            "so did the copy"
+        );
+    }
+
     #[test]
     fn the_index_finds_every_member_the_full_scan_finds() {
         for seed in 1..=8u64 {

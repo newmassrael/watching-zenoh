@@ -7,9 +7,9 @@
 
 use super::*;
 use wz_capi_port::EngineCallbacks;
-use wz_runtime_coop::faces::{DialNamed, NodeZid};
+use wz_runtime_coop::dial::Begun;
+use wz_runtime_coop::faces::{Dial, DialNamed, NodeZid};
 use wz_runtime_coop::session_drive::InPlace;
-use wz_runtime_coop::stream_link::DialPeer;
 // The work form's engine names these for every build; a read that steps each face where it lies
 // names them here.
 use wz_session_core::link_life::{LinkInput, LinkPhase};
@@ -179,6 +179,23 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     #[cfg(feature = "gossip")]
     fn told_pending(&self) -> bool;
 
+    /// The faces whose links are up of those the session dialled, its own endpoints' and those to
+    /// the nodes its gossip named: the place of each, its id, and whether its peer ends its
+    /// initial declarations (`UpFacts::peer_hat`).
+    #[cfg(feature = "open-plan")]
+    fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_;
+
+    /// Whether every node a peer's open connected to told the session what the open waits for of
+    /// it, and no node its gossip named is still to be reached: of a peer, where the open waits for
+    /// its `declares`, the end of its initial declarations, and of any other node the list its
+    /// gossip sends, as zenoh's open does (`zenoh/src/net/protocol/gossip.rs` @
+    /// `if (!self.wait_declares) || src_whatami != WhatAmI::Peer {` and
+    /// `zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `.terminate_peer_connector_zid(ctx.src_face.zid)`). A session that does not gossip hears no
+    /// list and waits for none.
+    #[cfg(feature = "open-plan")]
+    fn connectors_told(&self, declares: bool) -> bool;
+
     /// When an open that begins to wait for its faces besides the dial role's at `since_us`, on
     /// the session's clock, stops waiting for those it dials to the nodes its gossip names: past
     /// its gossip's window (`GossipAsk::start_window_ms`), as zenoh's open waits for them no longer
@@ -318,6 +335,22 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn let_go_retracted(&mut self);
 }
 
+#[cfg(feature = "open-plan")]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// [`AddedFaces::connectors_told`] of the session, read of its router where it has one: the
+    /// router holds the faces' declarations and the gossip then. No once the session is closed.
+    pub(crate) fn connectors_told(&self, declares: bool) -> bool {
+        #[cfg(feature = "router")]
+        if let Some(told) = self.routed_connectors_told(declares) {
+            return told;
+        }
+        self.live()
+            .is_some_and(|held| held.0.connectors_told(declares))
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     AddedFaces<L, C, Abi> for EngineState<L, C, Abi>
 {
@@ -347,6 +380,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     place.life.phase(),
                     LinkPhase::Idle | LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }
                 )
+        })
+    }
+
+    #[cfg(feature = "open-plan")]
+    fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_ {
+        self.faces
+            .placed()
+            .filter(|(_, place)| place.life.role() != LinkRole::Taken)
+            .filter_map(|(at, place)| {
+                let facts = FaceRec::facts(place)?;
+                Some((at, place.id, facts.peer_hat == Some(true)))
+            })
+    }
+
+    #[cfg(feature = "open-plan")]
+    fn connectors_told(&self, declares: bool) -> bool {
+        #[cfg(feature = "gossip")]
+        let gossip = self.engine.gossip.as_ref();
+        #[cfg(feature = "gossip")]
+        if self.told_pending() || gossip.is_some_and(|gossip| !gossip.rests()) {
+            return false;
+        }
+        self.connectors_up().all(|(at, id, ends)| {
+            if declares && ends {
+                return self.faces.face(at).is_some_and(|place| {
+                    place
+                        .row
+                        .peer
+                        .remote_subscribers()
+                        .initial_declarations_final()
+                });
+            }
+            #[cfg(feature = "gossip")]
+            {
+                gossip.is_none_or(|gossip| gossip.told_by(id))
+            }
+            #[cfg(not(feature = "gossip"))]
+            {
+                let _ = id;
+                true
+            }
         })
     }
 
@@ -395,12 +469,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // SAFETY: the row's place for a link is free (`RowFor::Free`) and lies in the row, which
         // is kept while the session is; the session's lock, held here, lets nothing else write it.
         let mut place = unsafe { InPlace::new(room) };
+        let mut dial = Dial::named(
+            match node {
+                Some(node) => DialNamed::for_node(named.clone(), node),
+                None => DialNamed::apart(named.clone()),
+            },
+            Begun::default(),
+        );
         // The dial is begun here and asked at each step, as the dial role's is: the session is
         // held here, and a connection is not waited for while it is.
-        let begun = self
+        let made = self
             .engine
             .transport
-            .begin_dial(DialPeer::of(named.as_str()), &mut place)?;
+            .begin_dial(&mut dial, named.as_str(), &mut place)?;
         let at = held.at();
         // What its dial's endpoint states of the link's life.
         #[cfg(feature = "link-settings")]
@@ -415,15 +496,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A dial that wakes the session itself is looked at then, not at a dial's pace
         // (`LinkSupervisor::under_way`).
-        let named = match node {
-            Some(node) => DialNamed::for_node(named.clone(), node),
-            None => DialNamed::apart(named.clone()),
-        };
         let answer = self
             .engine
             .transport
             .links
-            .put_begun(&mut self.faces, at, named, begun);
+            .put_begun(&mut self.faces, at, dial, made);
         let now_us = self.now_us();
         if let Some(place) = self.faces.get_mut(at) {
             // The life dials its endpoint at its open, the dial begun above.

@@ -132,7 +132,7 @@ where
             timeouts,
             core: AdminCore::new(
                 host,
-                *host.stack(),
+                host.stack().clone(),
                 factory,
                 timeouts,
                 control,

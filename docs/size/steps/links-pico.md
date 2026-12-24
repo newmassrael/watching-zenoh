@@ -73,8 +73,8 @@ A wz link may owe something after a call, so every side of it carries a state fo
 The images do not use this. They are builds without `reader-never-waits`: a send ends in the call
 that makes it and waits there for its link's room, whoever makes it, under the transmit lock and not
 under the lock the read needs (`docs/design/reader-stops-for-room.md` section 7, `wz_in_place` and
-`wz_one_link` in `crates/wz-capi-coop/build.rs`). They are also builds without `dial-in-flight`. So
-a blocking write adds no wait they do not already make, and the rejection of it in
+`wz_one_link` in `crates/wz-capi-coop/build.rs`). They also waited in a dial's connect when
+this was written. So a blocking write adds no wait they do not already make, and the rejection of it in
 `docs/design/link-tx-ring.md` section 6.4 does not hold for them: it was written of a place the
 reader waits for.
 
@@ -203,7 +203,7 @@ after the socket of `lopen-2` (`links-open-e1-1218`), both built and not landed.
 | 2 nothing owed above the link | `LNK-2` | `stream_link.rs`, `link_body.rs`, `faces.rs`, `engine.rs`, `drive.rs` and `session_actions.rs` of the session core | step 2a |
 | 2b the bodies of the owed write that still stand | `LNK-2b` | `stream_link.rs`, `link_body.rs`, `tx_region.rs` | step 2 |
 | 3 close | `LNK-3` | `stream_link.rs`, `faces.rs` | step 2 |
-| 4 open | `LNK-4` | `dial.rs`, `ip_stack.rs`, `udp_link.rs`, `wz-runtime-posix` `net.rs` and `stream.rs` | the lent view's work in `dial::begin`, `dial_step` and `begin_initiator_for`; the bound of a connect on Windows, which `SO_SNDTIMEO` does not bound |
+| 4 open (withdrawn: `open-engine-driven.md` 4.4) | `LNK-4` | `dial.rs`, `ip_stack.rs`, `udp_link.rs`, `wz-runtime-posix` `net.rs` and `stream.rs` | the lent view's work in `dial::begin`, `dial_step` and `begin_initiator_for`; the bound of a connect on Windows, which `SO_SNDTIMEO` does not bound |
 | 5 receive | `LNK-5` | `stream_link.rs`, `stream_link/datagram.rs` | the step `stay-in-take` of the lent view |
 
 What step 1 leaves, all of it step 2's: the wait stands in the link (`StreamFlow::write_whole`) and not in

@@ -190,7 +190,6 @@ carries-zenoh-session-rules = []
 carries-scouting-ext-read-past = []
 carries-tx-fragment-credit = []
 carries-tx-held-wait = []
-carries-dial-in-flight = []
 carries-dial-address-reader = []
 carries-handshake-sieve = []
 # The pacing of a lost link's dials past its mode's (`link_life::Reconnect`): the wait before the
@@ -1710,6 +1709,11 @@ declare-relay = ["codec-declare", "declare-final", "alloc"]
 # `_z_liveliness_unregister_pending_query`).
 liveliness-token = ["codec-declare", "declare-final", "rx-control"]
 liveliness-subscriber = ["codec-declare", "rx-control"]
+# A liveliness subscriber told of a key and not of each token on it, as zenoh's tables tell a
+# session: the news of a token carries which other links hold its key
+# (`link_restriction::KeyHolders`), and reaches the rows none of them reaches. zenoh-pico's session
+# tells each token, so its images name none.
+liveliness-by-key = ["liveliness-subscriber"]
 # liveliness-get — requester-side snapshot get. The CURRENT Interest +
 # the inbound DeclToken / DeclFinal reply decode are the declaration
 # plane, so the dependency is `codec-declare` (NOT the query / Request
@@ -2437,6 +2441,7 @@ workspace = true
 # Where each feature comes from (docs/design/neutral-basis.md).
 [package.metadata.wz.basis]
 listen-set = "use: A node that listens on several addresses gives one of them a budget of handshakes of its own, so that a burst on one address leaves the others theirs."
+liveliness-by-key = "upstream: zenoh's tables tell a key's end only where no region holds a token on it any longer (`zenoh/src/net/routing/dispatcher/token.rs` @ `hat.remote_tokens_of(ctx.tables, &res)`)"
 replay-cache = "use: A subscriber that arrives late asks each publisher for what it last sent, and takes that and the live samples in one order."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
