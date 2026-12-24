@@ -11940,7 +11940,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         use crate::tx_deadline::PushOutcome;
         // What this sender counts lost where no frame took its message.
         #[cfg(all(feature = "link-loss-count", wz_key_beside))]
-        let messages = 1 + u64::from(pair);
+        let messages = if pair { 2 } else { 1 };
         #[cfg(all(feature = "link-loss-count", not(wz_key_beside)))]
         let messages = 1;
         #[cfg(all(feature = "session-multicast", feature = "alloc"))]
