@@ -3098,7 +3098,7 @@ pub struct Session<
     sites: LockSites,
     wait_before_drop_us: u64,
     /// The pool of the links' receive buffers, which a Push read where its frame lies is found in,
-    /// so a subscriber that keeps its payload takes a share of the buffer ([`RxShares::cell_of`]).
+    /// so a subscriber that keeps its payload takes a share of the buffer ([`RxShares::cell`]).
     /// Written by the open and read with no take of the session's lock. Held only where the session
     /// lends its links the pool: a link whose buffers are its own shares none.
     #[cfg(all(feature = "push", wz_links_lent))]
@@ -8568,13 +8568,10 @@ fn link_peer_of<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCal
 #[cfg(all(feature = "push", wz_links_lent))]
 struct RxShares(wz_session_core::byte_cells::CountedByteCells<crate::arena::LinkCellFlag>);
 
-#[cfg(all(feature = "threads", wz_one_lock, any(wz_pushes_apart, wz_push_runs)))]
-compile_error!("the session's one lock keeps the counts a read off that lock asks (RxShares)");
-
 // SAFETY: compiled where the counts are one task's cells, and stated by the compiler where they are
-// atomic. Threads under one lock ask the pool with that lock held, as they claim of it and let go
-// to it: no form of theirs hands a Push off the lock (the `compile_error` above). A build without
-// `threads` steps its links, which claim and let go, and hands their Pushes on its one thread.
+// atomic. A read asks this for its address alone, and one of cells that are not atomic names no
+// buffer (`CountedByteCells::payload_cell`), so none reaches a count through it: the links, which
+// claim of the pool and let go to it, count under the session's one lock or on its one thread.
 #[cfg(all(
     feature = "push",
     wz_links_lent,
@@ -8591,16 +8588,12 @@ unsafe impl Sync for RxShares {}
 
 #[cfg(all(feature = "push", wz_links_lent))]
 impl RxShares {
-    /// The head of the buffer of the pool that `payload` lies in, for a subscriber that keeps the
-    /// payload to take a share of the buffer rather than copy it: named only while the pool keeps
-    /// another buffer free, so the links can read on while the payload is kept, and `None` for an
-    /// empty payload or one that lies in no buffer of the pool.
-    fn cell_of(&self, payload: &[u8]) -> Option<wz_session_core::byte_cells::PayloadCell> {
-        let Self(pool) = self;
-        if payload.is_empty() || pool.in_use() >= pool.capacity() {
-            return None;
-        }
-        pool.payload_cell(payload.as_ptr())
+    /// The pool, as a payload read in one of its buffers names it to a subscriber: one that keeps
+    /// the payload finds there which buffer it lies in and whether the links have another to read
+    /// into, and takes a share of it or copies (`PayloadCell::head`).
+    #[inline(always)]
+    fn cell(&self) -> Option<wz_session_core::byte_cells::PayloadCell<'_>> {
+        self.0.payload_cell()
     }
 }
 
