@@ -664,6 +664,13 @@ impl<T> ZeroOption<T> {
         self.held = true;
     }
 
+    /// Hold `value`, the value held before let go of where it lay, and lend it.
+    pub fn insert(&mut self, value: T) -> &mut T {
+        self.clear();
+        self.held = true;
+        self.value.write(value)
+    }
+
     /// Hold `value`, answering the value held before.
     pub fn replace(&mut self, value: T) -> Option<T> {
         let before = self.take();
@@ -684,7 +691,10 @@ impl<T> ZeroOption<T> {
 
 impl<T> Drop for ZeroOption<T> {
     fn drop(&mut self) {
-        self.clear();
+        // A value with nothing to give back is left as it lies.
+        if core::mem::needs_drop::<T>() {
+            self.clear();
+        }
     }
 }
 

@@ -8091,10 +8091,11 @@ fn a_held_place_gives_no_leave_to_write_and_an_empty_one_does() {
     assert!(LinkWriter::of(&Lend::<Sent>::Empty).is_some());
 }
 
-/// A row is made in its front (`PeerRow::MADE_BYTES`), which is under a page: its making writes
-/// nothing of the rooms a dial of its link and its link will lie in, which end the row, so a row
-/// no link is placed in takes the page its front lies on and none for its end. Turned red by a part
-/// a row's making writes declared after those rooms, or by a making that writes a room.
+/// A row's first face is made in the row's front (`PeerRow::MADE_BYTES`), which is under a page:
+/// its making writes nothing of what a dial, a link or a refusal of one leaves in the row, which
+/// end it, so a row no link is placed in takes the page its front lies on and none for its end.
+/// Turned red by a part a row's making writes declared after those, or by a making that writes one
+/// of them.
 #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
 #[test]
 fn a_rows_making_writes_its_front_alone() {
@@ -8105,14 +8106,23 @@ fn a_rows_making_writes_its_front_alone() {
         wz_runtime_posix::host::Clock,
         wz_capi_port::PortCallbacks,
     >;
+    // An index of the compiler's, not an assertion: a form that fails it is refused as it is
+    // checked, with the bytes its front comes to.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "read by the compiler alone, whose refusal of the index states the bytes"
+    )]
+    const _: () = [(); 4096 + 1][Row::MADE_BYTES];
     let bytes = size_of::<Row>();
-    let mut place = std::boxed::Box::<MaybeUninit<Row>>::new_uninit();
+    let mut place = std::boxed::Box::<MaybeUninit<Row>>::new_zeroed();
     let at = place.as_mut_ptr().cast::<Row>();
-    // SAFETY: the place is the box's, of a row's bytes and aligned for one; the row made there is
-    // read as bytes alone, those past its front written just before, and never dropped: it holds
-    // no link, and so nothing to give back.
+    // SAFETY: the place is the box's, of a row's bytes, aligned for one and zero to the end of its
+    // front; the row made there is read as bytes alone, those past its front written just before,
+    // and never dropped: it holds no link, and so nothing to give back.
     let past = unsafe {
-        at.cast::<u8>().write_bytes(LEFT, bytes);
+        at.cast::<u8>()
+            .add(Row::MADE_BYTES)
+            .write_bytes(LEFT, bytes - Row::MADE_BYTES);
         Row::init_at(
             NonNull::new_unchecked(at),
             1,
@@ -8133,10 +8143,8 @@ fn a_rows_making_writes_its_front_alone() {
     );
     assert!(
         offset_of!(Row, body) >= Row::MADE_BYTES,
-        "both rooms end the row"
+        "the rooms of a link end the row"
     );
-    let front = Row::MADE_BYTES;
-    assert!(front <= 4096, "a row's front is {front} B");
 }
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
@@ -8235,6 +8243,34 @@ fn print_the_fields_of_a_face_row() {
         let end = parts.get(index + 1).map_or(total, |(_, next)| *next);
         std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
     }
+    let held = [
+        (
+            "read slot",
+            size_of::<
+                RowSlot<
+                    crate::tests::HostLinks,
+                    wz_runtime_posix::host::Clock,
+                    wz_capi_port::PortCallbacks,
+                >,
+            >(),
+        ),
+        ("face row", size_of::<registry::FaceRow>()),
+        #[cfg(feature = "connectivity")]
+        ("link row", size_of::<wz_session_core::face::FaceLinkRow>()),
+        #[cfg(feature = "connectivity")]
+        ("end names", size_of::<wz_session_core::face::EndNames>()),
+        #[cfg(feature = "connectivity")]
+        ("up facts", size_of::<super::UpFacts>()),
+        #[cfg(feature = "told-link-facts")]
+        (
+            "snapshot facts",
+            size_of::<wz_session_core::face::SnapshotFacts>(),
+        ),
+    ];
+    for (name, bytes) in held {
+        std::println!("{name:<24} {bytes:>7} B");
+    }
+    std::println!("a row's front: {} B", Row::MADE_BYTES);
     std::println!(
         "the read half's column: {} B",
         size_of::<
@@ -8324,6 +8360,23 @@ pub(super) fn with_dial_row<
     table
 }
 
+/// Write the locked part of the row at `at` zero, as an arena's rows lie before their first face
+/// (`PeerLocked::write_parts`): an allocation of a row's own is given with any bytes.
+///
+/// # Safety
+/// `at` is the place of a row no face was made in, valid for writes and reached by nothing else.
+#[cfg(all(any(feature = "listen", feature = "group"), wz_on_use))]
+unsafe fn zero_face_place<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    at: NonNull<DirectFace<L, C, Abi>>,
+) {
+    // SAFETY: the caller's contract; the part lies in the row.
+    unsafe { DirectFace::<L, C, Abi>::locked_at(at.as_ptr()).write_bytes(0, 1) };
+}
+
 /// The rows of the table where the session's tables take their memory on use, `rows` of them and
 /// one at least, the dial role's alone made: its face in the row `0`, with a Router of its own
 /// under `policy` where faces hold one, staging its chains as `chains` says. Each other row's face is made at its
@@ -8347,6 +8400,7 @@ pub(super) fn count_face_rows<
     // keeps where it lies until the table is dropped.
     let dial = unsafe {
         table.made(0, |place| {
+            zero_face_place(place);
             DirectFace::<L, C, Abi>::init_at(
                 place,
                 0,
@@ -8381,6 +8435,8 @@ fn make_face_row<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     // dropped; the session's lock lets one make run at a time.
     unsafe {
         rows.store().made(at, |place| {
+            #[cfg(wz_on_use)]
+            zero_face_place(place);
             DirectFace::<L, C, Abi>::init_at(
                 place,
                 at,
@@ -9159,7 +9215,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 && matches!(refused.why, Refusal::Link(link)
                     if link != wz_session_core::transport_refusal::LinkOpenError::GroupPortShared));
         if let Some(place) = state.faces.get_mut(at) {
-            place.up.refusal = Some(why);
+            place.up.refusal.put(why);
             if !retries {
                 place.life.end_retry();
             }
@@ -16678,7 +16734,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     _ => Refused::Endpoint,
                 };
                 if let Some(place) = state.faces.get_mut(face.at()) {
-                    place.up.refusal = Some(refused);
+                    place.up.refusal.put(refused);
                 }
                 LinkInput::HandshakeRefused(why)
             }

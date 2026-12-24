@@ -6172,7 +6172,7 @@ mod tests {
 
         /// Why the last endpoint the face at `at` tried came to no link, as its place keeps it.
         fn refusal(&self, at: usize) -> Option<TransportRefusal> {
-            FacePlaces::face(&self.table, at).and_then(|row| row.up.refusal.clone())
+            FacePlaces::face(&self.table, at).and_then(|row| row.up.refusal.as_ref().cloned())
         }
 
         fn establish(&mut self, at: usize) {

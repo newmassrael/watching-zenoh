@@ -46,6 +46,7 @@
     feature = "declarations-synced-event"
 ))]
 use super::decl_watch::WatchObserver;
+use wz_session_core::bounded::ZeroEmpty;
 #[cfg(all(test, wz_face_spans))]
 use wz_session_core::bounded::{Arena, LendRefused};
 #[cfg(wz_face_spans)]
@@ -854,19 +855,21 @@ pub(crate) struct Told {
     pub(super) untold: wz_session_core::face_plane::Untold<wz_session_core::face::FaceLinkRow>,
     /// What the face's link said beyond its row, from its bring-up until the place's next link's:
     /// what both changes above are told with, as a place holds no arrival beside the departure
-    /// of the face before it.
-    #[cfg(feature = "told-link-facts")]
-    pub(super) said: Option<wz_session_core::face::SnapshotFacts>,
+    /// of the face before it, and what a program that holds the link's row reads back by the place
+    /// it names, while the link stands (`Telling::said_link`).
+    #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
+    pub(super) said: wz_session_core::bounded::ZeroOption<wz_session_core::face::SnapshotFacts>,
     /// The arrival and the departure of one link of a face that stands its watchers are not told
     /// yet: a link that joined the face of another place, held in its own place, or the face's own
     /// link, lost while joined links carry the face. A departure holds the names its row names as
     /// they read when the link went: the place's names may name another link by its telling.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
     pub(super) links: wz_session_core::face_plane::Untold<JoinedLink>,
-    /// The link of this place that joined the face of another, as it joined, with the names its
-    /// row names kept then: what its arrival is told by and its departure goes as.
+    /// The row of the link of this place that joined the face of another, as it joined: what its
+    /// arrival is told by and its departure goes as, with the names the place keeps
+    /// (`FaceUp::names`), which are this link's while it stands.
     #[cfg(all(feature = "connectivity", wz_face_joins))]
-    pub(super) joined: Option<JoinedLink>,
+    pub(super) joined: wz_session_core::bounded::ZeroOption<wz_session_core::face::FaceLinkRow>,
     /// The face went: its place, with its set, is kept for what it still owes, and holds no face
     /// any walk or lookup of the faces reads but the retraction of its lost link's tokens. Only
     /// a face taken besides the dial (`listen`) goes and keeps its place for its tokens.
@@ -877,26 +880,22 @@ pub(crate) struct Told {
     pub(super) departed: bool,
 }
 
-impl Default for Told {
-    /// Nothing told yet of a face that has just come, and the face has not gone.
-    fn default() -> Self {
-        Self {
-            #[cfg(feature = "connectivity")]
-            untold: wz_session_core::face_plane::Untold::new(),
-            #[cfg(feature = "told-link-facts")]
-            said: None,
-            #[cfg(all(feature = "connectivity", wz_face_joins))]
-            links: wz_session_core::face_plane::Untold::new(),
-            #[cfg(all(feature = "connectivity", wz_face_joins))]
-            joined: None,
-            #[cfg(any(
-                feature = "connectivity",
-                all(feature = "liveliness", feature = "listen")
-            ))]
-            departed: false,
-        }
-    }
-}
+// Nothing told yet of a face that has just come, and the face has not gone.
+wz_session_core::zero_empty!(Told {
+    #[cfg(feature = "connectivity")]
+    untold,
+    #[cfg(any(feature = "told-link-facts", feature = "link-accessors"))]
+    said,
+    #[cfg(all(feature = "connectivity", wz_face_joins))]
+    links,
+    #[cfg(all(feature = "connectivity", wz_face_joins))]
+    joined,
+    #[cfg(any(
+        feature = "connectivity",
+        all(feature = "liveliness", feature = "listen")
+    ))]
+    departed,
+});
 
 impl Told {
     /// Whether the face's place holds the departure of its lost link untold to the session's
@@ -968,7 +967,7 @@ pub(super) trait RowParts:
         Life = wz_session_core::link_life::FaceLife,
         Up = wz_session_core::face_table::FaceUp,
         Replay: Default,
-        Facts: Default,
+        Facts: Default + ZeroEmpty,
         Ingress: Default,
         Lost: Default,
     > + FaceGroups
@@ -982,7 +981,7 @@ impl<
                 Life = wz_session_core::link_life::FaceLife,
                 Up = wz_session_core::face_table::FaceUp,
                 Replay: Default,
-                Facts: Default,
+                Facts: Default + ZeroEmpty,
                 Ingress: Default,
                 Lost: Default,
             > + FaceGroups,
@@ -3644,7 +3643,7 @@ pub(super) mod test_faces {
     #[cfg(not(any(feature = "listen", feature = "group")))]
     pub(in crate::engine) fn no_link_rows(places: usize) -> FacePlaceStore<LinklessParts> {
         let mut rows = Vec::with_capacity(places);
-        rows.resize_with(places, MaybeUninit::<PeerRow<LinklessParts>>::uninit);
+        rows.resize_with(places, MaybeUninit::<PeerRow<LinklessParts>>::zeroed);
         let rows: &'static mut [MaybeUninit<PeerRow<LinklessParts>>] = rows.leak();
         // SAFETY: the rows are leaked, so they stay where they are; only the table reaches them.
         unsafe {
@@ -3662,8 +3661,8 @@ pub(super) mod test_faces {
         let rows = OnUseRows::<LinklessParts>::counted(places).expect("the test allocator answers");
         for at in 0..places {
             // SAFETY: every part of a row of `LinklessParts` but its locked part is of no bytes, and the
-            // locked part holds any bytes until a face takes its place.
-            let made = unsafe { rows.made(at, |_| {}) };
+            // locked part lies zero until a face takes its place.
+            let made = unsafe { rows.made(at, |place| place.as_ptr().write_bytes(0, 1)) };
             assert!(made.is_some(), "the test allocator answers");
         }
         OnUsePlaces::keeping(rows)

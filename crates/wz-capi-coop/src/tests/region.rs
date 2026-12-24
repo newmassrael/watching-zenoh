@@ -457,6 +457,68 @@ fn the_applications_rows_lie_last_and_the_open_writes_none_of_them() {
     }
 }
 
+/// An open over memory said zero leaves every row it says it does not write ([`ArenaRun::Kept`])
+/// zero, and writes some byte of the rows ahead of them: the side a part answers
+/// (`ArenaPart::run`) is the side it lies on. A byte written zero again is not seen. Turned red by a
+/// part that answers another side than its first writer's, as a table whose making writes a record
+/// of its own among its rows.
+#[test]
+fn an_open_writes_no_row_that_says_its_first_user_does() {
+    use super::sim::SimIpLinks;
+    use super::CatchAll;
+    use crate::arena::ArenaRun;
+
+    /// The allocator, its blocks zero and said so.
+    struct Zeroed(Counted);
+
+    impl ArenaMemory for Zeroed {
+        fn reserve(&self, layout: core::alloc::Layout) -> Option<core::ptr::NonNull<u8>> {
+            let base = self.0.reserve(layout)?;
+            // SAFETY: the allocator gave `layout.size()` bytes at `base` to this call alone.
+            unsafe { base.as_ptr().write_bytes(0, layout.size()) };
+            Some(base)
+        }
+
+        fn reserves_zeroed(&self) -> bool {
+            true
+        }
+
+        unsafe fn release(&self, base: core::ptr::NonNull<u8>, layout: core::alloc::Layout) {
+            // SAFETY: the caller's contract, handed on.
+            unsafe { self.0.release(base, layout) }
+        }
+    }
+
+    static BLOCK: Zeroed = Zeroed(Counted::new());
+    let sim = Sim::new(0x5eed_9e64);
+    let _router = sim.stand_in(CatchAll::None);
+    let plan = super::arena::plan_over::<SimIpLinks, super::sim::SetClock>(&sim.config())
+        .expect("the client's limits lay an arena out");
+    let _engine = opened_in(&sim, &BLOCK);
+    let head = Arena::span(IpEngine::IMAGE_BYTES).expect("an image in the space");
+    let mut at = BLOCK.0.at.load(Ordering::SeqCst).wrapping_add(head);
+    let mut wrote = [0_usize; 2];
+    let mut strays = Vec::new();
+    for row in plan.rows() {
+        let bytes = row.span().expect("a row of the arena");
+        // SAFETY: the row lies in the block the engine holds, written whole as it was reserved, and
+        // this test's thread, the one that steps the engine, writes none of it meanwhile.
+        let written = unsafe { core::slice::from_raw_parts(at, bytes) }
+            .iter()
+            .filter(|byte| **byte != 0)
+            .count();
+        let kept = row.name.run() == ArenaRun::Kept;
+        wrote[usize::from(kept)] += written;
+        if kept && written != 0 {
+            strays.push((row.name, written));
+        }
+        std::println!("{:?} {:?} {bytes} {written}", row.name, row.name.run());
+        at = at.wrapping_add(bytes);
+    }
+    assert!(wrote[0] > 0, "CONTROL: the open writes the rows ahead");
+    assert_eq!(strays, [], "rows the open wrote");
+}
+
 /// The rows a session reports of its memory are the parts of the block its open took: they add up to
 /// the bytes the memory was asked for, and what no table, key or plan row states of them, the row of
 /// the state, is the image's head (the keys' state lies in it, their blocks at the block's end)

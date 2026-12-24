@@ -43,7 +43,7 @@ use core::cell::Cell;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::{addr_of_mut, NonNull};
 
-use crate::bounded::{Arena, CapacityFull, LendRefused};
+use crate::bounded::{Arena, CapacityFull, LendRefused, ZeroEmpty, ZeroOption};
 use crate::face::{FaceEventKind, FaceRowSink, NumberedRow};
 use crate::face_table::PeerFacts;
 use crate::limits::SessionLimits;
@@ -117,11 +117,15 @@ struct Watchers {
 /// holds what the place's face went as (`T`), which the place no longer holds once another face
 /// takes it; an arrival is of the face the place holds, or, when its departure is untold too, of
 /// the face that departure is of.
-#[derive(Clone, Copy)]
+///
+/// A place that holds nothing untold is all zero bytes.
 pub struct Untold<T> {
     came: bool,
-    went: Option<T>,
+    went: ZeroOption<T>,
 }
+
+// SAFETY: `false` says no arrival is held, and a `ZeroOption` of zero bytes holds no departure.
+unsafe impl<T> ZeroEmpty for Untold<T> {}
 
 /// What a place was last announced as to the watchers ([`Untold::announced`]): the state a
 /// history of the faces reads, which every change told after it is a change of.
@@ -151,7 +155,7 @@ impl<T> Untold<T> {
     pub const fn new() -> Self {
         Self {
             came: false,
-            went: None,
+            went: ZeroOption::NONE,
         }
     }
 
@@ -180,7 +184,7 @@ impl<T> Untold<T> {
     /// untold: a face goes once before its place takes another.
     fn went(&mut self, of: T) {
         debug_assert!(self.went.is_none(), "a place holds one departure untold");
-        self.went = Some(of);
+        self.went.put(of);
     }
 
     /// What the place was last announced as, read from what it holds untold and nothing else: a
@@ -188,7 +192,7 @@ impl<T> Untold<T> {
     /// (its arrival was taken, or it would be untold too); one whose arrival is untold was not
     /// announced standing; one that holds nothing was announced as it stands.
     pub fn announced(&self) -> Announced<'_, T> {
-        match (self.came, &self.went) {
+        match (self.came, self.went.as_ref()) {
             (true, _) => Announced::Absent,
             (false, Some(of)) => Announced::As(of),
             (false, None) => Announced::AsItStands,
@@ -201,7 +205,7 @@ impl<T> Untold<T> {
         T: Clone,
     {
         if core::mem::take(&mut self.came) {
-            return Some(UntoldChange::Came(self.went.clone()));
+            return Some(UntoldChange::Came(self.went.as_ref().cloned()));
         }
         self.went.take().map(UntoldChange::Went)
     }
@@ -936,26 +940,34 @@ impl MemberChanges {
     /// cell `seat` names; a row that keeps none, or one whose departure is untold already, is left
     /// as it is, so a member goes once.
     pub fn went(&self, reports: &impl FaceReports, seat: Seat) {
-        let mut untold = self.untold.get();
-        if self.facts.get().is_none() || untold.owes_departure() {
+        if self.facts.get().is_none() {
             return;
         }
-        reports.went(&mut untold, (), seat);
+        self.with_untold(|untold| {
+            if !untold.owes_departure() {
+                reports.went(untold, (), seat);
+            }
+        });
+    }
+
+    /// What `read` makes of the changes the row holds untold, which it leaves as they are to stay.
+    fn with_untold<X>(&self, read: impl FnOnce(&mut Untold<()>) -> X) -> X {
+        let mut untold = self.untold.take();
+        let answer = read(&mut untold);
         self.untold.set(untold);
+        answer
     }
 
     /// Whether the row holds a change untold.
     pub fn holds_untold(&self) -> bool {
-        !self.untold.get().is_empty()
+        self.with_untold(|untold| !untold.is_empty())
     }
 
     /// Take the first change the row holds untold, with the facts of its member: a member that
     /// went lets the row go once nothing of it is untold.
     pub fn take_first(&self) -> Option<(UntoldChange<()>, PeerFacts)> {
         let facts = self.facts.get()?;
-        let mut untold = self.untold.get();
-        let change = untold.take_first()?;
-        self.untold.set(untold);
+        let change = self.with_untold(Untold::take_first)?;
         if matches!(change, UntoldChange::Went(())) {
             self.facts.set(None);
         }
@@ -966,10 +978,10 @@ impl MemberChanges {
     /// whose arrival is untold is none yet; one that went whose departure alone is untold still
     /// is.
     pub fn announced(&self) -> Option<PeerFacts> {
-        match self.untold.get().announced() {
-            Announced::Absent => None,
-            _ => self.facts.get(),
+        if self.with_untold(|untold| matches!(untold.announced(), Announced::Absent)) {
+            return None;
         }
+        self.facts.get()
     }
 }
 
