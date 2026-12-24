@@ -1238,7 +1238,6 @@
 "C1bb wz-session-core lib :: wz-session-core|src/lib.rs|link::tests::a_ring_record_is_written_past_the_links_headroom_and_handed_over_from_it" = ""
 "C1bb wz-session-core lib :: wz-session-core|src/lib.rs|link::tests::a_serial_link_states_its_devices_name" = ""
 "C1bb wz-session-core lib :: wz-session-core|src/lib.rs|link::tests::a_session_aggregates_links_in_a_multilink_build_and_no_other" = ""
-"C1bb wz-session-core lib :: wz-session-core|src/lib.rs|link::tests::a_transmit_conduit_keeps_a_lock_of_its_own" = ""
 "C1bb wz-session-core lib :: wz-session-core|src/lib.rs|link::tests::each_allocation_mode_reads_back_from_zenohs_spelling_and_nothing_else_does" = ""
 "C1bb wz-session-core lib :: wz-session-core|src/lib.rs|link::tests::each_kind_answers_its_own_row" = ""
 "C1bb wz-session-core lib :: wz-session-core|src/lib.rs|link::tests::every_link_kind_is_listed_in_all_and_maps_to_a_rule_protocol" = ""
