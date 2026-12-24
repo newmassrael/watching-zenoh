@@ -88,8 +88,20 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
         page
     };
 
+    /// The bytes of their page the keys keep whatever the rows outweigh them by: the block of one key
+    /// of the build's longest, so a session's first key takes no page past the one its row lies in.
+    /// Half the page where such a block is longer.
+    const FIRST_KEY: usize = {
+        let half = Self::PAGE >> 1;
+        match wz_session_core::key_arena::block_bytes(wz_session_core::caps::MAX_KEYEXPR_BYTES) {
+            Some(block) if block < half => block,
+            _ => half,
+        }
+    };
+
     /// How far into its page the rows end and the keys start: the page parted as the rows and the
-    /// build's keys part their bytes, so the declarations that fill the one fill the other.
+    /// build's keys part their bytes, so the declarations that fill the one fill the other, and the
+    /// keys left [`Self::FIRST_KEY`] of it at least.
     const MEET: usize = {
         let rows = app_row_bytes::<Abi>() as u64;
         let keys = SessionLimits::BUILD.key_arena_bytes() as u64;
@@ -100,6 +112,8 @@ impl<Abi: EngineCallbacks> AfterArena<Abi> {
             Some(at) => at as usize,
             None => 0,
         };
+        let most = Self::PAGE.saturating_sub(Self::FIRST_KEY);
+        let at = if at < most { at } else { most };
         at & !(ARENA_ALIGN.wrapping_sub(1))
     };
 
@@ -439,6 +453,24 @@ mod tests {
         }
         assert_eq!(After::MEET != 0, ROWS_BESIDE, "the tables have a part");
         const { assert!(After::MEET < After::PAGE, "and the keys have the rest") };
+    }
+
+    /// The first key of a session, as long as the build's longest or as half a page holds, lies whole
+    /// in the page its rows end in, however far the rows outweigh the keys. Turned red by a page parted
+    /// by the two's bytes alone, in a build whose tables take most of them.
+    #[test]
+    fn a_sessions_first_key_lies_in_the_page_its_rows_end_in() {
+        type After = AfterArena<wz_capi_port::PortCallbacks>;
+        if !ROWS_BESIDE {
+            return;
+        }
+        let longest = wz_session_core::caps::MAX_KEYEXPR_BYTES.min(After::PAGE / 4);
+        let block = wz_session_core::key_arena::block_bytes(longest).expect("a key's block");
+        assert!(
+            After::MEET + block <= After::PAGE,
+            "{} bytes of the page are left of the {block} the key takes",
+            After::PAGE - After::MEET
+        );
     }
 
     /// The tables' rows and the session's keys, one against the other in the block, are filled to

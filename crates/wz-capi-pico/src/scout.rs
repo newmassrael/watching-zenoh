@@ -192,6 +192,11 @@ mod window {
         }
 
         fn links(window: Self, clock: &Clock, _place: &mut core::mem::MaybeUninit<()>) {
+            // A test that stands up a scouting group of its own scouts there.
+            #[cfg(test)]
+            if crate::scout_world::stands() {
+                return crate::scout_world::window(clock, window.ask, window.table);
+            }
             host_window(clock, window.ask, window.leaving, window.table);
         }
     }
@@ -804,8 +809,13 @@ pub(crate) fn look_ask(
 ) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
     let locator = scouting_locator(read.locator).ok_or(crate::result::Z_ERR_SCOUT_NO_RESULTS)?;
+    // A test that stands up a scouting group of its own looks there.
+    #[cfg(test)]
+    let port = crate::scout_world::lookup().unwrap_or(LOOKUP);
+    #[cfg(not(test))]
+    let port = LOOKUP;
     Ok(wz_capi_coop::look_up::LookAsk {
-        port: LOOKUP,
+        port,
         scout: ScoutAsk::under(
             scouted_address(&locator),
             read.what,
