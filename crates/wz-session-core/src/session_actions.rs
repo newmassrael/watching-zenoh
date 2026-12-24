@@ -2662,18 +2662,37 @@ pub enum UnsentShared {
     Unshareable,
 }
 
-/// Whose a message is that its link had no room for (`SessionLinkActions::answer_no_room`).
-#[derive(Clone, Copy)]
+/// What a message its link had no room for, and which is not its sender's again, is answered on the
+/// conduit `($reliability, $priority)` of `$route`: a congestion drop, refused as another sender's
+/// lane where that is what it met (`$lane_held`), told as no room where a group's
+/// (`$of_group`), and settled as the expiry of its wait where it is a blocking one. The body of the
+/// send's own arm, written once for it and for a send held back, and not a function: one inlined
+/// there grows the send of every build that holds none back.
 #[cfg(wz_data_send)]
-struct NoRoom {
-    /// Its lane was another sender's, and it is refused as that.
-    #[cfg(feature = "alloc")]
-    lane_held: bool,
-    /// A group's, which closes nothing.
-    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-    of_group: bool,
-    /// Dropped for its class; a blocking one is its wait's expiry.
-    droppable: bool,
+macro_rules! answer_no_room {
+    (
+        $actions:ident, $route:expr, $reliability:expr, $priority:expr, $count:expr,
+        lane_held: $lane_held:expr, of_group: $of_group:expr, droppable: $droppable:expr $(,)?
+    ) => {{
+        #[cfg(feature = "transport-stats")]
+        $actions.count_congestion_drop(&$route, $reliability, $priority, $count.class());
+        #[cfg(feature = "alloc")]
+        if $lane_held {
+            return Err(SendWireError::HeldConduit);
+        }
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+        if $of_group {
+            return Ok(Dispatched::NoRoom);
+        }
+        if !$droppable && $actions.settle_blocking_expiry() == TxExpiry::Kept {
+            return Err($actions.kept_expiry());
+        }
+        // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
+        // above holds no message the session accepted.
+        #[cfg(feature = "link-loss-count")]
+        $actions.count_lost_message(&$route, $reliability, $priority);
+        Ok(Dispatched::Sent)
+    }};
 }
 
 /// How a pass through [`SessionLinkActions::dispatch_network_message_at`] ended, when it did not
@@ -11630,14 +11649,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 let again = again || group == Some(false);
                 #[cfg(not(feature = "alloc"))]
                 let again = false;
-                let refused = NoRoom {
-                    #[cfg(feature = "alloc")]
-                    lane_held: false,
+                return self.answer_held_back(
+                    stage,
+                    message,
+                    priority,
+                    again,
                     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
                     of_group,
                     droppable,
-                };
-                return self.answer_held_back(stage, message, priority, again, refused);
+                );
             }
             open
         };
@@ -12030,14 +12050,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 if group == Some(false) {
                     return Ok(Dispatched::NoRoom);
                 }
-                let refused = NoRoom {
-                    #[cfg(feature = "alloc")]
+                answer_no_room!(
+                    self,
+                    route,
+                    wire_reliability,
+                    priority,
+                    _count,
                     lane_held: held_dropped,
-                    #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-                    of_group,
-                    droppable,
-                };
-                self.answer_no_room(refused, &route, (wire_reliability, priority), _count)
+                    of_group: of_group,
+                    droppable: droppable,
+                )
             }
             // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
             // probe's never is: it waited for nothing, and its cut chain is `Congested` above.
@@ -16850,7 +16872,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         message: &crate::transport_tx::OutboundMessage<'_>,
         priority: Priority,
         again: bool,
-        refused: NoRoom,
+        #[cfg(all(feature = "session-multicast", feature = "alloc"))] of_group: bool,
+        droppable: bool,
     ) -> Result<Dispatched, SendWireError> {
         #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
         let _ = stage;
@@ -16878,46 +16901,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if again {
             return Ok(Dispatched::NoRoom);
         }
-        let reliability = crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
-        self.answer_no_room(
-            refused,
-            &self.route(),
-            (reliability, priority),
+        let _route = self.route();
+        let _reliability = crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
+        answer_no_room!(
+            self,
+            _route,
+            _reliability,
+            priority,
             message.count,
+            lane_held: false,
+            of_group: of_group,
+            droppable: droppable,
         )
-    }
-
-    /// What a message its link had no room for, and which is not its sender's again, is answered on
-    /// the conduit `(reliability, priority)` of `route`: a congestion drop, which a blocking
-    /// message settles as the expiry of its wait.
-    #[cfg(wz_data_send)]
-    #[cfg_attr(feature = "codec-linkstate", cold, inline(never))]
-    #[cfg_attr(not(feature = "codec-linkstate"), inline(always))]
-    fn answer_no_room(
-        &self,
-        refused: NoRoom,
-        _route: &crate::transport_tx::TxRoute<'_, R>,
-        _conduit: (crate::reliability::Reliability, Priority),
-        _count: crate::transport_tx::TxCount,
-    ) -> Result<Dispatched, SendWireError> {
-        #[cfg(feature = "transport-stats")]
-        self.count_congestion_drop(_route, _conduit.0, _conduit.1, _count.class());
-        #[cfg(feature = "alloc")]
-        if refused.lane_held {
-            return Err(SendWireError::HeldConduit);
-        }
-        #[cfg(all(feature = "session-multicast", feature = "alloc"))]
-        if refused.of_group {
-            return Ok(Dispatched::NoRoom);
-        }
-        if !refused.droppable && self.settle_blocking_expiry() == TxExpiry::Kept {
-            return Err(self.kept_expiry());
-        }
-        // Answered as sent and on no wire: lost on the link it was for. A sender told of its drop
-        // holds no message the session accepted.
-        #[cfg(feature = "link-loss-count")]
-        self.count_lost_message(_route, _conduit.0, _conduit.1);
-        Ok(Dispatched::Sent)
     }
 
     /// Whether the message sent now goes on with a chain a send place keeps for its sender
