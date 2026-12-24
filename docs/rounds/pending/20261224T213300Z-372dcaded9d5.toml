@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+An open reads its role and its locators once. The step before it took the session's block ahead of the config by a guess of its kind, and the guess read the connect and listen locators beside the reading that follows it, so both images and instructions paid for two reads; the block taken ahead had an owner of its own beside the count of its image, and the assembly cloned one from the other. The open now reads what it needs once and lends it to the guess and to the reading, which writes the endpoints into its caller's place, and the block taken ahead is the session's image from its taking, held by its count. This is the third step of ST-8j. It pays back most of what the second cost and not all of it: nostd 186, api 544 and pdef 808 are still owed to ST-8. No cell is claimed won, and no stack or instruction count was read on this tip.
+'''
+changes = '''
+- crates/wz-capi-coop/src/image.rs: reserve_block writes the image's count as it takes a block and AheadBlock is a hold of it; Reserved and AheadBlock's own drop are gone
+- crates/wz-capi-coop/src/open_ahead.rs: read_into borrows the block taken ahead in its caller's place and lets it go before it reads apart
+- crates/wz-capi-pico/src/session.rs: OpenConfig holds the listen locator's link; read_open and ahead_of take it and the endpoints lent; OpenReading's dials, listens and listen_rows are gone
+- crates/wz-capi-pico/src/endpoint.rs: checked_view is folded into checked, and its readers follow (config_plan.rs, config_policy.rs, device_requires.rs, link_settings.rs, link_table.rs)
+- deploy/size-steps: the row ST-8j3 and its landing record, ST-8j2's debt; docs/size/steps/open-in-place.md 4.3 and 6
+'''
+verification = '''
+- Sizes against main 0d401aa54e: nostd -1,920, api -656, pdef -608, by scripts/size-verdict.sh, exit 0
+- Frames in the api image: read_open 480 to 208, place_in 720 to 688, place_session 272 to 240, state_input 304 to 320
+- wz-capi-pico tests by name: session 119, open_ahead_tests 3, config 48, endpoint 28, link_ 10; session in a client build 78 and in the listen-set form 130, all passed
+- wz-capi-coop tests by name: image 9 in the default form; region 21 and image 13 in the form of leg 329fc648, all passed
+- clippy with warnings denied exit 0: wz-capi-pico, wz-capi-coop and wz-capi-c in their default forms, the forms 329fc648 and e2fb2680
+- clippy of the form 17010cfa (advanced, tables-on-use) exit 101 on AHEAD_ROWS alone, a red main holds; exit 0 with c11527608ce put on this tip
+- Static gates on the tip exit 0; the entities' verdict is part of fact_owner_gate --check, exit 0
+- Not run: the ship image, the package's stack and instruction runs, the other test legs
+'''
+carry = '''
+- ST-8j2 and ST-8j3 together still cost nostd 186, api 544 and pdef 808, owed by the later steps of ST-8j before ST-8 is judged
+- The open's stack and instructions in the package forms are to be read on this tip
+- Session 1's peak in the multi-threaded form is to be read frame by frame on a main that holds d105a7f3e65
+'''
