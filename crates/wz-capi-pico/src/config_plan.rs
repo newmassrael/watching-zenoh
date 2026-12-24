@@ -341,7 +341,7 @@ mod tests {
         let mut cfg = ConfigState::default();
         assert_eq!(cfg.insert(crate::Z_CONFIG_MODE_KEY, "neither"), Z_OK);
         let mut stated = crate::config_limits::Stated::OPENING;
-        let refused = crate::session::read_open(&cfg, &mut stated)
+        let refused = crate::session::read_open(&cfg, stated.at())
             .err()
             .map(crate::session::OpenRefused::code);
         assert!(refused.is_some(), "CONTROL: the open refuses the mode");

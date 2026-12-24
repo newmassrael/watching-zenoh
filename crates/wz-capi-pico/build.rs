@@ -104,6 +104,31 @@ fn main() {
     if !config_lays_out || pages_in {
         println!("cargo:rustc-cfg=wz_preset_regions");
     }
+    // Whether the door that reports a session's facts tells of its limits (`src/ext_interface.rs`),
+    // which the session's state then keeps the numbers of (`src/session_ext.rs`): the door is one
+    // of the capabilities below, and what it tells is of the session's gets.
+    println!("cargo:rustc-check-cfg=cfg(wz_limits_told)");
+    let facts_door = [
+        "E2E_SENDER",
+        "E2E_RECEIVER",
+        "E2E_SUPERVISION",
+        "INSTANCE_KEY",
+        "MESSAGE_CATALOG",
+        "REPLAY_CACHE",
+        "TRANSFER_ENDPOINT",
+    ]
+    .iter()
+    .any(|feature| std::env::var_os(format!("CARGO_FEATURE_{feature}")).is_some());
+    if facts_door && std::env::var_os("CARGO_FEATURE_QUERY").is_some() {
+        println!("cargo:rustc-cfg=wz_limits_told");
+    }
+    // Whether an open takes its session's block before it reads its config (`src/session.rs`,
+    // `ahead_of`): where the build's memory is the host's pages and the block holds the session's
+    // tables, as the engine's own build asks (`wz-capi-coop`'s `wz_open_ahead`).
+    println!("cargo:rustc-check-cfg=cfg(wz_open_ahead)");
+    if pages_in && std::env::var_os("CARGO_FEATURE_TABLES_ON_USE").is_none() {
+        println!("cargo:rustc-cfg=wz_open_ahead");
+    }
     // Whether the objects of the target are ELF's, which alone have the section the build states
     // its plan in (`src/config_plan/record.rs`); nothing reads the record of any other target's.
     println!("cargo:rustc-check-cfg=cfg(wz_plan_record)");
