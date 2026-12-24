@@ -1250,9 +1250,10 @@ impl Gate for CoverageFloor {
     /// reach is a finding.
     #[cfg(test)]
     fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
-        let text = std::fs::read_to_string(crate::gate::this_repository().join(TABLE))
-            .expect("the committed table");
-        let table = load_table(&text).expect("the committed table reads");
+        let tree = Context::new(crate::gate::this_repository());
+        let text = tree.corpus().and_then(|corpus| corpus.text(TABLE));
+        let table = load_table(text.ok().flatten().expect("the committed table"))
+            .expect("the committed table reads");
         let whole = |path: String| fixture_file(&path, (1, 1), (1, 1), (1, 1));
         let crates = table.crates.iter();
         let files = crates
