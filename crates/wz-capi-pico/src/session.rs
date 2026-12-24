@@ -108,7 +108,7 @@ use wz_session_core::WhatAmI;
 /// Read as bytes, through the locator grammar's byte readers: every separator and prefix is
 /// ASCII, which no other character's UTF-8 encoding holds, so a byte search finds the places a
 /// character search would, and the library carries no character searcher. The open asks it of its
-/// listen locator with the reading it already has ([`ReadEndpoints::of`]); this is the question of a
+/// listen locator with the reading it already has ([`ReadEndpoints::fill`]); this is the question of a
 /// caller with a text alone: a group a row joins, an address of a document's listen list, and a
 /// connect locator where the session joins a group it connects to ([`group_opened`]).
 // Out of line: each question inlined carried the reading of the config span of its own.
@@ -127,6 +127,9 @@ pub(crate) fn is_group_endpoint(endpoint: &str) -> bool {
 /// `udp/` one or a group's: a group that names its interface, a `reth/` one among them where the
 /// build has the raweth transport, a group that names none, or a unicast endpoint; `None` for a
 /// locator of any other scheme.
+// Out of line: it reads the endpoint's config span into a value of its own, which the reading that
+// asks ([`ReadEndpoints::fill`]) would hold room for under each endpoint it judges after.
+#[inline(never)]
 fn listened_link(endpoint: &str, view: &EndpointView<'_>) -> Option<UdpLink> {
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
     if endpoint.starts_with("reth/") {
@@ -198,6 +201,9 @@ impl<'cfg> ReadEndpoints<'cfg> {
     /// passed over, as pico's open marks a locator it could not open for a reason no retry changes
     /// failed and goes on to the next (`vendor/zenoh-pico/src/net/session.c` @
     /// `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
+    // The open reads them where it holds them ([`Self::fill`]): a second reading is the door's that
+    // describes the open.
+    #[cfg(any(test, feature = "device-requires"))]
     pub(crate) fn of(open: &OpenConfig<'cfg>, port_zero: bool) -> Self {
         let mut read = Self::unread();
         read.fill(open, port_zero);
@@ -218,7 +224,7 @@ impl<'cfg> ReadEndpoints<'cfg> {
         }
     }
 
-    /// Read the endpoints of `open` where the caller holds them ([`Self::of`]), which nothing was
+    /// Read the endpoints of `open` where the caller holds them ([`Self::unread`]), which nothing was
     /// read into yet: no frame of this reading holds the rows a second time.
     // Out of line: the open's reading and the door that describes the open ask it.
     #[inline(never)]
@@ -2370,7 +2376,7 @@ fn open_flag(stated: Option<&str>, default: bool) -> Result<bool, ZResult> {
 /// Where the open goes on, what it answers is the code pico's walk keeps of the last connect locator
 /// it passed over, for an open whose transport is dialled ([`walk_answer`]): none where the session
 /// opens on a group or a listener, whose open is answered by that transport. `endpoints`
-/// are the readings of `open`'s locators ([`ReadEndpoints::of`]), which are left with nothing to
+/// are the readings of `open`'s locators ([`ReadEndpoints::fill`]), which are left with nothing to
 /// listen on or to dial beside a group. A config that states more to dial than the region holds
 /// rows for is refused here, as a value of the config the build does not take, before the open
 /// drops one.
