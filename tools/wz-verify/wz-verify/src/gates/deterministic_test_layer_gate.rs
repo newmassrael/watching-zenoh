@@ -27,7 +27,8 @@
 //! items is not read, as a product item never is. A scoped thread is a thread of the test's own,
 //! so the thread source names `thread::scope` too, and so does a runtime that runs a test on
 //! workers or a blocking pool. A cfg's literal is blanked, so `flavor = "multi_thread"` alone is
-//! not read; the `worker_threads` beside it, or the builder's `new_multi_thread`, is.
+//! not read; the `worker_threads =` beside it, or the builder's `new_multi_thread`, is. A field
+//! of that name starts no worker, and an instant built from the epoch reads no clock.
 //!
 //! A module under `#[cfg(any(miri, clippy))]` is no module of the population: no test binary holds
 //! it, and the interpreter that runs it (Miri) orders its threads by a seed and keeps a clock of
@@ -105,7 +106,8 @@ const SOURCES: &[(&str, &[&str])] = &[
         "clock",
         &[
             r"\bInstant::now\b",
-            r"\bSystemTime\b",
+            r"\bSystemTime::now\b",
+            r"\bUNIX_EPOCH.elapsed\b",
             r"\bthread::sleep\b",
             r"\bPosixClock\b",
         ],
@@ -142,7 +144,7 @@ const SOURCES: &[(&str, &[&str])] = &[
             r"\bthread::scope\b",
             r"\bspawn_blocking\b",
             r"\bnew_multi_thread\b",
-            r"\bworker_threads\b",
+            r"\bworker_threads = ",
         ],
     ),
     (
@@ -2805,6 +2807,26 @@ fn needle_cases() -> Vec<Case> {
             "a test that asks its runtime for workers runs on threads of its own",
             of("#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]\nasync fn t() {}\n"),
             Py::strs(&["thread"]),
+        ),
+        (
+            "CONTROL: a field that counts a role's workers starts none",
+            of("fn t() {\n    assert_eq!(read().worker_threads, 2);\n}\n"),
+            Py::strs::<&str>(&[]),
+        ),
+        (
+            "a reading of the system's date is the wall clock",
+            of("fn t() {\n    let _ = std::time::SystemTime::now();\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "the time since the epoch is the wall clock",
+            of("fn t() {\n    let _ = SystemTime::UNIX_EPOCH.elapsed();\n}\n"),
+            Py::strs(&["clock"]),
+        ),
+        (
+            "CONTROL: an instant built from the epoch is no reading of a clock",
+            of("fn t() {\n    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(5);\n}\n"),
+            Py::strs::<&str>(&[]),
         ),
         (
             "CONTROL: a runtime of the test's thread alone is no thread of its own",
