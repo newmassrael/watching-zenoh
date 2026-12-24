@@ -15529,7 +15529,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         debts: owed::Debts,
     ) -> DebtsServed {
         #[cfg(not(any(wz_owes_answers, feature = "interest-answer")))]
-        let _ = (face, &slot, pass, debts);
+        let _ = (face, &slot, debts);
+        #[cfg(not(wz_owes_answers))]
+        let _ = pass;
         #[cfg(wz_owes_answers)]
         let owes = debts.owes() && {
             let _ = face.mark_owed(pass.now_us, self.owed_wait_on(slot));
@@ -15584,8 +15586,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         debts: owed::Debts,
     ) -> DebtsLeft {
         let left = DebtsLeft::NONE;
+        #[cfg(not(wz_owes_answers))]
+        let _ = (face, pass);
         #[cfg(not(any(wz_owes_answers, feature = "interest-answer")))]
-        let _ = (face, read, pass);
+        let _ = read;
         #[cfg(not(any(wz_owes_answers, feature = "interest-answer", not(wz_told_at_once))))]
         let _ = debts;
         #[cfg(wz_owes_answers)]
