@@ -88,6 +88,7 @@ fn a_routers_open_is_held_until_the_sessions_clock_passes_its_window() {
     for delay_ms in [0, WINDOW_MS] {
         let document = format!(
             r#"{{ mode: "router", listen: {{ endpoints: ["tcp/127.0.0.1:7447"] }},
+                  timestamping: {{ enabled: false }},
                   scouting: {{ delay: {delay_ms}, multicast: {{ enabled: false }} }} }}"#
         );
         let plan = OpenPlan::resolve::<CoopBuild>(
