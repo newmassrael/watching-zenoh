@@ -1750,7 +1750,8 @@ pub(crate) unsafe fn get_on_querier(
 }
 
 /// The door of a liveliness snapshot of the tokens alive under the key (`z_liveliness_get`,
-/// `zext_liveliness_get`), asked on the links of `on`, every link for the upstream door: the
+/// `zext_liveliness_get`), asked on the links of `on` and, where it names a node, on that node's link
+/// alone, every link for the upstream door: the
 /// token its options move in is taken first, the closure adopted next, and the snapshot handed to
 /// the engine's one issue of a get ([`issue`]) under the key whole, as a declaration-plane
 /// Interest on the set of links it states. zenoh-pico's liveliness get keeps no deadline at all
@@ -1786,6 +1787,8 @@ pub(crate) unsafe fn snapshot_on_session(
             wz_capi_port::GetOf::Tokens {
                 timeout_ms: saturated_ms(standing_ms),
                 told: wz_session_core::reply_sink::DeadlineTold::Silent,
+                #[cfg(feature = "get-to-peer")]
+                target_peer: asked.target_peer,
             },
         )
     };

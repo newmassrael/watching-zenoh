@@ -2225,10 +2225,10 @@ fn a_limited_liveliness_get_is_refused_by_name() {
                     ..wz_capi_port::GetOrder::plain(
                         "demo/links/**",
                         &WireKey::literal(),
-                        wz_capi_port::GetOf::Tokens {
-                            timeout_ms: 0,
-                            told: wz_session_core::reply_sink::DeadlineTold::Reply,
-                        },
+                        wz_capi_port::GetOf::tokens(
+                            0,
+                            wz_session_core::reply_sink::DeadlineTold::Reply
+                        ),
                     )
                 },
                 None,
