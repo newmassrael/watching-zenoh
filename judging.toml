@@ -1,0 +1,25 @@
+value = "f0f6288960b3f8f690eea456e872fced8e0ea8ea"
+at = 1798115773
+
+[[prefixes]]
+items = [3798, 3799, 3800, 3801, 3802, 3805, 3806, 3807]
+verdict = "fail"
+said = "form:wz-session-mcu.94da8a38, form:wz-session-mcu.eb7424e6, form:wz-tls-mbedtls.1f68a89b: [gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "form:wz-session-mcu.94da8a38"
+state = "fail"
+exit = 1
+tail = ["| |______^ help: consider using `let`: `let crate::network_message::Publication::Push(push) = publication;`", "|", "= help: for further information visit https:index.html#infallible_destructuring_match", "= note: `-D clippy::infallible-destructuring-match` implied by `-D warnings`", "= help: to override `-D warnings` add `#[allow(clippy::infallible_destructuring_match)]`", "error: could not compile `wz-session-core` (lib) due to 1 previous error"]
+
+[[prefixes.units]]
+name = "form:wz-session-mcu.eb7424e6"
+state = "fail"
+exit = 1
+tail = ["| |______^ help: consider using `let`: `let crate::network_message::Publication::Push(push) = publication;`", "|", "= help: for further information visit https:index.html#infallible_destructuring_match", "= note: `-D clippy::infallible-destructuring-match` implied by `-D warnings`", "= help: to override `-D warnings` add `#[allow(clippy::infallible_destructuring_match)]`", "error: could not compile `wz-session-core` (lib) due to 1 previous error"]
+
+[[prefixes.units]]
+name = "form:wz-tls-mbedtls.1f68a89b"
+state = "fail"
+exit = 1
+tail = ["| |______^ help: consider using `let`: `let crate::network_message::Publication::Push(push) = publication;`", "|", "= help: for further information visit https:index.html#infallible_destructuring_match", "= note: `-D clippy::infallible-destructuring-match` implied by `-D warnings`", "= help: to override `-D warnings` add `#[allow(clippy::infallible_destructuring_match)]`", "error: could not compile `wz-session-core` (lib) due to 1 previous error"]
