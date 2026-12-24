@@ -1440,15 +1440,15 @@ mod reactor_searches {
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use wz_host_sync::{model, sleep_ms, Mutex};
+    use wz_host_sync::{model, monotonic_ns, sleep_ms, switch_point, Mutex};
 
     use super::{Reactor, ReactorHold, REACTOR_INTERVAL};
 
     const INTERVAL_MS: u64 = REACTOR_INTERVAL.as_millis() as u64;
 
     /// The thread ticks once an interval while a hold is alive, is joined when the last one goes,
-    /// and a later hold starts it again. Turned red by a release that leaves the thread running,
-    /// or a hold that starts none.
+    /// and a later hold starts it again. Turned red by a release that leaves the thread running or
+    /// does not wake it, or a hold that starts none.
     #[test]
     fn the_reactor_runs_while_held_and_ends_with_its_last_hold() {
         static TICKS: AtomicUsize = AtomicUsize::new(0);
@@ -1467,8 +1467,14 @@ mod reactor_searches {
             assert_eq!(TICKS.load(Ordering::SeqCst), 1, "one interval, one tick");
             drop(first);
             assert!(REACTOR.running(), "one hold is left");
+            let released_at = monotonic_ns();
             drop(second);
             assert!(!REACTOR.running(), "the last hold ends the thread");
+            assert_eq!(
+                monotonic_ns(),
+                released_at,
+                "with no wait for its next tick"
+            );
             sleep_ms(3 * INTERVAL_MS);
             assert_eq!(
                 TICKS.load(Ordering::SeqCst),
@@ -1493,6 +1499,9 @@ mod reactor_searches {
     fn a_release_as_a_tick_falls_due_leaves_no_tick_after_it() {
         static TICKS: AtomicUsize = AtomicUsize::new(0);
         fn tick() {
+            // Where the holder may run between the thread's reading that it is not ended and what
+            // its tick does.
+            switch_point();
             TICKS.fetch_add(1, Ordering::SeqCst);
         }
         static REACTOR: Reactor = Reactor::new(tick);
