@@ -350,8 +350,8 @@ fn remove_via(members: &mut BTreeMap<String, Seen>, mid: &str, via: Via) -> bool
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    use std::time::Instant;
+    use std::sync::Arc;
+    use wz_host_sync::model::{check_with, now_ns, scope, Search};
 
     // Fixed tokens: these tests never mint one, so they cannot collide.
     const FACE_A: Via = Via(1);
@@ -369,7 +369,7 @@ mod tests {
                 GroupEvent::LeaseExpired(mid) => format!("expired {mid}"),
                 GroupEvent::NewLeader(mid) => format!("leader {mid}"),
             };
-            sink_log.lock().unwrap().push(line);
+            sink_log.lock().push(line);
         }))
         .unwrap();
         (agg, log)
@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(agg.size(), 2, "face 2 still sees x");
         agg.apply(FACE_B, GroupEvent::LeaseExpired("x".into()));
         assert_eq!(agg.size(), 1);
-        assert_eq!(*log.lock().unwrap(), ["join x", "expired x"]);
+        assert_eq!(*log.lock(), ["join x", "expired x"]);
     }
 
     /// A face going down takes its members with it, and each one that leaves
@@ -401,7 +401,7 @@ mod tests {
         agg.forget(FACE_A);
         let ids: Vec<String> = agg.view().iter().map(|m| m.id().to_owned()).collect();
         assert_eq!(ids, ["b", "me"]);
-        assert_eq!(*log.lock().unwrap(), ["join a", "join b", "expired a"]);
+        assert_eq!(*log.lock(), ["join a", "join b", "expired a"]);
     }
 
     /// A copy that was forgotten cannot add to the union again: an event its
@@ -412,7 +412,7 @@ mod tests {
         agg.forget(FACE_A);
         agg.apply(FACE_A, GroupEvent::Join(Member::new("late")));
         assert_eq!(agg.size(), 1);
-        assert!(log.lock().unwrap().is_empty());
+        assert!(log.lock().is_empty());
     }
 
     /// A removal for a member the union never held is not delivered: C was
@@ -421,7 +421,7 @@ mod tests {
     fn an_unknown_member_leaving_is_silent() {
         let (agg, log) = agg_with_log();
         agg.apply(FACE_A, GroupEvent::Leave("ghost".into()));
-        assert!(log.lock().unwrap().is_empty());
+        assert!(log.lock().is_empty());
     }
 
     /// The leader is upstream's rule over the union, the local member included.
@@ -459,18 +459,21 @@ mod tests {
     }
 
     /// A waiter is woken by a join on another thread rather than by its
-    /// timeout.
+    /// timeout, under every schedule of the two: the checker's clock moves
+    /// only while every thread sleeps, so a wait its timeout ended would
+    /// return ten seconds later. Turned red by an `apply` that notifies
+    /// nobody.
     #[test]
     fn a_waiter_wakes_on_growth() {
-        let (agg, _log) = agg_with_log();
-        let joiner = Arc::clone(&agg);
-        let t = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(50));
-            joiner.apply(FACE_A, GroupEvent::Join(Member::new("x")));
+        let runs = check_with(Search::default(), || {
+            let agg = GroupAggregate::new("g".into(), Member::new("me"));
+            let start = now_ns();
+            scope(|scope| {
+                scope.spawn(|| agg.apply(FACE_A, GroupEvent::Join(Member::new("x"))));
+                assert!(agg.wait_for_view_size(2, Duration::from_secs(10)));
+            });
+            assert_eq!(now_ns(), start, "the timeout ended the wait");
         });
-        let start = Instant::now();
-        assert!(agg.wait_for_view_size(2, Duration::from_secs(10)));
-        assert!(start.elapsed() < Duration::from_secs(5));
-        t.join().unwrap();
+        assert!(runs > 1, "the search reached one schedule only");
     }
 }

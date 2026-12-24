@@ -12,6 +12,9 @@
 
 use std::sync::Mutex;
 
+// The one wait of a test on the host for an event of the code under test.
+pub mod stall;
+
 // The time of a simulated world, which stands still until the test moves it.
 pub mod still_clock;
 
