@@ -6995,9 +6995,17 @@ mod tests {
                 batch_bytes: 64,
             });
         }));
-        assert_eq!(link.rx.buf.borrow().buffers(), 1, "kept where it was lent");
+        assert_eq!(
+            link.rx.reading.borrow().buf.buffers(),
+            1,
+            "kept where it was lent"
+        );
         assert_eq!(received(&link), Some(b"kept".to_vec()), "lent again");
-        assert_eq!(link.rx.buf.borrow().buffers(), 3, "let go of: the pool");
+        assert_eq!(
+            link.rx.reading.borrow().buf.buffers(),
+            3,
+            "let go of: the pool"
+        );
     }
 
     /// A link whose receive buffer is not its pipeline's keeps it whatever pool it is told of.
