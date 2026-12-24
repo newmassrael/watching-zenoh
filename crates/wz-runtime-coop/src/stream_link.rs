@@ -5457,6 +5457,9 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
 
     // A buffer of a pool goes back where it holds nothing behind the batch; one of the link's own
     // is let go of nowhere. The places of a stream that holds its input are written over again.
+    // Out of line where a buffer may go back: the walk lets go after each of its two takes, and only
+    // of a Query's datagram.
+    #[cfg_attr(feature = "session-unicast-accept", inline(never))]
     pub(crate) fn let_go_lent(&self) {
         #[cfg(feature = "placed-reads")]
         self.let_go_left();
