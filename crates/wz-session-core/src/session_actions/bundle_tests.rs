@@ -11620,11 +11620,11 @@ mod link_stamps {
     ))]
     #[derive(Default)]
     struct QueuedLink {
-        /// The class of each write the session handed the link.
-        written: std::sync::Mutex<alloc::vec::Vec<crate::reliability::Reliability>>,
-        /// How long ago its writer last finished a write, in milliseconds: `None` while it wrote
+        /// The writes the session handed the link: reliable, then best-effort.
+        written: [core::sync::atomic::AtomicUsize; 2],
+        /// How long ago its writer last finished a write, in milliseconds: empty while it wrote
         /// nothing.
-        wrote_ms_ago: std::sync::Mutex<Option<u64>>,
+        wrote_ms_ago: std::sync::OnceLock<u64>,
     }
 
     #[cfg(all(
@@ -11638,7 +11638,8 @@ mod link_stamps {
             _bytes: &[u8],
             reliability: crate::reliability::Reliability,
         ) -> crate::link::LinkSendOutcome {
-            self.written.lock().expect("the writes").push(reliability);
+            let class = matches!(reliability, crate::reliability::Reliability::BestEffort);
+            self.written[usize::from(class)].fetch_add(1, core::sync::atomic::Ordering::SeqCst);
             crate::link::LinkSendOutcome::Sent
         }
 
@@ -11651,7 +11652,7 @@ mod link_stamps {
         }
 
         fn ms_since_wire_write(&self) -> Option<u64> {
-            *self.wrote_ms_ago.lock().expect("the last write")
+            self.wrote_ms_ago.get().copied()
         }
 
         fn carries_apart(&self, class: crate::reliability::Reliability) -> bool {
@@ -11675,6 +11676,7 @@ mod link_stamps {
         use crate::lease::KeepAliveCheckOutcome as K;
         use crate::qos::Priority;
         use crate::reliability::Reliability;
+        use core::sync::atomic::Ordering;
         let link = alloc::sync::Arc::new(QueuedLink::default());
         let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
         let actions =
@@ -11724,7 +11726,7 @@ mod link_stamps {
             Some(interval),
             "both lines fall due together"
         );
-        let written = || core::mem::take(&mut *link.written.lock().expect("the writes"));
+        let written = || link.written.each_ref().map(|n| n.swap(0, Ordering::SeqCst));
         written();
         assert_eq!(
             crate::drive::judge_keepalive(
@@ -11737,7 +11739,7 @@ mod link_stamps {
         );
         assert_eq!(
             written(),
-            [Reliability::Reliable, Reliability::BestEffort],
+            [1, 1],
             "one keepalive on the link and one on its companion"
         );
         actions.link.tx.transmitted.mark();
@@ -11747,7 +11749,7 @@ mod link_stamps {
         );
         assert_eq!(
             written(),
-            [Reliability::BestEffort],
+            [0, 1],
             "a control frame on the link in the tick stands in for its keepalive, not its companion's"
         );
     }
@@ -11791,7 +11793,7 @@ mod link_stamps {
             "CONTROL: nothing written yet"
         );
         now_us.store(1_500_000, Ordering::SeqCst);
-        *link.wrote_ms_ago.lock().expect("the last write") = Some(200);
+        link.wrote_ms_ago.set(200).expect("the link wrote nothing");
         assert_eq!(
             crate::drive::keepalive_wake_deadline(&*actions),
             Some(1_300 + interval),
