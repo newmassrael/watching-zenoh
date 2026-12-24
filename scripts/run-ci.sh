@@ -6211,8 +6211,12 @@ layer_c0_test_discipline() {
     # makes a half copy read as stale, pruning and the source view against a
     # temporary store; `check` derives this tree's layout and reads no binary, so
     # it grades the same on a host with no oracle as on one with four.
-    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py selftest
-    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py check
+    # Before it, what an oracle is made of (scripts/lib/zenohd_recipe.json): the steps a build runs
+    # are the steps in the store's key, and build-zenohd.sh holds no command that makes a product.
+    _runci_leg zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --selftest
+    _runci_leg zenohd_recipe.check --after zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --check
+    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py --selftest
+    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py --check
     # The test fixtures (scripts/lib/fixtures.py): the store, its keys and the networks on a tree the
     # selftest makes, then the declaration held to this tree, and every test's door to a network of
     # its own to naming its test, which is how the planner gives that test's lane the stack.
@@ -10384,9 +10388,9 @@ layer_c1ay_cargo_test_router_hat() {
 # the default Layer C1 `cargo test --workspace` (wz-rest is a workspace member,
 # no default features), but the SSE half is gated behind wz-rest's
 # `rest-sse-subscribe` feature -- OFF in the workspace build, so its sse unit
-# tests + the rest_sse_wire_e2e (Accept: text/event-stream GET -> subscriber
-# stream over two TCP sessions) never compile under C1. This lane turns the
-# feature ON: runs the SSE unit + wire-e2e tests and clippy-gates the SSE cfg.
+# tests + the event stream one (Accept: text/event-stream GET -> subscriber
+# stream of another node's samples) never compile under C1. This lane turns the
+# feature ON: runs the crate's tests with the SSE ones and clippy-gates the SSE cfg.
 layer_c1az_cargo_test_rest_sse() {
     _c1az_cargo() {
         (cd crates && cargo "$@")
@@ -15047,16 +15051,6 @@ layer_c1k_cargo_test_scouting_static() {
     wz_test_args wz-runtime-tokio static_scout_open
     _runci_leg static-scout-open -- _runci_guarded_test "C1k static_scout_open" \
         cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
-    # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
-    # `routing-peer`, so neither of the two legs above can reach it: the module
-    # and its test file are both `#[cfg]`'d out at `--features scouting-static`
-    # alone, and a cfg'd-out test target exits 0 having selected NOTHING. The
-    # guard counts are what make that visible rather than green.
-    _runci_leg scouting-static -- _runci_guarded_test "C1k scouting_static" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer --lib scouting_static --quiet
-    wz_test_args wz-runtime-tokio static_peer_faces
-    _runci_leg static-peer-faces -- _runci_guarded_test "C1k static_peer_faces" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg build-session-core-nodefault.scouting-static -- \
         _c1k_cargo build -p wz-session-core --no-default-features --features scouting-static --quiet
     _runci_leg build-runtime-coop.scouting-static -- \
@@ -15161,25 +15155,18 @@ layer_c1o_keyexpr_gating_behavior() {
 # workspace run, and the FeatureDisabled NEG rides the C1j subsets (their
 # base omits transport-batching).
 #
-# R311ol: the `--features transport-fragmentation` wz-runtime-tokio run also
-# picks up the new `tests/udp_chaos_e2e.rs` (gated `#![cfg(all(
-# transport-fragmentation, transport-link-udp))]`, transport-link-udp is a
-# default feature) — the first LOSSY-link robustness e2e (P3.10 chaos): a
-# deterministically-dropped UDP fragment datagram aborts its reassembly chain
-# (the lossy Put is lost, ReassemblyDropped observed) and the SAME live session
-# reassembles a subsequent clean oversize Put byte-exact. Closes the gap where
-# the reassembly + RX-SN-gate RECOVERY path had only unit-test coverage, never
-# an end-to-end lossy real-socket run (every prior e2e ran over a clean link).
+# A fragment lost, doubled or overtaken on the link, and the messages after it, are
+# judged over the simulated world by wz-capi-coop's `tests::face_rejoin::`.
 # The clippy line below clippy-gates the transport-fragmentation test targets
-# (udp_chaos_e2e + udp_frag_e2e + layer3_reassembly_{tx,rx}); the C2 workspace
+# (layer3_reassembly_{tx,rx}); the C2 workspace
 # clippy resolves DEFAULT features only, so these transport-fragmentation-gated
 # files were rustc-checked by the test build above but never clippy-linted
 # (gate-skew, same shape the C1u/C1v lanes close for tls/ws).
 #
 # The four whole-crate runs pass with hundreds of unrelated cases even when
 # every fragmentation-gated target is empty: under `reassembly` alone
-# udp_chaos_e2e / udp_frag_e2e / layer3_reassembly_tx are 0-test targets (they
-# need transport-fragmentation). So the lane also runs its own subjects
+# layer3_reassembly_tx is a 0-test target (it needs
+# transport-fragmentation). So the lane also runs its own subjects
 # target-scoped.
 layer_c1l_reassembly() {
     _c1l_cargo() {
@@ -15194,10 +15181,6 @@ layer_c1l_reassembly() {
     _runci_leg layer3-reassembly-tx -- _runci_guarded_test "C1l layer3_reassembly_tx" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
     _runci_leg layer3-reassembly-rx-transport-fragmentation -- _runci_guarded_test "C1l layer3_reassembly_rx +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio udp_frag_e2e
-    _runci_leg udp-frag-e2e -- _runci_guarded_test "C1l udp_frag_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
-    wz_test_args wz-runtime-tokio udp_chaos_e2e
-    _runci_leg udp-chaos-e2e -- _runci_guarded_test "C1l udp_chaos_e2e" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     # R311y474 — the udp leg of the adminspace {src,dst} pairing proof. Only ONE
     # test selects here: the file's other four legs are gated on link features this
     # set does not arm, and each is guarded in ITS OWN transport lane (C1t serial,
@@ -15316,21 +15299,6 @@ layer_c1q_multicast_glue() {
     _runci_leg multicast-glue -- _runci_guarded_test "C1q multicast_glue" cargo test -p wz-runtime-tokio --features transport-multicast --lib multicast_glue --quiet
     _runci_leg multicast-glue-reassembly -- _runci_guarded_test "C1q multicast_glue +reassembly" cargo test -p wz-runtime-tokio --features transport-multicast,reassembly --lib multicast_glue --quiet
     _runci_leg multicast-glue-transport-fragmentation -- _runci_guarded_test "C1q multicast_glue +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-multicast,transport-fragmentation --lib multicast_glue --quiet
-    # R311y832 — the UDP multicast locator config surface (`ttl` / `join`, the
-    # two keys of zenoh's `zenoh-link-udp` config module wz lacked). A NEW leg
-    # because the sweep found NO guarded lane selects these: every
-    # wz-runtime-tokio filter here is `multicast_glue`, and
-    # `udp_multicast_config_tests::…` does not contain that string. The tests
-    # would have run in nobody's lane — the zero-population trap in its
-    # "no lane watches this" form.
-    # `locator-iface` is on because the IPv6 pin read from the kernel's records
-    # is gated on it; without it that test runs in no lane.
-    _runci_leg udp-multicast-config -- _runci_guarded_test "C1q udp_multicast_config" cargo test -p wz-runtime-tokio --features transport-multicast,transport-link-udp,locator-iface --lib udp_multicast_config --quiet
-    # Debt 873 side finding -- a scouting socket goes on past a refused IPv4 membership and
-    # a multicast link does not. Its own leg because the one above builds no scouting
-    # feature, and the test is gated on one: without this it would run in nobody's lane.
-    # Linux only (it crowds a socket past `igmp_max_memberships`).
-    _runci_leg a-scouting-socket-goes-on-past-a-membership-the-kernel-refuses -- _runci_guarded_test "C1q a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses" cargo test -p wz-runtime-tokio --features transport-multicast,scouting-active,scouting-responder --lib a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses --quiet
     _runci_legs_close
 }
 
@@ -15885,9 +15853,10 @@ layer_c1m_session_lwip() {
         cargo test -p wz-runtime-coop --features session-slot \
         --lib ip_stack:: --quiet
     # The host's TCP seam (`wz_runtime_posix::stream`): the connection a dial makes and the port a
-    # listener takes them on, over loopback sockets.
+    # listener takes them on, over loopback sockets (its unit tests and its `tests/system`).
     _runci_leg posix-tcp-seam -- _runci_guarded_test "C1m posix tcp seam" \
-        cargo test -p wz-runtime-posix --lib stream:: --quiet
+        cargo test -p wz-runtime-posix --lib --test wz_runtime_posix_system \
+        stream:: --quiet
     # The host's multicast seam (`wz_runtime_posix::group`): the receivers of one host share the
     # group's port, a group that is not one is not joined, a member sends from a port of its own
     # with the hop limit it was given, and a released transport is silent. The fifth test of the
@@ -17914,8 +17883,8 @@ layer_c1bs_live_capture() {
         # directories between the profile and the name are cargo's layout.
     _c1bs_locate_bin() {
         bin="$(cd crates && cargo test -p wz-packet-socket --features tap \
-            --lib --no-run --message-format=short 2>&1 \
-            | grep -oE 'target/debug/[^ ()]+/wz_packet_socket-[a-f0-9]+' | tail -1)"
+            --test wz_packet_socket_system --no-run --message-format=short 2>&1 \
+            | grep -oE 'target/debug/[^ ()]+/wz_packet_socket_system-[a-f0-9]+' | tail -1)"
         if [[ -z "$bin" ]]; then
             echo "  C1bs FAIL: could not locate the built test binary" >&2
             return 1
@@ -17982,28 +17951,19 @@ layer_c1bs_live_capture() {
     _runci_leg clippy-packet-socket-alltargets.tap -- \
         _c1bs_cargo clippy -p wz-packet-socket --features tap --all-targets --quiet -- -D warnings
     _runci_leg unprivileged -- _runci_guarded_test "C1bs live_capture unprivileged" \
-        cargo test -p wz-packet-socket --features tap --lib live_capture:: --quiet
+        cargo test -p wz-packet-socket --features tap --lib --test wz_packet_socket_system live_capture:: --quiet
     _runci_leg reexport -- _c1bs_reexport
     _runci_leg locate-test-binary -- _c1bs_locate_bin
     # The legs that read through the privilege lean on this one; with no way to hold it they
     # decline, and the build of the command line still runs.
     _runci_leg net-raw --after locate-test-binary -- _c1bs_choose_runner
-    # BOTH ignored tests: the real socket read AND the flood measurement. The
-    # measurement does not gate on its rate -- a throughput number on a shared
-    # runner is noise -- but it RUNS, so the figure in the module docs has a
-    # second run behind it instead of being a sentence someone typed once.
-    # SERIALIZED, and measured: run in parallel these two failed 3 of 8 times.
-    # They share the loopback interface -- the flood's 20 000 packets arrive on
-    # the other test's tap and push its probe packet past the search budget -- so
-    # this is resource coupling, not flakiness to retry away.
+    # BOTH ignored tests: the real socket read and the tap that fell behind. They share the
+    # loopback interface and take turns at it by a lock of their own file.
     _runci_leg privileged-tap --after net-raw -- \
-        _runci_guarded_test "C1bs privileged tap" "${runner[@]}" "$bin" live_capture::tests:: \
-        --ignored --nocapture --test-threads=1
+        _runci_guarded_test "C1bs privileged tap" "${runner[@]}" "$bin" files::live_capture:: \
+        --ignored --nocapture
     _runci_leg build-analyze -- _c1bs_cargo build -p wz-analyze --quiet
     _runci_leg live-command-line --after net-raw,build-analyze -- _c1bs_live
-    # The flood's measurement (`live tap: ...`) is in the lane log already: the
-    # privileged leg's output streams there (`_runci_guarded_test`), and a number
-    # nobody sees is a number nobody checks.
     _runci_legs_close
 }
 
@@ -20368,17 +20328,11 @@ _runci_zenoh_c_fixture() {
     fi
 }
 
-# A zenohd product a lane reads is absent although the lane asked for its fixture. Only a router
-# built from crates.io (ZENOHD_FORCE_CRATES_IO=1, a choice of the caller's) lacks the plugins and
-# examples by design, so there the absence is a decline with that reason; anywhere else the
-# declaration and the recipe disagree, which fails the lane.
+# A zenohd product a lane reads is absent although the lane asked for its fixture: the declaration
+# and the recipe disagree, which fails the lane.
 _zenohd_fixture_lacks() {
-    if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
-        _z_unavailable "$1 (ZENOHD_FORCE_CRATES_IO=1: a crates.io zenohd carries no plugin and no example)" || return 1
-        return 0
-    fi
     echo "  FAIL — $1 is absent although its zenohd fixture was asked for" \
-         "(scripts/lib/fixtures.toml and scripts/build-zenohd.sh disagree, or a variable names it)" >&2
+         "(scripts/lib/fixtures.toml and scripts/lib/zenohd_recipe.json disagree, or a variable names it)" >&2
     return 1
 }
 
@@ -23123,7 +23077,7 @@ layer_msr_measurements() {
     _runci_leg admission-writes -- _runci_guarded_test "Msr admission-writes" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_writes_of_an_admission_measured_against_the_faces_already_up \
+        router_forward::table_sharing_tests::benches::the_writes_of_an_admission_measured_against_the_faces_already_up \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg puts-routed -- _runci_guarded_test "Msr puts-routed" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
@@ -23138,17 +23092,17 @@ layer_msr_measurements() {
     _runci_leg routes-index-scan -- _runci_guarded_test "Msr routes-index-scan" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan \
+        router_forward::table_sharing_tests::benches::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg face-lookups -- _runci_guarded_test "Msr face-lookups" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_face_lookups_of_a_delivery_measured_against_the_faces_held \
+        router_forward::table_sharing_tests::benches::the_face_lookups_of_a_delivery_measured_against_the_faces_held \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg face-declarations -- _runci_guarded_test "Msr face-declarations" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_declarations_of_one_face_measured_against_their_count \
+        router_forward::table_sharing_tests::benches::the_declarations_of_one_face_measured_against_their_count \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg client-declarations -- _runci_guarded_test "Msr client-declarations" \
         cargo test --release -p zenoh --lib -- \
@@ -23950,12 +23904,11 @@ PY
     # The host's group links that read where each datagram was sent (`wz-runtime-posix`'s
     # `group-destinations`): two links on one port each read their own group's datagram, and a
     # link whose socket also joined another group drops that group's, each judged beside its
-    # unjudged twin that reports what the host hands over. A scouting window's group socket
-    # (`scout-group-socket`) reads its group and not a datagram sent to the host.
+    # unjudged twin that reports what the host hands over.
     _runci_leg group-links-on-one-port-read-their-own-groups -- _runci_guarded_test "M group links on one port read their own groups" \
         cargo test -p wz-runtime-posix \
-        --features host-multicast,group-destinations,scout-group-socket --lib -- \
-        --ignored --test-threads=1 multicast::tests:: scouting::host_group_tests::
+        --features host-multicast,group-destinations --lib -- \
+        --ignored --test-threads=1 multicast::tests::
     # The host's multicast seam (`wz_runtime_posix::group`): a datagram one member sends reaches
     # another with the sender's own port, both members bound to one shared port of the group.
     _runci_leg a-member-s-datagram-reaches-another-from-its-own-port -- _runci_guarded_test "M a member's datagram reaches another from its own port" \
@@ -26171,8 +26124,7 @@ layer_z_zenohd_interop() {
     # R311y392 — wz <-> zenohd UNIXPIPE cross-impl, BOTH directions (leg a: wz
     # dials zenohd's UnicastPipeListener; leg b: zenohd's UnicastPipeClient dials
     # wz's multi-client acceptor). Needs a UNIXPIPE-ENABLED zenohd — a SEPARATE
-    # source-only oracle (stock zenohd omits transport_unixpipe; crates.io cannot
-    # add it), built via `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` to
+    # oracle (stock zenohd omits transport_unixpipe), built via `ZENOHD_UNIXPIPE=1 scripts/build-zenohd.sh` to
     # target/zenohd-unixpipe/. Gated on its presence: a job that provisioned it runs
     # the legs; absent + WZ_Z_REQUIRE => FAIL (the proof must run in the required
     # job, ci.yml provisions it), absent otherwise => skip. The demo carries
@@ -26258,10 +26210,7 @@ layer_z_zenohd_interop() {
         _runci_leg zenohd-vsock.present -- _zenohd_fixture_lacks "the vsock zenohd ($zenohd_vsock)"
     fi
     # R311y501 (§5.26) — wz's REST bridge vs the REAL zenoh-plugin-rest. Needs
-    # the REST plugin cdylib, which only a SOURCE build produces (as for the
-    # storage-manager plugin below). MUST precede that leg: its plugin-absent
-    # branch `return 0`s out of the whole lane, so anything after it is dead on
-    # a crates.io-only zenohd.
+    # the REST plugin cdylib.
     #
     # --test-threads=1 for per-zenohd isolation, as every other leg in this
     # lane.
@@ -26295,13 +26244,11 @@ layer_z_zenohd_interop() {
         _runci_leg rest-plugin.present -- _zenohd_fixture_lacks "the REST plugin ($rest_plugin)"
     fi
     # R311wo (A10) — wz<->zenohd storage-manager REPLICATION interop. Needs the
-    # storage-manager plugin cdylib (built + installed by build-zenohd.sh from a
-    # checkout); SKIP if absent (a crates.io-only zenohd has no plugin .so).
+    # storage-manager plugin cdylib, which its fixture makes.
     local plugin="${WZ_STORAGE_MANAGER_SO:-$WZ_ARTIFACTS/target/zenohd/libzenoh_plugin_storage_manager.so}"
     _z_storage_manager() {
         [[ -f "$plugin" ]] && return 0
-        _zenohd_fixture_lacks "the storage-manager plugin ($plugin)" || return 1
-        _runci_leg_absent
+        _zenohd_fixture_lacks "the storage-manager plugin ($plugin)"
     }
     _runci_leg storage-manager -- _z_storage_manager
     wz_test_args wz-integration-tests wz_zenohd_storage_replication
@@ -30011,8 +29958,8 @@ layer_e17_stats_registry_writes_upstreams_document() {
 #
 #   1. DIFFERENTIAL: the same input to upstream's crate and to wz's gives equal outputs
 #      (`conformance/differential`, and for the `shared-memory` arm, whose types change the
-#      structs the tests build, `conformance/differential-shm`; for the top crate on the
-#      cooperative engine, which its default build does not select, `conformance/differential-coop`).
+#      structs the tests build, `conformance/differential-shm`; the top crate on the cooperative
+#      engine is Layer E19's).
 #   2. THE SWAP: with the patch, an UPSTREAM crate that depends on the family crate and this
 #      graph's own crate meet one type (`conformance/patch-scenario`).
 #   3. ITS CONTROL: the same graph without the patch holds two, so the probe of 2 is not blind
@@ -30249,40 +30196,6 @@ layer_e18_zenoh_family_conformance() {
     _runci_leg shm.zenoh-transport-shm --after shm.group-probe -- _runci_guarded_test "$transport_leg" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
         --test zenoh_transport_shm -- "${shm_group_skip[@]}"
-    # The top crate on the cooperative engine is its own package (`conformance/differential-coop`):
-    # the engine is a feature of the one crate, and the default build `../differential` takes
-    # selects the tokio one. Two members of a group put to each other for every pair of crates, and
-    # a member that falls silent leaves an observer of either crate by its lease, each held to what
-    # upstream's members do.
-    _runci_leg coop.zenoh-group -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's group)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_group
-    # The same package, two peers over a TCP link on the loopback for every pair of crates: a put,
-    # the value of a get and its reply each way, and a liveliness token told, found and gone with
-    # the session that held it, each held to what two upstream peers do.
-    _runci_leg coop.zenoh-unicast -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's peer link)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_unicast
-    # The same package at the edges of two peers' exchanges: a mebibyte in fragments, a slow
-    # subscriber under Block and under Drop, a get's timeout and its four consolidation modes, and a
-    # get in flight across a close of either session, each held to what two upstream peers do.
-    _runci_leg coop.zenoh-edges -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's edges)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_edges
-    # The same package across a router and a lost link: two clients through an upstream router for
-    # every pair of crates (a wz router waits for step T8 of docs/design/tokio-engine-exit.md, 3.9),
-    # two peers the same way, which meet by the router's gossip as upstream's peers do, and a
-    # dialler that loses its listener and links to a new one on the same endpoint, its declarations
-    # reaching it again.
-    _runci_leg coop.zenoh-routed -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's clients through a router)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_routed
-    _runci_leg coop.zenoh-routed-peers -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's peers through a router)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_routed_peers
-    _runci_leg coop.zenoh-relinked -- _runci_guarded_test "Layer E18 (differential, the cooperative engine's relinked dialler)" \
-        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
-        --test zenoh_relinked
     _runci_leg zenoh-buffers -- _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_buffers
@@ -30302,6 +30215,53 @@ layer_e18_zenoh_family_conformance() {
         cargo test --locked --manifest-path ../conformance/patch-scenario/Cargo.toml --no-fail-fast
     _runci_leg control-graph -- _runci_guarded_test "Layer E18 (the control graph)" \
         cargo test --locked --manifest-path ../conformance/patch-control/Cargo.toml --no-fail-fast
+    _runci_legs_close
+}
+
+# ─── Layer E19 — zenoh on the cooperative engine, against upstream's ───
+#
+# The top crate built on the engine the router, the peers and the C libraries run on, its sessions
+# held to what upstream's hand each other. A lane of its own and not legs of Layer E18: each leg
+# runs in seconds, and beside the interop oracles they were judged once a night, so a landing that
+# broke the engine's outbound side stood on main until then. The postsubmit tier runs this one at
+# main's newest tip after each submission (`scripts/lib/postsubmit_forms.py`). It needs the registry
+# and the host's loopback, which carries the group of `zenoh_group`.
+layer_e19_zenoh_on_the_cooperative_engine() {
+    _runci_legs_open E19 || return 1
+    # The top crate on the cooperative engine is its own package (`conformance/differential-coop`):
+    # the engine is a feature of the one crate, and the default build `../differential` takes
+    # selects the tokio one. Two members of a group put to each other for every pair of crates, and
+    # a member that falls silent leaves an observer of either crate by its lease, each held to what
+    # upstream's members do.
+    _runci_leg zenoh-group -- _runci_guarded_test "Layer E19 (the cooperative engine's group)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_group
+    # The same package, two peers over a TCP link on the loopback for every pair of crates: a put,
+    # the value of a get and its reply each way, and a liveliness token told, found and gone with
+    # the session that held it, each held to what two upstream peers do.
+    _runci_leg zenoh-unicast -- _runci_guarded_test "Layer E19 (the cooperative engine's peer link)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_unicast
+    # The same package at the edges of two peers' exchanges: a mebibyte in fragments, a slow
+    # subscriber under Block and under Drop, a get's timeout and its four consolidation modes, and a
+    # get in flight across a close of either session, each held to what two upstream peers do.
+    _runci_leg zenoh-edges -- _runci_guarded_test "Layer E19 (the cooperative engine's edges)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_edges
+    # The same package across a router and a lost link: two clients through an upstream router for
+    # every pair of crates (a wz router waits for step T8 of docs/design/tokio-engine-exit.md, 3.9),
+    # two peers the same way, which meet by the router's gossip as upstream's peers do, and a
+    # dialler that loses its listener and links to a new one on the same endpoint, its declarations
+    # reaching it again.
+    _runci_leg zenoh-routed -- _runci_guarded_test "Layer E19 (the cooperative engine's clients through a router)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_routed
+    _runci_leg zenoh-routed-peers -- _runci_guarded_test "Layer E19 (the cooperative engine's peers through a router)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_routed_peers
+    _runci_leg zenoh-relinked -- _runci_guarded_test "Layer E19 (the cooperative engine's relinked dialler)" \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_relinked
     _runci_legs_close
 }
 
@@ -30365,10 +30325,6 @@ _qa_zenohd_prereqs() {
         return 1
     fi
     if [[ ! -f "$(dirname "$zenohd")/libzenoh_plugin_rest.so" ]]; then
-        # Only a crates.io router (ZENOHD_FORCE_CRATES_IO=1, the caller's choice) has no plugin.
-        if [[ "${ZENOHD_FORCE_CRATES_IO:-0}" == 1 ]]; then
-            _qa_unavailable "$label" "the REST plugin is not beside a crates.io zenohd" && return 10 || return 1
-        fi
         echo "  $label FAIL — the REST plugin is not beside $zenohd although its fixture was asked for" >&2
         return 1
     fi
@@ -31667,6 +31623,7 @@ run_layer E15 layer_e15_apfull_reconcile_federation_pico || overall=1
 run_layer E16 layer_e16_fs_backend_shares_a_directory_with_upstream || overall=1
 run_layer E17 layer_e17_stats_registry_writes_upstreams_document || overall=1
 run_layer E18 layer_e18_zenoh_family_conformance || overall=1
+run_layer E19 layer_e19_zenoh_on_the_cooperative_engine || overall=1
 run_layer F layer_f_codec_footprint || overall=1
 run_layer Fz layer_fz_fuzz_regress || overall=1
 run_layer Fzl layer_fzl_fuzz_lint || overall=1

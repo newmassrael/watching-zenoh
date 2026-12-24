@@ -132,6 +132,9 @@ BUILD_EVIDENCE = "scripts/lib/build-evidence.sh"
 FIRST_LINES = 16
 TAIL_LINES = 30
 SAY = "preflight:"
+#: How the last line of a failure begins, which names the build's first error: bx carries the last lines of
+#: a unit in its results, and its whole output in a file only when the report cut it.
+FIRST_SAID = f"{SAY} first error: "
 #: What every shape is told of the commit it is built at ("A build of no commit").
 OF_NO_COMMIT = "WZ_SOURCE_COMMIT=release"
 #: How many target directories the shapes run with `--slot` share, and the variable that says another number.
@@ -159,13 +162,18 @@ def error_markers(text: str) -> re.Pattern[str]:
 
 def evidence(output: str, markers: re.Pattern[str]) -> list[str]:
     """What a failed shape prints: its first error lines with their numbers, then its tail, as
-    `wz_build_evidence` prints a failed build."""
+    `wz_build_evidence` prints a failed build, and last the first error with the line that places it."""
     lines = output.splitlines()
     first = [f"{n}:{line}" for n, line in enumerate(lines, 1) if markers.search(line)][:FIRST_LINES]
     out = (["  -- the first error line(s) of the build, with their line numbers --", *first] if first
            else ["  -- no line of the build carries an error marker; the tail follows --"])
     out.append(f"  -- the build's last {TAIL_LINES} line(s) --")
-    return out + lines[-TAIL_LINES:]
+    out += lines[-TAIL_LINES:]
+    at = next((n for n, line in enumerate(lines) if markers.search(line)), None)
+    if at is not None:
+        place = lines[at + 1].strip() if at + 1 < len(lines) and lines[at + 1].strip().startswith("-->") else ""
+        out.append(f"{FIRST_SAID}{lines[at].strip()} {place}".rstrip())
+    return out
 
 
 def bound(root: Path, env: list[str], argv: list[str], host: Callable[[], str]) -> tuple[dict[str, str], list[str]]:
@@ -678,6 +686,11 @@ def selftest() -> int:
     # Red if a failure prints its tail alone, or an error line without its number.
     expect("first error lines, then the tail", shown[1:3] == ["2:error[E0308]: mismatched", "4:   error: aborting"],
            shown)
+    placed = evidence("error[E0308]: mismatched\n   --> a:1:2\nerror: could not compile\n", markers)
+    # Red if the last line, which is all a results line may carry, does not say what failed first and where.
+    expect("the last line is the first error and its place", (placed[-1], shown[-1])
+           == (f"{FIRST_SAID}error[E0308]: mismatched --> a:1:2", f"{FIRST_SAID}error[E0308]: mismatched"), (placed, shown))
+    expect("a failure with no error line says none", evidence("a\nb\n", markers)[-1] == "b")
     expect("a build-evidence file that states no markers is refused",
            isinstance(_refused(lambda: error_markers("nothing\n")), ValueError))
     parsed = parse(["--cwd", "crates", "--env", "A=1", "--", "cargo", "clippy", "-p", "x", "--", "-D", "warnings"])

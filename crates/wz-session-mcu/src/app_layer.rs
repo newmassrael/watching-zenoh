@@ -209,14 +209,6 @@ pub trait SessionEvents {
     fn on_record(&mut self, record: InPlaceRecord<'_, '_>) {
         self.on_event(IterationEvent::InPlace(record));
     }
-
-    /// Whether the layer is handed a Query as what it asks, the view it was read by let go of
-    /// ([`EventSink::takes_asks`](wz_session_core::driver_loop::EventSink::takes_asks)): a layer
-    /// that hands its records to the node's observer and reads no Request itself answers `true`,
-    /// and its queryables are then called under no view. Defaults to `false`.
-    fn takes_asks(&self) -> bool {
-        false
-    }
 }
 
 /// The application layer of one session on the slot profile: each iteration's event
@@ -302,10 +294,6 @@ where
     K::Subscriber: wz_session_core::sink::SampleSink,
     D: BoxedLinkDriver + ?Sized + 'static,
 {
-    fn takes_asks(&self) -> bool {
-        true
-    }
-
     fn on_event(&mut self, event: IterationEvent<'_, '_>) {
         {
             let mut peers = self.handle.peers().borrow_mut();
