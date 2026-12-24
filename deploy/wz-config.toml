@@ -13880,6 +13880,7 @@ axis = "table-memory"
 kconfig = "WZ_TABLE_MEMORY_ON_USE"
 prompt = "At each table's first row and each declaration's key, as the originals allocate"
 features = ["tables-on-use"]
+basis = "upstream: zenoh-pico allocates each object from the heap as it comes to exist (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`)"
 help = '''
 `tables-on-use`: the open writes nothing for a table, and each table takes its rows from the
 allocator at its first row, up to the build's bound of its limit. A full heap refuses the
