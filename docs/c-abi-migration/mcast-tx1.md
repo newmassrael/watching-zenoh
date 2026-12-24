@@ -194,7 +194,7 @@ the forms it can take are a choice this lane cannot make without the measurement
 - one conduit set for both: the group's conduits a `TxConduits<R>` of the group's runtime, the
   JOIN's advertisement read off the conduits as written. One copy and no call added; it changes the
   link's conduits (their locks, windows and sender flags), and where a link's sender takes its
-  conduit's lock (`R::try_with_mutex_mut`, then `R::with_mutex_mut`), the group's stage keeps a
+  conduit's lock (`R::take_mutex_mut`), the group's stage keeps a
   push made while its conduits are held, encoded, and frames it when they are let go
   (`GroupTxStage::push_deferred`). It is the one form that keeps both of S2's conditions, and
   it is a design of the links' transmit lane and this one together, read with
@@ -307,7 +307,7 @@ nothing; on, it holds the refused datagram as above. Either way it is the driver
   for and does not enter twice. So the pico builds, which have no `threads`, never push while
   the conduits are held; the round form does, from the group's own task. On one component that
   push would take the conduit's lock a second time on one task, which no lock kind of the coop
-  runtime allows (`wz-runtime-coop/src/runtime_impl.rs` @ `fn try_with_mutex_mut<T, U>(`:
+  runtime allows (`wz-runtime-coop/src/runtime_impl.rs` @ `fn take_mutex_mut<T, U>(`:
   under a critical section or an owner's lock there is never another holder).
   The group takes the lend-only link's answer and not the heap link's deferral
   (`send_deferral::DeferredSends`, which needs a heap and an owner that defers): there is no
