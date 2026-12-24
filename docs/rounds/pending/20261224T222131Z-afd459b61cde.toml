@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Six test files of the tokio engine that opened host sockets or waited on the engine's loop are dropped, each test after its twin on the new engine, the session core or the posix port went red on a planted defect.
+'''
+changes = '''
+- Dropped from wz-runtime-tokio tests/it: compression_e2e, layer3_reassembly_tx, outbound_dial, session_congestion_close, session_keepalive_tx, transport_stats_e2e, with one leg each of C1ae, C1ak and C1l.
+- Kept in session_loop_turn.rs: the two tests of the tokio loop's own yield, which count events and read no clock.
+- New or strengthened twins: the Init offers' order, two receive bounds for one message, the counters of both ends, the series a link is counted under, a blocking put lost for want of room, the wait ahead of a send, a queued link's silence, and the lease each keepalive divides.
+- removed.toml names the four tests the records of C1ae and C1ak list.
+'''
+verification = '''
+- On 5528e906724, over main 0d401aa54ed: wz-capi-coop 40 passed, wz-session-core 36 and 4 passed, session_loop_turn 2 passed.
+- Defects planted on a branch that never lands (tokio-it-3-mut-1225): each twin went red.
+- Clippy with -D warnings, all targets, rc 0 on the tip: wz-runtime-tokio default and all features; wz-session-core default, all features and the bundle form; wz-capi-coop default, all features and lease-beside-read with open-plan; wz-integration-tests default.
+- Static gates rc 0; fact_owner_gate --entities is refused by the gate as an unknown argument (rc 2). The lanes were not run.
+- Tip e85cda719f10fa805c0d595df95fcfa587604df5, over main d930f3885dd: the two tests of the queued link passed without its two std locks, host_test_rule_gate passed as over_this_repository, clippy rc 0 for wz-session-core in their form.
+'''
+carry = '''
+- The other test files of wz-runtime-tokio tests/it that open host sockets are still to be dropped or moved the same way.
+'''
