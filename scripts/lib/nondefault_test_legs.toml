@@ -1675,6 +1675,7 @@
 "wz-capi-coop:searches:::ef0eca03 model" = ""
 "wz-capi-coop:searches:::ef0eca03 query" = ""
 "wz-capi-coop:searches:::ef0eca03 queryable" = ""
+"wz-capi-coop:searches:::ef0eca03 replay-cache" = ""
 "wz-capi-coop:searches:::ef0eca03 ticker" = ""
 
 # The read task's threads started with what the program stated of them (`task-attributes`):

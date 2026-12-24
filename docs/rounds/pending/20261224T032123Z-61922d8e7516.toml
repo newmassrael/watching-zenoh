@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A declaration told ahead of its turn leaves the peer told every subscriber once and then the Final, whenever in the replay it is told. The tests before fixed one order each. Two now cover the rest: one tells a declaration at each millisecond of the replay, with the session's step before it or after it, and one has the model checker run every schedule of the write beside a turn another thread takes. Only tests change.
+'''
+changes = '''
+- crates/wz-capi-coop/src/tests/declaration_pace.rs: an_entity_told_ahead_at_any_instant_leaves_every_subscriber_told_and_the_final_last, over each instant, each entity, told once or twice, the Final counted in a burst or not
+- crates/wz-capi-coop/src/tests/declaration_pace.rs: searches::a_declaration_told_ahead_beside_a_due_turn_leaves_every_subscriber_told, every schedule of two threads
+- scripts/lib/nondefault_test_legs.toml: the leg of the search
+'''
+verification = '''
+- the tests are 29c7ab91435, over the tip of the replay cache's fix with main 399f0a003b8 merged; every line below was read there
+- cargo test of crates/wz-capi-coop with replay-cache, by the name declaration_pace::, exit 0, 8 passed
+- cargo test of crates/wz-capi-coop in the model form, by the name declaration_pace::searches::, exit 0, 1 passed in 67 seconds; its control saw both orders, the write first and the turn first
+- clippy with warnings denied, all targets, exit 0: crates/wz-capi-coop with all features
+- eighteen static gates and neutral_basis_gate --check: exit 0
+- red proof, the row put ahead undone so the write takes no turn: exit 101, 5 of 9 failed, the search by its control, one order in place of two
+- red proof, the wake armed on a link already up only: exit 101, 4 of 9 failed, the search by the Final never told, at its run 1093
+- not run: the tests of crates/wz-capi-pico, Windows
+- no image is measured, as only tests change
+'''
+carry = '''
+- the search runs one write beside one turn; a write beside a link that is lost and comes back has no search
+'''
