@@ -984,6 +984,16 @@ fn a_survey_asks_an_ipv6_group_by_the_interface_named_by_its_address() {
     assert_eq!(responder.scouts(), 1);
 }
 
+/// An ask socket's loopback is set as the session's policy says and left alone where it says the
+/// system's. Turned red by `On` and `Off` read the other way round, or a socket set where the policy
+/// leaves it.
+#[test]
+fn an_ask_sockets_loopback_is_the_policys() {
+    assert_eq!(loopback_set(MulticastLoopback::On), Some(true));
+    assert_eq!(loopback_set(MulticastLoopback::Off), Some(false));
+    assert_eq!(loopback_set(MulticastLoopback::OsDefault), None);
+}
+
 /// An ask socket takes the hop limit and the loopback a survey states, and a hop limit no
 /// socket can carry is refused, which leaves that socket out of the survey. Turned red by a hop
 /// limit cut to a byte rather than refused.

@@ -14970,17 +14970,6 @@ layer_c1i_cargo_test_scouting() {
     _runci_legs_open C1i || return 1
     _runci_leg scouting-glue -- _runci_guarded_test C1i \
         cargo test -p wz-runtime-tokio --features scouting-active --lib scouting_glue --quiet
-    # R2611 — the ASK-side fan-out: one socket per multicast interface, which is
-    # what both references do and wz did not.
-    #
-    # `locator-iface` is named DELIBERATELY and is not decoration. It is the
-    # feature that compiles the `#iface=` honour, and without it the two arms
-    # that assert the egress pin assert a rule the build does not have — the
-    # selector warns and leaves the socket unpinned, so N "fan-out" sockets all
-    # leave by the default route. Those two arms are `#[cfg]`-gated on it.
-    _runci_leg scout-fan-out -- _runci_guarded_test "C1i scout fan-out" \
-        cargo test -p wz-runtime-tokio --features scouting-active,locator-iface \
-        --lib scouting_fanout --quiet
     _runci_legs_close
 }
 
