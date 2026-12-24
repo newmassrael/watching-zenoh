@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The commit that carries a ledger round is judged by the checks its one file can move: the store's validation is keyed by what the validator reads, and the count of upstream citations leaves a round that is not filed yet to the filing.
+'''
+changes = '''
+- scripts/lib/validate_once.py: the key holds the files under the paths and the exclusions the citation scan is given, every Rust source, every link, submodule and git rule file, the store and the configuration, where it held the whole checkout and the whole index; it holds the ledger rounds the subjects of the last 200 commits name, which the validator reads and the key did not hold
+- the whole checkout is still the key, and the run says why, when the configuration pins another build than the one whose source was read, holds a table or a line that reading does not cover, a variable that lets another build run is set, or a link leads out of the scanned files
+- tools/wz-verify, upstream_citation_anchor_gate: docs/rounds/pending/ is no part of the tree's counts; the filing asks a descriptor's citations by --prose and deletes the file
+- docs/design/land-submit-side.md holds a row for each check of the hook: whether a descriptor is its input, and what it does then; docs/agent-reference.md says how the narrow key is taken back after the pin of the store's tool moves
+'''
+verification = '''
+- a trace of one run of validate-workspace on this tree: about 24,700 files of the tree opened, and none of them outside what the key holds; outside it are directory listings only
+- validate_once.py --selftest passes, with an arm for each kind of change that finds the pass and each that misses it; 19 changes of the module by hand turned it red, two of them only after an arm was added for each
+- wz-verify: 20 tests of change and 38 of upstream_citation_anchor_gate pass, the new one among them, and clippy passes with every target
+- the hooks of a commit of one document took 3.2 seconds at a load of 58, with the pass replayed; the recorded step of a commit of one descriptor was 14.0 seconds at the middle and 52.4 at the ninth tenth of 342
+- not measured before this landing: the same step of land.sh with this hook
+'''
+carry = '''
+- a commit that also carries the test records of main's runs is judged by two checks more, which took 7.5 and 4.2 seconds
+- the check of the import path of scripts/lib took 9.6 seconds of a commit that moves a module there
+'''
