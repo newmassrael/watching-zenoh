@@ -1,4 +1,4 @@
-title = "a kept put with no lock around its copy and no sender named for every put"
+title = "a kept put with no lock around its copy, made once and lent by address"
 design = "docs/design/put-link-choice.md"
 section = "12.6"
 status = "branch"
@@ -7,9 +7,11 @@ change = "Iaae01d9d59e46ea53e0e9f0e6508dc374912175f"
 families = ["publish-tx"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "link-pick-1221"
-# The steps 7c-7 and 7c-8 of the design's 12.6, split from LC-7 where 7c-6 lands, since a step lands
-# once. 7c-7: a sender's name made when a chain is cut, not for every put (one locked
-# read-modify-write). 7c-8: the kept puts read under a sequence word (two, and the lock's 8 B).
+# The step 7c-8 of the design's 12.6, split from LC-7 where 7c-6 lands, since a step lands once: the
+#   kept puts read under a sequence word (two locked operations, and the lock's 8 B), with M, the
+#   put made once as the record the encoder reads. The rest of the design's steps are other rows',
+#   so none is counted here: D and what is left of the one body are LC-9's, W and 7c-7 (the sender's
+#   name) LC-10's.
 # LC-7's finish at 8 B is judged here: puts at least as fast as the compared stack's. Main
 #   6a5fb28f9dd on pc5, 30 runs: rate 0.963 [0.931, 0.984], lost; processor a message 0.920, won.
 # Where the sender stops (docs/size/steps/put-locks.md 8): both sides send a full batch of 145
@@ -32,24 +34,21 @@ owner = "link-pick-1221"
 #   7c-8 -40, as one step with M -15, -23 stores: the one copy of a kept put out of its slot is made
 #      as the record the encoder reads (key, head, how it rides, payload) and its address goes down;
 #      a take's put makes the same record, so the body below is one.
-#   7c-7 -20. The five locked operations of 7c-6, 7c-7 and 7c-8 take 9 stores with them.
-#   W -45, -21 to -28 stores: legs_unheld makes the state of a wait where a face answers no room, and
-#      the kept plan holds what its set of faces is, its first place and word; one body, one walk.
-#   D -30, -26 stores: the message's form held by the kept plan as one word, made by the head a take
-#      uses, so push builds no FrameEmit for it; an outcome but a sent put goes to one cold body.
 #   P-1 -35, -8 stores (estimated): the static buffer's door writes its payload's words itself, one
 #      short body for a payload no deleter owns (change Ie60d690cdad5c482c274c73699676cb1c98f8ea4,
 #      another lane's). take_moved_bytes, 30 Ir, not touched.
 #   N -12, -20 stores, and R -24, -10 stores (both estimated): a head laid in one slice of the layout,
 #      and write_family's frame for a bare put. Another lane's (head.write, write_family).
-#   The sum leaves 188 to 195 stores of 201 at 8 B; without M, N and R about 245, which loses. The
-#      margin is 6 to 13, so each tip writes here its stores, locked operations and cycles on pc5.
+# MEASURED on pc5, medians, a message sent on end at 8 B / 64 B: LC-7 (3fe24a2791c) 320.5 / 325.7
+#   stores and 7.06 / 7.28 locked operations; with this step, N, R and P (8aaf09df93f) 258.3 / 263.0
+#   and 5.06 / 5.28. N and R were read at -44.1 and P at about -10 in runs of their own, so this step
+#   gave about 8 stores of the 23 and more it was counted for, and its two locked operations.
 # LC-7 left the api image 152 B larger (SessionState::look): 7c-8's delta says whether it pays that.
 # Built, 7c-8 with M (fe00ec9b790): HeldPuts reads a kept put under one word on both sides of its
 #   write, with no lock; KeptPut is made once and lent by address; send_push_message is the one body
-#   below a kept put and a take's put. Deleted: prepared_lock, KeptLeg, put_written. Images, stores
-#   and cycles: not measured. Its two locked operations are counted in the code.
-# Not built here: 7c-7, W and D. N and R were built by their own lane. Read with them on pc5
+#   below a kept put and a take's put. Deleted: prepared_lock, KeptLeg, put_written. Images: not
+#   measured.
+# N and R were built by their own lane. Read with them on pc5
 #   (3dd82bc46a8, without LC-7's 7c-6 and 7c-8): 1,350 instructions, 282.5 stores, 9.1 locked
 #   operations a message at 8 B, against 1,335, 198.2 and 6.1. put-locks.md 8.1 has what is left.
 deletes = ["Session::prepared_lock", "send_kept", "a kept put's PushWire and OutboundMessage made again below its copy"]
