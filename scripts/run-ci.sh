@@ -30238,7 +30238,8 @@ layer_e18_zenoh_family_conformance() {
 # main's newest tip after each submission (`scripts/lib/postsubmit_forms.py`). It needs the registry
 # and the host's loopback, which carries the group of `zenoh_group`.
 layer_e19_zenoh_on_the_cooperative_engine() {
-    _runci_legs_open E19 || return 1
+    # Each leg is a part of its own (`runci_plan.LEG_PARTED`).
+    _runci_legs_open E19 "${WZ_E19_PART:-}" "${WZ_E19_PART_LEGS:-}" || return 1
     # The top crate on the cooperative engine is its own package (`conformance/differential-coop`):
     # the engine is a feature of the one crate, and the default build `../differential` takes
     # selects the tokio one. Two members of a group put to each other for every pair of crates, and
