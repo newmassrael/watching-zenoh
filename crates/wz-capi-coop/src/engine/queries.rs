@@ -63,20 +63,10 @@ impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
         let _ = left;
     }
 
-    /// Hold the replies the face sends until [`Self::release_answers`], and say whether this call
-    /// raised the hold.
+    /// Hold the replies the face sends until the end of the turn that raised the hold
+    /// (`Session::answer`), and say whether this call raised it.
     pub(super) fn hold_answers(&self) -> bool {
-        self.answer
-            .sink()
-            .is_some_and(wz_session_core::response_sink::ResponseSink::hold_replies)
-    }
-
-    /// Let go of the hold [`Self::hold_answers`] raised, when `raised`, and send what it held.
-    #[cfg(not(wz_holds_in_call))]
-    pub(super) fn release_answers(&self, raised: bool) {
-        if let Some(sink) = self.answer.sink() {
-            wz_session_core::response_sink::ResponseSink::release_replies(sink, raised);
-        }
+        self.answer.hold_replies()
     }
 
     /// Leave `to`, the Final of the Request the step refused for want of a row, on the reader's
@@ -319,45 +309,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What each reply to the query is built from is in its row since it arrived
         // (`Arriving::arrive_asked`).
         let (rid, qos) = (query.rid(), query.qos());
-        #[cfg(wz_holds_in_call)]
         let generation = from.generation;
         let mut walk = Walk::Query(query, from);
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
         let whole = self.pin_walk(&mut held, &mut walk, &mut calls);
-        // The callbacks' replies wait in the face's open frame for the Final, and the two leave
-        // in one send once it is owed (`query-replies-with-final`). No window is open meanwhile:
-        // what else is sent, on this thread or another, goes at once. In the one-lock form the
-        // face's link is kept by the session's lock alone, so its frame is held and let go of
-        // under that lock, as every send on it is; elsewhere under the read slot the read holds.
+        // The callbacks' replies wait in the face's open frame and leave in one send once the last
+        // of them returned (`query-replies-with-final`). No window is open meanwhile: what else is
+        // sent, on this thread or another, goes at once. In the one-lock form the face's link is
+        // kept by the session's lock alone, so the hold is raised under it; elsewhere under the
+        // read slot the read holds.
         #[cfg(wz_one_lock)]
         let replies = records.hold_answers();
         drop(held);
         #[cfg(not(wz_one_lock))]
         let replies = records.hold_answers();
         self.call_pinned(&mut calls, whole, walk, false);
-        // Where each send ends in its call the held replies leave before the Final is owed, so the
-        // loss of one is read before its query is ended.
-        #[cfg(wz_holds_in_call)]
-        if replies {
+        // The held replies are written on the link, so they leave as every send of an answer does,
+        // under the face's send place, which the read holds none of: another thread's reply may
+        // write the same frame. They leave before the Final is owed: until then the query's row
+        // stands, which names the place, and the loss of a reply is read before its query is ended.
+        if cfg!(feature = "query-replies-with-final") && replies {
             self.answer(generation, rid, super::query::Release::Turn, true);
         }
         // A session closed by a callback sends nothing more. The query's row lies under the plane's
-        // own lock and the Final's send asks the session again, so the session is taken here only
-        // where its lock is what the held replies are let go of under.
-        #[cfg(all(
-            wz_one_lock,
-            feature = "query-replies-with-final",
-            not(wz_holds_in_call)
-        ))]
-        let _held = self.lock_called();
+        // own lock and the Final's send asks the session again.
         if !self.is_closed() {
             records.owe_query_final(rid, qos);
-        }
-        #[cfg(not(wz_holds_in_call))]
-        records.release_answers(replies);
-        #[cfg(all(test, not(wz_holds_in_call)))]
-        if replies {
-            self.takes.held_answers.fetch_add(1, Ordering::Relaxed);
         }
     }
 
