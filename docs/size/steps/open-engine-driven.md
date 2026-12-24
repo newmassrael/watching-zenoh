@@ -255,7 +255,7 @@ takes them. In the multi-threaded form s2's call is 41,780 **M** against 40,616;
 
 **Not won yet by any design named here.** The figures below are of the returning open, the 37,597
 that stay at `d2cae01c119`; the default open is another figure (91,606 on main, 80,767 there and
-77,647 with RL-10w, all **M**) and its handshake is a promise the reference's call does not keep, as
+77,038 with RL-10w, all **M**) and its handshake is a promise the reference's call does not keep, as
 that one returns before it is connected. Both calls open two sessions, and each figure is of both.
 
 | what stays | ours **M** | the reference in the same call **M** |
