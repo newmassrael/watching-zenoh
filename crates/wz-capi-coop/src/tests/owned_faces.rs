@@ -19,7 +19,9 @@ use wz_session_core::policy::{ConcurrentReads, SessionPolicy};
 use wz_session_core::sink::SampleRef;
 
 use super::listen::{put, world_client, world_listener_under, world_listening_on};
-use super::sim::{each_seed, room_again, seat_turns, IpEngine, Sim, TeamSession, SESSION_HOST};
+use super::sim::{
+    each_seed, room_again, seat_turns, wakes_rung, IpEngine, Sim, TeamSession, SESSION_HOST,
+};
 use super::{client_config, config_zid};
 use crate::CoopConfig;
 
@@ -108,7 +110,8 @@ impl Heard {
 /// ended them, no bound of the world's clock spent, and the driver ends then. CONTROL: both faces
 /// were owned, and the close waited for the room. Turned red by a drain made under the session's
 /// lock (`Session::drain_links`), which holds it at the wait; by a driver's turn that reads the
-/// peers out itself (`Session::read_ends`), which spends their links' bound; by a closer that lets
+/// peers out itself (`Session::read_ends`), which spends their links' bound; by a close that wakes no driver
+/// (`Session::tell_driver_of_the_close`); by a closer that lets
 /// go of the links the driver still reads (`Session::let_go_link_by`), which spends it too; and by a
 /// driver's turn that ends beside the close (`Session::driven_close`), which leaves the links held.
 /// Run under each seed of `SEEDS`.
@@ -129,6 +132,9 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
         let _far = world_client(&sim, &endpoint, 4, 0xd4);
         sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
         let engine = Arc::new(Mutex::new(Some(listener.engine_hold())));
+        // The wakes rung as the close returned to the callback, and beside its wait.
+        let (rung, rung_beside) = (Arc::new(AtomicUsize::new(0)), Rc::new(Cell::new(0)));
+        let (rings, rings_beside) = (rung.clone(), rung_beside.clone());
         listener
             .declare_entity_on_wire(
                 KEY,
@@ -140,6 +146,7 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
                         let engine = engine.lock().unwrap().take();
                         if let Some(engine) = engine {
                             SessionDrive::close(&*engine);
+                            rings.store(wakes_rung(), Ordering::SeqCst);
                         }
                     }),
                 ),
@@ -171,6 +178,7 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
                     links: beside.links_held(),
                 }
             }));
+            rings_beside.set(wakes_rung());
             room_again(far_end);
         });
         let before_us = sim.clock().now_us();
@@ -183,6 +191,11 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
                 links: 2
             }),
             "seed {seed:#x}: a driver's turn beside the close's wait for room"
+        );
+        assert_eq!(
+            rung.load(Ordering::SeqCst),
+            rung_beside.get() + 1,
+            "seed {seed:#x}: the driver woken by the close, its callback still running"
         );
         assert_eq!(
             sim.clock().now_us(),

@@ -1781,6 +1781,27 @@ pub(crate) fn beside_a_retry_pause() {
     }
 }
 
+/// How many wakes of the world's sessions are rung and not yet waited on, for a call made where the
+/// test's `Sim` is not reached.
+// Asked by the tests of owned faces alone (`tests::owned_faces`), built where they are.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+pub(super) fn wakes_rung() -> usize {
+    WORLD.with(|world| {
+        world.net.borrow().as_ref().map_or(0, |net| {
+            net.state().wakes.values().filter(|rung| **rung).count()
+        })
+    })
+}
+
 /// Run what was set beside a wait for room withheld (`Sim::beside_withheld_room`), once.
 fn run_beside_withheld_room() {
     let beside = WORLD.with(|world| world.beside.borrow_mut().take());
