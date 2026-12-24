@@ -3752,11 +3752,19 @@ mod tests {
                 false
             }
 
-            fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+            fn recv_waiting_by(
+                &self,
+                _right: wz_runtime_coop::read_right::ReadRight<'_>,
+                _buf: &mut [u8],
+            ) -> Result<Option<Received>, PosixNetError> {
                 Ok(None)
             }
 
-            fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+            fn try_recv_by(
+                &self,
+                _right: wz_runtime_coop::read_right::ReadRight<'_>,
+                _buf: &mut [u8],
+            ) -> Result<Option<Received>, PosixNetError> {
                 Ok(None)
             }
         }
