@@ -2853,9 +2853,8 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
 
-# A peer's Interests in the send-lock form (`wz_send_lock`): the answer to one and the program's
-# puts beside it write one conduit, which the face's send place alone guards. No other leg answers
-# a link's Interest in a build with threads and without each face's own send place.
+# A peer's Interests in the send-lock form (`wz_send_lock`). No other leg answers a link's
+# Interest in a build with threads and without each face's own send place.
 "wz-capi-coop:tests::link_interest:::38295bd1" = "wz-capi-coop|hook|tests::link_interest::|"
 "wz-capi-coop:tests::link_interest:::38295bd1 -default" = ""
 "wz-capi-coop:tests::link_interest:::38295bd1 interest-answer" = ""
@@ -3234,6 +3233,27 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde queryable" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
+
+# What a peer sends while the answer to its Interest waits for the face's place, which another send
+# holds, in the build of the dial role's face alone and in the send-lock form. The leg of the wide
+# build runs them where each face keeps a send place of its own.
+"wz-capi-coop:tests::owed_interests:::1045350d" = "wz-capi-coop|hook|tests::owed_interests::|"
+"wz-capi-coop:tests::owed_interests:::1045350d -default" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d interest-answer" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d push" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d query" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d queryable" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d std" = ""
+"wz-capi-coop:tests::owed_interests:::1045350d threads" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1" = "wz-capi-coop|hook|tests::owed_interests::|"
+"wz-capi-coop:tests::owed_interests:::38295bd1 -default" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 interest-answer" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 listen" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 push" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 query" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 queryable" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 std" = ""
+"wz-capi-coop:tests::owed_interests:::38295bd1 threads" = ""
 
 # What the seat of a read team leaves to the pool's owners, and what each end of an owned face
 # makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
