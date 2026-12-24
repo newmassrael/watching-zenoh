@@ -6502,10 +6502,7 @@ unsafe fn place_session(
                     #[cfg(feature = "admin-space")]
                     transport: crate::admin_space::TransportEnd::of(
                         reading.group,
-                        #[cfg(not(feature = "listen-set"))]
                         reading.listens.first().map(RowText::written),
-                        #[cfg(feature = "listen-set")]
-                        listens.first().copied(),
                     ),
                 },
                 #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
