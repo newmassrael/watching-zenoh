@@ -1,0 +1,29 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The router core's tests stood on real threads and saw whichever order the host gave them. Nine of its ten modules that reached the host reach nothing of it now: what threads do to each other is asked of every schedule of them within the checker's bound, a clock stands until its test moves it, and keys are fixed. For that the router's lock family on a host is wz-host-sync's and no longer parking_lot's, with a read a thread may take again while a writer waits, so the locks a program runs are the ones the checker searches. One module still reaches the clock and threads, for three measurements of what threads cost each other; the rule has no place for those yet.
+'''
+changes = '''
+- crates/wz-host-sync/src/in_place.rs, RwLock: a read a thread that reads may take again beside a waiting writer
+- crates/wz-router-core/src/host_router.rs: the host's lock family stands on wz-host-sync, and parking_lot is no dependency
+- crates/wz-router-core/src/router_forward/tables_cell.rs: a grace period yields and sleeps through wz-host-sync
+- crates/wz-router-core/src/router_forward/schedule_tests.rs and crates/wz-router-core/src/host_router/schedule_tests.rs: what threads do to each other, under every schedule
+- crates/wz-router-core/src/router_forward, the tests of the table's sharing, the face watches and the egress: under the checker as well
+- crates/wz-router-core/src/router_forward/table_heap_tests.rs: a withdrawn declaration is judged by the heap it leaves and by no time
+- crates/wz-router-core/src/routing_spans.rs, tests: in the test's own process, beside a second dispatcher
+- crates/wz-router-core/src/router_forward/table_sharing_tests/benches/mod.rs: four measurements of one thread; scripts/run-ci.sh and deploy/test-sets/removed.toml name them
+'''
+verification = '''
+- at 087885e9af6, which has main at a3c5f5a8c1c in it: wz-router-core with the features of its widest leg, the tests under router_forward, 609 passed and 7 measurements ignored; clippy with warnings denied, all targets, in that form and by default: exit 0
+- before 087885e9af6 one of those tests failed at the merge: two routers that must differ in their keys were made by a helper this change gave fixed keys; the test draws them now
+- the static and the ported gates at 087885e9af6: exit 0; the entity holders' verdict exits 1 and names no type of this change; the landing's preflight: ok
+- at 264d0de6a73, which has main at fa6266b094f in it: wz-router-core, the changed modules, 143 passed and 7 measurements ignored; the lock files of the workspace and of three conformance trees are current
+- at 032fbf7c012, before the last two merges: the same modules in the feature form of Layer C1ay, 121 passed; wz-host-sync's locks under the checker, 14 passed
+- clippy with warnings denied, all targets, at 032fbf7c012: wz-host-sync by default and with its checker, wz-router-core by default, with its spans alone and with the router: exit 0; a check of wz-capi-coop with the router: exit 0
+- defects put in for the tests that moved to the checker, for the heap test and for the spans: each was caught by the test that names it
+- the defects were put in over earlier commits of this branch, before the last merges
+- the four judged images at 032fbf7c012 against 377c806f10f: flash and RAM +0 each
+- not run: the measurements, the whole library tests, the size verdict after the merges past 032fbf7c012
+'''
+carry = '''
+- Three measurements of the threads' contention keep one module of the router core reaching the host, until benches may run threads.
+'''
