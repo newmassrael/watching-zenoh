@@ -7275,6 +7275,36 @@ mod tests {
         assert_eq!(over.gives_up_dial(), Some(0), "the last address's time");
     }
 
+    /// The ask a dial's beginning makes counts no address's time: the life counts it from that
+    /// ask's report, and what its row says before is another dial's. Turned red by a first ask that
+    /// reads the row's deadline (`LinkSupervisor::dial`), which would pass over an address just
+    /// begun.
+    #[test]
+    fn a_dial_just_begun_is_not_late_by_the_time_of_the_one_before() {
+        let (v6, v4) = loopbacks();
+        let hosts = Hosts::new(&[(v6, Says::UnderWay), (v4, Says::UnderWay)]);
+        let face = TestFace {
+            id: 100,
+            link: Link::Idle,
+            life: life_in(&[LinkInput::Open]),
+        };
+        let mut faces: Supervised<Hosts, TestFace> =
+            Supervised::new(hosts, face, 1, 2).expect("the heap holds two waits");
+        faces.texts = texts_of(NAMED);
+        let life = faces.face_mut(0).expect("the dial role's face").test_life();
+        life.input(LinkInput::DialPending, 0);
+        life.hold_dial_until(0);
+        assert_eq!(life.dial_deadline(), Some(0), "CONTROL: the time is over");
+        assert_eq!(faces.dial(0), LinkInput::DialPending);
+        assert_eq!(*faces.links.links().dialled.borrow(), vec![v6]);
+        assert_eq!(faces.read_face(&(), 0, 0).input, LinkInput::Tick);
+        assert_eq!(
+            *faces.links.links().dialled.borrow(),
+            vec![v6, v4],
+            "a read of the face counts it"
+        );
+    }
+
     /// Every address of a host is begun as an address of the endpoint dialled, the one a refusal
     /// under way passes to as the first, so a secure channel checks each by the name written and
     /// makes it of that endpoint's material: the endpoint is read from the session's row the dial

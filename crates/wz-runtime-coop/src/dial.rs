@@ -332,7 +332,7 @@ mod tests {
     use std::vec::Vec;
 
     use super::{begin_planned, Begun, LinkPlan, HOST_ADDRESSES};
-    use crate::session_drive::{LinkProto, Locator};
+    use crate::session_drive::{begin_in_place, KeepDial, LinkProto, Locator};
     use wz_session_core::transport_refusal::DialRefused;
     use wz_session_core::transport_refusal::LinkOpenError;
     use wz_session_core::transport_refusal::Refusal;
@@ -454,6 +454,28 @@ mod tests {
         let (begun, asked) = dialled(&plan, &[], 0, &[Ok(())]);
         assert_eq!(begun.err(), Some(Refusal::Link(LinkOpenError::Refused)));
         assert!(asked.begun.borrow().is_empty());
+    }
+
+    /// A dial begun over a refused one takes its place: the next one under way there, none where
+    /// the link was made in the call, and the refused one as it was where the begin is refused.
+    /// Turned red by a refused dial left beside a link made at once, which would be asked for a
+    /// second one, or by a place emptied before the begin answered.
+    #[test]
+    fn a_dial_begun_in_place_of_a_refused_one_leaves_what_the_begin_answered() {
+        for (said, begun, left) in [
+            (Some(2), Ok(()), Some(2)),
+            (None, Ok(()), None),
+            (None, Err(LinkOpenError::Exhausted), Some(1)),
+        ] {
+            let mut dial = Some(1);
+            let answer = begin_in_place(&mut dial, |room| {
+                if let Some(next) = said {
+                    room.keep(next);
+                }
+                begun
+            });
+            assert_eq!((answer, dial), (begun, left));
+        }
     }
 
     /// The resolver's addresses past the room are not kept. Turned red by a count past the room,
