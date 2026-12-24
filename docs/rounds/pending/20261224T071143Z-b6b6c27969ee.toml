@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Layers Irg, Irs and Ird had judged nothing since the day the measurements were given a pinned C compiler, because the hosted job holds none and the pair of counts was refused with every other mode. A pair is built and counted in one run by one compiler, and no figure of it stands beside another machine's, so it now takes the pinned compiler where there is one and the machine's own where there is none. Every other mode is refused as before.
+'''
+changes = '''
+- scripts/pico-compare.sh: opcount-pair falls back to the machine's C compiler and says which; record.txt names it as before.
+- docs/pico-perf-matrix.md, docs/design/pinned-host-cc.md: the exception and its reason.
+'''
+verification = '''
+- shellcheck -S error on scripts/pico-compare.sh: rc 0. The static gates: rc 0.
+- Not run: a pair on a machine without the pinned compiler.
+'''
+carry = '''
+- The job's 60 minutes were never measured with a pair that ran.
+'''
