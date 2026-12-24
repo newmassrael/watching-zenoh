@@ -33,6 +33,8 @@
 "C1ax :: wz-runtime-tokio|tests/it/main.rs|files::namespace_e2e::pubsub_same_namespace_delivers" = "its twin over the cooperative engine proves it"
 "C1ax :: wz-runtime-tokio|tests/it/main.rs|files::namespace_e2e::pubsub_unnamespaced_peer_cannot_reach_namespaced_subscriber" = "its twin over the cooperative engine proves it"
 "C1ax :: wz-runtime-tokio|tests/it/main.rs|files::namespace_query_e2e::query_reply_round_trips_under_shared_namespace" = "its twin over the cooperative engine proves it"
+"C1az :: wz-rest|tests/rest_bridge_wire_e2e.rs|rest_bridge_put_get_delete_traverse_the_wire" = "a connection is judged in the simulated world, in tests of the same crate"
+"C1az :: wz-rest|tests/rest_sse_wire_e2e.rs|rest_sse_streams_a_remote_publish_as_an_event" = "an event stream is judged in the simulated world, in tests of the same crate"
 "C1bb :: wz-runtime-tokio|tests/it/main.rs|files::init_multilink_reject::a_readable_multilink_key_is_answered" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1bb :: wz-runtime-tokio|tests/it/main.rs|files::init_multilink_reject::an_unreadable_multilink_key_closes_generic_on_the_wire" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1bb :: wz-runtime-tokio|tests/it/main.rs|files::init_qos_link_reject::a_readable_qos_link_is_answered" = "runs over the session core alone, in wz-session-core files::handshake"
