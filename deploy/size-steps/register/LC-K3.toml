@@ -11,5 +11,6 @@ owner = "rx-session-1223"
 # under 57,547, 11 a put. Then on sixteen bare puts in one thread, 21,018 to be at or under 20,358, 42 a put.
 # The closure lend called back is 23 of each, and what its two sides wrote out for each other is among
 # put_own's 33 and publish_kept's 150, which are not told apart by line. Not measured yet.
+# Images against cc7750c27f8, each read against one main: nostd, pdef and api 0, ship -16, RAM 0.
 deletes = ["KeptPut::lend, and the closure each send of a kept put was handed to it as"]
 after = ["LC-K2"]
