@@ -363,8 +363,8 @@ such turn takes lie between those it takes. Were the four as full as `turn_marke
 **E**. The arms in `receive` are a handshake read through the buffer, a unit too long, the framing's end and its refusal, and
 the move of a part of a batch; in `row_turn` they are the debts, the group's row and the facts of a link that moved.
 
-One received Put passes 326 lines and runs 12,458 B of code in them, 60 % of what the lines hold: full, they would be 195.
-Counted by instruction **M** on the program of `22299b8a538`, which holds no step of ST-RX3.
+How full the lines are is read from the measuring lane's table of a receive at `11be026917c`, which lists each line's
+instructions with how often each ran; it is not in yet.
 
 **The arms are said cold where they stand (ST-RX3-9, made).** `core::hint::cold_path()` as an arm's first statement has the
 compiler lay the arm behind the body it is in. No body and no call is added, which is what taking an arm out of line costs

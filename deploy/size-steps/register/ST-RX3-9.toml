@@ -8,7 +8,7 @@ families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "st-rx"
 # Judged on the L1 misses of a received message: the code is what it was, and only its order changes.
-# The lines the turn's bodies pass were 60 % full of the code they run (note, section 9.3).
+# How full the lines were before is read from the measuring lane's table at 11be026917c (note, section 9.3).
 estimate = [-100, 100]
 deletes = [
     "the arms between the lines of a common turn: a refusal, an end, a posted read's failure, a served debt",
