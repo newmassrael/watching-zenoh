@@ -546,9 +546,12 @@ fn a_get_with_options_short_of_their_base_is_refused_and_consumes_its_callback()
     }
 }
 
-/// Ask `KEY`'s space for the tokens alive, from `session`, addressed to `peer` or to every node.
+/// Ask for the tokens alive under `demo/target/alive` from `session`, addressed to `peer` or to every
+/// node, with the `fallback` the options state.
 #[cfg(all(
+    feature = "config-policy",
     feature = "get-options",
+    feature = "link-tcp",
     feature = "liveliness",
     feature = "liveliness-get"
 ))]
