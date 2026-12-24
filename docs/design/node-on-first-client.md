@@ -141,6 +141,34 @@ outlive a guard under `rwlock` today, and step 1 has to give each an answer:
 | the waker a destination's link calls once it has room | `router_forward/egress.rs` @ `room_waker` | the same place and generation; one that names a past generation does nothing |
 | a reading of every face with the tables let go (counters, close, status) | `router_forward.rs` @ `fn with_links<R>(` | walks the places, taking one face's link at a time |
 
+**When a face's place is given to another face.** The faces lie in one span of as many places as
+the open lets the session have, and a route names a face by its place. A route used to hold the
+face's state by a count, and the count did one thing a place does not: it kept another face from
+being reached through the route once the first had left. The rule in its stead:
+
+- a face that leaves gives up its place in the write that takes it out of the tables, and the place
+  is *retired*, not free: no register takes it;
+- a retired place is free once no read of the tables that began before that write is still held,
+  and no mark of the place is (the first three holders of the table above). Under `rwlock` the
+  first is so when the write ends, as a write starts after every read before it and a delivery holds
+  its read from the route it reads to its last send. Under `snapshot` it is so once the versions
+  published before the write are let go (`TablesHold::synchronize` waits for that);
+- the write that retires a place takes it out of every route the tables keep, so a read that starts
+  after the write finds no route that names it. A leg kept for an alias is served only from the memo
+  the tables hold, and the write gives them another;
+- what holds a place outside a read (a chain sent off the router's threads, a source at its gate, a
+  link's waker, a reading of every face) keeps the face's id beside it, which is never given twice,
+  and does nothing where the place holds another.
+
+A generation compared at each send was weighed and is not the rule. The compare and the send are two
+steps: the face could leave and another take its place between them, and the message would go to the
+new one. It would also be paid by every send. The rule is paid by the faces that come and go, and a
+send reads nothing for it.
+
+Proof: every order of two threads, one that delivers through a route it has read and one that takes
+the route's face out and seats another. No message sent through the old route reaches the new face,
+under either sharing. Red with a retired place given out at once.
+
 **`snapshot` over planned rows: two copies, never more.** Today its retired versions are a list
 with no bound, freed as readers let them go. The choices:
 
