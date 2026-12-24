@@ -824,6 +824,16 @@ impl AppTransport {
         lender: Option<Lender>,
     ) -> Option<LinkHandle> {
         let handle = self.with(|table| table.open_row(kind, queue, lender, locator))?;
+        self.ask_open(handle, kind, locator);
+        Some(handle)
+    }
+
+    /// Ask the program to open `handle`, whose row holds what it says meanwhile, and keep what it
+    /// answered.
+    // Out of line: the row is taken, which may map its memory, on a frame that holds none of what
+    // the answer leaves due.
+    #[inline(never)]
+    fn ask_open(&self, handle: LinkHandle, kind: AppLinkKind, locator: &str) {
         let answer = if locator.len() > kind.longest_locator() {
             ProgramOpen::Refused
         } else if self.may_call() {
@@ -832,7 +842,6 @@ impl AppTransport {
             ProgramOpen::Refused
         };
         self.held_then_performed(|table| ((), table.opened(handle, answer)));
-        Some(handle)
     }
 
     /// The session lets `link` go: a link that is not closed is closed on the program.

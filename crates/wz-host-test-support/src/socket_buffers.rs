@@ -6,9 +6,10 @@
 //! much the streams of a run hold. The sockets are found among the descriptors `/dev/fd` lists.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::time::{Duration, Instant};
 
 use libc::c_int;
+
+use crate::stall::until;
 
 /// A socket's two buffers as the kernel reports them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,18 +32,15 @@ pub fn asked(send: c_int, receive: c_int) -> SocketBuffers {
     buffers_of(fd).expect("the probe's buffers are read")
 }
 
-/// The buffers of this process's socket that listens on `port` of IPv4, once one does, within
-/// five seconds: a session may bind its listeners behind its open.
+/// The buffers of this process's socket that listens on `port` of IPv4, once one does: a session
+/// may bind its listeners behind its open.
+#[track_caller]
 pub fn of_listener(port: u16) -> SocketBuffers {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let found = descriptors().find(|&fd| listens_on(fd, port));
-        if let Some(buffers) = found.and_then(buffers_of) {
-            return buffers;
-        }
-        assert!(Instant::now() < deadline, "nothing listens on port {port}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    until(format_args!("a listener on port {port}"), || {
+        descriptors()
+            .find(|&fd| listens_on(fd, port))
+            .and_then(buffers_of)
+    })
 }
 
 /// The buffers of `socket`, one end of a connection the caller holds.

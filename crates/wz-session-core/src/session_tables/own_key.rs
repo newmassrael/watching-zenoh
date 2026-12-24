@@ -625,7 +625,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 let _ = node;
                 // The row keeps the entity's facts and its plain way as it is put, under this
                 // take: the way only where the entity's own declaration names its key, whose head
-                // a plain Put writes, and to no one node, as the plain way writes to every face.
+                // a plain Put writes, and to no one node: a put planned off the row
+                // (`WriteFilterRow::planned_put`) reaches every face, which would send one node's
+                // put to all of them.
                 let filter = FilterAsk {
                     plane,
                     key,

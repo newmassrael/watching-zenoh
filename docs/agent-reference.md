@@ -65,14 +65,15 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   Co-Authored-By / "Generated with Claude Code" / emoji).
 - **pre-push** -- by default only the publication gates (0q, 0, 0b, 0b2, 0c),
   main's one writer (0p), the schema pin (1), no pending ABI record on main (1b),
-  no gate header waiting for its landing's round on main (1d), each test module of the commit
-  for main in the layer `docs/deterministic-tests/system-layer.tsv` says (1g, owner 2026-12-10:
-  the table is held to the code before a landing, not after it), the pico ABI crate's
+  no gate header waiting for its landing's round on main (1d), no test module of the commit
+  for main that reaches the host outside its crate's `tests/system` and did not on main (1g), the
+  pico ABI crate's
   `pinning-lock` naming every feature of the crate (1h), each script a ported gate keeps
   as its row of `tools/wz-verify/retired-scripts.tsv` holds it (1i), no capability macro
   a landing's profiles state otherwise than the ABI baselines record it (1j), each non-default
   feature decided in the feature-gate tables of `scripts/lib/feature_gate_diagnostic.py` (1k),
-  the landing's first forms compiled (1l, below) and the SSOT (2)
+  the landing's first forms compiled (1l, below), no crate's tests waiting on the host outside the
+  one guard in more places than main's do (1n), and the SSOT (2)
   (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's

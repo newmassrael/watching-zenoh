@@ -330,16 +330,27 @@ mod tests {
         #[cfg(feature = "std")]
         {
             let address = at.addr();
-            let elsewhere = std::thread::spawn(move || {
-                SessionHeld::held_on_this_thread(core::ptr::without_provenance::<()>(address))
-            })
-            .join()
-            .expect("the other thread reads its marks");
-            assert_eq!(
-                elsewhere,
-                marks.then_some(false),
-                "another thread does not hold what this one marked"
-            );
+            // The marks are each thread's own, so a thread of the checker's marks and one it
+            // starts reads.
+            wz_host_sync::model::check(move || {
+                let at = core::ptr::without_provenance::<()>(address);
+                let _held = SessionHeld::enter(at);
+                let elsewhere = wz_host_sync::model::scope(|scope| {
+                    scope
+                        .spawn(move || {
+                            SessionHeld::held_on_this_thread(core::ptr::without_provenance::<()>(
+                                address,
+                            ))
+                        })
+                        .join()
+                });
+                assert_eq!(SessionHeld::held_on_this_thread(at), marks.then_some(true));
+                assert_eq!(
+                    elsewhere,
+                    marks.then_some(false),
+                    "another thread does not hold what this one marked"
+                );
+            });
         }
         drop(held);
         assert_eq!(SessionHeld::held_on_this_thread(at), marks.then_some(false));
@@ -456,12 +467,11 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn a_host_lock_a_panic_let_go_still_holds_its_value() {
-        let lock = std::sync::Arc::new(Lock::new(7));
-        let held = std::sync::Arc::clone(&lock);
-        let _ = std::thread::spawn(move || {
-            held.with(|_| panic!("the holder panics with the lock held"))
-        })
-        .join();
+        let lock = Lock::new(7);
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            lock.with(|_| panic!("the holder panics with the lock held"))
+        }));
+        assert!(unwound.is_err(), "CONTROL: the holder panicked");
         assert_eq!(
             lock.with(|v| *v),
             7,

@@ -2424,20 +2424,28 @@ impl<N: CountKind, P, E> AppLinks<N, P, E> {
             LinkProto::Tcp | LinkProto::Tls => STREAM_RX_CAPACITY,
         }
     }
+}
 
+impl<N: CountKind, P: PlacedSockets, E> AppLinks<N, P, E> {
     /// Ask the program for the link a dial of `endpoint` opens, `to` being what the endpoint's
     /// text reads as, its buffers claimed first, so a session whose tables are full asks it for
-    /// none; they go back with an open that ends refused.
+    /// none; they go back with an open that ends refused. Answered as the dial under way, made
+    /// here once: its caller's frame, which the program's open is under, holds no part of it apart.
     #[inline(never)]
     fn begin(
         &self,
         to: Locator,
         endpoint: &str,
-    ) -> Result<(IpLocator, Held, LinkBuffers<N>), LinkOpenError> {
-        let (ip, kind) = kind_at(to, AppLinkKind::StreamDial, AppLinkKind::Datagram)?;
-        let buffers = self.lent.buffers(self.rx_of(ip.proto), 0, 0)?;
+    ) -> Result<DialBegun<AppDial<N, P>>, LinkOpenError> {
+        let (to, kind) = kind_at(to, AppLinkKind::StreamDial, AppLinkKind::Datagram)?;
+        let buffers = self.lent.buffers(self.rx_of(to.proto), 0, 0)?;
         let held = begin_endpoint(&self.transport, &self.waits, kind, endpoint)?;
-        Ok((ip, held, buffers))
+        Ok(DialBegun::Pending(AppDial(PendingAppLink {
+            asked: Some((held, buffers)),
+            to,
+            place: self.place,
+            sockets: PhantomData,
+        })))
     }
 }
 
@@ -2536,13 +2544,7 @@ where
             ) || peer.endpoint().is_empty(),
             "a dial of these links begins at the address its endpoint names"
         );
-        let (to, held, buffers) = self.begin(to, peer.endpoint())?;
-        Ok(DialBegun::Pending(AppDial(PendingAppLink {
-            asked: Some((held, buffers)),
-            to,
-            place: self.place,
-            sockets: PhantomData,
-        })))
+        self.begin(to, peer.endpoint())
     }
 
     // The program is asked for a port by the endpoint's own text, as it is for a dial.
@@ -2983,7 +2985,14 @@ mod tests {
             to: Locator,
         ) -> Result<OpenedLink<AppPump<N, P>, N>, LinkOpenError> {
             BodyOf::<N, P>::made(&self.link_cells(), |place| {
-                let (ip, held, buffers) = self.begin(to, &alloc::format!("{to}"))?;
+                let DialBegun::Pending(AppDial(PendingAppLink {
+                    asked: Some((held, buffers)),
+                    to: ip,
+                    ..
+                })) = self.begin(to, &alloc::format!("{to}"))?
+                else {
+                    panic!("the program's links make no link in the call that asks for it");
+                };
                 placed(&self.place, held.opened()?.up()?, ip, None, buffers, place)
             })
         }
