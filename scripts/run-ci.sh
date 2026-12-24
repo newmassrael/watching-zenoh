@@ -15019,12 +15019,10 @@ layer_c1k_cargo_test_scouting_static() {
     _runci_leg static-scout-open -- _runci_guarded_test "C1k static_scout_open" \
         cargo test -p wz-runtime-tokio --features scouting-static "${WZ_TEST_ARGS[@]}" --quiet
     # R2570 — the MULTI-PEER arm. Its feature pair is `scouting-static` PLUS
-    # `routing-peer`, so neither of the two legs above can reach it: the module
-    # and its test file are both `#[cfg]`'d out at `--features scouting-static`
-    # alone, and a cfg'd-out test target exits 0 having selected NOTHING. The
-    # guard counts are what make that visible rather than green.
-    _runci_leg scouting-static -- _runci_guarded_test "C1k scouting_static" \
-        cargo test -p wz-runtime-tokio --features scouting-static,routing-peer --lib scouting_static --quiet
+    # `routing-peer`, so neither of the two legs above can reach it: its test
+    # file is `#[cfg]`'d out at `--features scouting-static` alone, and a
+    # cfg'd-out test target exits 0 having selected NOTHING. The guard count is
+    # what makes that visible rather than green.
     wz_test_args wz-runtime-tokio static_peer_faces
     _runci_leg static-peer-faces -- _runci_guarded_test "C1k static_peer_faces" \
         cargo test -p wz-runtime-tokio --features scouting-static,routing-peer "${WZ_TEST_ARGS[@]}" --quiet

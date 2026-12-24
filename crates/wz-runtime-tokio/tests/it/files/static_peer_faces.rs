@@ -10,10 +10,10 @@
 //! EVERY configured locator at once, which is the residual the
 //! `scouting-static` atom carried for its whole life.
 //!
-//! # Why the unit tests cannot supply this
+//! # Why the resolution cannot supply this
 //!
-//! `scouting_static`'s own tests prove `static_peer_sources` RESOLVES the whole
-//! connect list into dial targets. That is a statement about a `Vec`. The atom's
+//! `static_peer_sources` RESOLVES the whole connect list into dial targets.
+//! That is a statement about a `Vec`. The atom's
 //! claim is about the wire: pico opens the first locator and then adds every
 //! remaining one to the same transport's peer set (`vendor/zenoh-pico/src/net/session.c`
 //! @ `z_result_t ret = _z_add_peers(&_Z_RC_IN_VAL(zn)->_tp, zid, &pending_peers, config, connect_exit_on_failure);`),
@@ -22,8 +22,7 @@
 //! table.
 //!
 //! A build whose resolution is perfect and whose loop dialed only the first
-//! target would pass every unit test in the module and fail here, which is what
-//! makes this the discriminator rather than a second spelling of them.
+//! target would state the whole `Vec` and fail here.
 //!
 //! # The shape of each case
 //!
