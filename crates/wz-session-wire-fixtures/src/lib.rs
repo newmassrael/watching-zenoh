@@ -393,6 +393,16 @@ pub fn craft_opensyn_wire_with_lease(cookie: &[u8], lease_ms: u32) -> Vec<u8> {
         "fixture: single-byte VLE cookie_len only"
     );
     let mut wire = vec![T_MID_OPEN];
+    push_lease(&mut wire, lease_ms);
+    wire.push(0x00); // initial_sn VLE = 0
+    wire.push(cookie.len() as u8); // cookie_len VLE
+    wire.extend_from_slice(cookie);
+    wire
+}
+
+/// Write `lease_ms` as an Open's lease, a VLE.
+#[cfg(feature = "alloc")]
+fn push_lease(wire: &mut Vec<u8>, lease_ms: u32) {
     let mut lease = lease_ms;
     loop {
         let byte = (lease & 0x7f) as u8;
@@ -403,10 +413,6 @@ pub fn craft_opensyn_wire_with_lease(cookie: &[u8], lease_ms: u32) -> Vec<u8> {
         }
         wire.push(byte | 0x80);
     }
-    wire.push(0x00); // initial_sn VLE = 0
-    wire.push(cookie.len() as u8); // cookie_len VLE
-    wire.extend_from_slice(cookie);
-    wire
 }
 
 /// R2858 — [`craft_initsyn_wire`] from a CLIENT (cbyte whatami wire `0x02`)
@@ -455,17 +461,26 @@ pub const FLAG_T_OPEN_A: u8 = 0x20;
 /// cookie rides the Syn only) announcing `initial_sn`: lease VLE=0,
 /// initial_sn VLE. Seeds the initiator-side RX SN gate in tests exactly
 /// as a real acceptor's OpenAck does.
+///
+/// A lease of 0 ms has run out by the time a session with a clock that moves reads it, as
+/// [`craft_opensyn_wire`]'s has: a peer that runs against one states its lease with
+/// [`craft_openack_wire_with_lease`].
 #[cfg(feature = "alloc")]
 pub fn craft_openack_wire(initial_sn: u64) -> Vec<u8> {
+    craft_openack_wire_with_lease(initial_sn, 0)
+}
+
+/// [`craft_openack_wire`] stating the acceptor's lease, `lease_ms` milliseconds.
+#[cfg(feature = "alloc")]
+pub fn craft_openack_wire_with_lease(initial_sn: u64, lease_ms: u32) -> Vec<u8> {
     assert!(
         initial_sn < 0x80,
         "fixture: single-byte VLE initial_sn only"
     );
-    vec![
-        FLAG_T_OPEN_A | T_MID_OPEN,
-        0x00,             // lease VLE = 0
-        initial_sn as u8, // initial_sn VLE
-    ]
+    let mut wire = vec![FLAG_T_OPEN_A | T_MID_OPEN];
+    push_lease(&mut wire, lease_ms);
+    wire.push(initial_sn as u8); // initial_sn VLE
+    wire
 }
 
 /// Application `Frame` with the `R` (reliable) flag set per `reliable`, a
