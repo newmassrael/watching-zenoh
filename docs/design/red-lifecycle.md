@@ -158,45 +158,57 @@ differently refuses, and the item returns as a conflict.
 
 ## 5a. A reading runs because main moved, not because a machine was set up
 
-Status: proposed, 2026-12-24. It replaces the timer of section 5 once bx has the step below.
+Status: proposed, 2026-12-24. It replaces the timer of section 5 once bx has the reading below
+(bx-request-postsubmit.md 1; bx answers with a design of its own, its debt 869).
 
 **What is wrong.** The sheriff's program landed with a timer that a person installs on a machine a
 person chooses, and no reading of it has landed: `deploy/red-lanes.json` last changed on 2026-12-15,
 by hand. So for nine days no hosted red got a row and no form past a landing's cut was read, and
 nothing said so. A step that needs a machine of its own is one nobody misses when it is not there.
 
-**The step.** The queue's integrator runs one command after main moved (`[land] after`,
-bx-request-postsubmit.md 1). It has no machine: whichever integrator pushed runs it. The command
-does the readings of main in this order, writes all they changed as one commit and submits it as
-one item. A run that changed nothing submits nothing.
+**A reading and a filing.** What a run of GitHub says is no function of a tree, so no derive action
+may ask it (section 5). What a reading that is already taken says is one. So the two are parted:
 
-1. `red_life.py --sheriff`: the rows of the reds the hosted runs saw.
-2. `test_sets.py --carry` and `opcount_lowered.py --pend`: the records main's runs left. An item
-   then carries none of them, so `land.sh` loses its two calls and `--ahead` in the same change. On
-   2026-12-24 every submission read between 11:10 and 11:49 carried the same 110 files, 49,320
-   lines. Until this step lands, `--ahead` leaves out what an open item already holds.
-3. `red_life.py --forms`: the forms past the cut, last because it compiles and the others read.
+1. *The reading.* The queue runs one declared command that reads the hosted runs and writes what it
+   read to one file, a blob. bx names the blob by its hash and keeps it in its store. The queue's
+   record holds the hash and the time and nothing of the content. No landing waits for a reading.
+2. *The filing.* A derive action of the candidate takes the blob as an input and writes the rows of
+   the reds, the test records and the lowered counts, which today are three programs' work:
+   `red_life.py --sheriff`, `test_sets.py --carry` and `opcount_lowered.py --pend`. It reads the
+   blob and the tree and nothing else.
 
-**Why it is no derive action.** Section 5 says why a reading of GitHub is not one: its output is no
-function of declared inputs. This step runs after the push, no landing waits for it, and what it
-found is judged by the hook as every item's is.
+An item then carries no record of main's runs, so `land.sh` loses its two calls and `--ahead` in
+the same change. On 2026-12-24 every submission read between 11:10 and 11:49 carried the same 110
+files, 49,320 lines. Until then `--ahead` leaves out what an open item already holds.
 
 **What must hold.**
 
-- *A landing never waits for it and never fails by it.* Its end changes no item.
-- *One at a time, and only at the newest tip.* Landings that arrive while it runs are one next run.
-- *It ends.* Its own item moves main and so runs it again. That run reads the same hosted runs and
-  records and changes nothing, since each writer is a function of the runs and the tree. A selftest
-  runs each writer twice, and the second run must write nothing.
-- *One open item.* While its last item is open the step takes that item's commit as `--ahead`, so a
-  record is never submitted twice.
-- *Its silence is seen.* `land.sh --status` and the end of a submission print when the last run was,
-  its exit code and the tip it read. A run that failed, or none for the last three landings, is
-  printed as a red of the step itself. The timer never had this check.
+- *One blob a judgement.* The hash is chosen once, when the candidate is formed, and stays through
+  its judgement. It is part of the action's key, so a newer reading never moves a candidate under
+  judgement and a kept filing is of the same bytes.
+- *A bad blob costs no item its landing.* A candidate that is red for what its blob brought is
+  formed again without the blob. The blob is recorded as refused, with the line that refused it,
+  and no item is returned.
+- *A blob begins where the last landed one ended.* The command is given `{last}`, the landing that
+  held the last blob, and reads what ended since. A reading that was made and never landed is
+  therefore read again, and nothing is lost between the two.
+- *Filing twice writes nothing.* A blob may hold a run an earlier one held. A selftest files one
+  blob twice, and the second filing must write nothing.
+- *No mark lives in a clone.* `red_life.py --forms` keeps the last tip it read in the `.git` of
+  the clone it ran in, so another clone begins again and a deleted one forgets. It takes the tip it
+  begins at from the queue's record instead. It compiles, so it is judged after the landing and is
+  no part of a reading.
+- *Its silence is seen.* `land.sh --status` and the end of a submission print the time and hash of
+  the last reading and of the last one that landed. A reading that failed, or none for the last
+  three landings, is printed as a red of the reading itself. The timer never had this check.
 
-**What it does not cover.** With no landing there is no reading, so a red of a quiet night is read
-at the first landing of the morning. The hosted runs of a landing end hours after it, so a landing
-reads the runs of earlier ones. Both can be later than an hourly timer, and neither loses a red.
+**What the owner decides.** That a declared command of the queue may reach the network, and which
+credential it reads with. No token is made or moved for this design; without one the command says
+`unread`, makes no blob and changes no row.
+
+**What it does not cover.** The hosted runs of a landing end hours after it, so a landing files the
+runs of earlier ones, and with no landing nothing is filed. Both can be later than an hourly timer,
+and neither loses a red.
 
 **An owner for each red.** The row keeps `tip`, `line` and `owner`, and gets two fields:
 
@@ -204,20 +216,25 @@ reads the runs of earlier ones. Both can be later than an hourly timer, and neit
   Rows of one cause are one red to a reader, and `--own <cause>` names the owner of all of them. On
   2026-12-17 three lanes repaired one red at once.
 - `suspect`: the item whose landing moved the unit's digest, when exactly one did between the
-  unit's last pass and `tip`. It is a hint and never an owner: an owner is a session that said yes.
+  unit's last pass and `tip`. **It is a guess**, and every line that prints it says "guess": a
+  machine, a clock or a flake turns a unit red as well as a change does. An owner is a session that
+  said yes, never the suspect.
 
 `land.sh --status` and the end of a submission print how many rows have no owner, and the first
-three of them. Refusing a submission for an old red is a second step, by this rule:
+three of them. Refusing a submission for an old red goes by this rule:
 
-| value | proposed | why |
+| value | is | why |
 |---|---|---|
 | age | 24 h since the row first stood on main with no owner | a day has a coordinator's morning in it |
 | refused | an item with a `feat` commit and no `Repays:` | a fix, a test, a document and a repay always pass |
 | exempt | an item that moves the unit's digest | it may be the repair, whatever its type says |
-| way out | `--own` on the row | the queue asks for a name, not for the repair |
+| way out | `--own` on the row, one line | the queue asks for a name, not for the repair |
+| from | a date written beside the rule | nobody has to remember to switch it on |
 
-The refusal is switched on after the step has run for a week with the count printed: the first
-reading writes a row for every red that stood unread, and all of them would turn a day old at once.
+The date is seven days after the day the filing's commit is written, a value in that commit. Before
+it the check prints what it would refuse and the date it begins; from it on the check refuses. The
+week is there because the first filing writes a row for every red that stood unread, and all of
+them would turn a day old at once. Moving the date is a change of a tracked file.
 
 ## 6. A claim must move what it claims to repay (gate 0t, UNMOVED)
 
@@ -376,8 +393,8 @@ lane's test key (section 10).
   `Repays:` once the sheriff has written its row.
 - **bx**: the landing queue runs pre-push gate 0t as it runs every gate, and lands the sheriff's
   items as it lands every item. No derivation of it reads the network.
-- **The machine of the sheriff**: none. Section 5a gives its readings to the integrator, and
-  `deploy/red-sheriff/` is deleted in the change that declares the step.
+- **The machine of the sheriff**: none. Section 5a gives its readings to the queue and its writing to
+  a derive action, and `deploy/red-sheriff/` is deleted in the change that declares them.
 
 ## 13. What is left
 

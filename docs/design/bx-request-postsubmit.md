@@ -1,44 +1,47 @@
-# Request to bx: a post-landing step and a confirmation on another machine
+# Request to bx: a reading a candidate files and a confirmation on another machine
 
-Status: design, 2026-12-05. Request 1 was rewritten on 2026-12-24: it runs in the integrator.
+Status: design, 2026-12-05. Request 1 was rewritten on 2026-12-24: a reading and its filing.
 
 Two things watching-zenoh asks of bx. Design: `scripts/postsubmit.sh` and `scripts/lib/postsubmit.py`
 (the postsubmit tier: every lane of a new tip of main judged once, by digest, its culprit and its
 flakes found).
 
-## 1. `[land]` runs a command after main moved, in the integrator
+## 1. The queue takes a reading, and a candidate files it
+
+bx answered on 2026-12-24 that it designs this as its debt 869. What follows is what wz needs of it;
+the names of the keys and of the parameters are bx's.
 
 ### What
 
-A `[land]` key naming one command the integrator runs after its landing push was confirmed (bx
-RFC 0024, 4.6), with the new tip of the target as an argument:
+One declared command that reads outside the tree, and one derive action that files what it read:
 
-```toml
-[land]
-after = "bash scripts/after-landing.sh {tip}"   # run by the platform shell at the tree's root
-```
+- The reading. The queue runs the command in a clean checkout of the target's tip, with the path to
+  write to and `{last}`, the landing that held the last reading. It writes one file. bx keeps the
+  file in its content store under its hash, and the queue's record holds the hash and the time. No
+  landing waits for a reading or fails by it.
+- The filing. The derive action takes the reading as an input. The hash is chosen once, when the
+  candidate is formed, and stays through the judgement. It is part of the action's key.
+- A candidate that is red for what its reading brought is formed again without the reading. The
+  reading is recorded as refused and no item is returned for it.
+- `{last}` moves only when a landing holds a reading, so one that never landed is read again.
+- The result of a reading (when, the tip, the hash, the exit status, the last line, the seconds) is
+  read by `bx --land-queue --json`. Its bound in time is a key of its own.
 
-- Where: in a clean checkout of the new tip the integrator keeps for it, with history and the
-  remote, never in the tree of a candidate. The command may commit there and submit the commit with
-  `bx --land --submit`. It never pushes the target.
-- When: once for a push that moved the target. The next round does not wait for it, and it holds no
-  lease. The landings that arrive while one runs are one next run, at the newest tip.
-- Which command: the landed tree's own declaration, so a change of it takes effect at its landing.
-- Result: when it ran, the tip, the exit status, the last line and the seconds are kept in the
-  queue's record and read by `bx --land-queue --json`. A non-zero exit, or an integrator that ends
-  in the middle, changes nothing about a landing; the next push runs it again.
-- Its bound is a key of its own. A run past it is ended and recorded as that.
-- The network: it reads GitHub's API, so it needs a credential that may read public runs and
-  nothing else. Which store gives an integrator's machine that credential is bx's to answer.
-  Without one the command says `unread` and changes no row.
+### What the owner decides
+
+That such a command may reach the network, and the credential it reads GitHub's API with, one that
+may read public runs and nothing else. wz makes and moves no token for it. Without a credential the
+command says `unread` and makes no reading.
 
 ### Why
 
-bx RFC 0024, 4.11 declares no step after a landing. What has to follow one is then a person's to
-remember, or a timer's on a machine a person set up, and neither was found to run: the reds' rows
-were read by nobody for nine days (red-lifecycle.md 5a), and the records of main's runs went into
-every item of the queue instead of into one. The first form of this request ran the command in the
-submitter's clone. That clone may be gone when its item lands, and each submitter would run it.
+An action's output must be a function of its inputs, and a hosted run is no input a tree declares.
+A reading kept under its hash is one. The records of main's runs went into every item of the queue
+for want of it, and the rows of the reds were read by nobody for nine days (red-lifecycle.md 5a).
+
+Two earlier forms were dropped. A command in the submitter's clone would run once for each submitter,
+in a clone that may be gone. A command after the push that submits an item of its own makes a
+landing out of every reading.
 
 ## 2. A confirmation that asks for another machine
 
@@ -63,10 +66,10 @@ says a red whose two fails ran on one machine as `red (same host)`.
 
 ## How wz verifies it
 
-1. Request 1: a rehearsal queue (`[land] ref` = a scratch branch) with three items, the second and
-   third landing while the command of the first runs. Expected: `after` runs twice, at the first
-   tip and at the third, and the record shows each exit status. An item returned runs nothing, a
-   command that exits 1 returns no item, and one that submits an item runs again when it lands.
+1. Request 1: a rehearsal queue (`[land] ref` = a scratch branch). A reading ends while a candidate
+   is judged: that candidate lands with the hash it was formed with, and the next one takes the new
+   hash. A reading that does not parse is recorded as refused, and the item lands without it. After
+   a reading that never landed, the next command is given the same `{last}`.
 2. Request 2: a unit that fails on its first run, confirmed with `--confirm` on a fleet of two
    candidates. Expected: the results line names the other host; with one candidate it names the
    first host and says it fell back.
