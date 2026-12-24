@@ -614,13 +614,16 @@ fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
 /// A put on another thread beside the turns that bring C up on M, in every order they meet in.
 #[cfg(all(feature = "threads", feature = "model", not(wz_told_at_once)))]
 mod searches {
-    use super::super::sim::every_schedule;
+    use super::super::sim::{every_schedule, recorded_beside};
     use super::*;
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wz_host_sync::model::scope;
+    use wz_host_sync::Parker;
 
     /// Wherever the put reaches C, which it does only once M holds C's face up, A was told of C
-    /// before it. The CONTROL is that among the schedules the put reached C and that it missed it.
+    /// before it. The put sleeps until M answered C's first message, so the schedules searched are
+    /// those of the end of the handshake, where the face comes up. The CONTROL is that among the schedules the put reached C and that it missed it.
     /// Turned red by a face up before the lists its coming up makes are its neighbours' debts
     /// (`Session::gossip_owes_faces` left to a later hold of the session).
     #[test]
@@ -630,8 +633,22 @@ mod searches {
         every_schedule(move |sim| {
             let told = Told::new(sim);
             let m: &IpEngine = &told.m;
+            let answered = Arc::new(Parker::new());
             let _c = scope(|threads| {
-                let putting = threads.spawn(|| put(m, b"beside"));
+                let putting = threads.spawn({
+                    let answered = Arc::clone(&answered);
+                    move || {
+                        answered.park();
+                        put(m, b"beside");
+                    }
+                });
+                let left = Cell::new(true);
+                let _beside = sim.beside_each_turn(move || {
+                    if left.get() && recorded_beside() > 0 {
+                        left.set(false);
+                        answered.unpark();
+                    }
+                });
                 // The open turns the world until C is up.
                 let c = told.joined(sim);
                 sim.turns_until("M to hold C beside the put", || m.faces_up() == 2);

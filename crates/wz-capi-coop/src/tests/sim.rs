@@ -1626,6 +1626,20 @@ pub(super) fn addressed_beside(at: SocketAddr) -> usize {
     WORLD.with(World::net).addressed_to(at)
 }
 
+/// How many streams of the host whose writes this thread's world records carried any
+/// (`Sim::recorded_writes`), where no borrow of the simulation reaches: inside what a test set
+/// beside each turn (`Sim::beside_each_turn`).
+#[cfg(all(
+    feature = "gossip",
+    feature = "push",
+    feature = "threads",
+    feature = "model",
+    not(wz_told_at_once)
+))]
+pub(super) fn recorded_beside() -> usize {
+    WORLD.with(World::net).state().recorded.len()
+}
+
 /// The causes the session tells of the departures of its faces, as a watcher of its rows reads
 /// them.
 #[cfg(all(
@@ -4657,15 +4671,24 @@ impl Sim {
     /// read's step and before the wait looks at what it waits on (`SimWaits::ready_after_turn`),
     /// the window in which a wake made from another thread must be kept for the look. It holds the
     /// world from no rest.
-    #[cfg(all(
-        feature = "interest-answer",
-        feature = "push",
-        feature = "listen",
-        feature = "query",
-        feature = "queryable",
-        feature = "threads",
-        debug_assertions,
-        wz_face_places
+    #[cfg(any(
+        all(
+            feature = "interest-answer",
+            feature = "push",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            debug_assertions,
+            wz_face_places
+        ),
+        all(
+            feature = "gossip",
+            feature = "push",
+            feature = "threads",
+            feature = "model",
+            not(wz_told_at_once)
+        )
     ))]
     pub(super) fn beside_each_turn(&self, turn: impl Fn() + 'static) -> Beside {
         WORLD.with(|world| {
