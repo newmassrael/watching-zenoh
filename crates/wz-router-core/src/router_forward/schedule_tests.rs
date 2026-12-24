@@ -68,7 +68,7 @@ fn router_with_a_subscriber(
 /// A face's thread routes a Put while another brings a face up and reads its declaration, a writer
 /// among the readers: the Put is routed once and reaches the subscriber, and both threads end.
 /// Turned red by a write of the tables made with a lock held that a route takes inside its read of
-/// them (a deadlock), or by a write that loses the subscriber from the tables a reader routes by.
+/// them (a deadlock).
 #[test]
 fn a_put_is_routed_once_beside_a_face_that_comes_and_declares() {
     for sharing in SHARINGS {
@@ -170,13 +170,13 @@ fn a_face_that_leaves_in_the_middle_of_a_fan_out_is_given_nothing_after_it_left_
 
 /// The multicast ingress beside a face's thread and the loop that moves the group's member set
 /// (`docs/router-task-per-face.md`, section 7, the second question). The member set is a lock of its
-/// own, read once per Put inside the read of the tables and written without them, so no order of the
-/// two waits on the other. The group's Put is put to the election once, whichever way it goes, and
+/// own, read once per Put and written under a read of the tables each, and no writer of the tables
+/// holds it, so no order of the two waits on the other. The group's Put is put to the election once, whichever way it goes, and
 /// the subscriber is given it and the face's, because what the election decides is the mesh's copy
 /// and not the local delivery. Both ways of the election ran. The three threads are searched with one
 /// switch away from a thread that could go on, which is what any two of them need to wait for each
-/// other. Turned red by a member set written with the tables taken inside it (a deadlock), or by an
-/// election that decides the local delivery.
+/// other. Turned red by a member set held while the tables are taken for writing (a deadlock), or by
+/// an election that decides the local delivery.
 #[cfg(feature = "router-multicast-faces")]
 #[test]
 fn the_multicast_ingress_routes_beside_the_faces_threads_while_its_member_set_moves() {
@@ -209,24 +209,29 @@ fn the_multicast_ingress_routes_beside_the_faces_threads_while_its_member_set_mo
     );
 }
 
-/// Calls of one hosted handler from two threads are serialized, as an `FnMut` needs: a count the
-/// handler makes without a lock of its own is exact. Turned red by a call that runs the handler
-/// beside another.
+/// Calls of one hosted handler from two threads are serialized, as an `FnMut` needs: no call finds
+/// another inside, and the second waits for the first instead of being refused. Turned red by a call
+/// that runs the handler beside another.
 #[test]
 fn a_hosted_handler_runs_one_call_at_a_time_across_threads() {
-    fn count(hosted: &Hosted<usize, TestLocks>) {
-        let counted = hosted.call(|n| {
-            let seen = *n;
-            switch_point();
-            *n = seen + 1;
-        });
-        assert!(counted.is_some(), "a call of another thread is waited for");
-    }
     check(|| {
         let hosted = Hosted::<_, TestLocks>::new(0usize);
+        let inside = AtomicBool::new(false);
+        let count = || {
+            let counted = hosted.call(|n| {
+                assert!(
+                    !inside.swap(true, Ordering::Relaxed),
+                    "a call ran beside another"
+                );
+                switch_point();
+                inside.store(false, Ordering::Relaxed);
+                *n += 1;
+            });
+            assert!(counted.is_some(), "a call of another thread is waited for");
+        };
         scope(|threads| {
-            threads.spawn(|| count(&hosted));
-            count(&hosted);
+            threads.spawn(count);
+            count();
         });
         assert_eq!(hosted.call(|n| *n), Some(2));
     });
