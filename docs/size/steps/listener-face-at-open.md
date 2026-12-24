@@ -1096,7 +1096,11 @@ its head, at 11,984 of the block, and holds a page for it. It is the told set of
 (`ToldRows::entities`): the told rows start at 6,672 and that column 5,312 into them. The column is
 232 rows of 16 B, so a head that held its first row alone would send the second subscriber back to a
 page of its own. The first rows of its three columns belong with the first rows of the tables, on
-the page the first declaration writes whatever it declares; that page's layout is the open's lane's.
+the page the first declaration writes whatever it declares. That page has room: its lane reads about
+3,500 B of it free, where three more columns of 16 B widen the tables' step from 496 to 544 B. What
+it costs, as that lane estimates: 4,800 B more reserved and never written, for a page less held by a
+session with a subscriber. The told rows are an array of the state now, and are to be lent as the
+tables' columns are; which lane does it is not settled.
 
 **The engine does not fit, by about 140 B.**
 
@@ -1118,7 +1122,8 @@ Section 8.15's 4,110 was read before a table joined the engine: the nodes that w
 body of that step, and the 4,340 is without them. The zeros written over the lists published are gone
 already.
 
-The four shares then come to 12,340 B, 52 past the three pages' 12,288. Two fields can leave the
+The open's rows come to 2,976 B where their share is 2,900, as that lane reads them at the build's
+own counts, so the four shares then come to 12,380 B, 92 past the three pages' 12,288. Two fields can leave the
 head besides: why a look ended the session (`ended_by`, 88 B, of which the open needs the mark), and
 the owner of each face (about 48 B), written as a face is owned. With both the run fits, and the
 engine stands about 12 B past its own share where the state has 36 to spare. So the assertion that
