@@ -258,8 +258,6 @@ pub enum ZephyrNetError {
     /// A stream's connect begun without waiting ended with this error (`SO_ERROR`), or the
     /// `getsockopt` that reads it returned this.
     ConnectEnded(c_int),
-    /// A stream's connect begun without waiting was not made within the time its dial was given.
-    ConnectTimedOut,
     /// The board refused to switch a stream's socket to wait in no call, or back
     /// (`wz_net_set_nonblocking`).
     Blocking(c_int),

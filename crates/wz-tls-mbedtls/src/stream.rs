@@ -552,15 +552,10 @@ where
     }
 
     /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
-    /// is, or else by `to`'s address. A dial waited for makes its handshake here, held to the
-    /// [`HandshakeBudget`]; one left under way completes it as it is asked.
-    fn dial_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait: Option<u64>,
-    ) -> Result<Self::Stream, LinkOpenError> {
-        self.0.dial_for(to, peer, wait)
+    /// is, or else by `to`'s address. The dial is begun without waiting, and completes its
+    /// handshake as it is asked.
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
+        self.0.dial_for(to, peer)
     }
 
     // The trait declares the listener where the runtime has its heap link layer
@@ -745,62 +740,71 @@ mod threads {
 mod over_memory {
     use super::*;
     use core::cell::RefCell;
+    use core::convert::Infallible;
     use core::ffi::c_int;
     use core::net::{IpAddr, Ipv4Addr};
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::boxed::Box;
     use std::collections::VecDeque;
-    use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-    use std::sync::{Arc, Condvar, Mutex};
-    use std::time::{Duration, Instant};
+    use std::sync::Arc;
     use std::vec::Vec;
+    use wz_host_sync::in_place::{Condvar, Mutex, MutexGuard};
     use wz_runtime_coop::session_drive::LinkProto;
     use wz_runtime_coop::stream_link::{StreamEnds, StreamSocket, Taken};
 
-    /// One direction of an in-memory connection, holding at most `room` bytes; every change wakes
-    /// whoever waits on it.
+    /// One direction of an in-memory connection; every change of it wakes whoever waits on it.
     struct Pipe {
-        bytes: Mutex<VecDeque<u8>>,
+        way: Mutex<Way>,
         changed: Condvar,
-        room: AtomicUsize,
+    }
+
+    struct Way {
+        bytes: VecDeque<u8>,
+        /// The most bytes the direction holds.
+        room: usize,
     }
 
     impl Pipe {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                bytes: Mutex::new(VecDeque::new()),
+                way: Mutex::new(Way {
+                    bytes: VecDeque::new(),
+                    room: usize::MAX,
+                }),
                 changed: Condvar::new(),
-                room: AtomicUsize::new(usize::MAX),
             })
+        }
+
+        fn hold(&self, room: usize) {
+            self.way.lock().room = room;
+        }
+
+        /// The direction once `ready` of it, however long that takes.
+        fn once(&self, ready: impl Fn(&Way) -> bool) -> MutexGuard<'_, Way> {
+            let mut way = self.way.lock();
+            while !ready(&way) {
+                way = self.changed.wait(way);
+            }
+            way
         }
     }
 
     /// One end of an in-memory connection, as a stream that writes without waiting: a write takes
-    /// what its pipe has room for, and the waits wait on the pipes. A read made while `hold` is
-    /// armed tells the test it has begun and reads nothing until the test lets it go. Past
-    /// `deadline` a write and a read fail, so that a test whose calls hold each other ends red
-    /// rather than hanging: a guard against a hang, never a verdict.
+    /// what its pipe has room for, and the waits wait on the pipes until what they wait for is
+    /// there, so that calls which hold each other are a deadlock the model checker names and not a
+    /// wait that ends.
     struct End {
         out: Arc<Pipe>,
         inn: Arc<Pipe>,
-        hold: Mutex<Option<(SyncSender<()>, Receiver<()>)>>,
-        deadline: Instant,
     }
-
-    /// An [`End`] called past its deadline.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct Stalled;
 
     impl End {
         /// The two ends of one connection, and its two pipes: to the server, to the client.
-        fn pair(guard: Duration) -> (Self, Self, Arc<Pipe>, Arc<Pipe>) {
+        fn pair() -> (Self, Self, Arc<Pipe>, Arc<Pipe>) {
             let (to_server, to_client) = (Pipe::new(), Pipe::new());
-            let deadline = Instant::now() + guard;
             let end = |out: &Arc<Pipe>, inn: &Arc<Pipe>| End {
                 out: Arc::clone(out),
                 inn: Arc::clone(inn),
-                hold: Mutex::new(None),
-                deadline,
             };
             (
                 end(&to_server, &to_client),
@@ -812,7 +816,7 @@ mod over_memory {
     }
 
     impl StreamSocket for End {
-        type Error = Stalled;
+        type Error = Infallible;
         type Carried = wz_runtime_coop::erased_socket::Present;
 
         const WRITES_NOW: bool = true;
@@ -826,78 +830,40 @@ mod over_memory {
             }
         }
 
-        fn write(&self, bytes: &[u8]) -> Result<usize, Stalled> {
-            if Instant::now() > self.deadline {
-                return Err(Stalled);
+        fn write(&self, bytes: &[u8]) -> Result<usize, Infallible> {
+            let mut way = self.out.way.lock();
+            let n = way.room.saturating_sub(way.bytes.len()).min(bytes.len());
+            way.bytes.extend(&bytes[..n]);
+            drop(way);
+            if n > 0 {
+                self.out.changed.notify_all();
             }
-            let mut queued = self.out.bytes.lock().expect("the pipe");
-            let room = self.out.room.load(Ordering::SeqCst);
-            let n = room.saturating_sub(queued.len()).min(bytes.len());
-            queued.extend(&bytes[..n]);
-            self.out.changed.notify_all();
             Ok(n)
         }
 
-        fn wait_readable(&self, timeout_ms: c_int) {
-            let until =
-                Instant::now() + Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
-            let mut queued = self.inn.bytes.lock().expect("the pipe");
-            while queued.is_empty() {
-                let Some(left) = until.checked_duration_since(Instant::now()) else {
-                    return;
-                };
-                queued = self
-                    .inn
-                    .changed
-                    .wait_timeout(queued, left)
-                    .expect("the pipe")
-                    .0;
-            }
+        fn wait_readable(&self, _timeout_ms: c_int) {
+            drop(self.inn.once(|way| !way.bytes.is_empty()));
         }
 
-        fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
-            let started = Instant::now();
-            let until = started + Duration::from_micros(timeout_us);
-            let mut queued = self.out.bytes.lock().expect("the pipe");
-            let room = loop {
-                if queued.len() < self.out.room.load(Ordering::SeqCst) {
-                    break true;
-                }
-                let Some(left) = until.checked_duration_since(Instant::now()) else {
-                    break false;
-                };
-                queued = self
-                    .out
-                    .changed
-                    .wait_timeout(queued, left)
-                    .expect("the pipe")
-                    .0;
-            };
-            let waited = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-            (room, waited)
+        fn wait_writable(&self, _timeout_us: u64) -> (bool, u64) {
+            drop(self.out.once(|way| way.bytes.len() < way.room));
+            (true, 0)
         }
 
         fn try_read_by(
             &self,
             _right: wz_runtime_coop::read_right::ReadRight<'_>,
             buf: &mut [u8],
-        ) -> Result<Option<usize>, Stalled> {
-            let armed = self.hold.lock().expect("the hold").take();
-            if let Some((begun, let_go)) = armed {
-                begun.send(()).expect("the test waits for the read");
-                let_go.recv().expect("the test lets the read go");
-            }
-            if Instant::now() > self.deadline {
-                return Err(Stalled);
-            }
-            let mut queued = self.inn.bytes.lock().expect("the pipe");
-            let n = buf.len().min(queued.len());
+        ) -> Result<Option<usize>, Infallible> {
+            let mut way = self.inn.way.lock();
+            let n = buf.len().min(way.bytes.len());
             if n == 0 {
                 return Ok(None);
             }
-            for (slot, byte) in buf.iter_mut().zip(queued.drain(..n)) {
+            for (slot, byte) in buf.iter_mut().zip(way.bytes.drain(..n)) {
                 *slot = byte;
             }
+            drop(way);
             self.inn.changed.notify_all();
             Ok(Some(n))
         }
@@ -905,40 +871,29 @@ mod over_memory {
         fn shutdown(&self) {}
     }
 
-    /// A stream lent to the test's threads.
-    struct Lent<'a>(&'a TlsStream<End>);
-
-    impl Lent<'_> {
-        fn stream(&self) -> &TlsStream<End> {
-            self.0
-        }
-    }
-
-    // SAFETY: the threads reach the stream as a link's read and a send on it do, one reading and
-    // one writing: the session through its lock (`SessionCell`), and the ends' pipes and hold
-    // through their own locks.
-    unsafe impl Send for Lent<'_> {}
-    // SAFETY: as `Send`.
-    unsafe impl Sync for Lent<'_> {}
-
     fn identity(subject: &CStr) -> &'static Identity {
         Box::leak(Box::new(Identity::generate(subject).expect("an identity")))
     }
 
-    /// A stream over `end` whose pinned handshake is to be made as `role`, with an identity of
-    /// `subject`.
-    fn handshaking(end: End, role: Role, subject: &CStr) -> TlsStream<End> {
-        let channel = Policy::Pinned(identity(subject))
-            .channel(role, None)
-            .expect("a session");
+    /// A stream over `end` whose pinned handshake is to be made as `role`, proving `own`.
+    fn handshaking(end: End, role: Role, own: &'static Identity) -> TlsStream<End> {
+        let channel = Policy::Pinned(own).channel(role, None).expect("a session");
         TlsStream::handshaking(end, channel, true)
+    }
+
+    /// The identities of a client and of a server.
+    fn identities() -> (&'static Identity, &'static Identity) {
+        (identity(c"CN=wz-client"), identity(c"CN=wz-server"))
     }
 
     /// The two ends' streams, pinned, their handshake carried by their own turns over the pipes,
     /// each turn ending in the peer it learned once its handshake is done.
-    fn opened(client: End, server: End) -> (TlsStream<End>, TlsStream<End>) {
-        let mut client = handshaking(client, Role::Client, c"CN=wz-client");
-        let mut server = handshaking(server, Role::Server, c"CN=wz-server");
+    fn opened(
+        (client, server): (End, End),
+        (client_id, server_id): (&'static Identity, &'static Identity),
+    ) -> (TlsStream<End>, TlsStream<End>) {
+        let mut client = handshaking(client, Role::Client, client_id);
+        let mut server = handshaking(server, Role::Server, server_id);
         let (mut client_done, mut server_done) = (false, false);
         for _ in 0..1_000 {
             if !client_done {
@@ -963,110 +918,25 @@ mod over_memory {
         unsafe { wz_runtime_coop::read_right::ReadRight::of_one_socket() }
     }
 
-    /// `len` bytes read off `stream`, waiting for them as a link's receive does.
-    fn read_exactly(
-        stream: &TlsStream<End>,
-        len: usize,
-    ) -> Result<Vec<u8>, TlsStreamError<Stalled>> {
-        let mut got = Vec::with_capacity(len);
+    /// Run `body`, which one thread makes: with the model checker as its simulation, where a wait
+    /// on a pipe nobody else moves is a deadlock it names, and without it as it is, where that wait
+    /// never ends. A test takes the library's guard before it, so a body that fails keeps no other
+    /// test waiting.
+    fn on_the_models_clock(body: impl FnOnce() + Send + 'static) {
+        #[cfg(feature = "model")]
+        wz_host_sync::model::simulate(body);
+        #[cfg(not(feature = "model"))]
+        body();
+    }
+
+    /// What `stream` has to read now.
+    fn read_now(stream: &TlsStream<End>) -> Vec<u8> {
+        let mut got = Vec::new();
         let mut buf = [0u8; 512];
-        while got.len() < len {
-            match stream.try_read_by(own(), &mut buf)? {
-                Some(0) => break,
-                Some(n) => got.extend_from_slice(&buf[..n]),
-                None => stream.wait_readable(10),
-            }
+        while let Some(n) = stream.try_read_by(own(), &mut buf).expect("a read") {
+            got.extend_from_slice(&buf[..n]);
         }
-        Ok(got)
-    }
-
-    /// A write made while a read is in its call on the socket (the engine's read task reading the
-    /// stream below while the program publishes on another thread) carries every byte once that
-    /// call returns, and the read ends alone: the session is held across the read's call on the
-    /// stream below, which never waits for the peer, and let go when it returns. The read is held
-    /// in its socket until the write has begun. Turned red by a read that keeps the session past
-    /// its call on the socket, where the write never finishes, or one whose call the write's
-    /// bytes reach.
-    #[test]
-    fn a_write_beside_a_read_in_its_socket_call_finishes_once_that_call_returns() {
-        const SENT: &[u8] = b"a publish beside the read";
-        let _library = crate::tests::library();
-        let (client_end, server_end, ..) = End::pair(Duration::from_secs(60));
-        let (client, server) = opened(client_end, server_end);
-        let (begun_tx, begun) = sync_channel(1);
-        let (let_go, let_go_rx) = sync_channel(1);
-        *client.below().hold.lock().expect("the hold") = Some((begun_tx, let_go_rx));
-        let lent = Lent(&client);
-        let (read, written) = std::thread::scope(|scope| {
-            let reader = scope.spawn(|| {
-                let mut buf = [0u8; 64];
-                lent.stream().try_read_by(own(), &mut buf)
-            });
-            begun.recv().expect("the read reaches its socket");
-            let writer = scope.spawn(|| lent.stream().write(SENT));
-            let_go.send(()).expect("the read is let go");
-            (
-                reader.join().expect("the read's thread"),
-                writer.join().expect("the write's thread"),
-            )
-        });
-        assert_eq!(written, Ok(SENT.len()), "the write carried every byte");
-        assert_eq!(
-            read,
-            Ok(None),
-            "the read ends as alone: the peer sent nothing"
-        );
-        let got = read_exactly(&server, SENT.len()).expect("the peer reads");
-        assert_eq!(got, SENT, "the peer reads what the write carried");
-    }
-
-    /// Two ends that fill each other's stream at once, each from a thread that writes and a
-    /// thread that reads (each end's publisher beside its read task), over pipes of 64 bytes: both
-    /// writes finish and each end reads every byte the other wrote, in order.
-    /// A write holds the session only across a call on the stream below that does not wait, and
-    /// waits for room outside it, so the read beside it opens what came meanwhile and makes the
-    /// other end's room. Turned red by a write that holds the session while it waits for room on
-    /// the stream below: each end's read then waits for its own write, which waits for the other
-    /// end's read, and the guard ends both writes failed.
-    #[test]
-    fn two_ends_that_fill_each_others_stream_at_once_both_finish() {
-        const BYTES: usize = 64 << 10;
-        const ROOM: usize = 64;
-        let _library = crate::tests::library();
-        let (client_end, server_end, to_server, to_client) = End::pair(Duration::from_secs(60));
-        let (client, server) = opened(client_end, server_end);
-        for pipe in [&to_server, &to_client] {
-            pipe.room.store(ROOM, Ordering::SeqCst);
-        }
-        let for_server: Vec<u8> = (0..BYTES).map(|i| (i % 251) as u8).collect();
-        let for_client: Vec<u8> = (0..BYTES).map(|i| (i * 7 % 253) as u8).collect();
-        let (client_lent, server_lent) = (Lent(&client), Lent(&server));
-        let (client_wrote, server_wrote, at_client, at_server) = std::thread::scope(|scope| {
-            let client_writes = scope.spawn(|| client_lent.stream().write_all(&for_server));
-            let server_writes = scope.spawn(|| server_lent.stream().write_all(&for_client));
-            let client_reads = scope.spawn(|| read_exactly(client_lent.stream(), BYTES));
-            let server_reads = scope.spawn(|| read_exactly(server_lent.stream(), BYTES));
-            (
-                client_writes.join().expect("the client's writer"),
-                server_writes.join().expect("the server's writer"),
-                client_reads.join().expect("the client's reader"),
-                server_reads.join().expect("the server's reader"),
-            )
-        });
-        assert_eq!(client_wrote, Ok(()), "the client's write finished");
-        assert_eq!(server_wrote, Ok(()), "the server's write finished");
-        let at_server = at_server.expect("the server's read");
-        let at_client = at_client.expect("the client's read");
-        assert!(
-            at_server == for_server,
-            "the server read {} of {BYTES} bytes, or not in order",
-            at_server.len()
-        );
-        assert!(
-            at_client == for_client,
-            "the client read {} of {BYTES} bytes, or not in order",
-            at_client.len()
-        );
+        got
     }
 
     /// A write the stream below had no room for answers that it took nothing, the session keeping
@@ -1079,40 +949,42 @@ mod over_memory {
     #[test]
     fn a_write_the_stream_had_no_room_for_is_finished_by_the_next_with_the_same_bytes() {
         let _library = crate::tests::library();
-        let (client_end, server_end, to_server, _) = End::pair(Duration::from_secs(60));
-        let (client, server) = opened(client_end, server_end);
-        assert_eq!(
-            client.write(b"control"),
-            Ok(7),
-            "CONTROL: a stream with room takes it whole"
-        );
-        assert_eq!(
-            read_exactly(&server, 7).expect("the peer reads"),
-            b"control"
-        );
+        on_the_models_clock(|| {
+            let (client_end, server_end, to_server, _) = End::pair();
+            let (client, server) = opened((client_end, server_end), identities());
+            assert_eq!(
+                client.write(b"control"),
+                Ok(7),
+                "CONTROL: a stream with room takes it whole"
+            );
+            assert_eq!(read_now(&server), b"control");
 
-        to_server.room.store(0, Ordering::SeqCst);
-        let first: Vec<u8> = (0..100u8).collect();
-        assert_eq!(
-            client.write(&first),
-            Ok(0),
-            "no room: nothing reached the stream below"
-        );
-        to_server.room.store(usize::MAX, Ordering::SeqCst);
-        assert_eq!(
-            client.write(&first[..50]),
-            Err(TlsStreamError::Tls(TlsError::State)),
-            "fewer bytes than the record the session began"
-        );
-        let mut longer = first;
-        longer.extend_from_slice(b"and what follows it");
-        assert_eq!(
-            client.write(&longer),
-            Ok(longer.len()),
-            "the record finished, and what follows it written"
-        );
-        let got = read_exactly(&server, longer.len()).expect("the peer reads");
-        assert_eq!(got, longer, "the peer reads each byte once, in order");
+            to_server.hold(0);
+            let first: Vec<u8> = (0..100u8).collect();
+            assert_eq!(
+                client.write(&first),
+                Ok(0),
+                "no room: nothing reached the stream below"
+            );
+            to_server.hold(usize::MAX);
+            assert_eq!(
+                client.write(&first[..50]),
+                Err(TlsStreamError::Tls(TlsError::State)),
+                "fewer bytes than the record the session began"
+            );
+            let mut longer = first;
+            longer.extend_from_slice(b"and what follows it");
+            assert_eq!(
+                client.write(&longer),
+                Ok(longer.len()),
+                "the record finished, and what follows it written"
+            );
+            assert_eq!(
+                read_now(&server),
+                longer,
+                "the peer reads each byte once, in order"
+            );
+        });
     }
 
     /// A dial that counts each connection it is asked for, and makes none.
@@ -1190,38 +1062,151 @@ mod over_memory {
     #[test]
     fn a_handshake_whose_flight_finds_no_room_waits_for_room() {
         let _library = crate::tests::library();
-        let (client_end, server_end, _, to_client) = End::pair(Duration::from_secs(30));
-        let listener = TlsDial::new(
-            wz_runtime_coop::stream_link::NoDial,
-            identity(c"CN=wz-server"),
-        )
-        .with_accept(AcceptBudget {
-            clock: never,
-            timeout_ms: 1_000,
-        })
-        .listener(Handing(RefCell::new(Some(server_end))))
-        .expect("a listener");
-        assert!(listener.accepted().expect("the handshake begins").is_none());
-        assert!(
-            !listener.waits_for_room(),
-            "CONTROL: it waits for the client's hello"
-        );
-        to_client.room.store(0, Ordering::SeqCst);
-        let mut client = handshaking(client_end, Role::Client, c"CN=wz-client");
-        assert!(!client.connected().expect("the client's hello is sent"));
-        assert!(listener
-            .accepted()
-            .expect("the handshake goes on")
-            .is_none());
-        assert!(listener.waits_for_room(), "its flight found no room");
-        to_client.room.store(usize::MAX, Ordering::SeqCst);
-        assert!(listener
-            .accepted()
-            .expect("the handshake goes on")
-            .is_none());
-        assert!(
-            !listener.waits_for_room(),
-            "the flight went: it waits for the client's"
-        );
+        on_the_models_clock(|| {
+            let (client_end, server_end, _, to_client) = End::pair();
+            let listener = TlsDial::new(
+                wz_runtime_coop::stream_link::NoDial,
+                identity(c"CN=wz-server"),
+            )
+            .with_accept(AcceptBudget {
+                clock: never,
+                timeout_ms: 1_000,
+            })
+            .listener(Handing(RefCell::new(Some(server_end))))
+            .expect("a listener");
+            assert!(listener.accepted().expect("the handshake begins").is_none());
+            assert!(
+                !listener.waits_for_room(),
+                "CONTROL: it waits for the client's hello"
+            );
+            to_client.hold(0);
+            let mut client = handshaking(client_end, Role::Client, identity(c"CN=wz-client"));
+            assert!(!client.connected().expect("the client's hello is sent"));
+            assert!(listener
+                .accepted()
+                .expect("the handshake goes on")
+                .is_none());
+            assert!(listener.waits_for_room(), "its flight found no room");
+            to_client.hold(usize::MAX);
+            assert!(listener
+                .accepted()
+                .expect("the handshake goes on")
+                .is_none());
+            assert!(
+                !listener.waits_for_room(),
+                "the flight went: it waits for the client's"
+            );
+        });
+    }
+
+    /// A stream that two threads reach at once, searched under every schedule of the threads up to
+    /// the model checker's bound.
+    #[cfg(feature = "model")]
+    mod searches {
+        use super::*;
+        use wz_host_sync::model;
+
+        /// The most bytes the direction to the server holds in a scenario where a write waits for
+        /// room: less than the record of `SENT`.
+        const ROOM: usize = 64;
+        const SENT: &[u8] = &[0xa5; 80];
+
+        /// The two streams of one connection, opened once and lent to the threads of every run: a
+        /// handshake is one thread's work, which adds no schedule and costs each run far more than
+        /// what is searched. A run leaves nothing in the pipes, so each starts from the same one.
+        struct Opened {
+            client: TlsStream<End>,
+            server: TlsStream<End>,
+        }
+
+        impl Opened {
+            fn client(&self) -> &TlsStream<End> {
+                &self.client
+            }
+
+            fn server(&self) -> &TlsStream<End> {
+                &self.server
+            }
+        }
+
+        // SAFETY: a run's threads reach a stream as a link's read and a send on it do, one reading
+        // and one writing: the session through its lock (`SessionCell`), and the ends' pipes
+        // through their own. One run ends before the next starts.
+        unsafe impl Send for Opened {}
+        // SAFETY: as `Send`.
+        unsafe impl Sync for Opened {}
+
+        /// A connection whose direction to the server holds at most `room` bytes once its handshake
+        /// is done.
+        fn connection(room: usize) -> Opened {
+            let (client_end, server_end, to_server, _) = End::pair();
+            let (client, server) = opened((client_end, server_end), identities());
+            to_server.hold(room);
+            Opened { client, server }
+        }
+
+        /// `len` bytes read off `stream`, waiting for them as a link's receive does.
+        fn read_exactly(stream: &TlsStream<End>, len: usize) -> Vec<u8> {
+            let mut got = Vec::with_capacity(len);
+            while got.len() < len {
+                let mut buf = [0u8; 128];
+                match stream.try_read(&mut buf).expect("a read") {
+                    Some(n) => got.extend_from_slice(&buf[..n]),
+                    None => stream.wait_readable(10),
+                }
+            }
+            got
+        }
+
+        /// A write made beside a read (the engine's read task reading the stream below while the
+        /// program publishes on another thread) carries every byte in every schedule of the two,
+        /// and the read ends as alone. Turned red by a session reached by both at once
+        /// (`SessionCell::with` taking no lock), or by a read that waits for the peer while it
+        /// holds the session, which the write then waits for in turn.
+        #[test]
+        fn a_write_beside_a_read_carries_every_byte() {
+            let _library = crate::tests::library();
+            let ends = connection(usize::MAX);
+            model::check(move || {
+                let (read, written) = model::scope(|scope| {
+                    let reader = scope.spawn(|| {
+                        let mut buf = [0u8; 64];
+                        ends.client().try_read(&mut buf)
+                    });
+                    let written = ends.client().write(SENT);
+                    (reader.join(), written)
+                });
+                assert_eq!(written, Ok(SENT.len()), "the write carried every byte");
+                assert_eq!(read, Ok(None), "the peer sent nothing to read");
+                assert_eq!(read_now(ends.server()), SENT);
+            });
+        }
+
+        /// A write that finds no room below leaves the session to the read beside it: the peer takes
+        /// what the client writes only once the client has read what the peer wrote, as two ends
+        /// that fill each other's stream at once do, over a direction that holds less than one
+        /// record, and in every schedule both calls finish and each byte is read once. A write holds
+        /// the session only across a call on the stream below that does not wait, and waits for
+        /// room outside it. Turned red by a write that holds the session while it waits for room on
+        /// the stream below: the read then waits for the write, which waits for the peer, which
+        /// waits for the read, and the search names the deadlock.
+        #[test]
+        fn a_write_that_waits_for_room_leaves_the_session_to_the_read_beside_it() {
+            let _library = crate::tests::library();
+            let ends = connection(ROOM);
+            let back: Vec<u8> = (0..80).collect();
+            model::check(move || {
+                ends.server().write_all(&back).expect("the server's write");
+                let (at_client, at_server) = model::scope(|scope| {
+                    let writer = scope.spawn(|| ends.client().write_all(SENT));
+                    let at_client = read_exactly(ends.client(), back.len());
+                    let at_server = read_exactly(ends.server(), SENT.len());
+                    writer.join().expect("the client's write");
+                    (at_client, at_server)
+                });
+                assert_eq!(at_client, back, "each byte once, in order");
+                assert_eq!(at_server, SENT, "each byte once, in order");
+            });
+        }
     }
 }

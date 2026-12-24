@@ -31,9 +31,7 @@ use core::net::SocketAddr;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wz_runtime_coop::session_drive::LinkProto;
-use wz_runtime_coop::stream_link::{
-    refuse_stated_buffers, DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
-};
+use wz_runtime_coop::stream_link::{StreamDial, StreamEnds, StreamListen, StreamSocket, Taken};
 use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::session_init_params::{TcpConnection, TcpMss};
@@ -162,30 +160,22 @@ impl ZephyrTcpSocket {
         Ok(this)
     }
 
-    /// [`Self::connect_with`], the connection waited for at most `wait_ms` (`c_int::MAX` at
-    /// most): the connect is begun without waiting and given up once that time is spent
-    /// ([`ZephyrNetError::ConnectTimedOut`]), rather than waited for as long as the stack's own
-    /// connect waits. The socket waits in its calls again once connected, as one
-    /// [`Self::connect_with`] makes does.
-    pub fn connect_within(
+    /// Begin a connection to `to` and return without waiting for it, over a socket kept alive as
+    /// `keepalive` says: [`StreamSocket::connected`] tells when the connection is made, after which
+    /// the socket waits in its calls again, as one [`Self::connect_with`] makes does.
+    pub fn connect_started(
         to: SocketAddr,
         keepalive: TcpKeepalive,
-        wait_ms: u64,
     ) -> Result<Self, ZephyrNetError> {
         let peer = RawAddr::of(to)?;
-        let mut this = Self::unconnected(to, keepalive)?;
+        let this = Self::unconnected(to, keepalive)?;
         set_nonblocking(this.fd, true)?;
         // SAFETY: `peer` is a live socket address of the length passed.
         let rc = unsafe { connect(this.fd, peer.as_ptr(), peer.size()) };
-        if rc != 0 {
-            // SAFETY: reads the calling thread's `errno`, set by the `connect` above.
-            if unsafe { wz_net_errno() } != EINPROGRESS {
-                return Err(ZephyrNetError::Connect(rc));
-            }
-            connect_ended(this.fd, wait_ms)?;
+        // SAFETY: reads the calling thread's `errno`, set by the `connect` above.
+        if rc != 0 && unsafe { wz_net_errno() } != EINPROGRESS {
+            return Err(ZephyrNetError::Connect(rc));
         }
-        set_nonblocking(this.fd, false)?;
-        this.name_ends()?;
         Ok(this)
     }
 
@@ -261,25 +251,12 @@ fn set_nonblocking(fd: c_int, on: bool) -> Result<(), ZephyrNetError> {
     Ok(())
 }
 
-/// Wait up to `wait_ms` (`c_int::MAX` at most) for the connect begun on `fd` without waiting to
-/// end: `Ok` once the connection is made, [`ZephyrNetError::ConnectTimedOut`] when the time ran
-/// out first, and the error the stack ended it with (`SO_ERROR`) otherwise. A poll for room is
-/// the wait, as Zephyr's stack reports a connect's end on it. Never inlined, so an image that dials
-/// from several places holds the wait once.
-#[inline(never)]
-fn connect_ended(fd: c_int, wait_ms: u64) -> Result<(), ZephyrNetError> {
-    connect_ended_by(fd, wait_ms, poll_out)
-}
-
-/// [`connect_ended`], the wait for room asked of `room` (`fd`, then the wait in milliseconds):
-/// the seam a test reads the wait at, with no clock of the host's.
-fn connect_ended_by(
-    fd: c_int,
-    wait_ms: u64,
-    room: impl FnOnce(c_int, c_int) -> Result<bool, ZephyrNetError>,
-) -> Result<(), ZephyrNetError> {
-    if !room(fd, c_int::try_from(wait_ms).unwrap_or(c_int::MAX))? {
-        return Err(ZephyrNetError::ConnectTimedOut);
+/// Whether the connect begun on `fd` without waiting has ended with a connection made: `false`
+/// while it is under way, and the error the stack ended it with (`SO_ERROR`) for one refused.
+/// Zephyr's stack reports a connect's end as room, and `SO_ERROR` says which end it was.
+fn connect_ended(fd: c_int) -> Result<bool, ZephyrNetError> {
+    if !poll_out(fd, 0)? {
+        return Ok(false);
     }
     let mut error: c_int = 0;
     let mut len = size_of::<c_int>() as SockLen;
@@ -299,7 +276,7 @@ fn connect_ended_by(
     if error != 0 {
         return Err(ZephyrNetError::ConnectEnded(error));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Whether `fd` has anything for a read or an accept to report within `timeout_ms`.
@@ -381,6 +358,15 @@ impl StreamSocket for ZephyrTcpSocket {
         Ok(sent.unsigned_abs())
     }
 
+    fn connected(&mut self) -> Result<bool, ZephyrNetError> {
+        if !connect_ended(self.fd)? {
+            return Ok(false);
+        }
+        set_nonblocking(self.fd, false)?;
+        self.name_ends()?;
+        Ok(true)
+    }
+
     // Timed by no clock of the socket's: room found counts as found at once, and none as the
     // whole wait. A poll that failed answers room, and the write that follows reports it.
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
@@ -434,6 +420,11 @@ impl StreamSocket for ZephyrTcpSocket {
             self._close.wait_on()
         }
 
+        fn opening_wait(&self) -> Option<wz_runtime_coop::session_drive::LinkWait> {
+            self._close.wait_on().map(wz_runtime_coop::session_drive::LinkWait::room)
+        }
+
+        const NAMES_OPENING: bool = true;
     }
 }
 
@@ -481,22 +472,10 @@ impl StreamDial for ZephyrTcpDial {
         ZephyrTcpSocket::connect_with(to, self.keepalive).map_err(dial_refused)
     }
 
-    // The stack's blocking connect waits out its own time (`CONFIG_NET_SOCKETS_CONNECT_TIMEOUT`),
-    // not the session's: a dial given a bound begins the connect without waiting and gives it up
-    // once that time is spent. `u64::MAX` is no bound, the stack's connect as `dial` makes it.
-    fn dial_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait: Option<u64>,
-    ) -> Result<ZephyrTcpSocket, LinkOpenError> {
-        refuse_stated_buffers(peer.endpoint())?;
-        match wait {
-            Some(ms) if ms != u64::MAX => {
-                ZephyrTcpSocket::connect_within(to, self.keepalive, ms).map_err(dial_refused)
-            }
-            _ => self.dial(to),
-        }
+    // The provided `dial_for` begins this one: the stack's blocking connect waits out its own time
+    // (`CONFIG_NET_SOCKETS_CONNECT_TIMEOUT`), not the session's.
+    fn dial_started(&self, to: SocketAddr) -> Result<ZephyrTcpSocket, LinkOpenError> {
+        ZephyrTcpSocket::connect_started(to, self.keepalive).map_err(dial_refused)
     }
 }
 
@@ -507,7 +486,7 @@ fn dial_refused(e: ZephyrNetError) -> LinkOpenError {
         ZephyrNetError::Socket(_) => LinkOpenError::Exhausted,
         // A family the image was built without, and an end the stack cannot name, stay so.
         ZephyrNetError::NoFamily | ZephyrNetError::ScopeTooWide(_) => LinkOpenError::Unsupported,
-        // A connection not made in its time is one the other end did not take, worth a later try.
+        // The other end did not take the connection, worth a later try.
         _ => LinkOpenError::Refused,
     }
 }
@@ -781,52 +760,33 @@ mod tests {
         );
     }
 
-    /// The wait of a connect begun without waiting is one poll for room, asked for the time the
-    /// dial was given (`c_int::MAX` ms at most): a poll that finds no room in it gives the connect
-    /// up, a failed poll is the failure, and one that finds room ends it, `SO_ERROR` read clear on
-    /// a connection made. The CONTROL is the host's own poll on a connected socket, which finds
-    /// room. Turned red by a `connect_ended_by` that asks the poll another wait than `wait_ms` (none,
-    /// or no bound), or that takes a poll with no room for a connection made.
+    /// A connection begun without waiting is under way while its socket has no room, and has ended
+    /// once it has, `SO_ERROR` read clear for one made. A filled stream stands for one being made: a
+    /// host's address families number otherwise than Zephyr's, which keeps this test from a connect.
+    /// Turned red by a `connect_ended` that answers without asking for room.
     #[test]
-    fn a_connect_begun_without_waiting_waits_the_time_its_dial_was_given() {
-        let (socket, _peer) = pair();
-        let asked = Cell::new(None);
-        let none = |fd: c_int, ms: c_int| {
-            asked.set(Some((fd, ms)));
-            Ok(false)
-        };
-        assert_eq!(
-            connect_ended_by(socket.fd, 300, none),
-            Err(ZephyrNetError::ConnectTimedOut)
-        );
-        assert_eq!(asked.get(), Some((socket.fd, 300)), "the wait it was given");
-        let room = |fd: c_int, ms: c_int| {
-            asked.set(Some((fd, ms)));
-            Ok(true)
-        };
-        assert_eq!(connect_ended_by(socket.fd, u64::MAX, room), Ok(()));
-        assert_eq!(
-            asked.get(),
-            Some((socket.fd, c_int::MAX)),
-            "a wait past the poll's is held to the longest it takes"
-        );
-        let failed = |_: c_int, _: c_int| Err(ZephyrNetError::Poll(-1));
-        assert_eq!(
-            connect_ended_by(socket.fd, 300, failed),
-            Err(ZephyrNetError::Poll(-1))
-        );
-        assert_eq!(connect_ended(socket.fd, 5_000), Ok(()), "CONTROL");
+    fn a_connection_begun_ends_once_its_socket_has_room() {
+        let (socket, mut peer) = pair();
+        let chunk = [0x5a_u8; 64 * 1024];
+        let mut taken = 0usize;
+        while let Ok(n @ 1..) = socket.write(&chunk) {
+            taken += n;
+        }
+        assert_eq!(connect_ended(socket.fd), Ok(false), "no room: under way");
+        let mut sink = std::vec![0u8; 256 * 1024];
+        let mut read = 0usize;
+        while read < taken {
+            read += peer.read(&mut sink).expect("the peer reads");
+        }
+        assert!(socket.wait_writable(5_000_000).0, "room once the peer read");
+        assert_eq!(connect_ended(socket.fd), Ok(true), "made, not refused");
     }
 
-    /// A connect not made in its time is refused as one the other end did not take, worth a later
+    /// A connect that failed is refused as one the other end did not take, worth a later
     /// try; a stack with no socket is exhausted, and a family the image lacks is unsupported.
-    /// Turned red by a `dial_refused` that answers a timed-out connect otherwise.
+    /// Turned red by a `dial_refused` that answers a refused connect otherwise.
     #[test]
-    fn a_connect_given_up_is_refused_as_one_not_taken() {
-        assert_eq!(
-            dial_refused(ZephyrNetError::ConnectTimedOut),
-            LinkOpenError::Refused
-        );
+    fn a_connect_that_failed_is_refused_as_one_not_taken() {
         assert_eq!(
             dial_refused(ZephyrNetError::ConnectEnded(111)),
             LinkOpenError::Refused

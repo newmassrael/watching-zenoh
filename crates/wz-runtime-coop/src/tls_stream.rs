@@ -32,9 +32,11 @@ use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::read_right::ReadRight;
 use crate::session_drive::LinkProto;
+use crate::stream_link::{
+    made_in_waits, DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken,
+};
 #[cfg(feature = "link-expiry")]
 use crate::stream_link::{ms_until_unix, WallClock};
-use crate::stream_link::{DialPeer, StreamDial, StreamEnds, StreamListen, StreamSocket, Taken};
 use crate::ClockSource;
 
 /// The zid a peer's key names it by (decision D1).
@@ -302,8 +304,8 @@ pub struct TlsStream<S: StreamSocket + 'static, C: SealedChannel> {
 enum Opening {
     /// The stream under the channel is still connecting.
     Connecting,
-    /// Connected; the handshake has not finished.
-    Handshaking,
+    /// Connected; the handshake has not finished, and its last turn waits for this.
+    Handshaking(Want),
     /// The handshake is done and the peer is known.
     Open,
 }
@@ -338,7 +340,7 @@ impl<S: StreamSocket + 'static, C: SealedChannel> TlsStream<S, C> {
     /// turn for each ask of [`StreamSocket::connected`], as a dial begun without waiting does once
     /// its stream is connected.
     pub fn handshaking(socket: S, channel: C, pinned: bool) -> Self {
-        Self::over(socket, channel, pinned, Opening::Handshaking)
+        Self::over(socket, channel, pinned, Opening::Handshaking(Want::Read))
     }
 
     /// The stream under the channel.
@@ -531,12 +533,13 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         if self.opening == Opening::Connecting {
             match self.socket.connected() {
                 Ok(false) => return Ok(false),
-                Ok(true) => self.opening = Opening::Handshaking,
+                Ok(true) => self.opening = Opening::Handshaking(Want::Read),
                 Err(e) => return Err(TlsStreamError::Transport(e)),
             }
         }
-        if self.opening == Opening::Handshaking {
-            if let Step::Wait(_) = self.open_turn()? {
+        if let Opening::Handshaking(_) = self.opening {
+            if let Step::Wait(want) = self.open_turn()? {
+                self.opening = Opening::Handshaking(want);
                 return Ok(false);
             }
             // Done, but the peer is not who the policy needs.
@@ -546,6 +549,41 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
             }
         }
         Ok(true)
+    }
+
+    // The channel's own reason where it has one: a memory with no room is worth a later try, a
+    // policy that makes no session is not.
+    fn open_refused(why: Self::Error) -> LinkOpenError {
+        tls_error(why).link_open()
+    }
+
+    // A wait for the peer's records tells no time, so it is counted whole.
+    fn wait_opening(&self, timeout_us: u64) -> u64 {
+        match self.opening {
+            Opening::Handshaking(Want::Read) => {
+                let wait_us = timeout_us.min(HANDSHAKE_READ_WAIT_US);
+                let wait_ms = c_int::try_from(wait_us.div_ceil(1_000)).unwrap_or(c_int::MAX);
+                self.socket.wait_readable(wait_ms);
+                wait_us
+            }
+            Opening::Handshaking(Want::Write) => self.socket.wait_writable(timeout_us).1,
+            Opening::Connecting | Opening::Open => self.socket.wait_opening(timeout_us),
+        }
+    }
+
+    crate::with_heap_link_seams! {
+        // While the stream below connects its wait is that stream's; a handshake waits for the
+        // peer's records, or for room for its own.
+        fn opening_wait(&self) -> Option<crate::session_drive::LinkWait> {
+            let below = self.socket.opening_wait()?;
+            Some(match self.opening {
+                Opening::Handshaking(Want::Read) => crate::session_drive::LinkWait::input(below.on),
+                Opening::Handshaking(Want::Write) => crate::session_drive::LinkWait::room(below.on),
+                Opening::Connecting | Opening::Open => below,
+            })
+        }
+
+        const NAMES_OPENING: bool = S::NAMES_OPENING;
     }
 
     // The session reads the stream below without waiting: nothing until a whole record came.
@@ -586,9 +624,14 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
     }
 }
 
-/// How long a dial waits for the peer during the handshake: `waits` waits of `wait_ms` each, for
-/// its records or for the room it makes by reading, after which the peer is taken as not
-/// answering and the dial is refused.
+/// The most one wait for a handshake's records takes, in microseconds, the time a dial gives up in
+/// being read between waits: a wait for the peer's records tells no time, so it is counted whole.
+const HANDSHAKE_READ_WAIT_US: u64 = 100_000;
+
+/// How long a dial made in the call ([`StreamDial::dial`]) waits for the peer: `waits` waits of
+/// `wait_ms` each, for its connection, its records or the room it makes by reading, after which the
+/// peer is taken as not answering and the dial is refused. A dial begun without waiting is given up
+/// by whoever asks it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HandshakeBudget {
     /// One wait on the stream, in milliseconds.
@@ -786,25 +829,28 @@ where
     // The channel connects over the dial it wraps, so it reaches the families that dial does.
     const IPV6: bool = D::IPV6;
 
+    /// The stream waited for in the call, its connection and its handshake held together to the
+    /// dial's [`HandshakeBudget`].
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_for(to, DialPeer::NONE, Some(u64::MAX))
+        let wait_us = u64::try_from(self.budget.wait_ms)
+            .unwrap_or(0)
+            .saturating_mul(1_000);
+        made_in_waits(
+            self.dial_started(to)?,
+            wait_us.saturating_mul(u64::from(self.budget.waits)),
+            wait_us,
+        )
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
-        self.dial_for(to, DialPeer::NONE, None)
+        self.dial_for(to, DialPeer::NONE)
     }
 
     /// The server is named by the host name `peer` writes, at whichever of its addresses `to`
     /// is, or else by `to`'s address. The session is made under the policy and the stream under the
-    /// channel dialled as `wait` says: one waited for has its handshake made here, held to the
-    /// [`HandshakeBudget`], and one left under way is returned at once and completes its handshake as
+    /// channel begun, and the stream returned at once: it connects and completes its handshake as
     /// it is asked ([`StreamSocket::connected`]), given up by whoever asks it.
-    fn dial_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait: Option<u64>,
-    ) -> Result<Self::Stream, LinkOpenError> {
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
         // The session first: a dial with no room for a stream, or a policy that cannot make a
         // session, never connects.
         let channel = self
@@ -814,49 +860,14 @@ where
         // The stream under the channel is a dial of the same endpoint, so the dial it wraps finds
         // what that endpoint states of its own.
         let stream = TlsStream::over(
-            self.inner.dial_for(to, peer, wait)?,
+            self.inner.dial_for(to, peer)?,
             channel,
             self.policy.pinned(),
-            match wait {
-                Some(_) => Opening::Handshaking,
-                None => Opening::Connecting,
-            },
+            Opening::Connecting,
         );
         #[cfg(feature = "link-expiry")]
         let stream = stream.closing_at(self.expiry_clock);
-        let mut stream = stream;
-        if wait.is_none() {
-            return Ok(stream);
-        }
-        let wait_us = u64::try_from(self.budget.wait_ms)
-            .unwrap_or(0)
-            .saturating_mul(1_000);
-        let mut idle = 0;
-        loop {
-            match stream.open_turn().map_err(|e| tls_error(e).link_open())? {
-                Step::Done(()) => break,
-                Step::Wait(want) => {
-                    if idle >= self.budget.waits {
-                        stream.socket.shutdown();
-                        return Err(LinkOpenError::Refused);
-                    }
-                    idle = idle.saturating_add(1);
-                    match want {
-                        Want::Read => stream.socket.wait_readable(self.budget.wait_ms),
-                        Want::Write => {
-                            stream.socket.wait_writable(wait_us);
-                        }
-                    }
-                }
-            }
-        }
-        match stream.learn_peer() {
-            Ok(()) => Ok(stream),
-            Err(e) => {
-                stream.socket.shutdown();
-                Err(e.link_open())
-            }
-        }
+        Ok(stream)
     }
 
     // The trait declares the method where the runtime has its heap link layer, and this module's
@@ -1034,7 +1045,7 @@ where
                         socket,
                         channel,
                         self.policy.pinned(),
-                        Opening::Handshaking,
+                        Opening::Handshaking(Want::Read),
                     );
                     #[cfg(feature = "link-expiry")]
                     let stream = stream.closing_at(self.expiry_clock);
@@ -1097,6 +1108,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     use core::net::Ipv4Addr;
     use wz_session_core::session_init_params::{TcpConnection, TcpMss};
@@ -1277,8 +1290,8 @@ mod tests {
     }
 
     /// A dial below the channel that keeps the row of the endpoint it was last asked to dial for,
-    /// and the bound it was last asked to dial within, and refuses every dial.
-    struct Below(Cell<Option<usize>>, Cell<Option<u64>>);
+    /// and refuses every dial.
+    struct Below(Cell<Option<usize>>);
 
     impl StreamDial for Below {
         type Stream = OverlongBelow;
@@ -1293,10 +1306,8 @@ mod tests {
             &self,
             to: SocketAddr,
             peer: DialPeer<'_>,
-            wait: Option<u64>,
         ) -> Result<OverlongBelow, LinkOpenError> {
             self.0.set(peer.row());
-            self.1.set(wait);
             self.dial(to)
         }
     }
@@ -1308,61 +1319,211 @@ mod tests {
     #[test]
     fn the_stream_under_a_channel_is_dialled_for_its_endpoint() {
         let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
-        let dial = TlsDial::new(Below(Cell::new(Some(9)), Cell::new(None)), Opens);
+        let dial = TlsDial::new(Below(Cell::new(Some(9))), Opens);
         assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
         assert_eq!(dial.inner.0.get(), None, "CONTROL: a dial of no endpoint");
         assert_eq!(
-            dial.dial_for(
-                to,
-                DialPeer::in_row("tls/127.0.0.1:7447", 3),
-                Some(u64::MAX)
-            )
-            .err(),
-            Some(LinkOpenError::Exhausted)
-        );
-        assert_eq!(dial.inner.0.get(), Some(3));
-        assert_eq!(
-            dial.dial_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 5), None)
+            dial.dial_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 5))
                 .err(),
             Some(LinkOpenError::Exhausted)
         );
         assert_eq!(dial.inner.0.get(), Some(5));
     }
 
-    /// The stream under a channel dialled within a bound is dialled within the same bound, for
-    /// its endpoint, so a host that drops the connect holds the channel's dial no longer than its
-    /// session gives an endpoint, and one begun is begun below; the CONTROL is a dial with no
-    /// bound. Turned red by a `TlsDial::dial_for` that dials below by a wait of its own.
+    /// The failure of a channel its memory had no room for.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct NoRoom;
+
+    impl ChannelError for NoRoom {
+        const TRANSPORT: Self = NoRoom;
+        const OUT_OF_MEMORY: Self = NoRoom;
+        const UNREAD_CERTIFICATE: Self = NoRoom;
+
+        fn link_open(self) -> LinkOpenError {
+            LinkOpenError::Exhausted
+        }
+    }
+
+    /// A channel whose handshake answers what is left of `.0`, a turn at a time, and its last for
+    /// good.
+    #[derive(Clone)]
+    struct Turns(Cell<&'static [Result<Step<()>, NoRoom>]>);
+
+    impl SealedChannel for Turns {
+        type Error = NoRoom;
+
+        fn handshake(&self, _io: &dyn Transport) -> Result<Step<()>, NoRoom> {
+            let (turn, left) = self.0.get().split_first().expect("a turn");
+            if !left.is_empty() {
+                self.0.set(left);
+            }
+            *turn
+        }
+
+        fn write(&self, _io: &dyn Transport, _bytes: &[u8]) -> Result<usize, NoRoom> {
+            Err(NoRoom)
+        }
+
+        fn read(&self, _io: &dyn Transport, _buf: &mut [u8]) -> Result<Step<usize>, NoRoom> {
+            Err(NoRoom)
+        }
+
+        fn holds_unread(&self) -> bool {
+            false
+        }
+
+        fn close_notify(&self, _io: &dyn Transport) {}
+
+        fn peer_zid(&self) -> Result<Zid, NoRoom> {
+            Err(NoRoom)
+        }
+
+        fn suite(&self) -> Option<&'static str> {
+            None
+        }
+    }
+
+    impl ChannelPolicy for Turns {
+        type Channel = Turns;
+
+        fn open(&self, _role: Role, _name: Option<DialName<'_>>) -> Result<Turns, Refused<NoRoom>> {
+            Ok(self.clone())
+        }
+
+        fn pinned(&self) -> bool {
+            false
+        }
+    }
+
+    /// The waits a [`Waited`] stream was asked, in milliseconds: those for its peer's bytes and
+    /// those for room.
+    #[derive(Clone, Default)]
+    struct Asked(std::rc::Rc<Cell<(u32, u32)>>);
+
+    /// A connected stream below that counts the waits made on it, and the dial that meets it at
+    /// every address.
+    struct Waited(Asked);
+
+    impl StreamSocket for Waited {
+        type Error = Fault;
+        type Carried = crate::erased_socket::Present;
+
+        fn ends(&self) -> StreamEnds<'_> {
+            StreamEnds::Ip {
+                proto: LinkProto::Tcp,
+                local: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40_000),
+                peer: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447),
+            }
+        }
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, Fault> {
+            Ok(bytes.len())
+        }
+
+        fn wait_readable(&self, timeout_ms: c_int) {
+            let (reads, rooms) = self.0 .0.get();
+            let waited = u32::try_from(timeout_ms).expect("a bound");
+            self.0 .0.set((reads + waited, rooms));
+        }
+
+        fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
+            let (reads, rooms) = self.0 .0.get();
+            let waited = u32::try_from(timeout_us / 1_000).expect("a bound");
+            self.0 .0.set((reads, rooms + waited));
+            (true, timeout_us)
+        }
+
+        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Fault> {
+            Ok(None)
+        }
+
+        fn shutdown(&self) {}
+
+        crate::with_heap_link_seams! {
+            fn opening_wait(&self) -> Option<crate::session_drive::LinkWait> {
+                Some(crate::session_drive::LinkWait::room(
+                    crate::session_drive::WaitOn::Socket(7),
+                ))
+            }
+
+            const NAMES_OPENING: bool = true;
+        }
+    }
+
+    impl StreamDial for Asked {
+        type Stream = Waited;
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Listener = crate::stream_link::NoListen<Waited>;
+
+        fn dial(&self, _to: SocketAddr) -> Result<Waited, LinkOpenError> {
+            Ok(Waited(self.clone()))
+        }
+    }
+
+    const WAITS_READ: Result<Step<()>, NoRoom> = Ok(Step::Wait(Want::Read));
+    const WAITS_ROOM: Result<Step<()>, NoRoom> = Ok(Step::Wait(Want::Write));
+
+    /// A channel whose handshake fails refuses its dial for its own reason, whether the dial is
+    /// waited for in the call or asked, each wait of a waited one for what the handshake's last
+    /// turn wants; one whose peer answers nothing is refused once the budget's waits are spent.
+    /// Turned red by a `TlsStream::open_refused` left at the provided refusal, by a
+    /// `TlsStream::wait_opening` that waits for room where the handshake wants records, or by a
+    /// wait past the budget.
     #[test]
-    fn the_stream_under_a_channel_is_dialled_within_the_channels_bound() {
+    fn a_dial_keeps_its_channels_reason_and_waits_for_what_it_wants() {
         let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
-        let dial = TlsDial::new(Below(Cell::new(None), Cell::new(None)), Opens);
+        let budget = HandshakeBudget {
+            wait_ms: 100,
+            waits: 3,
+        };
+        let fails = Turns(Cell::new(&[WAITS_READ, WAITS_ROOM, Err(NoRoom)]));
+        let asked = Asked::default();
+        let dial = TlsDial::new(asked.clone(), fails).with_budget(budget);
+        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
+        assert_eq!(asked.0.get(), (100, 100), "a wait for each want");
+
+        let mut begun = dial.dial_started(to).expect("the dial begins");
+        assert_eq!(asked.0.get(), (100, 100), "a dial begun waits for nothing");
+        assert_eq!(begun.connected(), Ok(false));
+        assert_eq!(begun.connected(), Ok(false));
+        let why = begun.connected().expect_err("the handshake failed");
         assert_eq!(
-            dial.dial_for(
-                to,
-                DialPeer::in_row("tls/127.0.0.1:7447", 2),
-                Some(u64::MAX)
-            )
-            .err(),
-            Some(LinkOpenError::Exhausted)
+            TlsStream::<Waited, Turns>::open_refused(why),
+            LinkOpenError::Exhausted
         );
+
+        let quiet = Asked::default();
+        let dial = TlsDial::new(quiet.clone(), Turns(Cell::new(&[WAITS_READ]))).with_budget(budget);
+        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Refused));
+        assert_eq!(quiet.0.get(), (300, 0), "the budget's waits and no more");
+    }
+
+    /// A channel being opened names the wait its opening ends by: the stream's below while that
+    /// connects, then its peer's records or room, as the handshake's last turn wants. Turned red
+    /// by a handshake that waits for room its stream has, whose every wait ends at once.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn an_opening_channel_names_the_wait_its_handshake_wants() {
+        use crate::session_drive::{LinkWait, WaitOn};
+
+        let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
+        let turns = Turns(Cell::new(&[WAITS_READ, WAITS_ROOM]));
+        let mut begun = TlsDial::new(Asked::default(), turns)
+            .dial_started(to)
+            .expect("the dial begins");
         assert_eq!(
-            dial.inner.1.get(),
-            Some(u64::MAX),
-            "CONTROL: a dial with no bound"
+            begun.opening_wait(),
+            Some(LinkWait::room(WaitOn::Socket(7)))
         );
+        assert_eq!(begun.connected(), Ok(false));
         assert_eq!(
-            dial.dial_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 4), Some(2_500))
-                .err(),
-            Some(LinkOpenError::Exhausted)
+            begun.opening_wait(),
+            Some(LinkWait::input(WaitOn::Socket(7)))
         );
-        assert_eq!(dial.inner.1.get(), Some(2_500));
-        assert_eq!(dial.inner.0.get(), Some(4), "dialled for its endpoint");
-        assert_eq!(dial.dial_started(to).err(), Some(LinkOpenError::Exhausted));
+        assert_eq!(begun.connected(), Ok(false));
         assert_eq!(
-            dial.inner.1.get(),
-            None,
-            "begun, and waited for below no more"
+            begun.opening_wait(),
+            Some(LinkWait::room(WaitOn::Socket(7)))
         );
     }
 

@@ -33,7 +33,7 @@ use crate::link_body::LinkBody;
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{Accept, Bind, DriverPump, Locator, SlotStack};
 use crate::stream_link::{
-    DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
+    made_within, DialPeer, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket,
 };
 use crate::udp_link::DatagramSocket;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -125,10 +125,9 @@ where
         }
         let (key, keys) = client_keys(&self.source)?;
         let (rx, tx) = self.ip.claim()?;
-        let stream = named(self.ip.dial.dial_for(
-            at,
-            DialPeer::NONE,
-            Some(self.ip.dial_wait_ms),
+        let stream = named(made_within(
+            self.ip.dial.dial_for(at, DialPeer::NONE)?,
+            self.ip.dial_wait_ms,
         )?)?;
         send_request(&stream, at, &key)?;
         let flow = StreamFlow::framed(

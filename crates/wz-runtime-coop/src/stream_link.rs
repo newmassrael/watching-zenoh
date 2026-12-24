@@ -92,9 +92,9 @@ use crate::erased_socket::{
 };
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::read_right::ReadRight;
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::session_drive::WaitOn;
 use crate::session_drive::{CloseClock, CloseTurn, LinkProto, OnUnit, PostedRead};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::session_drive::{LinkWait, WaitOn};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::DatagramSocket;
 use crate::udp_link::{ends_fit, SERVICE_WAIT_MS};
@@ -477,6 +477,35 @@ pub trait StreamSocket: Sized {
         Ok(true)
     }
 
+    /// What a dial answers for `why`, the failure [`Self::connected`] answered. The provided form is
+    /// the other end not taking the link, as a refused connection is; a secure channel tells a
+    /// memory with no room and a policy that makes no session apart.
+    fn open_refused(why: Self::Error) -> LinkOpenError {
+        let _ = why;
+        LinkOpenError::Refused
+    }
+
+    /// Wait up to `timeout_us` microseconds for what the stream being made waits for
+    /// ([`Self::connected`] answered `Ok(false)`), and answer how many were spent. The provided form
+    /// is a wait for room, as a stack reports the end of a connect.
+    fn wait_opening(&self, timeout_us: u64) -> u64 {
+        self.wait_writable(timeout_us).1
+    }
+
+    /// What a thread other than the link's waits on for the stream to be made or refused, while
+    /// [`Self::connected`] answers `Ok(false)`: the wait of a session with nothing else to do ends
+    /// as the network answers its dial. `None`, the provided form, for a stream whose stack gives
+    /// no such wait, which is asked at the pace of a dial under way.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    fn opening_wait(&self) -> Option<LinkWait> {
+        None
+    }
+
+    /// Whether [`Self::opening_wait`] may name a wait: a build whose streams never do leaves the
+    /// gathering of such an entry out.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    const NAMES_OPENING: bool = false;
+
     /// End the stream's sending direction: the peer reads every byte written before, then the end
     /// of the stream (a TCP stream's FIN). The receiving direction stays open, so what the peer
     /// still sends is read rather than refused, and the connection ends whole when the stream is
@@ -674,6 +703,37 @@ pub fn refuse_stated_buffers(endpoint: &str) -> Result<(), LinkOpenError> {
     Ok(())
 }
 
+/// `stream`, begun without waiting ([`StreamDial::dial_for`]), waited for in the call until it is
+/// made, for at most `wait_ms` milliseconds; `u64::MAX` is no bound. One the other end has not
+/// answered by then is given up and refused, as one it did not take is, so a host that drops the
+/// dial holds the caller no longer than that, and not for the stack's own time to give up. For a
+/// caller that needs its link made as the call returns; a session a program steps asks the stream
+/// at its steps instead.
+pub fn made_within<S: StreamSocket>(stream: S, wait_ms: u64) -> Result<S, LinkOpenError> {
+    made_in_waits(stream, wait_ms.saturating_mul(1_000), u64::MAX)
+}
+
+/// [`made_within`], for at most `left_us` microseconds in waits of at most `each_us` each.
+pub(crate) fn made_in_waits<S: StreamSocket>(
+    mut stream: S,
+    mut left_us: u64,
+    each_us: u64,
+) -> Result<S, LinkOpenError> {
+    loop {
+        match stream.connected() {
+            Ok(true) => return Ok(stream),
+            Ok(false) => {}
+            Err(why) => return Err(S::open_refused(why)),
+        }
+        if left_us == 0 {
+            stream.shutdown();
+            return Err(LinkOpenError::Refused);
+        }
+        // A wait that tells no time still spends the bound, so it is over whatever the stack says.
+        left_us = left_us.saturating_sub(stream.wait_opening(left_us.min(each_us)).max(1));
+    }
+}
+
 /// How a stack opens the connected streams its `tcp/` links run over: a value the stack holds,
 /// so whatever a dial needs besides the address (a secure channel's identity, its context
 /// table) is the dial's, and the stack and the link stay written once.
@@ -701,30 +761,17 @@ pub trait StreamDial {
         self.dial(to)
     }
 
-    /// Dial `to` as one address of `peer`, the endpoint the stack dials: what the stack calls for
-    /// every stream it dials, waited for or not. `wait` is how long, in milliseconds, the
-    /// connection is waited for in the call: one the other end has not answered by then is given up
-    /// and refused ([`LinkOpenError::Refused`]), as one it did not take is, so a host that drops
-    /// the dial holds whoever dials no longer than its session gives an endpoint
-    /// (`SessionLinks::hold_dials_to`), and not for the stack's own time to give up (minutes,
-    /// where the stack sends its SYN again and again); `u64::MAX` is no bound. `None` waits for
-    /// nothing, the stream left under way as [`Self::dial_started`] leaves one. A stream that names
-    /// no peer of its own (a plain connection) is the dial of the address; a secure channel checks
-    /// the server by the host `peer` names, and takes the material of that endpoint. The provided
-    /// form is the dial of the address: for a dial that sizes no socket, which refuses an endpoint
-    /// that states a buffer ([`refuse_stated_buffers`]), and whose stack holds its connect to a
-    /// bound of its own (lwIP's, polled to `DIAL_TIMEOUT_MS`) or cannot wait on it apart.
-    fn dial_for(
-        &self,
-        to: SocketAddr,
-        peer: DialPeer<'_>,
-        wait: Option<u64>,
-    ) -> Result<Self::Stream, LinkOpenError> {
+    /// Begin a dial of `to` as one address of `peer`, the endpoint the stack dials, without waiting
+    /// for its connection, as [`Self::dial_started`] does: what the stack calls for every stream it
+    /// dials. Whoever holds the stream asks it ([`StreamSocket::connected`]) and gives it up once
+    /// its time is spent, or waits for it in the call ([`made_within`]). A stream that names no peer
+    /// of its own (a plain connection) is the dial of the address; a secure channel checks the
+    /// server by the host `peer` names, and takes the material of that endpoint. The provided form
+    /// is the dial of the address: for a dial that sizes no socket, which refuses an endpoint that
+    /// states a buffer ([`refuse_stated_buffers`]).
+    fn dial_for(&self, to: SocketAddr, peer: DialPeer<'_>) -> Result<Self::Stream, LinkOpenError> {
         refuse_stated_buffers(peer.endpoint())?;
-        match wait {
-            Some(_) => self.dial(to),
-            None => self.dial_started(to),
-        }
+        self.dial_started(to)
     }
 
     /// Whether the dial opens streams at all. A stack asks before it claims any buffer, so a
@@ -4444,6 +4491,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         Some(self.hand_over(slot, start, len, reliability, priority))
     }
 
+    /// Whether a frame handed over waits in the ring behind one the session still writes. A
+    /// datagram leaves as it is handed over, whatever is lent before it.
+    #[cfg(wz_bands_share_ring)]
+    pub(crate) fn tx_held_back(&self) -> bool {
+        self.datagram().is_none() && self.tx.hold().region().holds_back()
+    }
+
     // As an offer: a frame no send place keeps (a KeepAlive, a handshake's message, a frame handed
     // over as bytes) is published as any frame is. Upstream's tx task writes a KeepAlive between
     // the batches it writes, at the control priority, outside the transmit pipeline
@@ -5507,11 +5561,7 @@ mod tests {
         let to = SocketAddr::from(([127, 0, 0, 1], 7447));
         let sized = DialPeer::of("tcp/127.0.0.1:7447#so_rcvbuf=4096");
         assert!(matches!(
-            plain.dial_for(to, sized, Some(u64::MAX)),
-            Err(LinkOpenError::Unsupported)
-        ));
-        assert!(matches!(
-            plain.dial_for(to, sized, None),
+            plain.dial_for(to, sized),
             Err(LinkOpenError::Unsupported)
         ));
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -5521,11 +5571,11 @@ mod tests {
         ));
         assert_eq!(plain.0.get(), 0, "nothing dialled");
         assert!(matches!(
-            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447"), Some(u64::MAX)),
+            plain.dial_for(to, DialPeer::of("tcp/127.0.0.1:7447")),
             Err(LinkOpenError::Refused)
         ));
         assert!(matches!(
-            plain.dial_for(to, DialPeer::NONE, Some(u64::MAX)),
+            plain.dial_for(to, DialPeer::NONE),
             Err(LinkOpenError::Refused)
         ));
         assert_eq!(
@@ -12567,10 +12617,9 @@ mod tests {
         }
 
         /// A session over `link`, established with a conduit for each priority, whose stream took
-        /// the first bytes of a data frame and no more since: a blocking message for each key of
-        /// `window` in the Data conduit's open window, and behind the owed frame an express one
-        /// of the more urgent DataHigh conduit (`home/express`), which leaves its own window and
-        /// none other and waits in the link.
+        /// the first bytes of a data frame and no more since: behind the owed frame an express
+        /// message of the more urgent DataHigh conduit (`home/express`), which waits in the link,
+        /// and then a blocking message for each key of `window` in the Data conduit's open window.
         #[cfg(all(
             feature = "transport-batching",
             feature = "transport-qos",
@@ -12591,36 +12640,49 @@ mod tests {
                 .send_push_literal_qos("home/first", b"F", true, Priority::Data)
                 .expect("begun: the stream takes a part");
             actions.batch_start().expect("a window opens");
-            let blocking = |key: &str, express: bool, priority: Priority| {
-                let mut push = wz_session_core::push_build::build_push_literal(key, b"B")
-                    .expect("a literal Put encodes");
-                wz_session_core::declare_ext_qos::set_push_qos(
-                    &mut push,
-                    QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
-                )
-                .expect("a message's extension chain takes its QoS");
-                actions
-                    .send_network_message_qos(
-                        wz_session_core::network_message::NetworkMessage::Push(
-                            alloc::boxed::Box::new(push),
-                        ),
-                        true,
-                        express,
-                        priority,
-                    )
-                    .expect("the message is handed over");
-            };
+            send_blocking(actions, "home/express", b"B", true, Priority::DataHigh);
             for key in window {
-                blocking(key, false, Priority::Data);
+                send_blocking(actions, key, b"B", false, Priority::Data);
             }
-            blocking("home/express", true, Priority::DataHigh);
+        }
+
+        /// A reliable message of `payload` on `key` that may not be dropped, sent on `priority`.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn send_blocking(
+            actions: &SessionHandle<Stopped, Heap, Shared>,
+            key: &str,
+            payload: &[u8],
+            express: bool,
+            priority: Priority,
+        ) {
+            let mut push = wz_session_core::push_build::build_push_literal(key, payload)
+                .expect("a literal Put encodes");
+            wz_session_core::declare_ext_qos::set_push_qos(
+                &mut push,
+                QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+            )
+            .expect("a message's extension chain takes its QoS");
+            actions
+                .send_network_message_qos(
+                    wz_session_core::network_message::NetworkMessage::Push(alloc::boxed::Box::new(
+                        push,
+                    )),
+                    true,
+                    express,
+                    priority,
+                )
+                .expect("the message is handed over");
         }
 
         /// A window's batch flushed while the stream owes the rest of a frame and another frame
         /// waits behind it is not lost: the batch is published in the link's ring behind what is
-        /// before it, and leaves behind the frame that waited. The CONTROL is the wire before the flush, which holds none of
-        /// the window's message. Turned red by a link that answers the flushed batch with no room
-        /// (`NoRoom`) and drops it.
+        /// before it, and leaves behind the frame that waited. The CONTROL is the wire before the
+        /// flush, which holds none of the window's message. Turned red by a link that answers the
+        /// flushed batch with no room (`NoRoom`) and drops it.
         #[cfg(all(
             feature = "transport-batching",
             feature = "transport-qos",
@@ -12650,6 +12712,108 @@ mod tests {
             let express = at(b"home/express").expect("the express message left");
             assert!(express < second, "behind the frame that waited: {wire:?}");
             assert!(!actions.take_congestion_close(), "nothing closes");
+        }
+
+        /// An express message behind an owed frame leaves once the stream takes bytes, whatever the
+        /// window of a less urgent conduit holds open, and the window's message is not lost: it is on
+        /// the wire once the window is flushed. The CONTROL is the wire before the stream takes more,
+        /// which holds neither. Turned red by an express send that leaves the batch lent before its
+        /// own open (`flush_express` without `send_batches_before`), or a link that answers the
+        /// flushed batch with no room and drops it.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn an_express_message_waits_for_no_window_of_a_less_urgent_conduit() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            window_behind_a_waiting_frame(&actions, &link, &["home/second"]);
+            send_blocking(&actions, "home/urgent", b"B", true, Priority::DataHigh);
+            assert!(
+                !written(&link, b"home/second") && !written(&link, b"home/urgent"),
+                "CONTROL: both behind the owed frame"
+            );
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            assert!(
+                written(&link, b"home/urgent"),
+                "the express message waits for the window"
+            );
+            actions.batch_flush().expect("the window is flushed");
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            assert!(
+                written(&link, b"home/second"),
+                "the window's message is lost"
+            );
+            assert!(!actions.take_congestion_close(), "nothing closes");
+        }
+
+        /// Whether `bytes` are among what the stream of `link` took.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn written(link: &Heap, bytes: &[u8]) -> bool {
+            let wire = pipe(link).writes.borrow().concat();
+            wire.windows(bytes.len()).any(|at| at == bytes)
+        }
+
+        /// A session with a conduit for each priority, its window open and holding a message of the
+        /// Data conduit (`home/window`), over a stream that takes everything.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn holding_a_data_window(actions: &SessionHandle<Stopped, Heap, Shared>) {
+            assert!(
+                actions.set_qos_offer(true),
+                "the session carries a conduit for each priority"
+            );
+            actions.enter_established();
+            actions.batch_start().expect("a window opens");
+            send_blocking(actions, "home/window", b"B", false, Priority::Data);
+        }
+
+        /// A batch of the DataHigh conduit a window filled leaves as the message that did not fit it
+        /// is sent, whatever the Data conduit's window holds open before it. The CONTROLs are the
+        /// wire before the batch is full, which holds nothing of the window, and the message that did
+        /// not fit, which the window holds. Turned red by an overflow that leaves the batch lent
+        /// before its own open (`PlaceWire::filled` not told of the batch that left).
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn a_full_batch_waits_for_no_window_of_a_less_urgent_conduit() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            holding_a_data_window(&actions);
+            // One such message fits the session's batch and two do not.
+            let payload = [0x5a; 600];
+            send_blocking(&actions, "home/high0", &payload, false, Priority::DataHigh);
+            assert!(
+                !written(&link, b"home/window") && !written(&link, b"home/high0"),
+                "CONTROL: both in the window"
+            );
+            send_blocking(&actions, "home/high1", &payload, false, Priority::DataHigh);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            assert!(
+                written(&link, b"home/high0"),
+                "the full batch waits for the window"
+            );
+            assert!(
+                !written(&link, b"home/high1"),
+                "CONTROL: the window is still open"
+            );
         }
 
         /// Two sessions on one thread, each over a stream its peer does not read while the other

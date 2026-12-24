@@ -9,7 +9,11 @@ cases = ["*"]
 owner = "one-owner"
 # Steps D, H, I and K of RL-10's open call. In instructions of session 2 at 4a1f8cbe8fb, now and
 # saved by estimate: the walks of the config's rows 1,933 and 1,100, the TLS keys 960 and 900, the
-# id 954 and 500, the groups told 1,147 and 1,100; 3,600 saved together. Measured: not yet.
+# id 954 and 500, the groups told 1,147 and 1,100; 3,600 saved together. Measured at ce1f02de5f3
+# against 31689e8c203: session 1 59,891 to 57,645, session 2 61,033 to 58,263, 77 % of the estimate;
+# the declarations 519 less; the one-session stack 6,032 and 9,272. Put, receive and query stand.
+# Flash of the whole branch against main 399f0a003b8: nostd -140, pdef +196, api +284, RAM +0. The
+# growth of pdef and api is owed, to be paid by the time RL-10 is complete.
 # Main 399f0a003b8 costs 671 more of that call than 4b5e47a8740, 66,761 against 66,090, read
 # function by function: 509 are of the bodies 8dadd0b840c wrote again, most of it in
 # LinkSettings::with_endpoint_config, called twice an open; 121 are of dropping the config a session

@@ -641,7 +641,7 @@ fn read_by_stop<'a>(
 /// with `link-settings` the batch of the endpoint's links and whether they batch at all on
 /// every link here but a QUIC one, whose reader takes its own (`quic_reads_config`). The batch
 /// is judged by the open before a link reads its text, and read by the link's statement
-/// (`LinkSettings::with_endpoint_config`). Under zenoh-pico's
+/// (`LinkSettings::read_endpoint_config`). Under zenoh-pico's
 /// rule the keys of pico's own links too, which its reading reads past to the keys after them: a
 /// `udp/` link's interface and groups, and a `tls/` link's material and pre-shared key, read with
 /// the session's apart from the text (`wz_session_core::endpoint::Scheme::pico_config_keys`).
@@ -687,7 +687,7 @@ fn link_keys(link: NamedLink, opens: bool) -> LinkKeys {
 
 /// The keys of a `#config` span every link's statement reads of its endpoint, whatever its scheme:
 /// with `link-settings` the batch of the endpoint's links and whether they batch at all, and with
-/// `link-times` the waits and times of its links (`LinkSettings::with_endpoint_config`).
+/// `link-times` the waits and times of its links (`LinkSettings::read_endpoint_config`).
 fn statement_keys() -> LinkKeys {
     let batches = if cfg!(feature = "link-settings") {
         BATCH_KEYS
@@ -978,7 +978,7 @@ fn quic_carriage(view: &EndpointView<'_>, datagrams: bool) -> Result<QuicCarriag
 
 /// Whether this build reads a `quic/` text's `#config` span of these keys: with `link-settings`
 /// the batch of the endpoint's links and whether they batch at all, which the open judged and the
-/// link's statement reads (`LinkSettings::with_endpoint_config`), as on every other link here.
+/// link's statement reads (`LinkSettings::read_endpoint_config`), as on every other link here.
 /// No other key: the link's TLS material reaches the dial apart from the text.
 #[cfg(feature = "quic")]
 fn quic_reads_config(config: &str) -> bool {

@@ -24,9 +24,14 @@ use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{PlacesStream, WrappedShape};
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, SessionLinks, WaitOn,
+    BodyPlace, DialBegun, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
+    SessionLinks, WaitOn,
 };
 use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket, Taken};
+
+/// The longest an open that waits for its connection waits, in microseconds: the connect timeout
+/// of a zenoh-pico session. A dial a session begins waits for nothing and is timed by it.
+const OPEN_WAIT_US: u64 = 10_000_000;
 
 /// One connected socket of a family, as a platform reads and writes it: what a [`SockStream`]
 /// holds. Only the one thread that drives the link touches it.
@@ -42,6 +47,13 @@ pub trait FamilySocket: Sized {
     fn lost_cause_of(error: &Self::Error) -> LostCause {
         let _ = error;
         LostCause::OsError(0)
+    }
+
+    /// Whether the connection [`SockFamilyOpen::connect`] began is made, asked without waiting:
+    /// `Ok(false)` while it is under way, and the refusal once the other end or the platform
+    /// refused it. The provided form is a socket connected in the call that began it.
+    fn connected(&self) -> Result<bool, LinkOpenError> {
+        Ok(true)
     }
 
     /// Write `bytes` as far as the socket takes them ([`StreamSocket::write`]).
@@ -122,8 +134,13 @@ pub trait SockFamilyOpen {
     /// The locator of `at`.
     fn locator(at: Self::At) -> Locator;
 
-    /// Connect to `at`: the socket and the names of its ends.
-    fn connect(&self, at: Self::At) -> Result<(Self::Socket, SockEnds), LinkOpenError>;
+    /// Begin a connection to `at`, without waiting for the other end: the socket, whose
+    /// [`FamilySocket::connected`] tells when it is made.
+    fn connect(&self, at: Self::At) -> Result<Self::Socket, LinkOpenError>;
+
+    /// The names of the ends of `socket`, whose connection to `at` is made; a socket whose ends
+    /// the platform cannot tell is refused.
+    fn dialled(&self, at: Self::At, socket: &Self::Socket) -> Result<SockEnds, LinkOpenError>;
 
     /// Listen at `at`: the listener and where it holds, which names what `at` left to the
     /// platform to choose.
@@ -250,6 +267,110 @@ where
     }
 }
 
+/// A dial of the family: the connection being made, asked until it is. Its link is placed by the
+/// stack `T` the family's links wrap.
+pub struct SockDial<F: SockFamilyOpen, T, N: CountKind> {
+    family: F,
+    at: F::At,
+    /// `None` once the dial has answered.
+    socket: Option<F::Socket>,
+    shape: WrappedShape<N>,
+    placing: PhantomData<fn() -> T>,
+}
+
+impl<F, T, N> SockDial<F, T, N>
+where
+    F: SockFamilyOpen,
+    F::Socket: 'static,
+    <N as CountKind>::Flag: HoldsSocket<SockStream<F::Socket>>,
+    T: PlacesStream<N>,
+    N: CountKind,
+{
+    /// The link once the connection is made, its ends named by the family, written in `place`;
+    /// the refusal once it failed; `None` while it is under way, and after it has answered.
+    fn step(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
+        let made = match self.socket.as_ref()?.connected() {
+            Ok(false) => return None,
+            Ok(true) => Ok(()),
+            Err(refused) => Err(refused),
+        };
+        let socket = self.socket.take()?;
+        Some(made.and_then(|()| {
+            let ends = self.family.dialled(self.at, &socket)?;
+            let stream = SockStream {
+                socket,
+                family: F::FAMILY,
+                ends,
+            };
+            self.shape.link::<_, T>(stream, place)
+        }))
+    }
+
+    /// The link once the connection is made, waited for up to [`OPEN_WAIT_US`], for an open that
+    /// answers with its link.
+    fn wait(mut self, place: &mut dyn BodyPlace<T::Body>) -> Result<(), LinkOpenError> {
+        let mut left_us = OPEN_WAIT_US;
+        loop {
+            if let Some(answer) = self.step(place) {
+                return answer;
+            }
+            if left_us == 0 {
+                return Err(LinkOpenError::Refused);
+            }
+            let waited_us = match &self.socket {
+                Some(socket) => socket.wait_writable(left_us).1,
+                None => left_us,
+            };
+            left_us = left_us.saturating_sub(waited_us.max(1));
+        }
+    }
+}
+
+/// A dial of [`SockStreamLinks`]: the stack's, or one of the family's.
+// Held by value in its face's row of the dials, as `ip_stack::LinkDial` is: not boxed.
+#[allow(clippy::large_enum_variant)]
+pub enum SockLinksDial<D, F: SockFamilyOpen, T, N: CountKind> {
+    /// A dial of the stack the family's links stand beside.
+    Links(D),
+    /// A dial of the family's.
+    Family(SockDial<F, T, N>),
+}
+
+impl<D, F, T, N> PendingDial<T::Body, N> for SockLinksDial<D, F, T, N>
+where
+    D: PendingDial<T::Body, N>,
+    F: SockFamilyOpen,
+    F::Socket: 'static,
+    <N as CountKind>::Flag: HoldsSocket<SockStream<F::Socket>>,
+    T: PlacesStream<N>,
+    N: CountKind,
+{
+    fn poll_in(&mut self, place: &mut dyn BodyPlace<T::Body>) -> Option<Result<(), LinkOpenError>> {
+        match self {
+            Self::Links(dial) => dial.poll_in(place),
+            Self::Family(dial) => dial.step(place),
+        }
+    }
+
+    fn link_cells(&self) -> N::Cells {
+        match self {
+            Self::Links(dial) => dial.link_cells(),
+            Self::Family(dial) => dial.shape.cells,
+        }
+    }
+
+    // A connection under way reports its end as room, as a TCP socket's does.
+    fn answer_wait(&self) -> Option<LinkWait> {
+        match self {
+            Self::Links(dial) => dial.answer_wait(),
+            Self::Family(dial) => dial.socket.as_ref()?.room_wait().map(LinkWait::room),
+        }
+    }
+
+    // Beside a stack whose dials name none, a dial of the family is asked at that stack's pace.
+    const NAMES_ANSWER: bool = <D as PendingDial<T::Body, N>>::NAMES_ANSWER;
+}
+
 /// The links of the stack `S` and the links of the family `F` beside them: a locator of the
 /// family is dialled and listened on here, any other is the stack's. The family's links take
 /// their buffers and cells from what the session lends the stack, and are placed by the stack as
@@ -309,16 +430,18 @@ where
     F::Socket: 'static,
     <N as CountKind>::Flag: HoldsSocket<SockStream<F::Socket>>,
 {
-    /// The link to the listener `at` names, its connection made and its ends named by the family,
-    /// written in `place`.
-    fn dial(&self, at: F::At, place: &mut dyn BodyPlace<S::Body>) -> Result<(), LinkOpenError> {
-        let (socket, ends) = self.family.connect(at)?;
-        let stream = SockStream {
-            socket,
-            family: F::FAMILY,
-            ends,
-        };
-        self.shape.link::<_, S>(stream, place)
+    /// The dial of the listener `at` names, its connection begun.
+    fn dial(&self, at: F::At) -> Result<SockDial<F, S, N>, LinkOpenError>
+    where
+        F: Clone,
+    {
+        Ok(SockDial {
+            family: self.family.clone(),
+            at,
+            socket: Some(self.family.connect(at)?),
+            shape: self.shape,
+            placing: PhantomData,
+        })
     }
 }
 
@@ -342,9 +465,7 @@ where
 
     type Pump = S::Pump;
 
-    // A connection of the family is made when it is asked for, so the dial is the stack's own
-    // form of a link made at once.
-    type Dial = S::Dial;
+    type Dial = SockLinksDial<S::Dial, F, S, N>;
 
     type Group = S::Group;
 
@@ -393,7 +514,7 @@ where
         place: &mut dyn BodyPlace<S::Body>,
     ) -> Result<(), LinkOpenError> {
         match F::at(to) {
-            Some(at) => self.dial(at, place),
+            Some(at) => self.dial(at)?.wait(place),
             None => self.links.open_initiator_in(to, place),
         }
     }
@@ -452,15 +573,6 @@ where
         self.links.lend_heap_wake()
     }
 
-    #[cfg(feature = "dial-in-flight")]
-    fn dial_in_flight(&mut self, in_flight: bool) {
-        self.links.dial_in_flight(in_flight);
-    }
-
-    fn hold_dials_to(&mut self, wait_ms: u64) {
-        self.links.hold_dials_to(wait_ms);
-    }
-
     // The stack's own stream links and those of the links it wraps are told alike.
     #[cfg(feature = "handshake-sieve")]
     fn read_handshakes_through(&mut self, through: bool) {
@@ -513,9 +625,15 @@ where
         peer: crate::stream_link::DialPeer<'_>,
         place: &mut dyn BodyPlace<S::Body>,
     ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        match F::at(to) {
-            Some(at) => self.dial(at, place).map(|()| DialBegun::Made),
-            None => self.links.begin_initiator_for(to, peer, place),
+        let Some(at) = F::at(to) else {
+            let begun = self.links.begin_initiator_for(to, peer, place)?;
+            return Ok(begun.map(SockLinksDial::Links));
+        };
+        // A connection the platform makes in the call is the link's at once.
+        let mut dial = self.dial(at)?;
+        match dial.step(place) {
+            Some(answer) => answer.map(|()| DialBegun::Made),
+            None => Ok(DialBegun::Pending(SockLinksDial::Family(dial))),
         }
     }
 
@@ -658,7 +776,11 @@ mod tests {
             Locator::udp(SocketAddr::from((Ipv4Addr::LOCALHOST, 7447)))
         }
 
-        fn connect(&self, (): ()) -> Result<(NoSocket, SockEnds), LinkOpenError> {
+        fn connect(&self, (): ()) -> Result<NoSocket, LinkOpenError> {
+            Err(LinkOpenError::Unsupported)
+        }
+
+        fn dialled(&self, (): (), _socket: &NoSocket) -> Result<SockEnds, LinkOpenError> {
             Err(LinkOpenError::Unsupported)
         }
 

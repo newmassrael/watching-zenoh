@@ -32,8 +32,10 @@ struct Net {
     inbox: RefCell<VecDeque<u8>>,
     outbox: RefCell<Vec<u8>>,
     clock: Clock,
-    /// The bound the last dial of a connection over it was asked to connect within.
-    dial_wait: Cell<Option<u64>>,
+    /// Whether a connection begun over it is never answered.
+    silent: Cell<bool>,
+    /// How long the last such connection was waited for, in microseconds.
+    waited_us: Cell<Option<u64>>,
 }
 
 impl Net {
@@ -42,7 +44,8 @@ impl Net {
             inbox: RefCell::new(VecDeque::new()),
             outbox: RefCell::new(Vec::new()),
             clock: Rc::clone(clock),
-            dial_wait: Cell::new(None),
+            silent: Cell::new(false),
+            waited_us: Cell::new(None),
         })
     }
 
@@ -73,6 +76,15 @@ impl StreamSocket for Conn {
     fn write(&self, bytes: &[u8]) -> Result<usize, ()> {
         self.0.outbox.borrow_mut().extend_from_slice(bytes);
         Ok(bytes.len())
+    }
+
+    fn connected(&mut self) -> Result<bool, ()> {
+        Ok(!self.0.silent.get())
+    }
+
+    fn wait_opening(&self, timeout_us: u64) -> u64 {
+        self.0.waited_us.set(Some(timeout_us));
+        timeout_us
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
@@ -115,16 +127,6 @@ impl<const V6: bool> StreamDial for Dial<V6> {
             return Err(LinkOpenError::Refused);
         }
         Ok(Conn(Rc::clone(&self.0), to))
-    }
-
-    fn dial_for(
-        &self,
-        to: SocketAddr,
-        _peer: DialPeer<'_>,
-        wait: Option<u64>,
-    ) -> Result<Conn, LinkOpenError> {
-        self.0.dial_wait.set(wait);
-        self.dial(to)
     }
 }
 
@@ -271,30 +273,26 @@ static HELD_RX: ByteCells<512, 1> = ByteCells::new();
 static HELD_TX: ByteCells<64, 1> = ByteCells::new();
 
 /// A `ws/` dial waits for its connection no longer than its dialler gave a link to open
-/// (`Bind::hold_dials_to`), and as long as the stack's dial waits where it was given none
-/// (`u64::MAX`). Turned red by a `ws/` dial that connects through `StreamDial::dial`.
+/// (`Bind::hold_dials_to`), refused then and its buffers back, and has no bound where it was given
+/// none. Turned red by a `ws/` dial that waits for its stream with another bound than the one its
+/// stack was told (`made_within`).
 #[test]
 fn a_ws_dial_is_held_to_the_time_its_dialler_gives() {
     let clock = Clock::default();
     let net = Net::new(&clock);
+    net.silent.set(true);
     let mut stack =
         IpStack::<NoDatagram, Dial>::new(NODE, &HELD_RX, &HELD_TX, Dial(Rc::clone(&net)))
             .with_ws(Source(Rc::clone(&clock)));
-    let link: Link = stack
-        .bind(Locator::ws(ROUTER))
-        .expect("the connection was taken");
-    assert_eq!(
-        net.dial_wait.get(),
-        Some(u64::MAX),
-        "told nothing: as long as the dial waits"
-    );
-    drop(link);
-    stack.hold_dials_to(2_500);
-    let link: Link = stack
-        .bind(Locator::ws(ROUTER))
-        .expect("the connection was taken");
-    assert_eq!(net.dial_wait.get(), Some(2_500));
-    drop(link);
+    let mut waited = || {
+        let made: Result<Link, _> = stack.bind(Locator::ws(ROUTER));
+        assert!(matches!(made, Err(LinkOpenError::Refused)));
+        stack.hold_dials_to(2_500);
+        net.waited_us.take()
+    };
+    assert_eq!(waited(), Some(u64::MAX), "told nothing: no bound");
+    assert_eq!(waited(), Some(2_500_000));
+    assert_eq!((HELD_RX.in_use(), HELD_TX.in_use()), (0, 0));
 }
 
 static REFUSED_RX: ByteCells<512, 1> = ByteCells::new();

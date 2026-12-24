@@ -3,31 +3,25 @@
 
 //! A get the engine refuses is refused within `z_get` or `z_liveliness_get`: its closure's
 //! `drop(context)`, the get's end, has run when the call returns, and the call answers upstream's
-//! code for the cause. The session is a peer opened alone, whose gets the engine's one get asks.
-#![cfg(all(
-    feature = "peer",
-    feature = "query",
-    not(feature = "zenoh-c-no-unstable-api")
-))]
+//! code for the cause. The session is a peer opened alone in the simulated world (`crate::sim_world`),
+//! whose gets the engine's one get asks.
 
-use crate::opened::Opened;
 use std::ffi::{c_void, CString};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
-use wz_capi_c::abi::{
-    z_loaned_reply_t, z_moved_closure_reply_t, z_moved_config_t, z_owned_closure_reply_t,
-    z_owned_config_t, z_owned_session_t, z_view_keyexpr_t,
+use super::pair::alone;
+use crate::abi::{
+    z_loaned_reply_t, z_moved_closure_reply_t, z_owned_closure_reply_t, z_owned_session_t,
+    z_view_keyexpr_t,
 };
-use wz_capi_c::cancellation::{
+use crate::cancellation::{
     z_cancellation_token_cancel, z_cancellation_token_loan_mut, z_cancellation_token_new,
     z_moved_cancellation_token_t, z_owned_cancellation_token_t,
 };
-use wz_capi_c::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
-use wz_capi_c::get::{z_closure_reply, z_get, z_get_options_default, z_get_options_t};
-use wz_capi_c::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-use wz_capi_c::result::{ZResult, Z_EGENERIC, Z_ESESSION_CLOSED, Z_OK};
-use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
+use crate::get::{z_closure_reply, z_get, z_get_options_default, z_get_options_t};
+use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
+use crate::result::{ZResult, Z_EGENERIC, Z_ESESSION_CLOSED, Z_OK};
+use crate::session::z_session_loan;
 
 /// How many times each get's closure was let go of.
 static OVER: AtomicUsize = AtomicUsize::new(0);
@@ -36,31 +30,6 @@ unsafe extern "C" fn on_reply(_reply: *mut z_loaned_reply_t, _ctx: *mut c_void) 
 
 unsafe extern "C" fn on_over(_ctx: *mut c_void) {
     OVER.fetch_add(1, Ordering::SeqCst);
-}
-
-/// A peer that dials nothing and scouts nothing, opened alone.
-unsafe fn open_alone() -> Opened {
-    let mut cfg: z_owned_config_t = std::mem::zeroed();
-    assert_eq!(z_config_default(&mut cfg), Z_OK);
-    for (key, value) in [
-        ("scouting/multicast/enabled", "false"),
-        ("mode", "\"peer\""),
-    ] {
-        let key = CString::new(key).unwrap();
-        let value = CString::new(value).unwrap();
-        assert_eq!(
-            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), value.as_ptr()),
-            Z_OK
-        );
-    }
-    let mut session: z_owned_session_t = std::mem::zeroed();
-    let rc = z_open(
-        &mut session,
-        (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
-        std::ptr::null(),
-    );
-    assert_eq!(rc, Z_OK, "a peer with no endpoint opens");
-    Opened::new(session)
 }
 
 /// A get on `session` with `options`, its closure counted by [`OVER`].
@@ -93,17 +62,16 @@ unsafe fn get(session: &z_owned_session_t, options: *mut z_get_options_t) -> ZRe
 fn a_registry_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go() {
     // SAFETY: the session and the options are live locals; the token is moved into the options.
     unsafe {
-        let mut session = open_alone();
+        let (world, mut session) = alone();
         let before = OVER.load(Ordering::SeqCst);
         assert_eq!(get(&session, std::ptr::null_mut()), Z_OK, "CONTROL: taken");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while OVER.load(Ordering::SeqCst) == before && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        world.turns_until("CONTROL: the taken get ends", || {
+            OVER.load(Ordering::SeqCst) > before
+        });
         assert_eq!(
             OVER.load(Ordering::SeqCst),
             before + 1,
-            "CONTROL: the taken get ends"
+            "CONTROL: the taken get ends once"
         );
 
         let mut token: z_owned_cancellation_token_t = std::mem::zeroed();
@@ -124,10 +92,7 @@ fn a_registry_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go()
             "let go of in the call"
         );
 
-        assert_eq!(
-            z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut()),
-            Z_OK
-        );
+        assert_eq!(world.close(&mut session), Z_OK);
         let before = OVER.load(Ordering::SeqCst);
         assert_eq!(
             get(&session, std::ptr::null_mut()),
@@ -139,7 +104,7 @@ fn a_registry_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go()
             before + 1,
             "let go of in the call"
         );
-        drop(session);
+        world.end([session]);
     }
 }
 
@@ -157,7 +122,7 @@ unsafe extern "C" fn on_tokens_over(_ctx: *mut c_void) {
 #[cfg(feature = "liveliness-get")]
 unsafe fn tokens_get(
     session: &z_owned_session_t,
-    options: *mut wz_capi_c::liveliness::z_liveliness_get_options_t,
+    options: *mut crate::liveliness::z_liveliness_get_options_t,
 ) -> ZResult {
     let key = CString::new("wz/registry-get/tokens/**").unwrap();
     let mut view: z_view_keyexpr_t = std::mem::zeroed();
@@ -169,7 +134,7 @@ unsafe fn tokens_get(
         Some(on_tokens_over),
         std::ptr::null_mut(),
     );
-    wz_capi_c::liveliness::z_liveliness_get(
+    crate::liveliness::z_liveliness_get(
         z_session_loan(session),
         z_view_keyexpr_loan(&view),
         (&mut closure as *mut z_owned_closure_reply_t).cast::<z_moved_closure_reply_t>(),
@@ -185,23 +150,22 @@ unsafe fn tokens_get(
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_liveliness_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go() {
-    use wz_capi_c::liveliness::{z_liveliness_get_options_default, z_liveliness_get_options_t};
+    use crate::liveliness::{z_liveliness_get_options_default, z_liveliness_get_options_t};
     // SAFETY: the session and the options are live locals; the token is moved into the options.
     unsafe {
-        let mut session = open_alone();
+        let (world, mut session) = alone();
         assert_eq!(
             tokens_get(&session, std::ptr::null_mut()),
             Z_OK,
             "CONTROL: taken"
         );
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while TOKENS_OVER.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        world.turns_until("CONTROL: the taken get ends", || {
+            TOKENS_OVER.load(Ordering::SeqCst) > 0
+        });
         assert_eq!(
             TOKENS_OVER.load(Ordering::SeqCst),
             1,
-            "CONTROL: the taken get ends"
+            "CONTROL: the taken get ends once"
         );
 
         let mut token: z_owned_cancellation_token_t = std::mem::zeroed();
@@ -225,10 +189,7 @@ fn a_liveliness_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go
             "let go of in the call"
         );
 
-        assert_eq!(
-            z_close(z_session_loan_mut(&mut *session), std::ptr::null_mut()),
-            Z_OK
-        );
+        assert_eq!(world.close(&mut session), Z_OK);
         assert_eq!(
             tokens_get(&session, std::ptr::null_mut()),
             Z_ESESSION_CLOSED,
@@ -239,6 +200,6 @@ fn a_liveliness_get_the_engine_refuses_answers_its_cause_and_lets_its_closure_go
             3,
             "let go of in the call"
         );
-        drop(session);
+        world.end([session]);
     }
 }
