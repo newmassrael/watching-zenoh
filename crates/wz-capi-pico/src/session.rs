@@ -199,7 +199,14 @@ impl<'cfg> ReadEndpoints<'cfg> {
     /// failed and goes on to the next (`vendor/zenoh-pico/src/net/session.c` @
     /// `peer->_state = _Z_PENDING_PEER_STATE_FAILED;`).
     pub(crate) fn of(open: &OpenConfig<'cfg>, port_zero: bool) -> Self {
-        let mut read = Self {
+        let mut read = Self::unread();
+        read.fill(open, port_zero);
+        read
+    }
+
+    /// The endpoints of a config not read yet, which [`Self::fill`] reads where they lie.
+    fn unread() -> Self {
+        Self {
             link: None,
             listens: ListenViews::new_static(),
             #[cfg(feature = "listen-set")]
@@ -208,9 +215,7 @@ impl<'cfg> ReadEndpoints<'cfg> {
             dials: DialViews::new_static(),
             dialled: Default::default(),
             refused: None,
-        };
-        read.fill(open, port_zero);
-        read
+        }
     }
 
     /// Read the endpoints of `open` where the caller holds them ([`Self::of`]), which nothing was
@@ -1825,7 +1830,8 @@ pub(crate) fn read_open<'cfg>(
     // Each endpoint is read here, once, whatever the resolution was: the rows of the dials beside a
     // listener follow the listener the policy takes, and a material the reading refuses is
     // answered before a resolution the build refuses, either way.
-    let mut endpoints = ReadEndpoints::of(
+    let mut endpoints = ReadEndpoints::unread();
+    endpoints.fill(
         &open,
         resolved.as_ref().is_ok_and(SessionPolicy::listen_port_zero),
     );
@@ -1834,7 +1840,7 @@ pub(crate) fn read_open<'cfg>(
         feature = "transport-link-tls",
         feature = "transport-link-quic"
     ))]
-    let tls = crate::tls_config::resolve_session_tls(cfg, &open, &endpoints)
+    let mut tls = crate::tls_config::resolve_session_tls(cfg, &open, &endpoints)
         .map_err(OpenRefused::TlsMaterial)?;
     let policy = resolved.map_err(OpenRefused::Resolution)?;
     // Whether a dial refuses roots that hold no certificate is the session's policy, on in
@@ -1844,7 +1850,7 @@ pub(crate) fn read_open<'cfg>(
         feature = "transport-link-tls",
         feature = "transport-link-quic"
     ))]
-    let tls = tls.refusing_empty_roots(policy.tls_empty_roots_refused());
+    tls.refuse_empty_roots(policy.tls_empty_roots_refused());
     // Every set an entity names is one the session can give it, under the policy that lets an
     // entity have one.
     #[cfg(feature = "entity-link-table")]
