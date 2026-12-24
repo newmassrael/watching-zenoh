@@ -303,6 +303,16 @@ kept is made, and its gates wait for it: bx is asked from the submitting clone (
 the merge's commit for it. The wait has an end, `ENDS_SECS`, which nothing reaches where the machine and the
 fleet answer; past it bx goes on, and the next submission finds the binary.
 
+**The preflight asked is main's** (`land.sh`, step `door`). Until 2026-12-25 `land.sh` ran the folder's copy, so a
+repair of the preflight reached an item only once its branch had merged it: an item whose branch left main before
+the gates were asked of the merge was judged over the range from its merge base and ran sixteen selftests of
+modules main had changed, in 928 seconds, a day after the repair landed. `land.sh` takes `scripts/` out of the tip it
+fetched into its git directory and runs the preflight there, on the folder's commits. The judge is main's and
+what it judges is the merge: the gates' scripts are the merge's, and an item that changes the preflight or a module of
+it is judged by that module's selftest there (gate `arms`). An item that changes how a gate is called keeps the
+old call for one landing, since main's list calls it. A preflight that cannot be taken out or run ends the call with
+nothing submitted, never in the folder's copy. `land.sh` itself is still the folder's.
+
 **One tip is asked alone before it is given to anyone** (`land_preflight.py --tip`). An item its author hands to
 another session to land was told what a gate says of it only at that session's submission. `--tip` is `--check`
 with nothing around the commit: git's merge onto main as the clone holds it, the hook's gates and `TIP_GATES` on

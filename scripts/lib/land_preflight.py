@@ -1558,6 +1558,12 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             "with open(at / 'forms', 'a') as f:\n    print(*sys.argv[1:], file=f)\n"
             "if sys.argv[1] == '--watch':\n    if (at / 'red').exists():\n        sys.exit(5)\n    time.sleep(600)\n",
             encoding="utf-8")
+        # main holds the preflight and what it imports, and the script of no gate it could do without, so none is
+        # asked of an item here.
+        spared = {SIZE_CHECK, *(gate.script for gate in TIP_GATES)} - {"scripts/lib/git_tree.py"}
+        program = "scripts/lib/land_preflight.py"
+        imported = {f"scripts/lib/{name}.py" for name in import_closure(root, ["land_preflight", "tool_memory"])[0]}
+        git(root, "add", "--", *sorted(imported - spared), "scripts/lib/tool_budgets.toml", "scripts/host-bench")
         start = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
         git(root, "checkout", "-q", "-b", "work")
         git(root, "branch", "-f", TARGET, start)
@@ -1622,6 +1628,23 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         # Red when a submission says nothing of main's forms, or starts none.
         expect("land.sh: a submission says what is known of main's forms and starts their compile",
                (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
+        # The preflight asked is main's. Red when the folder's own answers, or stands in for one main's tip
+        # does not hold or cannot run.
+        git(root, "reset", "-q", "--hard", own)
+        with_its_own = fx.commit({program: "print('the folder has its own word')\n"})
+        rc, said, _, _ = land(with_its_own, "--commit", with_its_own)
+        expect("land.sh: the preflight asked is the one of main's tip, not the folder's",
+               "the folder has its own word" not in said and f"land preflight: {with_its_own[:12]} onto" in said, (rc, said))
+        for what, held in (("does not hold it", None), ("holds one that does not run", "import nothing_of_that_name\n"),
+                           ("holds one that says nothing", "")):
+            git(root, "reset", "-q", "--hard", start)
+            git(root, "branch", "-f", TARGET, fx.commit({program: held}))
+            rc, said, took, after = land(own, "--commit", own, *told)
+            expect(f"land.sh: a main that {what} is said, and nothing is submitted",
+                   rc == 1 and took == [] and after == own and "could not be taken out of it or run" in said
+                   and not list((root / ".git").glob("wz-land-door.*"))
+                   and not _text(root, "status", "--porcelain", "--", "docs").strip(), (what, rc, said))
+        git(root, "branch", "-f", TARGET, start)
         # A wait ends with the item, and before it where a form of the queue's tip does not compile with it.
         # Red when the red waits for the item's end, or an end is read as the watcher's.
         waits = {}
@@ -1640,17 +1663,19 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "descriptor", "ahead", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "door", "descriptor", "ahead", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
         # The arms of what an item changes, beside the round this call wrote. The copy of the scripts is no
         # file of the repository's, as a build directory is not.
         (root / ".git/info/exclude").write_text("/scripts/\n", encoding="utf-8")
         arms = root / "scripts/lib/changed_gate_selftests.py"
         real = arms.read_text(encoding="utf-8")
-        git(root, "reset", "-q", "--hard", own)
+        # main holds the script of the arms: an item that changed a script here would be asked gate `scopes` too.
+        git(root, "reset", "-q", "--hard", start)
         arms.write_text('import pathlib, sys\nassert sys.argv[1] == "--range"\n'
                         'print("  ok         scripts/x.sh --selftest (0.1 s; its source changed)")\n'
-                        'sys.exit("red" in pathlib.Path("b.txt").read_text())\n', encoding="utf-8")
+                        'sys.exit({"red": 1, "blind": 2}.get(pathlib.Path("b.txt").read_text().strip(), 0))\n', encoding="utf-8")
         git(root, "add", "-f", "--", "scripts/lib/changed_gate_selftests.py")
+        git(root, "branch", "-f", TARGET, fx.commit({}))
         with_arms = fx.commit({"b.txt": "with arms\n"})
         rc, said, took, after = land(with_arms, "--commit", with_arms, *told)
         # Red when the round's own file keeps the arms from being asked.
@@ -1668,14 +1693,13 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: an item that breaks an arm is refused beside a round", rc == 1 and took == []
                and "GATE arms" in said, (rc, said))
         git(root, "reset", "-q", "--hard", with_arms)
-        arms.write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
-        git(root, "add", "-f", "--", "scripts/lib/changed_gate_selftests.py")
-        blind_arms = fx.commit({"b.txt": "blind arms\n"})
+        blind_arms = fx.commit({"b.txt": "blind\n"})
         rc, said, took, after = land(blind_arms, "--commit", blind_arms, *told)
         # Red when an item whose arms did not answer is submitted with a line that says so.
         expect("land.sh: an item a gate could not judge is not submitted, and the gate is named",
                rc == 1 and took == [] and after == blind_arms and "NOT JUDGED: gate arms could not judge it (rc 2)" in said,
                (rc, said))
+        git(root, "branch", "-f", TARGET, start)
         git(root, "reset", "-q", "--hard", own)
         arms.write_text(real, encoding="utf-8")
         (root / ".git/info/exclude").unlink()
