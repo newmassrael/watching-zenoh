@@ -37,7 +37,11 @@ doctest = false
 # order of a sample's number and time, and the subscriber's periodic gets one job for each source;
 # and the sweep of the sources a subscriber stopped hearing from, upstream's retention period.
 [features]
-default = ["zenoh/default"]
+default = ["engine-tokio", "zenoh/default"]
+# `zenoh`'s own feature of the name, held here so that this crate's tests know which engine their
+# sessions run on: the simulated world they stand in is the cooperative engine's, and a build that
+# has both engines runs the tokio one. It leaves with that engine (docs/design/tokio-engine-exit.md).
+engine-tokio = ["zenoh/engine-tokio"]
 internal = []
 # `serialize-quota`: a serializer held to the quota of its bytes the process's runtime limits state
 # (`SERIALIZE_QUOTA_BYTES`): `ZSerializer::try_serialize` refuses a value past it whole and
@@ -91,11 +95,22 @@ serde = { version = "1.0.225", default-features = false, features = ["derive", "
 flume = { version = "0.11.1", optional = true }
 
 [dev-dependencies]
-# A port the tests' sessions listen on, which no other socket was handed.
+# The seeds a test runs under, and the one wait of a test whose subject is the host.
 wz-host-test-support = { path = "../wz-host-test-support" }
+# The simulated world the tests open their sessions in.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["test-support"] }
+
+# The tests whose subject is the host itself, as one executable named after the package.
+[[test]]
+name = "zenoh_ext_system"
+path = "tests/system/main.rs"
 
 [lints]
 workspace = true
+
+# Why wz has a feature upstream does not, one line a feature.
+[package.metadata.wz.basis]
+engine-tokio = "use: The tests of this crate stand in a simulated world where the build runs the cooperative engine, and a build that has the tokio engine too runs that one."
 
 # The builds this crate's code refuses, each with the words of its refusal: Layer C1ef completes its
 # one-feature forms to builds by them and builds each refusal to see it made
@@ -103,5 +118,5 @@ workspace = true
 
 [[package.metadata.wz.each-feature.needs]]
 when = ["unstable"]
-one-of = ["zenoh/engine-tokio", "zenoh/engine-coop"]
+one-of = ["engine-tokio", "zenoh/engine-coop"]
 says = "is a door of an engine, and this build has none"

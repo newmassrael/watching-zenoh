@@ -11,10 +11,11 @@
 //! it dials itself leaves that dial to its own endpoints, and holds one face to the node.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_codecs::whatami::WhatAmIMatcher;
+use wz_host_sync::Mutex;
 use wz_router_core::gossip::{GossipPolicy, SCOUTING_DELAY_MS};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::locality::Locality;
@@ -105,7 +106,7 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             wz_capi_port::ListenerAsk::subscriber(
                 Locality::Any,
                 SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    into.lock().unwrap().push(sample.payload.to_vec());
+                    into.lock().push(sample.payload.to_vec());
                 }),
             ),
         )
@@ -115,11 +116,16 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
 
 /// `from` puts `text` on `demo/gossip/x`, remote only.
 fn put(from: &IpEngine, text: &[u8]) {
+    put_as(from, text, &PublishOptions::put());
+}
+
+/// [`put`] under `options`.
+fn put_as(from: &IpEngine, text: &[u8], options: &PublishOptions) {
     from.publish_on_wire_all(
         "demo/gossip/x",
         &WireKey::literal(),
         text,
-        &PublishOptions::put().with_locality(Locality::Remote),
+        &options.clone().with_locality(Locality::Remote),
     )
     .expect("a put the links carry");
 }
@@ -151,7 +157,7 @@ fn two_peers_that_each_dial_a_hub_come_to_hold_a_face_to_each_other() {
         put(&b, b"from-b");
         sim.turns_to_rest();
         assert_eq!(
-            heard.lock().unwrap().as_slice(),
+            heard.lock().as_slice(),
             [b"from-b".to_vec()],
             "seed {seed:#x}: what B puts reaches C once"
         );
@@ -186,7 +192,7 @@ fn two_peers_stay_apart_where_gossip_introduces_neither() {
             put(&b, b"from-b");
             sim.turns_to_rest();
             assert!(
-                heard.lock().unwrap().is_empty(),
+                heard.lock().is_empty(),
                 "{case}: what B puts does not reach C"
             );
         });
@@ -238,7 +244,7 @@ fn a_peer_told_of_a_node_at_an_endpoint_it_dials_holds_one_face_to_it() {
         put(&b, b"from-b");
         sim.turns_to_rest();
         assert_eq!(
-            heard.lock().unwrap().as_slice(),
+            heard.lock().as_slice(),
             [b"from-b".to_vec()],
             "seed {seed:#x}: what B puts reaches the session once"
         );
@@ -505,5 +511,441 @@ fn an_open_waits_for_its_own_endpoints_past_the_gossips_window() {
                 "{case}, seed {seed:#x}: CONTROL: the hub is up"
             );
         });
+    }
+}
+
+/// Three peers whose gossip crosses more than one link, each told of every node, none dialling a
+/// node it is told of: M, and A up beside it with a subscriber on `demo/gossip/**`, the world at
+/// rest; the endpoint M is bound to and where the stream A dialled is bound on A's host.
+#[cfg(not(wz_told_at_once))]
+struct Told {
+    m: HandedSession,
+    _a: HandedSession,
+    heard: Arc<Mutex<Vec<Vec<u8>>>>,
+    m_at: String,
+    a_end: SocketAddr,
+}
+
+fn told_of_every_node() -> Option<GossipAsk> {
+    let mut policy = GossipPolicy::shipped(WhatAmI::Peer);
+    policy.multihop = true;
+    policy.autoconnect = WhatAmIMatcher::empty();
+    Some(GossipAsk::of(policy))
+}
+
+#[cfg(not(wz_told_at_once))]
+impl Told {
+    fn new(sim: &Sim) -> Self {
+        let (m, m_at) = peer(sim, 2, 0xa1, None, told_of_every_node());
+        let (a, _) = peer(sim, 3, 0xb2, Some(&m_at), told_of_every_node());
+        sim.turns_until("M to hold A", || m.faces_up() == 1 && a.faces_up() == 1);
+        let heard = hearing(&a);
+        sim.turns_to_rest();
+        let at = m_at.strip_prefix("tcp/").expect("a tcp endpoint");
+        let a_end = sim
+            .dialled_from(host(3), at.parse().expect("an address"))
+            .expect("the stream A dialled");
+        // What M writes from here on: A's stream was made first, so it is read first.
+        sim.record_writes_from(host(2));
+        Self {
+            m,
+            _a: a,
+            heard,
+            m_at,
+            a_end,
+        }
+    }
+
+    /// A takes no byte from here on, and a put M's link stages for it leaves no room for what
+    /// comes after: a link lends one message a place before its stream has room for it, where a
+    /// list would stand in its order with nothing held.
+    #[cfg(any(wz_send_waits, wz_plans, feature = "router"))]
+    fn fill(&self, sim: &Sim) {
+        sim.withhold_room(self.a_end);
+        put(&self.m, b"staged");
+    }
+
+    /// C, a third peer, begins its dial to M.
+    fn joined(&self, sim: &Sim) -> HandedSession {
+        peer(sim, 4, C_ZID, Some(&self.m_at), told_of_every_node()).0
+    }
+}
+
+/// The byte C's zid is four of.
+const C_ZID: u8 = 0xc3;
+
+/// Where `bytes` first stand in `written`.
+fn first_of(written: &[u8], bytes: &[u8]) -> Option<usize> {
+    written.windows(bytes.len()).position(|at| at == bytes)
+}
+
+/// A face whose peer takes nothing holds back no other face's open, and is told of the new node
+/// before anything sent to it once its peer takes bytes again: C comes up on M with the clock
+/// standing still while A takes no byte, so nothing waited for A, and M's first put after A reads
+/// again, made before M's own turn, stands behind the list that names C. Turned red by a new face
+/// held until every list was sent (the clock does not move, so the turns run out), by a list
+/// dropped for want of room, or by a put written to a face that is owed one.
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        sim.withhold_room(told.a_end);
+        let c = told.joined(&sim);
+        sim.turns_until("C to come up while A takes nothing", || {
+            told.m.faces_up() == 2 && c.faces_up() == 1
+        });
+        assert_eq!(
+            sim.recorded_writes().len(),
+            1,
+            "seed {seed:#x}: CONTROL: M wrote to C alone"
+        );
+        super::sim::room_again(told.a_end);
+        put(&told.m, b"after-room");
+        sim.turns_until("A to hear the put", || !told.heard.lock().is_empty());
+        let written = sim.recorded_writes();
+        assert_eq!(written.len(), 2, "seed {seed:#x}: A's stream and C's");
+        let list = first_of(&written[0], &[C_ZID; 4]).expect("A is told of C");
+        let data = first_of(&written[0], b"after-room").expect("A is sent the put");
+        assert!(
+            list < data,
+            "seed {seed:#x}: the put at byte {data} overtook the list at {list}"
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            told.heard.lock().as_slice(),
+            [b"after-room".to_vec()],
+            "seed {seed:#x}: once"
+        );
+    });
+}
+
+/// A new face hears the list before what the session tells it, its declarations first of all: M
+/// holds A and a subscriber when C comes up, and M's stream to C names A before the subscriber's
+/// key. Turned red by a look that leaves the list for the session's next turn, past the replay it
+/// makes itself (`Session::carry_lists`), or by a replay written ahead of the list
+/// (`Replays::tell_owing`).
+#[test]
+fn a_new_face_hears_the_list_before_the_sessions_declarations() {
+    const A_ZID: u8 = 0xb2;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (m, m_at) = peer(&sim, 2, 0xa1, None, told_of_every_node());
+        hearing(&m);
+        let (_a, _) = peer(&sim, 3, A_ZID, Some(&m_at), told_of_every_node());
+        sim.turns_until("M to hold A", || m.faces_up() == 1);
+        sim.turns_to_rest();
+        sim.record_writes_from(host(2));
+        let (_c, _) = peer(&sim, 4, C_ZID, Some(&m_at), told_of_every_node());
+        sim.turns_until("M to hold C", || m.faces_up() == 2);
+        sim.turns_to_rest();
+        let written = sim.recorded_writes();
+        // A's stream was made first, so C's is the last.
+        let to_c = written.last().expect("M wrote to C");
+        let list = first_of(to_c, &[A_ZID; 4]).expect("C is told of A");
+        let declared = first_of(to_c, b"demo/gossip/**").expect("C is told of the subscriber");
+        assert!(
+            list < declared,
+            "seed {seed:#x}: the subscriber at byte {declared} overtook the list at {list}"
+        );
+    });
+}
+
+/// A put that waits for the room of a face owed a list writes the list once the link has room and
+/// goes behind it, in the wait and not once the wait is spent: A takes no byte until M's put, which
+/// blocks, waits for it. M is turned no more by then, so no read of its own writes the list. Turned
+/// red by a list passed over for the send that waits behind it (`Session::write_told_of`), or by a
+/// wait whose passes ask for the room alone (`Session::passes_until_room`).
+#[cfg(all(wz_send_waits, not(wz_told_at_once)))]
+#[test]
+fn a_put_that_waits_for_room_goes_behind_the_list_it_writes() {
+    use wz_session_core::qos::CongestionControl;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let mut told = Told::new(&sim);
+        told.fill(&sim);
+        let _c = told.joined(&sim);
+        sim.turns_until("M to hold C", || told.m.faces_up() == 2);
+        told.m.stand_still();
+        let given_ms = Arc::new(Mutex::new(None));
+        sim.beside_withheld_room({
+            let (a_end, given_ms, clock) = (told.a_end, Arc::clone(&given_ms), sim.clock());
+            move || {
+                super::sim::room_again(a_end);
+                *given_ms.lock() = Some(clock.now_us() / 1000);
+            }
+        });
+        let blocking = PublishOptions::put().with_congestion_control(CongestionControl::Block);
+        put_as(&told.m, b"waited", &blocking);
+        let ended_ms = sim.clock().now_us() / 1000;
+        let given_ms = given_ms.lock().take();
+        let given_ms = given_ms.expect("CONTROL: the put waited for room");
+        assert!(
+            ended_ms - given_ms < 100,
+            "seed {seed:#x}: the put went {} ms after its link had room",
+            ended_ms - given_ms
+        );
+        let written = sim.recorded_writes();
+        let list = first_of(&written[0], &[C_ZID; 4]).expect("A is told of C");
+        let data = first_of(&written[0], b"waited").expect("A is sent the put");
+        assert!(
+            list < data,
+            "seed {seed:#x}: the put at byte {data} overtook the list at {list}"
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            told.heard.lock().as_slice(),
+            [b"staged".to_vec(), b"waited".to_vec()],
+            "seed {seed:#x}: each once"
+        );
+    });
+}
+
+/// A list whose link had no room for it holds back the link's other sends from the moment its write
+/// lets go of the face's place: a put that a put before it prepared takes that place and nothing of
+/// the session, so it may come there before the faces are noted again. Once the link has room the
+/// list goes, and nothing is held. Turned red by sends let go for the list and not held again where
+/// the link had no room for it (`replay::OwedSend`).
+#[cfg(all(wz_plans, not(wz_told_at_once)))]
+#[test]
+fn a_list_refused_for_room_holds_its_link_as_its_write_ends() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        told.fill(&sim);
+        let _c = told.joined(&sim);
+        sim.turns_until("M to hold C", || told.m.faces_up() == 2);
+        assert_eq!(
+            told.m.held_behind_a_decided_write(),
+            Some(1),
+            "seed {seed:#x}: A's link alone"
+        );
+        super::sim::room_again(told.a_end);
+        assert_eq!(
+            told.m.held_behind_a_decided_write(),
+            Some(0),
+            "seed {seed:#x}: the list went"
+        );
+        let written = sim.recorded_writes();
+        assert!(
+            first_of(&written[0], &[C_ZID; 4]).is_some(),
+            "seed {seed:#x}: A is told of C"
+        );
+    });
+}
+
+/// A list told on a face whose paced replay waits for its next turn takes none of the replay's: with
+/// the clock standing still A, told one of M's three subscribers, is told of C and of no other
+/// subscriber, and of the next one where its turn is due. Turned red by a list that waits for the
+/// replay's turn (`Replays::owing_faces`), or by a write that goes on from the list into a turn that
+/// is not due (`Replay::budget`).
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn a_list_told_beside_a_paced_replay_takes_no_turn_of_it() {
+    use super::declaration_pace::{snapshots, INTERVAL_MS};
+    use super::CatchAll;
+    use wz_session_core::policy::{DeclarationSyncFinalInBurst, DeclarationSyncPacing};
+    let paced = snapshots(DeclarationSyncPacing::On, DeclarationSyncFinalInBurst::Off);
+    let Some((policy, limits)) = paced else {
+        // A build whose domain is one value paces nothing.
+        return;
+    };
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let config = client_config().with(|config| CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            gossip: told_of_every_node(),
+            ..config
+        });
+        let config = config.listen(vec![format!("tcp/{}:0", host(2))]);
+        let m = sim.open_handed_under(host(2), config.under(limits), policy);
+        for _ in 0..3 {
+            hearing(&m);
+        }
+        let m_at = crate::tests::listened(&m).pop().expect("one port is bound");
+        let m_at = m_at.strip_prefix("tcp/").expect("a tcp endpoint");
+        let m_at = m_at.parse().expect("an address");
+        let peer_of_m = |last, zid| {
+            sim.tcp_stand_in_dialling_with(host(last), m_at, zid, WhatAmI::Peer, CatchAll::None)
+        };
+        let a = peer_of_m(3, 0xb2);
+        let told = || a.seen(|seen| seen.subscribers.len());
+        sim.turns_until("M to hold A", || m.faces_up() == 1);
+        sim.turns_to_rest();
+        assert_eq!(told(), 1, "seed {seed:#x}: CONTROL: the replay is paced");
+        sim.record_writes_from(host(2));
+        let _c = peer_of_m(4, C_ZID);
+        sim.turns_until("M to hold C", || m.faces_up() == 2);
+        sim.turns_to_rest();
+        assert!(
+            first_of(&sim.recorded_writes()[0], &[C_ZID; 4]).is_some(),
+            "seed {seed:#x}: A is told of C at once"
+        );
+        assert_eq!(told(), 1, "seed {seed:#x}: and of nothing before its turn");
+        sim.advance_ms(INTERVAL_MS);
+        sim.turns_to_rest();
+        assert_eq!(told(), 2, "seed {seed:#x}: the next in its turn");
+    });
+}
+
+/// A put M's own reader makes, from a callback of the sample it read, waits for no room and yet
+/// goes behind the list A is owed: it writes the list and asks again, since the reader that would
+/// write it is the one that waits. Turned red by a send of the reader refused before the list is
+/// written (`Session::passes_until_room`): A never hears the answer.
+#[cfg(all(wz_send_waits, not(wz_told_at_once)))]
+#[test]
+fn a_put_the_reader_makes_goes_behind_the_list_it_writes() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        let session = crate::EngineHold::downgrade(told.m.holder());
+        let a_end = told.a_end;
+        told.m
+            .declare_entity_on_wire(
+                "demo/gossip/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        let m = session.upgrade().expect("the session reading the sample");
+                        super::sim::room_again(a_end);
+                        put(&m, b"answered");
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.turns_to_rest();
+        told.fill(&sim);
+        let _c = told.joined(&sim);
+        sim.turns_until("M to hold C", || told.m.faces_up() == 2);
+        let a_was_told = || {
+            let written = sim.recorded_writes();
+            let list = first_of(&written[0], &[C_ZID; 4]);
+            list.zip(first_of(&written[0], b"answered"))
+        };
+        assert_eq!(a_was_told(), None, "seed {seed:#x}: CONTROL: A is owed it");
+        put(&told._a, b"up");
+        sim.turns_until("A to hear the answer", || {
+            told.heard.lock().contains(&b"answered".to_vec())
+        });
+        let (list, data) = a_was_told().expect("A is told of C and sent the answer");
+        assert!(
+            list < data,
+            "seed {seed:#x}: the put at byte {data} overtook the list at {list}"
+        );
+    });
+}
+
+/// A router made while a face is owed a list holds back no send of the router's behind it: the
+/// session's gossip speaks no more, so the list it owed A is no one's to write. Turned red by a
+/// list left owed as the router is made (`Replays::quiet_replays`), or by a link left held for one
+/// (`Session::note_owing` left out there): A never hears the put.
+#[cfg(all(feature = "router", not(wz_told_at_once)))]
+#[test]
+fn a_router_made_while_a_list_is_owed_holds_back_nothing_it_sends() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        told.fill(&sim);
+        let _c = told.joined(&sim);
+        sim.turns_until("M to hold C", || told.m.faces_up() == 2);
+        assert_eq!(
+            sim.recorded_writes().len(),
+            1,
+            "seed {seed:#x}: CONTROL: A is owed the list"
+        );
+        assert_eq!(told.m.route_faces(), 2, "the router holds both faces");
+        super::sim::room_again(told.a_end);
+        put(&told.m, b"routed");
+        sim.turns_until("A to hear the put the router sent it", || {
+            told.heard.lock().contains(&b"routed".to_vec())
+        });
+    });
+}
+
+/// A put on another thread beside the turns that bring C up on M, in every order they meet in.
+#[cfg(all(feature = "threads", feature = "model", not(wz_told_at_once)))]
+mod searches {
+    use super::super::sim::{every_schedule, recorded_beside, StandIn};
+    use super::super::CatchAll;
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_host_sync::model::scope;
+    use wz_host_sync::Parker;
+
+    /// M, and A up beside it, what M writes recorded from here on: A's stream is made first, so it
+    /// is read first. With the endpoint M is bound to.
+    fn m_and_a(sim: &Sim) -> (HandedSession, StandIn, SocketAddr) {
+        let (m, m_at) = peer(sim, 2, 0xa1, None, told_of_every_node());
+        let m_at = m_at.strip_prefix("tcp/").expect("a tcp endpoint");
+        let m_at = m_at.parse().expect("an address");
+        let a = dialling(sim, 3, 0xb2, m_at);
+        sim.turns_until("M to hold A", || m.faces_up() == 1);
+        sim.turns_to_rest();
+        sim.record_writes_from(host(2));
+        (m, a, m_at)
+    }
+
+    /// A peer that runs no engine, whose steps the search would order too, dialling `to`.
+    fn dialling(sim: &Sim, last: u8, zid: u8, to: SocketAddr) -> StandIn {
+        sim.tcp_stand_in_dialling_with(host(last), to, zid, WhatAmI::Peer, CatchAll::Held)
+    }
+
+    /// Wherever the put reaches C, which it does only once M holds C's face up, A was told of C
+    /// before it. The put sleeps until C answered M's first message, the last M waits for, so the
+    /// schedules searched are those in which M takes C's face up and tells A. The CONTROL is that
+    /// among the schedules the put reached C and that it missed it.
+    /// Turned red by a face up before the lists its coming up makes are its neighbours' debts
+    /// (`Session::gossip_owes_faces` left to a later hold of the session).
+    #[test]
+    fn a_put_that_meets_a_new_face_stands_behind_the_list_that_names_it() {
+        let seen: Arc<[AtomicUsize; 2]> = Arc::default();
+        let counted = Arc::clone(&seen);
+        every_schedule(move |sim| {
+            let (m, _a, m_at) = m_and_a(sim);
+            let m: &IpEngine = &m;
+            let answered = Arc::new(Parker::new());
+            let mut since_m_spoke = 0;
+            sim.beside_stream_writes({
+                let answered = Arc::clone(&answered);
+                move || {
+                    if !recorded_beside().is_empty() {
+                        since_m_spoke += 1;
+                    }
+                    if since_m_spoke == 2 {
+                        answered.unpark();
+                    }
+                }
+            });
+            let _c = scope(|threads| {
+                let putting = threads.spawn(move || {
+                    answered.park();
+                    put(m, b"beside");
+                });
+                let c = dialling(sim, 4, C_ZID, m_at);
+                sim.turns_until("M to hold C beside the put", || m.faces_up() == 2);
+                putting.join();
+                c
+            });
+            sim.turns_to_rest();
+            let written = sim.recorded_writes();
+            let reached_c = first_of(&written[1], b"beside").is_some();
+            counted[usize::from(reached_c)].fetch_add(1, Ordering::Relaxed);
+            let list = first_of(&written[0], &[C_ZID; 4]).expect("A is told of C");
+            let data = first_of(&written[0], b"beside").expect("A is sent the put");
+            assert!(
+                !reached_c || list < data,
+                "the put at byte {data} overtook the list at {list}"
+            );
+        });
+        for (at, reached) in ["missed C", "reached C"].iter().enumerate() {
+            assert!(
+                seen[at].load(Ordering::Relaxed) > 0,
+                "CONTROL: a schedule's put {reached}"
+            );
+        }
     }
 }

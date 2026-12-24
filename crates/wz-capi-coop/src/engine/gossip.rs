@@ -12,14 +12,21 @@
 //! engine's is where the gossip is told and where its answers are carried out: a face is told up
 //! as its handshake completes (`FaceLinks::bring_up_with`), with the identity that handshake gave it,
 //! and down as its link is lost (`FaceLinks::lose_face_link`); an OAM a face reads is handed to the
-//! gossip as its records are dispatched, walked where its frame lies. What the gossip owes is
-//! carried out by the session's own turn once its lock is let go of (`Session::session_turn`):
-//! each list sent on its face as a reliable OAM, each node it names dialled as a face of its own
-//! beside the dial role's, as `Session::attach_face` dials one.
+//! gossip as its records are dispatched, walked where its frame lies. What the
+//! gossip owes a face is one of that face's debts, marked under the same hold (`owe_lists`) and
+//! written before everything else the face is owed (`Replays::tell_owed`), its link holding back
+//! every other send until then (`Session::note_owing`): each list goes ahead of every message
+//! decided after it, and a face whose link has no room holds back no other face.
+//! Where nothing is kept of what a face is owed (`wz_told_at_once`) the lists are sent once the
+//! session's lock is let go of (`Session::carry_lists`). Each node the gossip names is dialled by
+//! the session's own turn (`Session::session_turn`) as a face of its own beside the dial role's, as
+//! `Session::attach_face` dials one.
 
 use super::*;
 use core::fmt::Display;
-use wz_router_core::gossip::rows::{FaceSeen, GossipCounts, GossipTable, Owed};
+use wz_router_core::gossip::rows::{
+    FaceSeen, GossipCounts, GossipTable, OwedRoom as _, OwingTable,
+};
 #[cfg(feature = "router")]
 use wz_router_core::gossip::GossipDial;
 use wz_router_core::gossip::GossipPolicy;
@@ -34,13 +41,13 @@ use wz_session_core::locator_directory::LocatorText;
 #[cfg(wz_gossip_rows)]
 pub(crate) mod held;
 #[cfg(wz_gossip_rows)]
-use held::{Carried, OwedSpace, Store};
+use held::{OwedSpace, Store};
 
 // The gossip over a store that grows with the peers, where the build grows with them.
 #[cfg(not(wz_gossip_rows))]
 mod grown;
 #[cfg(not(wz_gossip_rows))]
-use grown::{Carried, OwedSpace, Store};
+use grown::{OwedSpace, Store};
 
 /// What the handshake of a face said of its far end, as the session's gossip reads a face: its
 /// zid, its role in the 2-bit wire form and the region bound it announced, a value of its own
@@ -68,11 +75,11 @@ impl GossipFace {
     }
 }
 
-/// The gossip of one session: its table, where it owes what it decides, and the nodes a dial of
-/// the session's gossip is under way to.
+/// The gossip of one session: its table with the room it owes in, which the session's turn holds
+/// while it dials what the table named, a hold no other sees, and the nodes a dial of the session's
+/// gossip is under way to.
 pub(crate) struct SessionGossip {
-    table: GossipTable<Store>,
-    owed: OwedSpace,
+    table: OwingTable<Store, OwedSpace>,
     /// The node each dial still under way reaches, with the face it was dialled as: a node the
     /// table names again while its face has not come up is not dialled a second time. As many as
     /// can be under way at once: a dial is a face, and the session admits each one `MAX_FACES`
@@ -97,81 +104,100 @@ impl SessionGossip {
             return None;
         }
         Some(Self {
-            table: GossipTable::with_policy(store, zid, whatami, policy?)?,
-            owed,
+            table: OwingTable::over(
+                GossipTable::with_policy(store, zid, whatami, policy?)?,
+                owed,
+            ),
             dialling: BoundedVec::new_static(),
         })
     }
 
-    /// `f` handed the table and where it owes, past what a carrier reads: whether `f` owed
-    /// anything.
-    fn owe(&mut self, f: impl FnOnce(&mut GossipTable<Store>, &mut Owed<'_>)) -> bool {
-        let table = &mut self.table;
-        self.owed.owe(|owed| f(table, owed))
-    }
-
     /// The face `face` came up to the node `who` names, this session reachable at
-    /// `locators`, its listeners as bound: whether the table owed anything to carry out.
+    /// `locators`, its listeners as bound: the table owes the faces their lists.
     /// The locators are set at each face, so a port bound after the open rides the next list.
     pub(super) fn face_up<D: Display>(
         &mut self,
         face: FaceId,
         who: &GossipFace,
         locators: impl IntoIterator<Item = D>,
-    ) -> bool {
-        self.table.set_self_locators(locators);
+    ) {
+        let table = self.table.table_mut();
+        table.set_self_locators(locators);
         // The node the face reached is held now: a dial still under way to it is not waited on.
         if let Some(zid) = who.zid() {
             self.dialling.retain(|(dialled, _)| dialled != zid);
         }
-        self.owe(|table, owed| table.face_up(face, who.seen(), owed))
+        table.face_up(face, who.seen());
     }
 
     /// The face `face` went down, and with it the node at its far end and a dial it was.
     pub(super) fn face_down(&mut self, face: FaceId) {
-        self.table.face_down(face);
+        self.table.table_mut().face_down(face);
         self.dialling.retain(|(_, dialled)| *dialled != face);
     }
 
-    /// `record`, a record the face `face` read, walked where it lies: whether the table owed
-    /// anything to carry out. A record that is not a topology list, and one from a face the table
-    /// holds no link for, is none of gossip's.
-    pub(super) fn heard(&mut self, face: FaceId, record: &InPlaceRecord<'_, '_>) -> bool {
-        let Some(oam) = record.oam() else {
-            return false;
-        };
-        self.owe(|table, owed| table.inbound(face, oam, owed))
+    /// `record`, a record the face `face` read, walked where it lies: what it changed the table owes
+    /// the faces and names to dial. A record that is not a topology list, and one from a face the
+    /// table holds no link for, is none of gossip's.
+    pub(super) fn heard(&mut self, face: FaceId, record: &InPlaceRecord<'_, '_>) {
+        if let Some(oam) = record.oam() {
+            self.table.inbound(face, oam);
+        }
     }
 
-    /// Whether anything the table owed is still to be carried out, past what a carrier reads.
-    pub(super) fn owes(&self) -> bool {
-        self.owed.owes()
+    /// Whether any node the table named is still to be dialled.
+    pub(super) fn owes_dials(&self) -> bool {
+        self.table.owes_dials()
     }
 
-    /// Whether each record the table owed was carried out: every node it named was dialled, or is
-    /// not to be.
+    /// Whether each node the table named was dialled, or is not to be.
     #[cfg(feature = "open-plan")]
     pub(super) fn rests(&self) -> bool {
-        !self.owed.owes() && !self.owed.carries()
+        !self.owes_dials()
     }
 
     /// Whether the far end of the face `face` told this session a list since the face came up.
     #[cfg(feature = "open-plan")]
     pub(super) fn told_by(&self, face: FaceId) -> bool {
-        self.table.told_by(face)
+        self.table.table().told_by(face)
     }
 
-    /// The records owed so far, for the session's turn to carry out with the session's lock let
-    /// go of: none while another carrier reads its own, or when nothing is owed. The table owes
-    /// past them until the carrier ends its carry ([`Self::end_carry`]).
-    pub(super) fn begin_carry(&mut self) -> Option<Carried> {
-        self.owed.begin_carry()
+    /// Whether any face is still to be told a list.
+    pub(super) fn owes_lists(&self) -> bool {
+        self.table.table().owes_lists()
     }
 
-    /// The records a carrier read are carried out: whether any were owed meanwhile, which are
-    /// owed still.
-    pub(super) fn end_carry(&mut self) -> bool {
-        self.owed.end_carry()
+    /// Whether the face `face` is still to be told a list.
+    #[cfg(any(test, not(wz_told_at_once)))]
+    pub(super) fn owes_list(&self, face: FaceId) -> bool {
+        self.table.table().owes_list(face)
+    }
+
+    /// The faces still to be told a list.
+    pub(super) fn owing_faces(&self) -> impl Iterator<Item = FaceId> + '_ {
+        self.table.table().owing_faces()
+    }
+
+    /// Tell the face `face` what it is owed, as one list handed to `send`, which answers whether the
+    /// face is owed it no longer. Whether the face is owed anything after.
+    pub(super) fn tell(&mut self, face: FaceId, send: impl FnOnce(&[u8]) -> bool) -> bool {
+        self.table.tell(face, send)
+    }
+
+    /// No face is told a list: the router speaks for the session on them.
+    pub(super) fn forget_lists(&mut self) {
+        self.table.table_mut().forget_lists();
+    }
+
+    /// The dials owed, taken for the session's turn to begin each, under the hold it gives their
+    /// place back in ([`Self::dials_begun`]): `None` when none is owed.
+    fn take_dials(&mut self) -> Option<OwedSpace> {
+        self.table.take_dials()
+    }
+
+    /// Each dial of `space` was begun, or needed none.
+    fn dials_begun(&mut self, space: OwedSpace) {
+        self.table.dials_begun(space);
     }
 
     /// Whether the node `zid` is to be dialled now: not while a dial of this gossip to it is under
@@ -196,13 +222,13 @@ impl SessionGossip {
     /// The graph this session holds, as the text an admin space answers a `linkstate` query with.
     pub(crate) fn graph_text(&self) -> String {
         let mut text = String::new();
-        self.table.write_graph(&mut text);
+        self.table.table().write_graph(&mut text);
         text
     }
 
     /// What the table's bounds refused so far.
     pub(crate) fn counts(&self) -> GossipCounts {
-        self.table.counts()
+        self.table.table().counts()
     }
 }
 
@@ -220,13 +246,11 @@ impl UpFacts {
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> EngineHalf<L, C, Abi> {
     /// The face `face` came up to the node `who` names: the session's gossip is told, with the
-    /// locators the session's ports are bound to, and what it answered owes the session's turn.
+    /// locators the session's ports are bound to. What it owes the faces is marked under the same
+    /// hold (`owe_lists`).
     pub(super) fn gossip_face_up(&mut self, face: FaceId, who: &GossipFace) {
-        let Some(gossip) = self.gossip.as_mut() else {
-            return;
-        };
-        if gossip.face_up(face, who, self.transport.links.listening()) {
-            self.ledger.owe();
+        if let Some(gossip) = self.gossip.as_mut() {
+            gossip.face_up(face, who, self.transport.links.listening());
         }
     }
 
@@ -237,119 +261,199 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         }
     }
 
-    /// `record`, a record the face `face` read, handed to the session's gossip: what the gossip
-    /// answered owes the session's turn.
+    /// `record`, a record the face `face` read, handed to the session's gossip: a node it named to
+    /// dial owes the session's turn, and what it owes the faces is marked under the same hold
+    /// (`owe_lists`).
     pub(super) fn hear_gossip(&mut self, face: FaceId, record: &InPlaceRecord<'_, '_>) {
         let Some(gossip) = self.gossip.as_mut() else {
             return;
         };
-        if gossip.heard(face, record) {
+        gossip.heard(face, record);
+        if gossip.owes_dials() {
             self.ledger.owe();
         }
     }
 
-    /// Whether the session's gossip has anything to carry out.
+    /// Whether the session's gossip has anything for the session's turn to carry out: a node to
+    /// dial, and, where nothing is kept of what a face is owed, a list to send.
     pub(super) fn gossip_owes(&self) -> bool {
-        self.gossip.as_ref().is_some_and(SessionGossip::owes)
+        self.gossip.as_ref().is_some_and(|gossip| {
+            gossip.owes_dials() || (cfg!(wz_told_at_once) && gossip.owes_lists())
+        })
     }
+}
+
+/// Whether the session's gossip still owes the face at place `at` a list.
+#[cfg(not(wz_told_at_once))]
+pub(super) fn owes_list_at<L, C, Abi>(core: &EngineState<L, C, Abi>, at: usize) -> bool
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+{
+    core.engine
+        .gossip
+        .as_ref()
+        .filter(|gossip| gossip.owes_lists())
+        .is_some_and(|gossip| {
+            core.faces
+                .face(at)
+                .is_some_and(|place| gossip.owes_list(place.id))
+        })
+}
+
+/// The lists the session's gossip owes, made debts of their faces under the hold that made them:
+/// each such face marked as owing (`SessionTables::owe_face`), so whatever is decided next is
+/// written to it after its list. None where the router speaks for the session on its faces, whose
+/// own gossip tells them.
+fn owe_lists<L, C, Abi>(core: &mut EngineState<L, C, Abi>)
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + 'static,
+    Abi: EngineCallbacks,
+{
+    #[cfg(feature = "router")]
+    let speaks = core.engine.speaks_on_faces();
+    #[cfg(not(feature = "router"))]
+    let speaks = true;
+    let Some(gossip) = core
+        .engine
+        .gossip
+        .as_mut()
+        .filter(|gossip| gossip.owes_lists())
+    else {
+        return;
+    };
+    if !speaks {
+        gossip.forget_lists();
+        return;
+    }
+    #[cfg(not(wz_told_at_once))]
+    for id in gossip.owing_faces() {
+        if let Some((at, _)) = core.faces.placed().find(|(_, place)| place.id == id) {
+            tables_mut(&mut core.app).owe_face(at);
+        }
+    }
+    #[cfg(wz_told_at_once)]
+    core.engine.ledger.owe();
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     Session<L, C, Abi>
 {
-    /// Carry out what the session's gossip answered, with the session's lock let go of and no
-    /// face's slot held (`Self::session_turn`): each list sent on its face as a reliable OAM, and
-    /// each node it names that no face holds and no dial is under way to dialled at the first of
-    /// its locators the session begins a dial to. A face that went down before its list was sent
-    /// is sent nothing; a node whose every locator is refused (too long, or the session holds as
-    /// many faces as it admits) is not dialled, and is dialled when the gossip names it again.
-    ///
-    /// The records owed so far are handed to the carrier (`SessionGossip::begin_carry`), the gossip
-    /// owing past them while they are carried; one carrier at a time, and what was owed meanwhile
-    /// owes the next turn.
+    /// What the session's gossip owes the faces, made their debts (`owe_lists`) and noted on each
+    /// (`Self::note_owing`) under the hold `core` that made it, so no message sent after it, with a
+    /// decision of its own or with none, overtakes a list.
+    pub(super) fn gossip_owes_faces(&self, core: &mut EngineState<L, C, Abi>) {
+        if core
+            .engine
+            .gossip
+            .as_ref()
+            .is_some_and(SessionGossip::owes_lists)
+        {
+            owe_lists(core);
+            #[cfg(not(wz_told_at_once))]
+            let _ = self.note_owing(core);
+        }
+    }
+
+    /// Write the lists owed to those of `faces`, where a send found no room, that are owed one:
+    /// whether any was. A send held behind a list alone finds its room once it is written, so it
+    /// writes it as an operation that stands behind the declarations writes those, and waits for
+    /// no turn of the reader: it may be the reader's own.
+    #[cfg(all(wz_send_waits, not(wz_told_at_once)))]
+    #[inline(never)]
+    pub(super) fn tell_lists(&self, faces: &DroppedOn) -> bool {
+        let mut told = false;
+        let mut from = 0;
+        while let Some(at) = faces.next_from(from) {
+            from = at.saturating_add(1);
+            let owes = self
+                .direct
+                .get(at)
+                .is_some_and(direct::DirectRow::owes_told)
+                && self.live().is_some_and(|live| owes_list_at(&live.0, at));
+            if owes {
+                told = true;
+                #[cfg(wz_plans)]
+                let _ = self.write_told_of(at, false, None);
+            }
+        }
+        #[cfg(not(wz_plans))]
+        if told {
+            self.write_told();
+        }
+        told
+    }
+
+    /// Carry out what the session's gossip answered, with no face's slot held
+    /// (`Self::session_turn`): each node it names that no face holds and no dial is under way to
+    /// dialled at the first of its locators the session begins a dial to, and, where nothing is kept
+    /// of what a face is owed, each list sent (`Self::carry_lists`). A node whose every locator is
+    /// refused (too long, or the session holds as many faces as it admits) is not dialled, and is
+    /// dialled when the gossip names it again.
     pub(super) fn carry_gossip(&self) {
-        use wz_router_core::gossip::rows::OwedRecord;
-        let carried = {
-            let Some(mut live) = self.live() else {
-                return;
-            };
-            let engine = &mut live.0.engine;
-            let Some(gossip) = engine.gossip.as_mut() else {
-                return;
-            };
-            let carried = gossip.begin_carry();
-            // The session's due is read off whether the gossip owes (`Timing::quiet_due_us`), which
-            // a carrier's taking ends: uncounted, the let-go leaves the due owed at once, and the
-            // session's read waits for nothing until something else moves.
-            if carried.is_some() {
-                engine.ledger.moved();
-            }
-            carried
-        };
-        let Some(carried) = carried else {
-            return;
-        };
-        // SAFETY: the records are the carrier's alone until `end_carry` below, the gossip writing
-        // only past them, and lie in the session's state, which stands as long as the engine.
-        #[cfg(wz_gossip_rows)]
-        let records = unsafe { carried.records() };
-        #[cfg(not(wz_gossip_rows))]
-        let records = carried.records();
-        let mut dials = false;
-        for record in records.clone() {
-            match record {
-                OwedRecord::List { face, list } => self.send_gossip_list(face, list),
-                OwedRecord::Dial(_) => dials = true,
-            }
-        }
-        if dials {
-            if let Some(mut live) = self.live() {
-                for record in records {
-                    if let OwedRecord::Dial(dial) = record {
-                        self.dial_gossip_node(&mut live.0, dial.zid(), dial.locators());
-                    }
-                }
-            }
-        }
+        #[cfg(wz_told_at_once)]
+        self.carry_lists();
         let Some(mut live) = self.live() else {
             return;
         };
         let core = &mut live.0;
-        if core
+        let Some(owed) = core
             .engine
             .gossip
             .as_mut()
-            .is_some_and(SessionGossip::end_carry)
-        {
-            core.engine.ledger.owe();
-        }
-    }
-
-    /// Send `list`, the bytes of a link-state list, on the face `face` as the reliable OAM that
-    /// carries it, written into the frame from the list's bytes (`send_linkstate_list`): nothing
-    /// to a face that is not up.
-    fn send_gossip_list(&self, face: FaceId, list: &[u8]) {
-        // The router speaks for the session on its faces (`EngineHalf::speaks_on_faces`), its own
-        // gossip among it: the session's lists are not sent.
-        #[cfg(feature = "router")]
-        if self.router().is_some() {
+            .and_then(SessionGossip::take_dials)
+        else {
             return;
+        };
+        // The session's due is read off whether the gossip owes (`Timing::quiet_due_us`), which
+        // this ends: uncounted, the let-go leaves the due owed at once, and the session's read
+        // waits for nothing until something else moves.
+        core.engine.ledger.moved();
+        for dial in owed.dials() {
+            self.dial_gossip_node(core, dial.zid(), dial.locators());
         }
-        self.send_gossip_on(face, &ControlMsg::LinkState(list));
+        if let Some(gossip) = core.engine.gossip.as_mut() {
+            gossip.dials_begun(owed);
+        }
     }
 
-    /// Send what `send` writes on the face `face`, the one leg of a plan of its own: nothing to a
-    /// face that is not up.
-    fn send_gossip_on(&self, face: FaceId, send: &dyn SendTo<C, SinkOf<L>>) {
-        let _ = self.planned_with(Some(send), |core, legs| {
-            let up = core.faces.placed().find_map(|(at, place)| {
-                FaceRec::up_wire(place)
-                    .filter(|_| place.id == face)
-                    .map(|wire| (at, wire))
-            });
-            if let Some((at, wire)) = up {
-                let mut entry = None;
-                let _ = legs.own(at, &wire, &mut entry);
+    /// Send each face the list it is owed, as a send of this build's form is made: in its call, a
+    /// link's room waited for there. A list whose link another send holds is owed still, for the
+    /// session's next turn; one to a face that is not up is owed no more.
+    #[cfg(wz_told_at_once)]
+    pub(super) fn carry_lists(&self) {
+        let _ = self.planned(|core, legs| {
+            let Some(gossip) = core
+                .engine
+                .gossip
+                .as_mut()
+                .filter(|gossip| gossip.owes_lists())
+            else {
+                return;
+            };
+            core.engine.ledger.moved();
+            let mut from = None;
+            // Each face once, in the order of their numbers, so one owed still is not met again.
+            loop {
+                let next = gossip
+                    .owing_faces()
+                    .filter(|&id| from.is_none_or(|from| id > from))
+                    .min();
+                let Some(id) = next else {
+                    break;
+                };
+                from = next;
+                let wire = core
+                    .faces
+                    .placed()
+                    .find(|(_, place)| place.id == id)
+                    .and_then(|(_, place)| FaceRec::up_wire(place));
+                let _ = gossip.tell(id, |list| {
+                    wire.as_ref()
+                        .is_none_or(|wire| legs.list(wire, list).is_some())
+                });
             }
         });
     }
@@ -419,7 +523,7 @@ mod tests {
     use sce_forge_runtime::codec::SceCursor;
     use wz_codecs::linkstate_list::LinkstateListView;
     use wz_codecs::whatami::WhatAmIMatcher;
-    use wz_router_core::gossip::rows::{OwedRecord, OwedRecords};
+    use wz_router_core::gossip::rows::OwedRoom as _;
     use wz_router_core::gossip::GossipPolicy;
     use wz_session_core::session_zid::SessionZid;
     use wz_session_core::WhatAmI;
@@ -455,57 +559,37 @@ mod tests {
         of(&zid(n), WhatAmI::Peer, policy).expect("a peer")
     }
 
-    /// `f` handed the records a carrier of `g` reads, its carry ended after: what `f` made of
-    /// them, and whether anything was owed meanwhile. `None` when there was nothing to carry.
-    fn carrying<T>(
-        g: &mut SessionGossip,
-        f: impl FnOnce(&mut SessionGossip, &dyn Fn() -> Vec<Vec<u8>>, OwedRecords<'_>) -> T,
-    ) -> Option<(T, bool)> {
-        let carried = g.begin_carry()?;
-        // SAFETY: nothing writes the records a carrier reads until its carry ends below.
-        #[cfg(wz_gossip_rows)]
-        let records = || unsafe { carried.records() };
-        #[cfg(not(wz_gossip_rows))]
-        let records = || carried.records();
-        let lists = || {
-            records()
-                .filter_map(|record| match record {
-                    OwedRecord::List { list, .. } => Some(list.to_vec()),
-                    OwedRecord::Dial(_) => None,
-                })
-                .collect()
-        };
-        let made = f(g, &lists, records());
-        Some((made, g.end_carry()))
-    }
-
-    /// What a carrier reads of `g`, each list with its face and each dial with its zid and
-    /// locators, its carry ended.
+    /// What `g` owes: each list with its face, taken by it, and each dial with its zid and locators,
+    /// begun.
     type Carry = (Vec<(u64, Vec<u8>)>, Vec<(Vec<u8>, Vec<String>)>);
 
     fn carry(g: &mut SessionGossip) -> Carry {
-        carrying(g, |_, _, records| {
-            let mut lists = Vec::new();
-            let mut dials = Vec::new();
-            for record in records {
-                match record {
-                    OwedRecord::List { face, list } => lists.push((face, list.to_vec())),
-                    OwedRecord::Dial(dial) => dials.push((
-                        dial.zid().to_vec(),
-                        dial.locators().map(ToString::to_string).collect(),
-                    )),
-                }
-            }
-            (lists, dials)
-        })
-        .map(|(carried, _)| carried)
-        .unwrap_or_default()
+        let faces: Vec<u64> = g.owing_faces().collect();
+        let mut lists = Vec::new();
+        for face in faces {
+            let left = g.tell(face, |list| {
+                lists.push((face, list.to_vec()));
+                true
+            });
+            assert!(!left, "a list a face took is owed no more");
+        }
+        let mut dials = Vec::new();
+        if let Some(owed) = g.take_dials() {
+            dials.extend(owed.dials().map(|dial| {
+                (
+                    dial.zid().to_vec(),
+                    dial.locators().map(ToString::to_string).collect(),
+                )
+            }));
+            g.dials_begun(owed);
+        }
+        (lists, dials)
     }
 
     /// `list` read on the face `face` of `g` where its bytes lie, as a record's OAM hands it.
-    fn hear(g: &mut SessionGossip, face: u64, list: &[u8]) -> bool {
+    fn hear(g: &mut SessionGossip, face: u64, list: &[u8]) {
         let view = LinkstateListView::decode(&mut SceCursor::new(list)).expect("a list");
-        g.owe(|table, owed| table.received(face, &view, owed))
+        g.table.received(face, &view);
     }
 
     /// Sessions' gossip and the faces between them, each list a face is owed carried to the other
@@ -540,14 +624,18 @@ mod tests {
             self.wires.insert((a, fa), (b, fb));
             self.wires.insert((b, fb), (a, fa));
             let (na, nb) = (self.nodes[a].0, self.nodes[b].0);
-            let _ = self.nodes[a].1.face_up(fa, &peer(nb), locators(na));
-            let _ = self.nodes[b].1.face_up(fb, &peer(na), locators(nb));
+            self.nodes[a].1.face_up(fa, &peer(nb), locators(na));
+            self.nodes[b].1.face_up(fb, &peer(na), locators(nb));
             self.settle();
         }
 
         fn settle(&mut self) {
             for _ in 0..100 {
-                if !self.nodes.iter().any(|(_, g)| g.owes()) {
+                if !self
+                    .nodes
+                    .iter()
+                    .any(|(_, g)| g.owes_lists() || g.owes_dials())
+                {
                     return;
                 }
                 let owed: Vec<_> = self.nodes.iter_mut().map(|(_, g)| carry(g)).collect();
@@ -561,7 +649,7 @@ mod tests {
                         let Some(&(to, at)) = self.wires.get(&(from, face)) else {
                             continue;
                         };
-                        let _ = hear(&mut self.nodes[to].1, at, &list);
+                        hear(&mut self.nodes[to].1, at, &list);
                     }
                 }
             }
@@ -600,15 +688,14 @@ mod tests {
         );
     }
 
-    /// A face that comes up is owed its list, carried once: a second carrier finds nothing while
-    /// the first reads, and once the carry ends nothing is owed. A face with no zid is held and
-    /// told nothing. Turned red by an `end_carry` that leaves what was carried, or a
-    /// `begin_carry` that hands the same records to two carriers.
+    /// A face that comes up is owed its list until it takes it, and once. A face with no zid is held
+    /// and told nothing. Turned red by a `tell` that ends the debt of a face that took nothing, or
+    /// one that keeps it after the list was taken.
     #[test]
-    fn a_new_face_is_owed_its_list_once() {
+    fn a_new_face_is_owed_its_list_until_it_takes_it() {
         let mut hub = gossip(1, shipped());
         assert!(
-            !hub.owes(),
+            !hub.owes_lists(),
             "CONTROL: nothing is owed before a face comes up"
         );
         let anonymous = GossipFace {
@@ -616,54 +703,53 @@ mod tests {
             whatami_wire: Some(WIRE_PEER),
             remote_bound: None,
         };
-        assert!(
-            !hub.face_up(9, &anonymous, locators(1)),
-            "a face with no zid is told nothing"
-        );
-        assert!(!hub.owes());
+        hub.face_up(9, &anonymous, locators(1));
+        assert!(!hub.owes_lists(), "a face with no zid is told nothing");
 
-        assert!(hub.face_up(10, &peer(2), locators(1)));
-        assert!(hub.owes());
-        let (faces, owed_meanwhile) = carrying(&mut hub, |hub, _, records| {
-            assert!(hub.begin_carry().is_none(), "one carrier at a time");
-            records
-                .map(|record| match record {
-                    OwedRecord::List { face, .. } => face,
-                    OwedRecord::Dial(_) => panic!("no node to dial"),
-                })
-                .collect::<Vec<u64>>()
-        })
-        .expect("the list is owed");
-        assert_eq!(faces, [10], "the new face alone is told");
-        assert!(!owed_meanwhile, "nothing was owed meanwhile");
-        assert!(!hub.owes(), "what was carried is carried out once");
-        assert!(hub.begin_carry().is_none());
+        hub.face_up(10, &peer(2), locators(1));
+        assert!(hub.owes_list(10) && !hub.owes_list(9));
+        assert!(hub.tell(10, |_| false), "a face that took nothing is owed");
+        assert!(hub.owes_list(10));
+        assert!(!hub.tell(10, |list| !list.is_empty()), "and is told it");
+        assert!(!hub.owes_lists());
     }
 
-    /// What the table owes while a carrier reads is kept apart from the records it reads, which do
-    /// not change, and is owed once the carry ends, alone. Turned red by an `owe` that writes over
-    /// the carried records, or an `end_carry` that drops what was owed meanwhile.
+    /// A list written while dials are owed leaves them as they were, and the turn that begins them
+    /// leaves none. Turned red by a list written over the dials, or dials begun twice.
     #[test]
-    fn what_is_owed_while_a_carrier_reads_is_kept_past_its_records() {
+    fn a_list_told_beside_owed_dials_leaves_them() {
         let mut hub = gossip(1, shipped());
-        assert!(hub.face_up(10, &peer(2), locators(1)));
-        let ((), owed_meanwhile) = carrying(&mut hub, |hub, lists, _| {
-            let before = lists();
-            assert!(
-                hub.face_up(11, &peer(3), locators(1)),
-                "the second face is owed"
-            );
-            assert!(hub.owes(), "past what the carrier reads");
-            assert_eq!(lists(), before, "the carried records are left alone");
-        })
-        .expect("the list is owed");
-        assert!(owed_meanwhile, "what was owed meanwhile is owed still");
-        let (lists, _) = carry(&mut hub);
-        assert_eq!(
-            lists.iter().map(|(face, _)| *face).collect::<Vec<_>>(),
-            [11],
-            "the second face's list alone"
-        );
+        let mut b = gossip(2, shipped());
+        b.face_up(7, &peer(1), locators(2));
+        hub.face_up(1, &peer(2), locators(1));
+        for (_, list) in carry(&mut b).0 {
+            hear(&mut hub, 1, &list);
+        }
+        let _ = carry(&mut hub);
+        hub.face_up(2, &peer(3), locators(1));
+
+        let mut c = gossip(3, shipped());
+        c.face_up(9, &peer(1), locators(3));
+        for (_, list) in carry(&mut hub).0.iter().filter(|(face, _)| *face == 2) {
+            hear(&mut c, 9, list);
+        }
+        assert!(c.owes_dials(), "CONTROL: a node to dial is named");
+        assert!(c.owes_list(9), "CONTROL: beside the list the hub is owed");
+        assert!(!c.tell(9, |_| true));
+        let (lists, dials) = carry(&mut c);
+        assert!(lists.is_empty());
+        assert_eq!(dials, [(zid(2), locators(2))]);
+        assert!(!c.owes_dials(), "begun once");
+    }
+
+    /// Lists forgotten are owed to no face (`forget_lists`): what the router's making leaves.
+    #[test]
+    fn lists_forgotten_are_owed_to_no_face() {
+        let mut hub = gossip(1, shipped());
+        hub.face_up(10, &peer(2), locators(1));
+        assert!(hub.owes_lists(), "CONTROL");
+        hub.forget_lists();
+        assert!(!hub.owes_lists() && !hub.owes_list(10));
     }
 
     /// Two sessions that each hold a face to a third are named to each other by it, each at the
@@ -729,7 +815,7 @@ mod tests {
         assert!(g.wants_dial(&zid(5), |_| true), "the dial's face went down");
 
         g.dialled(&zid(5), 42);
-        let _ = g.face_up(43, &peer(5), locators(1));
+        g.face_up(43, &peer(5), locators(1));
         assert!(
             g.wants_dial(&zid(5), |_| true),
             "the node came up on another face"
@@ -741,7 +827,7 @@ mod tests {
     #[test]
     fn a_face_that_went_down_is_forgotten() {
         let mut g = gossip(1, shipped());
-        let _ = g.face_up(10, &peer(2), locators(1));
+        g.face_up(10, &peer(2), locators(1));
         assert_eq!(
             g.graph_text().matches("label").count(),
             2,

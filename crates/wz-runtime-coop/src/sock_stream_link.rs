@@ -24,7 +24,7 @@ use crate::erased_socket::HoldsSocket;
 use crate::ip_link::{PlacesStream, WrappedShape};
 use crate::link_cells::{CellRc, CountKind, OneTask};
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
+    BodyPlace, KeepDial, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
     SessionLinks, WaitOn,
 };
 use crate::stream_link::{SockFamily, StreamEnds, StreamFlow, StreamSocket, Taken};
@@ -559,6 +559,11 @@ where
     const WAKE_LAYOUT: core::alloc::Layout = S::WAKE_LAYOUT;
 
     #[cfg(feature = "app-link")]
+    fn wake_bytes(&self) -> usize {
+        self.links.wake_bytes()
+    }
+
+    #[cfg(feature = "app-link")]
     unsafe fn lend_wake(&mut self, place: crate::session_drive::WakePlace) -> Result<(), usize> {
         // SAFETY: the caller's, which is the wrapped stack's.
         unsafe { self.links.lend_wake(place) }
@@ -610,26 +615,31 @@ where
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, place)
+    ) -> Result<(), LinkOpenError> {
+        self.begin_initiator_for(to, crate::stream_link::DialPeer::NONE, keep, place)
     }
 
     fn begin_initiator_for(
         &self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<S::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         let Some(at) = F::at(to) else {
-            let begun = self.links.begin_initiator_for(to, peer, place)?;
-            return Ok(begun.map(SockLinksDial::Links));
+            let keep = |dial| keep.keep(SockLinksDial::Links(dial));
+            return self.links.begin_initiator_for(to, peer, keep, place);
         };
         // A connection the platform makes in the call is the link's at once.
         let mut dial = self.dial(at)?;
         match dial.step(place) {
-            Some(answer) => answer.map(|()| DialBegun::Made),
-            None => Ok(DialBegun::Pending(SockLinksDial::Family(dial))),
+            Some(answer) => answer,
+            None => {
+                keep.keep(SockLinksDial::Family(dial));
+                Ok(())
+            }
         }
     }
 
