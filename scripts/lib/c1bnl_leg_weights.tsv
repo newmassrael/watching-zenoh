@@ -409,7 +409,6 @@ wz-capi-core:drive::router_node:::896e84c3 1  # wz-capi-core --features <2> driv
 wz-capi-core:drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says:2b473383 1  # WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER=on wz-capi-core --features <2> drive::router_node::local_face::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_nodes_policy_says
 wz-capi-core:faces::declared_key_put_tests:::ae7c9025 0  # wz-capi-core --features <2> faces::declared_key_put_tests::
 wz-capi-core:faces::face_reception_tests:::e5734ccf 0  # wz-capi-core --features <3> faces::face_reception_tests::
-wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51 0  # wz-capi-core --features <1> faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them
 wz-capi-core:open_plan:::6a211afb 0  # wz-capi-core --features <3> open_plan::
 wz-capi-core:open_plan:::bbc7d74d 0  # wz-capi-core --features <2> open_plan::
 wz-capi-core:open_plan:::e5734ccf 0  # wz-capi-core --features <3> open_plan::

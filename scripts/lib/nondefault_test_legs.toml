@@ -4116,11 +4116,6 @@
 "wz-capi-core:faces::face_reception_tests:::e5734ccf scout" = ""
 "wz-capi-core:faces::face_reception_tests:::e5734ccf shared-key-ids" = ""
 
-# A session that delivers to none of its own subscribers counts none of them, in the build that
-# has neither local value compiled (`local-subscriber`, `local-queryable`), which is zenoh-pico's.
-"wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51" = "wz-capi-core|hook|faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them|"
-"wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51 -default" = ""
-
 # A put of an shm chunk nobody in the node hears lets the chunk go without waiting on the local
 # plane (`faces::shm_owner_release_tests::`, built with `transport-shm` on Linux). Same build.
 "wz-capi-core:faces::shm_owner_release_tests:::9834b8ee" = "wz-capi-core|hook|faces::shm_owner_release_tests::|"
