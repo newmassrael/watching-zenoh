@@ -286,6 +286,29 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// [`Self::skip_trivia`] where the next byte may begin some, and nothing done where it begins a
+    /// token: what a walk asks for between two tokens, most of which touch.
+    #[inline]
+    pub(crate) fn to_token(&mut self) -> Result<(), Json5Error> {
+        match self.peek() {
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'/') => self.skip_trivia(),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`Self::consume`] past any trivia before `byte`, which begins none itself.
+    #[inline]
+    pub(crate) fn consume_next(
+        &mut self,
+        byte: u8,
+        expected: &'static str,
+    ) -> Result<(), Json5Error> {
+        if self.peek() != Some(byte) {
+            self.skip_trivia()?;
+        }
+        self.consume(byte, expected)
+    }
+
     /// Whether the next byte starts a number.
     pub fn at_number(&self) -> bool {
         matches!(self.peek(), Some(c) if c == b'-' || c == b'+' || c.is_ascii_digit() || c == b'.')
@@ -329,18 +352,16 @@ impl<'a> Lexer<'a> {
             return self.string();
         }
         let start = self.pos;
-        while let Some(c) = self.peek() {
-            if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' {
-                self.advance(1);
-            } else {
-                break;
-            }
-        }
-        let raw = self.text.get(start..self.pos).unwrap_or_default();
-        if raw.is_empty() || raw.starts_with(|first: char| first.is_ascii_digit()) {
-            self.pos = start;
+        let rest = self.text.as_bytes().get(start..).unwrap_or_default();
+        let len = rest
+            .iter()
+            .position(|&c| !(c.is_ascii_alphanumeric() || c == b'_' || c == b'$'))
+            .unwrap_or(rest.len());
+        if len == 0 || rest.first().is_some_and(u8::is_ascii_digit) {
             return Err(self.err("a member name"));
         }
+        self.advance(len);
+        let raw = self.text.get(start..self.pos).unwrap_or_default();
         Ok(Json5Str {
             raw,
             at: self.base.saturating_add(start),
@@ -767,6 +788,33 @@ mod tests {
         assert_eq!(fits.text_in(&mut room), Some("abcd"));
         let past = Lexer::new("'\\u0061bcde'").string().unwrap();
         assert_eq!(past.text_in(&mut TextRoom::<4>::new()), None);
+    }
+
+    /// A bare name is the letters, digits, `_` and `$` up to the first byte that is none, at the
+    /// end of the text too; one of no such byte or that a digit begins is refused with nothing
+    /// read. Turned red by a byte of another kind taken into a name, or a cursor moved by a
+    /// refusal.
+    #[test]
+    fn a_bare_name_ends_at_the_first_byte_that_is_none_of_its_own() {
+        for (doc, name) in [
+            ("MAX_9$z:1", "MAX_9$z"),
+            ("a-b", "a"),
+            ("a\u{e9}", "a"),
+            ("_", "_"),
+            ("zZaA09 ", "zZaA09"),
+        ] {
+            let mut lex = Lexer::new(doc);
+            let read = lex.member_name().unwrap();
+            assert_eq!(read.plain(), Some(name), "{doc}");
+            assert!(read.is_identifier(), "{doc}");
+            assert_eq!(lex.pos(), name.len(), "{doc}");
+        }
+        for doc in ["", "9a", ":a", "\u{e9}a", "-"] {
+            let mut lex = Lexer::new(doc);
+            let refused = lex.member_name().unwrap_err();
+            assert_eq!((refused.offset, refused.expected), (0, "a member name"));
+            assert_eq!(lex.pos(), 0, "{doc}");
+        }
     }
 
     /// A string is refused at the escape it does not know, wherever the text before it ends, at

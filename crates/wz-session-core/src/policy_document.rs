@@ -512,7 +512,7 @@ impl LimitSet {
         let Some((index, entry)) = SESSION_LIMITS
             .iter()
             .enumerate()
-            .find(|(_, entry)| entry.id() == limit)
+            .find(|(_, entry)| entry.is_named(limit))
         else {
             return Err(Reason::UnknownLimit { limit });
         };
@@ -540,7 +540,7 @@ impl LimitSet {
     pub fn value_of(&self, limit: &str) -> Option<LimitValue> {
         SESSION_LIMITS
             .iter()
-            .position(|entry| entry.id() == limit)
+            .position(|entry| entry.is_named(limit))
             .and_then(|index| self.held(index))
     }
 
@@ -1697,14 +1697,14 @@ impl FoundLimit {
         if let Some((index, entry)) = SESSION_LIMITS
             .iter()
             .enumerate()
-            .find(|(_, entry)| entry.id() == id)
+            .find(|(_, entry)| entry.is_named(id))
         {
             return Some(Self::Session(index, entry));
         }
         if let Some((index, entry)) = RUNTIME_LIMITS
             .iter()
             .enumerate()
-            .find(|(_, entry)| entry.id() == id)
+            .find(|(_, entry)| entry.is_named(id))
         {
             return Some(Self::Runtime(index, entry));
         }
@@ -3129,6 +3129,25 @@ mod tests {
             Some(Origin::Api)
         );
         assert!(LimitSet::new().is_empty() && !set.is_empty());
+    }
+
+    /// Each limit of the two tables is found by its id and no other: the ids of one length are
+    /// told apart by their bytes, and an id a byte longer, a byte shorter or empty names none.
+    /// Turned red by a search that takes a limit by its length or by the start of its id.
+    #[test]
+    fn a_limit_is_found_by_its_whole_id_alone() {
+        fn finds<S: crate::limit_binding::LimitIds>(table: &[LimitEntry<S>]) {
+            for (at, entry) in table.iter().enumerate() {
+                let id = entry.id();
+                let found = |asked: &str| table.iter().position(|entry| entry.is_named(asked));
+                assert_eq!(found(id), Some(at), "{id}");
+                assert_eq!(found(&alloc::format!("{id}_")), None, "{id}");
+                assert!(!entry.is_named(&id[1..]) && !entry.is_named(&id[..id.len() - 1]));
+                assert!(!entry.is_named(""), "{id}");
+            }
+        }
+        finds(&SESSION_LIMITS);
+        finds(&RUNTIME_LIMITS);
     }
 
     /// A set keeps each limit's value apart, `unbounded` and a whole number alike, the last limit

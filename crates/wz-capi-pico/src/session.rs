@@ -2092,24 +2092,47 @@ pub(crate) fn stated_zid(text: Option<&str>) -> Result<Option<SessionZid>, ZResu
 // Out of line: the open and the scout each inlined the walk of the digits.
 #[inline(never)]
 fn pico_uuid_wire(text: &str) -> Option<SessionZid> {
-    if text.len() != 36 {
+    let text: &[u8; 36] = text.as_bytes().try_into().ok()?;
+    // The dashes part the digits into groups of 8, 4, 4, 4 and 12.
+    if [text[8], text[13], text[18], text[23]] != *b"----" {
         return None;
     }
+    // Four bytes of the id at a time, each from the two places its eight digits lie at.
+    let digits = |at: usize| text.get(at..)?.first_chunk::<4>().copied();
     let mut bytes = [0u8; 16];
-    // Walked a byte of the id at a time, at fixed places: a `str` pattern search would pull its
-    // searcher into a no_std build.
-    let mut digits = text.bytes();
-    for (at, byte) in bytes.iter_mut().enumerate() {
-        // The dashes part the digits into groups of 8, 4, 4, 4 and 12.
-        if matches!(at, 4 | 6 | 8 | 10) && digits.next()? != b'-' {
-            return None;
-        }
-        let high = char::from(digits.next()?).to_digit(16)?;
-        let low = char::from(digits.next()?).to_digit(16)?;
-        *byte = ((high << 4) | low) as u8;
+    for (four, (high, low)) in bytes
+        .chunks_exact_mut(4)
+        .zip([(0, 4), (9, 14), (19, 24), (28, 32)])
+    {
+        let eight = u64::from(u32::from_le_bytes(digits(high)?))
+            | u64::from(u32::from_le_bytes(digits(low)?)) << 32;
+        four.copy_from_slice(&hex_bytes(eight)?.to_le_bytes());
     }
     // The id of zero bytes is refused.
     SessionZid::new(&bytes).ok()
+}
+
+/// The four bytes the eight hex digits `text` holds name, the first digit in the lowest byte of
+/// `text` and the first byte in the lowest of the answer; `None` where one of the eight is no hex
+/// digit of either case. The eight are read together, each in its own byte.
+fn hex_bytes(text: u64) -> Option<u32> {
+    const EACH: u64 = u64::from_le_bytes([1; 8]);
+    // A letter has the bit 0x40 and a digit has not; a letter's low four bits count from 1.
+    let letters = (text >> 6) & EACH;
+    let values = (text & EACH.wrapping_mul(0x0f)).wrapping_add(letters.wrapping_mul(9))
+        & EACH.wrapping_mul(0x0f);
+    // Written back as lower-case digits and compared with the text in lower case: any other byte
+    // is written back as a digit it is not.
+    let past_nine = (values.wrapping_add(EACH.wrapping_mul(6)) >> 4) & EACH;
+    let written = values
+        .wrapping_add(EACH.wrapping_mul(u64::from(b'0')))
+        .wrapping_add(past_nine.wrapping_mul(u64::from(b'a' - b'0' - 10)));
+    if written != text | (letters << 5) {
+        return None;
+    }
+    let bytes = ((values << 4) | (values >> 8)) & 0x00ff_00ff_00ff_00ff;
+    let pairs = (bytes | (bytes >> 8)) & 0x0000_ffff_0000_ffff;
+    Some((pairs | (pairs >> 16)) as u32)
 }
 
 /// [`declaration_prologue`] of a door that declares no entity a row of the closed key set names a
@@ -2138,7 +2161,33 @@ unsafe fn prologue_of_no_entity<'a, 'k>(
 
 #[cfg(test)]
 mod zid_tests {
-    use super::pico_uuid_wire;
+    use super::{hex_bytes, pico_uuid_wire};
+
+    /// Each byte at each of the eight places is taken exactly where it is a hex digit, as that
+    /// digit's value, whatever its neighbours are. Turned red by a range that takes a byte beside
+    /// it (`/`, `:`, `@`, `G`, `\``, `g`, one with the high bit) or a carry into the next place.
+    #[test]
+    fn eight_digits_are_read_as_each_alone_is() {
+        for around in [b'0', b'9', b'a', b'F'] {
+            let beside = char::from(around).to_digit(16).expect("a digit") as u8;
+            for place in 0..8 {
+                for byte in 0..=u8::MAX {
+                    let mut text = [around; 8];
+                    text[place] = byte;
+                    let expected = char::from(byte).to_digit(16).map(|value| {
+                        let mut values = [beside; 8];
+                        values[place] = value as u8;
+                        [0, 2, 4, 6].map(|at| values[at] << 4 | values[at + 1])
+                    });
+                    assert_eq!(
+                        hex_bytes(u64::from_le_bytes(text)).map(u32::to_le_bytes),
+                        expected,
+                        "{text:?}"
+                    );
+                }
+            }
+        }
+    }
 
     /// What zenoh-pico's `Z_CONFIG_SESSION_ZID_KEY` names: a UUID whose sixteen bytes are the id in
     /// the order written (`_z_uuid_to_bytes`), the first byte first, so `ff...` is a HIGH id and
@@ -2261,18 +2310,18 @@ fn open_persistence(
     policy: &SessionPolicy,
 ) -> Result<OpenPersistence, ZResult> {
     #[cfg(feature = "unstable-api")]
-    let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {
+    let [connect_timeout, connect_exit, listen_timeout, listen_exit] = {
         use crate::config::{
             Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY, Z_CONFIG_CONNECT_TIMEOUT_KEY,
             Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY, Z_CONFIG_LISTEN_TIMEOUT_KEY,
         };
-        [
-            Z_CONFIG_LISTEN_TIMEOUT_KEY,
-            Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY,
-            Z_CONFIG_CONNECT_TIMEOUT_KEY,
-            Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY,
-        ]
-        .map(|key| cfg.get(key))
+        // The four keys follow one another, so one walk of the config's rows reads them all.
+        const _: () = assert!(
+            Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY == Z_CONFIG_CONNECT_TIMEOUT_KEY + 1
+                && Z_CONFIG_LISTEN_TIMEOUT_KEY == Z_CONFIG_CONNECT_TIMEOUT_KEY + 2
+                && Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY == Z_CONFIG_CONNECT_TIMEOUT_KEY + 3
+        );
+        cfg.entries.get_run(Z_CONFIG_CONNECT_TIMEOUT_KEY)
     };
     #[cfg(not(feature = "unstable-api"))]
     let [listen_timeout, listen_exit, connect_timeout, connect_exit] = {

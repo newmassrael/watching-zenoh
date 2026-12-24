@@ -420,6 +420,20 @@ mod entries {
             self.row_value(self.held_rows().get(self.last_held(key)?)?)
         }
 
+        /// The values of the `N` keys from `first` on, each as [`Self::get`] reads it, found in one
+        /// walk of the rows.
+        #[cfg(feature = "unstable-api")]
+        pub(crate) fn get_run<const N: usize>(&self, first: u8) -> [Option<&str>; N] {
+            let mut values = [None; N];
+            for row in self.held_rows() {
+                if let Some(value) = values.get_mut(usize::from(row.key.wrapping_sub(first))) {
+                    // A row of a key held twice replaces the one before it: the last is the key's.
+                    *value = self.row_value(row);
+                }
+            }
+            values
+        }
+
         /// The values zenoh-pico's open reads under `key`, in its order: the value held last
         /// under the key, then every value held before it whose key shares its bucket
         /// ([`BUCKET_MASK`]), the values of other keys among them. zenoh-pico's map keeps each
@@ -1046,6 +1060,30 @@ mod entries {
                 text.iter().all(|&byte| byte == UNTOUCHED),
                 "text copied whole"
             );
+        }
+
+        /// The keys that follow one another are read in one walk as each is read alone: a key not
+        /// held as none, one held twice as its last value, and a key before or past the run in no
+        /// place of it. Turned red by a walk that keeps a pushed key's first value or places a key
+        /// outside the run.
+        #[cfg(feature = "unstable-api")]
+        #[test]
+        fn a_run_of_keys_is_read_as_each_key_alone_is() {
+            let mut entries = ConfigEntries::default();
+            assert_eq!(entries.get_run::<3>(5), [None; 3]);
+            for (key, value) in [
+                (4, "before"),
+                (7, "first"),
+                (8, "past"),
+                (0, "far"),
+                (5, "five"),
+            ] {
+                assert_eq!(entries.push(key, value), Z_OK);
+            }
+            assert_eq!(entries.push(7, "last"), Z_OK);
+            let run = entries.get_run::<3>(5);
+            assert_eq!(run, [Some("five"), None, Some("last")]);
+            assert_eq!(run, [5, 6, 7].map(|key| entries.get(key)));
         }
 
         /// A replaced key's row is taken out of where it stood and held last, the rows after it
