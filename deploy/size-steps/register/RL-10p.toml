@@ -14,7 +14,8 @@ owner = "one-owner"
 # they are the build's. In a build without runtime-plan nothing is asked and nothing changes.
 # In instructions of the calls of two sessions at d2cae01c119: from_config 3,782, table_rows 378
 # and abi_rows 350, 4,510; estimated 2,300 less, of which 770 the counts, 900 the first rows and
-# 600 a row's laying. Measured: not yet.
+# 600 a row's laying; the instructions are not measured yet. Images at afc374b68b6 with RL-10q3
+# against 673a74dc849: nostd, api and pdef +0, RAM +0, as none of them has runtime-plan.
 deletes = [
     "the count of the session's own rows at each open, three times over",
     "the walk of the ABI's places at an open that moved no limit they are counted by",

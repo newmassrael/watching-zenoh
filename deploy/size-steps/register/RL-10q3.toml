@@ -12,7 +12,8 @@ owner = "one-owner"
 # taken out first and put back where the document is refused. The rows are read empty, so the
 # reading writes no default over them.
 # In instructions of the calls of two sessions at d2cae01c119, 1,495 in the copy, the moves and
-# the defaults; estimated 1,000 less. Measured: not yet.
+# the defaults; estimated 1,000 less, not measured yet. The door is the program's, which the
+# measured scene calls inside the open's phase. Images: +0 (RL-10p), none of them reads a document.
 deletes = [
     "the copy of a config's statements that a document was read into, and its move back",
     "the defaults DocumentRows::read wrote over rows made empty",
