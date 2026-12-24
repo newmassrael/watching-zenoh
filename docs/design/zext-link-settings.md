@@ -149,7 +149,7 @@ group member refuses a Join that states another width. A statement changes what 
 that link, nothing the far end does.
 
 **Both engines.** The cooperative engine resolves a link's parameters where it makes the link's
-session (`wz-runtime-coop`'s `TransportState::build_wire`), from the statement of the endpoint the
+session (`wz-runtime-coop`'s `TransportState::place_wire`), from the statement of the endpoint the
 link was dialled to or taken on, as it resolves the link's key-wire form there (`key_form_of`); a
 link accepted on a listener names its listener's endpoint by the listener's row, as the key-wire
 form does; a group's profile takes the statement of its endpoint before it is joined.

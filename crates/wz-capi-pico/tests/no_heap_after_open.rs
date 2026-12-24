@@ -2206,8 +2206,6 @@ unsafe fn behaviours(config: &mut wz_capi_pico::z_owned_config_t) {
     state_policy(config, c"concurrent-reads", c"on");
     #[cfg(feature = "dial-address-reader")]
     state_policy(config, c"dial-address-reader", c"on");
-    #[cfg(feature = "dial-in-flight")]
-    state_policy(config, c"dial-in-flight", c"on");
     #[cfg(feature = "ext-body-rules")]
     state_policy(config, c"ext-body-rules", c"on");
     #[cfg(feature = "handshake-regions")]
@@ -7719,7 +7717,6 @@ static LINK_SETS: [wz_capi_pico::link_sets::zext_link_set_t; 1] =
         feature = "advanced-time-grammar",
         feature = "concurrent-reads",
         feature = "dial-address-reader",
-        feature = "dial-in-flight",
         feature = "ext-body-rules",
         feature = "handshake-regions",
         feature = "interest-answer",

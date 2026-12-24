@@ -156,6 +156,86 @@ A row one side wrote, changed or removed is that side's. A row one side removed 
 changed is removed, since a removed row is a red that a run saw go. A field both sides changed
 differently refuses, and the item returns as a conflict.
 
+## 5a. A reading runs because main moved, not because a machine was set up
+
+Status: proposed, 2026-12-24. It replaces the timer of section 5 once bx has the reading below
+(bx-request-postsubmit.md 1; bx answers with a design of its own, its debt 869).
+
+**What is wrong.** The sheriff's program landed with a timer that a person installs on a machine a
+person chooses, and no reading of it has landed: `deploy/red-lanes.json` last changed on 2026-12-15,
+by hand. So for nine days no hosted red got a row and no form past a landing's cut was read, and
+nothing said so. A step that needs a machine of its own is one nobody misses when it is not there.
+
+**A reading and a filing.** What a run of GitHub says is no function of a tree, so no derive action
+may ask it (section 5). What a reading that is already taken says is one. So the two are parted:
+
+1. *The reading.* The queue runs one declared command that reads the hosted runs and writes what it
+   read to one file, a blob. bx names the blob by its hash and keeps it in its store. The queue's
+   record holds the hash and the time and nothing of the content. No landing waits for a reading.
+2. *The filing.* A derive action of the candidate takes the blob as an input and writes the rows of
+   the reds, the test records and the lowered counts, which today are three programs' work:
+   `red_life.py --sheriff`, `test_sets.py --carry` and `opcount_lowered.py --pend`. It reads the
+   blob and the tree and nothing else.
+
+An item then carries no record of main's runs, so `land.sh` loses its two calls and `--ahead` in
+the same change. On 2026-12-24 every submission read between 11:10 and 11:49 carried the same 110
+files, 49,320 lines. Until then `--ahead` leaves out what an open item already holds.
+
+**What must hold.**
+
+- *One blob a judgement.* The hash is chosen once, when the candidate is formed, and stays through
+  its judgement. It is part of the action's key, so a newer reading never moves a candidate under
+  judgement and a kept filing is of the same bytes.
+- *A bad blob costs no item its landing.* A candidate that is red for what its blob brought is
+  formed again without the blob. The blob is recorded as refused, with the line that refused it,
+  and no item is returned.
+- *A blob begins where the last landed one ended.* The command is given `{last}`, the landing that
+  held the last blob, and reads what ended since. A reading that was made and never landed is
+  therefore read again, and nothing is lost between the two.
+- *Filing twice writes nothing.* A blob may hold a run an earlier one held. A selftest files one
+  blob twice, and the second filing must write nothing.
+- *No mark lives in a clone.* `red_life.py --forms` keeps the last tip it read in the `.git` of
+  the clone it ran in, so another clone begins again and a deleted one forgets. It takes the tip it
+  begins at from the queue's record instead. It compiles, so it is judged after the landing and is
+  no part of a reading.
+- *Its silence is seen.* `land.sh --status` and the end of a submission print the time and hash of
+  the last reading and of the last one that landed. A reading that failed, or none for the last
+  three landings, is printed as a red of the reading itself. The timer never had this check.
+
+**What the owner decides.** That a declared command of the queue may reach the network, and which
+credential it reads with. No token is made or moved for this design; without one the command says
+`unread`, makes no blob and changes no row.
+
+**What it does not cover.** The hosted runs of a landing end hours after it, so a landing files the
+runs of earlier ones, and with no landing nothing is filed. Both can be later than an hourly timer,
+and neither loses a red.
+
+**An owner for each red.** The row keeps `tip`, `line` and `owner`, and gets two fields:
+
+- `cause`: a hash of the first failing line with its numbers, times, hashes and paths taken out.
+  Rows of one cause are one red to a reader, and `--own <cause>` names the owner of all of them. On
+  2026-12-17 three lanes repaired one red at once.
+- `suspect`: the item whose landing moved the unit's digest, when exactly one did between the
+  unit's last pass and `tip`. **It is a guess**, and every line that prints it says "guess": a
+  machine, a clock or a flake turns a unit red as well as a change does. An owner is a session that
+  said yes, never the suspect.
+
+`land.sh --status` and the end of a submission print how many rows have no owner, and the first
+three of them. Refusing a submission for an old red goes by this rule:
+
+| value | is | why |
+|---|---|---|
+| age | 24 h since the row first stood on main with no owner | a day has a coordinator's morning in it |
+| refused | an item with a `feat` commit and no `Repays:` | a fix, a test, a document and a repay always pass |
+| exempt | an item that moves the unit's digest | it may be the repair, whatever its type says |
+| way out | `--own` on the row, one line | the queue asks for a name, not for the repair |
+| from | a date written beside the rule | nobody has to remember to switch it on |
+
+The date is seven days after the day the filing's commit is written, a value in that commit. Before
+it the check prints what it would refuse and the date it begins; from it on the check refuses. The
+week is there because the first filing writes a row for every red that stood unread, and all of
+them would turn a day old at once. Moving the date is a change of a tracked file.
+
 ## 6. A claim must move what it claims to repay (gate 0t, UNMOVED)
 
 A landing whose commits say `Repays: u` but move nothing u reads is refused. Such a change cannot
@@ -313,13 +393,13 @@ lane's test key (section 10).
   `Repays:` once the sheriff has written its row.
 - **bx**: the landing queue runs pre-push gate 0t as it runs every gate, and lands the sheriff's
   items as it lands every item. No derivation of it reads the network.
-- **The machine of the sheriff**: the coordinator's to choose and install
-  (`deploy/red-sheriff/install.sh`), one with a clone the sheriff alone moves and `gh` logged in.
+- **The machine of the sheriff**: none. Section 5a gives its readings to the queue and its writing to
+  a derive action, and `deploy/red-sheriff/` is deleted in the change that declares them.
 
 ## 13. What is left
 
 - Rows per test case, on the testenv lane's test key (section 10, step 9).
-- Until the sheriff's timer is installed on a machine, no row of a hosted red is written.
+- Until bx has the step of section 5a, no row of a hosted red is written.
 - The test-case pass that confirms a repair (section 10, the last bullet) is the plan's to run.
   The testenv lane owns its filter.
 - The fleet's postsubmit tier and hosted CI write the same rows. While no clone is the fleet's

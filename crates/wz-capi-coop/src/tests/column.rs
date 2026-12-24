@@ -305,34 +305,31 @@ static JOB_RUNS: std::sync::OnceLock<&'static AtomicUsize> = std::sync::OnceLock
 /// That test's job.
 #[cfg(feature = "ticker")]
 static JOB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// That test's engine and the subscriber's row its job tears down, once.
+/// That test's engine, which its job stops itself on.
 #[cfg(feature = "ticker")]
 static JOB_ENGINE: AtomicPtr<Engine> = AtomicPtr::new(core::ptr::null_mut());
-#[cfg(feature = "ticker")]
-static JOB_ROW: Mutex<Option<EntityRow>> = Mutex::new(None);
 
-/// The owned job's run: tears the subscriber down from inside it, the row undeclared and the job
-/// stopped, which does not wait for the run it is made in, then reads the place.
+/// The owned job's run: stops its own job, which does not wait for the run it is made in, then
+/// reads the place.
 #[cfg(feature = "ticker")]
-unsafe fn job_tears_down(owner: *mut core::ffi::c_void) -> bool {
+unsafe fn job_stops_itself(owner: *mut core::ffi::c_void) -> bool {
     // SAFETY: the owner is the column's place, a machine the test leaked.
     let machine = unsafe { &*owner.cast::<Machine>() };
-    if let Some(row) = JOB_ROW.lock().unwrap().take() {
-        // SAFETY: the engine outlives every run of its jobs the test makes.
-        let engine = unsafe { &*JOB_ENGINE.load(Ordering::SeqCst) };
-        engine.undeclare_entity(row);
-        wz_capi_port::Tickers::stop_ticker(engine, JOB_ID.load(Ordering::SeqCst));
-    }
+    // SAFETY: the engine outlives every run of its jobs the test makes.
+    let engine = unsafe { &*JOB_ENGINE.load(Ordering::SeqCst) };
+    wz_capi_port::Tickers::stop_ticker(engine, JOB_ID.load(Ordering::SeqCst));
     machine.walks.fetch_add(1, Ordering::SeqCst);
     let runs = JOB_RUNS.get().expect("set before the job");
     JOB_SAW.lock().unwrap().push(runs.load(Ordering::SeqCst));
     true
 }
 
-/// A job the column owns holds its place: torn down by a stop that does not wait for the run it
-/// is made in, the run reads the place after and finds it standing; the place goes as the job's
-/// row is let go of after the run. Turned red by a job row that holds no column (`Tickers::start`
-/// handed none): the subscriber's row, its last hold, lets the place go inside the run.
+/// A job the column owns holds its place: the subscriber's row undeclared first, while the job
+/// stands, the place stays; the job's run, which stops the job from inside it and so is not
+/// waited for, finds the place standing; and the place goes as the job's row is let go of after
+/// the run. The row is undeclared outside any call, since a let-go inside one is put off to its
+/// end whoever holds the place. Turned red by a job row that holds no column (`Tickers::start`
+/// handed none): the subscriber's row, its last hold, lets the place go at the undeclaration.
 #[cfg(feature = "ticker")]
 #[test]
 fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
@@ -347,14 +344,19 @@ fn a_jobs_run_after_a_teardown_it_does_not_wait_for_reaches_a_standing_place() {
         core::ptr::from_ref::<Engine>(&engine).cast_mut(),
         Ordering::SeqCst,
     );
-    *JOB_ROW.lock().unwrap() = Some(row);
     // SAFETY: the machine and the life are leaked.
     unsafe { engine.attach_column(row, column, life) }
         .expect("a subscriber of the session holds a column");
     // SAFETY: the run reads the owner, the column's place, while the job holds it.
-    let tick = unsafe { wz_capi_port::Tick::of_owner(job_tears_down, column.at().cast_mut()) };
+    let tick = unsafe { wz_capi_port::Tick::of_owner(job_stops_itself, column.at().cast_mut()) };
     let id = wz_capi_port::Tickers::start_ticker(&*engine, 1, tick).expect("a job starts");
     JOB_ID.store(id, Ordering::SeqCst);
+    engine.undeclare_entity(row);
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        0,
+        "the job that stands holds the place past its row"
+    );
     sim.steps_with_time(&engine, 1, "the job to run", || {
         !JOB_SAW.lock().unwrap().is_empty()
     });

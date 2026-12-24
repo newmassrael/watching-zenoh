@@ -88,7 +88,7 @@ use crate::abi::{
 };
 use crate::ffi::{guard_val, guarded};
 use crate::keyexpr::keyexpr_str;
-use crate::option_defaults::{image, preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::publisher::{zc_locality_default, zc_locality_t};
 use crate::result::{ZResult, Z_EGENERIC, Z_ENULL, Z_OK};
 
@@ -149,19 +149,21 @@ pub unsafe extern "C" fn ze_publication_cache_options_default(
     this_: *mut ze_publication_cache_options_t,
 ) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &PUBLICATION_CACHE_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), PUBLICATION_CACHE_DEFAULTS) };
 }
 
 /// The defaults [`ze_publication_cache_options_default`] writes: a queryable on the key itself
 /// that answers any origin and is not complete, a history of one and no limit of resources.
-static PUBLICATION_CACHE_DEFAULTS: Defaults =
-    Defaults::of::<ze_publication_cache_options_t>(image!(&[
+const PUBLICATION_CACHE_DEFAULTS: Defaults = defaults!(
+    ze_publication_cache_options_t,
+    &[
         preset!(
             ze_publication_cache_options_t,
             queryable_origin: zc_locality_t = crate::publisher::ZC_LOCALITY_ANY
         ),
         preset!(ze_publication_cache_options_t, history: usize = 1),
-    ]));
+    ]
+);
 
 /// Upstream's defaults (`zenoh-c querying_subscriber.rs:74-85`).
 ///
@@ -172,14 +174,15 @@ pub unsafe extern "C" fn ze_querying_subscriber_options_default(
     this_: *mut ze_querying_subscriber_options_t,
 ) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &QUERYING_SUBSCRIBER_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), QUERYING_SUBSCRIBER_DEFAULTS) };
 }
 
 /// The defaults [`ze_querying_subscriber_options_default`] writes: any origin, the key itself as
 /// the selector, a get's default target, no consolidation, a get's default reply keys and the
 /// session's timeout (0).
-static QUERYING_SUBSCRIBER_DEFAULTS: Defaults =
-    Defaults::of::<ze_querying_subscriber_options_t>(image!(&[
+const QUERYING_SUBSCRIBER_DEFAULTS: Defaults = defaults!(
+    ze_querying_subscriber_options_t,
+    &[
         preset!(
             ze_querying_subscriber_options_t,
             allowed_origin: zc_locality_t = crate::publisher::ZC_LOCALITY_ANY
@@ -196,7 +199,8 @@ static QUERYING_SUBSCRIBER_DEFAULTS: Defaults =
             ze_querying_subscriber_options_t,
             query_accept_replies: std::ffi::c_int = crate::get::ZC_REPLY_KEYEXPR_MATCHING_QUERY
         ),
-    ]));
+    ]
+);
 
 // ── The owned / loaned / moved handles ────────────────────────────────────────
 
