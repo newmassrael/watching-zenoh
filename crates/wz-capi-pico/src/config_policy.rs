@@ -2156,7 +2156,13 @@ mod tests {
         let config = |text: &str, facts: &[&str]| (String::from(text), states(facts), states(&[]));
         let refused = |text: &str| (String::from(text), None, None);
         let config_refuses = |text: &str| (String::from(text), None, states(&[]));
-        // The ids a document gives keys are a fact of the build that holds them.
+        // The program's transport and the ids of keys are refused by a build without them.
+        let application = "{ zext: { transport: \"application\" } }";
+        let application = if cfg!(feature = "app-transport") {
+            both(application, &["transport Application"])
+        } else {
+            refused(application)
+        };
         let dictionary =
             "{ zext: { \"key-ids\": { dictionary: [ { id: 40, key: \"lab/rig\" } ] } } }";
         let dictionary = if cfg!(feature = "shared-key-ids") {
@@ -2190,10 +2196,7 @@ mod tests {
             refused("{ zext: { version: 1, version: 1 } }"),
             refused("{ zext: { version: 2 } }"),
             both("{ zext: { transport: \"system\" } }", &["transport System"],),
-            both(
-                "{ zext: { transport: \"application\" } }",
-                &["transport Application"],
-            ),
+            application,
             refused("{ zext: { transport: \"carrier-pigeon\" } }"),
             both("{ zext: { profile: \"standard\" } }", &["profile standard"],),
             both(
