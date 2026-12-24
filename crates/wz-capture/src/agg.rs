@@ -3136,7 +3136,7 @@ pub(crate) mod tests {
 
     use wz_codecs::lent::{Wireexpr, WireexprNonlocal, WireexprVariant};
 
-    mod cost_tests;
+    mod benches;
 
     /// The two endpoints. `.1` sorts below `.2`, so `.1 -> .2` is
     /// [`Direction::A`] — asserted rather than assumed by

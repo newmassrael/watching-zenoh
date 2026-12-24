@@ -19,8 +19,9 @@ with a `[[test]]` table naming the target `<package>_system` (a `-` of the packa
 of it is `files::<name>::<test>`, and `wz_test_args <crate> <name>` finds the file there as it does
 under `tests/it`. It is a process of its own, so nothing of it shares a libtest run with a unit test.
 
-Every other test module is the unit layer: `src/`, `tests/it/`, `tests/*.rs`, a crate's `benches/`
-excepted, whose subject is a time and which judge nothing. There is no second place and no list of
+Every other test module is the unit layer: `src/`, `tests/it/`, `tests/*.rs`. A bench is excepted,
+whose subject is a time and which judges none: what stands in a `benches/` directory, the crate's or
+one among its unit tests for what only a private item shows. There is no second place and no list of
 crates or files beside it. A crate's tests that need its private items are no reason for one: what
 only a private item shows is the unit's, and is judged in the world or under the checker.
 

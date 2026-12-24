@@ -326,7 +326,7 @@ mod tests {
         feature = "keyexpr-dollar-star",
         feature = "keyexpr-includes"
     ))]
-    mod cost_tests;
+    mod benches;
 
     /// The matcher this module held by hand until 2026-11-19, kept as the reference the generated
     /// documents are held to: the chunk relations, the descent over chunk sequences without the

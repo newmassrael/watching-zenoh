@@ -869,7 +869,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/wipe.rs` | S9 | |
 | `crates/wz-host-sync/src/word.rs` | excluded: test | The words of the crate's own locks: `core`'s atomics re-exported in every build but the `model` feature's, whose wrappers tell the model checker (`model.rs`) of each access, a test build's alone; no logic of its own in a library a program links. |
 | `crates/wz-keyexpr-match/src/lib.rs` | S2, S6 | |
-| `crates/wz-keyexpr-match/src/tests/cost_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-keyexpr-match/src/tests/benches/mod.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-link-cause/src/lib.rs` | S9 | |
 | `crates/wz-link-lwip/src/datagram.rs` | S9 | |
 | `crates/wz-link-lwip/src/ethernet.rs` | S9 | |

@@ -450,9 +450,13 @@ pub fn in_place(path: &str, crates: &[String]) -> bool {
     below(path, &owner(path, crates)).starts_with(PLACE)
 }
 
-/// Whether a module is a bench's: the clock is what it measures, and no other source its subject.
+/// Whether a module is a bench's, by a `benches` directory above it: the crate's, or one among its
+/// unit tests for what only a private item shows. The clock is what it measures, no other source its
+/// subject, and that it judges no time `host_test_rule_gate` holds.
 pub fn in_bench(path: &str, crates: &[String]) -> bool {
-    below(path, &owner(path, crates)).starts_with("benches/")
+    let krate = owner(path, crates);
+    let (dirs, _) = below(path, &krate).rsplit_once('/').unwrap_or_default();
+    dirs.split('/').any(|dir| dir == "benches")
 }
 
 /// The directory of each manifest below `crates/` that declares a package.
@@ -2066,6 +2070,7 @@ fn judge_cases() -> Vec<Case> {
         ("crates/a/tests/new.rs", CLOCK),
     );
     let placed = ("crates/a/tests/system/files/host.rs", STAMP);
+    let inner_bench = "crates/a/src/tests/benches/cost.rs";
     let before = [clocked, quiet];
     let found = |after: &[(&str, &str)]| -> Py {
         match (fixture_reached(&before), fixture_reached(after)) {
@@ -2132,11 +2137,6 @@ fn judge_cases() -> Vec<Case> {
             Py::Tuple(vec![
                 found(&[clocked, quiet, ("crates/a/benches/cost.rs", CLOCK)]),
                 found(&[clocked, quiet, ("crates/a/benches/cost.rs", BOTH)]),
-                found(&[
-                    clocked,
-                    quiet,
-                    ("crates/a/src/tests/benches/cost.rs", CLOCK),
-                ]),
             ]),
             Py::Tuple(vec![
                 none(),
@@ -2146,11 +2146,23 @@ fn judge_cases() -> Vec<Case> {
                     0,
                     "`crates/a/benches/cost.rs` reaches socket",
                 ),
+            ]),
+        ),
+        (
+            "a bench among the unit tests is one by its directory, and by no name of its own",
+            Py::Tuple(vec![
+                found(&[clocked, quiet, (inner_bench, CLOCK)]),
+                found(&[clocked, quiet, (inner_bench, BOTH)]),
+                found(&[clocked, quiet, ("crates/a/src/tests/benches.rs", CLOCK)]),
+            ]),
+            Py::Tuple(vec![
+                none(),
+                new_in("crates/a", 1, 0, &format!("`{inner_bench}` reaches socket")),
                 new_in(
                     "crates/a",
                     1,
                     0,
-                    "`crates/a/src/tests/benches/cost.rs` reaches clock",
+                    "`crates/a/src/tests/benches.rs` reaches clock",
                 ),
             ]),
         ),

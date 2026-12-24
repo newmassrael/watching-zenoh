@@ -7740,7 +7740,7 @@ fn write_answer(answer: Option<String>, out: *mut *mut c_char) -> c_int {
 mod tests {
     use super::*;
 
-    mod cost_tests;
+    mod benches;
 
     // `wz_dissect_transport_message_in` against the session document, in its
     // own file: the door's oracle is a whole built session and not a unit.

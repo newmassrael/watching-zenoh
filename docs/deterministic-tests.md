@@ -563,14 +563,18 @@ text read with no build:
   the unit layer.
 - **Two trees**: where a change lands, the gate reads this tree and the one it stands on (the commit
   it left main at) with one reader. Main's tip is named to it (`--base`) by the push hook and the
-  check before a submission: it reads no `origin/main` of the clone's own, which may be weeks old and
-  would lay on one item what others landed. A module outside `tests/system/` that reaches a source it did
-  not reach there is a finding, and so is a new one. A module that takes a new name is let through:
-  a crate may have as many new modules that reach the host as it has lost, reaching nothing the lost
-  ones did not. So the modules that are left only fall, and no file records them: a list would be a
-  second record of what the code says, edited beside it by every lane that moves a test. One that
-  was made clean and is still there makes room for none. A crate made later starts at none.
-  A bench's clock is what it measures, and is no source of it; any other is.
+  check before a submission: it reads no `origin/main` of the clone's own, which may be weeks old
+  and would lay on one item what others landed. A module outside `tests/system/` that reaches a
+  source it did not reach there is a finding, and so is a new one. A module that takes a new name is
+  let through: a crate may have as many new modules that reach the host as it has lost, reaching
+  nothing the lost ones did not. So the modules that are left only fall, and no file records them: a
+  list would be a second record of what the code says, edited beside it by every lane that moves a
+  test. One that was made clean and is still there makes room for none. A crate made later starts at
+  none.
+- **Benches**, by their directory: a file below a `benches/` of its crate measures the clock, which
+  is no source of it; any other is. One that needs a private item stands in a `benches/` among the
+  crate's unit tests, asked for by name (`#[ignore]`). That a bench judges no time is
+  `host_test_rule_gate`'s to hold.
 - **Findings**: beside those, a population of zero modules in either tree (the gate lost its
   subject) and a named commit this clone does not have. A lane names none: it reads the tree, and
   its verdict is that tree's alone.
