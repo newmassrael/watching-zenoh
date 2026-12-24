@@ -133,6 +133,12 @@ pub fn endpoint_config(endpoint: &str) -> &str {
     split_once_byte(endpoint, LOCATOR_CONFIG_SEPARATOR).map_or("", |(_, config)| config)
 }
 
+/// The locator of an endpoint: its text before its first `?` or `#`, as zenoh-pico's link names
+/// the locator it opens ([`crate::endpoint::EndpointView::locator`]), read without the parts after it.
+pub fn endpoint_locator(endpoint: &str) -> &str {
+    split_tail(endpoint).0
+}
+
 /// `text` before its first `?` or `#`, the metadata a `?` before every `#` opens up to the first
 /// `#`, the config after the first `#`, and whether either separator was met: the one cut of an
 /// endpoint's tail, for an endpoint's text ([`crate::endpoint::read_endpoint`]) and a locator's
