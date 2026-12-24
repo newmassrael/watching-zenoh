@@ -1325,6 +1325,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a put sent `by` is dropped on a link with no room for it ([`Self::drops`]).
     fn drops_put(&self, by: &PutBy<'_>) -> bool {
         let (reliable, congestion) = by.rides();
+        // Counted once the levels are read, so what waits for the count changes them after.
+        #[cfg(test)]
+        self.takes.rides.fetch_add(1, Ordering::SeqCst);
         self.drops(reliable, congestion)
     }
 

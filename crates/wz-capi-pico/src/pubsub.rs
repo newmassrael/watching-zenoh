@@ -2536,9 +2536,9 @@ impl WriteFilter {
     /// this returns is planned with the new ones, and one in flight is sent wholly with those it
     /// read or goes the general way.
     ///
-    /// Every step up to that restating is made under one hold of its session (`WriteFilter::change`): the record read
-    /// and made, the plain form withdrawn, the word stored, and a changed destination told to the
-    /// filter's row, which its matching listeners and its status count by; a write reads its reach
+    /// Every step up to that restating is made under one hold of its session
+    /// (`WriteFilter::change`): the record read and made, the plain form withdrawn, the word
+    /// stored, and a changed destination told to the filter's row, which its matching listeners and its status count by; a write reads its reach
     /// in the word and the engine judges it by that reach
     /// (`wz_session_core::filter_verdicts::FilterVerdicts::way`). Two changes on two threads are
     /// so made one after the other, and the row ends at the destination the word ends at. A change

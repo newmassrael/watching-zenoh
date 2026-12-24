@@ -714,6 +714,202 @@ pub(super) fn way_with(
     (hold, filter)
 }
 
+/// The levels a plain put under `congestion` rides with, the others a put's defaults.
+fn levels_under(
+    congestion: wz_session_core::qos::CongestionControl,
+) -> wz_session_core::publish_options::QosLevels {
+    let params = PublishOptions::put()
+        .with_congestion_control(congestion)
+        .plain_put_params()
+        .expect("a plain put");
+    wz_session_core::publish_options::QosLevels::of_plain(&params)
+}
+
+/// A publisher's way withdrawn for a change of its levels is stated again from the levels its row
+/// keeps (`HeldWriteFilter::state_plain`): the bare put after it goes, plans the way again, and
+/// the one after that is sent from the plan, where one is kept, with nothing taken. A row that names its key whole
+/// keeps none. CONTROL: between the two, no bare put is plain. Turned red by a way not
+/// stated, or one a put reads before the hold that stated it published it.
+#[test]
+fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
+    use wz_capi_port::FilteredWrite;
+    use wz_session_core::qos::CongestionControl;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
+        let levels = levels_under(CongestionControl::Block);
+        let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
+        engine.keep_write_filter_plain(filter, Some((levels, wire.declared())));
+        let put = || {
+            let bare = FilteredWrite::Bare(crate::tests::facts_of(levels));
+            engine.put_as_door(filter, b"v", bare)
+        };
+        assert!(engine
+            .change_write_filter(filter, |held| (held.withdraw_plain(), None))
+            .is_some());
+        assert_eq!(put(), FilteredPut::NotPlain, "CONTROL: withdrawn");
+        assert!(engine
+            .change_write_filter(filter, |held| (held.state_plain(), None))
+            .is_some());
+        assert_eq!(put(), FilteredPut::Sent(Ok(0)), "stated again");
+        assert_eq!(
+            engine.plan_state(filter),
+            (true, true, Some(true)),
+            "and planned by the put"
+        );
+        #[cfg(wz_prepared_puts)]
+        {
+            let (taken, ready) = (takes(&engine), prepared(&engine));
+            assert_eq!(put(), FilteredPut::Sent(Ok(0)));
+            assert_eq!(
+                (takes(&engine) - taken, prepared(&engine) - ready),
+                (0, 1),
+                "the put after it is sent from the plan"
+            );
+        }
+        let whole = filter_on(&engine, "demo/y");
+        assert!(engine
+            .change_write_filter(whole, |held| (held.state_plain(), None))
+            .is_some());
+        assert!(!engine.plan_state(whole).0, "a key named whole keeps none");
+    });
+}
+
+/// A bare put judged by the levels its entity wrote with, which another thread changes before the
+/// put has taken the session, is not sent by the old judgement beside the new way: it is answered
+/// not plain, and its door makes it again. CONTROL: the same put whose levels stand is sent. Turned red by a
+/// decision that does not judge the put again (`Session::rides_anew`).
+#[cfg(feature = "threads")]
+#[test]
+fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {
+    use wz_capi_port::FilteredWrite;
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_tables::FilterFacts;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        let session: &IpEngine = &engine;
+        for changed in [false, true] {
+            let facts = FilterFacts::zero();
+            let send_with = |congestion| {
+                facts
+                    .word()
+                    .store(levels_under(congestion).to_bits(), Ordering::SeqCst);
+            };
+            send_with(CongestionControl::Block);
+            let put = std::thread::scope(|scope| {
+                let judged = session.takes.rides.load(Ordering::SeqCst);
+                session
+                    .change_write_filter(filter, |_| {
+                        let putting = scope.spawn(|| {
+                            session.publish_filtered(filter, b"v", FilteredWrite::Bare(&facts))
+                        });
+                        while session.takes.rides.load(Ordering::SeqCst) == judged {
+                            std::thread::yield_now();
+                        }
+                        if changed {
+                            send_with(CongestionControl::Drop);
+                        }
+                        (putting, None)
+                    })
+                    .expect("the session holds the filter")
+                    .join()
+                    .expect("the putting thread ends")
+            });
+            let answer = if changed {
+                FilteredPut::NotPlain
+            } else {
+                FilteredPut::Sent(Ok(0))
+            };
+            assert_eq!(put, answer, "changed: {changed}");
+        }
+    });
+}
+
+/// As [`a_bare_put_whose_levels_change_before_its_take_is_not_plain`], of a put its plan stands
+/// for where every face shares the send lock: one whose levels change while it waits for that
+/// lock is not sent from the plan. Turned red by a kept put that does not judge again once it holds
+/// the lock (`Session::put_prepared`).
+#[cfg(all(feature = "threads", wz_send_lock))]
+#[test]
+fn a_kept_put_whose_levels_change_before_the_send_lock_leaves_its_plan() {
+    use wz_session_core::qos::CongestionControl;
+    use wz_session_core::session_tables::FilterFacts;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
+        assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
+        assert!(engine.prepared_stands(filter), "the put before is kept");
+        let session: &IpEngine = &engine;
+        for changed in [false, true] {
+            let facts = FilterFacts::zero();
+            let send_with = |congestion| {
+                facts
+                    .word()
+                    .store(levels_under(congestion).to_bits(), Ordering::SeqCst);
+            };
+            send_with(CongestionControl::Block);
+            let put = std::thread::scope(|scope| {
+                let judged = session.takes.rides.load(Ordering::SeqCst);
+                session
+                    .holding_the_send_lock(|| {
+                        let putting = scope.spawn(|| session.publish_kept(filter, b"v", &facts));
+                        while session.takes.rides.load(Ordering::SeqCst) == judged {
+                            std::thread::yield_now();
+                        }
+                        if changed {
+                            send_with(CongestionControl::Drop);
+                        }
+                        putting
+                    })
+                    .join()
+                    .expect("the putting thread ends")
+            });
+            let sent = if changed { None } else { Some(Ok(0)) };
+            assert_eq!(put, sent, "changed: {changed}");
+        }
+    });
+}
+
+/// A droppable bare put dropped behind a holder of the session is handed to that holder by the way
+/// its filter keeps, unless that way now waits for room, its entity's levels changed since the
+/// put was judged: that one is answered not plain. Turned red by a way handed on that no dropped
+/// put rides (`Session::dropped_way`).
+#[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
+#[test]
+fn a_dropped_bare_put_is_not_handed_on_by_a_way_that_waits_for_room() {
+    use wz_capi_port::FilteredWrite;
+    use wz_session_core::qos::CongestionControl;
+    each_seed(|seed| {
+        for kept in [CongestionControl::Drop, CongestionControl::Block] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open_ip(sim.config());
+            let params = PublishOptions::put()
+                .with_congestion_control(kept)
+                .plain_put_params()
+                .expect("a plain put");
+            let (_hold, filter) = way_sent_by(&sim, &engine, &router, "demo/x", params);
+            let judged = crate::tests::facts_of(levels_under(CongestionControl::Drop));
+            let put = engine.with_session_held(|| {
+                engine.publish_filtered(filter, b"v", FilteredWrite::Bare(judged))
+            });
+            assert_eq!(
+                put == FilteredPut::NotPlain,
+                kept == CongestionControl::Block,
+                "{kept:?}: {put:?}"
+            );
+        }
+    });
+}
+
 /// A publisher's bare put moves no count its plan stands on (`PlanInputs`): the links, what the
 /// peers declared and the session's subscribers are as they were, so the plan its first put made
 /// stands for the next. Turned red by a put that counts a change of any of the three, or a hold

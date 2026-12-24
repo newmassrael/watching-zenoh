@@ -98,9 +98,9 @@ use wz_session_core::round::RowReleases;
 ))]
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::row_callback::{EntityCallback, Finish, Listener, RowCallback};
-// Every form but the send lock's and one thread's asks whether a put's leg's calls may run on
-// other threads.
-#[cfg(all(feature = "push", not(any(wz_send_lock, wz_one_link))))]
+// Asked by every put whether another thread may change what it is sent with (`Session::rides_anew`),
+// and by the forms whose legs wait on another thread's calls.
+#[cfg(feature = "push")]
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::SessionParts;
 use wz_session_core::session_tables::own_key::{
@@ -3773,6 +3773,10 @@ pub(crate) struct Takes {
     /// (`Session::way_of`).
     #[cfg(feature = "push")]
     pub(crate) ways: core::sync::atomic::AtomicUsize,
+    /// The judgements of whether a put is dropped where it would wait (`Session::drops_put`),
+    /// which a test of two threads reads to change a put's levels past its first.
+    #[cfg(feature = "push")]
+    pub(crate) rides: core::sync::atomic::AtomicUsize,
     /// The units of input the pumps of the links the read steps itself took (`direct`), however
     /// many a take brought.
     pub(crate) pump_reads: core::sync::atomic::AtomicUsize,
