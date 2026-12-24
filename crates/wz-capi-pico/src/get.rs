@@ -2985,7 +2985,16 @@ mod tests {
             |bytes: &[u8]| -> MovedBytes { crate::bytes::ByteBuf::copy_of(bytes).map(Some) };
         let held = owned(b"value");
         let attachment = owned(b"attached");
-        let own = Some(crate::encoding::hold(encoding).expect("room for the encoding"));
+        let mut moved_in = crate::encoding::z_owned_encoding_t::null_value();
+        // SAFETY: a live local, taken once and left alone until `own` is dropped.
+        let own = unsafe {
+            assert_eq!(
+                crate::encoding::store_encoding(&mut moved_in, encoding),
+                Z_OK
+            );
+            crate::encoding::take_moved_encoding(core::ptr::addr_of_mut!(moved_in).cast())
+        };
+        assert!(own.is_some(), "the encoding is moved in");
         let mut query = defaults();
         write_query(&mut query, params_in);
         lend_value(&mut query, &held, &attachment, &own, None, &None);
@@ -3116,7 +3125,15 @@ mod tests {
             Some(Some(querier.to_vec())),
             "none of its own: the querier's"
         );
-        let held = Some(crate::encoding::hold(encoding(own)).expect("room for the encoding"));
+        let mut moved_in = crate::encoding::z_owned_encoding_t::null_value();
+        // SAFETY: a live local, taken once and left alone until `held` is dropped.
+        let held = unsafe {
+            assert_eq!(
+                crate::encoding::store_encoding(&mut moved_in, encoding(own)),
+                Z_OK
+            );
+            crate::encoding::take_moved_encoding(core::ptr::addr_of_mut!(moved_in).cast())
+        };
         assert_eq!(sent(&held), Some(Some(own.to_vec())), "its own");
     }
 
