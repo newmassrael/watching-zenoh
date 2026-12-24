@@ -120,7 +120,6 @@ fn router_over_udp_reliable(c: &Ctx) -> (ChildGuard, u16) {
                 format!("tcp/127.0.0.1:{}", c.tcp_port),
                 format!("udp/127.0.0.1:{}?rel=1", c.link_port),
             ],
-            c.tcp_port,
             &format!("127.0.0.1:{}", c.tcp_port),
             probe_stderr,
         ),
@@ -159,7 +158,6 @@ fn router_over_tcp(c: &Ctx) -> (ChildGuard, u16) {
     (
         spawn_zenohd_listeners(
             &[format!("tcp/127.0.0.1:{}", c.tcp_port)],
-            c.tcp_port,
             &format!("127.0.0.1:{}", c.tcp_port),
             probe_stderr,
         ),
