@@ -1839,7 +1839,13 @@ def main(argv: list[str]) -> int:
     if args.mode is None:
         parser.error("give --selftest or a mode")
     if args.mode == "forms":
-        return forms_mode(args, leg_forms.main, leg_forms.land_judge)
+        import tool_memory
+
+        rc = forms_mode(args, leg_forms.main, leg_forms.land_judge)
+        # By how many items a landing holds, and a candidate past it is refused whatever its forms say.
+        if said := tool_memory.most_held():
+            print(f"nondefault-legs: forms {said}", file=sys.stderr)
+        return rc
     if args.mode == "form-units":
         return form_units_mode(args.units)
     if args.mode == "parts":

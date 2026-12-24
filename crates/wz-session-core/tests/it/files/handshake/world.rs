@@ -27,7 +27,10 @@ use wz_session_core::link::{
     OwnLocked, RxFrame, SessionRuntime, ShareValues, WrapsActions,
 };
 use wz_session_core::owned_row::OwnedRow;
-use wz_session_core::policy::{EstablishmentFailure, Original, SessionPolicy, SnResolution};
+use wz_session_core::policy::{
+    EstablishmentFailure, HandshakeStrayMessage, Original, SessionPolicy, SnResolution,
+};
+use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::row_link::RowHold;
 use wz_session_core::session_fsm_unicast::{SessionFsmUnicastEvent, SessionFsmUnicastState};
@@ -447,6 +450,23 @@ pub(super) fn establish_capability_pair(
         resp_actions,
         init_driver,
     }
+}
+
+/// Whether the build's domain holds `value` of `handshake-stray-message`, for a test that runs
+/// under it. Where it does not, a selection of it is held to its refusal here, so a test that stops
+/// on `false` has checked what the build does with the value.
+pub(super) fn stray_message_is_selectable(value: HandshakeStrayMessage) -> bool {
+    let held = <HandshakeStrayMessage as PolicyValue>::DOMAIN.contains(value);
+    if !held {
+        assert!(
+            fixture_session_init_params()
+                .policy
+                .select_handshake_stray_message(value)
+                .is_err(),
+            "a value the build's domain leaves out is refused"
+        );
+    }
+    held
 }
 
 /// The parameters every session here is made with where a test names no other: zenoh's own policy,

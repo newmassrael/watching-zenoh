@@ -33,6 +33,7 @@ use wz_session_core::transport_profile::owned::DeclareOwned;
 use crate::client_store::{ClientStore, Held};
 use crate::face::{zid_of_wire, FaceId};
 use crate::face_io::FaceIo;
+use crate::key_tree::{HeldKey, KeyTree};
 use crate::linkstate_interest::LinkstatepeerInterest;
 use crate::linkstate_pending::{ExpiredQuery, QueryReturn};
 use crate::route_cache::{RouteCache, RouteInputs};
@@ -132,12 +133,13 @@ pub struct Cached<'a, R> {
 /// (upstream's `get_hat_data_route`,
 /// `zenoh/src/net/routing/dispatcher/pubsub.rs` @ `fn get_hat_data_route(`).
 ///
-/// A route is kept when the expression is a resource: `wire` (the message
-/// named it by a declared id) or the node's own test. Anything else is
+/// `keys` is the tree the table stands on. A route is kept when the expression is a resource:
+/// `wire` (the message named it by a declared id) or the node's own test. Anything else is
 /// computed and not kept.
 fn data_route<L: RwLockFamily>(
     net: &LinkstateNetwork,
     subs: &LinkstatepeerInterest<()>,
+    keys: &KeyTree,
     cached: Cached<'_, DataRoutes<L>>,
     source: &Zid,
     keyexpr: &str,
@@ -148,7 +150,7 @@ fn data_route<L: RwLockFamily>(
     cached
         .routes
         .get_or_compute(inputs, source, keyexpr, resource, || {
-            let interested = subs.interested_remote(keyexpr, net.self_zid());
+            let interested = subs.on(keys).interested_remote(keyexpr, net.self_zid());
             net.directions_toward(source, &interested).into()
         })
 }
@@ -173,7 +175,7 @@ pub type ClientRoutes<F, L> = RouteCache<Arc<[F]>, (), L>;
 
 /// R2909 — the client leg of the data route for `keyexpr`: every held client
 /// face with a subscriber whose keyexpr intersects it, in face order, served
-/// from `routes` while the store is unchanged. Upstream computes the client
+/// from `routes` while the store is unchanged. `keys` is the tree the store stands on. Upstream computes the client
 /// faces into the same route as the mesh directions
 /// (`zenoh/src/net/routing/hat/router/pubsub.rs` @ `fn insert_faces_for_subs`
 /// reads the resource's `session_ctxs`); wz keeps them as a second route
@@ -184,6 +186,7 @@ pub type ClientRoutes<F, L> = RouteCache<Arc<[F]>, (), L>;
 /// route. `wire` and the resource test as `data_route` takes them.
 pub fn client_route<F: Clone, L: RwLockFamily>(
     store: &ClientSubStore,
+    keys: &KeyTree,
     cached: Cached<'_, ClientRoutes<F, L>>,
     keyexpr: &str,
     wire: bool,
@@ -199,6 +202,7 @@ pub fn client_route<F: Clone, L: RwLockFamily>(
         .routes
         .get_or_compute(client_inputs(store), &(), keyexpr, resource, || {
             store
+                .on(keys)
                 .faces_intersecting(keyexpr)
                 .into_iter()
                 .filter_map(held)
@@ -284,6 +288,7 @@ pub type ClientQueryRoutes<L> = RouteCache<Arc<[ClientQueryable]>, (), L>;
 /// query. `wire` and the resource test as `data_route` takes them.
 pub fn client_query_route<L: RwLockFamily>(
     store: &ClientQablStore,
+    keys: &KeyTree,
     cached: Cached<'_, ClientQueryRoutes<L>>,
     keyexpr: &str,
     wire: bool,
@@ -299,7 +304,7 @@ pub fn client_query_route<L: RwLockFamily>(
             // when one of its complete queryables is on a key that includes the whole of it, read on
             // the key's canon form: a declaration is held as it came (`router-declared-key`).
             let mut faces: BTreeMap<FaceId, bool> = BTreeMap::new();
-            for (key, holders) in store.keys_intersecting(keyexpr) {
+            for (key, holders) in store.on(keys).keys_intersecting(keyexpr) {
                 let includes = keyexpr_includes_as_canon(key, keyexpr);
                 for (face, info) in holders.declarations() {
                     *faces.entry(face).or_default() |= includes && info.complete;
@@ -339,7 +344,7 @@ pub fn stamped(stamp: Result<(), CodecError>, what: &str) -> Result<(), CodecErr
 /// through its tier-appropriate seam, exactly as [`resolve_source_in`] splits the
 /// net-only resolution from the face-owning caller. Drops (→ `None`) on an
 /// unresolvable source, a keyexpr no remote peer subscribes to (the self-excluded
-/// [`LinkstatepeerInterest::interested_remote`] view — the self-bubble is the
+/// [`PeerInterest::interested_remote`](crate::linkstate_interest::PeerInterest::interested_remote) view — the self-bubble is the
 /// local sink, never a data forward target), an empty tree direction, an
 /// exhausted hop budget (`hop <= 1`), or a carrier `carried` does not make.
 ///
@@ -357,6 +362,7 @@ pub fn stamped(stamp: Result<(), CodecError>, what: &str) -> Result<(), CodecErr
 pub fn compute_push_forward<C, L: RwLockFamily>(
     net: &LinkstateNetwork,
     subs: &LinkstatepeerInterest<()>,
+    keys: &KeyTree,
     cached: Cached<'_, DataRoutes<L>>,
     inbound_zid: Option<Zid>,
     inbound_link: Option<LinkId>,
@@ -372,7 +378,7 @@ pub fn compute_push_forward<C, L: RwLockFamily>(
     // R2908 — the route from this source, served from the cache while neither
     // table it reads has changed (upstream's `get_data_route`).
     let wire = push.names_a_declaration();
-    let children = data_route(net, subs, cached, &source_zid, keyexpr, wire);
+    let children = data_route(net, subs, keys, cached, &source_zid, keyexpr, wire);
     if children.is_empty() {
         return None;
     }
@@ -413,7 +419,7 @@ pub fn compute_push_forward<C, L: RwLockFamily>(
 /// ONLY `net` + `subs` (no faces, no fan-out): the caller fans the returned
 /// `(carrier, children)` through its own tier-appropriate egress seam. Drops (→
 /// `Ok(None)`) on a keyexpr no remote peer subscribes to (the self-excluded
-/// [`LinkstatepeerInterest::interested_remote`] view — the self-bubble is the
+/// [`PeerInterest::interested_remote`](crate::linkstate_interest::PeerInterest::interested_remote) view — the self-bubble is the
 /// local sink, never a data forward target) or an empty tree direction; a `build`
 /// codec failure propagates as `Err`.
 ///
@@ -428,9 +434,11 @@ pub fn compute_push_forward<C, L: RwLockFamily>(
 /// peer subscribes to still yields the carrier, with an empty child set,
 /// because the caller owes it to its gateway faces whatever the subscription
 /// table says. The router passes `false` and keeps the contract above unchanged.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_self_publish_forward<C, L: RwLockFamily>(
     net: &LinkstateNetwork,
     subs: &LinkstatepeerInterest<()>,
+    keys: &KeyTree,
     cached: Cached<'_, DataRoutes<L>>,
     keyexpr: &str,
     wire: bool,
@@ -446,7 +454,7 @@ pub fn compute_self_publish_forward<C, L: RwLockFamily>(
     // one call for both modes.
     // R2908 — self is the source here, so this is the transit route's cache
     // keyed at self's own zid.
-    let children = data_route(net, subs, cached, &self_zid, keyexpr, wire);
+    let children = data_route(net, subs, keys, cached, &self_zid, keyexpr, wire);
     if children.is_empty() && !to_gateways {
         return Ok(None);
     }
@@ -570,6 +578,7 @@ pub type QueryRoutes<L> = RouteCache<Arc<[QueryCandidate]>, Zid, L>;
 pub fn query_candidates<L: RwLockFamily>(
     net: &LinkstateNetwork,
     qabls: &LinkstatepeerInterest<QueryableInfo>,
+    keys: &KeyTree,
     cached: Cached<'_, QueryRoutes<L>>,
     source: &Zid,
     keyexpr: &str,
@@ -582,6 +591,7 @@ pub fn query_candidates<L: RwLockFamily>(
         .get_or_compute(inputs, source, keyexpr, resource, || {
             let self_zid = net.self_zid();
             let mut complete: BTreeSet<Zid> = BTreeSet::new();
+            let qabls = qabls.on(keys);
             for (decl, peer, info) in qabls.matching_entries(keyexpr, Some(self_zid)) {
                 if info.complete && keyexpr_includes_as_canon(decl, keyexpr) {
                     complete.insert(peer);
@@ -694,7 +704,7 @@ pub fn complete_query_directions(candidates: &[QueryCandidate]) -> Vec<Zid> {
 /// (`local_psid_of(self) == 0` leaves a self-sourced declaration self-originated).
 pub fn re_advertise_interest_into<V: Clone>(
     psid_of: impl Fn(&Zid) -> Option<u16>,
-    pairs: Vec<(String, Zid, V)>,
+    pairs: Vec<(HeldKey, Zid, V)>,
     new_children: &[(Zid, Vec<Zid>)],
     build: impl Fn(&str, &V) -> Result<DeclareOwned, CodecError>,
     mut flood: impl FnMut(&[Zid], &DeclareOwned),
