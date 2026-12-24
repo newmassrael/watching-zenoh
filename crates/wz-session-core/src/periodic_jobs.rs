@@ -6,8 +6,10 @@
 //! keeps under the session's lock and runs as the session is stepped.
 //!
 //! A job is due a whole period after its start or its last run ended, never less: the time handed in
-//! names the millisecond that has begun, so the period is counted from the end of it (`due_after`),
-//! as a lease's window is. It runs when the session is stepped after its time, and the wait a step
+//! names the millisecond that has begun, so the period is counted from the end of it
+//! ([`deadline_after`]), as zenoh-pico's executor runs a sleeping job once the millisecond of its
+//! time has passed (`vendor/zenoh-pico/src/runtime/executor.c` @
+//! `if (zp_clock_elapsed_ms_since(&now, &wake_up_time) > 0) {`). It runs when the session is stepped after its time, and the wait a step
 //! makes is cut short to its time ([`PeriodicJobs::next_due_ms`]). A job runs outside the
 //! session's lock, because what it does (publish a beacon, say) takes that lock:
 //! [`PeriodicJobs::take_next_due`] moves the due ones out under it one at a time, and
@@ -20,8 +22,9 @@
 //! types; an engine whose session's due is read off a count of the relation's changes counts them
 //! ([`MoveCount`]), and one that reads the due at every wait counts nothing ([`NoMoves`]).
 
-use crate::bounded::{BoundedVec, CapacityFull, Static};
+use crate::bounded::{BoundedVec, CapacityFull, SeqsGrow, Static};
 use crate::caps::MAX_TICKERS;
+use crate::dues::deadline_after;
 
 /// The id of one periodic job, given by the engine that starts it.
 pub type JobId = u64;
@@ -54,18 +57,9 @@ impl DueMoves for MoveCount {
     }
 }
 
-/// When a job is due that starts, or whose run ended, at the reading `now_ms`. The reading names the
-/// millisecond that has begun, and the job may have started anywhere in it: counted from the
-/// reading itself its period would end up to a millisecond early, and its runs would come before
-/// what the program does a period apart. zenoh-pico's executor runs a sleeping job once the
-/// millisecond of its time has passed (`vendor/zenoh-pico/src/runtime/executor.c` @
-/// `if (zp_clock_elapsed_ms_since(&now, &wake_up_time) > 0) {`).
-fn due_after(now_ms: u64, period_ms: u64) -> u64 {
-    now_ms.saturating_add(1).saturating_add(period_ms)
-}
-
-/// One periodic job's row.
-struct Entry<J, H> {
+/// One periodic job's row, which an engine that lends the table its rows sizes them by
+/// ([`PeriodicJobs::over`]).
+pub struct JobRow<J, H> {
     id: JobId,
     period_ms: u64,
     /// When it is next due; [`u64::MAX`] while it runs, so it is never run alongside itself.
@@ -100,16 +94,17 @@ pub enum Stopped<J, H> {
 }
 
 /// The session's periodic jobs, in a table of the build's rows (`MAX_TICKERS`) that lies in the
-/// session itself: no start takes memory.
-pub struct PeriodicJobs<J, H, M: DueMoves = NoMoves> {
-    entries: BoundedVec<Entry<J, H>, MAX_TICKERS, Static>,
+/// session itself, or beside what else it lends its tables by the policy `P`: no start takes
+/// memory.
+pub struct PeriodicJobs<J, H, M: DueMoves = NoMoves, P: SeqsGrow = Static> {
+    entries: BoundedVec<JobRow<J, H>, MAX_TICKERS, P>,
     /// The jobs the table holds at once, at most the build's.
     rows: usize,
     /// The changes of the jobs' dues, as the engine counts them.
     moves: M,
 }
 
-impl<J, H> PeriodicJobs<J, H, MoveCount> {
+impl<J, H, P: SeqsGrow> PeriodicJobs<J, H, MoveCount, P> {
     /// The count of the changes of the jobs' dues: what the session's due is read off.
     #[inline]
     pub fn moves(&self) -> u32 {
@@ -117,17 +112,18 @@ impl<J, H> PeriodicJobs<J, H, MoveCount> {
     }
 }
 
-impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
-    /// A table that holds `rows` jobs, at most the build's: no start takes memory.
-    pub fn reserved(rows: usize) -> Self {
+impl<J, H, M: DueMoves, P: SeqsGrow> PeriodicJobs<J, H, M, P> {
+    /// A table over `entries`, rows that hold no job, that holds `rows` jobs, at most the
+    /// build's: no start takes memory. The rows are written as jobs start and not here.
+    pub fn over(entries: BoundedVec<JobRow<J, H>, MAX_TICKERS, P>, rows: usize) -> Self {
         Self {
-            entries: BoundedVec::new_static(),
+            entries,
             rows: rows.min(MAX_TICKERS),
             moves: M::default(),
         }
     }
 
-    /// Hold a job `id`, first due `period_ms` after the millisecond `now_ms` ends (`due_after`). A
+    /// Hold a job `id`, first due `period_ms` after the millisecond `now_ms` ends (`deadline_after`). A
     /// period under a millisecond is raised to one. Refused, holding nothing, when every row of the table holds a job, as an
     /// engine with no periodic jobs refuses one: the job and its hold are handed back for the
     /// taker to let go of with no lock held, as a stopped one is ([`Stopped::Taken`]), since
@@ -140,7 +136,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         hold: H,
         now_ms: u64,
     ) -> Result<(), Refused<J, H>> {
-        // The rows are at most the build's (`Self::reserved`): read so here, a push that passes
+        // The rows are at most the build's (`Self::over`): read so here, a push that passes
         // this has room by the table's own bound as well, and no refusal of it is built.
         if self.entries.len() >= self.rows.min(MAX_TICKERS) {
             return Err(Refused {
@@ -151,15 +147,15 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
         self.moves.moved();
         let period_ms = period_ms.max(1);
         self.entries
-            .push(Entry {
+            .push(JobRow {
                 id,
                 period_ms,
-                due_ms: due_after(now_ms, period_ms),
+                due_ms: deadline_after(now_ms, period_ms),
                 tick: Some(tick),
                 stopped: false,
                 hold,
             })
-            .map_err(|CapacityFull(Entry { tick, hold, .. })| Refused {
+            .map_err(|CapacityFull(JobRow { tick, hold, .. })| Refused {
                 _job: tick,
                 _hold: hold,
             })
@@ -185,7 +181,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
             return Stopped::Running;
         }
         match self.entries.take(at) {
-            Some(Entry {
+            Some(JobRow {
                 tick: Some(tick),
                 hold,
                 ..
@@ -224,7 +220,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
     /// go of with no lock held, as what it holds may take the session's lock as it goes. `None`
     /// once every row left is a running job's.
     pub fn take_closed(&mut self) -> Option<(J, H)> {
-        let Entry { tick, hold, .. } = self
+        let JobRow { tick, hold, .. } = self
             .entries
             .take_next_where(&mut 0, |entry| entry.tick.is_some())?;
         Some((tick?, hold))
@@ -275,7 +271,7 @@ impl<J, H, M: DueMoves> PeriodicJobs<J, H, M> {
             return Some(tick);
         };
         if goes_on && !entry.stopped && !closed {
-            entry.due_ms = due_after(now_ms, entry.period_ms);
+            entry.due_ms = deadline_after(now_ms, entry.period_ms);
             entry.tick = Some(tick);
             return None;
         }
@@ -322,6 +318,11 @@ mod tests {
     /// The relation as an engine that reads the session's due off its count holds it.
     type Tickers = PeriodicJobs<Job, Hold, MoveCount>;
 
+    /// A relation that holds `rows` jobs, in rows of its own.
+    fn jobs_of(rows: usize) -> Tickers {
+        PeriodicJobs::over(BoundedVec::new_static(), rows)
+    }
+
     /// What a job's row holds beside it: nothing.
     fn unowned() -> Hold {
         Hold
@@ -345,7 +346,7 @@ mod tests {
     /// hands one out twice.
     #[test]
     fn a_closed_tables_jobs_are_handed_out_one_at_a_time_and_go_with_their_taker() {
-        let mut tickers = Tickers::reserved(2);
+        let mut tickers = jobs_of(2);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.start(2, 20, job(), unowned(), 0).is_ok());
@@ -383,7 +384,7 @@ mod tests {
     /// find it again. Turned red by a close that leaves a closed job's row to a stop as running.
     #[test]
     fn a_stop_after_the_close_takes_its_waiting_job_from_the_walk() {
-        let mut tickers = Tickers::reserved(2);
+        let mut tickers = jobs_of(2);
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
         tickers.close();
         assert!(
@@ -396,7 +397,7 @@ mod tests {
     /// A start past the rows is refused and holds nothing; a row let go of takes a job again.
     #[test]
     fn a_start_past_the_tables_rows_is_refused_and_a_row_let_go_is_taken_again() {
-        let mut tickers = Tickers::reserved(2);
+        let mut tickers = jobs_of(2);
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
         assert!(tickers.start(2, 20, job(), unowned(), 0).is_ok());
         assert!(
@@ -424,7 +425,7 @@ mod tests {
     /// walk found.
     #[test]
     fn a_stop_takes_its_own_row_from_among_the_others() {
-        let mut tickers = Tickers::reserved(3);
+        let mut tickers = jobs_of(3);
         for (id, period_ms) in [(1, 10), (2, 20), (3, 30)] {
             assert!(tickers.start(id, period_ms, job(), unowned(), 0).is_ok());
         }
@@ -442,7 +443,7 @@ mod tests {
     /// still answers `true`.
     #[test]
     fn a_start_past_the_builds_rows_is_refused() {
-        let mut tickers = Tickers::reserved(MAX_TICKERS + 1);
+        let mut tickers = jobs_of(MAX_TICKERS + 1);
         for id in 0..MAX_TICKERS as u64 {
             assert!(tickers.start(id, 10, job(), unowned(), 0).is_ok());
         }
@@ -461,7 +462,7 @@ mod tests {
     /// running job's `u64::MAX` as a due.
     #[test]
     fn the_earliest_due_passes_over_a_running_job() {
-        let mut tickers = Tickers::reserved(2);
+        let mut tickers = jobs_of(2);
         assert_eq!(tickers.next_due_ms(), None, "no job");
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
         assert!(tickers.start(2, 30, job(), unowned(), 0).is_ok());
@@ -485,7 +486,7 @@ mod tests {
     /// and the other after it. Turned red by a take of the first row due.
     #[test]
     fn the_job_due_the_longest_is_moved_out_first() {
-        let mut tickers = Tickers::reserved(2);
+        let mut tickers = jobs_of(2);
         assert!(tickers.start(1, 30, job(), unowned(), 0).is_ok());
         assert!(tickers.start(2, 10, job(), unowned(), 0).is_ok());
         let order = [40, 40, 40].map(|now_ms| tickers.take_next_due(now_ms).map(|(id, _)| id));
@@ -495,7 +496,7 @@ mod tests {
     /// A table of no rows refuses every start.
     #[test]
     fn a_table_of_no_rows_refuses_every_start() {
-        let mut tickers = Tickers::reserved(0);
+        let mut tickers = jobs_of(0);
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_err());
         assert_eq!(tickers.next_due_ms(), None);
     }
@@ -507,7 +508,7 @@ mod tests {
     fn a_refused_job_is_handed_back_for_its_taker_to_let_go() {
         let held = alloc::sync::Arc::new(());
         for rows in [0, 1] {
-            let mut tickers = Tickers::reserved(rows);
+            let mut tickers = jobs_of(rows);
             if rows == 1 {
                 assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
             }
@@ -532,7 +533,7 @@ mod tests {
     /// due counted from the reading itself, whose job comes up to a millisecond early.
     #[test]
     fn a_job_is_due_a_whole_period_after_the_reading_it_is_counted_from() {
-        let mut tickers = Tickers::reserved(1);
+        let mut tickers = jobs_of(1);
         assert!(tickers.start(1, 0, job(), unowned(), 7).is_ok());
         assert_eq!(tickers.next_due_ms(), Some(9), "a period of none is one");
         assert!(
@@ -548,14 +549,14 @@ mod tests {
     /// A job never runs before its whole period has passed, wherever in a millisecond it started and
     /// wherever its run ended, and is due within two milliseconds of it: every microsecond of one
     /// millisecond, the reading truncated to the millisecond as the engine's clock hands it.
-    /// Turned red by a due counted from the reading itself (`due_after`), early at every place in
+    /// Turned red by a due counted from the reading itself (`deadline_after`), early at every place in
     /// the millisecond but its first.
     #[test]
     fn no_place_in_a_millisecond_shortens_a_jobs_period() {
         for period_ms in [1u64, 4_000] {
             for place_us in 0..1_000u64 {
                 let started_us = 5_000 + place_us;
-                let mut tickers = Tickers::reserved(1);
+                let mut tickers = jobs_of(1);
                 assert!(tickers
                     .start(1, period_ms, job(), unowned(), started_us / 1_000)
                     .is_ok());
@@ -585,7 +586,7 @@ mod tests {
     /// still hold one, and a stop during the run would hand it out.
     #[test]
     fn a_job_is_moved_out_for_its_run_and_put_back_after_it() {
-        let mut tickers = Tickers::reserved(1);
+        let mut tickers = jobs_of(1);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.take_next_due(10).is_none(), "not due yet");
@@ -614,7 +615,7 @@ mod tests {
     /// that puts a stopped job back into its row.
     #[test]
     fn a_job_stopped_while_it_runs_holds_its_row_until_its_runner_lets_it_go() {
-        let mut tickers = Tickers::reserved(1);
+        let mut tickers = jobs_of(1);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         let (id, tick) = tickers.take_next_due(11).expect("due");
@@ -662,7 +663,7 @@ mod tests {
     /// let a waiting stop return while the job still ran.
     #[test]
     fn a_job_running_at_the_close_holds_its_row_until_its_runner_lets_it_go() {
-        let mut tickers = Tickers::reserved(2);
+        let mut tickers = jobs_of(2);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.start(2, 50, job(), unowned(), 0).is_ok());
@@ -701,7 +702,7 @@ mod tests {
     /// into a closed table's row (`rearm` reading no close), or by a due read past the close.
     #[test]
     fn a_job_running_at_the_close_is_not_put_back_when_its_run_ends() {
-        let mut tickers = Tickers::reserved(2);
+        let mut tickers = jobs_of(2);
         let held = alloc::sync::Arc::new(());
         assert!(tickers.start(1, 10, holding(&held), unowned(), 0).is_ok());
         assert!(tickers.start(2, 50, job(), unowned(), 0).is_ok());
@@ -738,7 +739,7 @@ mod tests {
     /// by a run's end that leaves the row held.
     #[test]
     fn a_job_that_ends_frees_its_row_and_is_handed_back() {
-        let mut tickers = Tickers::reserved(1);
+        let mut tickers = jobs_of(1);
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
         let (id, tick) = tickers.take_next_due(11).expect("due");
         assert!(tickers.rearm(id, tick, false, 11).is_some());
@@ -762,7 +763,7 @@ mod tests {
             assert_ne!(tickers.moves(), *seen, "{what} left the count");
             *seen = tickers.moves();
         }
-        let mut tickers = Tickers::reserved(2);
+        let mut tickers = jobs_of(2);
         let mut seen = tickers.moves();
         assert!(tickers.start(1, 10, job(), unowned(), 0).is_ok());
         moved(&tickers, &mut seen, "a start");

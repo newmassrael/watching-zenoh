@@ -779,6 +779,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."held_counts.py"]
+mem_mb = 512
+where = "local"
+
+[tool."held_counts.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."hosted_artifacts.py"]
 mem_mb = 512
 where = "local"
@@ -1020,6 +1028,14 @@ mem_mb = 512
 where = "local"
 
 [tool."leg_output.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."leg_tree.py"]
+mem_mb = 64
+where = "local"
+
+[tool."leg_tree.py --selftest"]
 mem_mb = 128
 where = "local"
 

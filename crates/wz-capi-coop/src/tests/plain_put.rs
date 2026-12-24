@@ -133,6 +133,84 @@ fn a_plain_put_through_a_write_filter_takes_the_session_once() {
     });
 }
 
+/// On a session that delivers to none of its own subscribers, a write filter and a matching listener
+/// asked to count them count none, and a plain put one of them would want is held back: read by a
+/// build without `local-subscriber` and by one whose policy is off (`tests::local`).
+#[cfg(feature = "key-matching-listener")]
+pub(super) fn counts_none_of_the_sessions_own(seed: u64) {
+    let sim = Sim::new(seed);
+    let router = sim.stand_in(CatchAll::None);
+    let engine = sim.open_ip(sim.config());
+    let told = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let into = told.clone();
+    engine
+        .declare_matching_listener(
+            FilterPlane::Subscribers,
+            "demo/l/x",
+            wz_capi_port::MatchingSink::shared(move |_| {
+                into.fetch_add(1, Ordering::SeqCst);
+            }),
+            true,
+        )
+        .expect("a session with rows left declares");
+    let filter = engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            "demo/l/x",
+            &WireKey::literal(),
+            Some(InterestAsk {
+                mapping_id: 0,
+                suffix: Some("demo/l/x"),
+                aggregate: false,
+            }),
+            Locality::Any,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id;
+    sim.reads_until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) >= 1
+    });
+
+    engine
+        .declare_entity_on_wire(
+            "demo/l/**",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                wz_capi_port::SubscriberSink::shared(|_: &wz_session_core::sink::SampleRef<'_>| {}),
+            ),
+        )
+        .expect("a session with ids left declares");
+    assert_eq!(
+        told.load(Ordering::SeqCst),
+        0,
+        "a listener counting the session's own is told no match"
+    );
+    assert!(
+        engine.write_filter_active(filter),
+        "a filter counting the session's own is opened by none of them"
+    );
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        engine.put_plain_filtered(filter, b"v", &params),
+        FilteredPut::Suppressed,
+        "a plain put nothing the filter counts wants is held back"
+    );
+}
+
+/// A build without `local-subscriber`, zenoh-pico's default, counts none of the session's own
+/// subscribers where a filter or a listener asks to. Turned red by a count read off what was asked
+/// alone (`delivers_own`).
+#[cfg(all(feature = "key-matching-listener", not(feature = "local-subscriber")))]
+#[test]
+fn a_build_without_local_subscriber_counts_none_of_the_sessions_own() {
+    each_seed(counts_none_of_the_sessions_own);
+}
+
 /// A put with options of a publisher reads its write filter's word before any take: held back, it
 /// takes the session not at all and sends nothing; let through, each takes it once and is sent.
 /// A session whose `local-subscriber` policy is off, as upstream's, takes it no more to find its
@@ -744,7 +822,10 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         engine.keep_write_filter_plain(filter, Some((levels, wire.declared())));
         let put = || {
-            let bare = FilteredWrite::Bare(crate::tests::facts_of(levels));
+            let bare = FilteredWrite::Bare(
+                crate::tests::facts_of(levels),
+                wz_session_core::qos::OwnLevels::NONE,
+            );
             engine.put_as_door(filter, b"v", bare)
         };
         assert!(engine
@@ -814,7 +895,11 @@ fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {
                 session
                     .change_write_filter(filter, |_| {
                         let putting = scope.spawn(|| {
-                            session.publish_filtered(filter, b"v", FilteredWrite::Bare(&facts))
+                            session.publish_filtered(
+                                filter,
+                                b"v",
+                                FilteredWrite::Bare(&facts, wz_session_core::qos::OwnLevels::NONE),
+                            )
                         });
                         while session.takes.rides.load(Ordering::SeqCst) < judged {
                             std::thread::yield_now();
@@ -860,20 +945,98 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
             engine.keep_write_filter_plain(filter, Some((levels_under(kept), wire.declared())));
             let put = |congestion| {
                 let facts = crate::tests::facts_of(levels_under(congestion));
-                engine.publish_kept(filter, b"v", facts)
+                engine.publish_kept(filter, b"v", facts, wz_session_core::qos::OwnLevels::NONE)
             };
             assert_eq!(put(kept), None, "no plan is kept yet");
             assert_eq!(
                 engine.publish_filtered(
                     filter,
                     b"v",
-                    wz_capi_port::FilteredWrite::Bare(crate::tests::facts_of(levels_under(kept)))
+                    wz_capi_port::FilteredWrite::Bare(
+                        crate::tests::facts_of(levels_under(kept)),
+                        wz_session_core::qos::OwnLevels::NONE
+                    )
                 ),
                 FilteredPut::Sent(Ok(0)),
             );
             assert!(engine.prepared_stands(filter), "the put before is kept");
             assert_eq!(put(other), None, "kept by {kept:?}, judged by {other:?}");
             assert_eq!(put(kept), Some(Ok(0)), "CONTROL: kept by {kept:?}");
+        }
+    });
+}
+
+/// A put that states levels of its own rides by them on the plan its publisher's levels made: sent
+/// from it with nothing taken where one is kept, on the wire with its own QoS and on its own
+/// channel, the plan left as it was, so the bare put after it rides by the publisher's. The first
+/// put of a way plans it for the publisher too, whatever levels that put states. Turned red by a
+/// put that rides by its plan's levels (`Session::own_way`), or a plan kept by the levels of the
+/// put that made it (`Session::entity_way`).
+#[test]
+fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
+    use wz_capi_port::FilteredWrite;
+    use wz_session_core::publish_options::QosLevels;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::sample::QosLevel;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
+        let of_way = levels_under(wz_session_core::qos::CongestionControl::Block);
+        let params = of_way.plain_params().expect("a plain way");
+        let own = QosLevels {
+            priority: Priority::from_wire(2),
+            is_express: true,
+            reliability: Reliability::BestEffort,
+            ..of_way
+        };
+        let own_qos = own.plain_params().expect("plain").qos.expect("a QoS byte");
+        let way_qos = params.qos.unwrap_or(QosLevel::DEFAULT);
+        assert_ne!(own_qos, way_qos, "the premise");
+        let facts = crate::tests::facts_of(of_way);
+        // The first put of the way states levels of its own, or none.
+        for (key, first) in [("demo/x", Some(own)), ("demo/y", None)] {
+            let (_hold, filter) = way_sent_by(&sim, &engine, &router, key, params);
+            let sent = router.seen(|s| s.push_qos.len());
+            #[cfg(wz_prepared_puts)]
+            let (taken, ready) = (takes(&engine), prepared(&engine));
+            for states in [first, None, Some(own), None] {
+                assert_eq!(
+                    engine.put_as_door(
+                        filter,
+                        b"v",
+                        FilteredWrite::Bare(facts, wz_session_core::qos::OwnLevels::of(states))
+                    ),
+                    FilteredPut::Sent(Ok(0)),
+                    "{key}: {states:?}"
+                );
+            }
+            #[cfg(wz_prepared_puts)]
+            assert_eq!(
+                (takes(&engine) - taken, prepared(&engine) - ready),
+                (1, 3),
+                "{key}: the first alone takes the session"
+            );
+            sim.reads_until(&engine, "the router to receive the puts", || {
+                router.seen(|s| s.samples.len()) == sent + 4
+            });
+            let first_qos = first.map_or(way_qos, |_| own_qos);
+            assert_eq!(
+                router.seen(|s| s.push_qos[sent..].to_vec()),
+                [first_qos, way_qos, own_qos, way_qos],
+                "{key}"
+            );
+            let first_rides = first.map_or(Reliability::Reliable, |_| Reliability::BestEffort);
+            assert_eq!(
+                router.seen(|s| s.reliabilities[sent..].to_vec()),
+                [
+                    first_rides,
+                    Reliability::Reliable,
+                    Reliability::BestEffort,
+                    Reliability::Reliable
+                ],
+                "{key}"
+            );
         }
     });
 }
@@ -1184,7 +1347,14 @@ fn a_plan_is_read_at_the_puts_door_alone() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let kept = || engine.publish_kept(filter, b"v", super::bare_facts());
+        let kept = || {
+            engine.publish_kept(
+                filter,
+                b"v",
+                super::bare_facts(),
+                wz_session_core::qos::OwnLevels::NONE,
+            )
+        };
         let taken_bare = || engine.publish_filtered(filter, b"v", super::bare());
         let moved =
             |taken: usize, ready: usize| (takes(&engine) - taken, prepared(&engine) - ready);
@@ -2737,7 +2907,14 @@ mod searches {
             let bare_put = || {
                 let facts = crate::tests::facts_of(levels);
                 assert_eq!(
-                    engine.put_as_door(filter, b"v", wz_capi_port::FilteredWrite::Bare(facts)),
+                    engine.put_as_door(
+                        filter,
+                        b"v",
+                        wz_capi_port::FilteredWrite::Bare(
+                            facts,
+                            wz_session_core::qos::OwnLevels::NONE
+                        )
+                    ),
                     FilteredPut::Sent(Ok(0))
                 );
             };

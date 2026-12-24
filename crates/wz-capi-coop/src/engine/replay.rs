@@ -201,7 +201,7 @@ pub(super) enum Reach<'a, C: ClockSource + 'static, L: CoopLinks + 'static> {
 
 #[cfg(not(wz_told_at_once))]
 impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
-    /// Send the face whose link is `wire` the change `delta`, asking for room once where nothing
+    /// Send the face whose link is `wire` what `said` says, asking for room once where nothing
     /// waits: whether the link took it, `None` while the face holds no wire or its link no room.
     /// `ended` is set where a stream refused it with its sends ended ([`ended_stream`]): nothing
     /// more is told over it, and its receive ends it.
@@ -210,13 +210,11 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static> Reach<'_, C, L> {
     fn send<Abi: EngineCallbacks>(
         &self,
         wire: &super::FaceLink<'_, C, L, Abi>,
-        delta: &Delta<'_>,
-        push_id: PushId,
+        said: Said<'_, '_>,
         ended: &mut bool,
     ) -> Option<bool> {
         let send = OwedSend {
-            delta,
-            push_id,
+            said,
             #[cfg(not(wz_plans))]
             ask: (!matches!(self, Self::Held { waits: true, .. }))
                 .then_some(wz_session_core::session_actions::RoomAsk::Tries),
@@ -928,8 +926,9 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
     #[cfg(not(wz_plans))]
     fn redeclare_on(&mut self, at: usize, now_ms: u64, legs: &mut Legs<'_, C, L, Abi>) -> bool;
 
-    /// Set every face's replay to owe its peer nothing: the router, made under this hold, tells
-    /// each face's peer what the session declares (`EngineHalf::speaks_on_faces`).
+    /// Set every face's replay to owe its peer nothing, and the session's gossip to owe no face a
+    /// list: the router, made under this hold, tells each face's peer what the session declares
+    /// and gossips (`EngineHalf::speaks_on_faces`).
     #[cfg(feature = "router")]
     fn quiet_replays(&mut self);
 
@@ -1335,6 +1334,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Every face's replay is idle: none is under way.
         self.engine.replays_under_way = ReplaysUnderWay::NONE;
+        #[cfg(feature = "gossip")]
+        if let Some(gossip) = self.engine.gossip.as_mut() {
+            gossip.forget_lists();
+        }
     }
 
     #[cfg(not(wz_plans))]
@@ -1449,12 +1452,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(wire) = face.link.wire() else {
             return out;
         };
+        // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
+        let mut sends_ended = false;
+        // The topology list first, and nothing else while its link has no room for it: the peer
+        // judges what this session forwards by the links the list names, so a message that came
+        // before it would be carried on by two of the peer's neighbours.
+        #[cfg(feature = "gossip")]
+        if let Some(gossip) = self
+            .engine
+            .gossip
+            .as_mut()
+            .filter(|gossip| gossip.owes_list(face.id))
+        {
+            let owes = gossip.tell(face.id, |list| {
+                reach
+                    .send(&wire, Said::List(list), &mut sends_ended)
+                    .is_some()
+                    || sends_ended
+            });
+            if owes {
+                return out;
+            }
+        }
         let link = link_sets::face_link(&face.row);
         let replay = &mut face.replay;
         let turn = !replay.finished();
         let push_id = replay.push_id();
-        // Whether a stream refused a change with its sends ended: they stay so, so the write stops.
-        let mut sends_ended = false;
         #[cfg(feature = "interest-answer")]
         let mut asked = asked_by(asks, face.facts.get(), &mut face.row);
         let mut told = false;
@@ -1476,14 +1499,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             #[cfg(feature = "interest-answer")]
             let took = tell_face_by(
-                &mut |delta| reach.send(&wire, delta, push_id, &mut sends_ended),
+                &mut |delta| reach.send(&wire, Said::Change(delta, push_id), &mut sends_ended),
                 change,
                 asked.as_mut().map(|peer| (peer.reborrow(), read)),
             );
             #[cfg(not(feature = "interest-answer"))]
             let took = {
                 let _ = read;
-                reach.send(&wire, change, push_id, &mut sends_ended)
+                reach.send(&wire, Said::Change(change, push_id), &mut sends_ended)
             };
             #[cfg(feature = "replay-cache")]
             if ahead.get() {
@@ -1564,7 +1587,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             WriteEnd::Done => {
                 face.replay.finish(&mut self.engine.replays_under_way);
                 if let Some(end) = face.replay.take_end() {
-                    if reach.send(&wire, &end, push_id, &mut sends_ended) != Some(true) {
+                    if reach.send(&wire, Said::Change(&end, push_id), &mut sends_ended)
+                        != Some(true)
+                    {
                         face.replay.owe_end_again();
                     }
                 }
@@ -1781,6 +1806,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .faces
                 .face(at)
                 .is_none_or(|place| place.replay.waits_its_turn());
+            // A topology list waits for no turn of the replay's.
+            #[cfg(feature = "gossip")]
+            let waits = waits && !super::gossip::owes_list_at(self, at);
             if waits {
                 owing.clear(at);
             }
@@ -1828,6 +1856,39 @@ fn fails_whole(refused: bool, whatami: WhatAmI) -> bool {
 /// transfer build each kind's message there alone.
 pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 
+/// What a face owed something is written.
+#[derive(Clone, Copy)]
+enum Said<'d, 't> {
+    /// A change of the declarations, and the interest id the envelope of a declaration carries
+    /// (`Replay::push_id`).
+    Change(&'d Delta<'t>, PushId),
+    /// A topology list of the session's gossip.
+    #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+    List(&'d [u8]),
+}
+
+impl Said<'_, '_> {
+    /// Send it over `actions`: whether the link took it.
+    #[inline]
+    fn over<C: ClockSource + 'static, D: ?Sized + DynSink>(
+        self,
+        actions: &LinkActions<C, D>,
+    ) -> bool {
+        match self {
+            Self::Change(delta, push_id) => send_change(delta, push_id, actions),
+            #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+            Self::List(list) => {
+                // A list is written anew for each try, so no part of one is kept for the writer
+                // whose send this is made ahead of.
+                let sender = actions.set_chain_sender(0);
+                let took = actions.send_linkstate_list(list, true).is_ok();
+                actions.set_chain_sender(sender);
+                took
+            }
+        }
+    }
+}
+
 /// A change written to a link asked for room once, with no wait (`RoomAsk::Tries`): how a face is
 /// written what it is owed where the faces share the session's send lock, so no write of a change
 /// waits for room under a take; one the link had no room for stays owed, for the session's reader
@@ -1835,9 +1896,7 @@ pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 /// and every one where each send ends in its call, is sent as a message of an operation's own is,
 /// waiting for its link's room.
 struct OwedSend<'d, 't> {
-    delta: &'d Delta<'t>,
-    /// The interest id the envelope of a declaration carries (`Replay::push_id`).
-    push_id: PushId,
+    said: Said<'d, 't>,
     #[cfg(not(any(wz_plans, wz_told_at_once)))]
     ask: Option<wz_session_core::session_actions::RoomAsk>,
     no_room: core::cell::Cell<bool>,
@@ -1860,13 +1919,24 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OwedSend<'_
         }
         // A refusal before this send was another send's.
         let _ = actions.take_room_refused();
-        let took = send_change(self.delta, self.push_id, actions);
+        // The list is what the link's other sends are held behind.
+        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+        let list = matches!(self.said, Said::List(_));
+        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+        if list {
+            actions.hold_sends(false);
+        }
+        let took = self.said.over(actions);
         // A wait spent in the send is told as no room too, and where the session's expiry ends the
         // link for it, by that end's order.
         let no_room = actions.take_room_refused()
             || (cfg!(wz_in_place) && actions.congestion_close_ordered());
         #[cfg(not(wz_in_place))]
         actions.set_room_ask(before);
+        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+        if list && no_room {
+            actions.hold_sends(true);
+        }
         self.no_room.set(no_room);
         self.ended.set(!took && !no_room && ended_stream(actions));
         took
@@ -2406,8 +2476,8 @@ pub(super) fn answer_link<
 /// Answer `asked` through `sink`, its face's actions, whose link is `link`, from `start`
 /// ([`answer_link`]): whether the aggregated subscribers were declared by its kept row's id. What
 /// is left of it is kept in `owed`, written where it is kept, where the link had no room, and
-/// `owed` is left empty where nothing is left. Where another send holds its face's place
-/// (`held_off`), nothing is written and it is kept from `start`, waiting for that place.
+/// `owed` is left empty where nothing is left. With no `sink`, another send holding its face's
+/// place, nothing is written and it is kept from `start`, waiting for that place.
 // One body for an Interest answered as it is read and for one kept owed behind another's answer.
 #[cfg(feature = "interest-answer")]
 #[inline(never)]
@@ -2419,19 +2489,18 @@ pub(super) fn answer_link_from<
     asked: &LinkInterest<'_>,
     start: AnswerProgress,
     link: FaceLink,
-    sink: &S,
+    sink: Option<&S>,
     owed: &mut Option<OwedAnswer>,
-    #[cfg(all(wz_plans, wz_face_places))] held_off: bool,
 ) -> bool {
-    #[cfg(all(wz_plans, wz_face_places))]
-    if held_off {
+    let Some(sink) = sink else {
         if OwedAnswer::keep_link(owed, asked, start) {
+            #[cfg(wz_place_waits)]
             if let Some(owed) = owed {
                 owed.wait_place(true);
             }
         }
         return false;
-    }
+    };
     let (told_kept, stopped) = answer_link(tables, asked, start, link, sink);
     match stopped {
         // A key the session composed fits the buffer it is kept in.
@@ -2554,7 +2623,7 @@ pub(super) struct OwedAnswer {
     /// Whether a linked peer's answer waits for its face's send place, which another send held as
     /// the read came to write it: the read waits on nothing of the link for it until the place's
     /// holder wakes it (`FaceSite::tell_reader_or_next`). Its room is not what it waits for.
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[cfg(all(feature = "interest-answer", wz_place_waits))]
     waits_place: bool,
     /// The member whose Interest a group's answer answers ([`Self::asked_by`]), kept where the
     /// build's domain holds `answer-once`, for the next Interest of that member's id to be known.
@@ -2649,7 +2718,7 @@ impl OwedAnswer {
             #[cfg(feature = "interest-answer")]
             kept: None,
             progress,
-            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            #[cfg(all(feature = "interest-answer", wz_place_waits))]
             waits_place: false,
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
         });
@@ -2777,7 +2846,7 @@ impl OwedAnswer {
             key_text: KeyexprBuf::new(),
             kept: asked.kept,
             progress,
-            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            #[cfg(all(feature = "interest-answer", wz_place_waits))]
             waits_place: false,
             #[cfg(feature = "group")]
             asker: [0; ANSWER_ONCE_ALLOWED as usize],
@@ -2797,13 +2866,13 @@ impl OwedAnswer {
     }
 
     /// The answer, waiting for its face's send place where `waits`, its room otherwise.
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[cfg(all(feature = "interest-answer", wz_place_waits))]
     pub(super) fn wait_place(&mut self, waits: bool) {
         self.waits_place = waits;
     }
 
     /// Whether the answer waits for its face's send place ([`Self::wait_place`]).
-    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[cfg(all(feature = "interest-answer", wz_place_waits))]
     pub(super) fn waits_place(&self) -> bool {
         self.waits_place
     }
@@ -3302,6 +3371,13 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     pub(super) fn stand_behind(&mut self, faces: super::ToldFaces) {
         self.behind = faces;
+    }
+
+    /// Send the face whose link is `wire` the topology list `list`, as a send of this build's form
+    /// is made: whether the link took it, `None` where it was not lent.
+    #[cfg(all(feature = "gossip", wz_told_at_once))]
+    pub(super) fn list(&self, wire: &super::FaceLink<'_, C, L, Abi>, list: &[u8]) -> Option<bool> {
+        super::send_through(wire, self.tx, &ControlMsg::LinkState(list))
     }
 
     /// The faces the operation's own message was held back from (`Self::own`), which stand behind
@@ -3868,7 +3944,13 @@ mod tests {
 
         let mut place = alloc::boxed::Box::<PlanRoom>::new_uninit();
         // SAFETY: the box's place is aligned for a room, holds none and does not move.
-        unsafe { PlanRoom::init_at(core::ptr::NonNull::from(&mut *place).cast(), 1) };
+        unsafe {
+            PlanRoom::init_at(
+                core::ptr::NonNull::from(&mut *place).cast(),
+                crate::engine::table_rows::TableRows::for_a_test(0),
+                1,
+            )
+        };
         // SAFETY: written whole above.
         let room = unsafe { place.assume_init() };
         let mut slot = room

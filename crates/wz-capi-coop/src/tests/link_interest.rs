@@ -1028,14 +1028,51 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
     feature = "threads",
     feature = "model",
     debug_assertions,
-    wz_face_places
+    wz_place_waits
 ))]
 mod searches {
-    use super::super::sim::every_schedule;
+    use super::super::sim::{every_schedule, IpEngine};
     use super::*;
+    use crate::EngineHold;
     use wz_host_sync::{model::scope, Parker};
     use wz_runtime_coop::ClockSource;
     use wz_session_core::driver_loop::RecordKind;
+
+    /// More reads than the listener needs to answer the Interest.
+    const READS: usize = 256;
+
+    /// A listener that answers its peers' Interests, read by the test, and the client that dialled
+    /// it, once the listener holds the client's face and the world rests.
+    fn a_listener_and_its_client(sim: &Sim) -> (EngineHold<IpEngine>, StandIn) {
+        let listener = sim
+            .open_ip_keyed(
+                SESSION_HOST,
+                client_config()
+                    .with(|config| CoopConfig {
+                        whatami: WhatAmI::Peer,
+                        zid: config_zid(0xa1),
+                        initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                        idle_wait_ms: 10_000,
+                        lease_ms: 60_000,
+                        ..config
+                    })
+                    .listen(vec![format!("tcp/{LISTENER_AT}")]),
+                answering(),
+                crate::OpenKeyIds::none(),
+            )
+            .expect("the listener opens");
+        let client = {
+            let turned = sim.beside(&listener);
+            let client = sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
+            sim.turns_until("the listener to hold the client's face", || {
+                listener.faces_up() == 1
+            });
+            sim.turns_to_rest();
+            drop(turned);
+            client
+        };
+        (listener, client)
+    }
 
     /// The read takes the Interest, waits on nothing for the place, and is woken to answer by the
     /// let go of the thread that holds it, whenever that comes: before the read looks at the face,
@@ -1049,43 +1086,15 @@ mod searches {
     /// deadlock, by a read that waits for the place.
     #[test]
     fn a_place_let_go_of_wakes_the_read_that_owes_its_client_an_answer() {
-        const READS: usize = 256;
         let (slept, met_free) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (seen_slept, seen_free) = (slept.clone(), met_free.clone());
         every_schedule(move |sim| {
-            let listener = sim
-                .open_ip_keyed(
-                    SESSION_HOST,
-                    client_config()
-                        .with(|config| CoopConfig {
-                            whatami: WhatAmI::Peer,
-                            zid: config_zid(0xa1),
-                            initial_final: crate::InitialFinal::EVERY_PEER_LINK,
-                            idle_wait_ms: 10_000,
-                            lease_ms: 60_000,
-                            ..config
-                        })
-                        .listen(vec![format!("tcp/{LISTENER_AT}")]),
-                    answering(),
-                    crate::OpenKeyIds::none(),
-                )
-                .expect("the listener opens");
-            let client = {
-                let turned = sim.beside(&listener);
-                let client =
-                    sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
-                sim.turns_until("the listener to hold the client's face", || {
-                    listener.faces_up() == 1
-                });
-                sim.turns_to_rest();
-                drop(turned);
-                client
-            };
+            let (listener, client) = a_listener_and_its_client(sim);
             let answered = || client.seen(|s| s.interest_finals.contains(&FILTER_INTEREST));
             sim.spend_idle_waits();
             let (held, let_go, gone) = (Parker::new(), Parker::new(), Arc::new(Parker::new()));
             let rested = Arc::new(AtomicUsize::new(0));
-            let engine: &crate::tests::sim::IpEngine = &listener;
+            let engine: &IpEngine = &listener;
             scope(|threads| {
                 let holding = threads.spawn(|| {
                     engine
@@ -1152,6 +1161,74 @@ mod searches {
         assert!(
             met_free.load(Ordering::SeqCst) > 0,
             "CONTROL: a schedule in which the place was let go of before the read slept"
+        );
+    }
+
+    /// A link's Interest is answered under the hold the program's sends on that link are written
+    /// under, whichever locks the form gives the face: the messages of both go into one conduit,
+    /// which has no lock of its own. Another thread puts while the read comes to the Interest and
+    /// answers it. CONTROL: the client hears the answer and the put in every schedule, and the
+    /// search met an answer heard before the put returned and one heard after. Turned red by an
+    /// answer written under the session's lock alone, whose puts are written once it is let go of
+    /// (`LinkWriter::of` giving leave where another send holds the place): the lockset check of a
+    /// debug build fails the second thread's take.
+    #[test]
+    fn a_links_interest_is_answered_under_the_hold_its_links_puts_are_written_under() {
+        let (before, after) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (seen_before, seen_after) = (before.clone(), after.clone());
+        every_schedule(move |sim| {
+            let (listener, client) = a_listener_and_its_client(sim);
+            let engine: &IpEngine = &listener;
+            let answered = || client.seen(|s| s.interest_finals.contains(&FILTER_INTEREST));
+            sim.spend_idle_waits();
+            the_client_asks(
+                sim,
+                &client,
+                FILTER_KEY,
+                FILTER_INTEREST,
+                InterestKinds::SUBSCRIBERS,
+            );
+            let gone = Arc::new(Parker::new());
+            let returned = AtomicUsize::new(0);
+            scope(|threads| {
+                let putting = threads.spawn(|| {
+                    super::super::listen::put(engine, "demo/beside", b"x");
+                    returned.fetch_add(1, Ordering::SeqCst);
+                    gone.unpark();
+                });
+                // A read at rest behind the put's hold waits for the put, which lets it go.
+                let counted = listener.clone();
+                let taken = move || {
+                    counted.takes.record_entries[RecordKind::Interest as usize]
+                        .load(Ordering::SeqCst)
+                };
+                let (asked, came) = (taken(), gone.clone());
+                sim.beside_idle_wait(move || taken() > asked, move || came.park());
+                let mut reads = 0;
+                while !answered() {
+                    assert!(reads < READS, "the answer heard by the client");
+                    let _ = wz_capi_port::SessionDrive::read(engine, false);
+                    reads += 1;
+                }
+                let met = if returned.load(Ordering::SeqCst) == 0 {
+                    &seen_before
+                } else {
+                    &seen_after
+                };
+                met.fetch_add(1, Ordering::SeqCst);
+                putting.join();
+            });
+            sim.turns_until("the client to hear the put", || {
+                client.seen(|s| s.pushes) == 1
+            });
+        });
+        assert!(
+            before.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the Interest was answered before the put returned"
+        );
+        assert!(
+            after.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the put returned before the Interest was answered"
         );
     }
 }

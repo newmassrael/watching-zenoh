@@ -37,13 +37,18 @@
 #      an open item ahead of it, the ones that change a path it changes merged in the queue's
 #      order as the integrator stacks them
 #      (`scripts/lib/land_preflight.py --check`; its words name the paths, the other side's
-#      commits on them and how to land the item). It refuses too an item that changes nothing,
+#      commits on them and how to land the item). The program is the one of main's tip, taken out of
+#      the commit fetched, and never the folder's: a branch that left main before a repair of it would be
+#      judged by the program without the repair. What is judged is the merge, so an item that changes the
+#      program is asked its selftest there (gate `arms`). One that cannot be taken out or run is said, and
+#      nothing is submitted. It refuses too an item that changes nothing,
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
 #      names the items that hold it: a round on another item's commit. A landing of the ledger
 #      alone says `--ledger-only`, and is refused where it changes anything else of `origin/main`.
-#      And it refuses an item that one of the hook's gates it can run here refuses (`TIP_GATES`;
-#      gate 0m makes the item's own merges again, some seconds for each whose generated files are
-#      derived, once in this clone),
+#      And it refuses an item that a gate of the pre-push hook refuses, asked of the merge the
+#      integrator would make, in a checkout of it: every gate of the hook but one that says there why
+#      it cannot be asked here (gate 0m makes the item's own merges again, some seconds for each whose
+#      generated files are derived, once in this clone),
 #      and one that changes what the generator of out/** reads where no run of the generator took
 #      it: the integrator derives out/**, so an item carries its sources alone;
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
@@ -96,9 +101,8 @@
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
-# the hook's gates that judge a commit, and builds and tests nothing. A gate or a merge that has
-# not ended in the seconds it is given (`GATE_SECS`, `MERGE_SECS`) is said and refuses nothing, but
-# one that ends by itself and is waited for (`TipGate.waited`; gate 0m is one). The round's check reads the store and the
+# the hook's gates on the first of them, and builds and tests nothing. It answers or nothing is submitted: a
+# gate that could not judge the item, or has not ended in `ENDS_SECS`, ends it in 2. The round's check reads the store and the
 # upstream checkout of the author's tree and is the one judgment made twice; the integrator's, on
 # the candidate, decides (docs/design/land-submit-side.md, 3). It builds nothing here: a gate binary
 # this machine has not kept is made by bx, and the check waits for it.
@@ -407,6 +411,7 @@ main_tip="$(git rev-parse --verify 'FETCH_HEAD^{commit}')"
 # validate_once.py there replays the pass this call records. The state is the index with the file in
 # it, read from a copy, so a call that ends early leaves nothing staged. A validation that fails
 # records nothing, and the hook runs its own and says why.
+door=""
 descriptor=""
 validating=""
 validated_index=""
@@ -416,6 +421,7 @@ left=()
 ahead=()
 # shellcheck disable=SC2317,SC2329 # called by the trap
 descriptor_undone() {
+    [[ -z "$door" ]] || rm -rf -- "$door"
     # The validator reads the file, and a pass it records has to be of a tree that held it.
     [[ -z "$validating" ]] || wait "$validating" || true
     [[ -z "$validated_index" ]] || rm -f -- "$validated_index"
@@ -437,6 +443,29 @@ descriptor_undone() {
     done
 }
 trap descriptor_undone EXIT
+
+# main's preflight, with the scripts it imports beside it (step 2 of the header). Called with nothing it says
+# its usage and ends in 2, which it cannot where a module of it is missing or does not parse; and python keeps
+# what it compiled for the calls after, which read it from here.
+step_rc=0
+step_begin
+door="$(mktemp -d "$(git rev-parse --absolute-git-dir)/wz-land-door.XXXXXX")" \
+    && git archive --format=tar "$main_tip" -- scripts | tar -x -C "$door" || step_rc=$?
+if [[ $step_rc -eq 0 ]]; then
+    said="$(python3 -I "$door/scripts/lib/land_preflight.py" 2>&1)" || step_rc=$?
+    if [[ $step_rc -eq 2 && "$said" == "usage: "* ]]; then
+        step_rc=0
+    elif [[ $step_rc -eq 0 ]]; then
+        step_rc=1
+    fi
+fi
+step_end door "$step_rc"
+if [[ $step_rc -ne 0 ]]; then
+    steps_took
+    [[ -z "${said:-}" ]] || printf '%s\n' "$said" >&2
+    echo "land: not submitted: the preflight of main's tip ${main_tip:0:12} could not be taken out of it or run (rc=$step_rc; the lines above say why), and the folder's own is no answer for it" >&2
+    exit 1
+fi
 if [[ ${#ledger_args[@]} -gt 0 ]]; then
     # Named by when and on what it was written, so two sessions' descriptors never share
     # a name and the integrator files them in the order they were made.
@@ -454,7 +483,7 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
     # never submitted, whose work the round just written tells. The commit of that one takes it out.
     step_rc=0
     step_begin
-    said="$(python3 -I -B scripts/lib/land_preflight.py --ahead --bx "$bx_bin" --commit "$named" --base "$main_tip")" || step_rc=$?
+    said="$(python3 -I "$door/scripts/lib/land_preflight.py" --ahead --bx "$bx_bin" --commit "$named" --base "$main_tip")" || step_rc=$?
     step_end ahead "$step_rc"
     while read -r what one; do
         case "$what" in
@@ -521,12 +550,7 @@ for round in ${left[@]+"${left[@]}"}; do
     preflight_args+=(--left "$round")
 done
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
-# What this call wrote is its next commit's. Unnamed, it made the folder another than the commit named to
-# every gate that reads the whole of it, and none of them ran beside a round.
-for one in ${descriptor:+"$descriptor"} ${readings[@]+"${readings[@]}"}; do
-    preflight_args+=(--wrote "$one")
-done
-python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
+python3 -I "$door/scripts/lib/land_preflight.py" --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
 step_end preflight "$preflight_rc"
 [[ $preflight_rc -eq 0 ]] || steps_took
 case "$preflight_rc" in

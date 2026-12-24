@@ -507,7 +507,7 @@ session placed (`place_link_session` under `begin_handshake`, below the same
 
 Each step lands as it is ready and is read by the measuring session at its tip; its deltas go in
 the row. Order: S2Q-5, then S2Q-1b, S2Q-1c and S2Q-1d, then S2Q-4 once the ST lane's steps that write the
-same files have landed, then S2Q-2 and S2Q-3. S2Q-6 to S2Q-9 are section 9's: S2Q-9 after S2Q-7,
+same files have landed, then S2Q-2 and S2Q-3. S2Q-6 to S2Q-10 are section 9's: S2Q-9 after S2Q-7,
 then S2Q-2b, then S2Q-8.
 
 ### 5.4 ST-8i withdrawn
@@ -786,8 +786,23 @@ S2Q-8 takes it from the frames no step writes, after S2Q-2b.
 At `78e6abb20fb`, with ST-8c, the open reads 5,824 B and the recover 5,488 **M**, and `begin_open` is
 448 B. S2Q-8 takes the link's row, whose memory `take_row` may map, before the frame that keeps the
 program's answer (`AppTransport::ask_open`), and has `AppLinks::begin` answer the dial whole, which
-`begin_on_side` made of three parts and then moved into the side's. What each frame falls to is not
-read. The open owes 168 and the recover none.
+`begin_on_side` made of three parts and then moved into the side's.
+
+Read at `ece50d03909`, S2Q-8 with one thread **M**: the open 5,904 B and the recover 5,696, over the 5,840
+and 5,632 of main `a3c5f5a8c1c`. The mapping left the chain, and `ask_open` came into it with 416 B:
+the due item, the retired runs and the loop that does what is due, of which an open's answer leaves
+nothing but where the link was waited on or let go of inside the program's open. S2Q-8b takes the
+answer in one hold of the table and what is due in another, out of line, as a send does
+(`AppTransport::perform`). `begin_on_side` read 832 there, 112 more, for the dial it was then answered
+and moved; the dial's frames are the open engine's step's (`open-engine-driven.md`). The open owes 248
+and the recover 40; what S2Q-8b leaves of them is not read.
+
+At `ece50d03909`, S2Q-8 alone, the open reads 5,904 B and the recover 5,696 **M**, 64 over the main
+under each: `begin_open` fell from 448 to 64, `ask_open` stands below it at 416, and `begin_on_side`
+grew from 720 to 832 by two copies of the dial, 60 instructions **M**. OE-2b1
+(`open-engine-driven.md`, 8.1) hands the dial to its place through that body and takes the begin from
+under `answer_dial`, 816. Both paths have to read below 5,656 with it, and the two copies to be
+gone; not read.
 
 The images of S2Q-7 with S2Q-6b and the answer's commit under them, at `ba48229aba9` against main
 `cbb475cae40`, which holds S2Q-3 and S2Q-6 **M**: nostd +1,040, pdef +1,648, api +1,648, ship +1,616,
@@ -871,6 +886,54 @@ Their bytes are not read, and no step of S2 takes them yet.
 | `LinkCells` | `crates/wz-capi-coop/src/engine/direct.rs` | the reader's waker, which the face's place keeps too (`FaceSite::tell_reader_or_next`), and the link's session, whose state is the link's record |
 | `RowSend` | the same | one field, `RowTx` |
 | `WRITTEN_ENDS` with `LinkTexts` | `crates/wz-session-core/src/face.rs` | the two ends of a row, written as text beside the row that names them |
+
+### 9.6 S2Q-10: a datagram that ends in a Query is taken once
+
+S2Q-9 has the link keep the datagram of a Query it left, so a datagram whose last record is the Query,
+which is a query's usual one, was lent a second time for nothing. The take now ends such a datagram where
+the bytes lie on until the Query is handed, and its link passes over it.
+
+| where the batch lies | its last record a Query |
+| --- | --- |
+| the receive buffer the link has of its own, which its next receive alone writes | passed over, not lent again |
+| a buffer of a pool, which another link may read into first | kept, as in S2Q-9; since S2Q-11 left (9.7) |
+| a place of the stream's own, let go of as the receive ends | kept; since S2Q-11 left (9.7) |
+| the buffer a link holds while the pool its session told it of waits | kept: the receive that takes the pool lets go of it |
+| a batch inflated into the reader's buffer | kept: the buffer lies as long as the stop stands |
+| a link that does not say (the provided form of `leave_lent`) | kept |
+
+The link says it from inside the lend (`SessionDatagramLink::leave_lent`), and is asked only of a
+datagram whose walk stopped, so a datagram with no Query left asks nothing. A Query with a record
+behind it stops the walk as before: the datagram is kept, and read on from there.
+
+The three images read at `48d1283af78` against S2Q-9's tip, with the commits that take back what a
+received message paid **M**: nostd +176, pdef +256, api +256, static RAM 0. Of the instructions, read in
+the form of one thread before this step **M**: a query takes 404 to 430 more than before S2Q-9, its link
+asked to receive three times and not two; a message received 3 fewer. `a_query_that_ends_its_datagram_has_it_taken_once`
+counts the lends and the receives of a query against a world whose links do not say the datagram
+lies on, which costs one more of each. What the step leaves of the query's instructions is not read yet.
+
+### 9.7 S2Q-11: the same in a pool's buffer and in a stream's own place
+
+Read at S2Q-10, one thread, against main `98c14191105` **M**: session 2 peaks at 5,504 B, from 6,376,
+under 5,656; a query answered costs 293 instructions more, and its link is still asked to receive
+three times. S2Q-10's test counted over the simulator's links, which hold a buffer of their own. The
+session measured reads into the pool its links share, and there the link did not leave the datagram:
+the buffer went back as the receive ended, for any link of the session to read into.
+
+The session now asks the link to leave the datagram (`SessionDatagramLink::leave_lent`), and the link
+holds what it lies in past the receive, the pool's buffer or the place of a stream that holds its
+input, until the session is done with the Query (`let_go_lent`), which the face's walk says once its
+hand returned (`FaceRx::let_go`). Under the callback the buffer is held as it was when the callback ran
+inside the receive. A callback that unwinds leaves it held until the link's next receive. Not left:
+a datagram its socket lent where it queued it, which the socket has back as the lend ends.
+
+The count is held over a stream link of a session with a pool of one buffer
+(`tests::app_step::a_query_over_a_link_of_a_shared_pool_is_read_once`): one unit a query, two where the
+link leaves nothing, and the other link's next put unread where the walk does not let go.
+
+The images, with S2Q-10, against main `4023e06d37b` **M**: nostd +128, pdef +416, api +416, RAM 0.
+The instructions are not read.
 
 ## 10. After S2: a Request's view under its delivery
 

@@ -253,33 +253,41 @@ mod tests {
     /// read by the Windows packaging, which makes an order file of it.
     #[test]
     fn the_link_scripts_are_those_the_link_configurations_name() {
-        use std::path::Path;
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        use std::path::{Path, PathBuf};
+        let configurations = wz_codegen_build::data_dir("crates/.cargo");
         let mut named = Vec::new();
-        for entry in std::fs::read_dir(wz_codegen_build::data_dir("crates/.cargo"))
-            .expect("the checkout keeps its link configurations")
+        for entry in
+            std::fs::read_dir(&configurations).expect("the checkout keeps its link configurations")
         {
             let path = entry.expect("a readable entry").path();
             if path.extension().is_none_or(|ext| ext != "toml") {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("a readable configuration");
-            named.extend(scripts_named(&text).into_iter().map(|script| {
-                root.join(script)
-                    .canonicalize()
-                    .unwrap_or_else(|e| panic!("{} names {script}: {e}", path.display()))
-            }));
+            named.extend(scripts_named(&text).into_iter().map(PathBuf::from));
         }
         assert!(
             !named.is_empty(),
             "CONTROL: no configuration names a script"
         );
-        let mut listed: Vec<std::path::PathBuf> = PICO_LINK_SCRIPTS
+        // A configuration names a script from the checkout's root, where the linker is run, and the
+        // list by its place, which is held to being there.
+        let root = configurations
+            .ancestors()
+            .nth(2)
+            .expect("the configurations lie two below the root")
+            .canonicalize()
+            .expect("the checkout's root is there");
+        let mut listed: Vec<PathBuf> = PICO_LINK_SCRIPTS
             .iter()
             .map(|script| {
-                Path::new(script)
+                let place = Path::new(script)
                     .canonicalize()
-                    .unwrap_or_else(|e| panic!("{script}: {e}"))
+                    .unwrap_or_else(|e| panic!("{script}: {e}"));
+                place
+                    .strip_prefix(&root)
+                    .expect("a script of the checkout")
+                    .to_path_buf()
             })
             .collect();
         named.sort();

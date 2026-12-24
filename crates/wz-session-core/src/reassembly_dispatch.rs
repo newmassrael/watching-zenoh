@@ -88,8 +88,8 @@
 //!
 //! The slot FSM arms no timer (codegen'd `--no-std`, `type Hal =
 //! NoOpHal`, so a `<send delay>` is a dead element). The Router owns the
-//! clock: each active slot carries a `deadline` (armed at chain start to
-//! `now + reassembly_timeout_ms`); [`ReassemblyDispatcher::sweep`] raises
+//! clock: each active slot carries a `deadline` (armed at chain start,
+//! `reassembly_timeout_ms` from it by [`crate::dues::deadline_after`]); [`ReassemblyDispatcher::sweep`] raises
 //! `reassembly.timeout` into only the slots past deadline (a reused slot
 //! never sees a stale deadline). Mirrors the session FSM's
 //! [`crate::session_timeouts`] split: value = spec, transition =
@@ -1949,7 +1949,7 @@ where
         let deadline_ms = if frag.reliable && self.config.untimed_reliable {
             u64::MAX
         } else {
-            now_ms.saturating_add(self.config.reassembly_timeout_ms)
+            crate::dues::deadline_after(now_ms, self.config.reassembly_timeout_ms)
         };
         // Lowered before the chain is known to open: a start refused below brings a sweep that
         // finds nothing forward, and no more.
@@ -3570,11 +3570,11 @@ mod tests {
     #[test]
     fn sweep_times_out_expired_chains_only() {
         let mut d = dispatcher::<4, 64>();
-        // Chain armed at t=0 with the 5_000ms window -> deadline 5_000.
+        // Chain armed at t=0 with the 5_000ms window -> deadline 5_001.
         d.ingest(frag(PEER_A, true, 1, 1, b"aaa"), MASK, 0, |_| {});
-        // Chain armed at t=4_000 -> deadline 9_000.
+        // Chain armed at t=4_000 -> deadline 9_001.
         d.ingest(frag(PEER_B, true, 1, 1, b"bbb"), MASK, 4_000, |_| {});
-        // Sweep at t=6_000: only PEER_A's chain (deadline 5_000) expires.
+        // Sweep at t=6_000: only PEER_A's chain (deadline 5_001) expires.
         assert_eq!(d.sweep(6_000), 1);
         assert_eq!(d.active_chains(), 1);
         assert_eq!(d.peer_chain_count(PEER_B), 1);
@@ -3592,11 +3592,12 @@ mod tests {
         let mut d = dispatcher::<4, 64>();
         assert_eq!(d.due_ms(), u64::MAX, "no chain, due never");
         d.ingest(frag(PEER_B, true, 1, 1, b"bbb"), MASK, 4_000, |_| {});
-        assert_eq!(d.due_ms(), 9_000);
+        assert_eq!(d.due_ms(), 9_001);
         d.ingest(frag(PEER_A, true, 1, 1, b"aaa"), MASK, 0, |_| {});
-        assert_eq!(d.due_ms(), 5_000, "the earlier chain's deadline");
+        assert_eq!(d.due_ms(), 5_001, "the earlier chain's deadline");
+        assert_eq!(d.sweep(5_000), 0, "its window may not have passed yet");
         assert_eq!(d.sweep(6_000), 1);
-        assert_eq!(d.due_ms(), 9_000, "the chain left open");
+        assert_eq!(d.due_ms(), 9_001, "the chain left open");
         assert_eq!(d.sweep(10_000), 1);
         assert_eq!(d.due_ms(), u64::MAX, "none left open");
     }
@@ -3612,9 +3613,9 @@ mod tests {
             ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000).with_untimed_reliable(true));
         d.ingest(frag(PEER_A, true, 1, 1, b"rel-"), MASK, 0, |_| {});
         d.ingest(frag(PEER_A, false, 1, 1, b"be-"), MASK, 0, |_| {});
-        assert_eq!(d.due_ms(), 5_000, "the best-effort chain's deadline");
+        assert_eq!(d.due_ms(), 5_001, "the best-effort chain's deadline");
         assert_eq!(
-            d.sweep(5_000),
+            d.sweep(5_001),
             1,
             "CONTROL: the best-effort chain ends at its deadline"
         );
@@ -3632,7 +3633,7 @@ mod tests {
         let mut timed = dispatcher::<4, 64>();
         timed.ingest(frag(PEER_A, true, 1, 1, b"rel-"), MASK, 0, |_| {});
         assert_eq!(
-            timed.sweep(5_000),
+            timed.sweep(5_001),
             1,
             "CONTROL: without it a reliable chain ends at its deadline"
         );
@@ -4174,7 +4175,7 @@ mod duty_tests {
         d.ingest(frag(1, 1, b"abc"), MASK, 0, |_| {});
         d.ingest(frag(2, 1, b"de"), MASK, 0, |_| {});
         assert_eq!(
-            d.sweep_counting(100),
+            d.sweep_counting(101),
             ChainLoss {
                 chains: 1,
                 bytes: 5

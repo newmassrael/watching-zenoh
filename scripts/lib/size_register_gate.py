@@ -168,6 +168,7 @@ ledger's where it is used, not at its head.
 
 from __future__ import annotations
 
+import bisect
 import io
 import json
 import os
@@ -179,7 +180,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable
 
@@ -280,10 +280,14 @@ class Register:
 class Git:
     """The questions the register asks of the history: what the checked tree holds."""
 
-    def __init__(self, root: pathlib.Path, head: str = "HEAD"):
+    def __init__(self, root: pathlib.Path, head: str = "HEAD",
+                 histories: dict[str, dict[str, str] | None] | None = None):
         self.root = root
         #: the commit whose history is the tree's: the checkout's, or a commit judged off its objects
         self.head = head
+        #: each history read (`history`), by its revision; one two trees are judged over is read once
+        self.histories = {} if histories is None else histories
+        self._ids: dict[str, list[str]] = {}
 
     def _run(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(["git", "-C", str(self.root), *args], capture_output=True, text=True)
@@ -295,25 +299,42 @@ class Git:
     def has_commit(self, sha: str) -> bool:
         return self._run("cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
 
+    def history(self, rev: str) -> dict[str, str] | None:
+        """Each commit of the history of 'rev', the oldest first, to the Change-Ids it carries; None when
+        the clone holds no 'rev'. Read in one call of git: a landed row names a commit, the rows are
+        hundreds, and a call of git for each question of each row took the check past any time a landing
+        gives it."""
+        if rev not in self.histories:
+            done = self._run("log", "--reverse", "--format=%H%x09%(trailers:key=Change-Id,valueonly,separator=%x20)",
+                             rev, "--")
+            self.histories[rev] = None if done.returncode != 0 else {
+                sha: names.strip() for sha, _, names in (line.partition("\t") for line in done.stdout.splitlines())}
+        return self.histories[rev]
+
+    def _in(self, rev: str, sha: str) -> str | None:
+        """The one commit of the history of 'rev' whose id is 'sha' or starts with it."""
+        if rev not in self._ids:
+            self._ids[rev] = sorted(self.history(rev) or {})
+        ids = self._ids[rev]
+        at = bisect.bisect_left(ids, sha)
+        named = [commit for commit in ids[at:at + 2] if sha and commit.startswith(sha)]
+        return named[0] if len(named) == 1 else None
+
     def landed(self, sha: str) -> bool:
-        return self._run("merge-base", "--is-ancestor", sha, self.head).returncode == 0
+        return self._in(self.head, sha) is not None
 
     def on_main(self, sha: str) -> bool | None:
         """Whether main holds the commit 'sha'; None when the clone holds no main to ask."""
-        if self._run("rev-parse", "--verify", "--quiet", f"{MAIN_REF}^{{commit}}").returncode != 0:
-            return None
-        return self._run("merge-base", "--is-ancestor", sha, MAIN_REF).returncode == 0
+        return None if self.history(MAIN_REF) is None else self._in(MAIN_REF, sha) is not None
 
     def changes(self, rev: str) -> dict[str, str] | None:
         """Each Change-Id the history of 'rev' carries, to the first commit that carries it (the
         oldest); None when the clone holds no 'rev'."""
-        done = self._run("log", "--reverse", "--format=%H%x09%(trailers:key=Change-Id,valueonly,separator=%x20)",
-                         rev, "--")
-        if done.returncode != 0:
+        history = self.history(rev)
+        if history is None:
             return None
         held: dict[str, str] = {}
-        for line in done.stdout.splitlines():
-            sha, _, names = line.partition("\t")
+        for sha, names in history.items():
             for name in names.split():
                 held.setdefault(name, sha)
         return held
@@ -326,6 +347,9 @@ class Git:
 
     def change_of(self, sha: str) -> str:
         """The Change-Id the commit 'sha' carries, empty for none."""
+        held = self._in(self.head, sha)
+        if held is not None:
+            return (self.history(self.head) or {})[held]
         done = self._run("log", "-1", "--format=%(trailers:key=Change-Id,valueonly,separator=%x20)", sha, "--")
         return done.stdout.strip() if done.returncode == 0 else ""
 
@@ -407,12 +431,6 @@ def disk(root: pathlib.Path) -> Tree:
         place = root / directory
         return sorted(p.name for p in place.iterdir() if p.is_file()) if place.is_dir() else []
     return Tree(read, names)
-
-
-def at_commit(git: Git, rev: str) -> Tree:
-    """The register's files in the commit 'rev' of a clone, read off its objects."""
-    return Tree(lambda path: git.text_at(rev, path),
-                lambda directory: sorted(p.name for p in git.files_at(rev, directory)))
 
 
 def render_reading(reading: dict, rows: list[dict], instances: list[dict] | tuple = ()) -> str:
@@ -1276,19 +1294,13 @@ def check(text: str, root: pathlib.Path, git: Git,
 CHECKED = (REGISTER, STEPS, READINGS, LEDGER, LANDED, PENDING, DOCS)
 
 
-def tree_at(root: pathlib.Path, rev: str, place: pathlib.Path) -> bool:
-    """The files `check` reads of the commit `rev`, written under `place`: those of `CHECKED` and
-    each design and replaced path its register names, read off the commit's objects, so a commit no
-    checkout holds (a merge made only to be judged) is judged as one would be; False where git
-    cannot answer."""
-    git = Git(root)
-    named: set[str] = set()
-    text, _ = compose(at_commit(git, rev))
-    register = parse(text)[0] if text is not None else None
-    if register is not None:
-        named = {s["design"] for s in register.all("step") if isinstance(s.get("design"), str)}
-        named |= {old for d in register.all("document") for old in d.get("replaces", []) if isinstance(old, str)}
-    held = git._run("ls-tree", "--name-only", rev, "--", *(p.as_posix() for p in CHECKED), *sorted(named))
+def laid_at(root: pathlib.Path, rev: str, place: pathlib.Path, paths: list[str]) -> bool:
+    """Each of 'paths' the commit 'rev' holds, with what is under it, written under 'place'; False where git
+    cannot answer. In one call: the register is hundreds of files, and a call of git for each took a check
+    half of its time."""
+    held = Git(root)._run("ls-tree", "--name-only", rev, "--", *paths) if paths else None
+    if held is None:
+        return True
     if held.returncode != 0:
         return False
     present = held.stdout.splitlines()
@@ -1303,23 +1315,40 @@ def tree_at(root: pathlib.Path, rev: str, place: pathlib.Path) -> bool:
     return True
 
 
+def tree_at(root: pathlib.Path, rev: str, place: pathlib.Path) -> bool:
+    """The files `check` reads of the commit `rev`, written under `place`: those of `CHECKED` and
+    each design and replaced path its register names, read off the commit's objects, so a commit no
+    checkout holds (a merge made only to be judged) is judged as one would be; False where git
+    cannot answer."""
+    if not laid_at(root, rev, place, [p.as_posix() for p in CHECKED]):
+        return False
+    text, _ = compose(disk(place))
+    register = parse(text)[0] if text is not None else None
+    if register is None:
+        return True
+    named = {s["design"] for s in register.all("step") if isinstance(s.get("design"), str)}
+    named |= {old for d in register.all("document") for old in d.get("replaces", []) if isinstance(old, str)}
+    return laid_at(root, rev, place, sorted(path for path in named if not (place / path).exists()))
+
+
 def check_at(root: pathlib.Path, rev: str, against: str | None = None) -> list[str] | None:
     """What `check` finds of the register the commit `rev` holds, its history the commit's, read
     off its objects (`tree_at`); with `against`, only what the same check of `against` does not
     find, so a finding the base already holds stops no item merged onto it. None where git cannot
     answer. The landing's preflight asks it of the merge the queue would make of an item: a row
     and the change it names can land in two items, and neither item's own tree holds both."""
+    histories: dict[str, dict[str, str] | None] = {}
+
     def judged(at: str) -> list[str] | None:
         with tempfile.TemporaryDirectory(prefix="wz-size-at-") as tmp:
             place = pathlib.Path(tmp)
             if not tree_at(root, at, place):
                 return None
-            return check_tree(place, Git(root, at))[0]
+            return check_tree(place, Git(root, at, histories))[0]
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        mine = pool.submit(judged, rev)
-        theirs = pool.submit(judged, against) if against is not None else None
-        found, before = mine.result(), (theirs.result() if theirs is not None else [])
+    found = judged(rev)
+    # The base is asked only of a finding, as the check of a whole register takes seconds.
+    before = judged(against) if found and against is not None else []
     if found is None or before is None:
         return None
     return [finding for finding in found if finding not in before]
@@ -1336,7 +1365,11 @@ def unfiled(root: pathlib.Path, span: str) -> list[str] | None:
     added = git.added(span, DOCS) if held is not None else None
     if held is None or added is None or git.text_at(head, REGISTER) is None:
         return None
-    text, found = compose(at_commit(git, head))
+    with tempfile.TemporaryDirectory(prefix="wz-size-at-") as tmp:
+        place = pathlib.Path(tmp)
+        if not laid_at(root, head, place, [p.as_posix() for p in (REGISTER, STEPS, READINGS)]):
+            return None
+        text, found = compose(disk(place))
     register, problems = parse(text) if text is not None else (None, [])
     if register is None or found:
         return found + problems
@@ -2181,11 +2214,29 @@ def selftest() -> int:
         expect("a clone with no remote main cannot say what main holds",
                real.main_changes() is None and real.on_main(first) is None)
         run("update-ref", MAIN_REF, first)
+        real = Git(repo)
         expect("a clone's remote main is asked of its own commits",
                real.on_main(first) is True and real.on_main(third) is False, real.on_main(third))
         run("update-ref", MAIN_REF, third)
+        real = Git(repo)
         expect("a clone's remote main is asked of its own history",
                real.main_changes() == {change: third}, real.main_changes())
+        calls: list[tuple[str, ...]] = []
+
+        class Counted(Git):
+            def _run(self, *args: str) -> subprocess.CompletedProcess:
+                calls.append(args)
+                return super()._run(*args)
+
+        counted = Counted(repo)
+        said = [(counted.landed(sha[:n]), counted.on_main(sha[:n]), counted.change_of(sha[:n]))
+                for sha in (first, third) for n in (40, 12)]
+        # Red when a landed row costs a call of git of its own: five hundred rows took the check past the
+        # time the landing's preflight gave it, and the preflight passed what it had not judged.
+        expect("the rows of a register are asked of two reads of the history, however many they are",
+               said == [(True, True, "")] * 2 + [(True, True, change)] * 2 and len(calls) == 2, (said, calls))
+        expect("an id the history does not hold, or an empty one, names no commit",
+               not counted.landed(side) and not counted.landed("") and not counted.landed("0" * 40))
         # --unfiled reads the item's commits alone, and the register and records its tip holds.
         (repo / "deploy").mkdir()
         write_register(repo, text.replace(
@@ -2271,6 +2322,10 @@ def selftest() -> int:
         expect("the merge of an item that files the step the row names is not refused for it",
                told is not None and not any('step = "S1", change' in f for f in told), told)
         expect("a commit git does not have is not answered", check_at(cand, "0" * 40, row) is None)
+        expect("a merge nothing is found of is answered without its base",
+               before == [] and check_at(cand, row, "0" * 40) == [], before)
+        expect("a finding whose base git does not have is not answered",
+               check_at(cand, merged, "0" * 40) is None)
 
     # The landing's derive of the view, as bx.toml declares it: the integrator runs it on every
     # landing, and in a copy that holds only its declared inputs (as bx runs a kept action) it

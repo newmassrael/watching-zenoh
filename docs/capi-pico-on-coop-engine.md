@@ -857,12 +857,10 @@ engine's until it is rebuilt as `SlotObserverOf<HeapSinks>` over one `PeerTables
     ends complete their links in); the forwarder answers the rule
     (`FaceForwarder::judge_second_link`) and closes by id (`close_face`, through the registry that
     holds every session's close handle), and a forwarder with neither keeps the first up, so the
-    other forwarders are unchanged. One link of an aggregated session is not replaced. The proof
-    is `router_mutual_dial_e2e.rs`: two `peer_loop`s with a router's forwarder, each bound before
-    either dials, both dials started in one poll, eight rounds alternating which node has the
-    lower zid; each ends with one face, the two ends keep the same link, and it is the lower zid's.
-    With the rule shut off the same test fails in its first round, both nodes having brought up a
-    face and closed it, none left.
+    other forwarders are unchanged. One link of an aggregated session is not replaced. Two
+    nodes that dial each other at once are judged on the cooperative engine, over the
+    simulated world:
+    `tests::one_face::two_nodes_that_dial_each_other_at_once_keep_one_link`.
     A cooperative listener refuses the second of two clients of one zid, as zenoh does; the
     routers of a test are given zids of their own for it (`tests::face_table`).
 

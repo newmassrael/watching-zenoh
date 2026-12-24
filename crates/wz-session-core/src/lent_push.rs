@@ -649,6 +649,18 @@ pub struct PutHead {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeptHead(pub(crate) PutHead);
 
+#[cfg(all(feature = "storage-profile", feature = "alloc"))]
+impl KeptHead {
+    /// This head for a Put that states the QoS byte `qos` of its own, `None` for one that states
+    /// none: on the same declaration, laid by the one layout every head is. It stays a head judged:
+    /// what the judgement reads of the QoS is that the head carries the Put's.
+    // Out of line: a Put of its entity's own QoS, which is sent the head as kept, holds none of it.
+    #[inline(never)]
+    pub fn riding(self, qos: Option<crate::sample::QosLevel>) -> Option<Self> {
+        PutHead::new(self.0.id, qos.unwrap_or(crate::sample::QosLevel::DEFAULT)).map(Self)
+    }
+}
+
 /// The room of a [`PutHead`].
 #[cfg(all(feature = "storage-profile", feature = "alloc"))]
 const PUT_HEAD_ROOM: usize = 8;
@@ -1164,6 +1176,40 @@ mod tests {
         );
         let literal = crate::named_key::NamedKey::literal("demo/x").expect("a key");
         assert!(!head.names(literal.wire()), "the literal");
+    }
+
+    /// A kept head laid for a Put's own QoS writes what the direct writer writes for the head's
+    /// declaration and that QoS, and what the default one takes for a Put that states none, whatever
+    /// the QoS it was kept with. Turned red by a head that keeps a byte of the QoS it was kept with,
+    /// or that names another declaration.
+    #[test]
+    fn a_kept_head_rides_by_a_puts_own_qos() {
+        use crate::sample::QosLevel;
+        let written = |lay: &dyn Fn(&mut Layout<'_>) -> Result<(), CodecError>| {
+            let mut bytes = alloc::vec::Vec::new();
+            crate::tx_buf::over_vec(&mut bytes, lay).expect("a Vec grows");
+            bytes
+        };
+        let payload = crate::byte_run::RunRef::of(b"payload");
+        for id in [1u16, 127, 128, 16_384, 65_535] {
+            for kept in [0x05u8, 0x1a, QosLevel::DEFAULT.raw] {
+                let kept = PutHead::new(id, QosLevel::from_raw(kept)).map(KeptHead);
+                let kept = kept.expect("an id that is not the literal's");
+                for own in (0..=u8::MAX)
+                    .map(QosLevel::from_raw)
+                    .map(Some)
+                    .chain([None])
+                {
+                    let head = kept.riding(own).expect("a declared id");
+                    let qos = own.unwrap_or(QosLevel::DEFAULT);
+                    assert_eq!(
+                        written(&|out| head.0.write(out, &payload).map(|_| ())),
+                        written(&|out| write_plain_put(out, id, None, &payload, qos)),
+                        "id {id}, kept as {kept:?}, ridden by {own:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// The QoS byte a head states is the one its Put carries: a byte that rides its extension is

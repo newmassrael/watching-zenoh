@@ -6,7 +6,7 @@ use wz_storage::storage_volume::{Capability, MemoryVolume, VolumeError};
 use zenoh::Wait;
 
 use super::*;
-use crate::tests::{answers, answers_once, open_peer};
+use crate::tests::{answers, open_peer, world};
 
 /// A manager with the in-memory volume registered as `mem`.
 fn manager() -> HostedStorageManager {
@@ -39,14 +39,15 @@ impl Volume for NotingVolume {
 /// Turned red by a storage that is not declared on the session, or not on its config's key.
 #[test]
 fn an_added_storage_answers_what_is_put_under_its_key() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let mut manager = manager();
     manager
         .add_storage(&session, &StorageConfig::new("s", "demo/**", "mem"))
         .expect("the storage is hosted");
     session.put("demo/a", "1").wait().expect("puts");
-    let got = answers_once(&session, "demo/**", |got| !got.is_empty());
-    assert_eq!(got.len(), 1);
+    let got = answers(&world, &session, "demo/**");
+    assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].key, "demo/a");
     assert_eq!(got[0].payload, b"1");
     assert!(manager.storage("s").is_some_and(ManagedStorage::is_bound));
@@ -55,7 +56,8 @@ fn an_added_storage_answers_what_is_put_under_its_key() {
 /// Turned red by a storage hosted on a volume nobody registered.
 #[test]
 fn a_storage_on_an_unknown_volume_is_not_hosted() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let mut manager = manager();
     let refused = manager.add_storage(&session, &StorageConfig::new("s", "demo/**", "disk"));
     assert!(matches!(
@@ -69,7 +71,8 @@ fn a_storage_on_an_unknown_volume_is_not_hosted() {
 /// the first.
 #[test]
 fn a_second_storage_of_a_name_is_refused() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let mut manager = manager();
     manager
         .add_storage(&session, &StorageConfig::new("s", "demo/**", "mem"))
@@ -87,23 +90,25 @@ fn a_second_storage_of_a_name_is_refused() {
 /// Turned red by a removal that leaves the storage declared.
 #[test]
 fn a_removed_storage_answers_no_more() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let mut manager = manager();
     manager
         .add_storage(&session, &StorageConfig::new("s", "demo/**", "mem"))
         .expect("the storage is hosted");
     session.put("demo/a", "1").wait().expect("puts");
-    answers_once(&session, "demo/**", |got| !got.is_empty());
+    assert_eq!(answers(&world, &session, "demo/**").len(), 1);
     assert!(manager.remove_storage("s"));
     assert!(!manager.remove_storage("s"));
-    assert!(answers(&session, "demo/**").is_empty());
+    assert!(answers(&world, &session, "demo/**").is_empty());
 }
 
 /// Turned red by a volume whose removal leaves its storages hosted, takes another volume's, or
 /// removes anything when no such volume is registered.
 #[test]
 fn removing_a_volume_removes_the_storages_on_it() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let mut manager = manager();
     manager.register_volume("other", Box::new(MemoryVolume));
     for (name, key, volume) in [
@@ -132,7 +137,8 @@ fn removing_a_volume_removes_the_storages_on_it() {
 /// left.
 #[test]
 fn the_config_kept_is_the_one_the_volume_left() {
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let mut manager = HostedStorageManager::new();
     manager.register_volume("noting", Box::new(NotingVolume));
     manager
@@ -166,7 +172,8 @@ fn a_storage_on_the_filesystem_volume_outlives_its_manager() {
         .volume_cfg
         .push(("dir".to_string(), Json5Value::String("durable".to_string())));
 
-    let session = open_peer();
+    let world = world();
+    let session = open_peer(&world);
     let mut manager = HostedStorageManager::new();
     manager.register_volume(
         "fs",
@@ -174,10 +181,10 @@ fn a_storage_on_the_filesystem_volume_outlives_its_manager() {
     );
     manager.add_storage(&session, &config).expect("hosted");
     session.put("demo/kept", "v").wait().expect("puts");
-    answers_once(&session, "demo/kept", |got| got.len() == 1);
+    assert_eq!(answers(&world, &session, "demo/kept").len(), 1);
     drop(manager);
     assert!(
-        answers(&session, "demo/kept").is_empty(),
+        answers(&world, &session, "demo/kept").is_empty(),
         "nothing answers once it is gone"
     );
 
@@ -189,37 +196,50 @@ fn a_storage_on_the_filesystem_volume_outlives_its_manager() {
     manager
         .add_storage(&session, &config)
         .expect("hosted again");
-    let got = answers_once(&session, "demo/kept", |got| got.len() == 1);
+    let got = answers(&world, &session, "demo/kept");
+    assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].payload, b"v");
 }
 
-/// Turned red by a managed storage whose wildcard updates nothing sweeps: the collector is
-/// started with the storage, on the storage's own schedule.
-#[cfg(feature = "storage-mgr-garbage-collection")]
+/// Turned red by a collector of a managed storage that sweeps on another schedule than its
+/// config's, or keeps what the config's lifespan no longer keeps. That a storage is hosted with its
+/// collector is the type's: an `Entry` has one.
+#[cfg(all(feature = "storage-mgr-garbage-collection", feature = "model"))]
 #[test]
-fn a_managed_storage_has_its_wildcard_updates_swept() {
-    use std::time::{Duration, Instant};
+fn a_managed_storage_is_swept_on_its_configs_schedule() {
+    use std::sync::Arc;
+    use std::time::Duration;
 
+    use wz_host_sync::{model, sleep_ms};
     use wz_session_core::sample::{Sample, TimestampHint};
+    use wz_storage::storage_backend::MemoryStorage;
+    use wz_storage::storage_service::Lock;
+    use wz_storage::storage_state::StorageState;
 
-    let session = open_peer();
-    let mut manager = manager();
-    let mut config = StorageConfig::new("s", "demo/**", "mem");
-    config.garbage_collection.period = Duration::from_millis(10);
-    config.garbage_collection.lifespan = Duration::ZERO;
-    manager.add_storage(&session, &config).expect("hosted");
-    let state = manager.storage("s").expect("hosted").shared_state();
-    state.with(|st| {
-        st.apply_sample(
-            &Sample::new_del("demo/**")
-                .with_timestamp(TimestampHint::new(10u64 << 32, &[0x01]).expect("a one-byte id"))
-                .record(),
-            || unreachable!("the sample is stamped"),
-        );
+    model::check(|| {
+        let backend: Box<dyn StorageBackend + Send> = Box::new(MemoryStorage::new());
+        let state = Arc::new(Lock::new(
+            StorageState::new(backend).expect("an empty memory backend lists"),
+        ));
+        state.with(|st| {
+            st.apply_sample(
+                &Sample::new_del("demo/**")
+                    .with_timestamp(
+                        TimestampHint::new(10u64 << 32, &[0x01]).expect("a one-byte id"),
+                    )
+                    .record(),
+                || unreachable!("the sample is stamped"),
+            );
+        });
+        let kept = || state.with(|st| st.wildcard_registry_lens());
+        let mut config = StorageConfig::new("s", "demo/**", "mem");
+        config.garbage_collection.period = Duration::from_millis(30);
+        config.garbage_collection.lifespan = Duration::ZERO;
+        let _collector =
+            collector_of(Arc::clone(&state), &config).expect("the host starts a thread");
+        sleep_ms(29);
+        assert_eq!(kept(), (0, 1), "before the period passed");
+        sleep_ms(2);
+        assert_eq!(kept(), (0, 0), "after it");
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while state.with(|st| st.wildcard_registry_lens()) != (0, 0) {
-        assert!(Instant::now() < deadline, "the stale entry was never swept");
-        std::thread::sleep(Duration::from_millis(5));
-    }
 }

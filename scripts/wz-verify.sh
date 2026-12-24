@@ -89,6 +89,8 @@
 # fleet run, the action. A placed binary that does not run here (a C library older than the one it
 # was linked against) is refused by name and never kept; nothing falls back to a build here, which
 # is the cost WZ_TOOL_BUILD=local takes on knowingly. A checkout with no store builds here.
+# With `none` nothing is built or asked of the fleet: where no binary answers the call, it says so
+# and ends in 2, which is no judgment.
 #
 # A run bx placed takes the binary bx laid in its copy at products/wz-verify, where the run's action
 # names that product among its inputs (`[actions.file-round]`): the landing makes it once, beside its
@@ -99,6 +101,10 @@
 # pass is this call's. A submission asks so (scripts/land.sh), whose question the landing asks again
 # with the binary of the candidate's own sources. Only a pass is taken: rules of another tree's say
 # nothing certain against this one, so after a refusal the checkout's own is made and asked.
+#
+# WZ_VERIFY_ASK_IN names the checkout bx is asked from in place of this one: bx reads a clone the fleet
+# knows, and a gate run in a checkout of a merge no clone holds (scripts/lib/land_preflight.py) is not
+# in one. That clone is given the commit first, which no ref of it names.
 #
 # A missing entry is made apart from this shell (`alone`): in a process group that ends with this
 # call, and without the lock of the key.
@@ -292,6 +298,15 @@ commit_of() {
     GIT_AUTHOR_NAME=wz-verify GIT_AUTHOR_EMAIL=wz-verify@invalid GIT_AUTHOR_DATE='@0 +0000' \
         GIT_COMMITTER_NAME=wz-verify GIT_COMMITTER_EMAIL=wz-verify@invalid GIT_COMMITTER_DATE='@0 +0000' \
         git -C "$tree" commit-tree "$written" -m "the sources of a gate binary"
+}
+
+# The checkout bx is asked from for <commit>, printed: $root, or the one WZ_VERIFY_ASK_IN names, given
+# the commit where it lacks it.
+asked_from() {
+    local commit="$1" at="${WZ_VERIFY_ASK_IN:-$root}"
+    git -C "$at" cat-file -e "$commit^{commit}" 2>/dev/null ||
+        git -C "$at" fetch -q --no-tags --no-write-fetch-head --refmap= "$tree" "$commit" >&2 || return 1
+    printf '%s\n' "$at"
 }
 
 # Drop what the store no longer keeps: past the $STORE_KEEP entries used last, and any not used
@@ -500,12 +515,36 @@ store_selftest() {
         test "$(sources_digest "$fixture/copy")" = "$(sources_digest "$taken.edited")"
     expect "which are not the ones it moved to" test "$(sources_digest "$fixture/copy")" != "$sources"
     expect "and the rest of the commit is HEAD's" test "$(cat "$fixture/copy/other.txt")" = other
+    # A checkout beside, as the clone a merge is judged apart from. This run's own caller may name one.
+    unset WZ_VERIFY_ASK_IN
+    git init -q "$fixture/clone"
+    # Red when bx is asked for a commit the clone it reads does not hold.
+    expect "bx is asked from the checkout named, which is given the commit" \
+        test "$(WZ_VERIFY_ASK_IN="$fixture/clone" asked_from "$committed")" = "$fixture/clone"
+    expect "by that commit's name" git -C "$fixture/clone" cat-file -e "$committed^{commit}"
+    expect "and by no ref" test -z "$(git -C "$fixture/clone" for-each-ref)"
+    expect "one that can be given no such commit is not asked" \
+        test -z "$(WZ_VERIFY_ASK_IN="$fixture/clone" asked_from "${committed//[0-9]/0}" 2>/dev/null || true)"
+    expect "CONTROL: with none named it is this one" test "$(root="$tree" asked_from "$committed")" = "$tree"
     plain="$(sources_digest "$tree")"
     mkdir -p "$tree/tools/wz-verify/target"
     printf 'x\n' >"$tree/tools/wz-verify/target/built"
     expect "a copy with no git says the digest its checkout says, and what is built there is no source" \
         test "$plain $(sources_digest "$tree")" = "$sources $sources"
     rm -rf -- "$tree/tools/wz-verify/target"
+
+    # This script itself, in the fixture's checkout, asked a gate that allows no build.
+    local unbuilt rc=0
+    ln -s -- "$root/scripts" "$tree/scripts"
+    unbuilt="$(WZ_TOOL_BUILD=none bash "$tree/scripts/wz-verify.sh" a_gate 2>&1)" || rc=$?
+    # Red when it builds the binary it lacks, or passes a gate nothing asked.
+    expect "a call that allows no build judges nothing where no binary is kept: $unbuilt" \
+        test "$rc ${unbuilt##*so }" = "2 \`a_gate\` was not asked"
+    printf '#!/bin/sh\n[ "$1" != sources ] || { echo %s; exit; }\necho "ran $3"\n' "$plain" >"$fixture/kept"
+    sources="$plain" keep_entry "$fixture/kept" "$(store_entry "$plain")"
+    expect "CONTROL: and is answered where one is" \
+        test "$(WZ_TOOL_BUILD=none bash "$tree/scripts/wz-verify.sh" a_gate 2>&1)" = "ran a_gate"
+    rm -f -- "$tree/scripts"
 
     local store="$fixture/store" i now
     # What a slow writer has written so far is read off the store: its file holds the first half.
@@ -777,7 +816,7 @@ bx_bin() {
 # How a missing entry is made (the header): bx or local, printed.
 tool_build() {
     case "${WZ_TOOL_BUILD:-}" in
-    bx | local) printf '%s\n' "$WZ_TOOL_BUILD" ;;
+    bx | local | none) printf '%s\n' "$WZ_TOOL_BUILD" ;;
     "")
         if [[ -z "${BX_RUN_SLICE:-}" && -z "${BX_ACTION:-}" ]] && bx_bin >/dev/null; then
             echo bx
@@ -786,7 +825,7 @@ tool_build() {
         fi
         ;;
     *)
-        echo "wz-verify.sh: WZ_TOOL_BUILD is bx or local, not '$WZ_TOOL_BUILD'" >&2
+        echo "wz-verify.sh: WZ_TOOL_BUILD is bx, local or none, not '$WZ_TOOL_BUILD'" >&2
         return 2
         ;;
     esac
@@ -797,22 +836,26 @@ build_to() {
     build_sources && cp -- "$target/release/$package" "$1"
 }
 ask_bx() {
-    local bx="$1"
-    shift
-    cd "$root" && exec "$bx" --product wz-verify "$@" >&2
+    local bx="$1" at="$2"
+    shift 2
+    cd "$at" && exec "$bx" --product wz-verify "$@" >&2
 }
 # Have bx place the binary of <commit>, made where it is not kept (or, with --if-kept, not), and point
 # `binary` at it.
 place_by_bx() {
-    local commit="$1" bx into rc=0
+    local commit="$1" bx at into rc=0
     shift
     bx="$(bx_bin)" || {
         echo "wz-verify.sh: WZ_TOOL_BUILD=bx and no bx on PATH or at ~/.local/bin/bx" >&2
         return 1
     }
+    at="$(asked_from "$commit")" || {
+        echo "wz-verify.sh: ${WZ_VERIFY_ASK_IN:-$root} was not given $commit, so bx is not asked for it" >&2
+        return 1
+    }
     into="$(mktemp -d "${TMPDIR:-/tmp}/wz-verify-placed.XXXXXX")" || return 1
     made+=("$into")
-    alone ask_bx "$bx" --at "$commit" --into "$into" "$@" || rc=$?
+    alone ask_bx "$bx" "$at" --at "$commit" --into "$into" "$@" || rc=$?
     binary="$into/products/wz-verify"
     ((rc != 0)) || return 0
     [[ "${1:-}" == --if-kept ]] ||
@@ -831,6 +874,11 @@ fi
 if [[ -n "${WZ_VERIFY_AS_OF:-}" && "$mode $package" == "gate wz-verify" && -n "$entry" ]] &&
     ! of_sources "$entry" && passes_as_of "$WZ_VERIFY_AS_OF" "$@"; then
     exit 0
+fi
+if [[ "${WZ_TOOL_BUILD:-}" == none ]] && ! laid_binary && { [[ -z "$entry" ]] || ! of_sources "$entry"; }; then
+    echo "wz-verify.sh: no binary of this checkout's tools/wz-verify is kept and WZ_TOOL_BUILD=none makes none," \
+        "so \`$*\` was not asked" >&2
+    exit 2
 fi
 if [[ -z "$entry" ]]; then
     laid_binary || build_here "$root"

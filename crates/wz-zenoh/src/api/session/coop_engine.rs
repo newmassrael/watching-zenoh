@@ -567,6 +567,7 @@ impl CoopSession {
             .collect();
         // The parts of the session's links, where the open keeps them until it makes the links.
         let mut parts = core::mem::MaybeUninit::uninit();
+        let mut config_at = core::mem::MaybeUninit::uninit();
         let mut input = core::mem::MaybeUninit::uninit();
         let engine = Session::assemble_timed(
             (TimedLinks {
@@ -584,9 +585,15 @@ impl CoopSession {
             })
             .clocked(&mut parts)?,
             host::entropy(),
-            wz_capi_coop::open_source::OpenInput::of(config, &limits, &dial_views, &listen_views)
-                .joining(&group_views)
-                .written_at(&mut input),
+            wz_capi_coop::open_source::OpenInput::of(
+                config,
+                &mut config_at,
+                &limits,
+                &dial_views,
+                &listen_views,
+            )
+            .joining(&group_views)
+            .written_at(&mut input),
             &policy,
             key_ids,
             wz_capi_coop::arena::OpenStorage {
@@ -1240,10 +1247,10 @@ impl CoopSession {
                     ..wz_capi_port::GetOrder::plain(
                         key,
                         wire,
-                        wz_capi_port::GetOf::Tokens {
+                        wz_capi_port::GetOf::tokens(
                             timeout_ms,
-                            told: wz_session_core::reply_sink::DeadlineTold::Reply,
-                        },
+                            wz_session_core::reply_sink::DeadlineTold::Reply,
+                        ),
                     )
                 };
                 SessionApi::issue_get(engine, &order, token, reply)
@@ -1613,14 +1620,12 @@ fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use zenoh_core::Wait;
 
     use crate::api::config::Config;
-    use wz_host_test_support::free_port;
 
-    mod access_rules;
+    // The sessions of these meet in the simulated world, over the program's transport, on its time
+    // and turned by its driver. What the host itself decides is in `tests/system/`.
     #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",
@@ -1632,9 +1637,13 @@ mod tests {
         feature = "program-driver",
         feature = "time-base"
     ))]
+    mod callbacks;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod compression;
-    // These meet in the simulated world, over the program's transport, on its time and turned by
-    // its driver.
     #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",
@@ -1675,10 +1684,6 @@ mod tests {
         feature = "time-base"
     ))]
     mod links;
-    #[cfg(feature = "unstable")]
-    mod links_host;
-    #[cfg(feature = "unstable")]
-    mod listen_names;
     #[cfg(all(
         feature = "unstable",
         feature = "app-transport",
@@ -1698,7 +1703,20 @@ mod tests {
         feature = "program-driver",
         feature = "time-base"
     ))]
+    mod own_puts;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod peer_admin;
+    #[cfg(all(
+        feature = "plugins",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod plugins;
     #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",
@@ -1724,7 +1742,13 @@ mod tests {
         feature = "time-base"
     ))]
     mod router_rules;
-    mod router_rules_host;
+    #[cfg(all(
+        feature = "shared-memory",
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod shared_memory;
     #[cfg(all(
         feature = "app-transport",
         feature = "program-driver",
@@ -1732,370 +1756,13 @@ mod tests {
     ))]
     mod two_peers;
 
-    /// The NICs the host names for its loopback address, as its stack answers a socket bound
-    /// there: what a link over loopback keeps from its making.
-    fn loopback_nics() -> Vec<String> {
-        let mut names = Vec::new();
-        assert!(
-            wz_runtime_posix::interfaces::interface_names_of_address(
-                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
-                &mut |name: &str| names.push(name.to_owned()),
-            ),
-            "the host's interface list is read"
-        );
-        names
-    }
-
-    /// A peer that looks for nobody, listening on `listen` and dialling `connect`.
-    fn peer(listen: &str, connect: &str) -> Config {
+    /// A peer that states `stated`, looks for nobody, and listens and dials nowhere, so its open
+    /// makes no socket.
+    fn alone(stated: &str) -> Config {
         Config::from_json5(&format!(
-            r#"{{ mode: "peer",
-                  listen: {{ endpoints: [{listen}] }},
-                  connect: {{ endpoints: [{connect}] }},
-                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+            r#"{{ mode: "peer", scouting: {{ multicast: {{ enabled: false }} }}, {stated} }}"#
         ))
         .expect("a configuration zenoh reads")
-    }
-
-    /// What a call made inside a callback answered, and how long it took.
-    type Called = (Result<String, String>, Duration);
-
-    /// The process's receive runtime for one test of two callbacks at once, until the guard
-    /// drops. Its workers turn the faces of every session of the process, so a callback of another
-    /// such test that waits holds one of them, as on upstream's runtime of the same two workers:
-    /// these tests take the runtime in turn. CONTROL: the runtime has upstream's two workers
-    /// whatever the host's CPUs, so two callbacks run at once on a host of one CPU too, each face
-    /// an owner of its own on the runtime (`team_on_the_receive_runtime`). Turned red by a
-    /// `ZENOH_RUNTIME` that names the receive runtime otherwise, which these tests do not read.
-    fn the_receive_runtime_alone() -> std::sync::MutexGuard<'static, ()> {
-        static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        // A test that failed holding it leaves nothing the next must not read.
-        let alone = RUNTIME
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert_eq!(
-            zenoh_runtime::ZRuntime::RX.metrics().num_workers(),
-            2,
-            "CONTROL: the receive runtime's workers, upstream's default"
-        );
-        alone
-    }
-
-    /// Run `act` inside the callbacks of two peers' puts that a listener reads at once, on the
-    /// threads of its read team, each callback waiting until both are inside or 3 s pass; `act`
-    /// is handed the listener and its subscriber, which a callback may take. Answers what each call
-    /// answered, and how many callbacks were inside at once: one call each where both callbacks
-    /// run at once, and on one reader the first alone where its call ends what the second put
-    /// would reach. A call that does not return within 10 s fails the test and leaves the sessions
-    /// running, as their close would wait for it.
-    fn called_in_two_callbacks_at_once(
-        act: impl Fn(
-                &crate::Session,
-                &std::sync::Mutex<Option<crate::pubsub::Subscriber<()>>>,
-            ) -> Result<String, String>
-            + Send
-            + Sync
-            + 'static,
-    ) -> (crate::Session, Vec<Called>, usize) {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::{mpsc, Arc, Mutex};
-
-        let _alone = the_receive_runtime_alone();
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let peers = [
-            crate::open(peer("", &endpoint))
-                .wait()
-                .expect("the first dialling peer opens"),
-            crate::open(peer("", &endpoint))
-                .wait()
-                .expect("the second dialling peer opens"),
-        ];
-        let (inside, most, warm) = (
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicUsize::new(0)),
-            Arc::new(AtomicUsize::new(0)),
-        );
-        let slot = Arc::new(Mutex::new(None));
-        let (told, heard) = mpsc::channel::<Called>();
-        let told = Mutex::new(told);
-        let (calls, highest, warmed, held) = (
-            Arc::clone(&inside),
-            Arc::clone(&most),
-            Arc::clone(&warm),
-            Arc::clone(&slot),
-        );
-        let session = listener.clone();
-        let subscriber = listener
-            .declare_subscriber("lab/team/call")
-            .callback(move |sample| {
-                if sample.payload().try_to_string().ok().as_deref() == Some("warm") {
-                    warmed.fetch_add(1, Ordering::SeqCst);
-                    return;
-                }
-                let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
-                highest.fetch_max(now, Ordering::SeqCst);
-                let bound = Instant::now() + Duration::from_secs(3);
-                while highest.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                let asked = Instant::now();
-                let answered = act(&session, &held);
-                let _ = told.lock().unwrap().send((answered, asked.elapsed()));
-                calls.fetch_sub(1, Ordering::SeqCst);
-            })
-            .wait()
-            .expect("declares");
-        *slot.lock().unwrap() = Some(subscriber);
-        for peer in &peers {
-            let before = warm.load(Ordering::SeqCst);
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while warm.load(Ordering::SeqCst) == before {
-                assert!(
-                    Instant::now() < deadline,
-                    "a peer's put never reached the listener"
-                );
-                peer.put("lab/team/call", "warm").wait().expect("puts");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-        for peer in &peers {
-            peer.put("lab/team/call", "go").wait().expect("puts");
-        }
-        let mut answers = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while answers.len() < 2 {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match heard.recv_timeout(left) {
-                Ok(answer) => answers.push(answer),
-                // A callback still inside has a call that did not return, which holds the read: the
-                // sessions are left to the process. None inside: a put after the call ended the
-                // subscriber or the session was not handed to it.
-                Err(_) if inside.load(Ordering::SeqCst) > 0 => {
-                    std::mem::forget(peers);
-                    std::mem::forget(listener);
-                    panic!("a call inside a callback did not return within 10 s: {answers:?}");
-                }
-                Err(_) => break,
-            }
-        }
-        drop(peers);
-        (listener, answers, most.load(Ordering::SeqCst))
-    }
-
-    /// Calls made inside callbacks that run on the threads of the read team answer as the same
-    /// calls made inside the one reader's callback do, as upstream's do on its receive workers: a
-    /// blocking receive of a get's replies is refused by name (D4), an undeclaration of the
-    /// callback's own subscriber returns at once, and a close of the session returns and closes
-    /// it. The two callbacks run at once, so the calls are made beside each other on two threads
-    /// of the team; that is asserted last, so the CONTROL, the same test on a build of one reader
-    /// (`engine-coop` without `wz-capi-coop/read-team`), reads each call's answer and fails at
-    /// that line alone. Turned red by a call that waits for the thread it is made on, which then
-    /// does not return.
-    #[test]
-    fn a_get_inside_a_read_teams_callback_is_refused_by_name() {
-        let (_listener, answers, at_once) = called_in_two_callbacks_at_once(|session, _| {
-            let replies = session
-                .get("lab/team/nobody")
-                .timeout(Duration::from_millis(300))
-                .wait()
-                .map_err(|error| error.to_string())?;
-            match replies.recv() {
-                Ok(_) => Ok(String::from("received")),
-                Err(error) => Err(error.to_string()),
-            }
-        });
-        assert_eq!(answers.len(), 2, "both callbacks answered");
-        for (answer, took) in &answers {
-            match answer {
-                Err(refused) => assert!(
-                    refused.contains("inside a callback of the cooperative engine"),
-                    "{refused}"
-                ),
-                Ok(what) => panic!("a blocking receive inside a callback was not refused: {what}"),
-            }
-            assert!(*took < Duration::from_secs(2), "the refusal took {took:?}");
-        }
-        assert_eq!(at_once, 2, "the two calls were made at once");
-    }
-
-    /// See [`a_get_inside_a_read_teams_callback_is_refused_by_name`]: the undeclaration of the
-    /// subscriber whose callback runs, which one of the two callbacks makes, returns at once.
-    #[test]
-    fn an_undeclaration_inside_a_read_teams_callback_returns_at_once() {
-        let (_listener, answers, at_once) = called_in_two_callbacks_at_once(|_, held| {
-            let taken = held.lock().unwrap().take();
-            match taken {
-                Some(subscriber) => subscriber
-                    .undeclare()
-                    .wait()
-                    .map(|()| String::from("undeclared"))
-                    .map_err(|error| error.to_string()),
-                None => Ok(String::from("taken by the other")),
-            }
-        });
-        assert!(!answers.is_empty(), "no callback answered");
-        let undeclared = answers
-            .iter()
-            .filter(|(answer, _)| answer.as_deref() == Ok("undeclared"))
-            .count();
-        assert_eq!(undeclared, 1, "one callback undeclared: {answers:?}");
-        for (answer, took) in &answers {
-            assert!(answer.is_ok(), "{answer:?}");
-            assert!(*took < Duration::from_secs(2), "the call took {took:?}");
-        }
-        assert_eq!(at_once, 2, "the two calls were made at once");
-    }
-
-    /// See [`a_get_inside_a_read_teams_callback_is_refused_by_name`]: the close of the session,
-    /// which both callbacks make, returns, and the session is closed. Turned red by a close from
-    /// inside a callback moved to another thread as any other close is: that thread then joins the
-    /// one the callback waits on, and neither call returns.
-    #[test]
-    fn a_close_inside_a_read_teams_callback_returns_and_closes_the_session() {
-        let (listener, answers, at_once) = called_in_two_callbacks_at_once(|session, _| {
-            session
-                .close()
-                .wait()
-                .map(|()| String::from("closed"))
-                .map_err(|error| error.to_string())
-        });
-        assert!(!answers.is_empty(), "no callback answered");
-        for (answer, took) in &answers {
-            assert_eq!(answer.as_deref(), Ok("closed"));
-            assert!(*took < Duration::from_secs(2), "the close took {took:?}");
-        }
-        assert!(listener.is_closed(), "the session is closed");
-        assert_eq!(at_once, 2, "the two calls were made at once");
-    }
-
-    /// The callbacks of two peers' puts run at once, each on the thread of the session's read team
-    /// that owns its face, as upstream runs each link's receive task on the two workers of its
-    /// receive runtime (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`,
-    /// the task spawned at `io/zenoh-transport/src/unicast/universal/link.rs` @
-    /// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). Each callback waits until two are
-    /// inside or its bound passes. CONTROL: one peer's two puts, read off one face, run one at a
-    /// time, so the count is not the harness's. Turned red by a session read by one thread
-    /// (`engine-coop` without `wz-capi-coop/read-team`): the two peers' callbacks then run in
-    /// turn, the first waiting out its bound.
-    #[test]
-    fn two_peers_callbacks_run_at_once_on_the_read_teams_owners() {
-        use std::collections::HashSet;
-        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-        use std::sync::{Arc, Mutex};
-        use std::thread::ThreadId;
-
-        #[derive(Default)]
-        struct Meeting {
-            inside: AtomicUsize,
-            most: AtomicUsize,
-            heard: AtomicUsize,
-            bound_ms: AtomicU64,
-            threads: Mutex<HashSet<ThreadId>>,
-        }
-
-        impl Meeting {
-            fn begin(&self, bound_ms: u64) {
-                self.most.store(0, Ordering::SeqCst);
-                self.heard.store(0, Ordering::SeqCst);
-                self.bound_ms.store(bound_ms, Ordering::SeqCst);
-                self.threads.lock().unwrap().clear();
-            }
-
-            fn until_heard(&self, what: &str, puts: usize) {
-                let deadline = Instant::now() + Duration::from_secs(15);
-                while self.heard.load(Ordering::SeqCst) < puts {
-                    assert!(Instant::now() < deadline, "{what}: not every put heard");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-        }
-
-        let _alone = the_receive_runtime_alone();
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let peers = [
-            crate::open(peer("", &endpoint))
-                .wait()
-                .expect("the first dialling peer opens"),
-            crate::open(peer("", &endpoint))
-                .wait()
-                .expect("the second dialling peer opens"),
-        ];
-        let warm = Arc::new(AtomicUsize::new(0));
-        let warmed = Arc::clone(&warm);
-        let _warm = listener
-            .declare_subscriber("lab/team/warm")
-            .callback(move |_| {
-                warmed.fetch_add(1, Ordering::SeqCst);
-            })
-            .wait()
-            .expect("declares");
-        let meeting = Arc::new(Meeting::default());
-        let met = Arc::clone(&meeting);
-        let _meet = listener
-            .declare_subscriber("lab/team/meet")
-            .callback(move |_| {
-                let now = met.inside.fetch_add(1, Ordering::SeqCst) + 1;
-                met.most.fetch_max(now, Ordering::SeqCst);
-                met.threads
-                    .lock()
-                    .unwrap()
-                    .insert(std::thread::current().id());
-                let bound =
-                    Instant::now() + Duration::from_millis(met.bound_ms.load(Ordering::SeqCst));
-                while met.most.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                met.inside.fetch_sub(1, Ordering::SeqCst);
-                met.heard.fetch_add(1, Ordering::SeqCst);
-            })
-            .wait()
-            .expect("declares");
-        // Each peer's puts reach the listener once it has heard the subscriptions.
-        for peer in &peers {
-            let before = warm.load(Ordering::SeqCst);
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while warm.load(Ordering::SeqCst) == before {
-                assert!(
-                    Instant::now() < deadline,
-                    "a peer's put never reached the listener"
-                );
-                peer.put("lab/team/warm", "warm").wait().expect("puts");
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-
-        meeting.begin(1_000);
-        peers[0].put("lab/team/meet", "a").wait().expect("puts");
-        peers[0].put("lab/team/meet", "b").wait().expect("puts");
-        meeting.until_heard("CONTROL", 2);
-        assert_eq!(
-            meeting.most.load(Ordering::SeqCst),
-            1,
-            "CONTROL: one face's callbacks ran one at a time"
-        );
-
-        meeting.begin(5_000);
-        let asked = Instant::now();
-        peers[0].put("lab/team/meet", "a").wait().expect("puts");
-        peers[1].put("lab/team/meet", "b").wait().expect("puts");
-        meeting.until_heard("two peers", 2);
-        let took = asked.elapsed();
-        assert_eq!(
-            meeting.most.load(Ordering::SeqCst),
-            2,
-            "two peers' callbacks ran at once (in {took:?})"
-        );
-        assert_eq!(
-            meeting.threads.lock().unwrap().len(),
-            2,
-            "each on a thread of its own"
-        );
     }
 
     /// The open's own statement of a policy wins over the document's `zext` member, the profile it
@@ -2118,13 +1785,9 @@ mod tests {
             .iter()
             .find(|value| *value != default && entry.domain().contains(value))
             .expect("a hosted build allows a second value of `subscriber-overload`");
-        let mut config = Config::from_json5(&format!(
-            r#"{{ mode: "peer",
-                  listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
-                  scouting: {{ multicast: {{ enabled: false }} }},
-                  zext: {{ policies: {{ "subscriber-overload": "{other}" }} }} }}"#
-        ))
-        .expect("the member is held beside zenoh's configuration");
+        let mut config = alone(&format!(
+            r#"zext: {{ policies: {{ "subscriber-overload": "{other}" }} }}"#
+        ));
         config
             .state_policy("subscriber-overload", default)
             .expect("the build's own value");
@@ -2166,19 +1829,13 @@ mod tests {
     #[cfg(feature = "plugins")]
     #[test]
     fn a_document_that_configures_a_plugin_opens_on_this_engine() {
-        let mut refused = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
-        refused
-            .insert_json5("transport/link/tx/threads", "2")
-            .expect("a key zenoh reads");
+        let refused = alone("transport: { link: { tx: { threads: 2 } } }");
         assert!(crate::open(refused).wait().is_err(), "CONTROL");
-        let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
-        config
-            .insert_json5(
-                "plugins/storage_manager",
-                r#"{ storages: { demo: { key_expr: "demo/**", volume: "memory" } } }"#,
-            )
-            .expect("a plugin's member zenoh reads");
-        let opened = crate::open(config)
+        let configured = alone(
+            r#"plugins: { storage_manager: {
+                   storages: { demo: { key_expr: "demo/**", volume: "memory" } } } }"#,
+        );
+        let opened = crate::open(configured)
             .wait()
             .expect("a document that configures a plugin opens");
         let member = opened
@@ -2193,76 +1850,23 @@ mod tests {
     /// `CoopBuild`'s `interest_timeout` left unstated, whose key the open then refuses.
     #[test]
     fn a_document_that_states_an_interests_wait_opens() {
-        for stated in [None, Some("5000")] {
-            let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
-            if let Some(value) = stated {
-                config
-                    .insert_json5("routing/interests/timeout", value)
-                    .expect("a key zenoh reads");
-            }
-            if let Err(refused) = crate::open(config).wait() {
-                panic!("{stated:?}: {refused}");
+        for stated in ["", "routing: { interests: { timeout: 5000 } }"] {
+            if let Err(refused) = crate::open(alone(stated)).wait() {
+                panic!("{stated}: {refused}");
             }
         }
     }
 
-    /// Two sessions whose endpoints state connection keys in their `#` config, which the open
-    /// reads, open over them and see each other, as the same pair without the config does (the
-    /// CONTROL, `two_sessions_of_the_engine_open_and_see_each_other`); an endpoint key upstream's
-    /// link acts on and this engine's links do not refuses the open by its name. Turned red by a
-    /// key the open reads handed to the engine, whose reader refuses the endpoint, or a key the
-    /// links would drop let through.
+    /// A document that states a key this engine does not act on is refused by the key, where the same
+    /// peer without it opens (`a_peer_with_nothing_to_open_starts_alone`). Turned red by an open that
+    /// reads a key and leaves it undone (`refuse_unmapped` handed another engine's carriage, or
+    /// `resolve` leaving the key out of `ignored`).
     #[test]
-    fn an_endpoints_connection_keys_open_and_a_key_its_links_drop_refuses_the_open() {
-        let port = free_port();
-        let listener = crate::open(peer(
-            &format!(r#""tcp/127.0.0.1:{port}#retry_period_init_ms=250""#),
-            "",
-        ))
-        .wait()
-        .expect("a listener whose endpoint states connection keys opens");
-        let dialler = crate::open(peer(
-            "",
-            &format!(r#""tcp/127.0.0.1:{port}#retry_period_max_ms=4000""#),
-        ))
-        .wait()
-        .expect("a dial whose endpoint states connection keys opens");
-        assert_eq!(peers_of(&dialler).len(), 1, "the dial reaches the listener");
-        drop(dialler);
-        drop(listener);
-        let refused = crate::open(peer(
-            &format!(r#""tcp/127.0.0.1:{}#iface=lo""#, free_port()),
-            "",
-        ))
-        .wait()
-        .expect_err("a key the links drop refuses the open");
-        assert!(refused.to_string().contains("iface"), "{refused}");
-    }
-
-    /// A document that states a key this engine does not act on is refused by the key, where the
-    /// same peer without it opens (the CONTROL); a `tcp/` link's socket buffers, which the engine
-    /// gives the sockets of its dials and its listeners, open as the peer without them does. Turned
-    /// red by an open that reads a key and leaves it undone (`refuse_unmapped` handed another
-    /// engine's carriage, or `resolve` leaving the key out of `ignored`), or by the engine refusing
-    /// the buffers it gives.
-    #[test]
-    fn a_key_the_engine_does_not_act_on_refuses_the_open_and_a_socket_buffer_opens() {
-        let opened = crate::open(peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), ""))
-            .wait()
-            .expect("CONTROL: the peer opens");
-        drop(opened);
-        let mut buffered = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
-        buffered
-            .insert_json5("transport/link/tcp/so_rcvbuf", "65536")
-            .expect("a key zenoh reads");
-        let opened = crate::open(buffered)
-            .wait()
-            .expect("a socket buffer the engine gives opens");
-        drop(opened);
+    fn a_key_the_engine_does_not_act_on_refuses_the_open() {
         // A key upstream acts on and no engine of wz does (`UNHONOURED_UPSTREAM_CONFIG_KEYS`), stated
         // away from its default.
         const NOT_ACTED_ON: &str = "transport/link/tx/threads";
-        let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
+        let mut config = alone("");
         config
             .insert_json5(NOT_ACTED_ON, "2")
             .expect("a key zenoh reads");
@@ -2270,113 +1874,6 @@ mod tests {
             .wait()
             .expect_err("a key the engine does not act on refuses the open");
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
-    }
-
-    /// A listener's socket is given the buffers the document states for `tcp/` links, and an
-    /// endpoint's own `#config` is laid over them key by key, each read back from the kernel
-    /// against a socket set to the same size directly; a peer that states none keeps the kernel's
-    /// own (the CONTROL). Turned red by the host's dial made without the plan's layer
-    /// (`TcpDial::DEFAULT` in `host::links`), or by the layer laid over the endpoint.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {
-        use wz_host_test_support::socket_buffers::{asked, of_listener};
-
-        let listened = |endpoint: &str, document: &[(&str, &str)]| {
-            let port = free_port();
-            let mut config = peer(&format!(r#""tcp/127.0.0.1:{port}{endpoint}""#), "");
-            for (key, value) in document {
-                config.insert_json5(key, value).expect("a key zenoh reads");
-            }
-            let session = crate::open(config).wait().expect("the peer opens");
-            let buffers = of_listener(port);
-            drop(session);
-            buffers
-        };
-        let stated = asked(8192, 16384);
-        assert_ne!(
-            listened("", &[]).receive,
-            stated.receive,
-            "CONTROL: the kernel's own buffer differs"
-        );
-        const DOCUMENT: &[(&str, &str)] = &[
-            ("transport/link/tcp/so_sndbuf", "8192"),
-            ("transport/link/tcp/so_rcvbuf", "16384"),
-        ];
-        assert_eq!(listened("", DOCUMENT), stated);
-        assert_eq!(
-            listened("#so_rcvbuf=32768", DOCUMENT),
-            asked(8192, 32768),
-            "the endpoint's own over the document's"
-        );
-    }
-
-    /// The ids `session` sees as peers, once it sees one or after five seconds.
-    fn peers_of(session: &crate::Session) -> Vec<String> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let peers: Vec<String> = session
-                .info()
-                .peers_zid()
-                .wait()
-                .map(|zid| zid.to_string())
-                .collect();
-            if !peers.is_empty() || Instant::now() > deadline {
-                return peers;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// On a POSIX host a session is read by a task of the receive runtime, as upstream's receive
-    /// tasks run there, and by no thread of the engine's: a subscriber's callback runs on a thread
-    /// of that runtime, and a close returns once that task has ended the read. Turned red by an
-    /// open that starts the engine's read task (`start_turns`), whose thread is not the runtime's,
-    /// or a close that waits for a read no task ends.
-    #[cfg(unix)]
-    #[test]
-    fn a_session_is_read_by_a_task_of_the_receive_runtime() {
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let dialler = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        let key = "lab/coop/driven";
-        let (sender, threads) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _subscriber = listener
-            .declare_subscriber(key)
-            .callback(move |_sample: crate::sample::Sample| {
-                let name = std::thread::current().name().map(str::to_owned);
-                let _ = sender.lock().unwrap().send(name);
-            })
-            .wait()
-            .expect("declares");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut heard = None;
-        while heard.is_none() && Instant::now() < deadline {
-            dialler.put(key, "x").wait().expect("puts");
-            heard = threads.recv_timeout(Duration::from_millis(100)).ok();
-        }
-        let name = heard
-            .expect("the put was heard")
-            .expect("the receive runtime names its threads");
-        assert!(name.starts_with("rx-"), "the callback ran on {name}");
-        dialler.close().wait().expect("closes");
-        listener.close().wait().expect("closes");
-        assert!(dialler.is_closed() && listener.is_closed());
-    }
-
-    /// A router that looks for nobody, listening on `listen`, whose open is held for `delay_ms`.
-    fn router(listen: &str, delay_ms: u32) -> Config {
-        Config::from_json5(&format!(
-            r#"{{ mode: "router",
-                  listen: {{ endpoints: [{listen}] }},
-                  scouting: {{ delay: {delay_ms}, multicast: {{ enabled: false }} }} }}"#
-        ))
-        .expect("a configuration zenoh reads")
     }
 
     /// CONTROL: the refusal of the role stands where the engine's build carries no node, by its
@@ -2403,12 +1900,12 @@ mod tests {
     #[cfg(feature = "transport_udp")]
     #[test]
     fn a_router_that_joins_two_multicast_groups_is_refused_by_name() {
-        let groups = format!(
-            r#""udp/224.0.0.225:{}", "udp/224.0.0.226:{}""#,
-            free_port(),
-            free_port()
-        );
-        let Err(refused) = crate::open(router(&groups, 0)).wait() else {
+        let router = Config::from_json5(
+            r#"{ mode: "router", scouting: { multicast: { enabled: false } },
+                 listen: { endpoints: ["udp/224.0.0.225:7447", "udp/224.0.0.226:7447"] } }"#,
+        )
+        .expect("a configuration zenoh reads");
+        let Err(refused) = crate::open(router).wait() else {
             panic!("a router that joins two groups opened");
         };
         assert!(
@@ -2417,27 +1914,6 @@ mod tests {
                 .contains("more than one multicast group"),
             "{refused}"
         );
-    }
-
-    /// A router's open is held for its `scouting/delay` in full though it looks for nobody, and
-    /// one whose delay is zero is not. Turned red by a router's open that returns before its
-    /// delay; the second half is the control, an open that is slow for another reason.
-    #[test]
-    fn a_routers_open_is_held_for_its_scouting_delay() {
-        const DELAY: Duration = Duration::from_millis(1_000);
-        let opened_in = |delay_ms: u32| {
-            let began = Instant::now();
-            let session = crate::open(router(r#""tcp/127.0.0.1:0""#, delay_ms))
-                .wait()
-                .expect("the router opens");
-            let took = began.elapsed();
-            session.close().wait().expect("closes");
-            took
-        };
-        let held = opened_in(1_000);
-        assert!(held >= DELAY, "held {held:?}");
-        let unheld = opened_in(0);
-        assert!(unheld < DELAY, "an open with no delay took {unheld:?}");
     }
 
     /// A document no engine opens is refused in upstream's words before the role this engine
@@ -2461,36 +1937,17 @@ mod tests {
         );
     }
 
-    /// A peer whose one listener's port is taken is refused in the words the tokio engine's
-    /// session says it in, which name the listener as upstream's link does
-    /// (`open_document::listener_failure`); the engine's refusal names its row. Turned red by an
-    /// open that reports the engine's refusal as it is.
-    #[test]
-    fn a_listener_on_a_taken_port_is_refused_in_upstreams_words() {
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-        let port = taken.local_addr().expect("its address").port();
-        let Err(refused) = crate::open(peer(&format!(r#""tcp/127.0.0.1:{port}""#), "")).wait()
-        else {
-            panic!("a peer on a taken port is refused");
-        };
-        let words = format!(
-            "Can not create a new TCP listener bound to 127.0.0.1:{port}: the address cannot be \
-             bound"
-        );
-        assert!(refused.to_string().contains(&words), "{refused}");
-    }
-
     /// A peer that neither listens nor dials opens alone, as zenoh's peer starts with nothing to
     /// open, under the policy zenoh's preset turns on (`listen-in-background`); a client with
     /// nothing to dial and no scouting is still refused in upstream's words. Turned red by a build
     /// of this engine without that policy's capability, which refuses the peer.
     #[test]
     fn a_peer_with_nothing_to_open_starts_alone() {
-        let alone = crate::open(peer("", ""))
+        let opened = crate::open(alone(""))
             .wait()
             .expect("a peer with nothing to open opens");
-        assert_eq!(alone.info().peers_zid().wait().count(), 0);
-        let mut client = peer("", "");
+        assert_eq!(opened.info().peers_zid().wait().count(), 0);
+        let mut client = alone("");
         client
             .insert_json5("mode", r#""client""#)
             .expect("a key zenoh reads");
@@ -2505,6 +1962,11 @@ mod tests {
         );
     }
 
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     /// What a subscriber's callback is handed, as `key kind payload`, and the receiver it is sent
     /// to.
     fn heard() -> (
@@ -2606,505 +2068,11 @@ mod tests {
         assert!(found_none.starts_with("timeout"), "{found_none}");
     }
 
-    /// A port named 0 is reported by the port the stack chose, where a peer then dials the
-    /// session, and the peer is listed among the session's transports. Turned red by an engine
-    /// that reports no locator (the provided empty answer), a locator still naming port 0, or
-    /// transports listed as none while a peer is up.
-    #[cfg(feature = "unstable")]
-    #[test]
-    fn a_port_named_0_is_reported_as_bound_and_dialled_there() {
-        let listener = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let locators: Vec<String> = listener
-            .info()
-            .locators()
-            .wait()
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        let [bound] = locators.as_slice() else {
-            panic!("one port, one locator: {locators:?}");
-        };
-        assert!(
-            bound.starts_with("tcp/127.0.0.1:") && !bound.ends_with(":0"),
-            "{bound}"
-        );
-        let dialler = crate::open(peer("", &format!(r#""{bound}""#)))
-            .wait()
-            .expect("the peer dials the reported locator");
-        assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
-        let zids: Vec<String> = listener
-            .info()
-            .transports()
-            .wait()
-            .map(|transport| transport.zid().to_string())
-            .collect();
-        assert_eq!(zids, vec![dialler.zid().to_string()]);
-    }
-
-    /// A face that comes up is told to a watch of the session's transports as a put of its peer's
-    /// zid, and its going down as a delete. Turned red by a watch the engine refuses, or one told
-    /// nothing as the peer dials and closes.
-    #[cfg(feature = "unstable")]
-    #[test]
-    fn a_face_that_comes_and_goes_is_told_to_a_transport_events_listener() {
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let (sender, events) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _watch = listener
-            .info()
-            .transport_events_listener()
-            .history(false)
-            .callback(move |event| {
-                let _ = sender.lock().unwrap().send(format!(
-                    "{} {:?}",
-                    event.transport().zid(),
-                    event.kind()
-                ));
-            })
-            .wait()
-            .expect("a watch of the transports is declared");
-        let dialler = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        let zid = dialler.zid().to_string();
-        let next = || events.recv_timeout(Duration::from_secs(5)).ok();
-        assert_eq!(next(), Some(format!("{zid} Put")));
-        dialler.close().wait().expect("closes");
-        assert_eq!(next(), Some(format!("{zid} Delete")));
-    }
-
-    /// Put `payload` on `key` from `from` until `received` hears something or five seconds pass:
-    /// a subscription reaches the other session over the link a little after it is declared, and
-    /// a put before then has nobody to go to.
-    fn put_until_heard(
-        from: &crate::Session,
-        key: &str,
-        payload: &str,
-        received: &std::sync::mpsc::Receiver<String>,
-    ) -> Option<String> {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            from.put(key, payload).wait().expect("puts");
-            if let Ok(heard) = received.recv_timeout(Duration::from_millis(100)) {
-                return Some(heard);
-            }
-        }
-        None
-    }
-
-    /// A queryable of `session` on `key` that answers each query with `answer`, on the query's key.
-    fn answering(
-        session: &crate::Session,
-        key: &str,
-        answer: &'static str,
-    ) -> crate::query::Queryable<()> {
-        session
-            .declare_queryable(key)
-            .callback(move |query| {
-                let key = query.key_expr().clone();
-                query.reply(key, answer).wait().expect("replies");
-            })
-            .wait()
-            .expect("declares")
-    }
-
-    /// The payloads of the replies a get of `key` from `from` is handed, once its replies end.
-    fn answers(from: &crate::Session, key: &str) -> Vec<String> {
-        from.get(key)
-            .timeout(Duration::from_secs(2))
-            .wait()
-            .expect("asks")
-            .iter()
-            .map(|reply| {
-                let sample = reply.result().expect("a sample");
-                String::from_utf8_lossy(&sample.payload().to_bytes()).into_owned()
-            })
-            .collect()
-    }
-
-    /// A peer that listens on `listen` and whose document enables the runtime admin space under
-    /// the permissions `read` and `write`.
-    #[cfg(feature = "plugins")]
-    fn admin_peer(listen: &str, read: bool, write: bool) -> crate::Session {
-        crate::open(
-            Config::from_json5(&format!(
-                r#"{{ mode: "peer",
-                      listen: {{ endpoints: [{listen}] }},
-                      scouting: {{ multicast: {{ enabled: false }} }},
-                      adminspace: {{ enabled: true,
-                                     permissions: {{ read: {read}, write: {write} }} }} }}"#
-            ))
-            .expect("a configuration zenoh reads"),
-        )
-        .wait()
-        .expect("a peer whose document enables the admin space opens")
-    }
-
-    /// A plugin started on a peer whose document enables the runtime admin space is put each write
-    /// under `config/plugins/<name>` before it lands, with the path below the plugin and the
-    /// document the write makes, and a write it refuses does not land; a plugin of another name is
-    /// not asked (the control). Turned red by an admin space that does not hang the check on the
-    /// node's configuration, by a refused write that lands, or by a check put to another plugin.
-    #[cfg(feature = "plugins")]
-    #[test]
-    fn a_started_plugin_is_put_each_write_of_its_configuration_through_the_admin_space() {
-        use std::sync::{Arc, Mutex};
-
-        use zenoh_util::ffi::JsonKeyValueMap;
-
-        type Asked = Arc<Mutex<Vec<(String, String)>>>;
-        struct Volumes(Asked);
-        impl crate::internal::plugins::RunningPluginTrait for Volumes {
-            fn plugin_version(&self) -> &'static str {
-                "0.0.1"
-            }
-
-            fn plugin_long_version(&self) -> &'static str {
-                "v0.0.1"
-            }
-
-            fn config_checker(
-                &self,
-                path: &str,
-                _current: &JsonKeyValueMap,
-                new: &JsonKeyValueMap,
-            ) -> zenoh_result::ZResult<Option<JsonKeyValueMap>> {
-                let new: serde_json::Map<String, serde_json::Value> = new.into();
-                let volume = new
-                    .get("volume")
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                self.0
-                    .lock()
-                    .unwrap()
-                    .push((path.to_owned(), volume.clone()));
-                if volume == r#""refused""# {
-                    zenoh_result::bail!("no such volume");
-                }
-                Ok(None)
-            }
-        }
-        let asked_at_least = |asked: &Asked, count: usize| {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while asked.lock().unwrap().len() < count && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            asked.lock().unwrap().len() >= count
-        };
-
-        let session = admin_peer("\"tcp/127.0.0.1:0\"", true, true);
-        let zid = session.zid();
-        let (asked, other): (Asked, Asked) = Default::default();
-        session.start_plugin("volumes", Box::new(Volumes(asked.clone())));
-        session.start_plugin("other", Box::new(Volumes(other.clone())));
-        let held = || {
-            session
-                .0
-                .config
-                .lock()
-                .get_json("plugins/volumes/volume")
-                .ok()
-        };
-
-        session
-            .put(
-                format!("@/{zid}/peer/config/plugins/volumes/volume"),
-                r#""mem""#,
-            )
-            .wait()
-            .expect("puts");
-        assert!(asked_at_least(&asked, 1), "the plugin is asked");
-        assert_eq!(held().as_deref(), Some(r#""mem""#));
-        session
-            .put(
-                format!("@/{zid}/peer/config/plugins/volumes/volume"),
-                r#""refused""#,
-            )
-            .wait()
-            .expect("puts");
-        assert!(asked_at_least(&asked, 2), "the plugin is asked again");
-        assert_eq!(
-            held().as_deref(),
-            Some(r#""mem""#),
-            "a refused write does not land"
-        );
-        assert_eq!(
-            *asked.lock().unwrap(),
-            [
-                ("volume".to_owned(), r#""mem""#.to_owned()),
-                ("volume".to_owned(), r#""refused""#.to_owned()),
-            ]
-        );
-        assert!(other.lock().unwrap().is_empty());
-    }
-
-    /// The message of a panic the closure `step` ends with, or `None` when it returns.
-    fn panicked<R>(step: impl FnOnce() -> R) -> Option<String> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(step))
-            .err()
-            .map(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default())
-    }
-
-    /// A wait for a get's replies inside a callback of the engine, which would wait for the thread
-    /// that runs the callback, is refused by name: a receive with its error, and a step of an
-    /// iteration, which cannot return one, with a panic that says it; the same get received on
-    /// another thread is answered. Turned red by a callback the engine runs outside the guard, or
-    /// a receive or a step that does not ask it, which waits until the deadline below.
-    #[test]
-    fn a_blocking_wait_inside_a_callback_is_refused_by_name() {
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let dialler = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        let _queryable = answering(&listener, "lab/d4/ask", "answer");
-        assert_eq!(
-            answers(&listener, "lab/d4/ask"),
-            ["answer"],
-            "the get outside a callback"
-        );
-        let (told, heard) = std::sync::mpsc::channel();
-        let told = std::sync::Mutex::new(told);
-        let asking = listener.clone();
-        let subscriber = listener
-            .declare_subscriber("lab/d4/put")
-            .callback(move |_| {
-                let ask = || asking.get("lab/d4/ask").wait().expect("asks");
-                let received = ask().recv().err().map(|error| error.to_string());
-                let replies = ask();
-                let iterated = panicked(|| replies.iter().count());
-                let owned = panicked(|| ask().into_iter().count());
-                let _ = told.lock().unwrap().send([received, iterated, owned]);
-            })
-            .wait()
-            .expect("declares");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut refusals = None;
-        while refusals.is_none() && Instant::now() < deadline {
-            dialler.put("lab/d4/put", "go").wait().expect("puts");
-            refusals = heard.recv_timeout(Duration::from_millis(100)).ok();
-        }
-        let Some(refusals) = refusals else {
-            panic!("the callback that waits returned no verdict before the deadline");
-        };
-        for (wait, refused) in ["a receive", "an iteration", "an owned iteration"]
-            .into_iter()
-            .zip(refusals)
-        {
-            let Some(refused) = refused else {
-                panic!("{wait} inside the callback was not refused");
-            };
-            assert!(
-                refused.contains("inside a callback of the cooperative engine"),
-                "{wait}: {refused}"
-            );
-        }
-        subscriber.undeclare().wait().expect("undeclares");
-    }
-
-    /// A get asked while the session's one read is inside a callback that waits ends at its
-    /// deadline with zenoh's timeout reply, as upstream times a query out apart from its receive
-    /// (`zenoh/src/api/session.rs` @ `.spawn_with_rt(zenoh_runtime::ZRuntime::Net, {`): the turns
-    /// of the keep-alives beside the read end it. The peer holds every query it is asked, so only
-    /// the deadline ends a get. The CONTROL is the same get with the read free, which ends the same
-    /// way. Turned red by a deadline only the read sweeps: the get stays open until the callback
-    /// returns.
-    #[test]
-    fn a_get_ends_at_its_deadline_while_the_read_waits_in_a_callback() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{mpsc, Arc, Mutex};
-
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let asker = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let holder = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        let held = Arc::new(Mutex::new(Vec::new()));
-        let keep = Arc::clone(&held);
-        let _queryable = holder
-            .declare_queryable("lab/held/**")
-            .callback(move |query| keep.lock().unwrap().push(query))
-            .wait()
-            .expect("declares");
-        let ends_timed_out = |what: &str| {
-            let replies = asker
-                .get("lab/held/a")
-                .timeout(Duration::from_millis(300))
-                .wait()
-                .expect("asks");
-            let asked = Instant::now();
-            let reply = match replies.recv_timeout(Duration::from_secs(5)) {
-                Ok(Some(reply)) => reply,
-                Ok(None) => panic!("{what}: no reply within 5 s"),
-                Err(_) => panic!("{what}: the get ended with no reply"),
-            };
-            let took = asked.elapsed();
-            match reply.result() {
-                Ok(_) => panic!("{what}: a sample, where the peer answers nothing"),
-                Err(error) => assert_eq!(
-                    error.payload().try_to_string().ok().as_deref(),
-                    Some("Timeout"),
-                    "{what}"
-                ),
-            }
-            assert!(
-                took < Duration::from_secs(3),
-                "{what}: ended after {took:?}"
-            );
-        };
-        // The peer's queryable is heard once a get reaches it and it holds the query.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while held.lock().unwrap().is_empty() {
-            assert!(Instant::now() < deadline, "no get reached the peer");
-            let _ = asker
-                .get("lab/held/a")
-                .timeout(Duration::from_millis(100))
-                .wait()
-                .expect("asks");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        ends_timed_out("CONTROL, the read free");
-
-        let (entered_tx, entered) = mpsc::channel();
-        let entered_tx = Mutex::new(entered_tx);
-        let (release, released) = mpsc::channel::<()>();
-        let released = Mutex::new(released);
-        let first = AtomicBool::new(true);
-        let _waits = asker
-            .declare_subscriber("lab/wait")
-            .callback(move |_| {
-                if first.swap(false, Ordering::AcqRel) {
-                    let _ = entered_tx.lock().unwrap().send(());
-                    let _ = released
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(20));
-                }
-            })
-            .wait()
-            .expect("declares");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            holder.put("lab/wait", "go").wait().expect("puts");
-            if entered.recv_timeout(Duration::from_millis(100)).is_ok() {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the read never entered the callback"
-            );
-        }
-        ends_timed_out("the read waiting in a callback");
-        release.send(()).expect("the callback waits");
-        held.lock().unwrap().clear();
-    }
-
-    /// An undeclaration from another thread returns while its subscriber's callback is blocked on
-    /// the read, and waits for that callback only where it is asked to, as upstream's does
-    /// (`zenoh/src/api/subscriber.rs` @ `if self.wait_callbacks {`, which is `false` unless
-    /// `wait_callbacks` is called). The CONTROL undeclares a subscriber whose callback is blocked
-    /// the same way with `wait_callbacks`, which returns only once the callback is released: the
-    /// callback was blocked. Turned red by an undeclaration that joins the row's call
-    /// (`SessionApi::undeclare_entity` in place of `undeclare_entity_detached`).
-    #[test]
-    fn an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_callbacks() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{mpsc, Mutex};
-
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let putter = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        // A subscriber on `key` whose first callback blocks the read until `release` is sent or
-        // 20 s pass, entered once the put reached it.
-        let blocked = |key: &'static str| {
-            let (entered_tx, entered) = mpsc::channel();
-            let entered_tx = Mutex::new(entered_tx);
-            let (release, released) = mpsc::channel::<()>();
-            let released = Mutex::new(released);
-            let first = AtomicBool::new(true);
-            let subscriber = listener
-                .declare_subscriber(key)
-                .callback(move |_| {
-                    if first.swap(false, Ordering::AcqRel) {
-                        let _ = entered_tx.lock().unwrap().send(());
-                        let _ = released
-                            .lock()
-                            .unwrap()
-                            .recv_timeout(Duration::from_secs(20));
-                    }
-                })
-                .wait()
-                .expect("declares");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                putter.put(key, "go").wait().expect("puts");
-                if entered.recv_timeout(Duration::from_millis(100)).is_ok() {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the read never entered the callback of {key}"
-                );
-            }
-            (subscriber, release)
-        };
-
-        #[cfg(any(feature = "internal", feature = "unstable"))]
-        {
-            let (subscriber, release) = blocked("lab/undeclare/waits");
-            let (done_tx, done) = mpsc::channel();
-            let undeclaring = std::thread::spawn(move || {
-                let undeclared = subscriber.undeclare().wait_callbacks().wait();
-                let _ = done_tx.send(());
-                undeclared
-            });
-            assert!(
-                done.recv_timeout(Duration::from_millis(500)).is_err(),
-                "CONTROL: an undeclaration that waits for callbacks returned beside a blocked one"
-            );
-            release.send(()).expect("the callback waits");
-            assert!(
-                done.recv_timeout(Duration::from_secs(5)).is_ok(),
-                "CONTROL: the undeclaration did not return once the callback was released"
-            );
-            undeclaring
-                .join()
-                .expect("the undeclaring thread ends")
-                .expect("CONTROL: undeclares");
-        }
-
-        let (subscriber, release) = blocked("lab/undeclare/returns");
-        let asked = Instant::now();
-        subscriber.undeclare().wait().expect("undeclares");
-        let took = asked.elapsed();
-        // A callback that waited out its own bound has ended already, and holds no receiver.
-        let _ = release.send(());
-        assert!(
-            took < Duration::from_secs(2),
-            "an undeclaration beside a blocked callback took {took:?}"
-        );
-    }
-
-    /// The answer to a call that stated what the policy `policy` governs: taken when the build's
-    /// policy is on, and refused in the policy's own words when it is off.
     #[cfg(any(
-        feature = "link-restriction",
         feature = "admission-retry",
-        feature = "targeted-query",
-        feature = "atomic-publish"
+        feature = "atomic-publish",
+        feature = "link-restriction",
+        feature = "targeted-query"
     ))]
     fn assert_policy_decides<T>(
         on: bool,
@@ -3137,10 +2105,7 @@ mod tests {
         let decides = |what: &str, result: zenoh_result::ZResult<()>| {
             assert_policy_decides(on, "entity-link-restriction", what, result)
         };
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let session = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("a peer opens alone");
+        let session = crate::open(alone("")).wait().expect("a peer opens alone");
         let links = crate::sample::LinkRestriction::only([1, 3]).expect("two slots");
         decides(
             "subscriber",
@@ -3186,10 +2151,7 @@ mod tests {
         let decides = |what: &str, result: zenoh_result::ZResult<()>| {
             assert_policy_decides(on, "publisher-admission-retry", what, result)
         };
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let session = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("a peer opens alone");
+        let session = crate::open(alone("")).wait().expect("a peer opens alone");
         let retry = crate::sample::AdmissionRetry::new(2, 5_000).expect("a retry");
         decides(
             "put",
@@ -3213,10 +2175,7 @@ mod tests {
         let decides = |what: &str, result: zenoh_result::ZResult<()>| {
             assert_policy_decides(on, "multi-route-atomic-tx", what, result)
         };
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let session = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("a peer opens alone");
+        let session = crate::open(alone("")).wait().expect("a peer opens alone");
         decides(
             "put",
             session.put("lab/atomic", "v").all_links_or_none().wait(),
@@ -3236,10 +2195,7 @@ mod tests {
     #[test]
     fn a_named_node_is_decided_by_the_policy_on_the_engine() {
         let on = wz_session_core::policy::SessionPolicy::from_build().targeted_query();
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let session = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("a peer opens alone");
+        let session = crate::open(alone("")).wait().expect("a peer opens alone");
         let zid: zenoh_config::wrappers::ZenohId = "c7d1a1".parse().expect("an id");
         assert_policy_decides(
             on,
@@ -3253,457 +2209,15 @@ mod tests {
         );
     }
 
-    /// A session's own put reaches its own subscriber, as upstream's does, and one that takes
-    /// samples from other sessions only is not handed it.
-    #[test]
-    fn a_sessions_own_put_reaches_its_own_subscriber_as_its_origin_allows() {
-        let session = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
-            .wait()
-            .expect("a peer opens alone");
-        let (callback, received) = heard();
-        let _subscriber = session
-            .declare_subscriber("lab/self")
-            .callback(callback)
-            .wait()
-            .expect("declares");
-        let (remote_only, remote_received) = heard();
-        let _remote = session
-            .declare_subscriber("lab/self")
-            .allowed_origin(crate::sample::Locality::Remote)
-            .callback(remote_only)
-            .wait()
-            .expect("declares");
-        let (marker_callback, marker_received) = heard();
-        let _marker = session
-            .declare_subscriber("lab/marker")
-            .callback(marker_callback)
-            .wait()
-            .expect("declares");
-        session.put("lab/self", "mine").wait().expect("puts");
-        // The session's own puts are delivered in the order they were put, so once the one after
-        // it is delivered, every subscriber has been offered this one.
-        session.put("lab/marker", "after").wait().expect("puts");
-        assert_eq!(
-            marker_received
-                .recv_timeout(Duration::from_secs(2))
-                .as_deref(),
-            Ok("lab/marker Put after")
-        );
-        assert_eq!(received.try_recv().as_deref(), Ok("lab/self Put mine"));
-        assert_eq!(
-            remote_received.try_recv().ok(),
-            None,
-            "a subscriber of remote samples was handed the session's own"
-        );
-    }
-
-    /// Shared memory between two sessions of the engine, in a build with it and with the provider
-    /// of a session (`unstable`).
-    #[cfg(all(feature = "shared-memory", feature = "unstable"))]
-    mod shared_memory {
-        use std::sync::{mpsc, Arc, Mutex};
-        use std::time::{Duration, Instant};
-
-        use zenoh_core::Wait;
-        use zenoh_shm::api::provider::shm_provider::ShmProviderBuilder;
-
-        use super::{free_port, peers_of};
-        use crate::api::{bytes::ZBytes, config::Config};
-        use crate::net::runtime::ShmProviderState;
-
-        /// A payload as a receiver tells it: its bytes, and whether it is shared memory.
-        type Told = (Vec<u8>, bool);
-
-        fn seen(payload: &ZBytes) -> Told {
-            (payload.to_bytes().into_owned(), payload.as_shm().is_some())
-        }
-
-        /// A peer that looks for nobody, listening on `listen` and dialling `connect`, whose
-        /// shared memory is `enabled` and copies a large message as `optimization`, the members of
-        /// `transport/shared_memory/transport_optimization`, say.
-        fn peer(listen: &str, connect: &str, enabled: bool, optimization: &str) -> Config {
-            Config::from_json5(&format!(
-                r#"{{ mode: "peer",
-                      listen: {{ endpoints: [{listen}] }},
-                      connect: {{ endpoints: [{connect}] }},
-                      scouting: {{ multicast: {{ enabled: false }} }},
-                      transport: {{ shared_memory: {{ enabled: {enabled},
-                          transport_optimization: {{ {optimization} }} }} }} }}"#
-            ))
-            .expect("a configuration zenoh reads")
-        }
-
-        /// A listening session and one that dials it, linked, both with shared memory
-        /// `enabled` and copying from `threshold` bytes; the listener reads through clients the
-        /// application gave it.
-        fn linked(enabled: bool, threshold: usize) -> (crate::Session, crate::Session) {
-            linked_over(enabled, &format!("message_size_threshold: {threshold}"))
-        }
-
-        /// `linked`, both sessions copying a large message as `optimization` says (`peer`).
-        fn linked_over(enabled: bool, optimization: &str) -> (crate::Session, crate::Session) {
-            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-            let clients = Arc::new(
-                zenoh_shm::api::client_storage::ShmClientStorage::builder()
-                    .with_default_client_set()
-                    .build(),
-            );
-            let listener = crate::open(peer(&endpoint, "", enabled, optimization))
-                .with_shm_clients(clients)
-                .wait()
-                .expect("the listening peer opens");
-            let dialler = crate::open(peer("", &endpoint, enabled, optimization))
-                .wait()
-                .expect("the dialling peer opens");
-            assert_eq!(peers_of(&dialler), vec![listener.zid().to_string()]);
-            (listener, dialler)
-        }
-
-        /// A queryable of `session` on `key` that tells `to` the value of each query and
-        /// answers it with `answer()`.
-        fn telling(
-            session: &crate::Session,
-            key: &'static str,
-            to: mpsc::Sender<Told>,
-            answer: impl Fn() -> ZBytes + Send + Sync + 'static,
-        ) -> crate::query::Queryable<()> {
-            let to = Mutex::new(to);
-            session
-                .declare_queryable(key)
-                .callback(move |query| {
-                    let value = query.payload().map_or((Vec::new(), false), seen);
-                    let _ = to.lock().unwrap().send(value);
-                    // A reply that is refused is seen as a get that is never answered.
-                    let _ = query.reply(key, answer()).wait();
-                })
-                .wait()
-                .expect("declares")
-        }
-
-        /// Ask `asker` for `key` with `value()` until the queryable is told the value and a reply
-        /// comes; what the queryable was told, and the reply as the asker sees it.
-        fn ask_until_answered(
-            asker: &crate::Session,
-            key: &str,
-            value: impl Fn() -> ZBytes,
-            told: &mpsc::Receiver<Told>,
-        ) -> (Told, Told) {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                let replies = asker
-                    .get(key)
-                    .payload(value())
-                    .timeout(Duration::from_secs(2))
-                    .wait()
-                    .expect("asks");
-                if let Ok(Some(reply)) = replies.recv_timeout(Duration::from_millis(500)) {
-                    let reply = seen(reply.result().expect("a sample, not an error").payload());
-                    let value = told
-                        .recv_timeout(Duration::from_secs(1))
-                        .expect("the queryable that answered was told the value");
-                    return (value, reply);
-                }
-                // The queryable's declaration reaches the asker a little after it is made.
-                assert!(
-                    Instant::now() < deadline,
-                    "the get of {key} was never answered"
-                );
-                while told.try_recv().is_ok() {}
-            }
-        }
-
-        /// A subscriber of `session` on `key` that tells what it is handed, and the receiver it
-        /// tells.
-        fn telling_subscriber(
-            session: &crate::Session,
-            key: &'static str,
-        ) -> (crate::api::subscriber::Subscriber<()>, mpsc::Receiver<Told>) {
-            let (to, told) = mpsc::channel();
-            let to = Mutex::new(to);
-            let subscriber = session
-                .declare_subscriber(key)
-                .callback(move |sample: crate::sample::Sample| {
-                    let _ = to.lock().unwrap().send(seen(sample.payload()));
-                })
-                .wait()
-                .expect("declares");
-            (subscriber, told)
-        }
-
-        /// Put `payload()` on `key` from `from` until `told` hears it, and what it heard: the
-        /// subscription reaches the putting session a little after it is declared, and a put
-        /// before then has nobody to go to.
-        fn put_until_told(
-            from: &crate::Session,
-            key: &str,
-            payload: impl Fn() -> ZBytes,
-            told: &mpsc::Receiver<Told>,
-        ) -> Told {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                from.put(key, payload()).wait().expect("puts");
-                if let Ok(heard) = told.recv_timeout(Duration::from_millis(200)) {
-                    return heard;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the put on {key} was never heard"
-                );
-            }
-        }
-
-        /// Put `payload()` through `publisher` until `told` hears it, and what it heard
-        /// (`put_until_told`).
-        fn publish_until_told(
-            publisher: &crate::api::publisher::Publisher<'_>,
-            payload: impl Fn() -> ZBytes,
-            told: &mpsc::Receiver<Told>,
-        ) -> Told {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                publisher.put(payload()).wait().expect("puts");
-                if let Ok(heard) = told.recv_timeout(Duration::from_millis(200)) {
-                    return heard;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "the publisher's put was never heard"
-                );
-            }
-        }
-
-        /// Each session's provider, once it is made: a copy is made only into a provider that
-        /// is ready, and one is made on the first ask.
-        fn providers_ready(sessions: [&crate::Session; 2]) {
-            for session in sessions {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !matches!(session.get_shm_provider(), ShmProviderState::Ready(_)) {
-                    assert!(Instant::now() < deadline, "the provider was never made");
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-            }
-        }
-
-        /// A get whose value is a buffer of shared memory reaches the queryable of the other
-        /// session as one, and the reply it answers with in a buffer reaches the getter as one, each
-        /// way across the link, the listener reading through the clients it was opened with. The
-        /// second way sends from the listener on the program's thread what its read task sent
-        /// before. Turned red by an open that refuses or drops shared memory, a value or a reply
-        /// read back as bytes, a reader over the application's clients that lists protocols it does
-        /// not map, or a session's value of shared memory reached by two threads under no lock in
-        /// common (the lockset check of a debug build).
-        #[test]
-        fn a_value_and_a_reply_in_shared_memory_cross_the_link_as_shared_memory() {
-            const VALUE: &[u8] = b"a value in shared memory";
-            const REPLY: &[u8] = b"a reply in shared memory";
-            let (listener, dialler) = linked(true, 3072);
-            let provider = ShmProviderBuilder::default_backend(1usize << 16)
-                .wait()
-                .expect("a provider");
-            let in_shm = Arc::new(move |body: &[u8]| {
-                let mut buffer = provider.alloc(body.len()).wait().expect("a buffer");
-                buffer.copy_from_slice(body);
-                ZBytes::from(buffer)
-            });
-            for (who, asker, answerer, key) in [
-                ("the dialler", &dialler, &listener, "lab/coop/shm/in"),
-                ("the listener", &listener, &dialler, "lab/coop/shm/out"),
-            ] {
-                let (to, told) = mpsc::channel();
-                let answers = Arc::clone(&in_shm);
-                let _queryable = telling(answerer, key, to, move || (*answers)(REPLY));
-                let (value, reply) = ask_until_answered(asker, key, || (*in_shm)(VALUE), &told);
-                assert_eq!(value, (VALUE.to_vec(), true), "the value {who} asked with");
-                assert_eq!(reply, (REPLY.to_vec(), true), "the reply {who} was given");
-            }
-        }
-
-        /// A large plain value and a large plain reply, from the threshold the document states,
-        /// reach the other session in shared memory: the sender copies each into its provider for
-        /// the link that negotiated it. One below the threshold goes as its bytes. Turned red by
-        /// a session that copies nothing, or that copies by another threshold than its document's.
-        #[test]
-        fn a_large_value_and_reply_are_copied_into_shared_memory_from_the_threshold() {
-            let (listener, dialler) = linked(true, 1024);
-            providers_ready([&listener, &dialler]);
-            for (size, copied) in [(2048usize, true), (512, false)] {
-                let key: &'static str = if copied {
-                    "lab/coop/shm/large"
-                } else {
-                    "lab/coop/shm/small"
-                };
-                let body: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-                let (to, told) = mpsc::channel();
-                let answer = body.clone();
-                let _queryable = telling(&listener, key, to, move || ZBytes::from(answer.clone()));
-                let (value, reply) =
-                    ask_until_answered(&dialler, key, || ZBytes::from(body.clone()), &told);
-                assert_eq!(value, (body.clone(), copied), "a value of {size} bytes");
-                assert_eq!(reply, (body.clone(), copied), "a reply of {size} bytes");
-            }
-        }
-
-        /// A put whose payload is a buffer of shared memory reaches the subscriber of the other
-        /// session as one, each way across the link, and the putting session's own subscriber as
-        /// one. Turned red by a put that is sent as its bytes (`CoopSession::publish` passing
-        /// over `port_glue::put_buffer`), or a session's own subscriber handed a copy.
-        #[test]
-        fn a_put_in_shared_memory_reaches_each_subscriber_as_shared_memory() {
-            const BODY: &[u8] = b"a put in shared memory";
-            let (listener, dialler) = linked(true, 3072);
-            let provider = ShmProviderBuilder::default_backend(1usize << 16)
-                .wait()
-                .expect("a provider");
-            let in_shm = move || {
-                let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
-                buffer.copy_from_slice(BODY);
-                ZBytes::from(buffer)
-            };
-            for (who, from, to, key) in [
-                ("the dialler", &dialler, &listener, "lab/coop/shm/put/in"),
-                ("the listener", &listener, &dialler, "lab/coop/shm/put/out"),
-            ] {
-                let (_remote, told) = telling_subscriber(to, key);
-                let (_own, own_told) = telling_subscriber(from, key);
-                let heard = put_until_told(from, key, &in_shm, &told);
-                assert_eq!(
-                    heard,
-                    (BODY.to_vec(), true),
-                    "the put {who} sent, at its peer"
-                );
-                let own = own_told
-                    .recv_timeout(Duration::from_secs(1))
-                    .expect("the session's own subscriber was handed the put");
-                assert_eq!(own, (BODY.to_vec(), true), "the put {who} sent, at itself");
-            }
-        }
-
-        /// A declared publisher's put of a buffer of shared memory reaches the other session's
-        /// subscriber as one, and its large plain put, from the threshold the document states, is
-        /// copied into shared memory as a put of the session is: a publisher's data goes by the
-        /// put path's door. Turned red by a publisher's put sent as its bytes, or one the
-        /// session's copy passes over.
-        #[test]
-        fn a_publishers_put_reaches_the_subscriber_in_shared_memory() {
-            const BODY: &[u8] = b"a publisher's put in shared memory";
-            let (listener, dialler) = linked(true, 1024);
-            providers_ready([&listener, &dialler]);
-            let provider = ShmProviderBuilder::default_backend(1usize << 16)
-                .wait()
-                .expect("a provider");
-            let in_shm = || {
-                let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
-                buffer.copy_from_slice(BODY);
-                ZBytes::from(buffer)
-            };
-            let large: Vec<u8> = (0..2048usize).map(|i| (i % 251) as u8).collect();
-            for (what, key, payload, expected) in [
-                (
-                    "a buffer",
-                    "lab/coop/shm/published/buffer",
-                    &in_shm as &dyn Fn() -> ZBytes,
-                    BODY.to_vec(),
-                ),
-                (
-                    "a large plain put",
-                    "lab/coop/shm/published/large",
-                    &|| ZBytes::from(large.clone()),
-                    large.clone(),
-                ),
-            ] {
-                let (_subscriber, told) = telling_subscriber(&listener, key);
-                let publisher = dialler.declare_publisher(key).wait().expect("declares");
-                let heard = publish_until_told(&publisher, payload, &told);
-                assert_eq!(heard, (expected, true), "{what} the publisher put");
-            }
-        }
-
-        /// A large plain put, from the threshold the document states, reaches the other session in
-        /// shared memory: the putting session copies it into its provider for the link that
-        /// negotiated it. One below the threshold goes as its bytes. Turned red by a session that
-        /// copies no put, or copies one by another threshold than its document's.
-        #[test]
-        fn a_large_put_is_copied_into_shared_memory_from_the_threshold() {
-            let (listener, dialler) = linked(true, 1024);
-            providers_ready([&listener, &dialler]);
-            for (size, copied) in [(2048usize, true), (512, false)] {
-                let key: &'static str = if copied {
-                    "lab/coop/shm/put/large"
-                } else {
-                    "lab/coop/shm/put/small"
-                };
-                let body: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
-                let (_subscriber, told) = telling_subscriber(&listener, key);
-                let heard = put_until_told(&dialler, key, || ZBytes::from(body.clone()), &told);
-                assert_eq!(heard, (body.clone(), copied), "a put of {size} bytes");
-            }
-        }
-
-        /// With shared memory disabled the link negotiates none, and a put, a value and a reply
-        /// that are buffers of shared memory reach the other session as their bytes. Turned red by
-        /// a session that offers shared memory its document turned off.
-        #[test]
-        fn with_shared_memory_disabled_a_buffer_crosses_as_its_bytes() {
-            const BODY: &[u8] = b"a buffer over a plain link";
-            let (listener, dialler) = linked(false, 3072);
-            let provider = Arc::new(
-                ShmProviderBuilder::default_backend(1usize << 16)
-                    .wait()
-                    .expect("a provider"),
-            );
-            let buffer = move || {
-                let mut buffer = provider.alloc(BODY.len()).wait().expect("a buffer");
-                buffer.copy_from_slice(BODY);
-                ZBytes::from(buffer)
-            };
-            let (_subscriber, heard) = telling_subscriber(&listener, "lab/coop/shm/off/put");
-            let put = put_until_told(&dialler, "lab/coop/shm/off/put", &buffer, &heard);
-            assert_eq!(put, (BODY.to_vec(), false), "the put");
-            let (to, told) = mpsc::channel();
-            let _queryable = telling(&listener, "lab/coop/shm/off", to, buffer.clone());
-            let (value, reply) = ask_until_answered(&dialler, "lab/coop/shm/off", buffer, &told);
-            assert_eq!(value, (BODY.to_vec(), false), "the value");
-            assert_eq!(reply, (BODY.to_vec(), false), "the reply");
-        }
-
-        /// A document that lists the messages to copy has the session copy those alone: listing
-        /// a put, a large put reaches the other session in shared memory, and a large query value
-        /// and reply reach it as their bytes. Turned red by a refusal of the list (the session's
-        /// reach naming fewer messages than it copies), or a copy of a message the list leaves
-        /// out.
-        #[test]
-        fn a_list_of_messages_to_copy_is_what_the_session_copies() {
-            const PUT: &str = "lab/coop/shm/listed/put";
-            const GET: &str = "lab/coop/shm/listed/get";
-            let (listener, dialler) =
-                linked_over(true, r#"message_size_threshold: 1024, messages: ["put"]"#);
-            providers_ready([&listener, &dialler]);
-            let body: Vec<u8> = (0..2048usize).map(|i| (i % 251) as u8).collect();
-            let (_subscriber, heard) = telling_subscriber(&listener, PUT);
-            let put = put_until_told(&dialler, PUT, || ZBytes::from(body.clone()), &heard);
-            assert_eq!(put, (body.clone(), true), "a put the list names");
-            let (to, told) = mpsc::channel();
-            let answer = body.clone();
-            let _queryable = telling(&listener, GET, to, move || ZBytes::from(answer.clone()));
-            let (value, reply) =
-                ask_until_answered(&dialler, GET, || ZBytes::from(body.clone()), &told);
-            assert_eq!(value, (body.clone(), false), "a value the list leaves out");
-            assert_eq!(reply, (body.clone(), false), "a reply the list leaves out");
-        }
-    }
-
     /// A build without shared memory opens a document that enables it and does nothing with it,
     /// as upstream's built so ignores the keys. Turned red by a refusal of the inert keys.
     #[cfg(not(feature = "shared-memory"))]
     #[test]
     fn a_build_without_shared_memory_opens_a_document_that_enables_it() {
-        let enabled = Config::from_json5(
-            r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                 scouting: { multicast: { enabled: false } },
-                 transport: { shared_memory: { enabled: true,
-                     transport_optimization: { message_size_threshold: 1024 } } } }"#,
-        )
-        .expect("a configuration zenoh reads");
+        let enabled = alone(
+            "transport: { shared_memory: { enabled: true,
+                 transport_optimization: { message_size_threshold: 1024 } } }",
+        );
         let session = crate::open(enabled).wait().expect("opens");
         session.close().wait().expect("closes");
     }
@@ -3732,7 +2246,7 @@ mod tests {
                 continue;
             }
             let label = format!("{} on {}", case.rules, case.key);
-            let mut config = peer(r#""tcp/127.0.0.1:0""#, "");
+            let mut config = alone("");
             config
                 .insert_json5("qos/publication", case.rules)
                 .expect("a key zenoh reads");
@@ -3785,421 +2299,6 @@ mod tests {
                 );
             }
             session.close().wait().expect("closes");
-        }
-    }
-
-    /// A put on a key a `qos/publication` rule names reaches the session's own subscriber with
-    /// what the rule gives it, and one on a key no rule names with its own: the engine is handed
-    /// the QoS the builder wrote. Turned red by a put the session gives nothing, or a delivery that
-    /// drops the QoS the engine was handed.
-    #[test]
-    fn a_put_reaches_a_subscriber_with_the_qos_its_key_is_configured_with() {
-        use crate::qos::{CongestionControl, Priority};
-
-        let mut config = peer(r#""tcp/127.0.0.1:0""#, "");
-        config
-            .insert_json5(
-                "qos/publication",
-                r#"[{ key_exprs: ["lab/qos/**"], config: { congestion_control: "block", priority: "real_time", express: true } }]"#,
-            )
-            .expect("a key zenoh reads");
-        let session = crate::open(config)
-            .wait()
-            .expect("a peer opens with the rule");
-        let (sender, received) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _subscriber = session
-            .declare_subscriber("lab/**")
-            .callback(move |sample: crate::sample::Sample| {
-                let _ = sender.lock().unwrap().send((
-                    sample.key_expr().to_string(),
-                    sample.priority(),
-                    sample.congestion_control(),
-                    sample.express(),
-                ));
-            })
-            .wait()
-            .expect("declares");
-        session.put("lab/qos/a", "ruled").wait().expect("puts");
-        session.put("lab/free", "own").wait().expect("puts");
-        // The session's own puts are delivered in the order they were put.
-        let heard: Vec<_> = (0..2)
-            .map(|_| {
-                received
-                    .recv_timeout(Duration::from_secs(2))
-                    .expect("a sample")
-            })
-            .collect();
-        assert_eq!(
-            heard,
-            [
-                (
-                    "lab/qos/a".to_owned(),
-                    Priority::RealTime,
-                    CongestionControl::Block,
-                    true
-                ),
-                (
-                    "lab/free".to_owned(),
-                    Priority::DEFAULT,
-                    CongestionControl::DEFAULT,
-                    false
-                ),
-            ]
-        );
-    }
-
-    /// A peer whose role stamps (`timestamping/enabled`), opened on this engine.
-    fn stamping_peer() -> crate::Session {
-        let mut config = peer(r#""tcp/127.0.0.1:0""#, "");
-        config
-            .insert_json5("timestamping/enabled", "{ peer: true }")
-            .expect("a key zenoh reads");
-        crate::open(config)
-            .wait()
-            .expect("a peer that stamps opens")
-    }
-
-    /// The node's clock of a session whose role stamps is lent as the session's (`Session::hlc`):
-    /// its identity is the session's, each timestamp is above the one before and above one it was
-    /// updated with, the session's own timestamps come from it, and one too far ahead is refused
-    /// with the clock unchanged. A session whose role does not stamp lends none, as upstream's
-    /// runtime holds none. Turned red by a session of this engine that lends no clock
-    /// (`NodeHlc::over_coop`), or a lent clock that is not the one the engine stamps with.
-    #[cfg(feature = "internal")]
-    #[test]
-    fn a_session_whose_role_stamps_lends_the_engines_clock() {
-        let plain = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
-            .wait()
-            .expect("a peer opens");
-        assert!(
-            plain.hlc().is_none(),
-            "a peer whose role does not stamp lends no clock"
-        );
-        let session = stamping_peer();
-        let hlc = session.hlc().expect("the session lends its node's clock");
-        let id: uhlc::ID = session.zid().into();
-        assert_eq!(*hlc.get_id(), id);
-        let first = hlc.new_timestamp();
-        let second = hlc.new_timestamp();
-        assert!(second > first, "{second} after {first}");
-        let own = session.new_timestamp();
-        assert!(own > second, "the session's own {own} after {second}");
-        assert_eq!(*own.get_id(), id);
-        let delta = hlc.get_delta().as_u64();
-        let other = uhlc::ID::try_from([7u8; 16].as_slice()).expect("an id");
-        let ahead = uhlc::Timestamp::new(uhlc::NTP64(own.get_time().as_u64() + delta / 2), other);
-        hlc.update_with_timestamp(&ahead)
-            .expect("a time within the bound is taken");
-        let after = hlc.new_timestamp();
-        assert!(after > ahead, "{after} after the time taken, {ahead}");
-        let far = uhlc::Timestamp::new(uhlc::NTP64(after.get_time().as_u64() + delta * 4), other);
-        assert!(hlc.update_with_timestamp(&far).is_err());
-        assert!(hlc.new_timestamp() < far, "a refused time moved the clock");
-    }
-
-    /// The clock a session's timestamp source reads (`Engine::node_clock`) is the engine's for a
-    /// session whose role stamps, each read above the one before and carrying the session's id,
-    /// and gives nothing for one whose role does not stamp. Turned red by a session of this engine
-    /// whose source reads no clock.
-    #[cfg(feature = "unstable")]
-    #[test]
-    fn the_clock_a_session_stamps_with_is_the_engines() {
-        let plain = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
-            .wait()
-            .expect("a peer opens");
-        assert_eq!((plain.0.engine.node_clock())(), None);
-        let session = stamping_peer();
-        let clock = session.0.engine.node_clock();
-        let first = clock().expect("a stamping node's clock reads");
-        let second = clock().expect("a stamping node's clock reads");
-        assert!(second > first, "{second} after {first}");
-        let id: uhlc::ID = session.zid().into();
-        assert_eq!(*second.get_id(), id);
-    }
-
-    /// The timestamp of the session's own put on `key` with `given` as its time, as the
-    /// session's own subscriber is handed it.
-    fn own_put_stamp(
-        session: &crate::Session,
-        key: &str,
-        given: Option<uhlc::Timestamp>,
-    ) -> Option<uhlc::Timestamp> {
-        let (sender, received) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _subscriber = session
-            .declare_subscriber(key)
-            .callback(move |sample: crate::sample::Sample| {
-                let _ = sender.lock().unwrap().send(sample.timestamp().copied());
-            })
-            .wait()
-            .expect("declares");
-        session.put(key, "v").timestamp(given).wait().expect("puts");
-        received
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the session hears its own put")
-    }
-
-    /// A session whose role stamps gives each publication of its own that states no time the
-    /// next time of the node's clock, under the session's id, as upstream's session gives a put
-    /// its time before it routes it; a put that states its own time keeps it, and a session whose
-    /// role does not stamp publishes none. Turned red by a publish of this engine that stamps
-    /// nothing (`CoopSession::stamped`), or one that stamps over the time the program gave.
-    #[test]
-    fn a_session_whose_role_stamps_stamps_its_own_publications() {
-        let session = stamping_peer();
-        let id: uhlc::ID = session.zid().into();
-        let first = own_put_stamp(&session, "lab/stamp/a", None).expect("stamped");
-        assert_eq!(*first.get_id(), id, "with the session's id");
-        let second = own_put_stamp(&session, "lab/stamp/b", None).expect("stamped");
-        assert!(second > first, "{second} after {first}");
-        let other = uhlc::ID::try_from([7u8; 16].as_slice()).expect("an id");
-        let given = uhlc::Timestamp::new(uhlc::NTP64(42), other);
-        assert_eq!(
-            own_put_stamp(&session, "lab/stamp/c", Some(given)),
-            Some(given),
-            "a put that states its time keeps it"
-        );
-        let plain = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
-            .wait()
-            .expect("a peer opens");
-        assert_eq!(
-            own_put_stamp(&plain, "lab/stamp/d", None),
-            None,
-            "CONTROL: a peer whose role does not stamp"
-        );
-    }
-
-    /// Sessions opened for a driver of the program's (`program-driver`), each turned by
-    /// `SessionDriver::drive` on the single-threaded runtime of a thread the test makes: a
-    /// program that wants no thread beside its own.
-    #[cfg(all(feature = "program-driver", unix))]
-    mod driven {
-        use std::sync::mpsc;
-
-        use super::*;
-
-        /// The name of the thread whose runtime runs a driver.
-        const DRIVER_THREAD: &str = "the-programs-runtime";
-
-        /// Run `driver` on the single-threaded runtime of a thread of its own: the receiver is
-        /// told once the drive returned.
-        fn drive_on_a_thread(driver: crate::session::SessionDriver) -> mpsc::Receiver<()> {
-            let (ended, end) = mpsc::channel();
-            std::thread::Builder::new()
-                .name(DRIVER_THREAD.to_owned())
-                .spawn(move || {
-                    let runtime = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .expect("a runtime");
-                    runtime.block_on(driver.drive());
-                    let _ = ended.send(());
-                })
-                .expect("a thread");
-            end
-        }
-
-        /// Close `session` and wait for its drive to end because the session did.
-        fn close_and_end(session: &crate::Session, ended: &mpsc::Receiver<()>) {
-            session.close().wait().expect("closes");
-            assert_eq!(
-                ended.recv_timeout(Duration::from_secs(5)),
-                Ok(()),
-                "the drive of a closed session ended"
-            );
-        }
-
-        /// A peer that dials `connect`, looks for nobody and states a lease of one second.
-        fn of_a_short_lease(connect: &str) -> Config {
-            Config::from_json5(&format!(
-                r#"{{ mode: "peer",
-                      connect: {{ endpoints: [{connect}] }},
-                      scouting: {{ multicast: {{ enabled: false }} }},
-                      transport: {{ link: {{ tx: {{ lease: 1000 }} }} }} }}"#
-            ))
-            .expect("a configuration zenoh reads")
-        }
-
-        /// What a peer puts to a session opened for a driver is heard by no callback while no
-        /// turn is made, and once the driver runs it is heard on the driver's thread; closing the
-        /// session ends the drive. Turned red by an open for a driver that leaves a task of the
-        /// library reading the session (the put is heard before the driver runs), by a turn whose
-        /// delivery is queued to the receive runtime (heard on another thread), or by a close that
-        /// does not end the run.
-        #[test]
-        fn a_session_opened_for_a_driver_is_read_by_its_driver_alone() {
-            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-            let other = crate::open(peer(&endpoint, ""))
-                .wait()
-                .expect("the listening peer opens");
-            let (driven, driver) = crate::open(peer("", &endpoint))
-                .for_driver()
-                .wait()
-                .expect("the dialling peer opens for a driver");
-            let (told, heard) = mpsc::channel();
-            let told = std::sync::Mutex::new(told);
-            let subscriber = driven
-                .declare_subscriber("lab/driven/put")
-                .callback(move |_| {
-                    let on = std::thread::current().name().map(str::to_owned);
-                    let _ = told.lock().unwrap().send(on);
-                })
-                .wait()
-                .expect("declares");
-            let quiet = Instant::now() + Duration::from_millis(500);
-            while Instant::now() < quiet {
-                other.put("lab/driven/put", "early").wait().expect("puts");
-                assert_eq!(
-                    heard.recv_timeout(Duration::from_millis(50)).ok(),
-                    None,
-                    "a put was heard before the driver made a turn"
-                );
-            }
-            let ended = drive_on_a_thread(driver);
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut on = None;
-            while on.is_none() && Instant::now() < deadline {
-                other.put("lab/driven/put", "late").wait().expect("puts");
-                on = heard.recv_timeout(Duration::from_millis(100)).ok();
-            }
-            assert_eq!(
-                on,
-                Some(Some(DRIVER_THREAD.to_owned())),
-                "the thread the callback of a driven session ran on"
-            );
-            subscriber.undeclare().wait().expect("undeclares");
-            close_and_end(&driven, &ended);
-        }
-
-        /// The payloads of the replies a get of `key` from `from` is handed, once they number
-        /// `count` or after five seconds: a session that has just met another may ask before the
-        /// other's queryable is declared to it.
-        fn answers_once(from: &crate::Session, key: &str, count: usize) -> Vec<String> {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                let answered = answers(from, key);
-                if answered.len() >= count || Instant::now() > deadline {
-                    return answered;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-
-        /// D4 for a driven session: a wait for a get's replies inside a callback, which runs
-        /// inside the turn that alone could bring them, is refused by name in each of its three
-        /// forms, on a single-threaded runtime as well; the same get waited for on a thread that
-        /// is not the driver's is answered through the driver's turns. Turned red by a turn whose
-        /// delivery is queued to the receive runtime, where the wait is not refused and the
-        /// callback is on another thread, or by a driver that does not read the replies.
-        #[test]
-        fn a_blocking_wait_inside_a_callback_of_a_driven_session_is_refused_by_name() {
-            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-            let other = crate::open(peer(&endpoint, ""))
-                .wait()
-                .expect("the listening peer opens");
-            let (driven, driver) = crate::open(peer("", &endpoint))
-                .for_driver()
-                .wait()
-                .expect("the dialling peer opens for a driver");
-            let ended = drive_on_a_thread(driver);
-            let _queryable = answering(&other, "lab/driven/ask", "answer");
-            assert_eq!(
-                answers_once(&driven, "lab/driven/ask", 1),
-                ["answer"],
-                "the get outside a callback"
-            );
-            let (told, heard) = mpsc::channel();
-            let told = std::sync::Mutex::new(told);
-            let asking = driven.clone();
-            let subscriber = driven
-                .declare_subscriber("lab/driven/d4")
-                .callback(move |_| {
-                    let ask = || asking.get("lab/driven/ask").wait().expect("asks");
-                    let received = ask().recv().err().map(|error| error.to_string());
-                    let replies = ask();
-                    let iterated = panicked(|| replies.iter().count());
-                    let owned = panicked(|| ask().into_iter().count());
-                    let on = std::thread::current().name().map(str::to_owned);
-                    let _ = told.lock().unwrap().send(([received, iterated, owned], on));
-                })
-                .wait()
-                .expect("declares");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut verdict = None;
-            while verdict.is_none() && Instant::now() < deadline {
-                other.put("lab/driven/d4", "go").wait().expect("puts");
-                verdict = heard.recv_timeout(Duration::from_millis(100)).ok();
-            }
-            let Some((refusals, on)) = verdict else {
-                panic!("the callback that waits returned no verdict before the deadline");
-            };
-            assert_eq!(on.as_deref(), Some(DRIVER_THREAD), "the callback's thread");
-            for (wait, refused) in ["a receive", "an iteration", "an owned iteration"]
-                .into_iter()
-                .zip(refusals)
-            {
-                let Some(refused) = refused else {
-                    panic!("{wait} inside the callback was not refused");
-                };
-                assert!(
-                    refused.contains("inside a callback of the cooperative engine"),
-                    "{wait}: {refused}"
-                );
-            }
-            subscriber.undeclare().wait().expect("undeclares");
-            close_and_end(&driven, &ended);
-        }
-
-        /// The keep-alives of a driven session are its driver's: of two sessions opened for a
-        /// driver under a lease of one second, the one whose driver runs is still a peer of the
-        /// node it dialled three leases later, and the one whose driver was let go without a turn
-        /// is not. CONTROL: both are peers as their opens return. Turned red by a driver that
-        /// leaves the keep-alives to a task the open did not start (the first is lost too), or
-        /// by an open for a driver that starts such a task (the second is kept).
-        #[test]
-        fn a_driven_session_keeps_its_lease_by_its_driver_and_one_nobody_turns_loses_it() {
-            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-            let other = crate::open(peer(&endpoint, ""))
-                .wait()
-                .expect("the listening peer opens");
-            let seen = || -> Vec<String> {
-                other
-                    .info()
-                    .peers_zid()
-                    .wait()
-                    .map(|zid| zid.to_string())
-                    .collect()
-            };
-            let (turned, driver) = crate::open(of_a_short_lease(&endpoint))
-                .for_driver()
-                .wait()
-                .expect("the session to turn opens for a driver");
-            let ended = drive_on_a_thread(driver);
-            let (idle, never_run) = crate::open(of_a_short_lease(&endpoint))
-                .for_driver()
-                .wait()
-                .expect("the session nobody turns opens for a driver");
-            // Let go without a turn: the run ends, so the close below waits for nothing.
-            drop(never_run);
-            let (turned_id, idle_id) = (turned.zid().to_string(), idle.zid().to_string());
-            let at_first = seen();
-            assert!(
-                at_first.contains(&turned_id) && at_first.contains(&idle_id),
-                "CONTROL: both sessions are peers as their opens return: {at_first:?}"
-            );
-            std::thread::sleep(Duration::from_secs(3));
-            let later = seen();
-            assert!(
-                later.contains(&turned_id),
-                "the session its driver turns was lost: {later:?}"
-            );
-            assert!(
-                !later.contains(&idle_id),
-                "the session nobody turns was kept: {later:?}"
-            );
-            idle.close().wait().expect("closes");
-            close_and_end(&turned, &ended);
         }
     }
 }
