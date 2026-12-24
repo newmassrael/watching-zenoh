@@ -435,10 +435,12 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
     fi
 fi
 # What the filing asks of a round, by the filing's own script: of the round just written and of
-# every descriptor the commit carries. It ends at once where there is none.
+# every descriptor the commit carries. It ends at once where there is none. Where the item's own gates
+# are not kept, main's are asked: the filing asks the candidate's again, and a build waited for here
+# held a submission for 38 minutes (2026-12-24).
 step_rc=0
 step_begin
-bash scripts/file-round.sh --check || step_rc=$?
+WZ_VERIFY_AS_OF=origin/main bash scripts/file-round.sh --check || step_rc=$?
 step_end round "$step_rc"
 if [[ $step_rc -ne 0 ]]; then
     steps_took
