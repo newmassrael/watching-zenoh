@@ -505,7 +505,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let facts = FaceRec::facts(face)?;
                 // Read through what the face's record keeps of its link, with no lend of the
                 // place of its parts, which another thread may hold while it steps the link.
-                let loss = face.link.placed().and_then(LinkCounts::link_loss);
+                let own = || face.link.placed().and_then(LinkCounts::link_loss);
+                #[cfg(wz_face_joins)]
+                let loss = joined_loss_at(direct, at, told.row.link).or_else(own);
+                #[cfg(not(wz_face_joins))]
+                let loss = own();
                 let ours = face.replay.finished();
                 let said = wz_capi_port::LinkFacts {
                     role: facts.role(),
@@ -764,6 +768,29 @@ fn joined_row_at<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: 
     unsafe {
         direct::DirectRow::joined_links_of(row, |actions| {
             FaceLinkRow::at_of_actions(actions, at, names)
+        })
+    }?
+}
+
+/// What link `at` of the face at `index` of the face table lost, the links counted as
+/// [`joined_row_at`] counts them; `None` for a face of its own link alone, whose record says it
+/// (`LinkCounts::link_loss`), and for one with no link `at`.
+#[cfg(all(wz_face_joins, feature = "link-facts"))]
+fn joined_loss_at<
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks,
+>(
+    direct: &direct::DirectRows<L, C, Abi>,
+    index: usize,
+    at: usize,
+) -> Option<wz_runtime_coop::faces::LinkLoss> {
+    let row = direct.get(index)?;
+    // SAFETY: the face at `index` of `direct` stands, read under the session's lock, which its
+    // caller holds as it reads the faces.
+    unsafe {
+        direct::DirectRow::joined_links_of(row, |actions| {
+            actions.with_link_tx_at(at, direct::link_loss)
         })
     }?
 }

@@ -329,6 +329,46 @@ fn carried(stream: &[u8], bytes: &[u8]) -> bool {
     stream.windows(bytes.len()).any(|window| window == bytes)
 }
 
+/// A listener on two ports and a client that dialled the first, then the second to an endpoint that
+/// states a band (`prio=6-7`), which joined the client's face at both ends, and where the two
+/// ports are. What crosses the second port is tapped.
+#[cfg(feature = "session-extqos")]
+fn banded(sim: &Sim) -> (HandedSession, HandedSession, [SocketAddr; 2]) {
+    let qos = || {
+        holding(2).with(|config| CoopConfig {
+            transport_mode: Some(crate::SessionTransport::Qos),
+            ..config
+        })
+    };
+    let engine = sim.open_ip_on(
+        SESSION_HOST,
+        qos()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                ..config
+            })
+            .listen(vec![format!("tcp/{SESSION_HOST}:0"); 2]),
+    );
+    let ports = crate::tests::listened(&engine);
+    assert_eq!(ports.len(), 2, "two ports are bound");
+    let at = [&ports[0], &ports[1]].map(|port| -> SocketAddr {
+        port.trim_start_matches("tcp/")
+            .parse()
+            .expect("a port's address")
+    });
+    let listener = sim.hand(engine);
+    let client = dialler(sim, &listener, &ports[0], qos());
+    sim.tap_streams_at(at[1]);
+    client
+        .attach_face(&format!("{}?prio=6-7", ports[1]))
+        .expect("the dial to the second port reaches it");
+    sim.turns_until("the second link to join at both ends", || {
+        listener.joined_links() == 1 && client.joined_links() == 1
+    });
+    (listener, client, at)
+}
+
 /// A send at a priority goes on the link whose band holds it, at both ends, where the second link
 /// was dialled to an endpoint that states a band (`prio=6-7`) and the first to one that states
 /// none: the listener, whose port states none, adopts the band the client's link offered, as
@@ -345,37 +385,7 @@ fn a_send_at_a_priority_rides_the_link_whose_band_holds_it() {
     use wz_session_core::qos::Priority;
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let qos = || {
-            holding(2).with(|config| CoopConfig {
-                transport_mode: Some(crate::SessionTransport::Qos),
-                ..config
-            })
-        };
-        let engine = sim.open_ip_on(
-            SESSION_HOST,
-            qos()
-                .with(|config| CoopConfig {
-                    whatami: WhatAmI::Peer,
-                    zid: config_zid(0xa1),
-                    ..config
-                })
-                .listen(vec![format!("tcp/{SESSION_HOST}:0"); 2]),
-        );
-        let ports = crate::tests::listened(&engine);
-        assert_eq!(ports.len(), 2, "two ports are bound");
-        let listener = sim.hand(engine);
-        let client = dialler(&sim, &listener, &ports[0], qos());
-        let second: SocketAddr = ports[1]
-            .trim_start_matches("tcp/")
-            .parse()
-            .expect("the second port's address");
-        sim.tap_streams_at(second);
-        client
-            .attach_face(&format!("{}?prio=6-7", ports[1]))
-            .expect("the dial to the second port reaches it");
-        sim.turns_until("the second link to join at both ends", || {
-            listener.joined_links() == 1 && client.joined_links() == 1
-        });
+        let (listener, client, _) = banded(&sim);
         let heard = hear(&listener, "lab/**");
         let back = hear(&client, "back/**");
         let remote = PublishOptions::put().with_locality(Locality::Remote);
@@ -418,6 +428,75 @@ fn a_send_at_a_priority_rides_the_link_whose_band_holds_it() {
             !carried(&tapped.towards, b"data-band-out")
                 && !carried(&tapped.from, b"data-band-back"),
             "a put the band does not hold rides the first link"
+        );
+    });
+}
+
+/// Each row of a face two links carry says what its own link lost: the puts the second link had no
+/// room for are its row's alone, and those the first had none for are the first's. The CONTROL is
+/// both rows before a link was full, which lost nothing. Turned red by a row that reads the face's
+/// own link whichever link it is of (`EngineState::face_link_facts_at`), where the second's loss is
+/// read by no row and the first's by both.
+#[cfg(all(feature = "session-extqos", feature = "link-facts"))]
+#[test]
+fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
+    use wz_session_core::qos::{CongestionControl, Priority};
+    // Each put is a frame of its own and more than half a batch, so no buffer of a link holds two:
+    // more of them than a link's loose records and the blocks of its lane find one full.
+    const PUTS: usize =
+        wz_session_core::tx_ring::RING_RECORDS + wz_session_core::link::TxQueueShape::MAX_SIZE + 2;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, client, ports) = banded(&sim);
+        let heard = hear(&listener, "lab/**");
+        put_until_heard(&sim, &client, "lab/first", &heard, b"heard");
+        sim.turns_to_rest();
+        let lost = || {
+            (0..)
+                .map_while(|at| client.face_link_facts_at(at))
+                .map(|(_, _, facts)| facts.messages_lost_this_life)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lost(),
+            [Some(0), Some(0)],
+            "CONTROL: seed {seed:#x}: a row for each link, none lost"
+        );
+        let text = vec![0x5a; usize::from(client_config().batch_size) / 2 + 1];
+        let fill = |priority| {
+            let opts = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_congestion_control(CongestionControl::Drop)
+                .with_express(true)
+                .with_priority(priority);
+            for _ in 0..PUTS {
+                let _ = client.publish_on_wire_all("lab/full", &WireKey::literal(), &text, &opts);
+            }
+        };
+        sim.withhold_room(ports[1]);
+        fill(Priority::Background);
+        let [first, Some(second)] = lost()[..] else {
+            panic!("seed {seed:#x}: a row for each link");
+        };
+        assert_eq!(first, Some(0), "seed {seed:#x}: the first link lost none");
+        assert!(
+            second > 0,
+            "seed {seed:#x}: the second link lost what it had no room for"
+        );
+        sim.withhold_room(ports[0]);
+        fill(Priority::Data);
+        let [Some(first), after] = lost()[..] else {
+            panic!("seed {seed:#x}: a row for each link");
+        };
+        assert!(
+            first > 0,
+            "seed {seed:#x}: the first link lost what it had no room for"
+        );
+        assert_eq!(
+            after,
+            Some(second),
+            "seed {seed:#x}: the second link lost no more"
         );
     });
 }

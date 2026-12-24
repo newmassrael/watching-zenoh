@@ -9277,15 +9277,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.message_reading()
     }
 
-    // The face's one link: no build of this engine aggregates links.
+    // The face's own link's: a link that joined the face counts its own (`told::joined_loss_at`).
     #[cfg(feature = "link-facts")]
     fn link_loss(&self) -> Option<wz_runtime_coop::faces::LinkLoss> {
-        Some(wz_runtime_coop::faces::LinkLoss {
-            frames: self.actions.link_lost_frames_at(0)?,
-            messages_this_life: self.actions.link_messages_lost_at(0)?,
-            #[cfg(feature = "link-loss-detail")]
-            framed_data_this_life: self.actions.link_framed_data_lost_at(0)?,
-        })
+        Some(direct::link_loss(&self.actions.link.tx))
     }
 
     fn offer_kept(&self) {
