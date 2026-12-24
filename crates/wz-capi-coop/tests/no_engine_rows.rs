@@ -124,6 +124,7 @@ fn assembled(region: &'static ShapeRegion) -> EngineHold<Engine> {
         host::Entropy,
         OpenInput::of(
             config(),
+            &mut core::mem::MaybeUninit::uninit(),
             &SessionLimits::defaults(),
             &[RowText::of(NOTHING_ANSWERS)],
             &[],

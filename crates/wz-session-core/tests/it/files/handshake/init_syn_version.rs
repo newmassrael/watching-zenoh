@@ -32,7 +32,7 @@ use super::world::{
     fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
     LifecycleRecordingDriver, QueueDriver, SetClock,
 };
-use wz_codecs::wire_const::{PROTOCOL_VERSION, T_MID_CLOSE};
+use wz_codecs::wire_const::{FLAG_T_INIT_S, FLAG_T_Z, PROTOCOL_VERSION, T_MID_CLOSE, T_MID_INIT};
 use wz_session_core::close_reason::CloseReason;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
@@ -160,7 +160,8 @@ fn an_init_syn_of_the_protocol_version_is_answered_in_it() {
 }
 
 /// wz's own InitSyn announces the protocol's version: nothing a caller passes
-/// can move it, because nothing a caller passes holds it.
+/// can move it, because nothing a caller passes holds it. The header before it
+/// says what follows: the sizes this session offers and a chain of extensions.
 #[test]
 fn the_init_syn_wz_sends_announces_the_protocol_version() {
     let driver = Arc::new(LifecycleRecordingDriver::default());
@@ -173,7 +174,7 @@ fn the_init_syn_wz_sends_announces_the_protocol_version() {
     engine.process_event(E::LinkOpened);
     assert_eq!(engine.get_current_state(), S::SentInitSyn);
 
-    let versions: Vec<u8> = driver
+    let announced: Vec<(u8, u8)> = driver
         .snapshot()
         .sends
         .iter()
@@ -182,11 +183,14 @@ fn the_init_syn_wz_sends_announces_the_protocol_version() {
                 is_ack: false,
                 body,
                 ..
-            }) => Some(body.version),
+            }) => Some((bytes[0], body.version)),
             _ => None,
         })
         .collect();
-    assert_eq!(versions, vec![PROTOCOL_VERSION]);
+    assert_eq!(
+        announced,
+        [(FLAG_T_Z | FLAG_T_INIT_S | T_MID_INIT, PROTOCOL_VERSION)]
+    );
 }
 
 /// THE ASYMMETRY, which is upstream's: an initiator does not refuse an InitAck
