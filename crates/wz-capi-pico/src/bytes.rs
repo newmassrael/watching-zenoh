@@ -571,6 +571,8 @@ impl Block {
     /// A holder of the receive buffer the payload at `at` lies in, which `cell` names, read there by
     /// a holder that keeps it rather than copy it; `None` where the buffer is not to be shared
     /// ([`PayloadCell::head`]) and as [`Self::share`] answers it: the holder copies.
+    // Out of line: one body for a clone and for a sample kept, neither of which a Push handed runs.
+    #[inline(never)]
     pub(crate) fn share_of_cell(cell: PayloadCell<'_>, at: *const u8) -> Option<Self> {
         // SAFETY: a table that names itself counts by the core's atomic, as `AtomicBool` does.
         let head = unsafe { cell.head::<AtomicBool>(at) }?;

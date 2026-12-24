@@ -20,5 +20,8 @@ after = ["rxs-M", "rxs-B1"]
 # NOTED on V1 with multi-listen's front of a Push (129f22701c7): the ask for a payload of no bytes stands
 # where the payload is kept, no longer in each lent one. Not measured there.
 # Images of 814a1f73723 over main bd451fe66a8, rxs-V1 and rxs-S1 under it included: nostd +80, pdef +416, api
-# +1,344, ship +1,184, RAM 0. This step's share there is not told apart.
+# +1,344, ship +1,184, RAM 0. By symbol in api: rxs-V1 0, as the image is built without push-runs; this step
+# shared_head +125, ByteBuf::try_clone +130 and the hand of a Push read -205, with a part of
+# SampleParts::write_kept's +140; the rest is rxs-S1's, whose row names what pays it. Paid back here:
+# Block::share_of_cell written out in try_clone and in write_kept, one body since.
 deletes = ["payload_cell_in", "FaceWires::payload_cell and its body", "the payload's cell written for each sample of a stretch"]
