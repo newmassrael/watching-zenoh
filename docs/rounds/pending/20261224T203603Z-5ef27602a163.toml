@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A route of the router names its faces by seats, and a query it waits for lies in rows (replacement node-on-first-client, step 3 of 4, parts a and b). A seat is given to another face only after the face that left was taken out, published, and every read that began before has ended, so a route needs no count of a face and no closed mark. A build that lends its tables at the open bounds the queries a node waits for by the limits it has, with no new setting; a query past them is ended at once and counted, which upstream does not do and docs/upstream-parity.md states.
+'''
+changes = '''
+- wz-router-core: the run-time record of a face lies in FaceSeats, which every version of the tables shares; a route is a number of 4 bytes a face
+- HeldFace, SendFace, the router's FaceMarks, the closed mark and held_route_closed_skips are deleted; a mark holds the count of the faces its seat had
+- A register over an id that is held takes the face before out first, and a gated face that leaves wakes its gate
+- Pending queries and their branches lie in rows of two pools
+- A key's one store is read in line on its node
+- The design note, the step register, the two censuses and the snapshots note name them
+'''
+verification = '''
+- At f1bd5e0752f: wz-router-core --all-features --lib by name 723 passed, 0 failed, 7 ignored; check of wz-runtime-tokio --all-features --tests exit 0
+- At e6692b84e7d, which only documents and deploy files follow: the heap tests 3 passed; wz-capi-coop --lib router in the narrow model form 65 passed, 0 failed, 1 ignored; clippy of wz-router-core in the default form and with --all-features exit 0; check of router alone, router with adminspace-introspection-handlers, and routing-peer exit 0
+- Four mutations were red in their own tests: a seat given back before the grace period, a mark that reads no count, a gate not woken, a register over a face that is held
+- Heap of a client face after the first of its region: 4 blocks of 512 bytes to 1 of 64
+- Instructions of one operation on a short key, at 9abe42d5fa4 and at 54b36282f2f: found 380.5, 332.0; missed 300.8, 289.2; the value of a face 583.5, 533.0; made and withdrawn 6201, 5995
+'''
+carry = '''
+- A key found by its text costs 10.3 instructions more than before the replacement and one missed 27.9, on a short key; most of it is the hash. It is owed before step 3 is finished
+- A client face still takes the one block of its aliases' routes
+- The instructions of a put and the text of capic-router-node are not read at this tip
+'''

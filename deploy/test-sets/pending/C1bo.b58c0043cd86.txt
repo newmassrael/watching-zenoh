@@ -1,0 +1,12 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_joined_message_is_handed_back_until_the_ceiling_takes_its_fragments" = ""
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_per_direction_ceiling_bounds_the_stream_and_keeps_every_messages_bytes" = ""
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::what_arrived_since_the_last_step_is_readable_up_to_the_ceiling" = ""
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::value_limit::a_question_list_that_is_the_callers_bug_is_refused" = ""
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::value_limit::questions_with_no_key_and_no_limit_are_the_path_door" = ""
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::value_limit::row_facts_with_no_limit_are_the_flagged_door_and_one_cuts_the_values" = ""
+"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::value_limit::the_value_question_layout_is_pinned" = ""
