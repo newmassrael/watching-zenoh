@@ -537,12 +537,14 @@ fn run_rx<R: FaceRx, H: EventSink>(
     //
     // A session that stood and stands yet, of a link that held input, is asked nothing more.
     let stands = stood && rx.stands();
-    if due || !took || !stands {
-        let turned = stood != stands || (!settled && rx.established());
-        if (due || !took || turned) && rx.serve(now_ms, hand) {
+    if due | !took | !stands {
+        // Joined with no branch: a way of its own to each cause would call the serve in two places,
+        // and its body would no longer be the walk's.
+        let turned = (stood != stands) | (!settled & rx.established());
+        if (due | !took | turned) && rx.serve(now_ms, hand) {
             return Walked::Ended;
         }
-        if !took || !settled || turned {
+        if !took | !settled | turned {
             return Walked::Done;
         }
     }
