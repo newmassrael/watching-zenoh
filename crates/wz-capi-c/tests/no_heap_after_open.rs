@@ -62,6 +62,7 @@ use wz_capi_c::string::*;
 use wz_capi_c::string_array::*;
 use wz_capi_c::sub::*;
 use wz_capi_c::sync::*;
+use wz_capi_c::task::*;
 use wz_capi_c::timestamp::*;
 use wz_capi_c::zid::*;
 use wz_host_test_support::stall::until;
@@ -325,6 +326,13 @@ unsafe extern "C" fn told_transport(_: *mut z_loaned_transport_t, _: *mut c_void
 }
 
 unsafe extern "C" fn told_transport_event(_: *mut z_loaned_transport_event_t, _: *mut c_void) {}
+
+unsafe extern "C" fn end_at_once(_: *mut c_void) -> *mut c_void {
+    null_mut()
+}
+
+#[cfg(feature = "scout")]
+unsafe extern "C" fn told_hello(_: *mut z_loaned_hello_t, _: *mut c_void) {}
 
 unsafe extern "C" fn told_matching(_: *const z_matching_status_t, _: *mut c_void) {}
 
@@ -636,6 +644,16 @@ unsafe fn count_values() {
         let mut condvar: z_owned_condvar_t = std::mem::zeroed();
         z_condvar_init(&mut condvar);
         z_condvar_drop(mv(&mut condvar));
+    });
+    count("task", || {
+        let mut task: z_owned_task_t = std::mem::zeroed();
+        ok(z_task_init(
+            &mut task,
+            null(),
+            Some(end_at_once),
+            null_mut(),
+        ));
+        ok(z_task_join(mv(&mut task)));
     });
     count("config", || {
         let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -1117,6 +1135,38 @@ unsafe fn count_link(
     close(hub);
 }
 
+/// One put heard by a second member of a group. The members are each other's peers.
+#[cfg(feature = "multicast-transport")]
+unsafe fn count_group() {
+    let at = "udp/224.0.0.224:7471#iface=lo";
+    let hearing = open(&entries("peer", Some(at), None));
+    let sending = open(&entries("peer", Some(at), None));
+    let mut subscriber = subscribe(&hearing, DATA, Some(hear));
+    converge(&sending, at);
+    count("link-group", || {
+        put_heard(&sending, z_view_keyexpr_loan(&view(DATA)), SMALL, |_| ())
+    });
+    ok(z_undeclare_subscriber(mv(&mut subscriber)));
+    close(sending);
+    close(hearing);
+}
+
+/// A scout of its shortest time, which no node answers.
+#[cfg(feature = "scout")]
+unsafe fn count_scout() {
+    use wz_capi_c::scout::*;
+    count("scout", || {
+        let mut cfg: z_owned_config_t = std::mem::zeroed();
+        ok(z_config_default(&mut cfg));
+        let mut closure: z_owned_closure_hello_t = std::mem::zeroed();
+        z_closure_hello(&mut closure, Some(told_hello), None, null_mut());
+        let mut options: z_scout_options_t = std::mem::zeroed();
+        z_scout_options_default(&mut options);
+        options.timeout_ms = 1;
+        ok(z_scout(mv(&mut cfg), mv(&mut closure), &options));
+    });
+}
+
 /// A put a router passes from one client to another.
 #[cfg(feature = "router-node")]
 unsafe fn count_transit() {
@@ -1176,8 +1226,17 @@ fn allocations_after_open_are_counted_per_operation_family() {
 
         #[cfg(feature = "router-node")]
         count_transit();
+        #[cfg(feature = "scout")]
+        count_scout();
+        #[cfg(feature = "multicast-transport")]
+        count_group();
         let local = |scheme: &str| format!("{scheme}/127.0.0.1:{}", free_port());
         count_link("link-udp", "peer", &local("udp"), &[], &[]);
+        #[cfg(feature = "transport_compression")]
+        {
+            let on = [("transport/unicast/compression/enabled", "true".to_owned())];
+            count_link("link-compressed", "peer", &local("tcp"), &on, &on);
+        }
         #[cfg(feature = "transport_ws")]
         count_link("link-ws", "peer", &local("ws"), &[], &[]);
         #[cfg(feature = "transport_unixsock-stream")]
