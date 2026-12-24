@@ -9376,6 +9376,44 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         Ok(())
     }
 
+    /// A read the program makes, its step (`Session::step_at`), its `zp_spin_once`
+    /// (`Session::read`) and its `zp_read` (`Session::read_took`): it waits at most `most_us`
+    /// microseconds, and no longer than the config has a read wait (`Self::program_wait_us`). One
+    /// that waits for nothing ends here where nothing is there for it (`Self::stands_quiet`), with
+    /// no seat taken and no row walked, as most reads of a program that polls do; any other is
+    /// [`Self::read_direct`].
+    #[inline(always)]
+    pub(super) fn read_for_program(
+        &self,
+        most_us: u64,
+        at: &mut StepRead,
+    ) -> Result<Took, StepRefused> {
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let most_us = self.program_wait_us(most_us);
+        #[cfg(any(feature = "listen", feature = "group"))]
+        if most_us == 0 && self.stands_quiet(at) {
+            return Ok(Took::NONE);
+        }
+        self.read_direct(most_us, at)
+    }
+
+    /// How long a read of the program's asked to wait at most `most_us` waits: no longer than the
+    /// config's bound of a read's wait, which every wait gathered is held to as well
+    /// (`Timing::own_waits`), so a session told to wait for nothing is read as one whose step is.
+    ///
+    /// A session that joined a group keeps the bound it is given: its read of no flow is told by the
+    /// walk of the group's row (`super::ReadTook::NoDatagram`), which a read bounded at nothing
+    /// may leave out.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn program_wait_us(&self, most_us: u64) -> u64 {
+        #[cfg(feature = "group")]
+        if self.joins_groups {
+            return most_us;
+        }
+        most_us.min(self.due.idle_wait_us())
+    }
+
     /// The read of a session whose read steps its faces itself: one wait for the input of any
     /// face or the earliest deadline, for at most `most_us` microseconds, then each face turned in
     /// the order of the face table's rows (`Self::pump`), every record handed out as it is read.
