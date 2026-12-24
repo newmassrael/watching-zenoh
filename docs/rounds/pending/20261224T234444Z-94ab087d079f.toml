@@ -1,0 +1,18 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Layer C1bnl says each passed leg's time on a hosted machine as a test-sets timed line, so the landing queue files it, as it files those of Layer C1cn. The weights of the legs had to be read out of run logs or kept files by hand before.
+'''
+changes = '''
+- nondefault_legs.py run --timed-tier TIER prints the line after a passed leg; nondefault-tests-gate.sh gives the tier on a hosted machine and none elsewhere.
+- weights-from-log reads deploy/test-sets/times/C1bnl.txt as it reads a log, and keeps the comment of the rows it moves.
+- Neither the run nor its plan reads the record: a lane that did would run again after each landing that files a time.
+'''
+verification = '''
+- nondefault_legs.py --selftest passes: a passed, a failed and an untimed leg through the run's own code, the line read by test_sets.times_from_log, the record it renders read back, and a refresh of the tables from one.
+- Five changes of the new lines, each made alone, are red. The static gates pass.
+- Not run: a hosted shard, and the filing of its lines by a landing.
+'''
+carry = '''
+- The table of weights is still refreshed by a command. A step of the queue that runs it when the share of weighed legs falls near nine in ten would need no one to remember it.
+- The build keys' times are not in the record; they stay in the files a shard keeps.
+'''
