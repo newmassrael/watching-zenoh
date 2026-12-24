@@ -131,7 +131,7 @@ under the write guard, which no reader holds beside. A route is read, and its se
 the read guard. So a face's or a declaration's row is free for reuse as soon as the write that
 removed it ends, and the bound is one copy. A route
 row holds face places, and the memo is emptied of a face's bit by the write that removes the face,
-so no route keeps a row (`Arc<[HeldFace]>` goes). A face's row alone waits for more: four holders
+so no route keeps a row (the route's `Arc` of each face goes). A face's row alone waits for more: four holders
 outlive a guard under `rwlock` today, and step 1 has to give each an answer:
 
 | Holder outside the guard | Where | Answer |
@@ -361,10 +361,11 @@ first client, as memory is taken at the open alone.
    | a. what outlives the face (its gate's wake, its chains, its room) in one block | 6 | 568 |
    | b. its facts in the table's own entry, its tier a bit in a word for 64 ids | 4 | 512 |
 
-   The four left are the table's entry, `FaceRuntime`, its marks and `AliasRoutes`. A kept route
-   holds the runtime by `Arc`, and a face's alias routes hold other faces' runtimes, so neither can
-   move into the row before step 3 has routes name faces by place: moved now, two faces whose
-   aliases route to each other would keep each other.
+   | step 3: a route names its faces by their seats | 1 | 64 |
+
+   The four after part b were the table's entry, `FaceRuntime`, its marks and `AliasRoutes`. A kept
+   route held the runtime by `Arc`, and a face's alias routes other faces' runtimes, so neither could
+   move into a row before routes named faces by place. The one left is `AliasRoutes`.
 2. Declarations: the pools pass to the router, the index, the router's key arena; the old stores go.
    In parts, by the same reading:
 
@@ -433,7 +434,19 @@ first client, as memory is taken at the open alone.
    over the heads of several stores in its body. So a node says which store it heads for alone, and is
    no store's once it heads nothing; a lookup compares that one number, and the several are read out
    of line. With it, a key's text is compared as bytes, and the chains keep the mask every lookup
-   took from their count. What it leaves is to be read.
+   took from their count. It left 332.0 found, 289.2 missed, 533.0 a value and 5,995 a
+   declaration on the short key: 10.3 and 27.9 are owed, and a lookup that misses is its hash and one
+   head read.
+
+   What a face is at run time (`FaceRuntime`) lies in a seat (`router_forward/face_seats.rs`), and the
+   face's row of a version, a kept route and an alias's leg name the seat by a number of 4 bytes. A
+   seat is not one with the row: under `snapshot` a row has a copy a version, and what every version
+   writes has one. The seats are made in runs, each twice as long as the one before, so the first
+   eight faces take one block and nobody waits for a seat to move. Section 5 says when one is given
+   on: `deregister` gives it back after `TablesHold::synchronize`, and a register over an id that is
+   held lets the face before go first, as any face goes. What outlives a read (a chain, a link's
+   waker, a source at its gate) holds the seat's marks, not the seat, with the count of the faces it
+   had held (`face_marks.rs`).
 4. Together: the rows and the key texts over the reservation in the plan (the peers' pools and a key
    arena of the router's own) with the resident-page test, and the rule with its one
    critical section, its two proofs, and the heap test of section 7 at 0. Then the cells of

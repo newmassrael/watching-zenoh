@@ -6,7 +6,7 @@
 //! What a face is at run time ([`FaceRuntime`]) is no version of the tables: every version that
 //! holds the face reads and writes the one. It lies in a seat, which every version shares and which
 //! never moves, and a face's row of a version and a route kept from one name the seat by its number
-//! ([`Seat`]). Reading it is an address made of the number: nothing is counted and nothing is
+//! ([`FaceSeat`]). Reading it is an address made of the number: nothing is counted and nothing is
 //! compared, because of when a seat is given on (`docs/design/node-on-first-client.md`, section 5):
 //!
 //! - the write that lets a face go takes its row out of the tables and its seat out of every route
@@ -34,9 +34,9 @@ const RUNS: usize = 22;
 /// The number of a seat. It names the face a version of the tables says it does, to a reader of
 /// that version, and nothing to anyone else.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Seat(u32);
+pub(super) struct FaceSeat(u32);
 
-impl Seat {
+impl FaceSeat {
     /// The run the seat lies in, and where in it.
     fn place(self) -> (usize, usize) {
         let at = self.0 as usize + FIRST_RUN;
@@ -48,7 +48,7 @@ impl Seat {
 enum Row<F: FaceIo, L: RouterEngine> {
     Held(FaceRuntime<F, L>),
     /// Free, and the seat freed before it. Read and written under the lock of [`FreeSeats`] alone.
-    Free(Option<Seat>),
+    Free(Option<FaceSeat>),
 }
 
 struct Cell<F: FaceIo, L: RouterEngine>(UnsafeCell<Row<F, L>>);
@@ -67,7 +67,7 @@ struct Run<F: FaceIo, L: RouterEngine> {
 /// Which seats hold no face.
 struct FreeSeats {
     /// The seat freed last.
-    last: Option<Seat>,
+    last: Option<FaceSeat>,
     /// The seats a face was ever put in.
     made: u32,
 }
@@ -89,7 +89,7 @@ impl<F: FaceIo, L: RouterEngine> FaceSeats<F, L> {
         }
     }
 
-    fn cell(&self, seat: Seat) -> &Cell<F, L> {
+    fn cell(&self, seat: FaceSeat) -> &Cell<F, L> {
         let (run, at) = seat.place();
         let run = self.runs[run].get();
         &run.expect("the run of a seat a face was put in").cells[at]
@@ -97,10 +97,13 @@ impl<F: FaceIo, L: RouterEngine> FaceSeats<F, L> {
 
     /// Put the face `make` answers in a free seat, and say which. `make` is handed the marks of the
     /// seat.
-    pub(super) fn take(&self, make: impl FnOnce(FaceMark<L::Wake>) -> FaceRuntime<F, L>) -> Seat {
+    pub(super) fn take(
+        &self,
+        make: impl FnOnce(FaceMark<L::Wake>) -> FaceRuntime<F, L>,
+    ) -> FaceSeat {
         let seat = L::with(&self.free, |free| {
             let Some(seat) = free.last else {
-                let seat = Seat(free.made);
+                let seat = FaceSeat(free.made);
                 let (run, _) = seat.place();
                 self.runs[run].get_or_init(|| Self::run_of(FIRST_RUN << run));
                 free.made += 1;
@@ -140,7 +143,7 @@ impl<F: FaceIo, L: RouterEngine> FaceSeats<F, L> {
     /// The caller holds a version of the tables for as long as it holds what this answers, and read
     /// `seat` in that version: a row of a face, or a route the version keeps.
     #[inline]
-    pub(super) unsafe fn at(&self, seat: Seat) -> &FaceRuntime<F, L> {
+    pub(super) unsafe fn at(&self, seat: FaceSeat) -> &FaceRuntime<F, L> {
         // SAFETY: a version that names the seat was held before the seat was given back, which
         // waits for it to be let go, so nothing writes the cell while the caller holds it.
         match unsafe { &*self.cell(seat).0.get() } {
@@ -155,7 +158,7 @@ impl<F: FaceIo, L: RouterEngine> FaceSeats<F, L> {
     ///
     /// No version of the tables that anyone reads, now or later, names the seat, and the seat is
     /// given back once.
-    unsafe fn give_back(&self, seat: Seat) {
+    unsafe fn give_back(&self, seat: FaceSeat) {
         let (run, at) = seat.place();
         // SAFETY: the caller says that nobody is at the seat and nobody comes to it.
         let left = unsafe { std::mem::replace(&mut *self.cell(seat).0.get(), Row::Free(None)) };
@@ -176,11 +179,11 @@ impl<F: FaceIo, L: RouterEngine> FaceSeats<F, L> {
 #[must_use = "the seat is no other face's until it is given back"]
 pub(super) struct LeftSeat<F: FaceIo, L: RouterEngine> {
     seats: Arc<FaceSeats<F, L>>,
-    seat: Seat,
+    seat: FaceSeat,
 }
 
 impl<F: FaceIo, L: RouterEngine> LeftSeat<F, L> {
-    pub(super) fn new(seats: &Arc<FaceSeats<F, L>>, seat: Seat) -> Self {
+    pub(super) fn new(seats: &Arc<FaceSeats<F, L>>, seat: FaceSeat) -> Self {
         Self {
             seats: Arc::clone(seats),
             seat,
@@ -217,7 +220,7 @@ mod tests {
     fn seats_lie_one_after_the_other() {
         let mut expected = (0, 0);
         for number in 0..5_000 {
-            assert_eq!(Seat(number).place(), expected, "seat {number}");
+            assert_eq!(FaceSeat(number).place(), expected, "seat {number}");
             expected.1 += 1;
             if expected.1 == FIRST_RUN << expected.0 {
                 expected = (expected.0 + 1, 0);

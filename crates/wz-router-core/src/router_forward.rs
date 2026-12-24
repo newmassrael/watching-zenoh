@@ -506,13 +506,13 @@ mod face_table;
 #[cfg(test)]
 mod face_watch_tests;
 use face_runtime::FaceRuntime;
-use face_seats::{LeftSeat, Seat};
+use face_seats::{FaceSeat, LeftSeat};
 use face_table::{Face, FaceTable};
 mod held_route;
 use held_route::{AliasRoutes, HeldFaceContext, LiteralPush, SharedCarrier};
 
 /// The client leg's routes of a broker hat, each naming its faces by the seats they are held in.
-type HeldClientRoutes<L> = ClientRoutes<Seat, L>;
+type HeldClientRoutes<L> = ClientRoutes<FaceSeat, L>;
 mod local_publish;
 #[cfg(test)]
 mod peer_differential_tests;
@@ -1094,7 +1094,7 @@ struct BrokerHat<L: RouterEngine> {
     /// `client_routes` retires the routes a change reaches.
     subs: Arc<ClientSubs>,
     /// R2909 — the client leg of the data route over `subs`, per keyexpr. Each route names its
-    /// faces by their seats ([`Seat`]), so a delivery finds none of them in the face table.
+    /// faces by their seats ([`FaceSeat`]), so a delivery finds none of them in the face table.
     client_routes: Arc<HeldClientRoutes<L>>,
     /// The per-client-face QUERYABLE store (C5b), the query-plane twin of
     /// `subs`: per hosted keyexpr, the declared [`QueryableInfo`] (`complete` /
@@ -7760,7 +7760,7 @@ impl<
     /// The client leg of the data route for `keyexpr` in `hat` ([`client_route`]), each face as
     /// these tables hold it: computed from the tables the memo belongs to, so every face of the
     /// store is a face of the table.
-    fn client_leg(&self, hat: &BrokerHat<L>, keyexpr: &str, wire: bool) -> Arc<[Seat]> {
+    fn client_leg(&self, hat: &BrokerHat<L>, keyexpr: &str, wire: bool) -> Arc<[FaceSeat]> {
         let names = |k: &str| self.names_a_resource(k);
         let faces = &self.tables.faces;
         client_route(
@@ -7790,7 +7790,7 @@ impl<
         hat: &BrokerHat<L>,
         key: RoutedKey<'_, L>,
         wire: bool,
-    ) -> Arc<[Seat]> {
+    ) -> Arc<[FaceSeat]> {
         let memo = &hat.client_routes;
         let Some((legs, id)) = key.alias.filter(|_| memo.is_at(client_inputs(&hat.subs))) else {
             return self.client_leg(hat, key.text, wire);
@@ -7952,7 +7952,7 @@ impl<
     unsafe fn fan_out_to_held_faces<'c>(
         &self,
         tier: Region,
-        targets: &[Seat],
+        targets: &[FaceSeat],
         reliable: bool,
         priority: Priority,
         express: bool,
@@ -23380,7 +23380,7 @@ mod tests {
     }
 
     /// What a route of `fwd`'s current tables names face `id` by.
-    fn seat(fwd: &RouterForwarder, id: FaceId) -> Seat {
+    fn seat(fwd: &RouterForwarder, id: FaceId) -> FaceSeat {
         let on = fwd.on_tables();
         on.tables.faces.seat_of(&id).expect("the face is held")
     }

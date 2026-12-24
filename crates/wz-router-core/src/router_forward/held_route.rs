@@ -3,7 +3,7 @@
 
 //! What a client leg's route sends to its faces, and what a face keeps of the routes of its aliases.
 //!
-//! A route names its faces by their seats ([`Seat`]), so that a delivery finds none of them by id
+//! A route names its faces by their seats ([`FaceSeat`]), so that a delivery finds none of them by id
 //! in the version's face table, a walk that cost it 7 to 15 times what reading a face does
 //! (`docs/router-table-snapshots.md`, section 6.9). Upstream's route holds each face's state
 //! (`zenoh/src/net/routing/dispatcher/resource.rs` @ `pub(crate) dst_face: Arc<FaceState>,`).
@@ -276,7 +276,7 @@ impl<L: RouterEngine> Default for AliasRoutes<L> {
 struct AliasLeg<L: RouterEngine> {
     region: Region,
     memo: Weak<HeldClientRoutes<L>>,
-    route: Arc<[Seat]>,
+    route: Arc<[FaceSeat]>,
 }
 
 impl<L: RouterEngine> AliasRoutes<L> {
@@ -286,7 +286,7 @@ impl<L: RouterEngine> AliasRoutes<L> {
         id: u64,
         region: Region,
         memo: &Arc<HeldClientRoutes<L>>,
-    ) -> Option<Arc<[Seat]>> {
+    ) -> Option<Arc<[FaceSeat]>> {
         L::with(&self.legs, |legs| {
             legs.get(&id)?
                 .iter()
@@ -304,7 +304,7 @@ impl<L: RouterEngine> AliasRoutes<L> {
         id: u64,
         region: Region,
         memo: &Arc<HeldClientRoutes<L>>,
-        route: &Arc<[Seat]>,
+        route: &Arc<[FaceSeat]>,
     ) {
         let leg = AliasLeg {
             region,
@@ -454,8 +454,8 @@ mod tests {
         let routes = AliasRoutes::<TestLocks>::default();
         let memo = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
         let other = HeldClientRoutes::indexed(crate::route_cache::TEST_KEYS);
-        let first: Arc<[Seat]> = Arc::from([]);
-        let second: Arc<[Seat]> = Arc::from([]);
+        let first: Arc<[FaceSeat]> = Arc::from([]);
+        let second: Arc<[FaceSeat]> = Arc::from([]);
         assert!(
             routes.get(5, Region::Local, &memo).is_none(),
             "nothing kept"

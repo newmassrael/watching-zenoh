@@ -402,7 +402,7 @@ const LOOKUP_WINDOWS: u64 = 6;
 /// (`docs/router-table-snapshots.md`, section 6.9): `by_id` is a route that names its faces by id,
 /// whose every delivery finds each one in the version's face table and reads its tier, as the
 /// targeted fan-out did before its routes named seats. `seated` is the route as the client leg
-/// keeps it now ([`Seat`]), whose delivery reads each face's tier in its seat, as
+/// keeps it now ([`FaceSeat`]), whose delivery reads each face's tier in its seat, as
 /// `fan_out_to_held_faces` does.
 ///
 /// Client faces come up [`BAND`] at a time to [`ADMITTED`], and at each band a route of each fan-out
@@ -433,7 +433,7 @@ fn the_face_lookups_of_a_delivery_measured_against_the_faces_held() {
             .filter(|fan_out| *fan_out <= up)
         {
             let ids: Vec<FaceId> = (0..fan_out).map(|n| FaceId(n * up / fan_out)).collect();
-            let seats: Vec<Seat> = ids
+            let seats: Vec<FaceSeat> = ids
                 .iter()
                 .map(|id| tables.faces.seat_of(id).expect("the face is held"))
                 .collect();

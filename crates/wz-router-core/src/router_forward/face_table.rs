@@ -19,7 +19,7 @@
 //! row names its seat ([`FaceSeats`]), which every version shares.
 
 use super::face_runtime::FaceRuntime;
-use super::face_seats::{FaceSeats, LeftSeat, Seat};
+use super::face_seats::{FaceSeat, FaceSeats, LeftSeat};
 use super::*;
 use crate::face_marks::FaceMark;
 use crate::rows::{Chained, Chains, Place, Rows};
@@ -41,9 +41,9 @@ impl<F: FaceIo, L: RouterEngine> Clone for Face<'_, F, L> {
 impl<F: FaceIo, L: RouterEngine> Copy for Face<'_, F, L> {}
 
 #[derive(Clone)]
-struct FaceRow<L: RouterEngine> {
+struct RouterFaceRow<L: RouterEngine> {
     id: FaceId,
-    seat: Seat,
+    seat: FaceSeat,
     next_in_chain: Option<Place>,
     /// The rows of the tier's faces that came up before and after this one.
     before: Option<Place>,
@@ -56,7 +56,7 @@ fn hash_of(id: FaceId) -> u32 {
     (id.0 ^ (id.0 >> u32::BITS)) as u32
 }
 
-impl<L: RouterEngine> Chained for FaceRow<L> {
+impl<L: RouterEngine> Chained for RouterFaceRow<L> {
     fn hash(&self) -> u32 {
         hash_of(self.id)
     }
@@ -79,7 +79,7 @@ struct TierEnds {
 
 /// The router's faces by id and by tier. See the module documentation.
 pub(super) struct FaceTable<F: FaceIo, L: RouterEngine> {
-    rows: Rows<FaceRow<L>>,
+    rows: Rows<RouterFaceRow<L>>,
     by_id: Chains,
     by_tier: RegionMap<TierEnds>,
     seats: Arc<FaceSeats<F, L>>,
@@ -107,11 +107,11 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
         }
     }
 
-    fn row(&self, id: FaceId) -> Option<(Place, &FaceRow<L>)> {
+    fn row(&self, id: FaceId) -> Option<(Place, &RouterFaceRow<L>)> {
         self.by_id.find(&self.rows, hash_of(id), |row| row.id == id)
     }
 
-    fn face<'a>(&'a self, row: &'a FaceRow<L>) -> Face<'a, F, L> {
+    fn face<'a>(&'a self, row: &'a RouterFaceRow<L>) -> Face<'a, F, L> {
         Face {
             // SAFETY: this table is a version's, or a writer's draft of one, borrowed for as long
             // as the face is, and the seat is read off a row of it.
@@ -133,7 +133,7 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
 
     /// The number a route names face `id` by, for as long as these tables or a version after them
     /// hold it.
-    pub(super) fn seat_of(&self, id: &FaceId) -> Option<Seat> {
+    pub(super) fn seat_of(&self, id: &FaceId) -> Option<FaceSeat> {
         self.row(*id).map(|(_, row)| row.seat)
     }
 
@@ -144,7 +144,7 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
     /// The route was read from the tables this table is of, or from a version these were made
     /// from, while they were held as they are now.
     #[inline]
-    pub(super) unsafe fn seated(&self, seat: Seat) -> &FaceRuntime<F, L> {
+    pub(super) unsafe fn seated(&self, seat: FaceSeat) -> &FaceRuntime<F, L> {
         // SAFETY: the caller holds the version that keeps the route.
         unsafe { self.seats.at(seat) }
     }
@@ -201,7 +201,7 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
         // SAFETY: the seat was taken by this write, which has it until the tables hold it.
         let tier = unsafe { self.seats.at(seat) }.tier;
         let before = self.by_tier.get(&tier).and_then(|ends| ends.last);
-        let place = self.rows.insert(FaceRow {
+        let place = self.rows.insert(RouterFaceRow {
             id,
             seat,
             next_in_chain: None,

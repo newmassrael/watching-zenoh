@@ -1,0 +1,18 @@
+title = "a query a node waits for the end of, and its branches, in rows of two pools"
+design = "docs/design/node-on-first-client.md"
+section = "10"
+status = "branch"
+branch = "node-routes-1225"
+change = "I7feaa278db91beccff9c8a46539f07cfb0eaa767"
+families = ["get", "peers"]
+cases = ["*"]
+owner = "router-swap-1223"
+after = ["NFC-2d"]
+# Step 3 of 4 of the replacement node-on-first-client, its part a, judged with the replacement
+# finished. A query and its branches take rows and no block of their own, and a build that lends its
+# tables at the open bounds them by the limits it reads now (docs/upstream-parity.md). No image of
+# the verdict carries a router.
+deletes = [
+  "QueryFan, a block a query shared by its branches",
+  "PendingQueries' map of a face's branches and FacePending, PendingReturn in it",
+]
