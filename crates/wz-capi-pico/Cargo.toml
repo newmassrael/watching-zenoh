@@ -2603,6 +2603,8 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "link-end-names",
     "policy-selection",
 ] }
+# Where a test's payload blocks come from, and what it reads of a block (`payload::test_arena`).
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["test-doors"] }
 # Each release of a hold of the host's lock told to the test (`wz-host-sync`'s `count-takes`): the
 # holds one put or one get costs the sessions, which `tests/it/files/lock_holds.rs` counts.
 wz-host-sync = { path = "../wz-host-sync", features = ["count-takes"] }

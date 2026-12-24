@@ -362,7 +362,7 @@ pub unsafe extern "C" fn zext_link_get_facts(
                 Z_OK
             }
             Ok(None) => ZEXT_ERR_LINK_UNKNOWN,
-            Err(no_room) => no_room.code(),
+            Err(no_room) => crate::bytes::no_room_code(no_room),
         }
     })
 }

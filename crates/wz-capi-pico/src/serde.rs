@@ -350,7 +350,7 @@ unsafe fn write_into(writer: *mut c_void, bytes: &[u8]) -> ZResult {
     };
     match buf.take_with(bytes.len(), |buf| buf.write_all(bytes)) {
         Ok(()) => Z_OK,
-        Err(no_room) => no_room.code(),
+        Err(no_room) => crate::bytes::no_room_code(no_room),
     }
 }
 
@@ -378,7 +378,7 @@ pub unsafe extern "C" fn z_bytes_writer_append(
             (Some(buf), Some(payload)) => {
                 match buf.take_with(payload.len(), |buf| buf.append(payload)) {
                     Ok(()) => Z_OK,
-                    Err(no_room) => no_room.code(),
+                    Err(no_room) => crate::bytes::no_room_code(no_room),
                 }
             }
             _ => Z_ERR_NULL,
@@ -488,7 +488,7 @@ pub unsafe extern "C" fn ze_serializer_serialize_buf(
             let mut vle = [0u8; VLE_LEN];
             let n = encode_zint_into(&mut vle, len as u64);
             if buf.past(n.saturating_add(len)) {
-                return NoRoom.code();
+                return crate::bytes::no_room_code(NoRoom);
             }
         }
         let rc = ze_serializer_serialize_sequence_length(serializer, len);
@@ -896,7 +896,7 @@ unsafe fn one_value_past_the_quota(bytes: *mut z_owned_bytes_t, n: usize) -> Opt
         return None;
     }
     *bytes = z_owned_bytes_t::null_value();
-    Some(NoRoom.code())
+    Some(crate::bytes::no_room_code(NoRoom))
 }
 
 /// The body every `ze_deserialize_<t>` of a fixed-width type shares: the payload's

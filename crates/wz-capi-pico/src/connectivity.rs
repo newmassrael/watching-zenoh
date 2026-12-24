@@ -1643,7 +1643,7 @@ unsafe fn value_clone(obj: *mut u8, src: *const u8, facts: &ValueFacts) -> ZResu
                     (*texts.add(held)).release();
                 }
                 core::ptr::write_bytes(obj, 0, usize::from(facts.size));
-                return no_room.code();
+                return crate::bytes::no_room_code(no_room);
             }
         }
     }
@@ -2206,7 +2206,7 @@ pub unsafe extern "C" fn z_info_links(
             // `ret = _z_info_link_make(&info_link, &peer->common, transport_common);`).
             let link = match link_of_row(&row, &texts) {
                 Ok(link) => link,
-                Err(no_room) => return no_room.code(),
+                Err(no_room) => return crate::bytes::no_room_code(no_room),
             };
             #[cfg(feature = "link-accessors")]
             let link = LinkReach::of_row(&engine, &row).kept_in(link);

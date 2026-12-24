@@ -6,7 +6,7 @@ structural replacement, judged when it is finished.
 ## 1. The cell
 
 What the zenoh-c ABI (`wz-capi-c`) takes of the heap after a session opens, read by
-`crates/wz-capi-c/tests/capi_c_heap_after_open.rs`. Sending takes nothing. A payload does: its state in
+`crates/wz-capi-c/src/heap_after_open.rs`. Sending takes nothing. A payload does: its state in
 a box and its bytes in a list, each a block of the process's allocator, wherever a program makes one,
 clones one, reads one into a string or keeps one a session delivered.
 

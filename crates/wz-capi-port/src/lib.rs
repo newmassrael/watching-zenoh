@@ -70,6 +70,8 @@
 )]
 
 extern crate alloc;
+#[cfg(all(not(feature = "std"), any(test, feature = "test-doors")))]
+extern crate std;
 
 #[cfg(feature = "shared-sinks")]
 use alloc::boxed::Box;
@@ -109,6 +111,8 @@ pub mod answering;
 // have told each other their declarations.
 mod link_facts;
 pub mod lodge;
+// The body of a payload, its blocks and its writer, over the memory an ABI names.
+pub mod payload;
 mod peers;
 mod query;
 mod refusal;

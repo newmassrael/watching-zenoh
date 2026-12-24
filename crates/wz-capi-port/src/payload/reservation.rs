@@ -14,7 +14,7 @@
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{Block, BlockHead, HEAD, RESERVED};
+use super::{Block, BlockHead, PayloadMemory, HEAD, RESERVED};
 
 const WORD: usize = core::mem::size_of::<usize>();
 
@@ -80,7 +80,7 @@ impl Layout {
     }
 
     /// The layout the head of `span` states.
-    fn read(span: &Block) -> Self {
+    fn read<M: PayloadMemory>(span: &Block<M>) -> Self {
         let counts = span.contents().cast::<usize>();
         // SAFETY: the span's head was written when it was reserved and is not written since; the
         // sizes it states were laid out once, so they fit.
@@ -91,7 +91,7 @@ impl Layout {
     }
 
     /// The free bits of `span`, one word for each `BITS` slots, a slot free where its bit is set.
-    fn free<'s>(&self, span: &'s Block) -> &'s [AtomicUsize] {
+    fn free<'s, M: PayloadMemory>(&self, span: &'s Block<M>) -> &'s [AtomicUsize] {
         // SAFETY: the words follow the counts in the span's head, written when it was reserved,
         // and live as long as a share of the span does.
         unsafe {
@@ -103,7 +103,7 @@ impl Layout {
     }
 
     /// The head of slot `index` of `span`.
-    fn slot(&self, span: &Block, index: usize) -> NonNull<BlockHead> {
+    fn slot<M: PayloadMemory>(&self, span: &Block<M>, index: usize) -> NonNull<BlockHead> {
         // SAFETY: `index` is under the slots' count, so the slot lies inside the span.
         unsafe {
             NonNull::new_unchecked(
@@ -117,14 +117,14 @@ impl Layout {
 
 /// The slots of an entity, taken out of the arena when the entity was made, one share of their
 /// span: its drop gives the span back once no slot is in use.
-pub(crate) struct Reservation {
-    span: Block,
+pub struct Reservation<M: PayloadMemory> {
+    span: Block<M>,
 }
 
-impl Reservation {
+impl<M: PayloadMemory> Reservation<M> {
     /// `slots` slots, each holding an element of `bytes` at most, taken from the arena all or none:
     /// `None` when the arena has no free block that holds them.
-    pub(crate) fn reserve(slots: usize, bytes: usize) -> Option<Self> {
+    pub fn reserve(slots: usize, bytes: usize) -> Option<Self> {
         let layout = Layout::of(slots, bytes)?;
         let span = Block::with_room(layout.span_room()?, 0)?;
         let counts = span.contents().cast::<usize>();
@@ -151,7 +151,7 @@ impl Reservation {
     /// while it holds none, at most `most`: what [`Self::reserve`] is answered for there, as the
     /// arena refuses a take only where no free block holds it (`wz_heap::tlsf`). 0 where not one
     /// slot fits.
-    pub(crate) const fn slots_within(bytes: usize, area: usize, most: usize) -> usize {
+    pub const fn slots_within(bytes: usize, area: usize, most: usize) -> usize {
         // A slot takes its stride and the span a few granules more, so the area over a stride is
         // the count's bound, and the walk down from it a step or two.
         let mut slots = match Layout::of(0, bytes) {
@@ -186,7 +186,7 @@ impl Reservation {
 
     /// A free slot claimed for one element, holding a share of the span; `None` when every slot is
     /// in use.
-    pub(crate) fn claim(&self) -> Option<Claim> {
+    pub fn claim(&self) -> Option<Claim<M>> {
         let layout = Layout::read(&self.span);
         for (word, bits) in layout.free(&self.span).iter().enumerate() {
             let mut free = bits.load(Ordering::Relaxed);
@@ -219,8 +219,8 @@ impl Reservation {
     }
 
     /// The slots not in use now.
-    #[cfg(test)]
-    pub(crate) fn free_slots(&self) -> usize {
+    #[cfg(any(test, feature = "test-doors"))]
+    pub fn free_slots(&self) -> usize {
         let layout = Layout::read(&self.span);
         layout
             .free(&self.span)
@@ -230,26 +230,26 @@ impl Reservation {
     }
 
     /// The bytes the reservation took from the arena: its span's head and room.
-    #[cfg(test)]
-    pub(crate) fn span_bytes(&self) -> usize {
+    #[cfg(any(test, feature = "test-doors"))]
+    pub fn span_bytes(&self) -> usize {
         HEAD + self.span.room()
     }
 }
 
 /// A slot of a reservation claimed for one element and not yet filled: filled, the slot holds the
 /// claim's share of the span; let go unfilled, the slot is free again.
-pub(crate) struct Claim {
+pub struct Claim<M: PayloadMemory> {
     /// The claim's share of the span; `None` once the slot is filled.
-    span: Option<Block>,
+    span: Option<Block<M>>,
     index: usize,
     /// Whether an element was refused for its bytes, past what a slot holds.
     past: bool,
 }
 
-impl Claim {
+impl<M: PayloadMemory> Claim<M> {
     /// The claimed slot as a block of `room` bytes, of one holder; `None`, and the claim kept, for
     /// a room past what a slot holds, or a claim filled already.
-    pub(super) fn fill(&mut self, room: usize) -> Option<Block> {
+    pub(super) fn fill(&mut self, room: usize) -> Option<Block<M>> {
         let span = self.span.as_ref()?;
         let layout = Layout::read(span);
         if room > layout.bytes {
@@ -271,16 +271,16 @@ impl Claim {
         }
         // The share of the span is the slot's from here on, let go when the slot is.
         core::mem::forget(self.span.take());
-        Some(Block { head })
+        Some(Block::headed(head))
     }
 
     /// Whether an element was refused this claim for its bytes.
-    pub(crate) fn past(&self) -> bool {
+    pub fn past(&self) -> bool {
         self.past
     }
 }
 
-impl Drop for Claim {
+impl<M: PayloadMemory> Drop for Claim<M> {
     fn drop(&mut self) {
         if let Some(span) = self.span.take() {
             free_slot(&span, &Layout::read(&span), self.index);
@@ -290,7 +290,7 @@ impl Drop for Claim {
 
 /// Set the free bit of slot `index` of `span`, with a release: what its last holder wrote comes
 /// before the next claim's writes.
-fn free_slot(span: &Block, layout: &Layout, index: usize) {
+fn free_slot<M: PayloadMemory>(span: &Block<M>, layout: &Layout, index: usize) {
     if let Some(bits) = layout.free(span).get(index / BITS) {
         bits.fetch_or(1 << (index % BITS), Ordering::Release);
     }
@@ -301,19 +301,18 @@ fn free_slot(span: &Block, layout: &Layout, index: usize) {
 ///
 /// # Safety
 /// `slot` is a filled slot of a reservation, of no holder now, given back once.
-pub(super) unsafe fn give_back(slot: &Block) {
+pub(super) unsafe fn give_back<M: PayloadMemory>(slot: &Block<M>) {
     // SAFETY: the caller's: the span's address lies past the slot's room, written when it was
     // filled, and the slot's share of the span is held until here.
     let span = unsafe {
-        Block {
-            head: slot
-                .head
+        Block::<M>::headed(
+            slot.head
                 .as_ptr()
                 .cast::<u8>()
                 .add(HEAD.wrapping_add(slot.room()))
                 .cast::<NonNull<BlockHead>>()
                 .read(),
-        }
+        )
     };
     let layout = Layout::read(&span);
     // A slot lies `first` and a whole number of strides past the span's contents.
@@ -327,9 +326,15 @@ pub(super) unsafe fn give_back(slot: &Block) {
 
 #[cfg(test)]
 mod tests {
-    use super::super::block_tests::{arena_free_bytes, blocks_of_an_arena};
-    use super::super::{ByteBuf, LayIn};
+    use super::super::test_arena::{arena_free_bytes, blocks_of_an_arena, TestMemory};
     use super::*;
+
+    type Block = super::Block<TestMemory>;
+    type ByteBuf = super::super::ByteBuf<TestMemory>;
+    type Reservation = super::Reservation<TestMemory>;
+
+    /// The bytes of the payload arena the pico ABI's default limits make.
+    const ARENA_BYTES: usize = 137_024;
 
     /// The bytes `slots` slots of `bytes` take from the arena, as the design states them: the
     /// span's head and its counts and free bits in whole granules, and each slot its head, its
@@ -354,7 +359,7 @@ mod tests {
     /// slot is in use (`give_back`), or a span bigger than the design states (`Layout::of`).
     #[test]
     fn a_reservation_takes_its_slots_at_once_and_gives_them_back_with_its_last_holder() {
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |_| {
+        blocks_of_an_arena(ARENA_BYTES, |_| {
             let before = arena_free_bytes();
             let slots = Reservation::reserve(3, 100).expect("room for three slots");
             assert_eq!(slots.span_bytes(), reserved_bytes(3, 100));
@@ -379,7 +384,7 @@ mod tests {
     /// Turned red by a slot's bit left clear at its last holder's drop, or at an unfilled claim's.
     #[test]
     fn a_slot_let_go_and_a_claim_left_unfilled_free_their_slot() {
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |_| {
+        blocks_of_an_arena(ARENA_BYTES, |_| {
             let slots = Reservation::reserve(1, 32).expect("room");
             let first = filled(&slots, 32);
             assert!(slots.claim().is_none());
@@ -398,7 +403,7 @@ mod tests {
     /// `Block::laid` that turns to the arena when its claim refuses.
     #[test]
     fn bytes_past_a_slot_are_refused_with_no_block_of_the_arena_in_its_place() {
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |_| {
+        blocks_of_an_arena(ARENA_BYTES, |_| {
             let slots = Reservation::reserve(1, 4).expect("room");
             let free = arena_free_bytes();
             // SAFETY: the bytes outlive the payloads lent over them.
@@ -406,11 +411,10 @@ mod tests {
                 [&b"abcd"[..], b"abcde"].map(|bytes| unsafe { ByteBuf::lent(bytes) });
             let mut starts = [core::ptr::null::<u8>(); 1];
             let mut claim = slots.claim().expect("the slot");
-            assert!(Block::laid(&[&past], &mut starts, LayIn::slot(&mut claim)).is_none());
+            assert!(Block::laid(&[&past], &mut starts, &mut claim).is_none());
             assert!(claim.past());
             assert_eq!(arena_free_bytes(), free, "nothing taken from the arena");
-            let block =
-                Block::laid(&[&fits], &mut starts, LayIn::slot(&mut claim)).expect("the slot");
+            let block = Block::laid(&[&fits], &mut starts, &mut claim).expect("the slot");
             assert!(block.is_reserved());
             // SAFETY: `laid` wrote the four bytes at `starts[0]`, held by `block`.
             assert_eq!(
@@ -429,7 +433,7 @@ mod tests {
     /// reservation taken in part, or one past the arena answered.
     #[test]
     fn a_reservation_the_arena_cannot_hold_is_refused_and_takes_nothing() {
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
+        blocks_of_an_arena(ARENA_BYTES, |room| {
             let before = arena_free_bytes();
             assert!(Reservation::reserve(room / 32 + 1, 0).is_none());
             assert!(Reservation::reserve(2, room).is_none());
@@ -443,7 +447,7 @@ mod tests {
     /// arena holds (`Reservation::fits`), or one short of it (the walk in `slots_within`).
     #[test]
     fn slots_within_an_arena_are_the_most_it_admits() {
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
+        blocks_of_an_arena(ARENA_BYTES, |room| {
             let area = room + HEAD;
             for bytes in [16, 100, 4096] {
                 let most = Reservation::slots_within(bytes, area, usize::MAX);
@@ -457,21 +461,11 @@ mod tests {
         });
     }
 
-    /// The area the build states for its arena is the area an arena laid over its bytes has.
-    /// Turned red by an area that keeps the allocator's control among the blocks
-    /// (`process_pool::area_of`).
-    #[test]
-    fn the_builds_arena_area_is_the_area_its_arena_lays() {
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |room| {
-            assert_eq!(room + HEAD, crate::process_pool::BUILT_ARENA_AREA);
-        });
-    }
-
     /// Slots past one word of free bits are claimed and freed by the word they lie in. Turned red
     /// by a free bit set past the slots' count, or a slot freed in the wrong word.
     #[test]
     fn slots_past_one_word_of_free_bits_are_claimed_and_freed_in_their_word() {
-        blocks_of_an_arena(crate::process_pool::built_arena_bytes(), |_| {
+        blocks_of_an_arena(ARENA_BYTES, |_| {
             let count = BITS + 6;
             let slots = Reservation::reserve(count, 16).expect("room");
             assert_eq!(slots.free_slots(), count);

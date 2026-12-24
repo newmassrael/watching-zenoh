@@ -899,7 +899,7 @@ unsafe fn keep_sample(dst: *mut u8, src: *const c_void, into: crate::bytes::LayI
             lay_kept_sample(dst, kept.cast());
             crate::result::Z_OK
         }
-        Err(no_room) => no_room.code(),
+        Err(no_room) => crate::bytes::no_room_code(no_room),
     }
 }
 
@@ -5333,13 +5333,13 @@ pub(crate) unsafe fn write_family(
         };
         let parts = SendParts::of(write.options, write.facts);
         if let Err(no_room) = parts.sent_attachment() {
-            return no_room.code();
+            return crate::bytes::no_room_code(no_room);
         }
         let buf = match taken {
             Ok(Some(buf)) => Some(buf),
             Ok(None) if write.kind == SampleKind::Put => return Z_ERR_NULL,
             Ok(None) => None,
-            Err(no_room) => return no_room.code(),
+            Err(no_room) => return crate::bytes::no_room_code(no_room),
         };
         let payload = buf.as_ref().and_then(ByteBuf::flat).unwrap_or_default();
         // The levels the options state, read once: a value an enum field does not name refuses the

@@ -4830,6 +4830,7 @@ dependencies = [
 name = "wz-capi-port"
 version = "0.1.0"
 dependencies = [
+ "wz-heap",
  "wz-host-sync",
  "wz-own",
  "wz-platform",

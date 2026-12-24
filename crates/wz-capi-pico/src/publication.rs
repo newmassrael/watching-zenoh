@@ -1427,7 +1427,7 @@ impl WriteStatements {
             let taken = unsafe { crate::bytes::take_moved_bytes(members.attachment) };
             let (attachment, joined) = match taken {
                 Ok(attachment) => (attachment, Ok(())),
-                Err(no_room) => (None, Err(no_room.code())),
+                Err(no_room) => (None, Err(crate::bytes::no_room_code(no_room))),
             };
             let mut statements = Self {
                 attachment,

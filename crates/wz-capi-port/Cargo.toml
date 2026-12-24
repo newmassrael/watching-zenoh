@@ -57,6 +57,10 @@ group-dialects = []
 # An in-memory network of multicast groups over the program's transport (`test_groups`), shared by
 # the tests of both engines: turned on by their dev-dependencies alone, never by a library build.
 test-groups = ["std", "wz-session-core/app-link"]
+# Where a test's payload blocks come from (`payload::test_arena`), and what a test reads of a
+# payload beside its bytes: its block, that block's holders and its size word. Turned on by the
+# dev-dependencies of the ABIs whose payloads these are, never by a library build.
+test-doors = []
 # A publish that takes a buffer of shared memory some owner of a segment holds
 # (`Engine::publish_shm_on_wire_all`): the buffer's type is the session core's, behind its own
 # feature. An engine that has no shared memory answers the method with the bytes.
@@ -156,6 +160,10 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # The ownership kernel's reach of a parent that counts nothing (`Under`), which a child that lies
 # in its session's own places holds its engine by (`EngineHolder`): no `std`, nothing allocated.
 wz-own = { path = "../wz-own" }
+
+# The allocator of the payload arena, whose block's head is a payload block's (`payload`), and its
+# forms alone: a payload's memory is the ABI's, so no heap is taken here.
+wz-heap = { path = "../wz-heap", default-features = false }
 
 [dev-dependencies]
 # A test build without `std` takes the platform's lock from a critical section and its mutex from
