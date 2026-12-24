@@ -238,11 +238,12 @@ typedef uint8_t zext_link_address_family_t;
  * and wakes the session's tasks after letting go of it. open, send and close
  * must not block for long: a send that cannot take the bytes now answers
  * WOULD_BLOCK.
- * A single-threaded library keeps these rules: the program's calls into the
- * transport may come from a thread beside the one that steps the session, and
- * so may the commit of a receive place, the last one too. That one gives back,
- * on the thread that calls it, what the place kept: the transport, and the
- * memory of a session dropped before it (WHAT A LOAN KEEPS, below).
+ * A library built for one thread (single-thread) keeps no second thread out:
+ * there the program makes these calls, and the commit of a receive place,
+ * from any of its threads but only while no other thread is in the library.
+ * In every build the last commit gives back, on the thread that calls it,
+ * what the place kept: the transport, and the memory of a session dropped
+ * before it (WHAT A LOAN KEEPS, below).
  */
 
 /* The handle the session names a link of the program's transport by
