@@ -1,0 +1,37 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A session's open walked its rows to find where each lies, three counts of the same limits among them, though most configs state no limit a row is counted by. A build whose config may state a limit now holds the plan of each kind of session as a constant and an open takes it where its shape, its links and its limits are the ones it was laid out from; any other open walks by the same function as before. The step moves no row, so a session writes the pages it wrote: the memory a session holds just after its open is not changed by this step, and is the next one's. It lands with the step that starts a link's two buffers on one page. A session's open wrote the front of its link's receive buffer, the front of its transmit slot and the faces' claims with the links' admission rows on pages of their own. The claims and the admission's rows now lie with the rows the open writes, the places written by a program's own objects go behind the link's buffers, and the two buffers start on one page. The rows an open writes ahead of its face's row are held to 2,656 bytes beside its runtime's by a constant the build evaluates.
+'''
+changes = '''
+- crates/wz-capi-coop/src/arena.rs: the limits a plan reads are one list by which a session is held to a region, the counts of a session's rows are made once and lent by part, ArenaPlan::count is gone, and the plan no longer keeps the bytes of the entropy source's cell
+- crates/wz-capi-coop/src/engine.rs, engine/open.rs, engine/open/region.rs, engine/open/on_use.rs, held_memory.rs: an open is handed its rows or reads its region in its own frame, and the plan a session walks lies in the frame of the walk alone
+- crates/wz-capi-pico/src/session.rs: the regions of the library's kinds of session in a build whose config may state limits, and each kind's config laid out from what its region was
+- crates/wz-capi-coop/src/tests, crates/wz-capi-pico/src/session.rs: each listed limit lowered in turn takes no region where the plan moves, each region is its shape's walk, and a config no region is of walks and opens
+- docs/size/steps/tables-at-open.md, deploy/size-steps: section 6.10, AO-const-plan on its branch, and RL-10p superseded by it
+- crates/wz-capi-coop/src/arena.rs, engine.rs: the order of an open's rows, the places the ABI's objects write first put behind the link's buffers, the buffers moved to the next page where their two fronts do not fit in the face's last, and the bound of the open's rows
+- crates/wz-capi-port/src/abi_places.rs, crates/wz-capi-pico/src/session_places.rs: an ABI says which of its places the open writes
+- crates/wz-capi-coop/src/image.rs: where a session's arena starts in its block is stated once
+- crates/wz-capi-pico/tests/region_pages.rs, crates/wz-capi-coop/src/tests/arena.rs: the pages a session's block holds, and the places by who writes them
+- docs/size/steps/tables-at-open.md: the budget of the run the open writes, the pages by their first writer, the first session's pages and where a margin may come from; the register's AO-link-page is built and AO-process-page is a new row
+- `crates/wz-capi-coop/src/arena.rs`: the plan's comparison and the rows' helper of the tests are built only where something reads them, so a build of `query` alone compiles.
+'''
+verification = '''
+- At 0a7f603d617, which names a null pointer in full in wz-capi-pico's region_pages test and changes nothing else: clippy of wz-capi-pico with all targets, exit 0, in the three forms that refused the unused import, with no default feature in each
+- At fc9fd9c9404, main 9495ac931ab merged with its conflicts resolved in engine.rs, engine/open/region.rs and engine/open/on_use.rs: wz-capi-coop's named tests, 185 passed with listen, group, memory-rows, commit-rows and host-pages, 188 with runtime-plan and limit-selection beside them, 0 failed; cargo check with its tests of the second form and of tables-on-use, exit 0
+- Sizes of fc9fd9c9404 against 9495ac931ab: nostd -16, pdef -32, api -152, ship -104, and no byte of RAM in any; both steps together
+- Before that merge, at a4a793afb7c over main fdd336817a9: wz-capi-pico's named tests in the form with the comparison's features and limits, 129 passed at 9644c9ce000, the same code; clippy with all targets, exit 0, of wz-capi-coop in four forms and of wz-capi-pico in two; the static gates of a lane and size_register_gate, exit 0; wz-capi-pico's region_pages, release, in its default form with session-memory, 1 passed
+- Before it as well, at 242f951eeed: wz-capi-coop's named tests with every feature, 210 passed, 0 failed
+- fact_owner_gate --entities at a4a793afb7c exits 1, with 5 of 10 entities kept in one place, and names no type this item adds
+- a_rows_making_writes_its_front_alone at a4a793afb7c with every feature: failed, a row's front of 7,656 bytes
+- The pages of the comparison's form were read at fc0efa365c3 alone: 13 of the block for a second session where it held 15
+- Not run: a whole test suite, the instructions of any call, the frames in the form of the comparison
+- At fc9fd9c9404: clippy with all targets, exit 0, of wz-capi-coop in its default form, with every feature, without its threads, with tables-on-use and with runtime-plan; of wz-capi-pico in its default form, of one thread, with tables-on-use and in the comparison's form; of wz-capi-port and wz-session-core in their default form and with every feature; wz-capi-pico's named tests in the comparison's form, 130 passed
+- clippy of all targets with warnings denied passed in three forms of `wz-capi-coop`: `query` alone, the default, and `query` with `runtime-plan`.
+'''
+carry = '''
+- The instructions of an open are not read at this tip: the second session's open asked 4,729 of them where its rows lie, and the comparison's own form says what is left.
+- The pages a session holds just after its open are unchanged by this step; the order of a block's rows, derived from which of them the open writes, is the next step of tables-at-open.md.
+- The front of a face's row is 7,656 bytes in the form of every feature, over the 4,096 its test asks: a_rows_making_writes_its_front_alone is red there on main as here, and this step does not close it.
+- The link's two buffers start a page of their own: the face's row ends 1,670 bytes into a page, where the two fronts do not fit by the widest handshake message. Their place is judged again once AO-face-head has moved the row's end, and that reading is a condition of the finished replacement.
+- A session more takes 64 KiB where 26 is the target; AO-engine-tail, AO-image-hot, AO-face-head and AO-rx-stack are the steps to it, and the run the open writes has 12 bytes to spare under its three pages.
+'''
