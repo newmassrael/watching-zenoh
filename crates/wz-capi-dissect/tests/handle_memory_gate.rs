@@ -630,7 +630,9 @@ struct Held {
 /// Open a live tap whose chains admit a [`LARGE`] message, push `messages` of them ten a
 /// second and, after each, ask what a viewer asks: the new records, the word of a selector on
 /// each new row, the facts of the new rows and one field of the new samples.
-fn hold(messages: usize) -> Held {
+///
+/// `ceiling` is the most bytes of bodies the handle may keep.
+fn hold(messages: usize, ceiling: usize) -> Held {
     let mut flow = LargeFlow::new();
     let mut records = vec![blank(); 4096];
     let mut facts: Vec<u8> = Vec::with_capacity(16 * LARGE * HEAD_MESSAGES);
@@ -645,7 +647,7 @@ fn hold(messages: usize) -> Held {
         stream_bytes_per_direction: 0,
         reassembly_window_ms: 0,
         chain_bytes: 2 * LARGE as u64,
-        stream_bytes_total: 0,
+        stream_bytes_total: ceiling as u64,
     };
     let base = outstanding();
     peak_from_here();
@@ -712,8 +714,10 @@ fn hold(messages: usize) -> Held {
     }
 }
 
+/// A ceiling four messages fill, so a run of a few is a run past it.
+const CEILING: usize = 8 * 1024 * 1024;
 /// The byte ceiling of the live tap's preset (`DissectionLimits::for_live_tap`).
-const LIVE_TAP_BYTES: isize = 80 * 1024 * 1024;
+const LIVE_TAP_BYTES: usize = 80 * 1024 * 1024;
 
 /// What a live handle may hold beside the bodies: a message being joined, and one a reader's
 /// next call passes. A third is a copy held where no ceiling sees it.
@@ -723,13 +727,13 @@ const LARGE_BESIDE: isize = 2 * LARGE as isize + LARGE as isize / 2;
 /// reader asks as it grows, and says so itself.
 #[test]
 fn a_live_handle_over_large_messages_holds_its_ceiling() {
-    let (small, large) = (hold(60), hold(120));
-    for (messages, held) in [(60, &small), (120, &large)] {
+    let (small, large) = (hold(8, CEILING), hold(16, CEILING));
+    for (messages, held) in [(8, &small), (16, &large)] {
         assert_eq!(held.values, messages, "every message was read whole, once");
         assert!(held.records > messages, "{} records", held.records);
         assert!(
-            held.now <= LIVE_TAP_BYTES + LARGE_BESIDE,
-            "{messages} messages: {} B held over a ceiling of {LIVE_TAP_BYTES}",
+            held.now <= CEILING as isize + LARGE_BESIDE,
+            "{messages} messages: {} B held over a ceiling of {CEILING}",
             held.now
         );
         assert!(
@@ -746,11 +750,15 @@ fn a_live_handle_over_large_messages_holds_its_ceiling() {
     );
 }
 
-/// The flow of a long run, some 900 MB, beside the one above: for a measurement by hand, which
-/// takes minutes and asserts nothing the shorter runs do not.
+/// The flow of a long run, some 900 MB, under the preset's own ceiling: for a measurement by
+/// hand, which takes minutes and asserts nothing the shorter runs do not.
 #[test]
 #[ignore = "a measurement by hand of a 900 MB flow"]
 fn a_long_run_of_large_messages_measured() {
-    let held = hold(450);
-    assert!(held.now <= LIVE_TAP_BYTES + LARGE_BESIDE, "{} B", held.now);
+    let held = hold(450, LIVE_TAP_BYTES);
+    assert!(
+        held.now <= LIVE_TAP_BYTES as isize + LARGE_BESIDE,
+        "{} B",
+        held.now
+    );
 }
