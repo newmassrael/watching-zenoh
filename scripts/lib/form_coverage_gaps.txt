@@ -17,11 +17,8 @@ crates/wz-fuzz/session-heap * built
 crates/wz-fuzz/session-slot * built
 crates/wz-msvc-asan-probe * built
 crates/wz-runtime-tokio-test-support sessions off
-deploy/host-slot-node listen on
-deploy/host-slot-node listen-tls on
 deploy/host-slot-node multicast on
 deploy/host-slot-node token on
-deploy/host-slot-node verbs on
 deploy/mcu-admin-node * built
 deploy/mcu-link-noalloc-probe * built
 deploy/mcu-multicast-e2e fixed-memory on

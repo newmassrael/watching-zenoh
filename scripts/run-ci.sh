@@ -19608,6 +19608,21 @@ layer_c2_cargo_clippy() {
         _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features session-extqos,codec-init-body,codec-push,codec-close --quiet -- -D warnings
     _runci_leg clippy-session-core-token-group -- \
         _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --quiet -- -D warnings
+    # The fixed-memory node over the secure channel, which no other build of a push compiles: the
+    # front end that reads its command line, and the node of a declaration that dials and listens on
+    # `tls/` and binds the verbs. Its keys are as long as a verb's, which `wz_node.py` states for the
+    # declaration (`budgets`).
+    _c2_slot_node_tls() {
+        (cd deploy/host-slot-node && cargo clippy --locked --quiet -p host-slot-node --features tls -- -D warnings)
+    }
+    _c2_slot_commander() {
+        local declared="$PWD/deploy/nodes/generated/slot-commander.rs"
+        (cd deploy/host-slot-node && WZ_DECLARED_RS="$declared" WZ_LIMIT_MAX_KEYEXPR_BYTES=109 \
+            cargo clippy --locked --quiet -p host-slot-node \
+            --features declared,tls,listen,listen-tls,verbs,control -- -D warnings)
+    }
+    _runci_leg host-slot-node-tls-clippy -- _c2_slot_node_tls
+    _runci_leg slot-commander-clippy -- _c2_slot_commander
     _runci_leg zephyr-images-clippy -- _c2_zephyr_images
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
