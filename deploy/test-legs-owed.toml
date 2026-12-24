@@ -7,8 +7,8 @@
 # It only shrinks: a row goes in the commit that gives its test a leg, and no commit adds one. The owner
 # is the work on the legs of the non-default table, which takes the table away with its last row.
 
-"wz coop_autoconnect_tests::the_catalogs_autoconnect_is_the_cooperative_engines" = "listed: asks runtime-coop-host, scouting-autoconnect"
-"wz ext::tests::the_redeclare_door_takes_a_session_and_answers_the_replays_result" = "listed: asks runtime-tokio, transport-unicast"
+"wz coop_autoconnect_tests::the_catalogs_autoconnect_is_the_cooperative_engines" = "unlisted: asks runtime-coop-host, scouting-autoconnect"
+"wz ext::tests::the_redeclare_door_takes_a_session_and_answers_the_replays_result" = "unlisted: asks runtime-tokio, transport-unicast"
 "wz-app-frame every_counted_path_runs_to_its_end" = "listed: asks instance-key, message-payload, proto-text, replay, transfer-endpoint"
 "wz-capi-c session::coop_engine::tests::a_chunk_put_through_an_advanced_publisher_reaches_a_peer_as_shared_memory" = "unlisted: asks !zenoh-c-no-unstable-api, advanced, os-host, peer, zenoh-c-shared-memory"
 "wz-capi-c session::coop_engine::tests::a_client_reaches_a_peer_over_vsock" = "listed: asks os-host, peer, transport_vsock"

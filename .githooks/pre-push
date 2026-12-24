@@ -801,7 +801,7 @@ fi
 # grades: pushed-range
 # A test behind a non-default feature runs only where a leg turns the feature on. The night's census
 # named one no leg runs after it landed, and only of what a build with every feature on lists: by
-# 2026-12-24 main held 274 that nothing ran, 65 of them in no such build. The sources of the packages
+# 2026-12-24 main held 274 that nothing ran, 67 of them in no such build. The sources of the packages
 # the push moves are read from the commit for main, and the rows of deploy/test-legs-owed.toml, those
 # 274, are held to only shrink; nothing is built (`leg_filter_gate.py --range`).
 if [[ $pushes_main -eq 1 ]]; then
