@@ -19,9 +19,9 @@ use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::dissect::{
-    dissect_batch_front, dissect_network_front, dissect_transport_front, Field, FieldValue,
-};
+#[cfg(feature = "reassembly")]
+use crate::dissect::dissect_batch_front;
+use crate::dissect::{dissect_network_front, dissect_transport_front, Field, FieldValue};
 
 /// How far into a run a reader reads. A run no longer than the two together is
 /// read whole.
