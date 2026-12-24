@@ -275,12 +275,14 @@ fn face_facts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Eng
         framed_data_lost_this_life: loss.map(|loss| loss.framed_data_this_life),
     };
     #[cfg(feature = "router")]
-    let side = Some((at, ours, facts.peer_hat));
+    {
+        Some((said, Some((at, ours, facts.peer_hat))))
+    }
     #[cfg(not(feature = "router"))]
-    let side = {
+    {
         let _ = at;
-    };
-    Some((said, side))
+        Some((said, ()))
+    }
 }
 
 /// What the own link of `face` lost, read through what the face's record keeps of it, with no lend
