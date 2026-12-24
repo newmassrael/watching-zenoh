@@ -182,7 +182,11 @@ fn a_batching_session_sends_datagrams_of_the_udp_mtu_and_keeps_its_link() {
                 world.turn();
             }
         }
+        // The listener's link holds one datagram of the MTU until it is read, and the program's one
+        // thread reads it in a turn alone.
+        world.turn();
         assert_eq!(zp_batch_stop(session), Z_OK);
+        world.turn();
         assert_eq!(
             put(&dialler, SAMPLE),
             Z_OK,

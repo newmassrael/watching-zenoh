@@ -636,7 +636,6 @@ impl Streams {
             )
         };
         DELIVERING.with(|delivering| delivering.set(false));
-        eprintln!("DBG send {from:?} len {} -> {taken}", bytes.len());
         match taken {
             Z_OK => {
                 let ended = {
@@ -667,7 +666,6 @@ impl Streams {
 
     /// The link `end` is closed: its stream ends, and the other end is told.
     fn close_end(&self, end: End) {
-        eprintln!("DBG close {end:?}");
         let peer = {
             let mut carried = self.carried();
             carried.note(end, Handed::Closed);
