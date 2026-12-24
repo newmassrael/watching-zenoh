@@ -21,10 +21,54 @@ owner = "lc8-n-r-1223"
 # came out in full (LC-8P 8 counted, 10 measured).
 # So a leg answers its failure alone, one byte in a register, and the row is done only with no
 # closure's symbol below the send.
-# Every other count here is an ESTIMATE, by site in the executed stores of an 8 B put and weighted by
-# those kinds: 67 stores for it and 21 for LC-10, on 244.4 left by the steps before them. That is 177
-# with this row alone against 199.1. With the closure left as a body it is 208, a loss.
+# RULE, the answer that fits two registers, for every row that deletes a record: a body answers by
+# value and in at most two words, best in one (an Option of a one-byte enum). A record replaced by a
+# Result lent as &mut, or copied frame by frame, is the same stores under another name.
+# The first step, O-0, is row LC-9A. It left no closure below the send.
+# COMPLETION, with LC-10, which is a condition of it and no option: on the measuring machine, seven
+# runs, the six cells of a message sent on end (stores, locked operations and cycles at 8 and 64 B)
+# below the compared stack's and its throughput at 8 and 64 B above, each with ranges that do not
+# overlap. Read with them: the sending end's stores a round trip.
+# Main 23e56125455 / the compared stack: cycles 683 / 549 at 8 B; throughput 5.13 / 6.11 at 8 B and
+# 3.28 / 3.40 at 64 B (provisional, the runner's own share may be in it); a round trip's stores
+# 1,249.07 / 1,248.49 at 8 B, 1,249.08 / 1,248.47 at 64 B, 1,296.03 / 1,280.41 at 1,024 B.
+# MEASURED at bbebe22c290, which has O-0's code, over main 23e56125455: puts of no time stamp sent on
+# end, medians of eleven runs taken in turn, stores / locked operations / cycles: 8 B 236.3 / 5.06 /
+# 515 against the compared stack's 199.5 / 6.13 / 550, 64 B 241.0 / 5.28 / 565 against 226.4 / 6.53 /
+# 685; throughput at 8 B 1.083 of its, in all eleven. The stores alone are left: 36.8 and 14.6.
+# WHERE THEY ARE, by the executed store of an 8 B put that joins the open frame, as nearly all of
+# them do (SIMULATED, 229 in all: 57 pushes, 111 of the stack, 17 calls, 44 other): legs_unheld 50,
+# the dispatch 41, TxRoute::push 33, publish_kept 31, which is 155 in four bodies; write_message 14,
+# the publisher's door 11, send_push_message 9, the leg's closure 9, the drop of the send place 8,
+# WireWriter::new 7, hold_send 7, leg_place_of 4. Records written whole: FrameEmit 12, KeptPut's
+# message 12, the legs' record 6, write_message's window 6, the copy of the route 5, the deadline 4,
+# the copy of the kept plan's set 4. KeptPut's message and the window, 18, are in no step yet: were
+# LC-10 short of the target, they are next.
+# NO SUM OF SITES IS AN ESTIMATE. LC-10's first form took the six stores of the legs' record, and a
+# put's went from 755 to 754 (SIMULATED): three went to its caller, and what the walk's calls keep
+# was spilled under other names. A body's stores follow the values that live across each of its calls
+# less the six registers a call saves. So what was planned as steps O-1 (publish_kept in the door),
+# O-2 (the dispatch, push and push_within) and O-3 (the send place taken in the walk) is one body, and
+# its design names each call left and what lives across it before any of it is built.
+# CONDITION: a put that states a time stamp goes the same way. Today it reads no kept plan. MEASURED
+# at the same commit, sent on end, both on the system's clock, against the compared stack's: throughput
+# 0.688 of its at 8 B and 0.763 at 64 B, locked operations 18.16 / 6.34, stores 981 / 485, cycles
+# 2,186 / 1,329. So the win at 8 B is a bare put's alone. An attachment, an encoding, two pieces of
+# payload and a delete lose in one batch the same way (SIMULATED, main 3d42cc1a496). The kept plan is
+# the head up to the key; one body writes all that follows the key at each put, whatever it brings. It
+# is the first step after this one, and there are no two ways.
+# The group of the threaded runtime sends by the dispatch too, so GroupTx::send_within goes.
+# COMPLETION, the stack of a one-threaded session: the publisher's puts a new link sets off stay below
+# the compared stack's 2,952 B at their deepest. Main 23e56125455 goes 3,912 B deep there (SIMULATED):
+# put_on_faces 1,216, publish_stated 464, legs_unheld 368 among its frames. Read in the source, no
+# frame map was made: each holds values made for it. put_on_faces holds the decided put whole
+# (PutGoes::Sent), the leg built of it and the groups' copy; publish_stated the options of the put
+# its bare form was refused as; legs_unheld the legs' record and the set of faces with no room, which
+# LC-10 makes only where a face has none.
+# A warm put's chain in such a session goes 3,960 B at 10b58cbeeeb against the compared stack's 3,224
+# (SIMULATED): the kept way is to pass no such frame, and the general way to stay below it too. A bare
+# kept put there runs 1,424 instructions in a batch of sixteen against 1,270, and is to run fewer.
 # The blocking wait stays bounded in time. A put that joins a frame reads no clock today: what goes
 # is the record of a wait of zero.
-deletes = ["Session::publish_kept as a frame of its own", "TxRoute::push", "FrameEmit", "PushOn", "Session::leg_place_of", "a sender's name made for every put"]
+deletes = ["Session::publish_kept as a frame of its own", "TxRoute::push", "FrameEmit", "PushOn", "GroupTx::send_within", "Session::leg_place_of", "a sender's name made for every put"]
 after = ["LC-7", "LC-8P"]
