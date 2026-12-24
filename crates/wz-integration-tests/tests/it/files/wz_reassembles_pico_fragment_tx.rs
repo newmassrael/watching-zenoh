@@ -57,8 +57,7 @@ const PUTTING: &str = "Putting Data";
 const STALL: Duration = Duration::from_secs(10);
 
 /// A shell-safe (alphanumeric) non-trivial payload of `len` bytes. `z_put -v`
-/// takes a C string, so raw non-printable bytes (the sibling
-/// `layer3_reassembly_tx` uses `(i*13) as u8`) are out. The 62-char alphabet
+/// takes a C string, so raw non-printable bytes are out. The 62-char alphabet
 /// stepped by a coprime stride (7) has period 62, coprime to the 64-byte MTU,
 /// so a chunk-boundary reorder/duplicate/drop in reassembly cannot survive
 /// byte-equality the way a short repeated pattern could.

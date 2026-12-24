@@ -9560,7 +9560,7 @@ layer_c1ac_cargo_test_quic() {
 #      handshake codecs (the Init offer/merge is additively gated on
 #      codec-init-body, so a bare build carries no dead send_wire seam).
 #   5. R311y433 — clippy-gates wz-ap-demo under --features transport-lowlatency,
-#      the demo's `--lowlatency` cfg site, for the reason spelled out on C1ae step 5
+#      the demo's `--lowlatency` cfg site, for the reason spelled out on C1ae step 4
 #      (C2 is default-features and compiles the arm out). Added in the compression
 #      round because R311y433 moved BOTH modes' open arms into one
 #      `open_initiator_with_offer` seam, and gating one mode's arm while leaving its
@@ -9802,7 +9802,7 @@ layer_c1bd_locator_iface() {
     _runci_legs_close
 }
 
-# ─── Layer C1ae — compression transport: lz4 wrap + ext 0x6 + e2e ─
+# ─── Layer C1ae — compression transport: lz4 wrap + ext 0x6 ─
 #
 # R311xm: transport-compression (the lz4 per-batch wrap) + session-extcompression
 # (the Z_EXT_COMPRESSION 0x6 handshake), the wz mirror of zenoh's per-batch
@@ -9814,15 +9814,14 @@ layer_c1bd_locator_iface() {
 #   1. runs the compression + extcompression unit tests (the lz4 round-trip incl
 #      the incompressible-stays-raw + decompression-bomb-bound cases, and the 0x6
 #      unit ext codec);
-#   2. runs the compression_e2e integration test: the offer rides the Init chains in
-#      zenoh's encode order. That a link compresses only when both ends offer it is the
-#      cooperative engine's test (`tests::compression`);
-#   3. clippy-gates the cfg under --all-targets (the lz4 tx/rx wrap + negotiation);
-#   4. clippy-gates the LIB under --no-default-features --features
+#      That the offer rides the Init chains in zenoh's encode order, and that a link compresses
+#      only when both ends offer it, are the cooperative engine's tests (`tests::compression`);
+#   2. clippy-gates the cfg under --all-targets (the lz4 tx/rx wrap + negotiation);
+#   3. clippy-gates the LIB under --no-default-features --features
 #      transport-compression to prove the bare lz4 wrap primitive (no handshake
 #      codecs) composes standalone (is_compression never flips, so the wrap is
 #      inert-but-present, dead-code-free).
-#   5. R311y433 — clippy-gates wz-ap-demo under --features session-extcompression,
+#   4. R311y433 — clippy-gates wz-ap-demo under --features session-extcompression,
 #      the demo's `--compression` cfg site (the `InitiatorOffer::Compression` open
 #      arm + the `compression negotiated = {}` witness the Layer Z cross-impl leg
 #      greps). Layer C2 is `clippy --workspace` at DEFAULT features, which compiles
@@ -9835,8 +9834,6 @@ layer_c1ae_cargo_test_compression() {
     }
     _runci_legs_open C1ae || return 1
     _runci_leg compression -- _runci_guarded_test "C1ae compression" cargo test -p wz-session-core --features session-extcompression --lib compression --quiet
-    wz_test_args wz-runtime-tokio compression_e2e
-    _runci_leg compression-e2e -- _runci_guarded_test "C1ae compression_e2e" cargo test -p wz-runtime-tokio --features session-extcompression,transport-unicast,transport-link-tcp "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg clippy-runtime-tokio-alltargets.session-extcompression.transport-unicast.transport-link-tcp -- \
         _c1ae_cargo clippy -p wz-runtime-tokio --all-targets --features session-extcompression,transport-unicast,transport-link-tcp --quiet -- -D warnings
     _runci_leg clippy-session-core-nodefault.transport-compression -- \
@@ -10772,10 +10769,8 @@ layer_c1ci_cargo_test_udp_reliable() {
 # (RX) seams in wz-session-core, with a public OpenedSession::stats() snapshot.
 # Zero extra deps; the adminspace consumer stays P4. This lane:
 #   1. runs the wz-session-core stats unit tests (counter accumulation + report);
-#   2. runs the transport_stats_e2e integration test (gated
-#      all(transport-stats, transport-unicast)): two nodes handshake over a
-#      loopback TCP link to Established and BOTH peers show non-zero tx/rx
-#      byte+message counters — the increments fire on a real driven session;
+#   2. runs the registry's series of each link over the simulated world (`wz-capi-coop`); what a
+#      handshake and a put move in each end's own counters is its `tests::congestion`;
 #   3. clippy-gates the `transport-stats` cfg on both crates (`--all-targets`).
 layer_c1ak_cargo_test_transport_stats() {
     _c1ak_cargo() {
@@ -10802,8 +10797,6 @@ layer_c1ak_cargo_test_transport_stats() {
         --lib --quiet -- counted_publications:: a_publication_written_from_its_parts_is_the_owned_builders_bytes
     _runci_leg coop-stats-registry -- _runci_guarded_test "C1ak the coop registry" cargo test -p wz-capi-coop \
         --features push,transport-stats,admin-space --lib --quiet -- tests::stats_registry::
-    wz_test_args wz-runtime-tokio transport_stats_e2e
-    _runci_leg transport-stats-e2e -- _runci_guarded_test "C1ak transport_stats_e2e" cargo test -p wz-runtime-tokio --features transport-stats "${WZ_TEST_ARGS[@]}" --quiet
     # R2844 — the NODE registry: its lifecycle (open, closed, retired after the
     # collection delay) and the face loop recording into it. Needs the loop,
     # so `routing-peer`, which no other leg here composes with the counters.
@@ -15122,17 +15115,6 @@ layer_c1o_keyexpr_gating_behavior() {
 # wire split + parse round-trip) and the `send_push_literal`
 # fragment-and-reassemble e2e (session_glue `fragment_tx_tests`).
 #
-# R311ni: the `--features transport-fragmentation` wz-runtime-tokio run also
-# picks up the new `tests/layer3_reassembly_tx.rs` integration test (gated
-# `#![cfg(feature = "transport-fragmentation")]`) — the unicast TX-split
-# PRODUCTION-path e2e over a real loopback TCP link: an oversize
-# `Session::publish` (200 bytes past a 64-byte negotiated batch MTU) leaves
-# the publisher as a fragment chain and the subscriber node's continuous
-# drive loop reassembles it into one byte-exact Sample. Closes the session-
-# review gap where unicast TX fragmentation had only codec + RX-ingest
-# coverage, never an oversize real-socket send (multicast had its sibling in
-# multicast_pubsub_loopback).
-#
 # R311jp: the transport-fragmentation invocation also carries the batching
 # x fragmentation interplay test (session_glue `batch_tx_tests::
 # oversize_publish_drains_open_frame_then_fragments`) — default features
@@ -15144,16 +15126,14 @@ layer_c1o_keyexpr_gating_behavior() {
 # A fragment lost, doubled or overtaken on the link, and the messages after it, are
 # judged over the simulated world by wz-capi-coop's `tests::face_rejoin::`.
 # The clippy line below clippy-gates the transport-fragmentation test targets
-# (layer3_reassembly_{tx,rx}); the C2 workspace
+# (layer3_reassembly_rx); the C2 workspace
 # clippy resolves DEFAULT features only, so these transport-fragmentation-gated
 # files were rustc-checked by the test build above but never clippy-linted
 # (gate-skew, same shape the C1u/C1v lanes close for tls/ws).
 #
 # The four whole-crate runs pass with hundreds of unrelated cases even when
-# every fragmentation-gated target is empty: under `reassembly` alone
-# layer3_reassembly_tx is a 0-test target (it needs
-# transport-fragmentation). So the lane also runs its own subjects
-# target-scoped.
+# every fragmentation-gated target is empty. So the lane also runs its own
+# subject target-scoped.
 layer_c1l_reassembly() {
     _c1l_cargo() {
         (cd crates && cargo "$@")
@@ -15163,8 +15143,6 @@ layer_c1l_reassembly() {
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
     _runci_leg layer3-reassembly-rx-reassembly -- _runci_guarded_test "C1l layer3_reassembly_rx +reassembly" cargo test -p wz-runtime-tokio --features reassembly "${WZ_TEST_ARGS[@]}" --quiet
     _runci_leg reassembly-transport-fragmentation -- _runci_guarded_test "C1l reassembly +transport-fragmentation" cargo test -p wz-session-core --features transport-fragmentation --lib reassembly --quiet
-    wz_test_args wz-runtime-tokio layer3_reassembly_tx
-    _runci_leg layer3-reassembly-tx -- _runci_guarded_test "C1l layer3_reassembly_tx" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     wz_test_args wz-runtime-tokio layer3_reassembly_rx
     _runci_leg layer3-reassembly-rx-transport-fragmentation -- _runci_guarded_test "C1l layer3_reassembly_rx +transport-fragmentation" cargo test -p wz-runtime-tokio --features transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet
     # R311y474 — the udp leg of the adminspace {src,dst} pairing proof. Only ONE

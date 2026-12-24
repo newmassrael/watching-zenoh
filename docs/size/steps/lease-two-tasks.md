@@ -304,6 +304,5 @@ a table.
 
 The existing tests of the lease rule (`policy.rs`, `lost_at`), of the keep-alive's judge
 (`drive.rs`, `session_actions/bundle_tests.rs`) and of the arming (`wz-runtime-tokio`'s
-`session_fsm_coverage`, `session_fsm_lease_deadline`, `session_glue_dispatch`,
-`session_keepalive_tx`; `wz-router-core`'s `shed_tests`) stay, reading `lease_armed()` and
+`session_fsm_coverage`, `session_fsm_lease_deadline`, `session_glue_dispatch`; `wz-router-core`'s `shed_tests`) stay, reading `lease_armed()` and
 `keepalive_armed()` as reads of the phase and of the word, and are run with each step.

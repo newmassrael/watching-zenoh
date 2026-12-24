@@ -6731,7 +6731,7 @@ jobs:
       - name: Layer C1ad — transport-lowlatency ext + lean tx/rx + e2e (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ad') }}
         run: bash scripts/run-ci.sh --layer C1ad
-      - name: Layer C1ae — transport-compression lz4 wrap + ext 0x6 + e2e (R311y414)
+      - name: Layer C1ae — transport-compression lz4 wrap + ext 0x6 (R311y414)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'transport-modes/C1ae') }}
         run: bash scripts/run-ci.sh --layer C1ae
       - name: Layer C1af — transport-shm provider + live swap + e2e (R311y414)
