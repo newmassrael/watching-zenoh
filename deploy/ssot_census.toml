@@ -638,7 +638,7 @@ linked = { api = 0, client = 0, peer = 0 }
 images = ["api", "client", "peer"]
 sites = [
   "crates/wz-keyexpr-match/src/lib.rs:278",
-  "crates/wz-router-core/src/linkstate_pending.rs:121",
+  "crates/wz-router-core/src/linkstate_pending.rs:94",
 ]
 source = "crates/wz-keyexpr-match/src/lib.rs"
 register = []
@@ -8058,7 +8058,7 @@ bytes = 507
 linked = { api = 0, client = 0, peer = 0 }
 images = []
 sites = [
-  "crates/wz-router-core/src/linkstate_pending.rs:121",
+  "crates/wz-router-core/src/linkstate_pending.rs:94",
   "crates/wz-session-core/src/shared_key_ids.rs:599",
 ]
 source = "crates/wz-router-core/src/linkstate_pending.rs"

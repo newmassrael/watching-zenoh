@@ -216,13 +216,14 @@ a peer, and it listens (a client never accepts, so a peer that only dials meets 
 | destinations' queues | F | 128 | 128,128 | 1,408 | 256 |
 | pending queries | Q = 8 F + 16 | 16 | 128,384 | 1,664 | 512 |
 | their branches | Q | 12 | 96,288 | 1,248 | 384 |
-| total (target) | | | 1,023,664 | 229,744 | 222,544 |
+| the branches' chains | Q | 2 | 16,048 | 208 | 64 |
+| total (target) | | | 1,039,712 | 229,952 | 222,608 |
 | session that cannot have a south | | | 0 | 0 | 0 |
 | build without `router` | | | 0 | 0 | 0 |
 
 K is the default 11,984 and R the default 8. In the small cases K decides the size: a build that
 states fewer key bytes reserves less in proportion. A link-state region's graph is not in the
-total: it is reserved only for a config that has such a region. The default peer's sum is 24,912
+total: it is reserved only for a config that has such a region. The default peer's sum is 8,864
 bytes under 1 MiB; one that passes it is asked about first. How two of the parts are held:
 
 - **A destination's queue cannot be reserved as it is.** It holds copies of messages, up to 256 KiB
@@ -240,8 +241,9 @@ bytes under 1 MiB; one that passes it is asked about first. How two of the parts
   is added once, so that a session asks as many as a node as it did before. The rows are one pool:
   a face may hold more than 8 while others hold fewer.
   A query's row is its asker's face, request id, QoS and deadline and the count of its branches; a
-  branch's is its query, the face it went out by, the id it was given there and the next of that
-  face. A query whose branches do not all find a row is refused before any is sent, its end is sent
+  branch's is its query, the face it went out by, the id it was given there and the next of its
+  chain: an answer names its branch by face and id, and a face that serves many askers has as many
+  branches, so a list a face would be walked for each answer. A query whose branches do not all find a row is refused before any is sent, its end is sent
   to the asker and it is counted. Upstream bounds neither, so this is a difference, and the test of
   it states the count. A build with `shared-key-ids` keeps the key a query named beside its row, and
   that is not in the total.

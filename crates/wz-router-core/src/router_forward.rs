@@ -466,7 +466,7 @@ use wz_session_core::sample_kind::SampleKind;
 
 use crate::face_io::FaceIo;
 use crate::linkstate_interest::LinkstatepeerInterest;
-use crate::linkstate_pending::{PendingQueries, QueryFan};
+use crate::linkstate_pending::{OpenQuery, PendingQueries, QueryReturn};
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::link::LinkSubject;
 use wz_session_core::query_mode::QueryTarget;
@@ -1473,12 +1473,35 @@ impl DeclarationsRefused {
 }
 
 /// What a node that routes refused because a table held as many rows as its limits state: the
-/// declarations by plane and the future interests not kept. Shared, so that a view the admin
+/// declarations by plane, the future interests not kept and the queries not routed. Shared, so that a view the admin
 /// host holds reads the counts the router writes.
 #[derive(Default)]
 struct TableRefusals {
     declarations: DeclarationsRefused,
     interests: Counter,
+    queries: Counter,
+}
+
+/// The branches of queries a node may wait for the ends of, as its session's limits state them: what
+/// each face may be owed the end of, as many as a session owes (`MAX_PENDING_FINALS`), and the gets
+/// of the node's own session (`MAX_PENDING_QUERIES`). One pool: a face may be owed more while others
+/// are owed fewer. `None` where one of them states no number, as in a build whose tables grow, which
+/// refuses no query, as zenoh's router.
+fn most_pending_branches(limits: &wz_session_core::limits::SessionLimits) -> Option<usize> {
+    // The faces a session accepts or attaches, and the one it dials.
+    let faces = limits.max_faces().most()?.saturating_add(1);
+    let owed = limits.max_pending_finals().most()?;
+    let own = limits.max_pending_queries().most()?;
+    Some(faces.saturating_mul(owed).saturating_add(own))
+}
+
+/// What the end of the query `request` that `inbound` brought is owed as.
+fn asker_of(inbound: FaceId, request: &RequestOwned) -> QueryReturn {
+    QueryReturn {
+        face: inbound,
+        rid: request.rid,
+        qos: wz_session_core::declare_ext_qos::read_request_qos(request),
+    }
 }
 
 /// The future interest stores an interest would be kept in, by the kind of declaration it asks
@@ -5750,6 +5773,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// are staged under the bounds it states. A forwarder not handed one holds the build's.
     pub fn with_limits(mut self, limits: &wz_session_core::limits::SessionLimits) -> Self {
         self.limits = *limits;
+        if let Some(most) = most_pending_branches(limits) {
+            L::with(&self.pending, |pending| pending.limit_to(most));
+        }
         // The admission reserves a row for each link the limits let the node hold, so it is made
         // again for them; a builder runs before any link has asked it.
         #[cfg(feature = "routing-accept")]
@@ -5779,6 +5805,13 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// got its current answer and its final; nothing declared later is pushed for it. Only rises.
     pub fn refused_interests(&self) -> usize {
         self.refusals.interests.get()
+    }
+
+    /// How many queries this node has not routed because it waited for the ends of as many
+    /// branches as its limits ([`Self::with_limits`]) allow. Each such query was sent nowhere and
+    /// its asker was sent its end. Only rises.
+    pub fn refused_queries(&self) -> usize {
+        self.refusals.queries.get()
     }
 
     /// The bounds a hosted queryable's replies are staged under ([`Self::with_limits`]).
@@ -14253,15 +14286,13 @@ impl<
     /// The reply's rid = the inbound Request's rid, which at a transit router IS the qid
     /// it stamped on the forward hop, so multi-hop route-back (`forward_response`)
     /// resolves it with no new pending state here.
-    #[allow(clippy::too_many_arguments)]
     fn dispatch_router_local_queryables(
         &self,
         inbound: FaceId,
         reliable: bool,
         request: &RequestOwned,
         keyexpr: &str,
-        fan: &Arc<QueryFan>,
-        deadline: u64,
+        fan: &OpenQuery,
         calls: &local_publish::DeliveryScope<'_, F, L, C>,
     ) -> usize {
         let target = read_request_target(request);
@@ -14378,10 +14409,10 @@ impl<
             } else {
                 whole
             };
+            let Some(qid) = self.new_branch(LOCAL_FACE, fan) else {
+                continue;
+            };
             dispatched += 1;
-            let qid = L::with(&self.pending, |pending| {
-                pending.allocate(LOCAL_FACE, fan, self.tick_at(deadline))
-            });
             let record = Arc::new(HeldRecord {
                 qid,
                 keyexpr: view.record().keyexpr.to_owned(),
@@ -14639,27 +14670,19 @@ impl<
     /// [`Self::local_get_to`] once the session's key is the one the faces read.
     fn route_request_to_node(&self, request: &RequestOwned, node: &[u8]) {
         routing_spans::query_routed(self.own_zid, LOCAL_FACE, request.rid);
-        let qos = wz_session_core::declare_ext_qos::read_request_qos(request);
-        let fan = QueryFan::new(LOCAL_FACE, request.rid, qos);
-        let deadline = self.deadline_after(
-            read_request_timeout_ms(request)
-                .map(Duration::from_millis)
-                .unwrap_or_else(|| self.query_timeout.get()),
-        );
+        let to = asker_of(LOCAL_FACE, request);
+        let Some(fan) = self.open_query(to, true, request, 1) else {
+            return;
+        };
         let face = self.face_of_node(node).map(|(id, _)| id);
         let keyexpr = resolve_wireexpr(&request.keyexpr.body, &hashbrown::HashMap::new());
         if let (Some(face), Some(keyexpr)) = (face, keyexpr) {
-            self.forward_request_to_face(face, 0, true, request, &keyexpr, &fan, deadline);
+            self.forward_request_to_face(face, 0, true, request, &keyexpr, &fan);
         }
         // The node answers through the pending entry, whose end ends the query; a query sent to
         // nobody ends here, as an empty route does.
-        if fan.release() {
-            let final_msg =
-                wz_session_core::response_final_build::build_response_final(request.rid, qos);
-            self.send_to_face(LOCAL_FACE, true, || {
-                NetworkMessage::ResponseFinal(final_msg.clone())
-            });
-            routing_spans::query_final(self.own_zid, LOCAL_FACE, request.rid);
+        if L::with(&self.pending, |pending| pending.release(fan)) {
+            self.end_query(to, true);
         }
     }
 
@@ -14839,14 +14862,7 @@ impl<
                 // must still TERMINATE — zenoh route_query sends a ResponseFinal on
                 // an unknown scope (dispatcher/queries.rs:575), not a silent drop
                 // that would hang the get() until its own timeout.
-                let final_msg = wz_session_core::response_final_build::build_response_final(
-                    request.rid,
-                    wz_session_core::declare_ext_qos::read_request_qos(request),
-                );
-                self.send_to_face(inbound, reliable, || {
-                    NetworkMessage::ResponseFinal(final_msg.clone())
-                });
-                routing_spans::query_final(self.own_zid, inbound, request.rid);
+                self.end_query(asker_of(inbound, request), reliable);
                 return;
             }
         };
@@ -14892,39 +14908,6 @@ impl<
                 inbound_zid.or(member).as_ref(),
                 None,
             );
-        // ONE shared fan target for this logical Query — every branch's pending
-        // entry Rc-shares it, so the closing final aggregates LAST-OUT across all
-        // the legs below (mesh tiers + clients): zenoh's one `Arc<Query>` cloned
-        // per branch of `compute_final_route`.
-        // A querier whose face names keys by the dictionary, asking by one of its ids, is answered
-        // under the same id on that key (`shared-key-ids`): the fan keeps how it asked.
-        #[cfg(feature = "shared-key-ids")]
-        let fan = QueryFan::asked(
-            inbound,
-            request.rid,
-            wz_session_core::declare_ext_qos::read_request_qos(request),
-            self.tables.faces.get(&inbound).and_then(|s| {
-                s.runtime
-                    .key_form
-                    .asked_key(&request.keyexpr.body, &keyexpr)
-            }),
-        );
-        #[cfg(not(feature = "shared-key-ids"))]
-        let fan = QueryFan::new(
-            inbound,
-            request.rid,
-            wz_session_core::declare_ext_qos::read_request_qos(request),
-        );
-        // The per-branch deadline — the Query's own carried ext_timeout when
-        // present, else this relay's configured default: zenoh route_query's
-        // `ext_timeout.unwrap_or(queries_default_timeout)`
-        // (dispatcher/queries.rs:514), honored at EVERY relay hop.
-        let deadline = self.deadline_after(
-            read_request_timeout_ms(request)
-                .map(Duration::from_millis)
-                .unwrap_or_else(|| self.query_timeout.get()),
-        );
-
         // R2910 — each block's mesh queryables, read once per query from its
         // hat's query-route cache; the target below is applied to these.
         // R2911 — and each broker hat's client queryables, the same way.
@@ -14951,6 +14934,32 @@ impl<
             Vec::new()
         };
         gateways.retain(|g| *g != inbound);
+        // ONE query for every branch below, so that the closing final goes out LAST-OUT across all
+        // the legs (mesh tiers + clients): zenoh's one `Arc<Query>` cloned
+        // per branch of `compute_final_route`. Every leg goes to faces its candidates name, so
+        // these are the most branches it takes, and it is not begun where they are not free.
+        let most = route.mesh.iter().map(|leg| leg.len()).sum::<usize>()
+            + gateways.len()
+            + if client_gate {
+                route.clients.iter().map(|leg| leg.len()).sum()
+            } else {
+                0
+            }
+            + self.tables.local_queryables.len();
+        let to = asker_of(inbound, request);
+        let Some(fan) = self.open_query(to, reliable, request, most) else {
+            return;
+        };
+        // A querier whose face names keys by the dictionary, asking by one of its ids, is answered
+        // under the same id on that key (`shared-key-ids`): the query keeps how it asked.
+        #[cfg(feature = "shared-key-ids")]
+        if let Some(asked) = self.tables.faces.get(&inbound).and_then(|s| {
+            s.runtime
+                .key_form
+                .asked_key(&request.keyexpr.body, &keyexpr)
+        }) {
+            L::with(&self.pending, |pending| pending.keep_asked(&fan, asked));
+        }
         let forwarded = match read_request_target(request) {
             // BestMatching (wire default): one pick for each region, the nearest COMPLETE
             // queryable of that region or all of its matching ones when none is complete.
@@ -14964,7 +14973,6 @@ impl<
                 request,
                 &keyexpr,
                 &fan,
-                deadline,
             ),
             Some(QueryTarget::All) => self.forward_request_all(
                 &blocks,
@@ -14977,7 +14985,6 @@ impl<
                 request,
                 &keyexpr,
                 &fan,
-                deadline,
             ),
             Some(QueryTarget::AllComplete) => self.forward_request_all(
                 &blocks,
@@ -14990,7 +14997,6 @@ impl<
                 request,
                 &keyexpr,
                 &fan,
-                deadline,
             ),
         };
 
@@ -15005,7 +15011,7 @@ impl<
         // finding about this router, in the note.
         let forwarded = forwarded
             + self.dispatch_router_local_queryables(
-                inbound, reliable, request, &keyexpr, &fan, deadline, calls,
+                inbound, reliable, request, &keyexpr, &fan, calls,
             );
         // The routing call lets go of the query now that its branches are sent. It is the last
         // holder when every branch has ended while the route was being served (a branch an
@@ -15014,12 +15020,11 @@ impl<
         // final absorbed because the call still held the query): the last-out gate could not
         // send the final, as this function still held the fan, and so it ends as an empty route
         // does. When a branch is still live, the last of them to end sends the final instead,
-        // and the fan's count says which of the two it is whatever the order, which the strong
-        // count of the `Arc` did not, in the window between its check and its drop.
+        // and the query's count says which of the two it is whatever the order.
         // §5.23 adminspace-router-linkstate — a GET whose only match is a queryable HOSTED
         // BY THIS router (self is excluded from the routing targets) ends this way too, its
         // replies sent and its final here, as the peer's `finish_unrouted_request` does.
-        let ends_here = fan.release();
+        let ends_here = L::with(&self.pending, |pending| pending.release(fan));
         debug_assert!(
             forwarded > 0 || ends_here,
             "a query with no branch is over when the call lets go of it"
@@ -15028,15 +15033,72 @@ impl<
             // zenoh route_query EMPTY route: no queryable matched, so PROMPT a
             // ResponseFinal back to the querier (its get() terminates at once). No
             // pending entry (nothing is awaited).
-            let final_msg = wz_session_core::response_final_build::build_response_final(
-                request.rid,
-                wz_session_core::declare_ext_qos::read_request_qos(request),
-            );
-            self.send_to_face(inbound, reliable, || {
-                NetworkMessage::ResponseFinal(final_msg.clone())
-            });
-            routing_spans::query_final(self.own_zid, inbound, request.rid);
+            self.end_query(to, reliable);
         }
+    }
+
+    /// Open the query `request` asks, whose replies go back as `to` says and which goes out by
+    /// `most` branches at most. `None` where the node's limits leave no room for them: the query
+    /// is not sent anywhere, its asker is sent its end, and it is counted
+    /// ([`FaceRouter::refused_queries`]).
+    ///
+    /// Each branch's deadline is the Query's own carried ext_timeout when
+    /// present, else this relay's configured default: zenoh route_query's
+    /// `ext_timeout.unwrap_or(queries_default_timeout)`
+    /// (dispatcher/queries.rs:514), honored at EVERY relay hop.
+    fn open_query(
+        &self,
+        to: QueryReturn,
+        reliable: bool,
+        request: &RequestOwned,
+        most: usize,
+    ) -> Option<OpenQuery> {
+        let deadline = self.deadline_after(
+            read_request_timeout_ms(request)
+                .map(Duration::from_millis)
+                .unwrap_or_else(|| self.query_timeout.get()),
+        );
+        let opened = L::with(&self.pending, |pending| {
+            pending.open(to, self.tick_at(deadline), most)
+        });
+        if opened.is_none() {
+            self.refusals.queries.bump();
+            let so_far = self.refusals.queries.get();
+            // As a refused declaration's: the first line and one at each doubling.
+            if so_far.is_power_of_two() {
+                wz_session_core::diag_warn!(
+                    "router: node={} did not route the query {} of face {:?}: it goes to {most} \
+                     and the node waits for the ends of as many as MAX_FACES, MAX_PENDING_FINALS \
+                     and MAX_PENDING_QUERIES allow; its asker is sent its end; {so_far} so far",
+                    self.own_zid,
+                    to.rid,
+                    to.face
+                );
+            }
+            self.end_query(to, reliable);
+        }
+        opened
+    }
+
+    /// The local query id of one more branch of `fan`, sent out by `out_face`: `None` for one that
+    /// is not to be sent ([`PendingQueries::allocate`]).
+    fn new_branch(
+        &self,
+        out_face: FaceId,
+        fan: &OpenQuery,
+    ) -> Option<wz_session_core::wire_id::RequestId> {
+        L::with(&self.pending, |pending| pending.allocate(out_face, fan))
+    }
+
+    /// Send the asker `to` names the end of its query. R2906 — built from the query, not copied
+    /// from the last answerer: upstream's `finalize_pending_query` sends a fresh
+    /// `ResponseFinal { rid: query.src_qid, ext_qos: query.src_qos, .. }`.
+    fn end_query(&self, to: QueryReturn, reliable: bool) {
+        let carrier = wz_session_core::response_final_build::build_response_final(to.rid, to.qos);
+        self.send_to_face(to.face, reliable, || {
+            NetworkMessage::ResponseFinal(carrier.clone())
+        });
+        routing_spans::query_final(self.own_zid, to.face, to.rid);
     }
 
     /// The per-mesh-tier query-route parameters for a Request whose inbound source
@@ -15182,8 +15244,7 @@ impl<
         inbound: FaceId,
         request: &RequestOwned,
         keyexpr: &str,
-        fan: &Arc<QueryFan>,
-        deadline: u64,
+        fan: &OpenQuery,
     ) -> usize {
         let mut forwarded = 0;
         for (block, candidates) in blocks.iter().zip(&route.mesh) {
@@ -15194,18 +15255,16 @@ impl<
                     Some((_, hop)) => (vec![hop], true),
                     None => (all_query_directions(candidates), false),
                 };
-            forwarded += self.forward_request_to_tier(
-                block, reliable, inbound, &hops, request, keyexpr, fan, deadline,
-            );
+            forwarded += self
+                .forward_request_to_tier(block, reliable, inbound, &hops, request, keyexpr, fan);
             // The gateways belong to the north region, the peer hat's or the client hat's, whose
             // gateway has no queryable info and is therefore asked only when that region has no
             // complete queryable. A south peer region's block does not ask them: each hat routes
             // to its own faces, and a gateway asked from two blocks would be sent the query
             // twice.
             if !picked_complete && block.tier == NORTH_REGION {
-                forwarded += self.forward_request_to_gateways(
-                    gateways, &hops, reliable, request, keyexpr, fan, deadline,
-                );
+                forwarded += self
+                    .forward_request_to_gateways(gateways, &hops, reliable, request, keyexpr, fan);
             }
         }
         if client_gate {
@@ -15220,11 +15279,10 @@ impl<
                 for ((region, _hat), leg) in self.client_regions().zip(&route.clients) {
                     forwarded +=
                         match Self::first_complete_client(inbound, std::slice::from_ref(leg)) {
-                            Some(face) => self.forward_request_to_face(
-                                face, 0, reliable, request, keyexpr, fan, deadline,
-                            ),
+                            Some(face) => self
+                                .forward_request_to_face(face, 0, reliable, request, keyexpr, fan),
                             None => self.forward_request_to_client_leg(
-                                region, leg, false, reliable, inbound, &template, fan, deadline,
+                                region, leg, false, reliable, inbound, &template, fan,
                             ),
                         };
                 }
@@ -15302,8 +15360,7 @@ impl<
         inbound: FaceId,
         request: &RequestOwned,
         keyexpr: &str,
-        fan: &Arc<QueryFan>,
-        deadline: u64,
+        fan: &OpenQuery,
     ) -> usize {
         let mut forwarded = 0;
         for (block, candidates) in blocks.iter().zip(&route.mesh) {
@@ -15312,14 +15369,12 @@ impl<
             } else {
                 all_query_directions(candidates)
             };
-            forwarded += self.forward_request_to_tier(
-                block, reliable, inbound, &hops, request, keyexpr, fan, deadline,
-            );
+            forwarded += self
+                .forward_request_to_tier(block, reliable, inbound, &hops, request, keyexpr, fan);
             // In the north block alone, as for BestMatching above.
             if block.tier == NORTH_REGION {
-                forwarded += self.forward_request_to_gateways(
-                    gateways, &hops, reliable, request, keyexpr, fan, deadline,
-                );
+                forwarded += self
+                    .forward_request_to_gateways(gateways, &hops, reliable, request, keyexpr, fan);
             }
         }
         if client_gate {
@@ -15331,7 +15386,6 @@ impl<
                 request,
                 keyexpr,
                 fan,
-                deadline,
             );
         }
         forwarded
@@ -15354,8 +15408,7 @@ impl<
         hops: &[Zid],
         request: &RequestOwned,
         keyexpr: &str,
-        fan: &Arc<QueryFan>,
-        deadline: u64,
+        fan: &OpenQuery,
     ) -> usize {
         if hops.is_empty() {
             return 0;
@@ -15381,9 +15434,9 @@ impl<
             if !zid.is_none_or(|z| self.query_block_admits(block, &z)) {
                 return Ok(None);
             }
-            let qid = L::with(&self.pending, |pending| {
-                pending.allocate(id, fan, self.tick_at(deadline))
-            });
+            let Some(qid) = self.new_branch(id, fan) else {
+                return Ok(None);
+            };
             let mut carrier = template.clone();
             carrier.rid = qid;
             forwarded += 1;
@@ -15410,8 +15463,7 @@ impl<
         inbound: FaceId,
         request: &RequestOwned,
         keyexpr: &str,
-        fan: &Arc<QueryFan>,
-        deadline: u64,
+        fan: &OpenQuery,
     ) -> usize {
         let mut template = request.clone();
         if stamped(
@@ -15438,7 +15490,6 @@ impl<
                     inbound,
                     &template,
                     fan,
-                    deadline,
                 )
             })
             .sum()
@@ -15456,8 +15507,7 @@ impl<
         reliable: bool,
         inbound: FaceId,
         template: &RequestOwned,
-        fan: &Arc<QueryFan>,
-        deadline: u64,
+        fan: &OpenQuery,
     ) -> usize {
         if leg.is_empty() {
             return 0;
@@ -15473,9 +15523,9 @@ impl<
             if !qualifies {
                 return Ok(None);
             }
-            let qid = L::with(&self.pending, |pending| {
-                pending.allocate(id, fan, self.tick_at(deadline))
-            });
+            let Some(qid) = self.new_branch(id, fan) else {
+                return Ok(None);
+            };
             let mut carrier = template.clone();
             carrier.rid = qid;
             forwarded += 1;
@@ -15488,7 +15538,6 @@ impl<
     /// client's query is: a literal keyexpr and no node id. A gateway that declared a matching
     /// queryable is a tree hop too, so one `hops` already names is not asked a second time.
     /// Returns the faces forwarded to.
-    #[allow(clippy::too_many_arguments)]
     fn forward_request_to_gateways(
         &self,
         gateways: &[FaceId],
@@ -15496,8 +15545,7 @@ impl<
         reliable: bool,
         request: &RequestOwned,
         keyexpr: &str,
-        fan: &Arc<QueryFan>,
-        deadline: u64,
+        fan: &OpenQuery,
     ) -> usize {
         gateways
             .iter()
@@ -15506,7 +15554,7 @@ impl<
                 !zid.is_some_and(|z| hops.contains(&z))
             })
             .map(|gateway| {
-                self.forward_request_to_face(*gateway, 0, reliable, request, keyexpr, fan, deadline)
+                self.forward_request_to_face(*gateway, 0, reliable, request, keyexpr, fan)
             })
             .sum()
     }
@@ -15518,7 +15566,6 @@ impl<
     /// Request's rid; re-stamps `source_psid` (0 for a client) + a literal keyexpr.
     /// Returns 1 when the face is live (a route was taken), else 0 (a vanished
     /// winner is no route — the caller prompts the empty-route final).
-    #[allow(clippy::too_many_arguments)]
     fn forward_request_to_face(
         &self,
         out_face: FaceId,
@@ -15526,8 +15573,7 @@ impl<
         reliable: bool,
         request: &RequestOwned,
         keyexpr: &str,
-        fan: &Arc<QueryFan>,
-        deadline: u64,
+        fan: &OpenQuery,
     ) -> usize {
         if !self.tables.faces.contains_key(&out_face) {
             return 0;
@@ -15544,9 +15590,9 @@ impl<
         if set_request_keyexpr_literal(&mut carrier, keyexpr).is_err() {
             return 0;
         }
-        let qid = L::with(&self.pending, |pending| {
-            pending.allocate(out_face, fan, self.tick_at(deadline))
-        });
+        let Some(qid) = self.new_branch(out_face, fan) else {
+            return 0;
+        };
         carrier.rid = qid;
         self.send_to_face(out_face, reliable, || {
             NetworkMessage::Request(Box::new(carrier.clone()))
@@ -15661,7 +15707,7 @@ impl<
     #[cfg(feature = "shared-key-ids")]
     fn mirror_reply(
         &self,
-        to: crate::linkstate_pending::QueryReturn,
+        to: QueryReturn,
         answerer: FaceId,
         qid: wz_session_core::wire_id::RequestId,
         reply: Option<&str>,
@@ -15730,14 +15776,7 @@ impl<
         if !last {
             return; // other branches of the fan still answering: absorb
         }
-        // R2906 — built from the query, not copied from the last answerer:
-        // upstream's `finalize_pending_query` sends a fresh
-        // `ResponseFinal { rid: query.src_qid, ext_qos: query.src_qos, .. }`.
-        let carrier = wz_session_core::response_final_build::build_response_final(to.rid, to.qos);
-        self.send_to_face(to.face, reliable, || {
-            NetworkMessage::ResponseFinal(carrier.clone())
-        });
-        routing_spans::query_final(self.own_zid, to.face, to.rid);
+        self.end_query(to, reliable);
     }
 
     /// Reap pending query BRANCHES past their deadline (C5c) — the wz form of zenoh's
@@ -18165,15 +18204,14 @@ mod tests {
     use wz_session_core::transport_profile::owned::LinkstateOwned;
 
     /// The state the data path reads or writes that is not the tables (`docs/router-task-per-face.md`,
-    /// phase 3b) can be shared between the threads that drive the faces: the pending-query table
-    /// and the fan target its entries share, the interceptor chains, the autoconnect policy, the
+    /// phase 3b) can be shared between the threads that drive the faces: the pending-query table,
+    /// the interceptor chains, the autoconnect policy, the
     /// dial channel and the clock. The proof is the compile; the forwarder as a whole is not `Sync`
     /// until the tables are (3c).
     #[test]
     fn the_state_outside_the_tables_can_be_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
         shared::<<TestLocks as wz_session_core::plane_lock::LockFamily>::Lock<PendingQueries>>();
-        shared::<Arc<QueryFan>>();
         shared::<<TestLocks as wz_session_core::plane_lock::RwLockFamily>::RwLock<InterceptorChain>>(
         );
         shared::<LockCell<TestLocks, AutoConnect>>();
@@ -34740,6 +34778,140 @@ mod tests {
         }
         assert_eq!(fwd.client_subs_seen(), 100);
         assert_eq!(fwd.refused_declarations(), RefusedDeclarations::default());
+    }
+
+    /// Session limits under which a node waits for the ends of three branches: one for each of the
+    /// two faces it may have, and one for its own session.
+    fn three_branches_at_most() -> wz_session_core::limits::SessionLimits {
+        use wz_session_core::limit_binding::Quota;
+        let mut limits = wz_session_core::limits::SessionLimits::defaults();
+        let one = Quota::at_most(1);
+        limits.select_max_faces(one).expect("inside the domain");
+        limits
+            .select_max_pending_finals(one)
+            .expect("inside the domain");
+        limits
+            .select_max_pending_queries(one)
+            .expect("inside the domain");
+        assert_eq!(most_pending_branches(&limits), Some(3));
+        limits
+    }
+
+    /// The end of the query `rid` as the queryable that was sent it sends it.
+    fn query_ended(rid: wz_session_core::wire_id::RequestId) -> NetworkMessage {
+        NetworkMessage::ResponseFinal(wz_session_core::response_final_build::build_response_final(
+            rid,
+            wz_session_core::sample::QosLevel::DEFAULT,
+        ))
+    }
+
+    /// A query whose branches do not all find a row is sent to none of its queryables: its asker,
+    /// a face or the node's own session, is sent its end at once, and it is counted. The CONTROL is
+    /// the query before it, which takes every row, and the one after its branches have ended.
+    /// Upstream has no such number (`docs/upstream-parity.md`, section 7). Turned red by a query
+    /// sent to as many queryables as there are rows, one that ends in silence, and one not counted.
+    #[test]
+    fn a_query_past_the_nodes_limits_is_ended_at_once_and_counted() {
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&three_branches_at_most());
+        let (querier, sink_querier) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &querier);
+        let hosts: Vec<_> = (1..=3).map(|n| face(zid(n), WIRE_CLIENT)).collect();
+        for (n, (host, _)) in (1..).zip(&hosts) {
+            fwd.register(FaceId(n), host);
+        }
+        fwd.tick();
+        for n in 1..=3 {
+            forward_one(&fwd, FaceId(n), declare_qabl("demo/q", true));
+        }
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = heard.clone();
+        fwd.attach_local_face(Arc::new(move |event| kept.lock().unwrap().push(event)));
+        let asked = || -> Vec<usize> { hosts.iter().map(|(_, sink)| sink.frame_count()).collect() };
+        let forget = || {
+            sink_querier.reset();
+            hosts.iter().for_each(|(_, sink)| sink.reset());
+        };
+        let pending = || TestLocks::guard(&fwd.pending).len();
+
+        forget();
+        forward_one(
+            &fwd,
+            FaceId(0),
+            request_with_target(1, "demo/q", QueryTarget::All),
+        );
+        assert_eq!((asked(), pending()), (vec![1, 1, 1], 3), "each has its row");
+        assert_eq!(fwd.refused_queries(), 0);
+
+        forget();
+        forward_one(
+            &fwd,
+            FaceId(0),
+            request_with_target(2, "demo/q", QueryTarget::All),
+        );
+        assert_eq!((asked(), pending()), (vec![0, 0, 0], 3), "sent to none");
+        assert_eq!(responses_sent(&sink_querier), ["Final 2"]);
+        assert_eq!(fwd.refused_queries(), 1);
+
+        let own = wz_session_core::request_build::build_request_query(
+            7,
+            wz_session_core::wire_key::WireKey::literal("demo/q").expect("a literal key"),
+        )
+        .expect("build request");
+        fwd.local_get(&own);
+        assert_eq!(
+            (asked(), pending()),
+            (vec![0, 0, 0], 3),
+            "nor the node's own"
+        );
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [LocalFaceEvent::ReplyFinal { request_id: 7 }]
+        );
+        assert_eq!(fwd.refused_queries(), 2);
+
+        // A query no queryable answers needs no row, and one whose queryables are all free again
+        // goes to each of them.
+        forget();
+        forward_one(&fwd, FaceId(0), request_best(3, "demo/none"));
+        for n in 1..=3 {
+            forward_one(&fwd, FaceId(n), query_ended(1));
+        }
+        assert_eq!(responses_sent(&sink_querier), ["Final 3", "Final 1"]);
+        assert_eq!((fwd.refused_queries(), pending()), (2, 0));
+        forward_one(
+            &fwd,
+            FaceId(0),
+            request_with_target(4, "demo/q", QueryTarget::All),
+        );
+        assert_eq!((asked(), pending()), (vec![1, 1, 1], 3));
+        assert_eq!(fwd.refused_queries(), 2);
+    }
+
+    /// A node of the default limits refuses no query where its tables grow, as zenoh's router; a
+    /// build that lends its tables at the open states what it lends.
+    #[test]
+    fn a_router_of_the_default_limits_routes_every_query() {
+        use wz_session_core::caps;
+        use wz_session_core::limits::SessionLimits;
+        if let Some(stated) = most_pending_branches(&SessionLimits::BUILD) {
+            assert_eq!(
+                stated,
+                (caps::MAX_FACES + 1) * caps::MAX_PENDING_FINALS + caps::MAX_PENDING_QUERIES
+            );
+            return;
+        }
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&SessionLimits::BUILD);
+        let (querier, _sink) = face(zid(0xAA), WIRE_CLIENT);
+        let (host, _sink_host) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &querier);
+        fwd.register(FaceId(1), &host);
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_qabl("demo/q", true));
+        for rid in 1..=300 {
+            forward_one(&fwd, FaceId(0), request_best(rid, "demo/q"));
+        }
+        assert_eq!(TestLocks::guard(&fwd.pending).len(), 300);
+        assert_eq!(fwd.refused_queries(), 0);
     }
 
     /// Session limits stating `n` for the future interests a node that routes holds, where the

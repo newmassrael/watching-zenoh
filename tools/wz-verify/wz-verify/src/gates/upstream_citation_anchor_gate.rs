@@ -2088,7 +2088,7 @@ pub struct Budgets {
 const RESIDUE_ROWS: [(&str, usize); 27] = [
     ("auth", 4),
     ("codec", 3),
-    ("dispatcher", 44),
+    ("dispatcher", 43),
     ("establishment", 31),
     ("ext", 13),
     ("lowlatency", 2),
@@ -2129,7 +2129,7 @@ impl Budgets {
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 431,
+            rootless_total: 430,
             pico_line: 273,
             pico_bare: 116,
             basename_line: 959,

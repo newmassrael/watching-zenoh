@@ -724,7 +724,7 @@ outside this repository, and a structure that names each half for what it is out
 of moving a path.
 
 **7c: retirement.** `LinkstateForwarder` goes with the tests that only it carries; what
-the router also uses (`NetHandle`, the route cores, `QueryFan`) stays where it is. The
+the router also uses (`NetHandle`, the route cores, the pending-query table) stays where it is. The
 differential gate has no oracle left then: it is either frozen into expectations that
 the region-hat peer is graded on, which section 3 of this note describes the departures
 for, or dropped for the pin-graded tests. That is decided at 7c, with the gates read

@@ -155,10 +155,10 @@ no-op, as `named_by_shared_key` is in session-core.
 - **Undeclarations** keep the id-only or literal `ext_keyexpr`: rare, and a literal is read by
   every receiver.
 - **Requests and the reply mirror**: the querier's form is a fact of the query, so it goes on
-  `QueryFan` (`linkstate_pending.rs:94`) beside the rid and QoS it already keeps, and out through
-  `QueryReturn` (164) to `forward_response`. When the inbound face `names_by_ids` and the Request
-  came by a dictionary id, the fan keeps `(id, suffix, M)`; the relayed Response names its key by
-  `shared_key_ids::reply_key` (565). The entry ends with the fan, at the Final, a face's departure
+  the query's row (`linkstate_pending.rs`, `PendingQueries::keep_asked`) beside the rid and QoS it
+  already keeps, and out through `PendingQueries::asked` to `forward_response`. When the inbound
+  face `names_by_ids` and the Request came by a dictionary id, the row keeps `(id, suffix, M)`; the relayed Response names its key by
+  `shared_key_ids::reply_key` (565). The entry ends with the query, at the Final, a face's departure
   or the timeout sweep, so no second table and no second lifetime. The link session's own noted
   requests (`LinkKeys::note_request`) are not used for a router face.
 - **Push fan-out**: `SharedCarrier` gains a second lazily made head, `encoded.head_for(..)` of the

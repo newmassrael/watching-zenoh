@@ -1,54 +1,61 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! Pending-query return table (P4 routing, query-routing atom 3) — the
-//! per-outbound-face map that lets a routed Query's `Response` / `ResponseFinal`
-//! route BACK to the querier across the mesh.
+//! Pending-query return table (P4 routing, query-routing atom 3) — what lets a routed Query's
+//! `Response` / `ResponseFinal` route BACK to the querier across the mesh.
 //!
 //! The wz analogue of zenoh's per-`FaceState` `pending_queries:
 //! HashMap<RequestId, (Arc<Query>, CancellationToken)>` where `Query { src_face,
 //! src_qid }` (`net/routing/dispatcher/face.rs:76` + `queries.rs:50-53`). When a
 //! relay forwards a Query out a face it ALLOCATES a fresh local query id on THAT
 //! face ([`allocate`](PendingQueries::allocate), bumping a per-face `next_qid`,
-//! zenoh `insert_pending_query`) and records the RETURN mapping — `out qid` ->
-//! the query's shared [`QueryFan`]. A `Response` arriving on that face carrying
-//! that qid is then routed back: the relay rewrites the response's `request_id`
-//! to the inbound rid recorded on the query's shared [`QueryFan`] and forwards it
-//! to the recorded inbound face — the reverse of the forward hop, reconstructed
+//! zenoh `insert_pending_query`) and keeps the BRANCH: the out face and that id name the query it
+//! is of. A `Response` arriving on that face carrying that qid is then routed back: the relay
+//! rewrites the response's `request_id` to the rid the query came in under and forwards it
+//! to the face it came in on — the reverse of the forward hop, reconstructed
 //! hop-by-hop from this table (NOT from the topology tree; the forward path is
 //! the spanning tree, the return path is this pending state).
 //!
-//! ## Fan aggregation (the last-out final gate)
+//! ## Two tables of rows
+//!
+//! A query is a row, what is owed to its asker and how many still hold it, and a branch is a row
+//! that names its query by the place of that row and is found by its out face and qid. Both lie in
+//! rows named by place, so a query and its branches take no block of their own, and the rows of the
+//! most asked at once serve every query after.
+//!
+//! ## One closing final
 //!
 //! One logical Query may fan to SEVERAL queryables (`QueryTarget::All` /
 //! `AllComplete`, or BestMatching's fall-back-to-All): each outbound branch gets
-//! its OWN per-face qid + pending entry, but the querier must receive exactly ONE
+//! its OWN per-face qid + row, but the querier must receive exactly ONE
 //! closing `ResponseFinal` — after the LAST branch finalizes, else the fastest
 //! branch's final would terminate the querier's `get()` while the other branches'
 //! replies are still in flight. zenoh expresses this with ONE `Arc<Query>` cloned
 //! into every branch's pending entry (`compute_final_route`,
 //! `dispatcher/queries.rs:221/236`) and an `Arc::into_inner` gate in
 //! `finalize_pending_query` (`queries.rs:667-681`): only the branch whose removal
-//! drops the LAST strong reference propagates the upstream final. wz mirrors that
-//! with one [`Arc<QueryFan>`] shared by every branch of the fan, but decides the
-//! last by a count of the fan's live holders kept in the fan, not by the strong
-//! count of the `Arc`: the count starts at one, the hold of the routing call that
-//! forwards the Query; each [`allocate`](PendingQueries::allocate) adds a branch;
-//! each branch that ends takes one away; and the routing call takes its own away
-//! with [`QueryFan::release`] once it has sent its branches. Whoever takes the
-//! count to zero is the last and owes the querier the closing final, and only one
-//! holder can, from any number of tasks. The strong count could not say it: a
-//! final that arrives while the routing call is still sending (a link answers
-//! within microseconds) finds the call's handle alive, is told it is not the last,
-//! is absorbed, and the call then drops its handle with no branch left to send the
-//! final, so the querier waits out its timeout. The count has no such window.
+//! drops the LAST strong reference propagates the upstream final. Here the query's row counts its
+//! holders: one for the routing call that forwards the Query, from [`open`](PendingQueries::open)
+//! to [`release`](PendingQueries::release), and one for each branch, from
+//! [`allocate`](PendingQueries::allocate) to the branch's end. Whoever takes the count to zero is
+//! the last and owes the querier the closing final. The routing call has to be one of them: a
+//! link answers within microseconds, so a final can arrive while the call is still sending, and it
+//! must be absorbed then, and the call told so when it lets go.
 //! [`take`](PendingQueries::take) /
 //! [`expired`](PendingQueries::expired) report `last == true` only when ending
 //! that branch took the count to zero, and
-//! [`remove_face`](PendingQueries::remove_face) returns the fans a face-down
+//! [`remove_face`](PendingQueries::remove_face) returns the queries a face-down
 //! DRAINED (zenoh `finalize_pending_queries`) so the caller can synthesize their
 //! closing finals. The caller forwards every `Response` unconditionally and the
 //! `ResponseFinal` only on `last`.
+//!
+//! ## The most branches
+//!
+//! A table that is told a number ([`limit_to`](PendingQueries::limit_to)) holds no more branches than
+//! that. A query says when it opens how many it may take, and is refused then, before any of it is
+//! sent, where that many are not free: a query sent to half of its queryables would answer its
+//! asker with half of the replies and a final that says they are all. Upstream holds as many as its
+//! memory does, and so does a table told no number.
 //!
 //! Why remap the qid per hop (not carry the querier's rid verbatim): the qid is
 //! LOCAL to a (relay, face) pair. Two queriers can pick the same rid; without a
@@ -57,60 +64,26 @@
 //! every hop for exactly this reason; wz mirrors it.
 //!
 //! Lifecycle: [`allocate`](PendingQueries::allocate) on forward (the Query out a
-//! face, recording a per-entry `deadline`) -> [`peek`](PendingQueries::peek) on
-//! each `Response` (the entry stays alive for further replies) ->
-//! [`take`](PendingQueries::take) on the `ResponseFinal` (which closes the BRANCH
-//! and frees the entry; the QUERY closes when the last branch does). Two GC paths
-//! reclaim an entry whose `ResponseFinal` never arrives:
-//! [`remove_face`](PendingQueries::remove_face) drops a departed face's entries
+//! face) -> [`peek`](PendingQueries::peek) on
+//! each `Response` (the branch stays alive for further replies) ->
+//! [`take`](PendingQueries::take) on the `ResponseFinal` (which closes the BRANCH;
+//! the QUERY closes when the last branch does). Two GC paths
+//! reclaim a branch whose `ResponseFinal` never arrives:
+//! [`remove_face`](PendingQueries::remove_face) drops a departed face's branches
 //! whole (the forwarder's `deregister`), and
-//! [`expired`](PendingQueries::expired) sweeps entries past their `deadline` (the
-//! forwarder's `tick`, the wz form of zenoh's per-query `QueryCleanup` timeout,
+//! [`expired`](PendingQueries::expired) sweeps the branches of the queries past their `deadline`
+//! (the forwarder's `tick`, the wz form of zenoh's per-query `QueryCleanup` timeout,
 //! `dispatcher/queries.rs:271-349`) so a queryable that crashes without a final
-//! on a STILL-UP face cannot leak the entry forever.
+//! on a STILL-UP face cannot leak the branch forever.
 
-use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
+
+use wz_session_core::wire_id::RequestId;
 
 use crate::face::FaceId;
 use crate::hash::LocalKeyMap;
+use crate::rows::{Chained, Chains, Place, Rows};
 use crate::tick::Tick;
-
-/// One logical query's shared RETURN TARGET — the querier's inbound face + the
-/// upstream rid every branch of the fan rewrites its replies back to. The wz
-/// analogue of zenoh's `Query { src_face, src_qid }` (`dispatcher/queries.rs:50`),
-/// shared across the fan's pending entries via `Arc` as zenoh clones one
-/// `Arc<Query>` per branch. The fan's LAST branch is not read from the `Arc`'s
-/// strong count (zenoh's `Arc::into_inner` gate, `queries.rs:670`, which is
-/// sound there because the dispatcher drops its own handle BEFORE it sends the
-/// branches) but from a count of live holders the fan keeps: one for the routing
-/// call, one for each branch. Construct one per routed Query ([`QueryFan::new`]),
-/// pass it to every [`allocate`](PendingQueries::allocate) of that Query's fan,
-/// and call [`release`](Self::release) exactly once when the routing call has
-/// sent its branches: it answers whether every branch had already ended, in
-/// which case the routing call owes the querier the closing final itself.
-#[derive(Debug)]
-pub struct QueryFan {
-    /// Live holders: the routing call's hold (until [`release`](Self::release))
-    /// plus one for each branch allocated and not yet ended.
-    live: AtomicUsize,
-    /// The inbound face the forward Query arrived on — where replies route back.
-    inbound: FaceId,
-    /// The upstream rid to rewrite each reply's `request_id` back to.
-    inbound_rid: wz_session_core::wire_id::RequestId,
-    /// R2595 — the QoS the querier's Request arrived with: zenoh's
-    /// `Query::src_qos`, which its `finalize_pending_query` stamps on the
-    /// closing `ResponseFinal` and its `QueryCleanup` on the timeout reply.
-    /// Held on the FAN rather than per branch because it is a property of the
-    /// query, not of the branch that happens to answer or expire.
-    src_qos: wz_session_core::sample::QosLevel,
-    /// The key the querier's Request named by an id of the dictionary every node shares, when a
-    /// reply on that key is to name it as the Request did (`shared-key-ids`). A fact of the
-    /// query, held as long as the fan, so it ends with the query and needs no table of its own.
-    #[cfg(feature = "shared-key-ids")]
-    asked: Option<AskedKey>,
-}
 
 /// The key a Request arrived under by an id of the dictionary every node shares: the id, the rest
 /// of the key after it, its `M` bit, and the key it named whole. A reply on that key names it by
@@ -129,72 +102,6 @@ pub struct AskedKey {
     pub key: alloc::string::String,
 }
 
-impl QueryFan {
-    /// A new fan target for one routed Query — `Arc`-wrapped so each branch's
-    /// [`allocate`](PendingQueries::allocate) shares it. The routing call holds
-    /// the fan until it calls [`release`](Self::release) (see the type docs).
-    pub fn new(
-        inbound: FaceId,
-        inbound_rid: wz_session_core::wire_id::RequestId,
-        src_qos: wz_session_core::sample::QosLevel,
-    ) -> Arc<Self> {
-        Arc::new(Self::opened(inbound, inbound_rid, src_qos))
-    }
-
-    /// [`Self::new`] for a Request that named its key as `asked` says, which its replies on that
-    /// key mirror (`shared-key-ids`).
-    #[cfg(feature = "shared-key-ids")]
-    pub fn asked(
-        inbound: FaceId,
-        inbound_rid: wz_session_core::wire_id::RequestId,
-        src_qos: wz_session_core::sample::QosLevel,
-        asked: Option<AskedKey>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            asked,
-            ..Self::opened(inbound, inbound_rid, src_qos)
-        })
-    }
-
-    /// The fan held by the routing call alone, with no key to mirror.
-    fn opened(
-        inbound: FaceId,
-        inbound_rid: wz_session_core::wire_id::RequestId,
-        src_qos: wz_session_core::sample::QosLevel,
-    ) -> Self {
-        Self {
-            live: AtomicUsize::new(1),
-            inbound,
-            inbound_rid,
-            src_qos,
-            #[cfg(feature = "shared-key-ids")]
-            asked: None,
-        }
-    }
-
-    /// The routing call has sent its branches: take its hold away. `true` when
-    /// that was the last holder, that is when every branch had already ended (or
-    /// none was sent), and then the caller sends the closing final; `false` when a
-    /// branch is still live, and the last of them to end will say it was the last.
-    /// Exactly once per fan.
-    #[must_use = "the routing call owes the querier the closing final when this is true"]
-    pub fn release(&self) -> bool {
-        self.holder_ended()
-    }
-
-    /// A branch of this Query was forwarded.
-    fn branch_started(&self) {
-        self.live.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// A holder (a branch, or the routing call) is done: whether it was the last.
-    fn holder_ended(&self) -> bool {
-        let before = self.live.fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(before > 0, "a fan lost a holder it did not have");
-        before == 1
-    }
-}
-
 /// R2906 — where, and as what, anything owed to a query's asker goes back: the
 /// querier's face, the rid IT minted, and the QoS its Request arrived with.
 /// Upstream's `Query { src_face, src_qid, src_qos }`
@@ -207,7 +114,7 @@ impl QueryFan {
 /// and upstream answers all four from the same `Query`. R2595 threaded the QoS
 /// out of the last two as a tuple element and left the first two returning
 /// `(face, rid)`, so the relays could not stamp the querier's QoS even though
-/// the fan held it. An exit that returns this cannot drop one of the three.
+/// the query held it. An exit that returns this cannot drop one of the three.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryReturn {
     /// The face the Query arrived on — where every reply routes back.
@@ -219,69 +126,11 @@ pub struct QueryReturn {
     pub qos: wz_session_core::sample::QosLevel,
 }
 
-impl QueryFan {
-    fn query_return(&self) -> QueryReturn {
-        QueryReturn {
-            face: self.inbound,
-            rid: self.inbound_rid,
-            qos: self.src_qos,
-        }
-    }
-}
-
-/// The pending-query return table — one `FacePending` per outbound face.
-#[derive(Debug, Default)]
-pub struct PendingQueries {
-    /// out face -> that face's local-qid allocator + live return mappings. A
-    /// face's slot lives from its first [`allocate`](Self::allocate) until
-    /// [`remove_face`](Self::remove_face) (the face-down teardown) — NOT merely
-    /// until its `returns` drain: the `next_qid` allocator is FACE-LIFETIME
-    /// (zenoh's per-face `next_qid`, `dispatcher/face.rs:75`), so a qid handed
-    /// out for a new query can never collide with a qid still riding a stale
-    /// in-flight reply of a reaped/finalized earlier query on the same face.
-    ///
-    /// Keyed by the node's faces and, below, by the qids it minted: no remote chooses a key, so
-    /// both maps hash by the fixed hasher.
-    by_face: LocalKeyMap<FaceId, FacePending>,
-}
-
-/// One outbound face's pending state: a monotonic local-qid counter + the live
-/// `local qid -> ` return mappings.
-#[derive(Debug, Default)]
-struct FacePending {
-    /// The next local query id to hand out on this face (zenoh `next_qid`,
-    /// `dispatcher/face.rs:75` — a FACE-LIFETIME field). Monotonic across the
-    /// face's whole life, surviving `returns` drains; the first allocation is
-    /// `1` (the pre-increment leaves `0` unused, a harmless reserved-looking
-    /// sentinel). Resetting it on a drain would let a stale in-flight reply
-    /// (e.g. from a queryable still answering a timed-out query) alias the NEXT
-    /// query's qid and misroute into — or prematurely close — that query.
-    next_qid: wz_session_core::wire_id::RequestId,
-    /// local qid -> the return mapping + expiry to rewrite a Response /
-    /// ResponseFinal carrying that qid back toward (and to time out if no final
-    /// ever arrives).
-    returns: LocalKeyMap<wz_session_core::wire_id::RequestId, PendingReturn>,
-}
-
-/// One live return mapping: the fan's shared return target (the `Arc` clone whose
-/// drop-count gates the last-out final), plus the deadline past which this branch
-/// is abandoned ([`expired`](PendingQueries::expired)).
-#[derive(Debug)]
-struct PendingReturn {
-    /// The fan this branch belongs to — shared across the logical query's
-    /// branches (zenoh's per-branch `Arc<Query>` clone).
-    fan: Arc<QueryFan>,
-    /// When this pending branch is abandoned if no `ResponseFinal` has arrived —
-    /// `allocate`-time + the forwarder's query timeout (zenoh `QueryCleanup`'s
-    /// `tokio::time::sleep(timeout)`), as a tick of the caller's clock.
-    deadline: Tick,
-}
-
 /// A pending branch that has passed its deadline, returned by
 /// [`expired`](PendingQueries::expired) so the forwarder can synthesize the
 /// querier-ward timeout messages (zenoh `QueryCleanup::run`): the `Err` reply per
 /// reaped branch, and — when `last` — the closing `ResponseFinal` that closes the
-/// whole fan. The entry is already removed from the table.
+/// whole query. The branch is already removed from the table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExpiredQuery {
     /// The out face the timed-out branch had been forwarded on (its local key).
@@ -291,135 +140,292 @@ pub struct ExpiredQuery {
     /// Where the timeout messages go and as what: the querier's face, rid and
     /// QoS (R2595 carried the QoS; R2906 made it the shared [`QueryReturn`]).
     pub to: QueryReturn,
-    /// Whether this branch was the LAST of its fan (the last-out gate) —
+    /// Whether this branch was the LAST of its query (the last-out gate) —
     /// only then does the caller send the closing `ResponseFinal`; the `Err`
     /// reply goes per branch (zenoh runs one `QueryCleanup` per branch, each
     /// sending an Err, while `finalize_pending_query` gates the final last-out).
     pub last: bool,
 }
 
-impl PendingQueries {
-    /// An empty table.
-    pub fn new() -> Self {
-        Self::default()
+/// A query the routing call holds: made by [`PendingQueries::open`], named to
+/// [`PendingQueries::allocate`] for each branch, and given back to
+/// [`PendingQueries::release`] once every branch is sent, which the type lets happen once.
+#[derive(Debug)]
+#[must_use = "a query is held until it is released"]
+pub struct OpenQuery(Place);
+
+/// One query: what is owed to its asker, and who still holds it. The wz analogue of zenoh's
+/// `Query { src_face, src_qid, src_qos }` (`dispatcher/queries.rs:50`).
+#[derive(Debug, Clone)]
+struct QueryRow {
+    to: QueryReturn,
+    /// When its branches are abandoned if no `ResponseFinal` has arrived: the time the Query was
+    /// routed and its timeout (zenoh `QueryCleanup`'s `tokio::time::sleep(timeout)`), as a tick
+    /// of the caller's clock. One for the query, as upstream arms each branch with the one timeout
+    /// the Query carries.
+    deadline: Tick,
+    /// Live holders: the routing call, until it lets go, and each branch not yet ended.
+    live: u32,
+    /// The branches the routing call may still take of the room it asked for.
+    room: usize,
+    /// The key the querier's Request named by an id of the dictionary every node shares, when a
+    /// reply on that key is to name it as the Request did (`shared-key-ids`). A fact of the
+    /// query, held as long as the row, so it ends with the query and needs no table of its own.
+    #[cfg(feature = "shared-key-ids")]
+    asked: Option<AskedKey>,
+}
+
+/// One branch: the query it is of, by the place of that row, and the face and the local qid it
+/// went out by, which name it.
+#[derive(Debug, Clone)]
+struct BranchRow {
+    query: Place,
+    out_face: FaceId,
+    qid: RequestId,
+    next: Option<Place>,
+}
+
+/// The hash of the branch `qid` on `out_face`. This node makes both, the qids of a face one after
+/// another, so consecutive ones fall in chains of their own and no remote chooses where.
+fn branch_hash(out_face: FaceId, qid: RequestId) -> u32 {
+    qid.wrapping_add((out_face.0 as u32).wrapping_mul(0x9E37_79B1))
+}
+
+impl Chained for BranchRow {
+    fn hash(&self) -> u32 {
+        branch_hash(self.out_face, self.qid)
     }
 
-    /// Allocate a fresh local query id on `out_face` for one BRANCH of `fan`'s
-    /// Query being forwarded there, recording the shared return mapping and the
-    /// `deadline` past which the branch times out if no `ResponseFinal` arrives.
-    /// Returns the new qid to stamp on the outbound Request. Mirrors zenoh
+    fn next(&self) -> Option<Place> {
+        self.next
+    }
+
+    fn set_next(&mut self, next: Option<Place>) {
+        self.next = next;
+    }
+}
+
+/// The pending-query return table. See the module documentation.
+#[derive(Debug)]
+pub struct PendingQueries {
+    queries: Rows<QueryRow>,
+    branches: Rows<BranchRow>,
+    /// The branches by out face and qid.
+    by_name: Chains,
+    /// The local query id each out face was given last (zenoh's per-face `next_qid`,
+    /// `dispatcher/face.rs:75`). A FACE-LIFETIME field: it lives from the face's first
+    /// [`allocate`](Self::allocate) until [`remove_face`](Self::remove_face), and not merely until
+    /// its branches drain, so a stale in-flight reply (from a queryable still answering a timed-out
+    /// query, say) can never alias the NEXT query's qid and misroute into, or prematurely close,
+    /// that query. The first is `1`.
+    ///
+    /// Keyed by the node's faces: no remote chooses a key, so the map hashes by the fixed hasher.
+    last_qid: LocalKeyMap<FaceId, RequestId>,
+    /// The most branches held at once.
+    most: usize,
+    /// The branches the open queries may still take, a sum of their `room`.
+    asked_for: usize,
+}
+
+impl Default for PendingQueries {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PendingQueries {
+    /// An empty table that holds as many branches as it is given.
+    pub fn new() -> Self {
+        Self {
+            queries: Rows::new(),
+            branches: Rows::new(),
+            by_name: Chains::new(),
+            last_qid: LocalKeyMap::default(),
+            most: usize::MAX,
+            asked_for: 0,
+        }
+    }
+
+    /// Hold no more than `most` branches from here on.
+    pub fn limit_to(&mut self, most: usize) {
+        self.most = most;
+    }
+
+    /// The branches neither held nor asked for by an open query.
+    fn free(&self) -> usize {
+        self.most
+            .saturating_sub(self.branches.len())
+            .saturating_sub(self.asked_for)
+    }
+
+    /// Open a Query whose replies go back as `to` says, whose branches are abandoned at `deadline`
+    /// and which goes out by at most `branches` of them. The routing call holds it until it
+    /// releases it. `None`, and nothing kept, where that many branches are not free.
+    pub fn open(&mut self, to: QueryReturn, deadline: Tick, branches: usize) -> Option<OpenQuery> {
+        if branches > self.free() {
+            return None;
+        }
+        self.asked_for += branches;
+        Some(OpenQuery(self.queries.insert(QueryRow {
+            to,
+            deadline,
+            live: 1,
+            room: branches,
+            #[cfg(feature = "shared-key-ids")]
+            asked: None,
+        })))
+    }
+
+    /// Keep that `query` named its key as `asked` says, which its replies on that key mirror
+    /// (`shared-key-ids`).
+    #[cfg(feature = "shared-key-ids")]
+    pub fn keep_asked(&mut self, query: &OpenQuery, asked: AskedKey) {
+        self.queries.at_mut(query.0).asked = Some(asked);
+    }
+
+    /// The routing call has sent the branches of `query`: take its hold away, and give back the
+    /// room it asked for and did not use. `true` when
+    /// that was the last holder, that is when every branch had already ended (or
+    /// none was sent), and then the caller sends the closing final; `false` when a
+    /// branch is still live, and the last of them to end will say it was the last.
+    #[must_use = "the routing call owes the querier the closing final when this is true"]
+    pub fn release(&mut self, query: OpenQuery) -> bool {
+        let row = self.queries.at_mut(query.0);
+        self.asked_for -= core::mem::take(&mut row.room);
+        self.holder_ended(query.0)
+    }
+
+    /// A holder of the query at `place` (a branch, or the routing call) is done: whether it was the
+    /// last, and then the row is gone.
+    fn holder_ended(&mut self, place: Place) -> bool {
+        let row = self.queries.at_mut(place);
+        row.live -= 1;
+        let last = row.live == 0;
+        if last {
+            self.queries.take(place);
+        }
+        last
+    }
+
+    /// Allocate a fresh local query id on `out_face` for one BRANCH of `query` being forwarded
+    /// there. Returns the new qid to stamp on the outbound Request. Mirrors zenoh
     /// `insert_pending_query`'s `next_qid.wrapping_add(1)` +
-    /// `pending_queries.insert(qid, (query.clone(), ..))` followed by
-    /// `QueryCleanup::spawn_query_clean_up_task` arming the timeout — the `Arc`
-    /// clone here IS zenoh's per-branch `Arc<Query>` clone.
-    pub fn allocate(
-        &mut self,
-        out_face: FaceId,
-        fan: &Arc<QueryFan>,
-        deadline: Tick,
-    ) -> wz_session_core::wire_id::RequestId {
-        // Counted before the branch can be answered: a final that finds the entry
-        // finds the branch counted.
-        fan.branch_started();
-        let fp = self.by_face.entry(out_face).or_default();
-        fp.next_qid = fp.next_qid.wrapping_add(1);
-        let qid = fp.next_qid;
-        fp.returns.insert(
+    /// `pending_queries.insert(qid, (query.clone(), ..))`. `None`, and no branch, for one past what
+    /// the query asked for where no other is free: two faces up at once to one node, which the
+    /// route names once.
+    pub fn allocate(&mut self, out_face: FaceId, query: &OpenQuery) -> Option<RequestId> {
+        let spare = self.free() > 0;
+        let row = self.queries.at_mut(query.0);
+        if row.room > 0 {
+            row.room -= 1;
+            self.asked_for -= 1;
+        } else if !spare {
+            return None;
+        }
+        row.live += 1;
+        let last = self.last_qid.entry(out_face).or_default();
+        *last = last.wrapping_add(1);
+        let qid = *last;
+        let place = self.branches.insert(BranchRow {
+            query: query.0,
+            out_face,
             qid,
-            PendingReturn {
-                fan: fan.clone(),
-                deadline,
-            },
-        );
-        qid
+            next: None,
+        });
+        self.by_name.enter(&mut self.branches, place);
+        Some(qid)
+    }
+
+    /// The branch `qid` on `out_face`, and its place.
+    fn branch(&self, out_face: FaceId, qid: RequestId) -> Option<(Place, &BranchRow)> {
+        self.by_name
+            .find(&self.branches, branch_hash(out_face, qid), |row| {
+                row.out_face == out_face && row.qid == qid
+            })
     }
 
     /// Look up the return target for a `Response` carrying `qid` on `out_face`,
     /// WITHOUT removing it — a query may yield several `Response`s before its
-    /// `ResponseFinal`, so the entry stays alive (zenoh `route_send_response`
+    /// `ResponseFinal`, so the branch stays alive (zenoh `route_send_response`
     /// reads `pending_queries.get`, it does not remove). `None` for an unknown
     /// qid (no such pending query — already finalized, timed out, or never sent).
-    pub fn peek(
-        &self,
-        out_face: FaceId,
-        qid: wz_session_core::wire_id::RequestId,
-    ) -> Option<QueryReturn> {
-        self.by_face
-            .get(&out_face)
-            .and_then(|fp| fp.returns.get(&qid))
-            .map(|r| r.fan.query_return())
+    pub fn peek(&self, out_face: FaceId, qid: RequestId) -> Option<QueryReturn> {
+        let (_, branch) = self.branch(out_face, qid)?;
+        Some(self.queries[branch.query].to)
     }
 
     /// The key the Query a `Response` carrying `qid` on `out_face` answers named by an id of the
     /// dictionary (`shared-key-ids`), read as [`peek`](Self::peek) reads its return target.
     /// `None` for an unknown qid, or a Query that named its key otherwise.
     #[cfg(feature = "shared-key-ids")]
-    pub fn asked(
-        &self,
-        out_face: FaceId,
-        qid: wz_session_core::wire_id::RequestId,
-    ) -> Option<&AskedKey> {
-        self.by_face
-            .get(&out_face)
-            .and_then(|fp| fp.returns.get(&qid))
-            .and_then(|r| r.fan.asked.as_ref())
+    pub fn asked(&self, out_face: FaceId, qid: RequestId) -> Option<&AskedKey> {
+        let (_, branch) = self.branch(out_face, qid)?;
+        self.queries[branch.query].asked.as_ref()
     }
 
-    /// Take (remove) the return mapping for a `ResponseFinal` carrying `qid` on
-    /// `out_face` — the final closes this BRANCH and frees the entry (zenoh
+    /// Take (remove) the branch a `ResponseFinal` carrying `qid` on
+    /// `out_face` closes (zenoh
     /// `route_send_response_final` removes the pending entry). Returns the
-    /// fan's [`QueryReturn`] and `last`: `last` is `true` IFF ending this branch
-    /// left the fan no holder (zenoh's `Arc::into_inner` gate in
+    /// query's [`QueryReturn`] and `last`: `last` is `true` IFF ending this branch
+    /// left the query no holder (zenoh's `Arc::into_inner` gate in
     /// `finalize_pending_query`, counted here, see the module docs), and only
     /// then must the caller forward the closing `ResponseFinal` upstream; a
     /// non-last final is ABSORBED (the querier still awaits the other branches,
-    /// or the routing call, which will say so when it releases the fan). The face's
-    /// slot (its `next_qid` allocator) SURVIVES a drain — it is face-lifetime,
-    /// freed only by [`remove_face`](Self::remove_face) — so a later query on
+    /// or the routing call, which will say so when it releases the query). The face's
+    /// qids go on from where they were, so a later query on
     /// this face can never reuse a qid a stale in-flight reply still carries.
     /// `None` for an unknown qid (already closed / never sent).
-    pub fn take(
-        &mut self,
-        out_face: FaceId,
-        qid: wz_session_core::wire_id::RequestId,
-    ) -> Option<(QueryReturn, bool)> {
-        let fp = self.by_face.get_mut(&out_face)?;
-        let entry = fp.returns.remove(&qid);
-        entry.map(|r| {
-            let to = r.fan.query_return();
-            let last = r.fan.holder_ended();
-            (to, last)
-        })
+    pub fn take(&mut self, out_face: FaceId, qid: RequestId) -> Option<(QueryReturn, bool)> {
+        let (place, _) = self.branch(out_face, qid)?;
+        let (_, to, last) = self.end_branch(place);
+        Some((to, last))
     }
 
-    /// Drop ALL pending branches on a departed `face`, returning the fans this
-    /// DRAINED — the [`QueryReturn`] of each fan whose LAST live
+    /// End the branch at `place`: the branch, what is owed to its asker, and whether it was the
+    /// last holder of its query.
+    fn end_branch(&mut self, place: Place) -> (BranchRow, QueryReturn, bool) {
+        self.by_name.unlink(&mut self.branches, place);
+        let branch = self.branches.take(place);
+        let to = self.queries[branch.query].to;
+        let last = self.holder_ended(branch.query);
+        (branch, to, last)
+    }
+
+    /// The places of the branches `ended` answers for, in the order of the places.
+    fn branches_where(&self, ended: impl Fn(&BranchRow) -> bool) -> Vec<Place> {
+        self.branches
+            .iter()
+            .filter(|(_, branch)| ended(branch))
+            .map(|(place, _)| place)
+            .collect()
+    }
+
+    /// Drop ALL pending branches on a departed `face`, returning the queries this
+    /// DRAINED — the [`QueryReturn`] of each whose LAST live
     /// branch died with this face, so the forwarder's `deregister` can synthesize
     /// the closing `ResponseFinal` that terminates the querier (zenoh
     /// `finalize_pending_queries` on face teardown drains the face's
     /// `pending_queries` through the same `finalize_pending_query` last-out gate,
-    /// final only — no Err). A fan with surviving branches on OTHER faces is NOT
-    /// drained (those branches still answer). Entries on OTHER faces that pointed
+    /// final only — no Err). A query with surviving branches on OTHER faces is NOT
+    /// drained (those branches still answer). Branches on OTHER faces that pointed
     /// back to this one as their inbound target are left to self-heal — a reply
-    /// toward the dead face simply drops at send — and to the per-branch timeout
+    /// toward the dead face simply drops at send — and to the timeout
     /// [`expired`](Self::expired).
     pub fn remove_face(&mut self, face: &FaceId) -> Vec<QueryReturn> {
-        let Some(fp) = self.by_face.remove(face) else {
+        if self.last_qid.remove(face).is_none() {
             return Vec::new();
-        };
+        }
         let mut drained = Vec::new();
-        for (_qid, ret) in fp.returns {
-            // R2595 — the QoS is carried out with the rid: the drained fan's
-            // terminator must read as its query did.
-            let to = ret.fan.query_return();
-            if ret.fan.holder_ended() {
+        for place in self.branches_where(|branch| branch.out_face == *face) {
+            let (_, to, last) = self.end_branch(place);
+            if last {
                 drained.push(to);
             }
         }
         drained
     }
 
-    /// Reap every pending branch whose `deadline` is at or before `now`, removing
+    /// Reap every pending branch whose query's `deadline` is at or before `now`, removing
     /// it and returning the [`ExpiredQuery`] descriptors so the caller can route
     /// the timeout messages back to each querier (the `Err` per branch, the
     /// closing `ResponseFinal` only for a `last` branch). The forwarder's `tick`
@@ -428,50 +434,34 @@ impl PendingQueries {
     /// `tokio::time::sleep(timeout)` task per branch, wz sweeps the whole table
     /// each tick, so a branch is reaped within one tick window of its deadline
     /// rather than exactly at it (a coarser but allocation-free GC). A face's
-    /// `next_qid` allocator survives the sweep (face-lifetime, like
-    /// [`take`](Self::take)). When SEVERAL branches of one fan expire in the
-    /// same sweep, exactly ONE of them reports `last` (whichever removal drops
-    /// the fan's final reference).
+    /// qids go on past the sweep, as past a [`take`](Self::take). The branches of one query
+    /// expire in the same sweep, and exactly ONE of them reports `last`.
     pub fn expired(&mut self, now: Tick) -> Vec<ExpiredQuery> {
-        // Phase 1: collect the victims under a shared borrow (the `Arc::into_inner`
-        // last-out accounting needs owned removal, which `retain` cannot express).
-        let mut victims: Vec<(FaceId, wz_session_core::wire_id::RequestId)> = Vec::new();
-        for (&out_face, fp) in &self.by_face {
-            for (&qid, ret) in &fp.returns {
-                if ret.deadline <= now {
-                    victims.push((out_face, qid));
-                }
-            }
-        }
-        // Phase 2: remove each through the take path, which computes the
-        // per-branch `last` flag (the face's allocator slot survives) and, since
-        // R2906, answers the whole `QueryReturn` — QoS included — so the fan's
-        // QoS no longer has to be read ahead of the take under the shared borrow.
-        let mut reaped = Vec::with_capacity(victims.len());
-        for (out_face, qid) in victims {
-            if let Some((to, last)) = self.take(out_face, qid) {
-                reaped.push(ExpiredQuery {
-                    out_face,
-                    qid,
+        self.branches_where(|branch| self.queries[branch.query].deadline <= now)
+            .into_iter()
+            .map(|place| {
+                let (branch, to, last) = self.end_branch(place);
+                ExpiredQuery {
+                    out_face: branch.out_face,
+                    qid: branch.qid,
                     to,
                     last,
-                });
-            }
-        }
-        reaped
+                }
+            })
+            .collect()
     }
 
     /// Total live pending branches across every face — the work witness a test
     /// (or the [`expired`](Self::expired) timeout sweep) reads.
     pub fn len(&self) -> usize {
-        self.by_face.values().map(|fp| fp.returns.len()).sum()
+        self.branches.len()
     }
 
     /// Whether the table holds no pending branches. (A drained face's
-    /// `next_qid` allocator slot may still be alive — it is face-lifetime and
+    /// last qid may still be kept — it is face-lifetime and
     /// does not count as pending work.)
     pub fn is_empty(&self) -> bool {
-        self.by_face.values().all(|fp| fp.returns.is_empty())
+        self.branches.is_empty()
     }
 }
 
@@ -484,7 +474,7 @@ mod tests {
     }
 
     /// A far-future deadline for tests that exercise the non-timeout lifecycle —
-    /// every entry stays live across the test.
+    /// every branch stays live across the test.
     fn never(base: Tick) -> Tick {
         after(base, 3_600_000)
     }
@@ -494,21 +484,11 @@ mod tests {
         Tick(base.0 + by)
     }
 
-    /// R2595 — a fan at the DEFAULT query QoS, whose routing call has let go of
-    /// it already, as upstream's has by the time it sends its branches. These
+    /// Where the replies of a query of the DEFAULT QoS go. These
     /// tests are about the last-out accounting, not about what the query asked
     /// for, so they name the QoS once here;
-    /// `the_fan_carries_its_querys_qos_out_through_every_exit` is the case that
-    /// varies it, and `a_fan_the_routing_call_still_holds_*` the cases that keep
-    /// the hold.
-    fn fan(inbound: FaceId, rid: wz_session_core::wire_id::RequestId) -> Arc<QueryFan> {
-        let fan = QueryFan::new(inbound, rid, wz_session_core::sample::QosLevel::DEFAULT);
-        assert!(fan.release(), "a fan with no branch is over when let go");
-        fan
-    }
-
-    /// The [`QueryReturn`] a [`fan`] at the DEFAULT query QoS answers with.
-    fn to(face: FaceId, rid: wz_session_core::wire_id::RequestId) -> QueryReturn {
+    /// `a_query_carries_its_qos_out_through_every_exit` is the case that varies it.
+    fn to(face: FaceId, rid: RequestId) -> QueryReturn {
         QueryReturn {
             face,
             rid,
@@ -516,15 +496,52 @@ mod tests {
         }
     }
 
+    /// A query of `branches` branches at most, still held by the routing call.
+    fn open(
+        pq: &mut PendingQueries,
+        to: QueryReturn,
+        deadline: Tick,
+        branches: usize,
+    ) -> OpenQuery {
+        pq.open(to, deadline, branches).expect("room")
+    }
+
+    /// A query whose routing call sent it out by each of `outs` and let go of it: the qid of
+    /// each branch. `the_routing_call_*` are the cases that keep the hold.
+    fn sent(
+        pq: &mut PendingQueries,
+        to: QueryReturn,
+        deadline: Tick,
+        outs: &[FaceId],
+    ) -> Vec<RequestId> {
+        let query = open(pq, to, deadline, outs.len());
+        let qids = outs
+            .iter()
+            .map(|out| pq.allocate(*out, &query).expect("room"))
+            .collect();
+        assert!(!pq.release(query), "its branches are live");
+        qids
+    }
+
+    /// [`sent`] by one face.
+    fn sent_one(
+        pq: &mut PendingQueries,
+        to: QueryReturn,
+        deadline: Tick,
+        out: FaceId,
+    ) -> RequestId {
+        sent(pq, to, deadline, &[out])[0]
+    }
+
     #[test]
     fn allocate_hands_out_monotonic_per_face_qids_from_one() {
         let mut pq = PendingQueries::new();
         let t = never(Tick(0));
         // First allocation on a face is qid 1 (pre-increment leaves 0 unused).
-        assert_eq!(pq.allocate(face(10), &fan(face(0), 100), t), 1);
-        assert_eq!(pq.allocate(face(10), &fan(face(0), 101), t), 2);
+        assert_eq!(sent_one(&mut pq, to(face(0), 100), t, face(10)), 1);
+        assert_eq!(sent_one(&mut pq, to(face(0), 101), t, face(10)), 2);
         // A DIFFERENT out face has its own independent counter.
-        assert_eq!(pq.allocate(face(11), &fan(face(0), 200), t), 1);
+        assert_eq!(sent_one(&mut pq, to(face(0), 200), t, face(11)), 1);
         assert_eq!(pq.len(), 3);
     }
 
@@ -532,8 +549,8 @@ mod tests {
     fn peek_returns_the_mapping_without_removing() {
         let mut pq = PendingQueries::new();
         let t = never(Tick(0));
-        let qid = pq.allocate(face(10), &fan(face(3), 99), t);
-        // Peek twice: the entry survives (a query may yield several Responses).
+        let qid = sent_one(&mut pq, to(face(3), 99), t, face(10));
+        // Peek twice: the branch survives (a query may yield several Responses).
         assert_eq!(pq.peek(face(10), qid), Some(to(face(3), 99)));
         assert_eq!(pq.peek(face(10), qid), Some(to(face(3), 99)));
         assert_eq!(pq.len(), 1, "peek does not consume");
@@ -547,21 +564,22 @@ mod tests {
         let mut pq = PendingQueries::new();
         let t = never(Tick(0));
         // Two INDEPENDENT single-branch queries on one out face.
-        let q1 = pq.allocate(face(10), &fan(face(3), 99), t);
-        let q2 = pq.allocate(face(10), &fan(face(4), 77), t);
-        // Take q1: returns its mapping (last — a single-branch fan), leaves q2.
+        let q1 = sent_one(&mut pq, to(face(3), 99), t, face(10));
+        let q2 = sent_one(&mut pq, to(face(4), 77), t, face(10));
+        // Take q1: returns its mapping (last — a single-branch query), leaves q2.
         assert_eq!(pq.take(face(10), q1), Some((to(face(3), 99), true)));
-        assert_eq!(pq.peek(face(10), q1), None, "taken entry is gone");
+        assert_eq!(pq.peek(face(10), q1), None, "a taken branch is gone");
         assert_eq!(pq.peek(face(10), q2), Some(to(face(4), 77)), "q2 survives");
         // A second take of the same qid is a no-op.
         assert_eq!(pq.take(face(10), q1), None);
-        // Taking the last entry drains the face's branches...
+        // Taking the last branch drains the face's branches...
         assert_eq!(pq.take(face(10), q2), Some((to(face(4), 77), true)));
         assert!(pq.is_empty(), "no pending branches remain");
+        assert!(pq.queries.is_empty(), "nor a query without one");
         // ...but the face's qid ALLOCATOR survives the drain (face-lifetime,
         // zenoh next_qid): the next query continues the sequence.
         assert_eq!(
-            pq.allocate(face(10), &fan(face(3), 55), t),
+            sent_one(&mut pq, to(face(3), 55), t, face(10)),
             3,
             "the allocator did not reset to 1 on the drain"
         );
@@ -569,103 +587,76 @@ mod tests {
 
     #[test]
     fn qids_stay_monotonic_across_a_timeout_drain() {
-        // The stale-reply aliasing regression: a query whose entry is REAPED (its
+        // The stale-reply aliasing regression: a query whose branch is REAPED (its
         // queryable may still be answering!) drains the face — the next query on
         // that face must get a FRESH qid, never the reaped one, else the old
         // queryable's late Response/Final would misroute into (and could
         // prematurely close) the new query.
         let mut pq = PendingQueries::new();
         let base = Tick(1_000);
-        let q1 = pq.allocate(face(10), &fan(face(3), 99), base);
+        let q1 = sent_one(&mut pq, to(face(3), 99), base, face(10));
         assert_eq!(q1, 1);
         let reaped = pq.expired(base); // deadline <= now: reaped, face drained
         assert_eq!(reaped.len(), 1);
-        let q2 = pq.allocate(face(10), &fan(face(3), 100), never(base));
+        let q2 = sent_one(&mut pq, to(face(3), 100), never(base), face(10));
         assert_ne!(q2, q1, "a reaped qid is never reused for the next query");
         assert_eq!(q2, 2, "the allocator continued monotonically");
     }
 
     #[test]
-    fn a_fan_take_reports_last_only_on_the_final_branch() {
+    fn a_query_reports_last_only_on_the_final_branch() {
         // The last-out final gate (zenoh Arc::into_inner): a Query fanned to TWO
         // out faces closes only when BOTH branches finalize — the first take is
         // NOT last (the final is absorbed), the second IS (the final propagates).
         let mut pq = PendingQueries::new();
         let t = never(Tick(0));
-        let fan = fan(face(3), 99);
-        let qa = pq.allocate(face(10), &fan, t);
-        let qb = pq.allocate(face(11), &fan, t);
-        drop(fan); // the caller's handle drops; only the entries keep it alive
+        let qids = sent(&mut pq, to(face(3), 99), t, &[face(10), face(11)]);
         assert_eq!(
-            pq.take(face(10), qa),
+            pq.take(face(10), qids[0]),
             Some((to(face(3), 99), false)),
             "first branch's final is absorbed (the other branch is still live)"
         );
         assert_eq!(
-            pq.take(face(11), qb),
+            pq.take(face(11), qids[1]),
             Some((to(face(3), 99), true)),
-            "the LAST branch's final closes the fan"
+            "the LAST branch's final closes the query"
         );
         assert!(pq.is_empty());
     }
 
     #[test]
-    fn a_single_branch_fan_the_call_let_go_is_last_at_its_only_take() {
-        let mut pq = PendingQueries::new();
-        let t = never(Tick(0));
-        let fan = fan(face(3), 99);
-        let qa = pq.allocate(face(10), &fan, t);
-        assert_eq!(
-            pq.take(face(10), qa),
-            Some((to(face(3), 99), true)),
-            "a single-branch fan is last at its only take"
-        );
-    }
-
-    #[test]
-    fn a_fan_the_routing_call_still_holds_is_not_ended_by_its_last_branch() {
+    fn a_query_the_routing_call_still_holds_is_not_ended_by_its_last_branch() {
         // The order that left a get waiting out its timeout: the link answers
         // while the routing call is still sending, so the branch's final comes
-        // BEFORE the call has let go of the fan. The final is absorbed, as the
+        // BEFORE the call has let go of the query. The final is absorbed, as the
         // call may still send a branch, and the call, which finds no branch
         // left, is the one that owes the querier the closing final.
         let mut pq = PendingQueries::new();
-        let t = never(Tick(0));
-        let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
-        let qa = pq.allocate(face(10), &fan, t);
+        let query = open(&mut pq, to(face(3), 99), never(Tick(0)), 1);
+        let qid = pq.allocate(face(10), &query).expect("room");
         assert_eq!(
-            pq.take(face(10), qa),
+            pq.take(face(10), qid),
             Some((to(face(3), 99), false)),
-            "the final is absorbed while the routing call holds the fan"
+            "the final is absorbed while the routing call holds the query"
         );
-        assert!(fan.release(), "the call finds every branch ended");
+        assert!(pq.release(query), "the call finds every branch ended");
     }
 
     #[test]
-    fn a_fan_the_routing_call_lets_go_of_first_is_ended_by_its_last_branch() {
+    fn a_query_with_no_branch_is_over_when_the_call_lets_go() {
         let mut pq = PendingQueries::new();
-        let t = never(Tick(0));
-        let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
-        let qa = pq.allocate(face(10), &fan, t);
-        assert!(!fan.release(), "a branch is still live");
-        assert_eq!(
-            pq.take(face(10), qa),
-            Some((to(face(3), 99), true)),
-            "the last branch to end closes the fan"
-        );
+        let query = open(&mut pq, to(face(3), 99), never(Tick(0)), 0);
+        assert!(pq.release(query));
+        assert!(pq.queries.is_empty());
     }
 
     #[test]
-    fn a_fan_with_no_branch_is_over_when_the_call_lets_go() {
-        let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
-        assert!(fan.release());
-    }
-
-    #[test]
-    fn exactly_one_holder_of_a_fan_is_the_last_in_every_order() {
+    fn exactly_one_holder_of_a_query_is_the_last_in_every_order() {
         // A routing call and two branches end in each of the six orders: the
         // querier is owed one closing final, so one of the three says it is the
-        // last, whichever it is.
+        // last, whichever it is. Every holder ends through `&mut self`, so the
+        // orders of the threads that end them are these.
+        #[derive(Clone, Copy, PartialEq)]
         enum End {
             Call,
             Branch(usize),
@@ -681,54 +672,21 @@ mod tests {
         ];
         for order in orders {
             let mut pq = PendingQueries::new();
-            let t = never(Tick(0));
-            let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
-            let qids = [
-                pq.allocate(face(10), &fan, t),
-                pq.allocate(face(11), &fan, t),
-            ];
-            let mut lasts = 0;
-            for end in order {
-                lasts += match end {
-                    Call => usize::from(fan.release()),
+            let query = open(&mut pq, to(face(3), 99), never(Tick(0)), 2);
+            let qids = [10, 11].map(|out| pq.allocate(face(out), &query).expect("room"));
+            let mut held = Some(query);
+            let lasts: Vec<bool> = order
+                .iter()
+                .map(|end| match end {
+                    Call => pq.release(held.take().expect("released once")),
                     Branch(i) => {
-                        let out = face(10 + i as u64);
-                        usize::from(pq.take(out, qids[i]).is_some_and(|(_, last)| last))
+                        let out = face(10 + *i as u64);
+                        pq.take(out, qids[*i]).expect("live").1
                     }
-                };
-            }
-            assert_eq!(lasts, 1, "one holder closes the fan");
-            assert!(pq.is_empty());
-        }
-    }
-
-    #[test]
-    fn a_branch_ending_on_another_task_and_the_call_letting_go_close_a_fan_once() {
-        // The two sides that race in the router: a face's task takes the branch
-        // for the final it received while the routing call lets go of the fan.
-        // Whichever is later says it is the last, never both and never neither.
-        use std::sync::{Barrier, Mutex};
-        for _ in 0..2000 {
-            let pq = Mutex::new(PendingQueries::new());
-            let t = never(Tick(0));
-            let fan = QueryFan::new(face(3), 99, wz_session_core::sample::QosLevel::DEFAULT);
-            let qid = pq.lock().unwrap().allocate(face(10), &fan, t);
-            let start = Barrier::new(2);
-            let (by_face, by_call) = std::thread::scope(|scope| {
-                let face_task = scope.spawn(|| {
-                    start.wait();
-                    pq.lock()
-                        .unwrap()
-                        .take(face(10), qid)
-                        .is_some_and(|(_, last)| last)
-                });
-                let call = scope.spawn(|| {
-                    start.wait();
-                    fan.release()
-                });
-                (face_task.join().unwrap(), call.join().unwrap())
-            });
-            assert!(by_face != by_call, "exactly one of them closes the fan");
+                })
+                .collect();
+            assert_eq!(lasts, [false, false, true], "the third to end closes it");
+            assert!(pq.is_empty() && pq.queries.is_empty());
         }
     }
 
@@ -736,23 +694,22 @@ mod tests {
     fn remove_face_drops_every_pending_on_that_face_only() {
         let mut pq = PendingQueries::new();
         let t = never(Tick(0));
-        pq.allocate(face(10), &fan(face(3), 1), t);
-        pq.allocate(face(10), &fan(face(3), 2), t);
-        pq.allocate(face(11), &fan(face(4), 1), t);
-        let drained = pq.remove_face(&face(10));
-        assert_eq!(pq.peek(face(10), 1), None, "face 10's entries dropped");
+        sent_one(&mut pq, to(face(3), 1), t, face(10));
+        sent_one(&mut pq, to(face(3), 2), t, face(10));
+        sent_one(&mut pq, to(face(4), 1), t, face(11));
+        let mut drained = pq.remove_face(&face(10));
+        assert_eq!(pq.peek(face(10), 1), None, "face 10's branches dropped");
         assert_eq!(pq.peek(face(10), 2), None);
         assert_eq!(
             pq.peek(face(11), 1),
             Some(to(face(4), 1)),
             "face 11 untouched"
         );
-        // Both dropped entries were single-branch fans -> both drained (their
+        // Both dropped branches were their query's only one -> both drained (their
         // queriers are owed a closing final).
-        // Sorted by the pair that identifies a drained fan; `QosLevel` carries
+        // Sorted by the pair that identifies a drained query; `QosLevel` carries
         // no ordering of its own (a raw QoS byte does not sort meaningfully —
         // the priority field runs the other way).
-        let mut drained = drained;
         drained.sort_by_key(|r| (r.face, r.rid));
         assert_eq!(drained, vec![to(face(3), 1), to(face(3), 2)]);
         // Removing an absent face is a no-op.
@@ -761,47 +718,44 @@ mod tests {
     }
 
     #[test]
-    fn remove_face_drains_only_fans_whose_last_branch_died() {
-        // A fan spanning faces 10 and 11: face 10's departure leaves the branch
+    fn remove_face_drains_only_queries_whose_last_branch_died() {
+        // A query spanning faces 10 and 11: face 10's departure leaves the branch
         // on face 11 answering (NOT drained); face 11's later departure drains
         // it (the querier is owed the closing final exactly once).
         let mut pq = PendingQueries::new();
         let t = never(Tick(0));
-        let fan = fan(face(3), 99);
-        pq.allocate(face(10), &fan, t);
-        pq.allocate(face(11), &fan, t);
-        drop(fan);
+        sent(&mut pq, to(face(3), 99), t, &[face(10), face(11)]);
         assert!(
             pq.remove_face(&face(10)).is_empty(),
-            "the fan survives on face 11 -> not drained"
+            "the query survives on face 11 -> not drained"
         );
         assert_eq!(
             pq.remove_face(&face(11)),
             vec![to(face(3), 99)],
-            "the last branch's face-down drains the fan"
+            "the last branch's face-down drains the query"
         );
         assert!(pq.is_empty());
     }
 
     #[test]
-    fn expired_reaps_only_entries_past_the_deadline() {
+    fn expired_reaps_only_branches_past_the_deadline() {
         let mut pq = PendingQueries::new();
         let base = Tick(1_000);
         let soon = after(base, 10);
         let late = after(base, 60000);
         // Two independent single-branch queries on the same face with DIFFERENT
         // deadlines, one on another face.
-        let q_soon = pq.allocate(face(10), &fan(face(3), 99), soon);
-        let q_late = pq.allocate(face(10), &fan(face(4), 88), late);
-        let q_other = pq.allocate(face(11), &fan(face(5), 77), soon);
+        let q_soon = sent_one(&mut pq, to(face(3), 99), soon, face(10));
+        let q_late = sent_one(&mut pq, to(face(4), 88), late, face(10));
+        let q_other = sent_one(&mut pq, to(face(5), 77), soon, face(11));
         assert_eq!(pq.len(), 3);
 
         // A sweep BEFORE any deadline reaps nothing.
         assert!(pq.expired(base).is_empty(), "nothing past its deadline yet");
         assert_eq!(pq.len(), 3);
 
-        // A sweep AFTER `soon` (but before `late`) reaps the two soon entries and
-        // prunes the face that those emptied (face 11), keeping the late one.
+        // A sweep AFTER `soon` (but before `late`) reaps the two soon branches,
+        // keeping the late one.
         let mut reaped = pq.expired(after(base, 20));
         reaped.sort_by_key(|e| (e.out_face.0, e.qid));
         assert_eq!(
@@ -811,7 +765,7 @@ mod tests {
                     out_face: face(10),
                     qid: q_soon,
                     to: to(face(3), 99),
-                    last: true, // single-branch fan
+                    last: true, // its query's only branch
                 },
                 ExpiredQuery {
                     out_face: face(11),
@@ -821,11 +775,11 @@ mod tests {
                 },
             ],
         );
-        assert_eq!(pq.peek(face(10), q_soon), None, "soon entry reaped");
+        assert_eq!(pq.peek(face(10), q_soon), None, "soon branch reaped");
         assert_eq!(
             pq.peek(face(10), q_late),
             Some(to(face(4), 88)),
-            "late entry survives"
+            "late branch survives"
         );
         assert_eq!(pq.peek(face(11), q_other), None, "other-face soon reaped");
         assert_eq!(pq.len(), 1);
@@ -835,34 +789,31 @@ mod tests {
         assert_eq!(
             reaped.len(),
             1,
-            "the late entry reaps at its exact deadline"
+            "the late branch reaps at its exact deadline"
         );
         assert!(pq.is_empty(), "the table drains to empty");
     }
 
     #[test]
-    fn expired_marks_exactly_one_branch_of_a_fan_last() {
-        // Two branches of ONE fan expiring in the SAME sweep: the querier is owed
+    fn expired_marks_exactly_one_branch_of_a_query_last() {
+        // Two branches of ONE query expiring in the SAME sweep: the querier is owed
         // one Err per branch but exactly ONE closing final — precisely one of the
         // reaped descriptors reports `last`.
         let mut pq = PendingQueries::new();
         let base = Tick(1_000);
         let soon = after(base, 10);
-        let fan = fan(face(3), 99);
-        pq.allocate(face(10), &fan, soon);
-        pq.allocate(face(11), &fan, soon);
-        drop(fan);
+        sent(&mut pq, to(face(3), 99), soon, &[face(10), face(11)]);
         let reaped = pq.expired(after(base, 20));
         assert_eq!(reaped.len(), 2, "both branches reaped");
         assert_eq!(
             reaped.iter().filter(|e| e.last).count(),
             1,
-            "exactly one branch closes the fan"
+            "exactly one branch closes the query"
         );
         assert!(pq.is_empty());
     }
 
-    /// R2595 / R2906 — the fan carries its QUERY's QoS out through ALL FOUR
+    /// R2595 / R2906 — the query's QoS goes out through ALL FOUR
     /// exits: the relayed Response (`peek`), the relayed final (`take`), the
     /// timeout sweep and the face-down drain. Upstream answers every one of them
     /// from `Query::src_qos`. R2595 wrote this test over the last two only, and
@@ -871,23 +822,22 @@ mod tests {
     /// A NON-DEFAULT QoS, deliberately: at DEFAULT this test would pass against
     /// an exit that invented the value.
     #[test]
-    fn the_fan_carries_its_querys_qos_out_through_every_exit() {
+    fn a_query_carries_its_qos_out_through_every_exit() {
         use wz_session_core::qos::{CongestionControl, Priority};
         use wz_session_core::sample::QosLevel;
         let asked = QosLevel::from_parts(Priority::RealTime, CongestionControl::Block, true);
         assert_ne!(asked, QosLevel::DEFAULT);
-        let owed = |face: FaceId, rid: wz_session_core::wire_id::RequestId| QueryReturn {
+        let owed = |face: FaceId, rid: RequestId| QueryReturn {
             face,
             rid,
             qos: asked,
         };
+        let mut pq = PendingQueries::new();
+        let base = Tick(1_000);
+        let soon = after(base, 10);
 
         // Exits 1 and 2 — the relayed Response, then the relayed final.
-        let mut pq = PendingQueries::new();
-        let t = never(Tick(0));
-        let answering = QueryFan::new(face(2), 55, asked);
-        let qid = pq.allocate(face(12), &answering, t);
-        assert!(!answering.release(), "a branch is still live");
+        let qid = sent_one(&mut pq, owed(face(2), 55), never(base), face(12));
         assert_eq!(
             pq.peek(face(12), qid),
             Some(owed(face(2), 55)),
@@ -900,12 +850,7 @@ mod tests {
         );
 
         // Exit 3 — the timeout sweep.
-        let mut pq = PendingQueries::new();
-        let base = Tick(1_000);
-        let soon = after(base, 10);
-        let expiring = QueryFan::new(face(3), 99, asked);
-        pq.allocate(face(10), &expiring, soon);
-        assert!(!expiring.release(), "a branch is still live");
+        sent_one(&mut pq, owed(face(3), 99), soon, face(10));
         let reaped = pq.expired(after(base, 20));
         assert_eq!(reaped.len(), 1);
         assert_eq!(
@@ -915,14 +860,147 @@ mod tests {
         );
 
         // Exit 4 — the face-down drain.
-        let mut pq = PendingQueries::new();
-        let departing = QueryFan::new(face(4), 77, asked);
-        pq.allocate(face(11), &departing, t);
-        assert!(!departing.release(), "a branch is still live");
+        sent_one(&mut pq, owed(face(4), 77), never(base), face(11));
         assert_eq!(
             pq.remove_face(&face(11)),
             vec![owed(face(4), 77)],
             "the drain carries the query's QoS"
         );
+    }
+
+    /// A query that asks for more branches than are free is refused whole and keeps nothing; one
+    /// that asks for what is free opens. What a routing call asked for and did not send by is free
+    /// again once it lets go, and a branch's row once the branch ends. Turned red by a table that
+    /// counts the branches held and not those asked for, or a release that keeps its room.
+    #[test]
+    fn a_query_whose_branches_are_not_free_is_refused_before_it_is_sent() {
+        let mut pq = PendingQueries::new();
+        pq.limit_to(4);
+        let t = never(Tick(0));
+        let first = open(&mut pq, to(face(3), 1), t, 3);
+        assert!(pq.open(to(face(3), 2), t, 2).is_none(), "one is free");
+        assert_eq!(
+            (pq.len(), pq.queries.len()),
+            (0, 1),
+            "nothing of it is kept"
+        );
+        let second = open(&mut pq, to(face(3), 2), t, 1);
+        assert!(pq.open(to(face(3), 3), t, 1).is_none(), "none is free");
+        let none = open(&mut pq, to(face(3), 4), t, 0);
+        assert!(pq.release(none), "one that goes nowhere needs none");
+
+        let qid = pq.allocate(face(10), &first).expect("asked for");
+        assert!(!pq.release(first), "a branch is live");
+        assert!(pq.release(second));
+        let third = open(&mut pq, to(face(3), 5), t, 3);
+        assert!(
+            pq.open(to(face(3), 6), t, 1).is_none(),
+            "one held, three asked for"
+        );
+        assert!(pq.release(third));
+        assert!(pq.take(face(10), qid).is_some());
+        assert_eq!(pq.free(), 4, "every row is free again");
+    }
+
+    /// A branch past what its query asked for takes a row that is free, and none that another
+    /// query asked for. Turned red by one that takes it whatever is free.
+    #[test]
+    fn a_branch_past_what_was_asked_for_takes_only_a_free_row() {
+        let mut pq = PendingQueries::new();
+        pq.limit_to(3);
+        let t = never(Tick(0));
+        let query = open(&mut pq, to(face(3), 1), t, 1);
+        let other = open(&mut pq, to(face(3), 2), t, 1);
+        assert!(pq.allocate(face(10), &query).is_some(), "asked for");
+        assert!(pq.allocate(face(11), &query).is_some(), "free");
+        assert_eq!(pq.allocate(face(12), &query), None, "the other's");
+        assert_eq!(
+            pq.allocate(face(12), &other),
+            Some(1),
+            "and no qid was spent"
+        );
+        assert_eq!(pq.len(), 3);
+        assert!(!pq.release(query) && !pq.release(other));
+    }
+
+    /// A query asked while no more wait than have waited before takes nothing of the heap, from its
+    /// opening to its last branch's end: every allocation is refused meanwhile, and one made would
+    /// end the test binary. Turned red by a table that gives its rows back as it empties, or by a
+    /// query or a branch in a block of its own.
+    #[test]
+    fn a_query_no_wider_than_the_ones_before_takes_nothing_of_the_heap() {
+        let mut pq = PendingQueries::new();
+        let t = never(Tick(0));
+        let outs = [face(10), face(11)];
+        for (out, qid) in outs.iter().zip(sent(&mut pq, to(face(3), 1), t, &outs)) {
+            assert!(pq.take(*out, qid).is_some());
+        }
+        assert!(pq.is_empty() && pq.queries.is_empty());
+        let ended = crate::test_heap::refused(|| {
+            let query = pq.open(to(face(3), 2), t, outs.len())?;
+            let first = pq.allocate(outs[0], &query)?;
+            let second = pq.allocate(outs[1], &query)?;
+            let early = pq.release(query);
+            let owed = pq.peek(outs[0], first)?;
+            Some((
+                early,
+                owed.rid,
+                pq.take(outs[0], first)?.1,
+                pq.take(outs[1], second)?.1,
+            ))
+        });
+        assert_eq!(ended, Some((false, 2, false, true)));
+    }
+
+    /// What one more query that waits takes of the heap, from the 64th to the 512th: its row and its
+    /// branch's, and no block of its own.
+    #[cfg(feature = "router")]
+    #[test]
+    fn a_waiting_query_takes_no_block_of_its_own() {
+        let mut pq = PendingQueries::new();
+        let t = never(Tick(0));
+        let mut ask = |from: u32, until: u32| {
+            crate::test_heap::kept_by(|| {
+                for rid in from..until {
+                    let query = pq.open(to(face(3), rid), t, 1).expect("room");
+                    assert!(pq.allocate(face(10), &query).is_some());
+                    assert!(!pq.release(query));
+                }
+            })
+            .1
+        };
+        ask(0, 64);
+        let (blocks, bytes) = ask(64, 512);
+        println!("a waiting query: {blocks} blocks and {bytes} bytes for 448");
+        assert!(blocks * 4 < 448, "{blocks} blocks for 448 queries");
+    }
+
+    /// Many branches of many faces, ended in an order of their own, each answer for the query they
+    /// are of. Turned red by a branch found by its qid or its face alone, or left in its chain.
+    #[test]
+    fn every_branch_answers_for_its_own_query_among_many() {
+        let mut pq = PendingQueries::new();
+        let t = never(Tick(0));
+        let mut live = Vec::new();
+        for rid in 0..200 {
+            let outs = [face(u64::from(rid % 7)), face(100 + u64::from(rid % 3))];
+            let qids = sent(&mut pq, to(face(50), rid), t, &outs);
+            live.extend(outs.into_iter().zip(qids).map(|(out, qid)| (out, qid, rid)));
+        }
+        for step in [3, 2, 1] {
+            let (ended, left): (Vec<_>, Vec<_>) = live
+                .into_iter()
+                .enumerate()
+                .partition(|(n, _)| n % step == 0);
+            for (_, (out, qid, rid)) in ended {
+                assert_eq!(pq.take(out, qid).map(|(owed, _)| owed.rid), Some(rid));
+                assert_eq!(pq.peek(out, qid), None);
+            }
+            live = left.into_iter().map(|(_, branch)| branch).collect();
+            for (out, qid, rid) in &live {
+                assert_eq!(pq.peek(*out, *qid), Some(to(face(50), *rid)));
+            }
+        }
+        assert!(pq.is_empty() && pq.queries.is_empty());
     }
 }

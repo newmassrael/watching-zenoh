@@ -14,7 +14,9 @@
 //! another version shares are copied first, the leaf and the nodes above it and no more. Which of
 //! the two a router does is its table-sharing policy's, and the code is the same.
 //!
-//! The leaves are kept until the last row goes: what they take is the most rows held at once.
+//! The leaves are kept until the last row goes: what they take is the most rows held at once. Rows
+//! that come and go with the traffic keep them past it ([`Rows::take`]), so that a table that empties
+//! after each of them does not make its first leaf again for the next.
 
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -242,16 +244,21 @@ impl<T: Clone> Rows<T> {
 
     /// Take the row at `place` out. The place may be given to another row from here on.
     pub(crate) fn remove(&mut self, place: Place) -> T {
+        let row = self.take(place);
+        if self.held == 0 {
+            *self = Self::new();
+        }
+        row
+    }
+
+    /// [`Self::remove`], the leaves kept after the last row too.
+    pub(crate) fn take(&mut self, place: Place) -> T {
         let slot = self.slots.get_mut(place.at()).expect("a place of these");
         let Slot::Held(row) = core::mem::replace(slot, Slot::Free(self.free)) else {
             unreachable!("a place named holds its row");
         };
         self.held -= 1;
-        if self.held == 0 {
-            *self = Self::new();
-        } else {
-            self.free = Some(place);
-        }
+        self.free = Some(place);
         row
     }
 
@@ -390,6 +397,11 @@ impl Chains {
             *self = Self::new();
             return;
         }
+        self.unlink(rows, place);
+    }
+
+    /// [`Self::leave`] for a row that [`Rows::take`] takes out: the chains stay as the leaves do.
+    pub(crate) fn unlink<T: Chained + Clone>(&mut self, rows: &mut Rows<T>, place: Place) {
         let (hash, next) = (rows[place].hash(), rows[place].next());
         let mut at = self.first(hash).expect("the row is in its chain");
         if at == place {
@@ -484,6 +496,35 @@ mod tests {
         assert!(rows.is_empty());
         assert!(rows.slots.root.is_none(), "no leaf is kept for no row");
         assert_eq!(rows.insert(7).at(), 0);
+    }
+
+    /// Rows taken and not removed leave their leaves and chains to the rows after them, each still in
+    /// a place of its own and found. Turned red by a [`Rows::take`] or a [`Chains::unlink`] that
+    /// starts over with the last row, or that loses the place it freed.
+    #[test]
+    fn rows_taken_leave_their_leaves_to_the_next() {
+        let mut rows: Rows<Row> = Rows::new();
+        let mut chains = Chains::new();
+        for round in 0..3 {
+            let places: Vec<Place> = (0..40)
+                .map(|key| {
+                    let place = rows.insert(row(key));
+                    chains.enter(&mut rows, place);
+                    place
+                })
+                .collect();
+            assert_eq!(rows.slots.len, 40, "round {round} makes no row of its own");
+            for (key, place) in (0..).zip(&places) {
+                let found = chains.find(&rows, row(key).hash(), |held| held.key == key);
+                assert_eq!(found.map(|(at, _)| at), Some(*place));
+            }
+            for place in places {
+                chains.unlink(&mut rows, place);
+                rows.take(place);
+            }
+            assert!(rows.is_empty() && rows.slots.root.is_some());
+            assert_eq!(chains.heads.len, 40);
+        }
     }
 
     /// Every row is found by its key and no other after each insertion and each removal, while the
