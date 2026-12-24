@@ -28,6 +28,12 @@ use wz_codecs::encoding_ids::{
 
 use crate::sample::{EncodingHint, EncodingRef};
 
+/// [`SCHEMA_SEPARATOR`] as the byte a text is split at.
+const SEPARATOR: u8 = {
+    assert!(SCHEMA_SEPARATOR.is_ascii());
+    SCHEMA_SEPARATOR as u8
+};
+
 /// Which upstream's encoding string rules to apply.
 ///
 /// # R311y564 — the two references disagree about BOTH halves
@@ -110,23 +116,12 @@ pub fn hint_from_bytes(s: &[u8]) -> EncodingHint {
 /// on the first separator, a prefix the table names takes its id, and otherwise the whole input is
 /// the schema under the default id.
 pub fn ref_from_bytes(s: &[u8]) -> EncodingRef<'_> {
-    let mut sep = [0u8; 4];
-    let sep = SCHEMA_SEPARATOR.encode_utf8(&mut sep).as_bytes();
-    let named = |prefix: &[u8]| core::str::from_utf8(prefix).ok().and_then(lookup_id);
-    match s.windows(sep.len()).position(|w| w == sep) {
-        Some(pos) => {
-            if let Some(id) = s.get(..pos).and_then(named) {
-                let schema = s.get(pos..).and_then(|rest| rest.get(sep.len()..));
-                return ref_from_schema_bytes(id, schema.unwrap_or_default());
-            }
-        }
-        None => {
-            if let Some(id) = named(s) {
-                return ref_from_schema_bytes(id, &[]);
-            }
-        }
+    let mut halves = s.splitn(2, |byte| *byte == SEPARATOR);
+    let prefix = core::str::from_utf8(halves.next().unwrap_or_default());
+    match prefix.ok().and_then(lookup_id) {
+        Some(id) => ref_from_schema_bytes(id, halves.next().unwrap_or_default()),
+        None => ref_from_schema_bytes(ENCODING_ID_DEFAULT, s),
     }
-    ref_from_schema_bytes(ENCODING_ID_DEFAULT, s)
 }
 
 /// [`hint_from_str`] in an explicit dialect.
@@ -152,21 +147,7 @@ pub fn hint_from_str_in(s: &str, dialect: EncodingDialect) -> EncodingHint {
             None => hint_from_parts(ENCODING_ID_UNKNOWN, s),
         };
     }
-    // Split on the first separator by `split_once`, which hands back both sides without slicing
-    // the text at an offset and so has no failure to format.
-    match s.split_once(SCHEMA_SEPARATOR) {
-        Some((prefix, schema)) => {
-            if let Some(id) = lookup_id(prefix) {
-                return hint_from_parts(id, schema);
-            }
-        }
-        None => {
-            if let Some(id) = lookup_id(s) {
-                return hint_from_parts(id, "");
-            }
-        }
-    }
-    hint_from_parts(ENCODING_ID_DEFAULT, s)
+    hint_from_bytes(s.as_bytes())
 }
 
 /// Render as zenoh-pico's `_z_encoding_convert_into_string` does: the id's table
@@ -234,10 +215,6 @@ fn rendered_parts_in(
     schema: Option<&[u8]>,
     dialect: EncodingDialect,
 ) -> [&[u8]; 3] {
-    const SEPARATOR: &[u8] = {
-        assert!(SCHEMA_SEPARATOR.is_ascii());
-        &[SCHEMA_SEPARATOR as u8]
-    };
     let id = (packed_id >> 1) as usize;
     let unknown = dialect == EncodingDialect::ZenohC && id == usize::from(ENCODING_ID_UNKNOWN);
     let prefix = match ENCODING_NAMES.get(id) {
@@ -251,7 +228,7 @@ fn rendered_parts_in(
             .unwrap_or(NON_UTF8_SCHEMA)
             .as_bytes(),
     };
-    [prefix, if unknown { &[] } else { SEPARATOR }, schema]
+    [prefix, if unknown { &[] } else { &[SEPARATOR] }, schema]
 }
 
 #[cfg(test)]
@@ -313,6 +290,25 @@ mod tests {
         assert_eq!(hint.packed_id, 1);
         assert_eq!(hint.schema.as_deref(), Some(&b"not/a/real/encoding"[..]));
         assert_eq!(hint_to_string(&hint), "zenoh/bytes;not/a/real/encoding");
+    }
+
+    /// A text that begins with the separator names no encoding: it is kept whole as the default
+    /// id's schema, its separator with it, and under zenoh-c's own id in that dialect; an empty text is
+    /// the default id alone. Turned red by an empty prefix that finds the table's first name.
+    #[test]
+    fn a_text_that_begins_with_the_separator_is_kept_whole() {
+        for text in [";", ";x", ";x;y"] {
+            let read = ref_from_bytes(text.as_bytes());
+            assert_eq!(read.packed_id, (u32::from(ENCODING_ID_DEFAULT) << 1) | 1);
+            assert_eq!(read.schema, Some(text.as_bytes()), "{text}");
+            assert_eq!(hint_from_str(text), read.to_hint(), "{text}");
+            let whole = hint_from_str_in(text, EncodingDialect::ZenohC);
+            assert_eq!(whole.packed_id >> 1, u32::from(ENCODING_ID_UNKNOWN));
+            assert_eq!(whole.schema.as_deref(), Some(text.as_bytes()), "{text}");
+        }
+        let empty = ref_from_bytes(b"");
+        assert_eq!(empty.packed_id, u32::from(ENCODING_ID_DEFAULT) << 1);
+        assert_eq!(empty.schema, None);
     }
 
     /// The separator splits on the FIRST `;`, and the prefix is looked up.

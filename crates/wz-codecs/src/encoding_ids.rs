@@ -124,7 +124,14 @@ pub const ENCODING_ID_UNKNOWN: u16 = 65535;
 /// it is reproduced rather than corrected: a lookup that disagreed with pico
 /// about which id a string means would put a different byte on the wire, which
 /// is the one thing this module exists to prevent.
+///
+/// An empty candidate names no id, though every name starts with it: zenoh-pico looks up none
+/// (`vendor/zenoh-pico/src/api/encoding.c` @ `if (pos != 0) {`), and so a text that begins with the
+/// separator is kept whole.
 pub fn lookup_id(candidate: &str) -> Option<u16> {
+    if candidate.is_empty() {
+        return None;
+    }
     ENCODING_NAMES
         .iter()
         .position(|entry| entry.as_bytes().starts_with(candidate.as_bytes()))
@@ -151,5 +158,6 @@ mod tests {
             "a prefix matches, as pico's strncmp does"
         );
         assert_eq!(lookup_id("wz/unknown"), None);
+        assert_eq!(lookup_id(""), None);
     }
 }
