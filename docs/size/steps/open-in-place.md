@@ -609,8 +609,9 @@ laid out by. The guess decides nothing. The assembly asks for its block from the
 and lies in the one taken where both asks are the same: the layout, where the arena starts, the rows
 committed late. Where they are not, the assembly takes nothing, the block goes back, and the open
 reads the config again in a frame apart and takes the block it asks, as before this step. So no open
-holds two blocks at once, and a session of limits of its own, of several places to dial or groups,
-or of `udp/` alone reads its config twice.
+holds two blocks at once, and a session whose limits size its block (the keys' arena, a fragment's
+bytes, not the count a table admits), or whose locators do not tell its block (several places to
+dial), reads its config twice.
 
 | memory | the open reads its config |
 |---|---|

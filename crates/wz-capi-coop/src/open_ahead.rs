@@ -54,7 +54,7 @@ pub struct OpenAhead {
     pub(crate) config: core::ptr::NonNull<CoopConfig>,
     /// A build that takes no block ahead has no value of this.
     #[cfg(not(wz_open_ahead))]
-    pub(crate) none: core::convert::Infallible,
+    _none: core::convert::Infallible,
 }
 
 #[cfg(wz_open_ahead)]

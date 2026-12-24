@@ -6678,17 +6678,32 @@ pub(crate) mod open_ahead_tests {
         }
     }
 
-    /// A session whose limits ask another block than its kind's is opened of its config read again
-    /// apart, and one whose limits ask the same is read once. Turned red by an open that refuses the
-    /// first, or by a limit no table is counted by that moves the block.
+    /// A session that dials two places asks another block than the one taken for its kind, and is
+    /// opened of its config read again apart. Turned red by an open that refuses it, or by
+    /// one that takes its block beside the first.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn a_session_of_another_block_is_read_again_apart() {
+        let two = [
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447"),
+            (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7448"),
+        ];
+        assert_eq!(placed(&two), (None, vec![true, false]));
+    }
+
+    /// A session of limits of its own is read again apart where they size its block, and once where
+    /// they only bound what its tables admit or size nothing. Turned red by an open that refuses the
+    /// first, or by a limit that sizes no table and moves the block.
     #[cfg(all(feature = "link-tcp", feature = "config-limits"))]
     #[test]
-    fn a_session_of_limits_of_its_own_is_read_again_where_they_ask_another_block() {
+    fn a_session_of_limits_of_its_own_is_read_again_where_they_size_its_block() {
         use crate::config_limits::ZEXT_CONFIG_LIMITS_KEY as LIMITS;
         const DIALS: (u8, &str) = (Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447");
         let of_limits = |limits| placed(&[DIALS, (LIMITS, limits)]);
         assert_eq!(of_limits("PICO_SOCKET_TIMEOUT_MS=0"), (None, vec![true]));
-        assert_eq!(of_limits("MAX_SUBSCRIPTIONS=1"), (None, vec![true, false]));
+        assert_eq!(of_limits("MAX_SUBSCRIPTIONS=1"), (None, vec![true]));
+        let keys = alloc::format!("KEY_ARENA_BYTES={}", opening_limits().key_arena_bytes() / 2);
+        assert_eq!(of_limits(&keys), (None, vec![true, false]), "{keys}");
     }
 
     /// A config refused as it is read is refused with a block taken and read once, and one whose mode
