@@ -175,8 +175,9 @@ pub(crate) fn checked_view<'a>(
 }
 
 /// The `tout` of `row`, the text the engine is handed of an endpoint of `scheme`, in
-/// milliseconds: the last one written, as zenoh-pico keeps it ([`last_config_value`]), and `None` where it states none or its link reads none. Text that is no whole number, or one past
-/// the width, is refused ([`stated_number`]): zenoh-pico waits by what its `strtoul` makes of it
+/// milliseconds: the last one written, as zenoh-pico keeps it ([`last_config_value`]), and `None`
+/// where it states none or its link reads none. Text that is no whole number, or one past the
+/// width, is refused ([`stated_number`]): zenoh-pico waits by what its `strtoul` makes of it
 /// (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
 /// `tout = (uint32_t)strtoul(tout_as_str, NULL, 10);`), the cell
 /// `z_open 0 scene-unreadable-link-timeout`.
