@@ -392,7 +392,7 @@ mod world_tests {
     use crate::result::{ZEXT_ERR_APP_DRIVEN, Z_ERR_SESSION_CLOSED, Z_ERR_TRANSPORT_TX_FAILED};
     use crate::session::{engine_held, session_handle};
     use crate::session_step::{zext_session_step, zext_session_step_report_t};
-    use crate::sim_world::{Node, World, FRAME};
+    use crate::sim_world::{Node, World, OPENED_BATCH, OPENED_FRAME};
 
     /// A session's place, carried whole to another thread so its pointer keeps where it may reach.
     #[derive(Clone, Copy)]
@@ -921,14 +921,14 @@ mod world_tests {
     /// (`SEND_CAP`), and one in each slot of the link's send ring behind it, each slot holding
     /// one batch at the least (`wz_capi_coop::arena::LINK_TX_SLOTS`).
     fn frames_a_drained_link_takes() -> usize {
-        wz_capi_coop::arena::LINK_TX_SLOTS + usize::from(SEND_CAP >= FRAME)
+        wz_capi_coop::arena::LINK_TX_SLOTS + usize::from(SEND_CAP >= OPENED_FRAME)
     }
 
     /// As much of [`LARGE_PAYLOAD`] as a link that has nothing to send takes at once in any build
     /// whose program takes a frame in one send: the frames it takes
     /// (`frames_a_drained_link_takes`), with a quarter of them left for the frames' heads.
     fn chain_a_drained_link_takes() -> &'static [u8] {
-        let most = frames_a_drained_link_takes() * FRAME / 4 * 3;
+        let most = frames_a_drained_link_takes() * OPENED_FRAME / 4 * 3;
         &LARGE_PAYLOAD[..most.min(LARGE_PAYLOAD.len())]
     }
 
@@ -969,7 +969,7 @@ mod world_tests {
     ) -> (usize, usize) {
         // A put that waited for room would take its blocking wait, a second at the least.
         let at_once = std::time::Duration::from_millis(500);
-        let held = frames_a_drained_link_takes() * FRAME / (payload.len() + 64);
+        let held = frames_a_drained_link_takes() * OPENED_FRAME / (payload.len() + 64);
         let (mut taken, mut refused) = (0_usize, 0_usize);
         for at in 0..count {
             let began = std::time::Instant::now();
@@ -1070,7 +1070,7 @@ mod world_tests {
     )]
     fn an_application_driven_chain_on_a_link_that_would_block_waits_for_nothing() {
         let chain = chain_a_drained_link_takes();
-        assert!(chain.len() > FRAME, "CONTROL: a sample past a frame");
+        assert!(chain.len() > OPENED_FRAME, "CONTROL: a sample past a frame");
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
             let heard = AtomicUsize::new(0);
             let (world, listening, driven, mut subscriber) = capped_world(&heard);
@@ -1108,7 +1108,7 @@ mod world_tests {
 
     /// The largest put one batch carries, its message's head given room of its own: a put whose
     /// frame is as long as the link's frames are.
-    const LARGEST_PUT: usize = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES - 96;
+    const LARGEST_PUT: usize = OPENED_BATCH - 96;
 
     static LARGEST_PAYLOAD: [u8; LARGEST_PUT] = [0x3c; LARGEST_PUT];
 
@@ -1254,9 +1254,9 @@ mod world_tests {
     #[test]
     fn a_chain_its_link_cannot_take_at_once_is_taken_once_put_again_after_steps() {
         // One put places at most the link's transmit slots and one send of the program; a chain
-        // twice that is cut on its first put whatever the build's batch, where a host profile's
-        // batch of 65535 takes a chain of 70,000 whole.
-        let placed = FRAME * wz_capi_coop::arena::LINK_TX_SLOTS + SEND_CAP;
+        // twice that is cut on its first put whatever batch a session opens at, where one of 65535
+        // takes a chain of 70,000 whole.
+        let placed = OPENED_FRAME * wz_capi_coop::arena::LINK_TX_SLOTS + SEND_CAP;
         let payload: &'static [u8] = if LARGE_PAYLOAD.len() > 2 * placed {
             &LARGE_PAYLOAD
         } else {
@@ -1265,7 +1265,7 @@ mod world_tests {
         let chain = payload.len();
         // The puts of the chain refused past which it never went on: each put places a fragment
         // in each slot of the link's send ring at the least, each fragment past half a frame.
-        let puts = chain.div_ceil(wz_capi_coop::arena::LINK_TX_SLOTS * FRAME / 2) + 1;
+        let puts = chain.div_ceil(wz_capi_coop::arena::LINK_TX_SLOTS * OPENED_FRAME / 2) + 1;
         for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
             let heard = AtomicUsize::new(0);
             let world = World::new();

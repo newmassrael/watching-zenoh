@@ -2364,6 +2364,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn declare(&mut self, mut held: LiveCore<'a, L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
         use super::registry::{TokenLent, TokenRoom};
         use wz_session_core::declare::remote::DeclKind;
+        #[cfg(any(feature = "liveliness-get", feature = "liveliness-to-self"))]
         let face = self.records.face;
         let mut room;
         let mut token = None;
@@ -2394,10 +2395,15 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 self.engine.hand_token(held, face, interest_id, key);
             }
             TokenLent::News => {
+                // Read under the hold that bound the token or let go of it, so of two faces' news
+                // on one key one alone is the first or the last.
+                #[cfg(feature = "liveliness-to-self")]
+                let holders = held.0.news_holders(&token.news, face.at());
                 drop(held);
                 self.engine.hand_peer_token(
                     &token.news,
-                    super::registry::face_leg(face.at()),
+                    #[cfg(feature = "liveliness-to-self")]
+                    holders,
                     false,
                 );
             }

@@ -199,7 +199,8 @@ UNITS: tuple[Unit, ...] = (
     # a module whose other tests open sockets, which it does not have; a build script's
     # environment; a module of the host's calls the interpreter has). It makes the rest.
     Unit("arena-cells", "wz-session-core", "args",
-         ("--features", "codec-push,codec-request,codec-response,codec-response-final"), lanes=MIRI,
+         ("--features", "codec-push,codec-declare,declare-final,request-query,codec-response,codec-response-final"),
+         lanes=MIRI,
          filters=("key_arena::", "bounded::", "lent_control::", "lent_push::", "lent_request::",
                   "lent_response::", "test_axes::")),
     Unit("arena-cells-fixed", "wz-session-core", "args",

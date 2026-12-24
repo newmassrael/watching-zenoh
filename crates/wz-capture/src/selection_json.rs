@@ -171,6 +171,8 @@ pub(crate) struct Row<'a> {
     pub(crate) anchor: u64,
     pub(crate) batch_index: u64,
     pub(crate) verdict: Option<RowVerdict>,
+    /// The row let go of its body to stay inside the byte ceiling.
+    pub(crate) retired: bool,
     pub(crate) source: RowSource<'a>,
 }
 
@@ -198,8 +200,9 @@ pub(crate) enum RowSource<'a> {
 }
 
 impl Row<'_> {
-    /// What a document writes of the row.
-    fn written(&self) -> Written {
+    /// What a document writes of the row, under a selector that reads what a row
+    /// carried when `reads_content` ([`crate::filter::Filter::reads_content`]).
+    fn written(&self, reads_content: bool) -> Written {
         Written {
             seq: self.seq,
             direction: self.direction,
@@ -207,6 +210,7 @@ impl Row<'_> {
             anchor: self.anchor,
             batch_index: self.batch_index,
             verdict: self.verdict,
+            retired: self.retired && reads_content,
         }
     }
 
@@ -248,6 +252,22 @@ struct Written {
     anchor: u64,
     batch_index: u64,
     verdict: Option<RowVerdict>,
+    /// The selector asked for what the row carried, and it was let go of.
+    retired: bool,
+}
+
+impl Written {
+    /// `selected`, and beside an `undecided` whose cause is that the row's body
+    /// was let go of, `undecided_by` naming it.
+    fn push_verdict(&self, out: &mut String) {
+        let Some(verdict) = self.verdict else {
+            return;
+        };
+        let _ = write!(out, ",\"selected\":\"{}\"", verdict.word());
+        if self.retired && verdict == RowVerdict::Undecided {
+            let _ = write!(out, ",\"undecided_by\":\"{}\"", crate::RETIRED);
+        }
+    }
 }
 
 /// The coordinate keys of a row, without its braces and without its verdict.
@@ -270,9 +290,7 @@ fn push_row(row: &Written, first: &mut bool, out: &mut String) {
     *first = false;
     out.push('{');
     push_coordinates(row, out);
-    if let Some(verdict) = row.verdict {
-        let _ = write!(out, ",\"selected\":\"{}\"", verdict.word());
-    }
+    row.push_verdict(out);
     out.push('}');
 }
 
@@ -414,6 +432,7 @@ pub(crate) fn for_each_row_after<'d>(
                 anchor: frame.stream_offset as u64,
                 batch_index: frame.batch_index as u64,
                 verdict,
+                retired: frame.body.is_let_go(),
                 source: RowSource::Stream {
                     index: i,
                     flow,
@@ -448,6 +467,7 @@ pub(crate) fn for_each_row_after<'d>(
                 anchor: frame.stream_offset as u64,
                 batch_index: frame.batch_index as u64,
                 verdict,
+                retired: frame.body.is_let_go(),
                 source: RowSource::Datagram {
                     index: i,
                     flow,
@@ -479,6 +499,7 @@ pub(crate) fn for_each_row_after<'d>(
                 anchor: datagram.packet_index as u64,
                 batch_index: 0,
                 verdict,
+                retired: false,
                 source: RowSource::Scouting {
                     index: i,
                     packet: datagram.packet_index,
@@ -521,8 +542,9 @@ pub fn selection_json_where_coordinated(
     out.push_str(",\"rows\":[");
     let mut first = true;
     let judge = verdicts.as_ref().map(|v| v as &dyn JudgesRows);
+    let reads_content = filter.reads_content();
     for_each_row(d, judge, coordinates, &mut |row| {
-        push_row(&row.written(), &mut first, &mut out);
+        push_row(&row.written(reads_content), &mut first, &mut out);
     });
 
     out.push(']');
@@ -952,6 +974,9 @@ pub struct SelectionMemory {
     /// ids: a `flow` term compares those ids, so another numbering is another
     /// selector.
     asked: Option<crate::filter::Filter>,
+    /// The selector as the caller gave it, which says of two calls whether they
+    /// asked the same: `asked` moves with the lists' numbering too.
+    stated: Option<crate::filter::Filter>,
     /// The declaration text the payload plane was begun reading samples by, or
     /// `None` when it was handed none: another text can decide another word for
     /// a sample, so it begins the planes again as another selector does.
@@ -1257,10 +1282,21 @@ fn push_revised_row(row: &Written, was: RowVerdict, first: &mut bool, out: &mut 
         let _ = write!(out, "\"seq\":{seq},");
     }
     push_coordinates(row, out);
-    if let Some(verdict) = row.verdict {
-        let _ = write!(out, ",\"selected\":\"{}\"", verdict.word());
-    }
+    row.push_verdict(out);
     let _ = write!(out, ",\"was\":\"{}\"}}", was.word());
+}
+
+/// Whether the row `key`, which its list holds, let go of its body.
+fn body_let_go(d: &crate::Dissection, key: &RowKey) -> bool {
+    let (list, _, produced) = key.parts();
+    d.message_lists_with_origin()
+        .nth(list)
+        .and_then(|(_, _, frames)| {
+            let first = frames.produced() - frames.len() as u64;
+            let position = usize::try_from((produced as u64).checked_sub(first)?).ok()?;
+            frames.get(position)
+        })
+        .is_some_and(|frame| frame.body.is_let_go())
 }
 
 /// The produced-index of the oldest row each list holds, by the list's place.
@@ -1340,6 +1376,11 @@ pub(crate) fn first_held(d: &crate::Dissection) -> Vec<u64> {
 /// reference (the anchor rule), so that row's word stays; whether a decode that
 /// happens later than its packet can move one is not claimed.
 ///
+/// ONE THING DOES NOT MOVE A WORD: the row's body being let go to stay inside the
+/// byte ceiling. A `yes` or a `no` said while the body was here stands, planes
+/// that begin again included; only a selector first asked afterwards reads such a
+/// row `undecided`, with `undecided_by` naming why.
+///
 /// `revised` does not depend on the reason, which is why it is the answer: the rows
 /// numbered at or below the cursor that this handle said a word about the last
 /// time, and now says another. Each carries the new word in `selected` and the old
@@ -1399,6 +1440,13 @@ pub fn selection_since_json_coordinated(
     };
     let text = declarations.map(|declared| declared.text);
     let judged = declarations.and_then(|declared| declared.judged);
+    // The same question as last time, whatever begins the planes again: only
+    // then is a word said before an answer to it.
+    let same_question =
+        memory.stated.as_ref() == Some(filter) && memory.declared.as_deref() == text;
+    if memory.stated.as_ref() != Some(filter) {
+        memory.stated = Some(filter.clone());
+    }
     if memory.asked.as_ref() != Some(&numbered)
         || memory.declared.as_deref() != text
         || memory.reads_judged != judged.is_some()
@@ -1476,11 +1524,31 @@ pub fn selection_since_json_coordinated(
     let mut rows_read = 0u64;
     let mut next_order = memory.next_order;
     let said = &memory.said;
-    let mut visit = |row: Row<'_>| {
+    let reads_content = filter.reads_content();
+    // A word said while the row's body was here is the word of the row: planes
+    // that begin again after it was let go cannot find it, and say what they
+    // can no longer decide. An ambiguous selector judges no row and takes its
+    // words back whole.
+    let answers = same_question && fold.ambiguities.is_empty();
+    let stands = |seq: u64, now: RowVerdict, retired: &dyn Fn() -> bool| match said.get(seq) {
+        Some(was @ (RowVerdict::Yes | RowVerdict::No))
+            if answers
+                && matches!(now, RowVerdict::Undecided | RowVerdict::Unjudged)
+                && retired() =>
+        {
+            was
+        }
+        _ => now,
+    };
+    let mut visit = |mut row: Row<'_>| {
         rows_read += 1;
         let order = next_order;
         next_order += 1;
-        let written = row.written();
+        if let (Some(seq), Some(now)) = (row.seq, row.verdict) {
+            let retired = row.retired;
+            row.verdict = Some(stands(seq, now, &|| retired));
+        }
+        let written = row.written(reads_content);
         if let Some(key) = row.key.filter(|key| open_rows.contains(key)) {
             unsettled.insert(
                 key,
@@ -1540,7 +1608,8 @@ pub fn selection_since_json_coordinated(
             if open_rows.contains(key) {
                 unsettled.insert(*key, *placed);
             }
-            let now = judge.word(key);
+            let retired = || body_let_go(d, key);
+            let now = stands(seq, judge.word(key), &retired);
             words.push((seq, now));
             match said.get(seq) {
                 Some(was) if was != now && seq <= since.after_seq => revised.push((
@@ -1553,6 +1622,7 @@ pub fn selection_since_json_coordinated(
                         anchor: placed.anchor,
                         batch_index: placed.batch_index,
                         verdict: Some(now),
+                        retired: now == RowVerdict::Undecided && reads_content && retired(),
                     },
                     was,
                 )),
@@ -1633,9 +1703,7 @@ fn push_seq_row(row: &Written, first: &mut bool, out: &mut String) {
         let _ = write!(out, "\"seq\":{seq},");
     }
     push_coordinates(row, out);
-    if let Some(verdict) = row.verdict {
-        let _ = write!(out, ",\"selected\":\"{}\"", verdict.word());
-    }
+    row.push_verdict(out);
     out.push('}');
 }
 

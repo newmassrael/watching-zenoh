@@ -179,6 +179,23 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     #[cfg(feature = "gossip")]
     fn told_pending(&self) -> bool;
 
+    /// The faces whose links are up of those the session dialled, its own endpoints' and those to
+    /// the nodes its gossip named: the place of each, its id, and whether its peer ends its
+    /// initial declarations (`UpFacts::peer_hat`).
+    #[cfg(feature = "open-plan")]
+    fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_;
+
+    /// Whether every node a peer's open connected to told the session what the open waits for of
+    /// it, and no node its gossip named is still to be reached: of a peer, where the open waits for
+    /// its `declares`, the end of its initial declarations, and of any other node the list its
+    /// gossip sends, as zenoh's open does (`zenoh/src/net/protocol/gossip.rs` @
+    /// `if (!self.wait_declares) || src_whatami != WhatAmI::Peer {` and
+    /// `zenoh/src/net/routing/hat/peer/interests.rs` @
+    /// `.terminate_peer_connector_zid(ctx.src_face.zid)`). A session that does not gossip hears no
+    /// list and waits for none.
+    #[cfg(feature = "open-plan")]
+    fn connectors_told(&self, declares: bool) -> bool;
+
     /// When an open that begins to wait for its faces besides the dial role's at `since_us`, on
     /// the session's clock, stops waiting for those it dials to the nodes its gossip names: past
     /// its gossip's window (`GossipAsk::start_window_ms`), as zenoh's open waits for them no longer
@@ -318,6 +335,22 @@ pub(super) trait AddedFaces<L: CoopLinks + 'static, C: ClockSource + 'static, Ab
     fn let_go_retracted(&mut self);
 }
 
+#[cfg(feature = "open-plan")]
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Session<L, C, Abi>
+{
+    /// [`AddedFaces::connectors_told`] of the session, read of its router where it has one: the
+    /// router holds the faces' declarations and the gossip then. No once the session is closed.
+    pub(crate) fn connectors_told(&self, declares: bool) -> bool {
+        #[cfg(feature = "router")]
+        if let Some(told) = self.routed_connectors_told(declares) {
+            return told;
+        }
+        self.live()
+            .is_some_and(|held| held.0.connectors_told(declares))
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     AddedFaces<L, C, Abi> for EngineState<L, C, Abi>
 {
@@ -347,6 +380,47 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     place.life.phase(),
                     LinkPhase::Idle | LinkPhase::Dialing { .. } | LinkPhase::Handshaking { .. }
                 )
+        })
+    }
+
+    #[cfg(feature = "open-plan")]
+    fn connectors_up(&self) -> impl Iterator<Item = (usize, FaceId, bool)> + '_ {
+        self.faces
+            .placed()
+            .filter(|(_, place)| place.life.role() != LinkRole::Taken)
+            .filter_map(|(at, place)| {
+                let facts = FaceRec::facts(place)?;
+                Some((at, place.id, facts.peer_hat == Some(true)))
+            })
+    }
+
+    #[cfg(feature = "open-plan")]
+    fn connectors_told(&self, declares: bool) -> bool {
+        #[cfg(feature = "gossip")]
+        let gossip = self.engine.gossip.as_ref();
+        #[cfg(feature = "gossip")]
+        if self.told_pending() || gossip.is_some_and(|gossip| !gossip.rests()) {
+            return false;
+        }
+        self.connectors_up().all(|(at, id, ends)| {
+            if declares && ends {
+                return self.faces.face(at).is_some_and(|place| {
+                    place
+                        .row
+                        .peer
+                        .remote_subscribers()
+                        .initial_declarations_final()
+                });
+            }
+            #[cfg(feature = "gossip")]
+            {
+                gossip.is_none_or(|gossip| gossip.told_by(id))
+            }
+            #[cfg(not(feature = "gossip"))]
+            {
+                let _ = id;
+                true
+            }
         })
     }
 
