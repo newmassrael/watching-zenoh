@@ -28,7 +28,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use zenoh_core::Wait;
 use zenoh_shm::api::client_storage::ShmClientStorage;
 use zenoh_shm::api::protocol_implementations::posix::posix_shm_provider_backend::PosixShmProviderBackend;
-use zenoh_shm::api::provider::shm_provider::ShmProvider;
+use zenoh_shm::api::provider::shm_provider::{ShmProvider, ShmProviderBuilder};
 
 use super::two_peers::told;
 use crate::api::bytes::ZBytes;
@@ -178,6 +178,23 @@ fn no_provider_of_a_world_is_watched_by_the_hosts_clock() {
         let provider = session.get_shm_provider().into_option();
         assert!(!provider.expect("it is made").is_watched(), "a session's");
     }
+}
+
+/// A buffer of a provider the test makes itself, which the watchdog watches, is refused on the thread
+/// of a world while the world stands, and not before it is made or after it ends (the CONTROLs).
+/// Turned red by a world that holds no thread, with which such a buffer's receiver reads it or not by
+/// the host's clock.
+#[test]
+#[should_panic(expected = "is taken on a simulated world's thread")]
+fn a_buffer_the_watchdog_watches_is_refused_on_a_worlds_thread() {
+    let provider = ShmProviderBuilder::default_backend(1usize << 12).wait();
+    let provider = provider.expect("a provider");
+    let take = || drop(provider.alloc(64usize).wait().expect("a buffer"));
+    take();
+    drop(World::new());
+    take();
+    let _world = World::new();
+    take();
 }
 
 /// A get whose value is a buffer of shared memory reaches the queryable of the other session as one,

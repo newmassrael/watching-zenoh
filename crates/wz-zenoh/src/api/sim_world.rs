@@ -347,6 +347,9 @@ pub struct World {
     now_ns: &'static AtomicU64,
     /// The time base every session of the world runs on, which reads [`Self::now_ns`].
     time_base: TimeBase,
+    /// The thread the world was made on, where no buffer is left to the host's watchdog.
+    #[cfg(feature = "shared-memory")]
+    _thread: zenoh_shm::api::provider::shm_provider::WorldThread,
 }
 
 /// The program's calls of one transport of the world: the world, held weakly as the world holds
@@ -548,6 +551,8 @@ impl World {
             )
             .expect("a storage of its own"),
             now_ns,
+            #[cfg(feature = "shared-memory")]
+            _thread: zenoh_shm::api::provider::shm_provider::WorldThread::hold(),
         })
     }
 
