@@ -449,7 +449,6 @@ wz-capi-core:drive::router_node:::896e84c3 55 wz-capi-core:c0faa221
 wz-capi-core:faces:::1396b1d4 26 wz-capi-core:59a68b84
 wz-capi-core:faces::declared_key_put_tests:::ae7c9025 51 wz-capi-core:8abefe35
 wz-capi-core:faces::face_reception_tests:::e5734ccf 51 wz-capi-core:30903654
-wz-capi-core:faces::matching_aggregate_tests::a_session_that_delivers_to_none_of_its_own_counts_none_of_them:43253f51 23 wz-capi-core:da241444
 wz-capi-core:faces::shm_owner_release_tests:::9834b8ee 38 wz-capi-core:18042aea
 wz-capi-pico:*:09c7a5f1 34 wz-capi-pico:49c3d4d5
 wz-capi-pico:*:1261f942 38 wz-capi-pico:445fa6f8
@@ -1167,15 +1166,14 @@ zenoh:api::session::advanced_host:::949961f5 69 zenoh:6693ceaf
 zenoh:api::session::coop_engine:::72f83dc3 57 zenoh:926661e9
 zenoh:api::session::coop_engine:::c7d90385 61 zenoh:0139c797
 zenoh:api::session::coop_engine::group::tests:::9aa07ca0 55 zenoh:a9230d61
-zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff 57 zenoh:0301e2e2
 zenoh:api::session::coop_engine::links:::17453042 72 zenoh:f7743964
 zenoh:api::session::coop_engine::links:::323764d9 57 zenoh:543d799a
 zenoh:api::session::coop_engine::links::family_tests:::c507bb3f 45 zenoh:f4065f21
-zenoh:api::session::coop_engine::tests::a_face_:be04c196 47 zenoh:ca69d08d
 zenoh:api::session::coop_engine::tests::gossip:::3057e504 69 zenoh:8d55d653
 zenoh:api::session::coop_engine::tests::handshake:::908a7560 46 zenoh:011e47a7
 zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 59 zenoh:6cda65e2
 zenoh:api::session::span_witness:::95a1ff24 44 zenoh:b7c5abcb
+zenoh:api::session::span_witness:::be04c196 47 zenoh:ca69d08d
 zenoh:api::session::span_witness:::e90a09c9 63 zenoh:1d67e508
 zenoh:api::session::tests:::393d45d5 47 zenoh:e4d34a3b
 zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e 71 zenoh:4d9c0a36

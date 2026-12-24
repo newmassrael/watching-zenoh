@@ -262,7 +262,8 @@ pub const LANE_COMMANDS: &[(&str, &[&str])] = &[
     ("Qza", &["qemu-system-arm"]),
     ("Qzp", &["qemu-system-arm"]),
     ("Bc", &["cc", "python3"]),
-    ("C1st", &["bwrap", "strace"]),
+    ("C1st", &["bwrap", "strace", "valgrind"]),
+    ("C1sp", &["valgrind"]),
     ("E", &["clang"]),
     ("C1ob", &["ar", "as", "bwrap", "c++", "cc", "ld"]),
     ("Vcov", &["rustup"]),
@@ -275,7 +276,7 @@ pub const LANE_COMMANDS: &[(&str, &[&str])] = &[
         &["bwrap", "c++", "cc", "cmake", "llvm-symbolizer", "rustup"],
     ),
     ("Vmiri", &["rustup"]),
-    ("C1bnl", &["c++", "cmake", "curl"]),
+    ("C1bnl", &["c++", "cmake", "curl", "openssl"]),
 ];
 
 pub const LANE_PACKAGES: &[(&str, &[&str])] = &[
@@ -358,6 +359,11 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "E19",
+        "WZ_E19_PART",
+        &["python3", "scripts/lib/runci_plan.py", "--leg-parts", "E19"],
+    ),
+    (
         "Z8",
         "WZ_Z8_PART",
         &["python3", "scripts/lib/z8_upstream_suite.py", "parts"],
@@ -414,15 +420,20 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
         "WZ_VASAN_PART",
         &["python3", "scripts/lib/verify_plan.py", "--parts", "asan"],
     ),
+    (
+        "Vmiri",
+        "WZ_VMIRI_PART",
+        &["python3", "scripts/lib/verify_plan.py", "--parts", "miri"],
+    ),
 ];
 
 /// `LEG_PARTED`: the parted lanes whose parts are the components of their leg ledger.
-pub const LEG_PARTED: &[&str] = &["C0", "C1ay", "C1mc"];
+pub const LEG_PARTED: &[&str] = &["C0", "C1ay", "C1mc", "E19"];
 
 /// `INPUT_PARTED`: the parted lanes whose part (`<crate>.<feature>`, or `<crate>` for a lane of
 /// [`CRATE_PARTED`]) reads less of the tree than the lane run whole
 /// ([`crate::digest::Digester::analyse`]).
-pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan"];
+pub const INPUT_PARTED: &[&str] = &["C1bzr", "C1bz", "C1ef", "C1bnl", "FM", "Vasan", "Vmiri"];
 
 /// `FEATURE_PART_SEP`: what parts a crate from its feature in a part of [`INPUT_PARTED`], and a
 /// verification unit from its crate in a part of [`VERIFY_PARTED`]: a unit carries it
@@ -461,7 +472,7 @@ pub const PRODUCT_PARTED: &[(&str, &str)] = &[("FM", "formal-units")];
 /// `VERIFY_PARTED`: the lanes of [`INPUT_PARTED`] whose parts are the units of
 /// `scripts/lib/verify_plan.py` (`<unit>.<crate>`) and the lane's legs of programs: a unit's key
 /// reads a test build of its crate, a leg's the packages the lane's entry declares.
-pub const VERIFY_PARTED: &[&str] = &["Vasan"];
+pub const VERIFY_PARTED: &[&str] = &["Vasan", "Vmiri"];
 
 /// The action whose product parts `lane`, if it is a lane of [`PRODUCT_PARTED`].
 pub fn product_of(lane: &str) -> Option<&'static str> {

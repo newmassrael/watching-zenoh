@@ -384,7 +384,8 @@ NIC does not (`tests::access_rules_host`,
 - a router and two clients, each handed the same `zext/key-ids` under `shared`, route a put on
   the key the dictionary names (`shared-key-ids`); the first test is its CONTROL under
   `declared`;
-- a router's open is held for its `scouting/delay`, and one that states a delay of zero is not.
+- a router's open is held for its `scouting/delay`, and one that states a delay of zero is not
+  (`wz-capi-coop`, `tests::scouting_clock`, on the session's clock).
 
 **Z8 on this engine.** The test bridge of `scripts/lib/z8_upstream_suite.py` builds upstream's
 tests over `wz-zenoh` with its default features, which is the tokio engine. An engine arm reads

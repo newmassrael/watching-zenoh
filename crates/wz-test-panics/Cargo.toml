@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# What a panic on a thread that is no test's does to a test process: it ends it. A crate of its own,
+# with no dependency, so that a test binary of any crate links it and nothing with it.
+
+[package]
+name = "wz-test-panics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Ends a test process when a thread that is no test's panics."
+publish = false
+
+[lib]
+name = "wz_test_panics"
+path = "src/lib.rs"
+
+[lints]
+workspace = true
