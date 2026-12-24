@@ -479,7 +479,7 @@ fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
 /// What `ignore-and-replay` does with `repeat` given to a session that took `first` in its step
 /// (an initiator its InitAck, an acceptor its InitSyn): the outcome, how many messages it sent in
 /// answer, and the state the machine is left in. `None` when the build leaves the value out.
-async fn replay_of(
+fn replay_of(
     acceptor: bool,
     first: Vec<u8>,
     repeat: Vec<u8>,
@@ -492,7 +492,7 @@ async fn replay_of(
         engine.process_event(E::OutboundStart);
         engine.process_event(E::LinkOpened);
     }
-    let _ = deliver(&actions, &mut engine, first).await;
+    let _ = deliver(&actions, &mut engine, first);
     let awaiting = if acceptor {
         S::SentInitAck
     } else {
@@ -504,7 +504,7 @@ async fn replay_of(
         "the step took the first"
     );
     let before = driver.snapshot().sends.len();
-    let outcome = deliver(&actions, &mut engine, repeat).await;
+    let outcome = deliver(&actions, &mut engine, repeat);
     let answered = driver.snapshot().sends.len() - before;
     Some((outcome, answered, engine.get_current_state()))
 }
@@ -514,12 +514,12 @@ async fn replay_of(
 /// level or its cookie is dropped as `ignore` drops it, nothing is sent, and the step keeps
 /// waiting. CONTROL: the same InitAck again is answered. Turned red by a replay that answers any
 /// InitAck the step does not await (`drive::step_verdict`).
-#[tokio::test]
-async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
+#[test]
+fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
     let cookie = [0x44; 8];
     let first = || craft_initack_wire(&cookie);
-    let Some(control) = replay_of(false, first(), first()).await else {
+    let Some(control) = replay_of(false, first(), first()) else {
         return;
     };
     assert!(
@@ -549,7 +549,6 @@ async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered()
     ];
     for (what, repeat) in repeats {
         let (outcome, answered, state) = replay_of(false, first(), repeat)
-            .await
             .expect("the build holds the value, as the CONTROL showed");
         assert!(
             matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),
@@ -566,11 +565,11 @@ async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered()
 /// is answered. Turned red by a replay that answers any InitSyn
 /// (`drive::step_verdict`).
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test]
-async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
+#[test]
+fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
     let first = || craft_initsyn_wire_with_patch(1);
-    let Some(control) = replay_of(true, first(), first()).await else {
+    let Some(control) = replay_of(true, first(), first()) else {
         return;
     };
     assert!(
@@ -597,7 +596,6 @@ async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered()
     ];
     for (what, repeat) in repeats {
         let (outcome, answered, state) = replay_of(true, first(), repeat)
-            .await
             .expect("the build holds the value, as the CONTROL showed");
         assert!(
             matches!(outcome, DriverLoopOutcome::HandshakeStrayIgnored),

@@ -318,10 +318,6 @@ impl EventSink for FirstOutcome {
         }
     }
 
-    fn runs_on(&mut self) -> bool {
-        false
-    }
-
     fn takes_units(&mut self, _begun: bool) {}
 }
 
