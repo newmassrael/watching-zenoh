@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test that holds a document's reading to what it did before the table walked zext compares what each document states, in words, and no longer a digest of one build form's Debug text.
+'''
+changes = '''
+- wz-capi-pico config_policy tests: each document of the corpus names what it states as a config's and as a runtime's, or its refusal; the table of digests is deleted.
+- A thing no document states is not written, so a field a form of the build adds moves no reading; the program's transport and the dictionary of key ids are refused in a build without them.
+'''
+verification = '''
+- At faa9a2202e9, main 673a74dc849 merged in: the test passes with every host feature of wz-capi-pico, 1 ran, where main fails it.
+- At 7c6222130be, main cbb475cae40 merged in: it passes with its declared leg's features alone, 1 ran; clippy --all-targets -D warnings exits 0 in both forms.
+- Static gates of the lane's list exit 0; fact_owner_gate --entities exits 1 on main alike. No image was measured: the change is in a test module alone.
+'''
+carry = '''
+- none
+'''
