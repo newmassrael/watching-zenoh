@@ -410,6 +410,8 @@ macro_rules! route_event {
     }};
 }
 
+#[cfg(all(test, feature = "transport-fragmentation"))]
+mod kept_offloads;
 #[cfg(test)]
 mod test_engine;
 #[cfg(test)]
