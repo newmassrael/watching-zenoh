@@ -5307,6 +5307,7 @@ impl HandedSession {
     /// session's callbacks reach it through it.
     #[cfg(any(
         feature = "router",
+        all(feature = "listen", feature = "liveliness-get"),
         all(
             feature = "listen",
             feature = "query",
