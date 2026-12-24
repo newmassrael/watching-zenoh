@@ -3715,6 +3715,158 @@ mod tests {
         assert_eq!(sends_by(&answer(None).socket), (Ipv4Addr::LOCALHOST, 1));
     }
 
+    wz_runtime_coop::with_heap_link_seams! {
+        /// A socket of no host, which keeps each membership it is asked for and the interface it is
+        /// told to leave by, and refuses a membership on [`Self::GONE`].
+        struct Kept {
+            joins: core::cell::RefCell<Vec<(IpAddr, GroupInterface)>>,
+            egress: core::cell::Cell<Option<GroupInterface>>,
+        }
+
+        impl Kept {
+            /// The address of an interface gone since it was listed.
+            const GONE: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 66);
+        }
+
+        impl DatagramSocket for Kept {
+            type Error = PosixNetError;
+            type Carried = wz_runtime_coop::erased_socket::Present;
+            type Waits = wz_runtime_coop::session_drive::NoWaits;
+            type Net = ();
+
+            fn bind(_net: &(), at: SocketAddr) -> Result<Self, PosixNetError> {
+                Self::bind_shared(at)
+            }
+
+            fn local(&self) -> SocketAddr {
+                SocketAddr::from((GROUP, 7446))
+            }
+
+            fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), PosixNetError> {
+                Ok(())
+            }
+
+            fn wait_readable(&self, _timeout_ms: c_int) {}
+
+            fn times_out(&self) -> bool {
+                false
+            }
+
+            fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+                Ok(None)
+            }
+
+            fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, PosixNetError> {
+                Ok(None)
+            }
+        }
+
+        impl MulticastSocket for Kept {
+            fn bind_shared(_at: SocketAddr) -> Result<Self, PosixNetError> {
+                Ok(Self {
+                    joins: core::cell::RefCell::default(),
+                    egress: core::cell::Cell::new(None),
+                })
+            }
+
+            fn join_group(&self, group: IpAddr, on: GroupInterface) -> Result<(), PosixNetError> {
+                self.joins.borrow_mut().push((group, on));
+                if on == GroupInterface::V4(Self::GONE) {
+                    return Err(PosixNetError::Membership(libc::ENODEV));
+                }
+                Ok(())
+            }
+
+            fn set_multicast_interface(&self, on: GroupInterface) -> Result<(), PosixNetError> {
+                self.egress.set(Some(on));
+                Ok(())
+            }
+
+            fn set_multicast_hops(&self, _hops: u8) -> Result<(), PosixNetError> {
+                Ok(())
+            }
+
+            fn source_toward(&self, _to: SocketAddr) -> Result<SocketAddr, PosixNetError> {
+                Ok(self.local())
+            }
+
+            fn interface_family() -> PosixNetError {
+                PosixNetError::InterfaceFamily
+            }
+
+            fn make_nonblocking(&self) -> Result<(), PosixNetError> {
+                Ok(())
+            }
+
+            fn make_blocking(&self) -> Result<(), PosixNetError> {
+                Ok(())
+            }
+
+            fn set_multicast_loopback(&self, _on: bool) -> Result<(), PosixNetError> {
+                Ok(())
+            }
+
+            fn set_traffic_class(&self, _class: u32) -> Result<bool, PosixNetError> {
+                Ok(true)
+            }
+
+            fn found_no_room(_error: &PosixNetError) -> bool {
+                false
+            }
+
+            fn wait_writable(&self, _timeout_us: u64) -> bool {
+                true
+            }
+
+            fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+                None
+            }
+        }
+
+        /// A node hears the Scouts of an IPv4 group on each interface its config names, the first of
+        /// them the one its socket leaves by, and on every interface of the host beside the system's
+        /// choice where it names none, a membership refused on one costing the others nothing. An
+        /// IPv6 group is joined once, on the system's choice, whatever the config names, as upstream
+        /// joins it. Turned red by an answer socket that joins on its first interface alone, stops at
+        /// a refused one, or joins an IPv6 group by the addresses of an IPv4 one.
+        #[test]
+        fn a_scout_answer_is_heard_on_each_interface_and_an_ipv6_group_on_the_systems() {
+            let (first, second) = (Ipv4Addr::new(192, 0, 2, 7), Ipv4Addr::new(198, 51, 100, 9));
+            let heard = |group: IpAddr, on: AnswerOn<'_>| {
+                let socket = bind_scout_answer::<Kept>(group, 7446, on, None)
+                    .expect("no refusal ends the open")
+                    .socket;
+                (socket.joins.take(), socket.egress.get())
+            };
+            let v4 = |on: &[Ipv4Addr]| -> Vec<(IpAddr, GroupInterface)> {
+                on.iter()
+                    .map(|on| (IpAddr::V4(GROUP), GroupInterface::V4(*on)))
+                    .collect()
+            };
+            let named = [first, Kept::GONE, second];
+            assert_eq!(
+                heard(IpAddr::V4(GROUP), AnswerOn::Named(&named)),
+                (v4(&named), Some(GroupInterface::V4(first)))
+            );
+            assert_eq!(
+                heard(IpAddr::V4(GROUP), AnswerOn::Named(&[])),
+                (v4(&[Ipv4Addr::UNSPECIFIED]), None),
+                "a text that names no IPv4 interface leaves the choice to the system"
+            );
+            assert_eq!(
+                heard(IpAddr::V4(GROUP), AnswerOn::Every(&[first, second])),
+                (v4(&[Ipv4Addr::UNSPECIFIED, first, second]), None)
+            );
+            for on in [AnswerOn::Named(&[first]), AnswerOn::Every(&[first])] {
+                assert_eq!(
+                    heard(IpAddr::V6(GROUP_V6), on),
+                    (vec![(IpAddr::V6(GROUP_V6), GroupInterface::Index(0))], None),
+                    "{on:?}"
+                );
+            }
+        }
+    }
+
     /// Whether `socket` returns at once from a call that would wait.
     fn nonblocking(socket: &PosixUdpSocket) -> bool {
         // SAFETY: a plain system call on the socket's own descriptor.
