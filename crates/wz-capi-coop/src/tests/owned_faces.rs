@@ -122,7 +122,9 @@ fn a_close_in_an_owners_call_holds_nothing_at_its_wait_and_leaves_the_links_to_t
     }
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let (listener, endpoint) = listening_team(&sim, 2, ConcurrentReads::On);
+        // One owner for both faces: a close waits for the turns of the other owners, and the world
+        // turns them all on the thread that closes.
+        let (listener, endpoint) = listening_team(&sim, 1, ConcurrentReads::On);
         let near = world_client(&sim, &endpoint, 3, 0xd3);
         let _far = world_client(&sim, &endpoint, 4, 0xd4);
         sim.turns_until("CONTROL: both faces owned", || owned(&listener) == 2);
