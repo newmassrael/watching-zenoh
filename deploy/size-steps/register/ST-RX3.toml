@@ -15,6 +15,8 @@ owner = "st-rx"
 # Its first part, the searches of the marks' rules (mod searches of owed.rs), moves no body and is no size step.
 # ST-RX3-1 to ST-RX3-3 are rows of their own; this row holds what is open of the note's section 5, the router's gate and the
 # placing left as bits of the word, and the debts of section 8.
+# Images of ST-RX3-1 to ST-RX3-3 together, 9ed9ef4d6d0 against main fa6266b094f: nostd +80, pdef -688, api -640, ship -768,
+# RAM +0. nostd's 80 is owed by the note's ST-RX3-5.
 estimate = [-400, 200]
 deletes = [
     "the row's gated flag and the placing left, each a word of its own",

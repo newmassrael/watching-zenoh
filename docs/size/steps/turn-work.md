@@ -170,10 +170,12 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-2 | `ENDED`, `ASKED`, `ANSWER` and `WAITS` in the work word; a walk serves them behind one test | `EndFlags`; the asks of 6 to 8 and 10; the look after a row that was stepped | 40 to 55 instructions | made |
 | ST-RX3-3 | a request from outside and a move of the link's session told by the due word; the facts told only where a mark says so; a quiet step reads one word a row | the asks of 12, 13's second, 14 where nothing moved, 22, 24's of the facts | 80 to 110 instructions | made |
 | ST-RX3-4 | `GATED` and `PLACING` in the work word. Neither fact is in the build of one thread | the words of 9 and 11 | 5 instructions, with a router or with threads | open |
+| ST-RX3-5 | the walk of a build of one face reads its link's own due word and asks the session nothing | `ASKS_OUT_OF_BAND` in that build | the 80 B of section 8.1 | open |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | open: made only if a count in the build of threads shows it pays |
 
-ST-RX3-1 to ST-RX3-3 are not measured yet: the figures above are the design's estimates, and the 80 B is the frame of
-`read_direct` as painted at `69c8dff1743`.
+The instructions, the misses and the stack of ST-RX3-1 to ST-RX3-3 are not measured yet: the figures above are the
+design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`. Their images are in
+section 8.1.
 
 Together 130 to 180 of the message's 5,037, 530 to 730 B of code **E**. At 38 B a line, the fullness of `row_turn` **M**, that is 14
 to 19 lines if the branches left are taken out of the turn's lines (rxs), and about half of it if they stay between them.
@@ -215,6 +217,14 @@ some cells. Each growth is a debt here, with what it stands in for and the step 
 | `Session::assemble_unpublished` | +92 | the kept look's words, made with the session | stays: the words are the replacement's own. Counted against it |
 | `poll_on`, `Session::wait_rows` | +60, +53 | the entry a wait woke on, answered to its caller | with rxs-W |
 | `Session::step_due`, `step_owed`, `rows_due_us` | 0 | the turn's second reading of the words the look read, which the step after rxs-K owes | with one-read step 5 |
+
+ST-RX3-1 to ST-RX3-3 take part of it back. At `9ed9ef4d6d0` against main `fa6266b094f` **M**: pdef -688, api -640,
+ship -768, nostd +80, RAM +0. The table is of `9e1b333940e` and is not counted anew by body. By the sums, pdef owes 624,
+api 656, ship 340 and nostd 64.
+
+nostd's 80 is owed by ST-RX3-5. Its walk asks the session itself whether a request stands, and it carries the re-arm and the
+hold of the due word that make the question needless elsewhere: `read_due` +83, `settle_blocking_expiry` +28 and
+`close` +16 **M**.
 
 The replacement is complete where `seat_wait`, `SiteFacts::wait`, `placed_wait`, `poll_on` and `wait_rows` are together at
 or below what main had before rxs-K, and pdef, api and ship are no larger than at `cbb475cae40`.
