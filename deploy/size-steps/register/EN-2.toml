@@ -9,7 +9,9 @@ cases = ["*"]
 owner = "relocation"
 # An encoding of a text whose schema the words hold takes no slot of the pool and no lock, neither
 # made nor dropped. Counted as EN-1's: 622 instructions before the step and 248 after it. The two steps
-# together, against main d6bae3f19e2: nostd +224, pdef -32, api +352 bytes of flash, no memory.
+# together, against main d6bae3f19e2: nostd +272, pdef +48, api +448 bytes of flash, no memory, 128 of
+# them the table of places. A message that states an encoding of no schema, on the same image before the
+# steps and after them: its clone 56 and 26 instructions, the equality its receiver asks 45 and 43.
 deletes = [
     "the slot a call holds for a moved encoding, a second holder of it",
     "the second making of an owned encoding in the schema's setter",
