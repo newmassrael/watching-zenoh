@@ -255,6 +255,8 @@ parking_lot = { version = "0.12", default-features = false, optional = true }
 wz-host-sync = { path = "../wz-host-sync", optional = true }
 
 [dev-dependencies]
+# The one wait of a test on the host (`tests/system/`, `stall::until`).
+wz-host-test-support = { path = "../wz-host-test-support" }
 # The shared-memory chunks the router's tests relay.
 wz-shm-host = { path = "../wz-shm-host" }
 # The sessions the router's tests hand it as faces: a session of an engine's default set, which
@@ -314,6 +316,11 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
     "session-unicast-open",
     "transport-tx-lend",
 ] }
+
+[[test]]
+name = "wz_router_core_system"
+path = "tests/system/main.rs"
+required-features = ["routing-peer", "std"]
 
 [lints]
 workspace = true

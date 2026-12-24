@@ -324,6 +324,56 @@ mod tests {
         assert_eq!(cell.get(), 2000);
     }
 
+    /// Each hold of the family is of its kind, asked of the lock while it stands: a read, however
+    /// it is taken, lets another reader in and no writer; a write lets neither in and the next
+    /// read sees what it left; a held mutex reads as held and is not taken by a take that does not
+    /// wait. The CONTROL is each lock with no one holding it. Turned red by a read that takes the
+    /// lock alone, a write that shares it, or a mutex answered for as free while it is held.
+    #[test]
+    fn each_hold_of_the_family_is_of_its_kind() {
+        type Host = HostRouter;
+        let lock = Host::rw_lock(5u64);
+        let lets_in = || {
+            // Each guard is let go of before the next is asked for.
+            let reader = lock.try_read_recursive().is_some();
+            let writer = lock.try_write().is_some();
+            (reader, writer)
+        };
+        assert_eq!(lets_in(), (true, true), "CONTROL: no one holds it");
+        assert_eq!(
+            Host::read(&lock, |value| (*value, lets_in())),
+            (5, (true, false))
+        );
+        let read = Host::read_guard(&lock);
+        assert_eq!((*read, lets_in()), (5, (true, false)));
+        drop(read);
+        let read = Host::read_behind_a_writer_waiting(&lock, Duration::ZERO);
+        assert_eq!((*read, lets_in()), (5, (true, false)));
+        drop(read);
+        let mut write = Host::write_guard(&lock);
+        *write += 1;
+        assert_eq!(lets_in(), (false, false));
+        drop(write);
+        assert_eq!(
+            Host::write(&lock, |value| {
+                *value *= 3;
+                lets_in()
+            }),
+            (false, false)
+        );
+        assert_eq!(Host::read(&lock, |value| *value), 18);
+
+        let mutex = <Host as RouterLocks>::mutex(1u64);
+        assert!(!Host::is_held(&mutex), "CONTROL: no one holds it");
+        let mut held = Host::guard(&mutex);
+        *held += 1;
+        assert!(Host::is_held(&mutex));
+        assert_eq!(Host::try_with(&mutex, |value| *value), None);
+        drop(held);
+        assert_eq!(Host::try_with(&mutex, |value| *value), Some(2));
+        assert_eq!(Host::with(&mutex, |value| *value), 2);
+    }
+
     /// A wake given before the wait is taken by it, and two wakes before one wait are taken as
     /// one. Turned red by a wake that is lost when no one waits, or counted.
     #[test]

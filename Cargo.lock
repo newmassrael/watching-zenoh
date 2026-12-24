@@ -5451,6 +5451,7 @@ dependencies = [
  "wz-admin",
  "wz-codecs",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-node-time",
  "wz-routing-graph",
  "wz-runtime-core",

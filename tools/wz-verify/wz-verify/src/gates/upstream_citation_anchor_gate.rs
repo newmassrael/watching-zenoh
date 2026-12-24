@@ -2106,7 +2106,7 @@ const RESIDUE_ROWS: [(&str, usize); 27] = [
     ("zenoh-link-commons", 4),
     ("zenoh-link-tcp", 2),
     ("zenoh-link-tls", 5),
-    ("zenoh-link-udp", 7),
+    ("zenoh-link-udp", 5),
     ("zenoh-link-ws", 2),
     ("zenoh-plugin-rest", 2),
     ("zenoh-plugin-storage-manager", 4),
@@ -2129,7 +2129,7 @@ impl Budgets {
                 .iter()
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
-            rootless_total: 431,
+            rootless_total: 429,
             pico_line: 273,
             pico_bare: 116,
             basename_line: 959,

@@ -40,6 +40,11 @@ impl HostSide for TestHost {
     type GroupTx = std::sync::mpsc::Sender<wz_session_core::owned_send::OwnedSend>;
 
     fn offload(send: impl FnOnce() + Send + 'static) -> Result<(), io::Error> {
+        #[cfg(feature = "transport-fragmentation")]
+        let send = match super::kept_offloads::KeptOffloads::keep(send) {
+            Some(send) => send,
+            None => return Ok(()),
+        };
         std::thread::Builder::new()
             .name(String::from("wz-test-offload"))
             .spawn(send)
