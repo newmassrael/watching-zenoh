@@ -51,8 +51,9 @@
 #   * a leg that ran NO test. `cargo test` prints `ok` for a filter that selects
 #     nothing, so "the leg passed" and "the leg ran" are different facts and only
 #     the second one is worth anything;
-#   * (`--census`) a test that only a feature build reaches and that no leg runs
-#     and no SKIPS row excuses.
+#   * (`--census`) a test that only a feature build reaches and that no leg runs,
+#     no SKIPS row excuses and the landing has not filed as owed a leg
+#     (docs/test-legs/owed.toml, scripts/lib/leg_filter_gate.py).
 #
 # ## Why the feature set is NAMED and `--all-features` is refused
 #
@@ -1065,18 +1066,35 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
             covered="$(grep -c . <"$tmp/cov" || true)"
             excused="$(grep -c . <"$tmp/exc" || true)"
             cat "$tmp/cov" "$tmp/exc" | sort -u >"$tmp/claimed"
-            comm -13 "$tmp/claimed" "$tmp/diff" >"$tmp/rest"
+            comm -13 "$tmp/claimed" "$tmp/diff" >"$tmp/left"
+
+            # A test the landing filed as owed a leg (docs/test-legs/owed.toml) is counted and named
+            # as owed: the landing took its tree with it, and what is left for the census to say is a
+            # test nobody has named, which the reader of the sources did not see.
+            local owing=0
+            : >"$tmp/owed"
+            if [[ -s "$tmp/left" ]]; then
+                if ! python3 -I "$here/leg_filter_gate.py" --owed "$pkg" >"$tmp/owed.all"; then
+                    echo "nondefault-tests: FAIL -- the tests of $pkg owed a leg could not be read" >&2
+                    rc=1
+                fi
+                sort -u "$tmp/owed.all" | comm -12 - "$tmp/left" >"$tmp/owed"
+                owing="$(grep -c . <"$tmp/owed" || true)"
+            fi
+            comm -23 "$tmp/left" "$tmp/owed" >"$tmp/rest"
             remainder="$(grep -c . <"$tmp/rest" || true)"
 
             if [[ "$remainder" -eq 0 ]]; then
                 line="  census: $pkg $n only-with-features -- $covered run by a leg"
                 [[ "$excused" -gt 0 ]] && line="$line, $excused skipped by name"
+                [[ "$owing" -gt 0 ]] && line="$line, $owing owed a leg"
                 echo "$line"
             else
                 echo "nondefault-tests: FAIL -- $pkg has $n test(s) only a feature" >&2
-                echo "  build reaches; legs run $covered and SKIPS excuses $excused," >&2
-                echo "  leaving $remainder claimed by NOTHING. Widen a leg's feature" >&2
-                echo "  list, add a leg, or write a SKIPS row saying why not." >&2
+                echo "  build reaches; legs run $covered, SKIPS excuses $excused and" >&2
+                echo "  $owing are owed a leg, leaving $remainder claimed by NOTHING." >&2
+                echo "  Widen a leg's feature list, add a leg, or write a SKIPS row" >&2
+                echo "  saying why not." >&2
                 # Every name: a test that joins a list already red is seen by nobody where the
                 # list is cut, and the units that would give the rest are gone in days.
                 sed 's/^/    unclaimed: /' "$tmp/rest" >&2
@@ -1109,6 +1127,7 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
         done
 
         echo "  census: $crates_with crate(s) carry $total test(s) only a feature build reaches"
+        python3 -I "$here/leg_filter_gate.py" --owed || rc=1
         return "$rc"
     }
 

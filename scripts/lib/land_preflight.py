@@ -57,7 +57,8 @@ before submission: nothing of them has to wait for the integrator.
      builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
      changes meets the module that reads it before the landing and not in a lane after it; whether each
      tool of scripts/lib the item changes has its memory budget and holds itself to it
-     (`tool_memory_gate.py --range`, gate `tools`); whether
+     (`tool_memory_gate.py --range`, gate `tools`); whether each test it adds behind a feature has a
+     leg that builds it, and each leg it adds a test (`leg_filter_gate.py --range`, gate `legs`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
      declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the landing
      can write the feature models its crates' manifests give (`sce_feature_model.py --owed`, gate `model`,
@@ -315,6 +316,12 @@ TIP_GATES = (
     TipGate("1n", WZ_VERIFY,
             ("bash", WZ_VERIFY, "host_test_rule_gate", "--check", "--base", "{start}"),
             clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True, waited=True),
+    # No gate of the hook: a test the item adds behind a feature no leg builds, and a leg of its own that
+    # selects none (leg_filter_gate.py, "Who answers for one"). What two items make together is no item's,
+    # so the landing writes it down and refuses nothing.
+    TipGate("legs", "scripts/lib/leg_filter_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/leg_filter_gate.py", "--range", "{range}"),
+            judge="the landing files the test as owed a leg"),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
