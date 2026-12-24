@@ -958,12 +958,12 @@ def selftest() -> int:
         based = fx.commit({"w/engine/src/lib.rs": lib, row_table.LEGS_TABLE: legs_now})
         tip = fx.commit({"w/app/src/lib.rs": "//! four\n" + use})
         leg_units = {f"C1bnl:{row_table.leg_part(leg.name)}": leg.tokens for leg in row_table.legs(row_table.parse(legs_now))}
-        lane_units = {f"{LANES[0]}:one", f"{LANES[0]}:two"}
+        lane_units = {f"{lane}:{part}" for lane in LANES for part in ("one", "two")}
         lane_asks: list[list[str]] = []
 
         def lane_rows(ids: list[str]) -> list[dict]:
             lane_asks.append(ids)
-            names = [f"{LANES[0]}:one", f"{LANES[0]}:two"] if ids == list(LANES) else ids
+            names = sorted(lane_units) if ids == list(LANES) else ids
             return [{"id": n, "unit": {"name": n, "argv": ["run", n]}, "digest": "d" + n} for n in names]
 
         listed_parts = ["app.x", "app.y", "engine.extra"]
@@ -981,7 +981,8 @@ def selftest() -> int:
         planned = {u["name"]: u for u in plan(root, based, tip, {}, lane_rows, parts_of, called_by([extra]), 0)}
         # Red if a leg of a form the landing asks for is not run with it, or one of another form is.
         expect("a landing's forms, the legs built in them and every part of the lanes", set(planned)
-               == {extra, *lane_units, *(u for u, tokens in leg_units.items() if tokens == ("extra",))} and len(planned) == 5, planned)
+               == {extra, *lane_units, *(u for u, tokens in leg_units.items() if tokens == ("extra",))}, planned)
+        expect("two legs of the three are of that form", sum(tokens == ("extra",) for tokens in leg_units.values()) == 2, leg_units)
         tree_now = GitTree(root, tip)
         expect("a line is the form's unit with its key, or the lane's with its digest",
                planned[extra] == {**leg_forms.unit(forms_at(tip)[extra], tree_now), "cache": True, "stamp": leg_forms.read_key(forms_at(tip)[extra], tree_now)}
