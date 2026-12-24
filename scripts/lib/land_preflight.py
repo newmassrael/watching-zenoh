@@ -72,7 +72,8 @@ before submission: nothing of them has to wait for the integrator.
      cell (`capi_pico_differential.py --added`, gate `pico-diff`); the size
      steps whose change the item carries and files nowhere (`size_register_gate.py --unfiled`, gate
      `size`); whether a script of the item writes an object no ref names outside a scope of its
-     own (`git_tree.py --check`, gate `scopes`); and what the item puts into the tree that the gates
+     own (`git_tree.py --check`, gate `scopes`); whether each recorded test it takes away has the row that
+     says why (`test_sets.py --check --range`, gate `drops`); and what the item puts into the tree that the gates
      the commit hook asks refuse (`wz-verify change`, gate `change`), where a binary of them is kept;
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
@@ -373,6 +374,12 @@ TIP_GATES = (
     # (git_tree.py's scope rule), where it stays a loose object of the shared clone until gc.
     TipGate("scopes", "scripts/lib/git_tree.py", ("python3", "-I", "-B", "scripts/lib/git_tree.py", "--check", "{head}"),
             reads=("scripts", ".githooks"), judge="no lane runs it, so what the item adds stands unjudged"),
+    # No gate of the pre-push hook: a recorded test whose fn the item takes away with no row that says why
+    # (test_sets.py, "drops"). The commit hook asks each commit, and is not asked of a merge or of a commit
+    # made where no hook runs; the lane that ran the test is red after the landing.
+    TipGate("drops", "scripts/lib/test_sets.py",
+            ("python3", "-I", "-B", "scripts/lib/test_sets.py", "--check", "--range", "{range}"),
+            reads=("crates",), judge="the lane that ran the test judges it after the landing"),
     # No gate of the pre-push hook: what the commit hook asks of each commit (change-gates.sh), asked of the
     # whole item. A commit made where no binary of the gates was kept went past the hook unasked. What
     # the commit the item left main at already has is main's.
@@ -2245,6 +2252,30 @@ def selftest() -> int:
         given = fx.commit({"scripts/lib/tool_budgets.toml": row % "new.py" + "\n" + row % "old.py"})
         got, said = tip_gates(root, with_tool, given, tools_gate, 600.0)
         expect("CONTROL: the same tool with its budget passes", got == [] and said == [], (got, said))
+        # Gate `drops` on a recorded test taken away: the real check, over the fixture's own tree.
+        import row_table
+        import test_sets
+
+        of_drops = ("import sys\nfrom pathlib import Path\n"
+                    f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport test_sets\n"
+                    "assert sys.argv[1:3] == ['--check', '--range']\n"
+                    "sys.exit(test_sets.check_range(Path.cwd(), *sys.argv[3].split('..')))\n")
+        kept_test, gone_test = "#[test]\nfn kept() {}\n", "#[test]\nfn gone() {}\n"
+        at(judged)
+        with_tests = fx.commit({"scripts/lib/test_sets.py": of_drops, "Cargo.toml": '[workspace]\nmembers = [\n    "crates/app",\n]\n',
+                                "crates/app/Cargo.toml": '[package]\nname = "app"\n', "crates/app/src/lib.rs": kept_test + gone_test,
+                                "deploy/test-sets/C1x.txt": test_sets.render_record({f"leg :: app|src/lib.rs|{n}" for n in ("gone", "kept")})})
+        drops_gate = tuple(g for g in TIP_GATES if g.name == "drops")
+        dropping = fx.commit({"crates/app/src/lib.rs": kept_test})
+        got, said = tip_gates(root, with_tests, dropping, drops_gate, 600.0)
+        # Red when an item may take a recorded test away in silence, or the gate is not among TIP_GATES.
+        expect("an item that takes a recorded test away with no row is refused, for that test alone",
+               [g.name for g, _ in got] == ["drops"] and "takes its fn away" in got[0][1] and "|gone" in got[0][1]
+               and "|kept" not in got[0][1] and said == [], (got, said))
+        reasoned = fx.commit({test_sets.REMOVED_FILE: row_table.render(row_table.Table(
+            test_sets.REMOVED_HEADER, (row_table.Row("C1x :: app|src/lib.rs|gone", "it went"),)))})
+        got, said = tip_gates(root, with_tests, reasoned, drops_gate, 600.0)
+        expect("CONTROL: the same item with the reason passes", got == [] and said == [], (got, said))
         at(judged)
         (root / "b.txt").write_text("not the commit's\n", encoding="utf-8")
         got, said = tip_gates(root, start, judged, (gate("here", "exit 1", "b.txt"),
