@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The filing of a round compiled the gates binary on any machine that had not kept it, alone and on the way of every item of the batch, and a submission waited for the same build, once for 38 minutes. The binary is now an input of the filing's action: bx makes that product once for the candidate, beside the other derives, and lays it in the run's copy, so what judges a round's citations and when is unchanged. A submission whose own gates are not kept asks main's, which the landing before it left at the site, and builds nothing. It takes only a pass from them: the filing judges the round again with the candidate's own, and after a refusal the item's own are made and asked. A call that was killed while it waited for a binary left subshells that held the lock of its key until their build ended. What makes a binary now runs in a process group that ends with the call and never has that lock. The script that does this is run by the hook's gates and by every filing, and its selftest ran only after the landing: the preflight now runs the selftest of a shell script an item changes, as it runs a changed module's.
+'''
+changes = '''
+- scripts/lib/changed_gate_selftests.py: a changed shell script that takes --selftest is an arm of its own source
+- bx.toml: products/wz-verify is an input of the file-round action
+- scripts/wz-verify.sh: takes the binary bx laid; WZ_VERIFY_AS_OF; a build in a group of its own, without the key's lock
+- scripts/land.sh: the round's check is asked of main's gates where the item's are not kept
+- docs/design/land-submit-side.md, section 4: says the last three
+'''
+verification = '''
+- The rule picks 12 of the 115 shell scripts below scripts/, and run-ci.sh, which only hands the word on, is not one.
+- A gate asked with a changed source of the gates and WZ_VERIFY_AS_OF set to main answered in 0.7 s by main's binary and built nothing.
+- The way a call is ended was tried by itself: ended, also as its build starts, the build ends and the lock is free; killed, the lock is free. The form it replaces held the lock.
+- bx's own check of the declaration, shellcheck, the changed modules' selftests and the static gates: rc 0.
+'''
+carry = '''
+- The preflight ends its gates after 15 s, and one that did not end refuses nothing: a shell selftest slower than that is judged by the lanes alone.
+- sce-codegen is built the same way inside two derives on a machine that lacks it.
+'''
