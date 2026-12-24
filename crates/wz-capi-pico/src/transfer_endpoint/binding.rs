@@ -9,8 +9,8 @@
 //!
 //! The endpoint stays as it is, an engine without I/O; the binding is the adapter over it, made
 //! of doors the library already has: a subscriber on each channel's key, whose samples are
-//! received from the node at the far end of the link they came over, a transport listener, whose
-//! transport closed ends every transfer with its node (`Endpoint::node_gone`), and a put whose
+//! received from the node at the far end of the link they came over, a watch of its transports,
+//! one of which closed ends every transfer with its node (`Endpoint::node_gone`), and a put whose
 //! destination is one node. A sample the session itself made, which came over no link, is no
 //! one's to answer and is left alone, so a node never hears its own puts.
 //!
@@ -35,13 +35,10 @@ use wz_session_core::sentence;
 
 use super::codes::{ZResult, INVALID, NULL, OK, UNSUPPORTED};
 use super::port::{
-    catch, declare_listener, declare_subscriber, facts, link_peer, payload, put,
-    undeclare_listener, undeclare_subscriber, z_closure_sample, z_closure_transport_event,
-    z_loaned_sample_t, z_loaned_session_t, z_loaned_transport_event_t, z_owned_closure_sample_t,
-    z_owned_closure_transport_event_t, z_owned_subscriber_t, z_owned_transport_events_listener_t,
-    z_transport_event_kind, z_transport_event_transport, z_transport_zid,
-    z_view_keyexpr_from_substr, z_view_keyexpr_t, Clock, TimeBaseLoan, POLICY_OFF,
-    Z_SAMPLE_KIND_DELETE,
+    catch, declare_subscriber, facts, link_peer, payload, put, undeclare_subscriber, watch_closed,
+    z_closure_sample, z_loaned_sample_t, z_loaned_session_t, z_owned_closure_sample_t,
+    z_owned_subscriber_t, z_view_keyexpr_from_substr, z_view_keyexpr_t, Clock, ClosedWatch,
+    TimeBaseLoan, POLICY_OFF,
 };
 use super::{
     behind, clear_refusal, guarded, locked, node_of, read_in, utf8_arg, write_refusal,
@@ -173,7 +170,8 @@ struct Channel {
 pub(super) struct Bound {
     shared: Arc<Shared>,
     subscribers: Vec<z_owned_subscriber_t>,
-    listener: z_owned_transport_events_listener_t,
+    /// The watch of the session's transports, which stops as it is let go of.
+    closed: Option<ClosedWatch>,
 }
 
 // SAFETY: the owned declarations are handles the session's doors undo from any thread.
@@ -196,9 +194,9 @@ impl Bound {
             for subscriber in &mut self.subscribers {
                 undeclare_subscriber(subscriber);
             }
-            undeclare_listener(&mut self.listener);
         }
         self.subscribers.clear();
+        self.closed = None;
     }
 }
 
@@ -249,25 +247,6 @@ unsafe extern "C" fn on_sample(sample: *const z_loaned_sample_t, context: *mut c
 /// A channel's subscriber's drop: release its context.
 unsafe extern "C" fn on_channel_drop(context: *mut c_void) {
     drop(Box::from_raw(context.cast::<Channel>()));
-}
-
-/// A transport of the session opened or closed: a closed one ends every transfer with its node.
-unsafe extern "C" fn on_transport(event: *mut z_loaned_transport_event_t, context: *mut c_void) {
-    let shared = &*context.cast_const().cast::<Shared>();
-    let _ = catch(|| {
-        if z_transport_event_kind(event) != Z_SAMPLE_KIND_DELETE {
-            return;
-        }
-        let node = node_of(&z_transport_zid(z_transport_event_transport(event)));
-        shared.with_state(|state, now_ms| {
-            state.endpoint.node_gone(node, now_ms);
-        });
-    });
-}
-
-/// The transport listener's drop: release its share.
-unsafe extern "C" fn on_share_drop(context: *mut c_void) {
-    drop(Arc::from_raw(context.cast_const().cast::<Shared>()));
 }
 
 /// The key `text` names for a put, or why it names none.
@@ -409,7 +388,7 @@ pub(super) unsafe fn bind(
         let mut bound = Bound {
             shared: Arc::clone(&shared),
             subscribers: Vec::with_capacity(count),
-            listener: core::mem::zeroed(),
+            closed: None,
         };
         for (at, key) in shared.keys.iter().enumerate() {
             let context = Box::into_raw(Box::new(Channel {
@@ -431,19 +410,17 @@ pub(super) unsafe fn bind(
             }
             bound.subscribers.push(subscriber);
         }
-        let mut closure: z_owned_closure_transport_event_t = core::mem::zeroed();
-        // The closure door refuses only a null closure.
-        z_closure_transport_event(
-            &mut closure,
-            Some(on_transport),
-            Some(on_share_drop),
-            Arc::into_raw(Arc::clone(&shared))
-                .cast_mut()
-                .cast::<c_void>(),
-        );
-        let listened = declare_listener(&shared.session, &mut bound.listener, &mut closure);
-        if listened != OK {
-            return listened;
+        let gone = Arc::clone(&shared);
+        let watched = watch_closed(&shared.session, move |node| {
+            let _ = catch(|| {
+                gone.with_state(|state, now_ms| {
+                    state.endpoint.node_gone(node_of(&node), now_ms);
+                });
+            });
+        });
+        match watched {
+            Ok(watch) => bound.closed = Some(watch),
+            Err(refused) => return refused,
         }
         locked(state).bound = Some(bound);
         OK

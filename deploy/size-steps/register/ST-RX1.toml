@@ -1,0 +1,25 @@
+title = "every read a program makes is asked at one door, by the wait its config and its caller leave it"
+design = "docs/size/steps/rx-session.md"
+section = "2.19"
+status = "branch"
+branch = "st-rx-door"
+change = "Icff62032dd6cc25446d1910ac11392055c5095b3"
+families = ["read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "st-rx"
+# Judged on the instructions of the one-thread form (note 2.19), from main 3277bf771a9: a receive of 8 B is
+# 5,910 against 4,250, its L1 misses 373 against 205. Estimated 3,800 to 4,200 and 240: at the upper end 50
+# are left under the target, and B1 (-148) lies on top. The stack is not less.
+# Measured by d9 at 9e1b333940e, the branch whole (rxs-K, Q, F, M, ST-RX1 and ST-RX2), against main cbb475cae40
+# in the one-thread form; this step's share is not known apart. Lost cells of 766: 151 to 134, 20 lost no more
+# and 3 lost now. The receive of 8 B 6,148 to 5,033 against 4,286, still lost; undeclare of a publisher 4,538 to
+# 3,423 and a warm open 32,461 to 27,382 in the second session, both won now. The three lost now are L1 cells: declare
+# of a publisher 296.5 to 315 and of a subscriber 747 to 822 in the second session, and a gathered receive of deletes
+# with options 428 to 553. The L1 misses of a gathered receive grew 376 to 508, which ST-RX3 is judged by.
+# The stack's peak of the second session grew 64, 7,320 to 7,384, its frames not counted anew.
+# The images are the branch's too: ship was not finished when this was written.
+measured = ["nostd=-16", "pdef=+1312", "api=+1296"]
+# What stays: a session that joined a group walks its rows as before, and keeps the 1,700 to 2,100 a
+# message (estimated) this step takes elsewhere.
+deletes = ["the door that stood in the session step alone", "the wait a program's read gathered in a session told to wait for nothing"]
+after = ["rxs-M"]
