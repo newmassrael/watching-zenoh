@@ -5722,35 +5722,16 @@ mod foreign_backend_tests {
     //! allocation test also asserts the returned pointer lies inside the
     //! BACKEND's arena.
 
+    use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::mpsc;
-    use std::time::Duration;
+
+    use wz_host_sync::model;
 
     use super::*;
-
-    /// Wait, bounded, until `done` holds.
-    ///
-    /// A provider's backend is released by whichever thread lets go of its LAST reference,
-    /// and the process-wide sweep of orphaned providers takes a short-lived reference to each
-    /// while it looks. Beside the other tests of this crate, which create providers on their
-    /// own threads, that thread can be a sweeper's, a moment after the drop that orphaned the
-    /// provider returned. What is owed is that the backend is released EXACTLY once and that it
-    /// is released at all; it is not owed to this thread before the drop returns, and a test
-    /// that asserted the instant would be a coin that lands wrong under load.
-    fn eventually(what: &str, done: impl Fn() -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !done() {
-            assert!(std::time::Instant::now() < deadline, "{what}");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
 
     /// The segment id this backend stamps into every descriptor, so a test can
     /// tell its own descriptors from a zeroed struct.
     const SEGMENT_ID: z_segment_id_t = 7;
-    /// How long the concurrency probe waits for a second caller before deciding
-    /// there is not going to be one.
-    const PEER_WAIT_MS: u64 = 400;
     /// What `defragment_fn` returns: a number no wz book-keeping path could
     /// produce, so an answer that did not come from the backend is visible.
     const DEFRAGMENT_ANSWER: usize = 0xDEF7A6;
@@ -5780,16 +5761,19 @@ mod foreign_backend_tests {
         arena: *mut u8,
         slot_len: usize,
         state: Mutex<HarnessState>,
-        peer: Condvar,
         /// Bumped by this backend's own `delete_fn`.
         deleted: Arc<AtomicUsize>,
         /// Bumped when a chunk's segment context is released.
         segment_drops: Arc<AtomicUsize>,
-        /// When set, `alloc_fn` waits for a second caller so a test can see
-        /// whether wz let one in.
+        /// When set, `alloc_fn` lets another thread of the model's run in while it is under way, so
+        /// a test can see whether wz does.
         probe_concurrency: bool,
-        /// When set, every allocation fails — for the blocking-path tests.
-        always_fail: bool,
+        /// How many asks are refused before the backend serves, for the blocking paths: a call
+        /// that waits is served in the end, so a test reads that it waited and does not hang on it.
+        refused_asks: usize,
+        /// A chunk of this backend's the program lets go of while the backend is asked: at which
+        /// ask, and the chunk.
+        let_go_at: Mutex<Option<(usize, z_owned_shm_mut_t)>>,
         /// When set, `alloc_fn` hands out a slot even when it is SMALLER than
         /// the request — a misbehaving backend, which is the only way to reach
         /// wz's check that the chunk covers what was asked for.
@@ -5826,11 +5810,11 @@ mod foreign_backend_tests {
                     in_flight: 0,
                     concurrent_max: 0,
                 }),
-                peer: Condvar::new(),
                 deleted: Arc::new(AtomicUsize::new(0)),
                 segment_drops: Arc::new(AtomicUsize::new(0)),
                 probe_concurrency: false,
-                always_fail: false,
+                refused_asks: 0,
+                let_go_at: Mutex::new(None),
                 under_deliver: false,
             })
         }
@@ -5886,25 +5870,29 @@ mod foreign_backend_tests {
 
         let mut state = harness.lock();
         state.alloc_calls += 1;
+        let ask = state.alloc_calls;
         state.layouts_seen.push((size, alignment.pow));
         state.in_flight += 1;
         state.concurrent_max = state.concurrent_max.max(state.in_flight);
-        harness.peer.notify_all();
         if harness.probe_concurrency {
-            // Wait, briefly, for a second caller. Two threads that wz let in
-            // together both see `in_flight == 2`; two that wz serialised each
-            // time out alone.
-            while state.in_flight < 2 {
-                let (guard, timed_out) = harness.peer.wait_timeout_ms(state, PEER_WAIT_MS);
-                state = guard;
-                if timed_out {
-                    break;
-                }
-            }
+            drop(state);
+            model::switch_point();
+            state = harness.lock();
         }
         state.in_flight -= 1;
+        drop(state);
 
-        let slot = if harness.always_fail {
+        let let_go = {
+            let mut waiting = harness.let_go_at.lock();
+            waiting.take_if(|(at, _)| *at == ask)
+        };
+        if let Some((_, buf)) = let_go {
+            // SAFETY: the test handed the buffer over, and this is its one drop.
+            unsafe { drop_buf(buf) };
+        }
+
+        let mut state = harness.lock();
+        let slot = if ask <= harness.refused_asks {
             None
         } else {
             state
@@ -6154,9 +6142,6 @@ mod foreign_backend_tests {
         let deleted = harness.deleted.clone();
         // SAFETY: dropped once; `harness` must not be read after this.
         unsafe { drop_provider(provider) };
-        eventually("the provider owes the context a delete_fn", || {
-            deleted.load(Ordering::SeqCst) >= 1
-        });
         assert_eq!(
             deleted.load(Ordering::SeqCst),
             1,
@@ -6300,89 +6285,59 @@ mod foreign_backend_tests {
         unsafe { drop_provider(provider) };
     }
 
-    /// A blocking allocation with NOTHING outstanding fails instead of waiting
-    /// — divergence 2 — and the CONTROL shows the waiting path is live.
+    /// What the blocking allocation of 32 bytes from `provider` answers, the chunk given back.
     ///
-    /// Without the control this test would pass on a wz that never blocked at
-    /// all, which is the failure it is meant to be about.
+    /// # Safety
+    /// `provider` is live.
+    unsafe fn blocking(provider: &z_owned_shm_provider_t) -> zc_buf_layout_alloc_status_t {
+        // SAFETY: the result is a local the call overwrites, and a chunk it holds is dropped once.
+        unsafe {
+            let mut out: z_buf_layout_alloc_result_t = std::mem::zeroed();
+            z_shm_provider_alloc_gc_defrag_blocking(&mut out, z_shm_provider_loan(provider), 32);
+            if out.status == ZC_BUF_LAYOUT_ALLOC_STATUS_OK {
+                drop_buf(out.buf);
+            }
+            out.status
+        }
+    }
+
+    /// A blocking allocation with NOTHING outstanding fails instead of waiting -- divergence 2 --
+    /// though the backend would serve a later ask; with a chunk outstanding, the CONTROL, the same
+    /// call asks again until that chunk is let go of, and is served. Turned red by a blocking call
+    /// that waits on nobody, or one that answers its first refusal while a release can come.
     #[test]
     fn a_blocking_request_waits_only_when_a_release_can_come() {
-        // Nothing outstanding: the call must return rather than wait forever.
+        /// Asks past those one attempt makes, its collection and its defragmentation counted.
+        const LATER: usize = 16;
+
         let mut harness = Harness::new(1, 64);
-        harness.always_fail = true;
+        harness.refused_asks = LATER;
         // SAFETY: the provider owns the harness.
-        let (provider, _borrow) = unsafe { install(harness, false) };
-        let (tx, rx) = mpsc::channel();
-        let loan = unsafe { z_shm_provider_loan(&provider) } as usize;
-        std::thread::spawn(move || {
-            let mut out: z_buf_layout_alloc_result_t = unsafe { std::mem::zeroed() };
-            // SAFETY: the provider outlives this thread — the test joins on the
-            // channel before dropping it.
-            unsafe {
-                z_shm_provider_alloc_gc_defrag_blocking(
-                    &mut out,
-                    loan as *const z_loaned_shm_provider_t,
-                    32,
-                )
-            };
-            let status = out.status;
-            if status == ZC_BUF_LAYOUT_ALLOC_STATUS_OK {
-                // SAFETY: dropped once, on the thread that made it.
-                unsafe { drop_buf(out.buf) };
-            }
-            let _ = tx.send(status);
-        });
+        let (provider, harness) = unsafe { install(harness, false) };
+        // SAFETY: the provider is live, and dropped once after.
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5)),
-            Ok(ZC_BUF_LAYOUT_ALLOC_STATUS_ALLOC_ERROR),
-            "a blocking allocation with no live chunk has nothing to wait for"
+            unsafe { blocking(&provider) },
+            ZC_BUF_LAYOUT_ALLOC_STATUS_ALLOC_ERROR,
+            "with no live chunk there is nothing to wait for"
         );
-        // SAFETY: dropped once, after the thread signalled.
+        assert!(harness.lock().alloc_calls < LATER);
+        // SAFETY: dropped once.
         unsafe { drop_provider(provider) };
 
-        // CONTROL: with a chunk outstanding, the same call WAITS and then
-        // succeeds when that chunk is released.
         // SAFETY: the provider owns the harness.
         let (provider, harness) = unsafe { install(Harness::new(1, 64), false) };
         let mut held: z_buf_layout_alloc_result_t = unsafe { std::mem::zeroed() };
         // SAFETY: `held` is writable and the provider live.
         unsafe { z_shm_provider_alloc(&mut held, z_shm_provider_loan(&provider), 32) };
         assert_eq!(held.status, ZC_BUF_LAYOUT_ALLOC_STATUS_OK);
-
-        let (tx, rx) = mpsc::channel();
-        let loan = unsafe { z_shm_provider_loan(&provider) } as usize;
-        let waiter = std::thread::spawn(move || {
-            let mut out: z_buf_layout_alloc_result_t = unsafe { std::mem::zeroed() };
-            // SAFETY: as above.
-            unsafe {
-                z_shm_provider_alloc_gc_defrag_blocking(
-                    &mut out,
-                    loan as *const z_loaned_shm_provider_t,
-                    32,
-                )
-            };
-            let status = out.status;
-            if status == ZC_BUF_LAYOUT_ALLOC_STATUS_OK {
-                // SAFETY: dropped once, on the thread that made it.
-                unsafe { drop_buf(out.buf) };
-            }
-            let _ = tx.send(status);
-        });
-        // The waiter cannot succeed while the only slot is held.
+        *harness.let_go_at.lock() = Some((LATER, held.buf));
+        // SAFETY: the provider is live.
         assert_eq!(
-            rx.recv_timeout(Duration::from_millis(200)),
-            Err(mpsc::RecvTimeoutError::Timeout),
-            "the blocking call must WAIT while a release is still possible"
+            unsafe { blocking(&provider) },
+            ZC_BUF_LAYOUT_ALLOC_STATUS_OK,
+            "CONTROL: the release is what the call waits for"
         );
-        // SAFETY: dropped once.
-        unsafe { drop_buf(held.buf) };
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(5)),
-            Ok(ZC_BUF_LAYOUT_ALLOC_STATUS_OK),
-            "the release must wake the waiter"
-        );
-        waiter.join().expect("the waiting thread finished");
-        assert!(harness.lock().alloc_calls >= 2);
+        assert!(harness.lock().alloc_calls > LATER);
         // SAFETY: dropped once.
         unsafe { drop_provider(provider) };
     }
@@ -6663,50 +6618,98 @@ mod foreign_backend_tests {
         unsafe { drop_provider(provider) };
     }
 
-    /// The `_async` spellings are the only place the two constructors differ,
-    /// and they differ in BOTH directions: refused on a non-threadsafe provider,
-    /// served on a threadsafe one.
-    #[test]
-    fn the_async_spellings_split_on_the_threadsafe_promise() {
-        struct Signals {
-            called: mpsc::Sender<isize>,
-            deleted: mpsc::Sender<()>,
-        }
-        unsafe extern "C" fn on_result(ctx: *mut c_void, result: *mut z_buf_layout_alloc_result_t) {
-            // SAFETY: the context this test handed to the async call.
-            let signals = unsafe { &*(ctx as *const Signals) };
-            // SAFETY: wz wrote the caller's own storage before calling back.
-            let status = unsafe { (*result).status };
-            let _ = signals.called.send(status as isize);
-        }
-        unsafe extern "C" fn on_delete(ctx: *mut c_void) {
-            // SAFETY: as above; this is the last use of the context.
-            let signals = unsafe { Box::from_raw(ctx as *mut Signals) };
-            let _ = signals.deleted.send(());
+    /// What an `_async` spelling did with the context it was given: the statuses its callback was
+    /// called with, and how many of them had been when the context was let go of.
+    #[derive(Default)]
+    struct Told {
+        state: Mutex<(Vec<isize>, Option<usize>)>,
+        over: Condvar,
+    }
+
+    impl Told {
+        /// A context that says to `told` what is done with it, and the callback's half of it.
+        fn context(self: &Arc<Self>) -> zc_threadsafe_context_t {
+            unsafe extern "C" fn over(ctx: *mut c_void) {
+                // SAFETY: the reference [`Told::context`] leaked; this is its last use.
+                let told = unsafe { Arc::from_raw(ctx.cast::<Told>().cast_const()) };
+                let mut state = told.state.lock();
+                let calls = state.0.len();
+                assert_eq!(
+                    state.1.replace(calls),
+                    None,
+                    "the context is let go of once"
+                );
+                drop(state);
+                told.over.notify_all();
+            }
+            zc_threadsafe_context_t {
+                context: zc_threadsafe_context_data_t {
+                    ptr: Arc::into_raw(Arc::clone(self)).cast_mut().cast(),
+                },
+                delete_fn: Some(over),
+            }
         }
 
-        // The NON-threadsafe provider refuses, and still consumes the context.
+        /// # Safety
+        /// `ctx` is a context of [`Told::context`] that stands.
+        unsafe fn called(ctx: *mut c_void, status: isize) {
+            // SAFETY: the caller's contract.
+            unsafe { &*ctx.cast::<Told>() }.state.lock().0.push(status);
+        }
+
+        /// Wait until the context is let go of: the statuses the callback was called with, all of
+        /// them before that.
+        fn once_over(&self) -> Vec<isize> {
+            let mut state = self.state.lock();
+            while state.1.is_none() {
+                state = self.over.wait(state);
+            }
+            assert_eq!(
+                state.1,
+                Some(state.0.len()),
+                "a call after the context went"
+            );
+            state.0.clone()
+        }
+    }
+
+    /// The result the asynchronous call writes from another thread, behind the pointer the C
+    /// signature takes.
+    struct Written<T>(std::cell::UnsafeCell<T>);
+
+    impl<T> Written<T> {
+        fn new() -> Self {
+            // SAFETY: a `#[repr(C)]` result of this ABI, for which zeroes are a value.
+            Self(std::cell::UnsafeCell::new(unsafe { std::mem::zeroed() }))
+        }
+    }
+
+    /// The `_async` spellings are the only place the two constructors differ, and they differ in
+    /// BOTH directions: refused on a non-threadsafe provider, which lets go of the context without
+    /// a callback, and served on a threadsafe one, whose callback is called once with the caller's
+    /// alignment served and before the context goes, in every order of the two threads, the
+    /// provider's handle dropped while the allocation is under way among them (divergence 3).
+    /// Turned red by a call that leaves its context, calls back twice or after it, or reaches the
+    /// provider by a handle that is gone.
+    #[test]
+    fn the_async_spellings_split_on_the_threadsafe_promise() {
+        unsafe extern "C" fn on_result(ctx: *mut c_void, result: *mut z_buf_layout_alloc_result_t) {
+            // SAFETY: the context of `Told::context`; wz wrote the caller's storage before it
+            // called back.
+            unsafe { Told::called(ctx, (*result).status as isize) };
+        }
+
         // SAFETY: the provider owns the harness.
         let (provider, harness) = unsafe { install(Harness::new(2, 256), false) };
-        let (called_tx, called_rx) = mpsc::channel();
-        let (deleted_tx, deleted_rx) = mpsc::channel();
-        let signals = Box::into_raw(Box::new(Signals {
-            called: called_tx,
-            deleted: deleted_tx,
-        }));
-        let mut out: z_buf_layout_alloc_result_t = unsafe { std::mem::zeroed() };
+        let told = Arc::new(Told::default());
+        let out = Written::<z_buf_layout_alloc_result_t>::new();
         // SAFETY: `out` is writable and the provider live.
         let rc = unsafe {
             z_shm_provider_alloc_gc_defrag_async(
-                &mut out,
+                out.0.get(),
                 z_shm_provider_loan(&provider),
                 64,
-                zc_threadsafe_context_t {
-                    context: zc_threadsafe_context_data_t {
-                        ptr: signals as *mut c_void,
-                    },
-                    delete_fn: Some(on_delete),
-                },
+                told.context(),
                 Some(on_result),
             )
         };
@@ -6715,181 +6718,149 @@ mod foreign_backend_tests {
             "a provider built by z_shm_provider_new made no thread-safety promise"
         );
         assert_eq!(
-            deleted_rx.recv_timeout(Duration::from_secs(5)),
-            Ok(()),
-            "the context is passed by value, so a refusal must still delete it"
-        );
-        assert_eq!(
-            called_rx.try_recv(),
-            Err(mpsc::TryRecvError::Disconnected),
-            "a refused async call must not run the result callback"
+            *told.state.lock(),
+            (vec![], Some(0)),
+            "the context is passed by value, so a refusal lets go of it in the call"
         );
         assert_eq!(harness.lock().alloc_calls, 0);
         // SAFETY: dropped once.
         unsafe { drop_provider(provider) };
 
-        // The THREADSAFE provider serves it, and the alignment travels.
-        // SAFETY: the provider owns the harness.
-        let (provider, harness) = unsafe { install(Harness::new(2, 256), true) };
-        let (called_tx, called_rx) = mpsc::channel();
-        let (deleted_tx, deleted_rx) = mpsc::channel();
-        let signals = Box::into_raw(Box::new(Signals {
-            called: called_tx,
-            deleted: deleted_tx,
-        }));
-        let mut out: z_buf_layout_alloc_result_t = unsafe { std::mem::zeroed() };
-        // SAFETY: `out` outlives the callback — the test waits for both signals
-        // before this frame ends.
-        let rc = unsafe {
-            z_shm_provider_alloc_gc_defrag_aligned_async(
-                &mut out,
-                z_shm_provider_loan(&provider),
-                64,
-                z_alloc_alignment_t { pow: 5 },
-                zc_threadsafe_context_t {
-                    context: zc_threadsafe_context_data_t {
-                        ptr: signals as *mut c_void,
-                    },
-                    delete_fn: Some(on_delete),
-                },
-                Some(on_result),
-            )
-        };
-        assert_eq!(rc, Z_OK);
-        assert_eq!(
-            called_rx.recv_timeout(Duration::from_secs(5)),
-            Ok(ZC_BUF_LAYOUT_ALLOC_STATUS_OK as isize)
-        );
-        assert_eq!(deleted_rx.recv_timeout(Duration::from_secs(5)), Ok(()));
-        assert_eq!(
-            harness.lock().layouts_seen,
-            vec![(64usize, 5u8)],
-            "the async spelling must forward the caller's alignment too"
-        );
-        // SAFETY: the status said the buffer is live, and nothing touches `out`
-        // after both signals.
-        unsafe { drop_buf(out.buf) };
-        // SAFETY: dropped once.
-        unsafe { drop_provider(provider) };
-    }
-
-    /// The LAYOUT `_async` spellings split the same way, and the two names are
-    /// one implementation.
-    #[test]
-    fn the_layout_async_spellings_split_on_the_same_promise() {
-        struct Signals {
-            called: mpsc::Sender<isize>,
-            deleted: mpsc::Sender<()>,
-        }
-        unsafe extern "C" fn on_result(ctx: *mut c_void, result: *mut z_buf_alloc_result_t) {
-            // SAFETY: the context this test handed to the async call.
-            let signals = unsafe { &*(ctx as *const Signals) };
-            // SAFETY: wz wrote the caller's own storage before calling back.
-            let status = unsafe { (*result).status };
-            let _ = signals.called.send(status as isize);
-        }
-        unsafe extern "C" fn on_delete(ctx: *mut c_void) {
-            // SAFETY: as above; the last use of the context.
-            let signals = unsafe { Box::from_raw(ctx as *mut Signals) };
-            let _ = signals.deleted.send(());
-        }
-
-        for (threadsafe, expected) in [(false, Z_EINVAL), (true, Z_OK)] {
-            // SAFETY: the provider owns the harness.
-            let (provider, _harness) = unsafe { install(Harness::new(2, 256), threadsafe) };
-            let mut layout = z_owned_precomputed_layout_t::null_value();
-            // SAFETY: both are live locals.
-            assert_eq!(
-                unsafe { z_alloc_layout_new(&mut layout, z_shm_provider_loan(&provider), 48) },
-                Z_OK
-            );
-            let (called_tx, called_rx) = mpsc::channel();
-            let (deleted_tx, deleted_rx) = mpsc::channel();
-            let signals = Box::into_raw(Box::new(Signals {
-                called: called_tx,
-                deleted: deleted_tx,
-            }));
-            let mut out: z_buf_alloc_result_t = unsafe { std::mem::zeroed() };
-            // SAFETY: `out` outlives the callback — both signals are awaited
-            // before this iteration ends.
+        model::check(|| {
+            // SAFETY: the provider owns the harness, which a buffer keeps past the handle.
+            let (provider, harness) = unsafe { install(Harness::new(2, 256), true) };
+            let deleted = harness.deleted.clone();
+            let told = Arc::new(Told::default());
+            let out = Written::<z_buf_layout_alloc_result_t>::new();
+            // SAFETY: `out` outlives the call: the context is let go of after the last use of it.
             let rc = unsafe {
-                z_alloc_layout_threadsafe_alloc_gc_defrag_async(
-                    &mut out,
-                    z_alloc_layout_loan(&layout),
-                    zc_threadsafe_context_t {
-                        context: zc_threadsafe_context_data_t {
-                            ptr: signals as *mut c_void,
-                        },
-                        delete_fn: Some(on_delete),
-                    },
+                z_shm_provider_alloc_gc_defrag_aligned_async(
+                    out.0.get(),
+                    z_shm_provider_loan(&provider),
+                    64,
+                    z_alloc_alignment_t { pow: 5 },
+                    told.context(),
                     Some(on_result),
                 )
             };
-            assert_eq!(rc, expected, "threadsafe = {threadsafe}");
-            assert_eq!(deleted_rx.recv_timeout(Duration::from_secs(5)), Ok(()));
-            if expected == Z_OK {
-                assert_eq!(
-                    called_rx.recv_timeout(Duration::from_secs(5)),
-                    Ok(ZC_BUF_ALLOC_STATUS_OK as isize)
-                );
-                // SAFETY: the status said the buffer is live.
-                unsafe { drop_buf(out.buf) };
-            } else {
-                assert_eq!(called_rx.try_recv(), Err(mpsc::TryRecvError::Disconnected));
-            }
-            let mut moved = z_moved_precomputed_layout_t { _this: layout };
-            // SAFETY: dropped once.
-            unsafe { z_precomputed_layout_drop(&mut moved) };
+            assert_eq!(rc, Z_OK);
             // SAFETY: dropped once.
             unsafe { drop_provider(provider) };
+            assert_eq!(told.once_over(), [ZC_BUF_LAYOUT_ALLOC_STATUS_OK as isize]);
+            assert_eq!(
+                deleted.load(Ordering::SeqCst),
+                0,
+                "the buffer keeps the backend its handle named"
+            );
+            assert_eq!(
+                harness.lock().layouts_seen,
+                vec![(64usize, 5u8)],
+                "the async spelling must forward the caller's alignment too"
+            );
+            // SAFETY: the status said the buffer is live, and the call is over with `out`.
+            unsafe { drop_buf(out.0.into_inner().buf) };
+        });
+    }
+
+    /// The LAYOUT `_async` spellings split the same way, and the two names are one
+    /// implementation. Turned red as the test above.
+    #[test]
+    fn the_layout_async_spellings_split_on_the_same_promise() {
+        unsafe extern "C" fn on_result(ctx: *mut c_void, result: *mut z_buf_alloc_result_t) {
+            // SAFETY: as the callback of the test above.
+            unsafe { Told::called(ctx, (*result).status as isize) };
+        }
+
+        model::check(|| {
+            for (threadsafe, answers, calls) in [
+                (false, Z_EINVAL, &[][..]),
+                (true, Z_OK, &[ZC_BUF_ALLOC_STATUS_OK as isize][..]),
+            ] {
+                // SAFETY: the provider owns the harness.
+                let (provider, _harness) = unsafe { install(Harness::new(2, 256), threadsafe) };
+                let mut layout = z_owned_precomputed_layout_t::null_value();
+                // SAFETY: both are live locals.
+                assert_eq!(
+                    unsafe { z_alloc_layout_new(&mut layout, z_shm_provider_loan(&provider), 48) },
+                    Z_OK
+                );
+                let told = Arc::new(Told::default());
+                let out = Written::<z_buf_alloc_result_t>::new();
+                // SAFETY: `out` outlives the call: the context is let go of after the last use
+                // of it.
+                let rc = unsafe {
+                    z_alloc_layout_threadsafe_alloc_gc_defrag_async(
+                        out.0.get(),
+                        z_alloc_layout_loan(&layout),
+                        told.context(),
+                        Some(on_result),
+                    )
+                };
+                assert_eq!(rc, answers, "threadsafe = {threadsafe}");
+                assert_eq!(told.once_over(), calls, "threadsafe = {threadsafe}");
+                if threadsafe {
+                    // SAFETY: the status said the buffer is live, and the call is over with it.
+                    unsafe { drop_buf(out.0.into_inner().buf) };
+                }
+                let mut moved = z_moved_precomputed_layout_t { _this: layout };
+                // SAFETY: dropped once.
+                unsafe { z_precomputed_layout_drop(&mut moved) };
+                // SAFETY: dropped once.
+                unsafe { drop_provider(provider) };
+            }
+        });
+    }
+
+    /// A NON-threadsafe backend's callbacks are serialised in every order of two callers; a
+    /// threadsafe one's are not, the CONTROL: in some order of them both are under way at once.
+    /// Turned red by a provider that lets a second caller into a backend whose program did not
+    /// promise it, or serialises one whose program did.
+    #[test]
+    fn a_non_threadsafe_backend_sees_one_callback_at_a_time() {
+        for (threadsafe, seen_at_once) in [
+            (false, BTreeSet::from([1usize])),
+            (true, BTreeSet::from([1, 2])),
+        ] {
+            let seen = Arc::new(Mutex::new(BTreeSet::new()));
+            let at_once = Arc::clone(&seen);
+            model::check(move || {
+                let mut harness = Harness::new(4, 128);
+                harness.probe_concurrency = true;
+                // SAFETY: the provider owns the harness.
+                let (provider, borrow) = unsafe { install(harness, threadsafe) };
+                let provider = Shared(provider);
+                let allocate = || {
+                    let mut out: z_buf_layout_alloc_result_t = unsafe { std::mem::zeroed() };
+                    // SAFETY: the provider outlives both callers, and the chunk is dropped once.
+                    unsafe {
+                        z_shm_provider_alloc(&mut out, provider.loan(), 32);
+                        assert_eq!(out.status, ZC_BUF_LAYOUT_ALLOC_STATUS_OK);
+                        drop_buf(out.buf);
+                    }
+                };
+                model::scope(|scope| {
+                    scope.spawn(allocate);
+                    allocate();
+                });
+                at_once.lock().insert(borrow.lock().concurrent_max);
+                // SAFETY: dropped once, after both callers.
+                unsafe { drop_provider(provider.0) };
+            });
+            assert_eq!(*seen.lock(), seen_at_once, "threadsafe = {threadsafe}");
         }
     }
 
-    /// A NON-threadsafe backend's callbacks are serialised; a threadsafe one's
-    /// are not.
-    ///
-    /// The second half is the CONTROL and it is what makes the first half mean
-    /// anything: `concurrent_max == 1` is also what a wz that ran both calls on
-    /// one thread would report, and a probe that could never observe 2 would
-    /// pass on any implementation at all.
-    #[test]
-    fn a_non_threadsafe_backend_sees_one_callback_at_a_time() {
-        for (threadsafe, expected_max) in [(false, 1usize), (true, 2usize)] {
-            let mut harness = Harness::new(4, 128);
-            harness.probe_concurrency = true;
-            // SAFETY: the provider owns the harness.
-            let (provider, borrow) = unsafe { install(harness, threadsafe) };
-            let loan = unsafe { z_shm_provider_loan(&provider) } as usize;
-            let threads: Vec<_> = (0..2)
-                .map(|_| {
-                    std::thread::spawn(move || {
-                        let mut out: z_buf_layout_alloc_result_t = unsafe { std::mem::zeroed() };
-                        // SAFETY: the provider outlives every thread — they are
-                        // joined below.
-                        unsafe {
-                            z_shm_provider_alloc(
-                                &mut out,
-                                loan as *const z_loaned_shm_provider_t,
-                                32,
-                            )
-                        };
-                        if out.status == ZC_BUF_LAYOUT_ALLOC_STATUS_OK {
-                            // SAFETY: dropped once, on the thread that made it.
-                            unsafe { drop_buf(out.buf) };
-                        }
-                    })
-                })
-                .collect();
-            for thread in threads {
-                thread.join().expect("an allocating thread finished");
-            }
-            assert_eq!(
-                borrow.lock().concurrent_max,
-                expected_max,
-                "threadsafe = {threadsafe}"
-            );
-            // SAFETY: dropped once, after every thread joined.
-            unsafe { drop_provider(provider) };
+    /// A provider two threads of a C program call through one loan.
+    struct Shared(z_owned_shm_provider_t);
+
+    // SAFETY: what is under test: a provider's loan reached from two threads, as the C ABI lets one
+    // be (`ForeignBackend::serialise`).
+    unsafe impl Sync for Shared {}
+
+    impl Shared {
+        fn loan(&self) -> *const z_loaned_shm_provider_t {
+            // SAFETY: the provider stands for as long as this does.
+            unsafe { z_shm_provider_loan(&self.0) }
         }
     }
 
@@ -7030,10 +7001,11 @@ mod foreign_backend_tests {
         assert_eq!(unsafe { std::slice::from_raw_parts(data, 64) }.len(), 64);
         // SAFETY: dropped once.
         unsafe { drop_buf(out.buf) };
-        eventually("the last buffer's drop releases the backend", || {
-            deleted.load(Ordering::SeqCst) >= 1
-        });
-        assert_eq!(deleted.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            deleted.load(Ordering::SeqCst),
+            1,
+            "the last buffer's drop releases the backend"
+        );
     }
 
     /// A NULL `this_` still consumes the context both constructors take by
