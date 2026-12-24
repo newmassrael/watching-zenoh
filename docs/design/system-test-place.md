@@ -1,8 +1,7 @@
 # The system layer is a place
 
-Status: design, 2026-12-24. The rule is stated here; the gate takes it in the stages of section 5.
-It belongs to `docs/design/flake-zero.md` (3 and 5.4) and replaces the table of
-`docs/deterministic-tests.md` section 5 when the last stage is in.
+Status: stages 1 and 2 of section 5 are in, 2026-12-24. It belongs to `docs/design/flake-zero.md`
+(3 and 5.4); the gate that holds it is told in `docs/deterministic-tests.md`, section 5.
 
 The owner's condition: a flaky test is impossible by structure. A table that says which modules may
 reach the host is a place to write an exception, and a row is as easy to add as to remove. So the
@@ -77,28 +76,28 @@ does; both run before a landing (pre-push gates 1g and 1n, the landing's preflig
 | outside `tests/system/` | any reach to a source of the host, by its text or by what it takes from another module |
 | in `tests/system/` | any site of `host_test_rule_gate`: a clock, a sleep, a bound, a helper with a deadline, a log read for readiness, a written port, a port let go, an order of threads |
 
-Until no module is owed a move, the first row is judged as the second is today: the gate counts two
-trees with one reader, this one and the commit it left main at, and refuses a crate with more
-modules that reach the host outside the place than before. In the place itself the count is held at
+Until no module is owed a move, the first row is judged against the commit the tree left main at,
+read with the same reader: a module that reaches what it did not there is refused, and so is a new
+one, unless it is one of that crate's under a new name. In the place itself the count is held at
 none from the first file, so a file that moves there moves clean.
 
 There is no table, no list of exceptions and no comment that turns the gate off. How many are left
-is `--census`, read from the code.
+is `deterministic_test_layer_gate --owed`, and with the sites of each `host_test_rule_gate --census`,
+both read from the code.
 
 ## 5. Order
 
 1. The gate takes the place: a module there needs no row, and any site in it is red. The wait loses
    its bound. From here a lane moves its rows straight to the place, clean, and deletes their rows.
    Landed with this document's second change.
-2. The table goes: the count of two trees takes its part, and with it go
-   `docs/deterministic-tests/system-layer.tsv`, `wall-clock-lines.tsv` and the kinds `pending` and
-   `system`. It waits for the queued items that edit them.
+2. The table is gone, with its kinds: the reading of two trees takes its part. Layer C1det takes the
+   world's modules from the same reading (`simulated_world_modules`).
 3. The interoperation suites. `wz-integration-tests` and `wz-host-interop-tests` hold 321 of the 506
    `system` rows and are tests of the host whole. They move to the place, a file at a time, each
    when it has no site left. The gate does not learn the two crates by name in place of that: a crate
    it knew would be a list, and its files would be of the layer with their sites in them. A leg
    names its file by `wz_test_args`, which finds it in either folder, so a move changes no leg that
-   does. Until a file moves its row holds it, and after stage 2 the count of two trees does.
+   does. Until a file moves the reading of two trees holds it.
 4. The other 185 `system` rows, each judged again by section 2: 110 are modules in `src/`, of which
    51 have threads alone as their source and go to the checker or the world. A row that said
    `system` is not thereby right.

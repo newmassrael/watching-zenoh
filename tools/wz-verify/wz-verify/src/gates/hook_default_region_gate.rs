@@ -204,11 +204,10 @@ const REQUIRED: &[Required] = &[
                   release binary the hook runs is cargo's incremental build, cold once per \
                   change of tools/wz-verify",
         why: "a unit test reaches no wall clock, host socket, thread of its own, host entropy, \
-              process or shared state unless its row of the system-layer table declares it, and \
-              the table is held to the code; Layer C0 alone read it, after the landing, and a \
-              change of the gate's needles landed a table with 62 stale sources that no landing \
-              was refused for; this refuses a landing to main whose test modules are outside \
-              the layer their table says",
+              process or shared state; a test whose subject is the host lives in its crate's \
+              tests/system; Layer C0 reads it only after the landing, when the module that \
+              reaches one is on main; this refuses a landing with a module that reaches the host \
+              elsewhere and did not at the commit it stands on",
         judges: true,
     },
     Required {

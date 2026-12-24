@@ -19,7 +19,7 @@
 //!
 //! Each site has one of the rules of [`RULES`]. How many there may be is no table's: the count is
 //! the code's, and a second record of it would be edited beside it. The gate counts two trees with
-//! one reader, this one and the one it stands on ([`base_of`]), and refuses a crate that has more
+//! one reader, this one and the one it stands on ([`base_tree`]), and refuses a crate that has more
 //! sites of a rule here than there. So a crate's sites only fall, a module that moves within its
 //! crate is no new site, and a crate made later starts at none. In a crate's `tests/system/`, the
 //! system layer's place (`docs/design/system-test-place.md`), there is no site at all, whatever the
@@ -41,9 +41,10 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use wz_corpus::argparse::{Arg, Cli, Group};
-use wz_corpus::{Corpus, Tracer};
+use wz_corpus::Corpus;
 
 use super::deterministic_test_layer_gate as layer;
+use crate::base_tree;
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::unmodeled_locks;
 
@@ -62,12 +63,6 @@ pub const SELFTEST_READS: Reads = Reads {
     env: &[],
     outside: &[],
 };
-
-/// What the base is read as ([`READS`]).
-const BASE: &str = "the tree this one stands on";
-
-/// The branch a change lands on.
-const MAIN: &str = "origin/main";
 
 /// The file of the one function a test waits on the host through, and the name of that function.
 pub const GUARD: (&str, &str) = ("crates/wz-host-test-support/src/stall.rs", "until");
@@ -1368,11 +1363,6 @@ struct Census {
     unread: Vec<String>,
 }
 
-/// Whether a module is a bench's: the clock is what it measures, and no other rule's subject.
-fn bench(module: &str) -> bool {
-    module.contains("/benches/")
-}
-
 /// The sites of `files`, each a path, its text and whether the whole of it is test code. `modelled`
 /// are the crates the model checker can be built into.
 fn census<'t>(
@@ -1426,7 +1416,7 @@ fn census<'t>(
     }
     for read in reads
         .iter_mut()
-        .filter(|(m, _)| bench(m))
+        .filter(|(m, _)| layer::in_bench(m, crates))
         .map(|(_, read)| read)
     {
         read.sites.retain(|site| site.rule != CLOCK);
@@ -1453,7 +1443,7 @@ fn census_of<'t>(
     corpus: &'t Corpus,
     known: &mut Known<'t>,
 ) -> Result<(Census, Vec<String>), String> {
-    let tracked = layer::tracked(corpus)?;
+    let tracked = layer::tracked(corpus, "crates")?;
     let reached = layer::reach_of(
         &tracked.files,
         &tracked.tree,
@@ -1606,49 +1596,6 @@ fn placed(found: &Census, crates: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The commit the tree at `root` stands on: where it left [`MAIN`], and on main itself its first
-/// parent, the main before it.
-fn base_of(root: &std::path::Path, tracer: &Tracer) -> Result<String, String> {
-    let git = tracer.outside(BASE);
-    let ask = |args: &[&str], owed: &str| {
-        git.git_line(root, args)
-            .map_err(|e| format!("git has no base to count against: {owed}: {e}"))
-    };
-    let commit = |of: &str| format!("{of}^{{commit}}");
-    let head = ask(&["rev-parse", "--verify", &commit("HEAD")], "no HEAD")?;
-    let main = ask(
-        &["rev-parse", "--verify", &commit(MAIN)],
-        "fetch origin's main",
-    )?;
-    let base = ask(
-        &["merge-base", &head, &main],
-        "HEAD and origin's main share no commit this clone has (fetch the whole history)",
-    )?;
-    if base != head {
-        return Ok(base);
-    }
-    ask(
-        &["rev-parse", "--verify", &commit("HEAD^1")],
-        "HEAD is on main and this clone has no parent of it (fetch the whole history)",
-    )
-}
-
-/// The tree the one at `cx` stands on, its reads recorded as [`BASE`]'s.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one reader of the base, traced by the context's tracer"
-)]
-fn base_tree(cx: &Context) -> Result<(String, Corpus), String> {
-    let tracer = cx.tracer().beyond(BASE);
-    let corpus = cx.corpus().map_err(|e| e.to_string())?;
-    let root = corpus
-        .root()
-        .ok_or("the tree is no checkout, so git has no base to count against")?;
-    let base = base_of(root, &tracer)?;
-    let tree = Corpus::commit(root, &base).map_err(|e| format!("base {base}: {e}"))?;
-    Ok((base, tree.traced(tracer)))
-}
-
 fn failed(message: impl std::fmt::Display) -> Report {
     Report::refused(format!("host-test-rule: FAIL -- {message}"))
 }
@@ -1680,7 +1627,7 @@ fn check(cx: &Context) -> Report {
         Ok(corpus) => corpus,
         Err(e) => return failed(e),
     };
-    let (commit, before) = match base_tree(cx) {
+    let (commit, before) = match base_tree::of(cx) {
         Ok(base) => base,
         Err(e) => return failed(e),
     };
@@ -1742,23 +1689,24 @@ fn print_rows(corpus: &Corpus) -> Report {
     report
 }
 
-/// The layer table's rows by crate and kind, each with how many break no rule and the sites of each
-/// rule in the rest: what is left to move, and where.
+/// The test modules by crate and by what they are of the system layer, each with how many break no
+/// rule and the sites of each rule in the rest: what is left to move, and where.
 fn print_census(corpus: &Corpus) -> Report {
     let (found, crates) = match whole(corpus, &mut Known::new()) {
         Ok(found) => found,
         Err(report) => return report,
     };
-    let table = match corpus.text(layer::TABLE) {
-        Ok(text) => text.unwrap_or(""),
+    let here = match layer::Reached::of(corpus) {
+        Ok(here) => here,
         Err(e) => return failed(e),
     };
-    let mut kinds: BTreeMap<&str, &str> = BTreeMap::new();
-    for line in table.lines().filter(|line| !line.starts_with('#')) {
-        if let [path, kind @ ("pending" | "system"), ..] = *line.split('\t').collect::<Vec<_>>() {
-            kinds.insert(path, kind);
-        }
-    }
+    let mut kinds: BTreeMap<&str, &str> = here.owed().map(|(path, _)| (path, "owed")).collect();
+    kinds.extend(
+        here.reach
+            .keys()
+            .filter(|path| layer::in_place(path, &crates))
+            .map(|path| (path.as_str(), "placed")),
+    );
     // Rows, rows with no site, and the sites of each rule.
     type Line = (usize, usize, [usize; RULES.len()]);
     let mut lines: BTreeMap<(String, &str), Line> = BTreeMap::new();
@@ -1777,7 +1725,7 @@ fn print_census(corpus: &Corpus) -> Report {
     let modules = kinds
         .iter()
         .map(|(path, kind)| (*path, *kind))
-        .chain(others.into_iter().map(|path| (path, "no row")));
+        .chain(others.into_iter().map(|path| (path, "other")));
     for (path, kind) in modules {
         let counts = sites_of(path);
         let line = lines
@@ -1807,8 +1755,9 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check"),
     Arg::flag(&["--selftest"], "selftest"),
     Arg::flag(&["--rows"], "rows").help("print the sites of each module and rule"),
-    Arg::flag(&["--census"], "census")
-        .help("print the layer table's rows by crate and kind with the sites of each rule"),
+    Arg::flag(&["--census"], "census").help(
+        "print the modules owed a move and those placed, by crate, with the sites of each rule",
+    ),
 ])
 .description(
     "a test on the host waits through one guard and judges no time, log line, port or order",
@@ -2338,59 +2287,10 @@ fn grown_failures() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_corpus::scratch::Fixture;
 
     #[test]
     fn host_test_rule_finds_each_site_of_the_fixture_and_nothing_else() {
         assert_eq!(selftest_failures(), Vec::<String>::new());
-    }
-
-    /// Name `commit` origin's main in the fixture's repository.
-    fn main_is(fx: &Fixture, commit: &str) {
-        git(fx, &["update-ref", "refs/remotes/origin/main", commit]);
-    }
-
-    fn git(fx: &Fixture, args: &[&str]) -> String {
-        let tracer = Tracer::default();
-        let said = tracer.outside(BASE).git_line(fx.root(), args);
-        said.expect("git answers")
-    }
-
-    fn base(fx: &Fixture) -> Result<String, String> {
-        base_of(fx.root(), &Tracer::default())
-    }
-
-    #[test]
-    fn host_test_rule_counts_against_where_the_tree_left_main_and_on_main_its_parent() {
-        let fx = Fixture::new();
-        let first = fx.commit(&[("a", Some("1"))], &[]);
-        let unnamed = base(&fx).expect_err("no main is known");
-        assert!(unnamed.contains("fetch origin's main"), "{unnamed}");
-        main_is(&fx, &first);
-        let rootless = base(&fx).expect_err("the first commit has no parent");
-        assert!(rootless.contains("no parent of it"), "{rootless}");
-        let second = fx.commit(&[("a", Some("2"))], &[]);
-        assert_eq!(base(&fx), Ok(first.clone()));
-        main_is(&fx, &second);
-        assert_eq!(base(&fx), Ok(first));
-        fx.commit(&[("a", Some("3"))], &[]);
-        fx.commit(&[("a", Some("4"))], &[]);
-        assert_eq!(base(&fx), Ok(second));
-    }
-
-    /// A clone with one commit of the history has no base, and the gate says so and fails.
-    #[test]
-    fn host_test_rule_fails_where_git_has_no_base() {
-        let fx = Fixture::new();
-        let first = fx.commit(&[("a", Some("1"))], &[]);
-        let second = fx.commit(&[("a", Some("2"))], &[]);
-        main_is(&fx, &second);
-        let shallow = git(&fx, &["rev-parse", "--git-path", "shallow"]);
-        std::fs::write(fx.root().join(shallow), format!("{second}\n")).expect("write");
-        let report = GATE.check(&Context::new(fx.root().to_path_buf()));
-        assert_eq!(report.code, 1);
-        assert!(report.stderr.contains("has no base"), "{}", report.stderr);
-        assert!(!report.stderr.contains(&first), "{}", report.stderr);
     }
 
     #[test]

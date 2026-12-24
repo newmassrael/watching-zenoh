@@ -3798,9 +3798,9 @@ layer_c0_test_discipline() {
     # The deterministic test layer (docs/deterministic-tests.md section 5). A unit test is a
     # function of its script and its seed: a test module of the covered crates reaches no wall
     # clock, host socket, thread of its own, host entropy or process, directly or through the
-    # helpers it takes from another test module, unless its row of
-    # docs/deterministic-tests/system-layer.tsv declares it with a reason. A row whose module
-    # moved to the simulated world is stale.
+    # helpers it takes from another test module; one whose subject is the host lives in its crate's
+    # tests/system. Those that still do elsewhere are counted against the commit this one stands on
+    # (on main, its first parent), and only fall.
     _runci_leg deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --selftest
     _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --check
     # What a test may do on the host it reaches (docs/design/flake-zero.md section 5.4): it waits
@@ -6665,33 +6665,19 @@ layer_c0ld_lane_digests() {
 #
 # docs/design/flake-zero.md, 5.2. A test of the simulated world is a function of its seed
 # (`each_seed`, crates/wz-capi-coop/src/tests/sim.rs), so its verdict may move with nothing else.
-# The lane runs the world's tests, the modules of crates/wz-capi-coop/src/tests that
-# docs/deterministic-tests/system-layer.tsv names in no row (what the deterministic-test-layer
-# gate holds to reach no clock, socket, thread or entropy of the host), three times: under the
-# fixed seeds on one test thread, under them again on the harness's pool, and under sixteen
-# seeds more, named in WZ_SIM_SEEDS. A test red in any run is the finding, and its message names
+# The lane runs the world's tests, the modules of crates/wz-capi-coop/src/tests that reach no
+# clock, socket, thread or entropy of the host (simulated_world_modules, with the
+# deterministic-test-layer gate's reading), three times: under the fixed seeds on one test thread,
+# under them again on the harness's pool, and under sixteen seeds more, named in WZ_SIM_SEEDS. A test red in any run is the finding, and its message names
 # the seed it failed under; the line the lane prints first replays the third run.
 #
-# The further seeds are drawn from the crate's own sources and the table, which the lane's key
-# holds, so the verdict stays a function of that key (class D) and each change of the crate tries
+# The further seeds are drawn from the crate's own sources, which the lane's key holds, so the verdict stays a function of that key (class D) and each change of the crate tries
 # seeds no run tried before; nothing is drawn from the wall clock or the run.
-_runci_c1det_world_filters() {
-    local file name
-    for file in crates/wz-capi-coop/src/tests/*.rs; do
-        if ! awk -F '\t' -v path="$file" '$1 == path { found = 1 } END { exit !found }' \
-            docs/deterministic-tests/system-layer.tsv; then
-            name="${file##*/}"
-            printf 'tests::%s::\n' "${name%.rs}"
-        fi
-    done
-}
-
 _runci_c1det_seeds() {
     local digest round
     digest="$( (cd crates/wz-capi-coop &&
         find . -type f \( -name '*.rs' -o -name Cargo.toml \) -print | LC_ALL=C sort |
-        xargs sha256sum
-        sha256sum ../../docs/deterministic-tests/system-layer.tsv) | sha256sum)" || return 1
+        xargs sha256sum) | sha256sum)" || return 1
     digest="${digest%% *}"
     for round in 0 1 2 3; do
         printf '%s:%s' "$digest" "$round" | sha256sum |
@@ -6700,15 +6686,10 @@ _runci_c1det_seeds() {
 }
 
 layer_c1det_simulated_world_seeds() {
-    local seeds line
+    local seeds modules
     local -a filters=()
-    while IFS= read -r line; do
-        filters+=("$line")
-    done < <(_runci_c1det_world_filters)
-    if (( ${#filters[@]} == 0 )); then
-        echo "  C1det FAIL: no module of crates/wz-capi-coop/src/tests is out of the table's rows"
-        return 1
-    fi
+    modules="$(bash scripts/wz-verify.sh simulated_world_modules)" || return 1
+    mapfile -t filters <<<"$modules"
     if ! seeds="$(_runci_c1det_seeds)" || [[ -z "$seeds" ]]; then
         echo "  C1det FAIL: the seeds could not be drawn from the crate's sources"
         return 1

@@ -143,10 +143,10 @@ schedule of the threads a test starts, up to its bound. What the counting tests 
    `a_read_teams_threads_run_two_peers_callbacks_at_once`) asserts no count and no time: it
    asserts a happens-before by a barrier (both callbacks entered before either returns: a meeting
    of two, `Meet` in `tests/listen_host.rs`, a `std::sync::Barrier` of two with a way out for the
-   test that failed; the `STALL` guard only naming a hang). The orders the threads may take are the
+   test that failed; the guard only naming a hang). The orders the threads may take are the
    model checker's (`every_schedule`), not the load of the run.
 3. The wall clock and `thread::sleep` appear in one host guard module of the crate's tests (the
-   `until` and `STALL` that every host module copies today), and in no other lib test module.
+   `until` that every host module copies today), and in no other lib test module.
 
 ## 5. The gate
 

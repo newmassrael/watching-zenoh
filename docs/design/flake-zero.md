@@ -213,11 +213,12 @@ Google", 2016) is the scale argument for treating it as data, not anecdote.
 `tools/wz-verify/wz-verify/src/gates/deterministic_test_layer_gate.rs`, the Rust counterpart of
 the Python selftest layer gate: a test module that reaches the wall clock, a host socket, a thread
 of its own or a runtime's workers, host entropy, a process or shared state with no seam between is
-red unless the table `docs/deterministic-tests/system-layer.tsv` holds its row with a reason
+red outside its crate's `tests/system/`, unless it did so at the commit the tree stands on
 (`docs/deterministic-tests.md` sections 4 and 5). This design extends it to every crate's inline
 test modules (184 modules were outside it), adds the `global` source (an environment write, a
 working directory, a mutable static) and reads a runtime's workers and blocking pool, Unix sockets
-and raw sockets. A pending row is a debt with its seam named; the table shrinks by moves only.
+and raw sockets. How many modules are left is counted from the code, in this tree and in the one it
+stands on, and only falls.
 
 ### 5.2 The determinism lane (F3, nightly)
 
@@ -230,12 +231,12 @@ twice under `PYTHONHASHSEED` 0 and 1 in separate temporary directories.
 What runs now is Layer C1det (`scripts/run-ci.sh`, nightly job `world-seeds`), over the
 cooperative engine's simulation, `crates/wz-capi-coop/src/tests`:
 
-- The tests are the modules of that directory the system-layer table names in no row, so each is
-  one the layer gate holds to reach nothing of the host.
+- The tests are the modules of that directory that reach nothing of the host, by the layer gate's
+  own reading (`simulated_world_modules`).
 - They run three times: under the fixed seeds on one test thread, under them again on the
   harness's pool of threads, and under sixteen further seeds. A red in any run is the finding.
-- The further seeds are drawn from a digest of the crate's sources and the table, which the
-  lane's key holds: the verdict stays a function of the key (class D), and each change of the
+- The further seeds are drawn from a digest of the crate's sources, which the lane's key
+  holds: the verdict stays a function of the key (class D), and each change of the
   crate tries seeds no earlier run tried. The lane prints them before the first run.
 - A run takes them from `WZ_SIM_SEEDS` (decimal or `0x` hexadecimal, between commas or white
   space), read once per process where every world takes its seeds (`run_seeds` in
@@ -271,9 +272,9 @@ release (60 stress runs, two green promotions) stay as RFC 0001 defines them.
 
 ### 5.4 System-layer rules (F5)
 
-Which modules may reach the host is the layer gate's table; what they may do there is this rule. The
-table is to go, and the system layer to be a place in the tree: `docs/design/system-test-place.md`
-says which, what a file there may do, and where each kind of module left goes. A test on the host waits for an event through one function, `until` of
+Which modules may reach the host is where they are: `docs/design/system-test-place.md` says the
+place, what a file there may do, and where each kind of module left goes. What a test on the host may
+do is this rule. A test on the host waits for an event through one function, `until` of
 `crates/wz-host-test-support/src/stall.rs`: it returns what came, and has no bound. While it waits
 it says for what and where; a run whose event never comes is ended by whoever runs it, with no
 verdict. It hands back no time and no "it did not come", so a test that waits through it alone has
@@ -309,8 +310,8 @@ a crate that has more sites of a rule than before, naming the modules that grew.
 pass, a module that moves within its crate is no new site, and a crate made later starts at none.
 A clone in which git has no such commit fails the gate, which says so. The two trees take 29 s in
 the test profile on a build host where one took 16: a file both hold alike is parsed once.
-`--census` prints the layer table's rows by crate with the sites of each rule: what is left to
-move, and where. This gate is the only one that counts them: the layer gate says which modules
+`--census` prints by crate the modules owed a move and those in the place, with the sites of each
+rule: what is left to move, and where. This gate is the only one that counts them: the layer gate says which modules
 reach the host, and no line.
 
 What it does not see: it has no types and follows no value out of its function, so a clock handed

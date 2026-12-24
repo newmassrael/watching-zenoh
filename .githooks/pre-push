@@ -649,26 +649,25 @@ for sha in "${push_shas[@]}"; do
     fi
 done
 
-# ─── gate 1g — each test module is in the layer its table says ─────
+# ─── gate 1g — each test module that reaches the host is in the system layer ───
 # grades: worktree
 # A unit test reaches no wall clock, host socket, thread of its own, host entropy, process or
-# shared state unless its row of docs/deterministic-tests/system-layer.tsv declares it with a
-# reason (docs/deterministic-tests.md section 5). The table is held to the code, and a change of
-# the code or of the gate's needles moves it: until 2026-12-10 only Layer C0 read it, after the
-# landing, and a needle change landed a table with 62 stale sources that no landing was refused
-# for. The gate reads the checkout's crates and the table, their untracked files too, so it is read
-# only when those are the commit for main's, as the integrator's clean checkout of the candidate is.
+# shared state outside its crate's tests/system (docs/deterministic-tests.md section 5). Those that
+# still do are read here and at the commit this one left main at, and a module that reaches what it
+# did not there is refused, so those only fall. The gate reads the checkout's crates, their
+# untracked files too, so it is read only when those are the commit for main's, as the integrator's
+# clean checkout of the candidate is.
 if [[ $pushes_main -eq 1 ]]; then
     if [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
         || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
-            -- crates docs/deterministic-tests)" ]]; then
+            -- crates)" ]]; then
         echo "pre-push: [gate 1g] the checkout is not the commit for main ($main_sha), clean;" >&2
-        echo "          its test modules were NOT read against their table." >&2
+        echo "          its test modules were NOT read." >&2
         _prepush_refuse 2
     elif ! _prepush_judged bash scripts/wz-verify.sh deterministic_test_layer_gate --check; then
-        echo "pre-push: [gate 1g] a test module is outside the layer its table says (above)." >&2
-        echo "          Move it to the simulated world, or hold its row to the code:" >&2
-        echo "          bash scripts/wz-verify.sh deterministic_test_layer_gate --rows" >&2
+        echo "pre-push: [gate 1g] a test module reaches the host outside the system layer (above)." >&2
+        echo "          Move it to the simulated world, or to its crate's tests/system:" >&2
+        echo "          docs/design/system-test-place.md, section 2" >&2
         _prepush_refuse
     fi
 fi
