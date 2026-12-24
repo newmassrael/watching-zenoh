@@ -17,20 +17,20 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 // Only the tests build a channel of their own: the open's hand-off to its caller is
 // `crate::handoff`, which parks the caller without a std `Thread` handle.
 #[cfg(test)]
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
-use std::sync::{Arc, Condvar};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tokio::sync::Notify;
 
-use wz_host_sync::ThreadRole;
+use wz_host_sync::{atomic as gate_word, Condvar, Mutex as GateMutex, ThreadRole};
 use wz_open_plan::configured_zid::ZID_LENGTH;
 use wz_open_plan::secret_text::EndpointTexts;
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
@@ -430,21 +430,25 @@ type OpenReport = Reporter<Result<(), OpenError>>;
 /// both from its executor's thread (`vendor/zenoh-pico/src/runtime/background_executor.c`
 /// @ `return _Z_ERR_INVALID;  // suspend cannot be called from executor thread`);
 /// waiting there would be waiting for itself.
+///
+/// Its words, locks and wait are `wz_host_sync`'s, so the model checker runs a stop against the
+/// polls, the start and the close that race it in every order.
 pub struct ReadGate {
     /// pico's `_started`.
-    running: AtomicBool,
+    running: gate_word::AtomicBool,
     /// Whether the role has announced the open to the caller.
-    opened: AtomicBool,
+    opened: gate_word::AtomicBool,
     /// Set by [`SessionState::close`].
-    closing: AtomicBool,
+    closing: gate_word::AtomicBool,
     /// Whoever is parked on this gate.
-    wakers: StdMutex<Vec<Waker>>,
+    wakers: GateMutex<Vec<Waker>>,
     /// Every gated future that is alive and has been polled: the top-level drive and
     /// each spawned face. A stop waits for ALL of them (see [`GateTasks`]).
-    tasks: StdMutex<GateTasks>,
+    tasks: GateMutex<GateTasks>,
     /// How many stops have been asked for.
-    stop_epoch: AtomicU64,
-    /// Signalled when a task parks or ends, and when the wait must end.
+    stop_epoch: gate_word::AtomicU64,
+    /// Signalled when what a stop waits on changed: a task parked or ended, or the task was
+    /// started or the session closed ([`ReadGate::tell_stops`]).
     parked: Condvar,
     /// Where the faces of the session are driven: see [`FaceDrive`]. The gate is the
     /// session's executor, which is why the choice lives here and travels with it to every
@@ -510,12 +514,12 @@ impl ReadGate {
     /// holds the session as soon as its open has been announced.
     fn new(running: bool) -> Self {
         Self {
-            running: AtomicBool::new(running),
-            opened: AtomicBool::new(false),
-            closing: AtomicBool::new(false),
-            wakers: StdMutex::new(Vec::new()),
-            tasks: StdMutex::new(GateTasks::default()),
-            stop_epoch: AtomicU64::new(0),
+            running: gate_word::AtomicBool::new(running),
+            opened: gate_word::AtomicBool::new(false),
+            closing: gate_word::AtomicBool::new(false),
+            wakers: GateMutex::new(Vec::new()),
+            tasks: GateMutex::new(GateTasks::default()),
+            stop_epoch: gate_word::AtomicU64::new(0),
             parked: Condvar::new(),
             face_drive: FaceDrive::Serial,
         }
@@ -542,8 +546,14 @@ impl ReadGate {
     /// The role has reached its ready point: from here a stopped task holds the
     /// session. Called BEFORE the caller is told, so a program that stops the task
     /// the moment `z_open` returns finds the gate already armed.
+    ///
+    /// A stop made before this woke tasks that the open still let pass, so they are asked again
+    /// now that the gate holds them.
     fn mark_opened(&self) {
         self.opened.store(true, Ordering::SeqCst);
+        if !self.faces_may_run() {
+            self.wake_tasks();
+        }
     }
 
     /// Whether the read task is running (`zp_read_task_is_running`). A closed
@@ -559,6 +569,7 @@ impl ReadGate {
             return Err(CalledFromReadTask);
         }
         self.running.store(true, Ordering::SeqCst);
+        self.tell_stops();
         self.wake_all();
         Ok(())
     }
@@ -582,14 +593,13 @@ impl ReadGate {
 
     /// Make every gated future look at the gate, even one that is idle.
     fn wake_tasks(&self) {
-        let wakers: Vec<Waker> = match self.tasks.lock() {
-            Ok(tasks) => tasks
-                .slots
-                .values()
-                .filter_map(|slot| slot.waker.clone())
-                .collect(),
-            Err(_) => return,
-        };
+        let wakers: Vec<Waker> = self
+            .tasks
+            .lock()
+            .slots
+            .values()
+            .filter_map(|slot| slot.waker.clone())
+            .collect();
         for waker in wakers {
             waker.wake();
         }
@@ -599,48 +609,41 @@ impl ReadGate {
     /// can (the session is closing, or the future is gone), or someone has started the
     /// task again meanwhile. A gate with no future that has ever been polled, or none
     /// left, has nothing to wait for.
+    ///
+    /// The tasks are woken once, by the stop, and none is missed: the flag is down before
+    /// [`Self::wake_tasks`] takes the tasks' lock, so a task that registers or renews its waker
+    /// after that wake took the lock later and reads the flag down in the same poll.
     fn wait_until_parked(&self, epoch: u64) {
-        loop {
-            {
-                let Ok(tasks) = self.tasks.lock() else {
-                    return;
-                };
-                let all_parked = tasks.slots.values().all(|slot| slot.parked_for >= epoch);
-                if all_parked
-                    || self.closing.load(Ordering::SeqCst)
-                    || self.running.load(Ordering::SeqCst)
-                {
-                    return;
-                }
-                // Timed, so that a wake-up that raced the checks above is noticed.
-                let waited = self.parked.wait_timeout(tasks, Duration::from_millis(50));
-                if waited.is_err() {
-                    return;
-                }
-            }
-            // A task that registered, or went idle, since the last wake is asked again.
-            self.wake_tasks();
+        let mut tasks = self.tasks.lock();
+        while !tasks.slots.values().all(|slot| slot.parked_for >= epoch)
+            && !self.closing.load(Ordering::SeqCst)
+            && !self.running.load(Ordering::SeqCst)
+        {
+            tasks = self.parked.wait(tasks);
         }
+    }
+
+    /// Tell the stops that wait of a flag just raised, which they read under the tasks' lock:
+    /// the lock is taken so that none is between its reading of the flag and its wait.
+    fn tell_stops(&self) {
+        drop(self.tasks.lock());
+        self.parked.notify_all();
     }
 
     /// The gated future `id` is about to park because the task is stopped: say so, for
     /// the newest stop asked for.
     fn acknowledge_park(&self, id: u64) {
         let epoch = self.stop_epoch.load(Ordering::SeqCst);
-        if let Ok(mut tasks) = self.tasks.lock() {
-            if let Some(slot) = tasks.slots.get_mut(&id) {
-                if slot.parked_for < epoch {
-                    slot.parked_for = epoch;
-                }
-            }
+        if let Some(slot) = self.tasks.lock().slots.get_mut(&id) {
+            slot.parked_for = slot.parked_for.max(epoch);
         }
         self.parked.notify_all();
     }
 
     /// Register the gated future on its first poll (`registered` holds its id from then
     /// on) and keep its waker for a stop.
-    fn note_poll(&self, registered: &mut Option<u64>, waker: &Waker) -> Option<u64> {
-        let mut tasks = self.tasks.lock().ok()?;
+    fn note_poll(&self, registered: &mut Option<u64>, waker: &Waker) -> u64 {
+        let mut tasks = self.tasks.lock();
         let id = match *registered {
             Some(id) => id,
             None => {
@@ -666,22 +669,22 @@ impl ReadGate {
                 slot.waker = Some(waker.clone());
             }
         }
-        Some(id)
+        id
     }
 
     /// The gated future `id` is gone: a stop has nobody left to wait for in its place.
     fn task_ended(&self, id: u64) {
-        if let Ok(mut tasks) = self.tasks.lock() {
-            tasks.slots.remove(&id);
-        }
+        // Let go of after the lock: a slot's waker may be a task's last hold.
+        let gone = self.tasks.lock().slots.remove(&id);
+        drop(gone);
         self.parked.notify_all();
     }
 
     /// The session is closing: everything passes, so the drive can unwind.
     fn close(&self) {
         self.closing.store(true, Ordering::SeqCst);
+        self.tell_stops();
         self.wake_all();
-        self.parked.notify_all();
     }
 
     /// Whether a face, or the accept loop, may read.
@@ -695,18 +698,14 @@ impl ReadGate {
     }
 
     fn park(&self, waker: &Waker) {
-        if let Ok(mut parked) = self.wakers.lock() {
-            if !parked.iter().any(|w| w.will_wake(waker)) {
-                parked.push(waker.clone());
-            }
+        let mut parked = self.wakers.lock();
+        if !parked.iter().any(|w| w.will_wake(waker)) {
+            parked.push(waker.clone());
         }
     }
 
     fn wake_all(&self) {
-        let parked = match self.wakers.lock() {
-            Ok(mut parked) => std::mem::take(&mut *parked),
-            Err(_) => return,
-        };
+        let parked = std::mem::take(&mut *self.wakers.lock());
         for waker in parked {
             waker.wake();
         }
@@ -732,9 +731,7 @@ impl ReadGate {
             if self.faces_may_run() {
                 return;
             }
-            if let Some(id) = id {
-                self.acknowledge_park(id);
-            }
+            self.acknowledge_park(id);
             std::thread::park();
         }
     }
@@ -859,11 +856,9 @@ impl<F: Future> Future for Pausable<F> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let this = self.get_mut();
-        let id = if this.takes_a_slot {
-            this.gate.note_poll(&mut this.registered, cx.waker())
-        } else {
-            None
-        };
+        let id = this
+            .takes_a_slot
+            .then(|| this.gate.note_poll(&mut this.registered, cx.waker()));
         if !this.gate.drive_may_run() {
             this.gate.park(cx.waker());
             if !this.gate.drive_may_run() {
