@@ -6083,9 +6083,10 @@ mod chain_cut_without_a_stop_fragment {
     }
 
     /// A spent fragment budget refuses a chain on a queue that credits its fragments, before any
-    /// of it leaves, and binds nothing on one that does not, whose chain leaves whole. Turned red
-    /// by `admit_chain` or the walk drawing a credit whatever the queue says (the second chain
-    /// refused), or by neither drawing one (the first chain leaves).
+    /// of it leaves and with no sequence number taken, which its peer would read as a hole, and
+    /// binds nothing on one that does not, whose chain leaves whole. Turned red by `admit_chain` or the walk drawing a credit whatever the queue says (the second chain
+    /// refused), by neither drawing one (the first chain leaves), or by a refused chain that keeps
+    /// the number it drew.
     #[cfg(feature = "tx-fragment-credit")]
     #[test]
     fn a_spent_budget_binds_only_a_queue_that_credits_its_fragments() {
@@ -6098,6 +6099,14 @@ mod chain_cut_without_a_stop_fragment {
             Some(Err(SendWireError::FragmentTxBudgetExhausted))
         );
         assert_eq!(crediting.held(), 0, "nothing of the chain left");
+        actions.set_fragment_tx_budget(usize::MAX);
+        assert_eq!(put(&actions, 1), Some(Ok(())));
+        // The second byte of a frame is its SN while it is below 128.
+        assert_eq!(
+            crediting.sent.lock().expect("the sends")[0][1],
+            0,
+            "the refused chain took no sequence number"
+        );
 
         let plain = CuttingLink::new(usize::MAX, usize::MAX);
         let actions = session_crediting(&plain, false);
@@ -11590,8 +11599,8 @@ mod link_stamps {
     ))]
     #[derive(Default)]
     struct QueuedLink {
-        /// How many writes the session handed the link.
-        written: core::sync::atomic::AtomicUsize,
+        /// The class of each write the session handed the link.
+        written: std::sync::Mutex<alloc::vec::Vec<crate::reliability::Reliability>>,
         /// How long ago its writer last finished a write, in milliseconds: `None` while it wrote
         /// nothing.
         wrote_ms_ago: std::sync::Mutex<Option<u64>>,
@@ -11606,10 +11615,9 @@ mod link_stamps {
         fn send_blocking(
             &self,
             _bytes: &[u8],
-            _reliability: crate::reliability::Reliability,
+            reliability: crate::reliability::Reliability,
         ) -> crate::link::LinkSendOutcome {
-            self.written
-                .fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+            self.written.lock().expect("the writes").push(reliability);
             crate::link::LinkSendOutcome::Sent
         }
 
@@ -11633,7 +11641,8 @@ mod link_stamps {
     /// With `link-wire-reports`, a link that queues its writes is marked by a control frame alone,
     /// a frame of the class it carries apart marks nothing, and each carriage's keepalive falls due
     /// by its own writes: one judge at the end of the first tick sends one keepalive on the link
-    /// and one on its companion. Turned red by a build with the feature that marks the line for a
+    /// and one on its companion, and one at the end of the next, in which the link spoke, one on
+    /// its companion alone. Turned red by a build with the feature that marks the line for a
     /// queued data frame or for a frame carried apart, or that sends no companion keepalive.
     #[cfg(all(
         feature = "transport-keepalive",
@@ -11645,7 +11654,6 @@ mod link_stamps {
         use crate::lease::KeepAliveCheckOutcome as K;
         use crate::qos::Priority;
         use crate::reliability::Reliability;
-        use core::sync::atomic::Ordering;
         let link = alloc::sync::Arc::new(QueuedLink::default());
         let sink: alloc::sync::Arc<dyn crate::link::BoxedLinkDriver + Send + Sync> = link.clone();
         let actions =
@@ -11695,7 +11703,8 @@ mod link_stamps {
             Some(interval),
             "both lines fall due together"
         );
-        let before = link.written.load(Ordering::SeqCst);
+        let written = || core::mem::take(&mut *link.written.lock().expect("the writes"));
+        written();
         assert_eq!(
             crate::drive::judge_keepalive(
                 &*actions,
@@ -11706,9 +11715,19 @@ mod link_stamps {
             K::Emitted
         );
         assert_eq!(
-            link.written.load(Ordering::SeqCst),
-            before + 2,
+            written(),
+            [Reliability::Reliable, Reliability::BestEffort],
             "one keepalive on the link and one on its companion"
+        );
+        actions.link.tx.transmitted.mark();
+        assert_eq!(
+            crate::drive::check_keepalive_deadline(&*actions, 2 * interval),
+            K::Emitted
+        );
+        assert_eq!(
+            written(),
+            [Reliability::BestEffort],
+            "a control frame on the link in the tick stands in for its keepalive, not its companion's"
         );
     }
 
