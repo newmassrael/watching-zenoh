@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use indexmap::IndexMap;
 
+use crate::cargo_answers::CargoAnswers;
 use crate::git::{git, git_line, Batch};
 use crate::item_tables::Tables;
 use crate::lines::LineIndex;
@@ -21,7 +22,7 @@ use crate::py;
 use crate::pyre::{self, Re};
 use crate::shapes::Shapes;
 use crate::strip::{strip, Literals};
-use crate::syntax::Syntax;
+use crate::syntax::{as_written, Syntax};
 use crate::trace::{Read, Tracer, LOCATION};
 
 /// Why the corpus could not answer: a git command failed, a file could not be read or parsed.
@@ -298,6 +299,24 @@ impl SourceFile {
             .map_err(Clone::clone)
     }
 
+    /// Read what the file declares and what its types hold with one parse, for a run that asks
+    /// both: [`SourceFile::syntax`] and [`SourceFile::shapes`] then answer what they would have. An
+    /// error is theirs.
+    pub fn read_items(&self) -> Result<()> {
+        let text = self.text()?;
+        if self.syntax.get().is_none() && self.shapes.get().is_none() && as_written(text) {
+            if let Ok(file) = syn::parse_file(text) {
+                let _ = self.syntax.set(Ok(Syntax::of_file(&file)));
+                let _ = self.shapes.set(Ok(Shapes::of_file(text, &file)));
+            }
+            // As each reader lets go of the thread's map from spans to the text.
+            proc_macro2::extra::invalidate_current_thread_spans();
+        }
+        self.syntax()?;
+        self.shapes()?;
+        Ok(())
+    }
+
     /// The file read as TOML the way `tomllib.load` reads it: the bytes must be UTF-8, and every
     /// table keeps its keys in the order the file states them.
     pub fn toml(&self) -> Result<&toml::Table> {
@@ -377,7 +396,7 @@ type CargoInputs = HashMap<&'static str, Arc<OnceLock<Result<()>>>>;
 
 /// How a file decides what cargo answers of the workspaces around it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CargoRead {
+pub(crate) enum CargoRead {
     /// By its bytes: a manifest, a lock file, a configuration, a toolchain pin.
     Bytes,
     /// By being there: a target cargo finds with no manifest naming it.
@@ -392,7 +411,7 @@ const LISTED_TARGET_DIRS: [&str; 3] = ["examples", "tests", "benches"];
 /// with none is refused and one a dependency names has to have a library; only `metadata` lists
 /// the examples, tests and benches it finds. A target a manifest names by its path is read with
 /// the manifest's bytes.
-fn cargo_read(subcommand: &str, path: &str) -> Option<CargoRead> {
+pub(crate) fn cargo_read(subcommand: &str, path: &str) -> Option<CargoRead> {
     let mut up = path.rsplit('/');
     let name = up.next().unwrap_or("");
     let (dir, above, further) = (up.next(), up.next(), up.next());
@@ -420,7 +439,7 @@ fn cargo_read(subcommand: &str, path: &str) -> Option<CargoRead> {
 
 /// The pathspecs of every file [`cargo_read`] answers for `subcommand`, and of more: git
 /// narrows its listing by them, and [`cargo_read`] decides.
-fn cargo_pathspecs(subcommand: &str) -> Vec<String> {
+pub(crate) fn cargo_pathspecs(subcommand: &str) -> Vec<String> {
     let mut specs: Vec<String> = [
         "**/Cargo.toml",
         "**/Cargo.lock",
@@ -473,7 +492,7 @@ impl Entry {
     }
 }
 
-const GITLINK_MODE: &str = "160000";
+pub(crate) const GITLINK_MODE: &str = "160000";
 
 /// What a corpus of the object store was read from: a tree object, of a commit or of none.
 struct Revision {
@@ -498,6 +517,7 @@ pub struct Corpus {
     test_only: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
     cargo: Mutex<CargoRuns>,
     cargo_inputs: Mutex<CargoInputs>,
+    cargo_answers: Option<CargoAnswers>,
     submodules: Mutex<Submodules>,
     tracer: Tracer,
 }
@@ -789,6 +809,7 @@ impl Corpus {
             test_only: Mutex::new(HashMap::new()),
             cargo: Mutex::new(HashMap::new()),
             cargo_inputs: Mutex::new(HashMap::new()),
+            cargo_answers: None,
             submodules: Mutex::new(HashMap::new()),
             tracer,
         }
@@ -802,6 +823,13 @@ impl Corpus {
             file.traced = AtomicU64::new(0);
         }
         self.tracer = tracer;
+        self
+    }
+
+    /// The corpus with what `cargo tree` answers it read from `answers` and kept there
+    /// ([`crate::cargo_answers`]); with None every run asks cargo.
+    pub fn keeping(mut self, answers: Option<CargoAnswers>) -> Corpus {
+        self.cargo_answers = answers;
         self
     }
 
@@ -969,7 +997,9 @@ impl Corpus {
     }
 
     /// `cargo tree <args>` run in `dir`, held as [`Corpus::cargo_metadata`] holds its runs:
-    /// once per corpus for one directory and one argument list, a refusal being an answer too.
+    /// once per corpus for one directory and one argument list, a refusal being an answer too. A
+    /// corpus [`Corpus::keeping`] answers reads one kept, whose `stderr` is empty: what cargo says
+    /// there of a run that passed (a lock it waited for) is no part of its answer.
     pub fn cargo_tree(&self, dir: &str, args: &[&str]) -> Result<Arc<CargoRun>> {
         self.cargo("tree", dir, args)
     }
@@ -1006,6 +1036,20 @@ impl Corpus {
         } else {
             root.join(dir)
         };
+        let kept = self
+            .cargo_answers
+            .as_ref()
+            .filter(|_| subcommand == "tree")
+            .and_then(|answers| Some((answers, answers.key(root, &cwd, args)?)));
+        let printed = |stdout: String| CargoRun {
+            code: Some(0),
+            stdout,
+            stderr: String::new(),
+            json: OnceLock::new(),
+        };
+        if let Some(stdout) = kept.as_ref().and_then(|(a, key)| a.read(root, key)) {
+            return Ok(printed(stdout));
+        }
         let done = std::process::Command::new("cargo")
             .arg(subcommand)
             .args(args)
@@ -1014,6 +1058,9 @@ impl Corpus {
             .output()
             .map_err(|e| Error::new(format!("cargo {subcommand} in {}: {e}", cwd.display())))?;
         let text = |bytes: &[u8]| py::universal_newlines(&py::decode_replace(bytes));
+        if let (Some((answers, key)), Some(0)) = (&kept, done.status.code()) {
+            answers.write(root, &cwd, key, &text(&done.stdout));
+        }
         Ok(CargoRun {
             code: done.status.code(),
             stdout: text(&done.stdout),
@@ -1210,7 +1257,7 @@ fn disk_mode(path: &Path) -> String {
 
 /// Whether `dir` is the top level of a checkout of its own: an uninitialised submodule is an
 /// empty directory, which git reads as part of the superproject.
-fn is_checkout_top(dir: &Path) -> bool {
+pub(crate) fn is_checkout_top(dir: &Path) -> bool {
     let Ok(top) = git_line(dir, &["rev-parse", "--show-toplevel"]) else {
         return false;
     };
@@ -1274,7 +1321,7 @@ fn glob_directory(pattern: &str) -> String {
 }
 
 /// The NUL-separated entries of a `-z` listing.
-fn entries(listing: &[u8]) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn entries(listing: &[u8]) -> impl Iterator<Item = String> + '_ {
     listing
         .split(|&b| b == 0)
         .filter(|entry| !entry.is_empty())
@@ -1426,6 +1473,33 @@ mod tests {
         assert_eq!(super::glob_directory("**/x.rs"), "");
         assert_eq!(super::glob_directory("a/b?/c"), "a");
         assert_eq!(super::glob_directory("a/b.rs"), "a/b.rs");
+    }
+
+    #[test]
+    fn one_parse_reads_what_each_reader_of_a_file_s_items_reads() {
+        let texts = [
+            "mod a;\npub struct S { v: Vec<u8> }\n#[cfg(test)]\nmod tests { struct T { n: u8 } }\n",
+            "#!/usr/bin/env run\npub struct S { v: u8 }\n",
+            "#![cfg(test)]\npub struct S { v: u8 }\n",
+            "let x = 1; struct S { v: u8 }\n",
+            "struct {\n",
+        ];
+        for text in texts {
+            let at_once = Corpus::in_memory([("a.rs", text)]);
+            let apart = Corpus::in_memory([("a.rs", text)]);
+            let (file, each) = (at_once.file("a.rs").unwrap(), apart.file("a.rs").unwrap());
+            assert_eq!(file.read_items().is_ok(), text != "struct {\n", "{text}");
+            assert_eq!(
+                format!("{:?}", file.syntax()),
+                format!("{:?}", each.syntax()),
+                "{text}"
+            );
+            assert_eq!(
+                format!("{:?}", file.shapes()),
+                format!("{:?}", each.shapes()),
+                "{text}"
+            );
+        }
     }
 
     #[test]

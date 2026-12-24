@@ -69,7 +69,7 @@ task shares with its face (`GroupLink::write_staged`, `crates/wz-session-mcu/src
 as zenoh-pico writes a multicast message on its caller's thread
 (`vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_send_n_msg_inner(`).
 Tests: `tests::group::woken::a_put_on_the_group_is_written_by_the_putting_thread_before_it_returns`,
-`tests::group::woken::a_put_made_while_a_read_waits_is_written_by_the_putting_thread`.
+`tests::group::tx_coalesce::puts_made_while_the_read_waits_leave_in_order_at_its_next_step` (policy off).
 
 The answer: the one way left onto a group's stage from outside the group's step. A member's query
 is answered through the group's reply sink (`Core::answer_route`), which only stages; a query the

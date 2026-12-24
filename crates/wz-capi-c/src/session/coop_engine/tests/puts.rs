@@ -7,8 +7,13 @@
 //! arrived, and counted once the world rests again: each subscriber is handed exactly the samples the
 //! test names, with no wait on a clock.
 
+use super::pair::{
+    across, on_key, publisher_of, subscriber_of, undeclare_publisher, undeclare_subscriber, Sender,
+    BOTH_PATHS,
+};
 use super::*;
 use crate::sim_world::World;
+use std::sync::atomic::Ordering::SeqCst;
 
 /// A publisher of `key` on `session`, with the options of its declaration.
 unsafe fn publisher_on(
@@ -56,13 +61,13 @@ unsafe fn goes_plain(publisher: &crate::abi::z_owned_publisher_t) -> bool {
 }
 
 /// A hub that listens and two leaves that each dial it and nothing else, the hub's config stating
-/// `hub` besides; one leaf listens too and subscribes to `key`, the other listens nowhere and puts
-/// on `key`. The hub forwards nothing between its peers, so the put arrives only over a link the
-/// leaves have to each other, which the putting leaf dials once the hub's gossip told it where the
-/// other is. How many streams the world's listeners accepted, and how many samples arrived of the
-/// one put.
+/// `hub` besides; one leaf listens too, unless not `dialable`, and subscribes to `key`, the other
+/// listens nowhere and puts on `key`. The hub forwards nothing between its peers, so the put arrives
+/// only over a link the leaves have to each other, which the putting leaf dials once the hub's
+/// gossip told it where the other is. How many dials the three made, of a locator somebody listens on or not, and how many
+/// samples arrived of the one put.
 #[cfg(all(feature = "gossip", feature = "time-base"))]
-fn leaves_meet(key: &str, hub: &[(&str, String)]) -> (u8, usize) {
+fn leaves_meet(key: &str, hub: &[(&str, String)], dialable: bool) -> (usize, usize) {
     use crate::abi::{z_moved_bytes_t, z_moved_subscriber_t, z_view_keyexpr_t};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
@@ -80,9 +85,10 @@ fn leaves_meet(key: &str, hub: &[(&str, String)]) -> (u8, usize) {
     let mut hub_entries = node(at(0), None);
     hub_entries.extend(hub.iter().cloned());
     let hub = world.opened(&hub_entries, "the hub listens");
+    let listens = if dialable { at(1) } else { "[]".to_owned() };
     let listening = world.opened(
-        &node(at(1), Some(at(0))),
-        "the listening leaf dials the hub",
+        &node(listens, Some(at(0))),
+        "the subscribing leaf dials the hub",
     );
     let silent = world.opened(
         &node("[]".to_owned(), Some(at(0))),
@@ -117,124 +123,164 @@ fn leaves_meet(key: &str, hub: &[(&str, String)]) -> (u8, usize) {
         );
     }
     let met = (
-        world.streams().0,
+        world.dials_in_all(),
         heard.samples.load(std::sync::atomic::Ordering::SeqCst),
     );
     world.end([silent, listening, hub]);
     met
 }
 
-/// Two sessions of the cooperative engine, a peer that listens and a client that dials it,
-/// carry a publication each way through the doors: the client's `z_put` reaches the peer's
-/// subscriber, and the peer's declared publisher reaches the client's, each with its payload
-/// whole. The engine on both ends is this one; the same doors against a different
-/// implementation are the zenohd lane's. Turned red by a door that publishes or subscribes
-/// beside the port (a put that reaches no face, a subscriber whose declaration is not sent).
+/// The key of the puts that cross.
+const CROSSING: &str = "wz/coop/crossing";
+
+/// Two sessions that meet carry a publication each way through the doors, whichever of the two
+/// ways a program sends by, each put handed to the other's subscriber once with its payload whole.
+/// The engine on both ends is this one; the same doors against a different implementation are the
+/// zenohd lane's. Turned red by a door that publishes or subscribes beside the port (a put that
+/// reaches no face, a subscriber whose declaration is not sent).
 #[test]
 fn a_publication_crosses_two_sessions_of_the_engine_each_way() {
-    use crate::abi::{
-        z_moved_bytes_t, z_moved_publisher_t, z_moved_subscriber_t, z_owned_publisher_t,
-        z_view_keyexpr_t,
-    };
-    use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
-
-    let world = World::new();
-    let endpoint = format!("[\"{}\"]", World::locator(0));
-    let to_peer: &'static Heard = Box::leak(Box::default());
-    let to_client: &'static Heard = Box::leak(Box::default());
-    // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
-    unsafe {
-        let peer = world.opened(
-            &[
-                ("mode", "\"peer\"".to_owned()),
-                ("listen/endpoints", endpoint.clone()),
-            ],
-            "the peer listens",
-        );
-        let client = world.opened(
-            &[
-                ("mode", "\"client\"".to_owned()),
-                ("connect/endpoints", endpoint),
-            ],
-            "the client reaches the peer",
-        );
-        world.turns_to_rest();
-
-        let key = CString::new("wz/coop/crossing").unwrap();
-        let mut view: z_view_keyexpr_t = std::mem::zeroed();
-        assert_eq!(z_view_keyexpr_from_str(&mut view, key.as_ptr()), Z_OK);
-        let ke = z_view_keyexpr_loan(&view);
-
-        let mut at_peer = subscribe(&peer, ke, to_peer);
-        world.turns_to_rest();
-        assert_eq!(
-            {
-                let mut payload = payload_of(5);
-                crate::put::z_put(
-                    z_session_loan(&*client),
-                    ke,
-                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
-                    std::ptr::null_mut(),
-                )
-            },
-            Z_OK
-        );
-        world.turns_to_rest();
-        assert_eq!(
-            to_peer.samples.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the client's put reached the peer's subscriber"
-        );
-        assert_eq!(to_peer.bytes.load(std::sync::atomic::Ordering::SeqCst), 5);
-
-        let mut at_client = subscribe(&client, ke, to_client);
-        let mut publisher: z_owned_publisher_t = std::mem::zeroed();
-        assert_eq!(
-            crate::publisher::z_declare_publisher(
-                z_session_loan(&*peer),
-                &mut publisher,
-                ke,
-                std::ptr::null_mut()
-            ),
-            Z_OK
-        );
-        world.turns_to_rest();
-        assert_eq!(
-            {
-                let mut payload = payload_of(9);
-                crate::publisher::z_publisher_put(
-                    crate::publisher::z_publisher_loan(&publisher),
-                    (&mut payload as *mut crate::abi::z_owned_bytes_t).cast::<z_moved_bytes_t>(),
-                    std::ptr::null_mut(),
-                )
-            },
-            Z_OK
-        );
-        world.turns_to_rest();
-        assert_eq!(
-            to_client.samples.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the peer's publisher reached the client's subscriber"
-        );
-        assert_eq!(to_client.bytes.load(std::sync::atomic::Ordering::SeqCst), 9);
-
-        assert_eq!(
-            crate::publisher::z_undeclare_publisher(
-                (&mut publisher as *mut z_owned_publisher_t).cast::<z_moved_publisher_t>()
-            ),
-            Z_OK
-        );
-        for subscriber in [&mut at_client, &mut at_peer] {
+    across(|world, putting, hearing| {
+        for via in BOTH_PATHS {
+            let heard: &'static Heard = Box::leak(Box::default());
+            let subscriber = subscriber_of(hearing, CROSSING, heard);
+            let sender = Sender::new(putting, via, CROSSING);
+            world.turns_to_rest();
+            sender.put(5);
+            world.turns_to_rest();
             assert_eq!(
-                crate::sub::z_undeclare_subscriber(
-                    (subscriber as *mut crate::abi::z_owned_subscriber_t)
-                        .cast::<z_moved_subscriber_t>()
+                (heard.samples.load(SeqCst), heard.bytes.load(SeqCst)),
+                (1, 5),
+                "{via:?}"
+            );
+            sender.end();
+            undeclare_subscriber(subscriber);
+            world.turns_to_rest();
+        }
+    });
+}
+
+/// A key either of two sessions that meet declares is the key it names, and a put by it is handed
+/// to the other's subscriber of that key's text. Turned red by a declaration the other session does
+/// not read a put by.
+#[test]
+fn a_put_by_a_declared_key_crosses_two_sessions_each_way() {
+    use crate::abi::{z_moved_keyexpr_t, z_owned_keyexpr_t};
+    use crate::keyexpr::{
+        z_declare_keyexpr, z_keyexpr_equals, z_keyexpr_loan, z_undeclare_keyexpr,
+    };
+
+    across(|world, putting, hearing| {
+        let heard: &'static Heard = Box::leak(Box::default());
+        let subscriber = subscriber_of(hearing, CROSSING, heard);
+        // SAFETY: the declared key is a local the call overwrites, undeclared once by move; the
+        // payload is a local moved in, and the session stands for the calls.
+        unsafe {
+            let mut declared: z_owned_keyexpr_t = std::mem::zeroed();
+            on_key(CROSSING, |ke| {
+                assert_eq!(
+                    z_declare_keyexpr(z_session_loan(putting), &mut declared, ke),
+                    Z_OK
+                );
+                assert!(z_keyexpr_equals(z_keyexpr_loan(&declared), ke));
+            });
+            world.turns_to_rest();
+            let mut payload = payload_of(7);
+            assert_eq!(
+                crate::put::z_put(
+                    z_session_loan(putting),
+                    z_keyexpr_loan(&declared),
+                    (&mut payload as *mut crate::abi::z_owned_bytes_t)
+                        .cast::<crate::abi::z_moved_bytes_t>(),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK
+            );
+            world.turns_to_rest();
+            assert_eq!(
+                z_undeclare_keyexpr(
+                    z_session_loan(putting),
+                    (&mut declared as *mut z_owned_keyexpr_t).cast::<z_moved_keyexpr_t>()
                 ),
                 Z_OK
             );
         }
-        world.end([client, peer]);
+        assert_eq!(
+            (heard.samples.load(SeqCst), heard.bytes.load(SeqCst)),
+            (1, 7)
+        );
+        undeclare_subscriber(subscriber);
+    });
+}
+
+/// A publisher names its key and, by its entity, the session it was declared on, and what it
+/// deletes reaches the other session's subscriber as a DELETE. Turned red by a publisher that names
+/// another session, or a delete sent as a put.
+#[test]
+fn a_publisher_names_its_key_and_its_session_and_what_it_deletes_is_told() {
+    use crate::publisher::{z_publisher_delete, z_publisher_keyexpr, z_publisher_loan};
+
+    type Kinds = std::sync::Mutex<Vec<bool>>;
+    unsafe extern "C" fn note_kind(
+        sample: *const crate::abi::z_loaned_sample_t,
+        context: *mut std::ffi::c_void,
+    ) {
+        // SAFETY: the context is a leaked `Kinds` of the test's; the sample is live for the call.
+        unsafe {
+            let deleted = crate::sample::z_sample_kind(sample) == crate::abi::Z_SAMPLE_KIND_DELETE;
+            (*context.cast::<Kinds>()).lock().unwrap().push(deleted);
+        }
     }
+
+    across(|world, putting, hearing| {
+        let deletes: &'static Kinds = Box::leak(Box::default());
+        let subscriber = on_key(CROSSING, |ke| {
+            // SAFETY: the closure and the subscriber are locals handed on; the context is 'static,
+            // and the session and the key stand for the call.
+            unsafe {
+                let mut closure: crate::abi::z_owned_closure_sample_t = std::mem::zeroed();
+                crate::sub::z_closure_sample(
+                    &mut closure,
+                    Some(note_kind),
+                    None,
+                    (deletes as *const Kinds).cast_mut().cast(),
+                );
+                let mut subscriber: crate::abi::z_owned_subscriber_t = std::mem::zeroed();
+                assert_eq!(
+                    crate::sub::z_declare_subscriber(
+                        z_session_loan(hearing),
+                        &mut subscriber,
+                        ke,
+                        (&mut closure as *mut crate::abi::z_owned_closure_sample_t)
+                            .cast::<crate::abi::z_moved_closure_sample_t>(),
+                        std::ptr::null_mut(),
+                    ),
+                    Z_OK
+                );
+                subscriber
+            }
+        });
+        let publisher = publisher_of(putting, CROSSING);
+        world.turns_to_rest();
+        // SAFETY: the publisher and its session are live; a null options pointer states none.
+        unsafe {
+            let loaned = z_publisher_loan(&publisher);
+            assert!(on_key(CROSSING, |ke| crate::keyexpr::z_keyexpr_equals(
+                z_publisher_keyexpr(loaned),
+                ke
+            )));
+            #[cfg(not(feature = "zenoh-c-no-unstable-api"))]
+            assert_eq!(
+                crate::publisher::z_publisher_id(loaned).zid.id,
+                crate::zid::z_info_zid(z_session_loan(putting)).id
+            );
+            assert_eq!(z_publisher_delete(loaned, std::ptr::null_mut()), Z_OK);
+        }
+        world.turns_to_rest();
+        assert_eq!(*deletes.lock().unwrap(), [true]);
+        undeclare_publisher(publisher);
+        undeclare_subscriber(subscriber);
+    });
 }
 
 /// A publisher's put that brings nothing of its own goes the plain way its filter's row keeps,
@@ -373,20 +419,63 @@ fn a_stamping_sessions_publisher_sends_no_plain_put() {
 }
 
 /// THE CONTROL of the introduction below: the same three sessions with the hub's config
-/// turning gossip off, so nothing tells the publishing leaf where the other is, and no sample
-/// of it arrives. Turned red by a path between the leaves that is not gossip (a hub that
-/// forwards between its peers), or a hub that gossips whatever its config says.
+/// turning gossip off, or naming no kind of node its gossip tells, so nothing tells the publishing
+/// leaf where the other is, and no sample of it arrives. Turned red by a path between the leaves
+/// that is not gossip (a hub that forwards between its peers), or a hub that gossips whatever its
+/// config says.
 #[cfg(all(feature = "gossip", feature = "time-base"))]
 #[test]
 fn a_hub_told_not_to_gossip_introduces_no_one() {
+    for (key, value) in [
+        ("scouting/gossip/enabled", "false"),
+        ("scouting/gossip/target", "{router:[],peer:[]}"),
+    ] {
+        assert_eq!(
+            leaves_meet("wz/coop/gossip/hub-off", &[(key, value.to_owned())], true),
+            (2, 0),
+            "{key}: the two dials of the hub alone, and nothing put across it"
+        );
+    }
+}
+
+/// A leaf that listens nowhere is introduced to no one, though the hub gossips: it tells the hub of
+/// no locator the other could dial. Turned red by a gossip that hands on where the hub took the
+/// leaf's stream from, which nobody listens on.
+#[cfg(all(feature = "gossip", feature = "time-base"))]
+#[test]
+fn a_leaf_that_listens_nowhere_is_introduced_to_no_one() {
     assert_eq!(
-        leaves_meet(
-            "wz/coop/gossip/hub-off",
-            &[("scouting/gossip/enabled", "false".to_owned())],
-        ),
+        leaves_meet("wz/coop/gossip/silent", &[], false),
         (2, 0),
         "the two dials of the hub alone, and nothing put across it"
     );
+}
+
+/// A gossip target that names clients fails the open, as zenoh's does (`"client" is not allowed as
+/// gossip target`), and one that names routers and peers, or no one, does not. Turned red by a
+/// target no open reads, or one refused whatever it names.
+#[cfg(feature = "gossip")]
+#[test]
+fn a_gossip_target_that_names_clients_fails_the_open() {
+    let world = World::new();
+    for (target, code) in [
+        (r#"{peer:["client"]}"#, crate::result::Z_ENETWORK),
+        (
+            r#"{router:["router"],peer:["router","client"]}"#,
+            crate::result::Z_ENETWORK,
+        ),
+        (r#"{peer:["router","peer"]}"#, Z_OK),
+        ("{peer:[]}", Z_OK),
+    ] {
+        let (opened, node) = world.open(&[
+            ("mode", "\"peer\"".to_owned()),
+            ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
+            ("scouting/gossip/target", target.to_owned()),
+        ]);
+        assert_eq!(opened, code, "{target}");
+        world.let_go([node]);
+    }
+    world.end([]);
 }
 
 /// A leaf that listens is introduced to one that does not by the hub both dialled, on this
@@ -397,7 +486,7 @@ fn a_hub_told_not_to_gossip_introduces_no_one() {
 #[test]
 fn a_leaf_is_introduced_to_another_by_the_hub_both_dialled() {
     assert_eq!(
-        leaves_meet("wz/coop/gossip/introduced", &[],),
+        leaves_meet("wz/coop/gossip/introduced", &[], true),
         (3, 1),
         "the leaf that listens nowhere dials the one that listens, and its put arrives"
     );

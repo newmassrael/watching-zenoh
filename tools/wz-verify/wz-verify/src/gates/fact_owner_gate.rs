@@ -98,10 +98,11 @@
 //! both ways: a type that comes to keep an entity's state, or a field that comes to place its
 //! owner, is a finding until it is listed or the state moves to the owner, and one listed that
 //! keeps or places none now is a finding until it leaves the list; the same of `duplicates`.
-//! `--entities` is the verdict: an entity is GREEN when its holders (its forms) are its owner's
+//! It says each entity's verdict too: an entity is GREEN when its holders (its forms) are its owner's
 //! types and no others and its owner is placed once at most in every form (in the tree, where the
-//! table lists no form), and the run exits 1 while one is RED
-//! or `duplicates` lists a group. A duplicate is a group of types of one name in two crates or
+//! table lists no form). A RED one is a state the register lists and a step is to move, so it is
+//! said and fails no run: what fails one is a holder or a group the register does not list. A
+//! duplicate is a group of types of one name in two crates or
 //! more, or a pair of types of two crates whose fields hold at least two of the same types of the
 //! workspace, half or more of all either holds (a type more than fifty types hold is the
 //! workspace's vocabulary, not counted), of which one holds an entity's state: a name or a set of
@@ -120,11 +121,11 @@ use wz_corpus::type_graph::{
 };
 use wz_corpus::Corpus;
 
-use crate::gate::{
-    prog, standard_main, Arg, Cli, Context, Found, Gate, Moved, Origin, Reads, Report,
-};
+use crate::gate::{Context, Found, Gate, Moved, Origin, Reads, Report};
 
 /// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+/// Its designs are those the register quotes; one it comes to quote is added here, or the run
+/// fails.
 pub const READS: Reads = Reads {
     graph: true,
     paths: &[
@@ -132,7 +133,9 @@ pub const READS: Reads = Reads {
         "deploy/crate_layers.toml",
         "deploy/fact_owners.json",
         "deploy/image_forms.toml",
-        "docs",
+        "docs/c-abi-architecture.md",
+        "docs/c-abi-engine-and-memory.md",
+        "docs/c-abi-migration",
     ],
     env: &[],
     outside: &[],
@@ -150,7 +153,7 @@ pub const SELFTEST_READS: Reads = Reads {
 pub const REGISTER: &str = "deploy/fact_owners.json";
 
 /// How many holders may wait in `repay`. Lowered in the commit that moves one; never raised.
-const REPAY_CEILING: usize = 147;
+const REPAY_CEILING: usize = 146;
 
 /// The prefixes of the crates the register must place, above L3 or outside it.
 const HELD_PREFIXES: &[&str] = &["wz-capi-", "wz-runtime-"];
@@ -310,6 +313,8 @@ pub struct Graded {
     pub owned: usize,
     pub waiting: usize,
     pub crates: usize,
+    /// What the entity stage found; none of a grade that reads less than the whole tree.
+    pub entities: Option<Entities>,
 }
 
 fn text_of<'v>(value: &'v Value, key: &str, at: &str) -> Result<&'v str, String> {
@@ -867,13 +872,14 @@ fn holders(
         .iter()
         .filter(|layered| scope.reads_crate(&layered.krate))
         .collect();
-    // Every shape below is read off a parse; made over the workers here, each is there when asked.
+    // Every shape and module declaration below is read off a parse; made over the workers here,
+    // each is there when asked, and the entity stage parses none of them again.
     let sources: Vec<_> = layers
         .iter()
         .flat_map(|layered| corpus.rust_sources(&src_of(&layered.krate)))
         .filter(|file| scope.reads_file(file.path()))
         .collect();
-    corpus.par_map(&sources, |file| file.shapes().is_ok());
+    corpus.par_map(&sources, |file| file.read_items().is_ok());
     let mut out = Vec::new();
     for layered in layers {
         let src = src_of(&layered.krate);
@@ -1109,15 +1115,20 @@ fn grade_in(corpus: &Corpus, ceiling: usize, scope: Scope) -> Result<Graded, Str
     }
     // The entity stage reads every crate of an image, so a screen of moved files or crates
     // leaves it to the whole grade.
-    if matches!(scope, Scope::Whole) {
-        findings.extend(grade_entities(corpus, &register)?.findings);
-    }
+    let entities = if matches!(scope, Scope::Whole) {
+        let mut entities = grade_entities(corpus, &register)?;
+        findings.append(&mut entities.findings);
+        Some(entities)
+    } else {
+        None
+    };
     Ok(Graded {
         findings,
         owned,
         waiting,
         crates: register.layers.len(),
         holders,
+        entities,
     })
 }
 
@@ -1824,23 +1835,6 @@ fn entity_list(corpus: &Corpus) -> Report {
     report
 }
 
-/// The command line: the standard one and `--entities`.
-const CLI: Cli = Cli {
-    description: None,
-    args: &[
-        Arg::flag(&["--check"], "check"),
-        Arg::flag(&["--selftest"], "selftest"),
-        Arg::optional(&["--list"], "list", Some("")).metavar("LIMIT"),
-        Arg::flag(&["--entities"], "entities"),
-    ],
-    groups: &[],
-    epilog: None,
-    add_help: true,
-    raw_description: false,
-};
-
-/// The forms of one entity told by the places each links: `[A] in f, g; [A ; B] in h; none in
-/// 3 forms`.
 /// The places of one build as the census counts them: each group of `placement_groups`, but a
 /// group of tables each of which lies in another place, or in a type of the owner no place keeps
 /// (`TypeGraph::nesting`), is told inside that place, with the way down, and is no place of its
@@ -1913,39 +1907,11 @@ fn place_name(graph: &TypeGraph, place: &Placement) -> String {
     }
 }
 
-fn by_form(forms: &[(String, Vec<String>)]) -> String {
-    let mut by_places: BTreeMap<&[String], Vec<&str>> = BTreeMap::new();
-    for (form, places) in forms {
-        by_places
-            .entry(places.as_slice())
-            .or_default()
-            .push(form.as_str());
-    }
-    let mut parts: Vec<String> = by_places
-        .iter()
-        .filter(|(places, _)| !places.is_empty())
-        .map(|(places, forms)| format!("[{}] in {}", places.join(" ; "), forms.join(", ")))
-        .collect();
-    if let Some(none) = by_places.get(&[][..]) {
-        parts.push(format!("none in {} form(s)", none.len()));
-    }
-    parts.join("; ")
-}
-
-/// The verdict of every entity and of every state kept twice, exit 1 while one is red.
-fn entity_report(corpus: &Corpus) -> Report {
-    let mut ignored = Vec::new();
-    let graded = read_register(corpus, Scope::Whole, &mut ignored)
-        .and_then(|register| grade_entities(corpus, &register));
-    let graded = match graded {
-        Ok(graded) => graded,
-        Err(e) => {
-            return Report::refused(format!("fact-owner entities: FAIL -- cannot grade: {e}"))
-        }
-    };
+/// The verdict of every entity, a line each after the count of them; `--list entities` names the
+/// holders, the places of each form and the types of each group.
+fn entity_lines(graded: &Entities) -> Vec<String> {
     let red = graded.verdicts.iter().filter(|v| !v.green()).count();
-    let mut report = Report::default();
-    report.out(format!(
+    let mut lines = vec![format!(
         "fact-owner entities: {} -- {} of {} entities kept in one place, their owner's; {} \
          group(s) of types that keep one state twice",
         if red + graded.duplicates.len() == 0 {
@@ -1956,7 +1922,7 @@ fn entity_report(corpus: &Corpus) -> Report {
         graded.verdicts.len() - red,
         graded.verdicts.len(),
         graded.duplicates.len()
-    ));
+    )];
     for verdict in &graded.verdicts {
         let owner: Vec<String> = verdict
             .owner
@@ -1969,7 +1935,7 @@ fn entity_report(corpus: &Corpus) -> Report {
                 }
             })
             .collect();
-        report.out(format!(
+        lines.push(format!(
             "  {}: {} -- {} {}(s); {}; owner {}; lane {} ({}); pico {}{}",
             verdict.id,
             if verdict.green() { "GREEN" } else { "RED" },
@@ -2004,23 +1970,8 @@ fn entity_report(corpus: &Corpus) -> Report {
                 format!("; seeds gone: {}", verdict.gone.join(", "))
             }
         ));
-        if verdict.kind == EntityKind::Record && !verdict.forms.is_empty() {
-            report.out(format!("    by form: {}", by_form(&verdict.forms)));
-        }
-        for (key, (why, place)) in &verdict.holders {
-            report.out(format!("    {key}  {place}  ({why})"));
-        }
     }
-    for (kind, types) in &graded.duplicates {
-        report.out(format!("  twice by {kind}: {}", types.join(", ")));
-    }
-    for finding in &graded.findings {
-        report.out(format!("  register: {finding}"));
-    }
-    if red + graded.duplicates.len() > 0 {
-        report.code = 1;
-    }
-    report
+    lines
 }
 
 /// The gate, as the registry finds it.
@@ -2127,6 +2078,40 @@ fn standings(corpus: &Corpus, graded: &Graded) -> (BTreeSet<String>, BTreeSet<St
     (owned, waiting)
 }
 
+/// The check of the whole tree: the holders of rows against the register, exit 1 on a finding, and
+/// the verdict of every entity.
+fn checked(corpus: &Corpus, ceiling: usize) -> Report {
+    let graded = match grade(corpus, ceiling) {
+        Ok(graded) => graded,
+        Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot grade: {e}")),
+    };
+    let entities = graded.entities.iter().flat_map(entity_lines);
+    if !graded.findings.is_empty() {
+        let mut report = Report::refused("fact-owner: FAIL");
+        for line in &graded.findings {
+            report.err(format!("  - {line}"));
+        }
+        for line in entities {
+            report.out(line);
+        }
+        return report;
+    }
+    let (owned, _) = standings(corpus, &graded);
+    let mut report = Report::default();
+    report.out(format!(
+        "fact-owner: OK -- {} holder(s) of rows in {} crate(s) above L3: {} in the layer that \
+             owns their fact, {} waiting to move to it (ceiling {ceiling})",
+        graded.holders.len(),
+        graded.crates,
+        graded.owned,
+        graded.waiting
+    ));
+    for line in per_crate(&graded, &owned).into_iter().chain(entities) {
+        report.out(line);
+    }
+    report
+}
+
 impl Gate for FactOwnerGate {
     fn origin(&self) -> Origin {
         Origin::Retired("wz-verify fact_owner_gate")
@@ -2148,55 +2133,11 @@ impl Gate for FactOwnerGate {
         Some(SELFTEST_READS)
     }
 
-    fn cli(&self) -> Cli {
-        CLI
-    }
-
-    /// `--entities` prints every entity's verdict (exit 1 while one is red); the rest is the
-    /// standard command line.
-    fn main(&self, cx: &Context, argv: &[String]) -> Report {
-        if !argv.iter().any(|arg| arg == "--entities") {
-            return standard_main(self, cx, argv);
-        }
-        if let Err(stop) = CLI.parse(prog(self), argv) {
-            return stop.into();
-        }
-        match cx.corpus() {
-            Ok(corpus) => entity_report(corpus),
-            Err(e) => Report::refused(format!("fact-owner entities: FAIL -- cannot grade: {e}")),
-        }
-    }
-
     fn check(&self, cx: &Context) -> Report {
-        let corpus = match cx.corpus() {
-            Ok(corpus) => corpus,
-            Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot grade: {e}")),
-        };
-        let graded = match grade(corpus, REPAY_CEILING) {
-            Ok(graded) => graded,
-            Err(e) => return Report::refused(format!("fact-owner: FAIL -- cannot grade: {e}")),
-        };
-        if !graded.findings.is_empty() {
-            let mut report = Report::refused("fact-owner: FAIL");
-            for line in &graded.findings {
-                report.err(format!("  - {line}"));
-            }
-            return report;
+        match cx.corpus() {
+            Ok(corpus) => checked(corpus, REPAY_CEILING),
+            Err(e) => Report::refused(format!("fact-owner: FAIL -- cannot grade: {e}")),
         }
-        let (owned, _) = standings(corpus, &graded);
-        let mut report = Report::default();
-        report.out(format!(
-            "fact-owner: OK -- {} holder(s) of rows in {} crate(s) above L3: {} in the layer that \
-             owns their fact, {} waiting to move to it (ceiling {REPAY_CEILING})",
-            graded.holders.len(),
-            graded.crates,
-            graded.owned,
-            graded.waiting
-        ));
-        for line in per_crate(&graded, &owned) {
-            report.out(line);
-        }
-        report
     }
 
     fn selftest(&self, _cx: &Context) -> Report {
@@ -2771,14 +2712,14 @@ fn selftest_failures() -> Vec<String> {
     if grade(&Corpus::in_memory(files), 1).is_ok() {
         failures.push("a tree without its register is graded".to_string());
     }
-    let verdict = entity_report(&Corpus::in_memory(fixture()));
-    if verdict.code != 1
-        || !verdict.stdout.contains("  link: RED -- 4 holder(s)")
-        || !verdict.stdout.contains("  key: GREEN -- 2 holder(s)")
+    let said = grade(&Corpus::in_memory(fixture()), 1)
+        .map(|graded| graded.entities.iter().flat_map(entity_lines).collect())
+        .unwrap_or_else(|e| vec![e])
+        .join("\n");
+    if !said.contains("  link: RED -- 4 holder(s)") || !said.contains("  key: GREEN -- 2 holder(s)")
     {
         failures.push(format!(
-            "the fixture's link is not red with four holders and its key green with two: {}",
-            verdict.stdout
+            "the fixture's link is not red with four holders and its key green with two: {said}"
         ));
     }
     failures
@@ -2822,6 +2763,42 @@ mod tests {
         );
         assert_eq!((graded.owned, graded.waiting, graded.crates), (2, 1, 2));
         assert_eq!(graded.holders[1].line, 2);
+    }
+
+    /// What the check says of the entities of `corpus`.
+    fn said(corpus: &Corpus) -> String {
+        let mut ignored = Vec::new();
+        let register =
+            read_register(corpus, Scope::Whole, &mut ignored).expect("the register reads");
+        let graded = grade_entities(corpus, &register).expect("the tree grades");
+        entity_lines(&graded).join("\n") + "\n"
+    }
+
+    #[test]
+    fn fact_owner_gate_says_a_red_entity_and_fails_on_a_finding_alone() {
+        let report = checked(&Corpus::in_memory(fixture()), 1);
+        // Red when an entity the register lists as kept twice fails the check, or goes unsaid.
+        assert_eq!(report.code, 0, "{}{}", report.stdout, report.stderr);
+        assert!(
+            report.stdout.contains("  link: RED -- 4 holder(s)"),
+            "{}",
+            report.stdout
+        );
+        // A holder the register does not list is a finding, and the entities are said beside it.
+        let mut files = fixture();
+        edit(&mut files, REGISTER, "\"wz-capi-demo::link::Face\", ", "");
+        let report = checked(&Corpus::in_memory(files), 1);
+        assert_eq!(report.code, 1, "{}", report.stdout);
+        assert!(
+            report.stderr.contains("wz-capi-demo::link::Face"),
+            "{}",
+            report.stderr
+        );
+        assert!(
+            report.stdout.contains("  link: RED -- 4 holder(s)"),
+            "{}",
+            report.stdout
+        );
     }
 
     #[test]
@@ -2947,26 +2924,17 @@ mod tests {
             ]
         );
         assert!(graded.duplicates.is_empty());
-        let report = entity_report(&corpus);
-        assert_eq!(report.code, 1, "{}", report.stdout);
+        let lines = said(&corpus);
+        assert!(lines.contains("  link: RED -- 4 holder(s)"), "{}", lines);
         assert!(
-            report.stdout.contains("  link: RED -- 4 holder(s)"),
+            lines.contains("  key: GREEN -- 2 holder(s); placed nowhere;"),
             "{}",
-            report.stdout
+            lines
         );
         assert!(
-            report
-                .stdout
-                .contains("  key: GREEN -- 2 holder(s); placed nowhere;"),
+            lines.contains("  value: GREEN -- 1 form(s); a value;"),
             "{}",
-            report.stdout
-        );
-        assert!(
-            report
-                .stdout
-                .contains("  value: GREEN -- 1 form(s); a value;"),
-            "{}",
-            report.stdout
+            lines
         );
 
         let mut files = fixture();
@@ -2978,14 +2946,11 @@ mod tests {
         );
         edit(&mut files, REGISTER, "\"wz-capi-demo::link::Face\", ", "");
         let corpus = Corpus::in_memory(files);
-        let report = entity_report(&corpus);
-        assert_eq!(report.code, 0, "{}", report.stdout);
+        let lines = said(&corpus);
         assert!(
-            report
-                .stdout
-                .starts_with("fact-owner entities: GREEN -- 3 of 3"),
+            lines.starts_with("fact-owner entities: GREEN -- 3 of 3"),
             "{}",
-            report.stdout
+            lines
         );
         let listed = entity_list(&corpus).stdout;
         assert!(
@@ -3013,20 +2978,18 @@ mod tests {
         assert_eq!(graded.findings, Vec::<String>::new());
         assert_eq!(graded.verdicts[0].gone, ["wz-core-demo::link::Folded"]);
         assert_eq!(graded.verdicts[0].holders.len(), 4);
-        let report = entity_report(&corpus);
+        let lines = said(&corpus);
         assert!(
-            report
-                .stdout
-                .contains("; seeds gone: wz-core-demo::link::Folded\n"),
+            lines.contains("; seeds gone: wz-core-demo::link::Folded\n"),
             "{}",
-            report.stdout
+            lines
         );
         assert!(
             entity_list(&corpus)
                 .stdout
                 .contains("gone\tlink\twz-core-demo::link::Folded"),
             "{}",
-            report.stdout
+            lines
         );
     }
 
@@ -3068,14 +3031,14 @@ mod tests {
             ]
         );
         assert!(!link.green());
-        let report = entity_report(&corpus);
+        let lines = said(&corpus);
         assert!(
-            report.stdout.contains(
+            lines.contains(
                 "  link: RED -- 3 holder(s); placed at wz-capi-demo::engine::Home.peers, \
                  wz-capi-demo::engine::Spare.peers;"
             ),
             "{}",
-            report.stdout
+            lines
         );
     }
 
@@ -3106,20 +3069,12 @@ mod tests {
             ("bare".to_string(), Vec::new()),
         ]);
         assert!(apart.green());
-        assert_eq!(
-            by_form(&apart.forms),
-            "[a::A.rows] in coop; [a::B.rows] in tok; none in 1 form(s)"
-        );
         // One form that links both keeps the state twice.
         let together = verdict(vec![
             ("coop".to_string(), names(&["a::A.rows"])),
             ("both".to_string(), names(&["a::A.rows", "a::B.rows"])),
         ]);
         assert!(!together.green());
-        assert_eq!(
-            by_form(&together.forms),
-            "[a::A.rows] in coop; [a::A.rows ; a::B.rows] in both"
-        );
         // A table that lists no form leaves the tree as the one build.
         assert!(!verdict(Vec::new()).green());
     }
@@ -3307,14 +3262,14 @@ mod tests {
         let link = &graded.verdicts[0];
         assert_eq!(link.placements, ["wz-capi-demo::engine::Home.peers"]);
         assert_eq!(link.groups.len(), 1);
-        let report = entity_report(&corpus);
+        let lines = said(&corpus);
         assert!(
-            report.stdout.contains(
+            lines.contains(
                 "placed at wz-capi-demo::engine::Home.peers (one place: \
                  wz-capi-demo::engine::Home.peers under exclusive cfgs);"
             ),
             "{}",
-            report.stdout
+            lines
         );
         assert!(
             entity_list(&corpus).stdout.contains(
@@ -3322,11 +3277,11 @@ mod tests {
                  wz-capi-demo::engine::Home.peers under exclusive cfgs"
             ),
             "{}",
-            report.stdout
+            lines
         );
     }
 
-    /// What the entity stage finds in this repository, as `--list entities` and `--entities` print
+    /// What the entity stage finds in this repository, as `--list entities` and the check print
     /// it, for a run that cannot start the binary: the census the register's entities and
     /// duplicates are written from.
     #[test]
@@ -3335,8 +3290,7 @@ mod tests {
         let cx = Context::new(crate::gate::this_repository());
         let corpus = cx.corpus().expect("the repository reads");
         println!("{}", entity_list(corpus).stdout);
-        let report = entity_report(corpus);
-        println!("{}{}", report.stdout, report.stderr);
+        println!("{}", said(corpus));
     }
 
     #[test]
