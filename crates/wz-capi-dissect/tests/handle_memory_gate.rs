@@ -714,8 +714,9 @@ fn hold(messages: usize, ceiling: usize) -> Held {
     }
 }
 
-/// A ceiling four messages fill, so a run of a few is a run past it.
-const CEILING: usize = 8 * 1024 * 1024;
+/// A ceiling six messages fill: the `HEAD_MESSAGES` pushed before the first read fit it, and a
+/// run of a few more is a run past it.
+const CEILING: usize = 12 * 1024 * 1024;
 /// The byte ceiling of the live tap's preset (`DissectionLimits::for_live_tap`).
 const LIVE_TAP_BYTES: usize = 80 * 1024 * 1024;
 
@@ -727,8 +728,8 @@ const LARGE_BESIDE: isize = 2 * LARGE as isize + LARGE as isize / 2;
 /// reader asks as it grows, and says so itself.
 #[test]
 fn a_live_handle_over_large_messages_holds_its_ceiling() {
-    let (small, large) = (hold(8, CEILING), hold(16, CEILING));
-    for (messages, held) in [(8, &small), (16, &large)] {
+    let (small, large) = (hold(10, CEILING), hold(20, CEILING));
+    for (messages, held) in [(10, &small), (20, &large)] {
         assert_eq!(held.values, messages, "every message was read whole, once");
         assert!(held.records > messages, "{} records", held.records);
         assert!(
