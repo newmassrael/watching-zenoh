@@ -365,12 +365,12 @@ impl World {
         Self::of(peers_and_room, limits, policy, owner_waits, moves, READ_MS)
     }
 
-    /// Two peers beside a session whose reads the config bounds at `idle_wait_ms`.
-    fn reading_for(idle_wait_ms: u32) -> Self {
+    /// Two peers beside a session under `policy` whose reads the config bounds at `idle_wait_ms`.
+    fn reading_for(idle_wait_ms: u32, policy: SessionPolicy) -> Self {
         Self::of(
             [2; 2],
             client_config().limits,
-            SessionPolicy::defaults(),
+            policy,
             true,
             || None,
             idle_wait_ms,
@@ -911,7 +911,7 @@ fn read_ends(session: &Driven, reads: usize) -> [usize; 3] {
 #[test]
 fn a_read_of_a_session_that_waits_for_nothing_ends_as_a_step_does() {
     const READS: usize = 50;
-    let world = World::reading_for(0);
+    let world = World::reading_for(0, SessionPolicy::defaults());
     let heard = world.subscribed();
     let _ = world.subject.step();
     assert_eq!(read_ends(&world.subject, READS), [READS, 0, 0], "quiet");
@@ -946,7 +946,7 @@ fn a_read_of_a_session_that_waits_for_nothing_ends_as_a_step_does() {
 #[test]
 fn a_read_of_a_session_that_waits_makes_its_wait_though_a_step_found_nothing() {
     const READS: usize = 5;
-    let world = World::reading_for(READ_MS);
+    let world = World::reading_for(READ_MS, SessionPolicy::defaults());
     let heard = world.subscribed();
     let _ = world.subject.step();
     assert_eq!(
@@ -970,9 +970,10 @@ fn a_read_of_a_session_that_waits_makes_its_wait_though_a_step_found_nothing() {
 /// sample to no callback inside another; the next step hands it out. The CONTROL is that next step.
 /// Turned red by a door that turns a marked row whose reader is a callback (`Session::read_seated`
 /// asked nothing), or that looks where nothing is there.
+#[cfg(feature = "local-subscriber")]
 #[test]
 fn a_step_inside_the_callback_of_the_sessions_own_put_reads_nothing() {
-    let world = World::reading_for(0);
+    let world = World::reading_for(0, super::delivering_locally(&client_config()));
     let heard = world.subscribed();
     let answers: Arc<Mutex<Vec<_>>> = Arc::default();
     let (told, session) = (
