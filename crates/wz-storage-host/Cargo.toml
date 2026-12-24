@@ -113,11 +113,11 @@ wz-admin = { path = "../wz-admin", optional = true, default-features = false, fe
 wz-codegen-build = { path = "../wz-codegen-build" }
 
 [dev-dependencies]
-# The sessions a test opens run on the cooperative engine and listen on the loopback.
-zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp"] }
+# The sessions a test opens run on the cooperative engine, in the API's simulated world.
+zenoh = { path = "../wz-zenoh", default-features = false, features = ["engine-coop", "transport_tcp", "test-support"] }
 # The directory a filesystem volume's test roots it in.
 tempfile = "3"
-# The port picker every test of the workspace takes its loopback numbers from.
+# The seeds a world of the tests runs under.
 wz-host-test-support = { path = "../wz-host-test-support" }
 
 [lints]

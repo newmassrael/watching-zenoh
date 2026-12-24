@@ -359,6 +359,7 @@ mod models {
     #[test]
     fn a_panic_of_a_std_threads_body_outside_a_run_is_kept_for_its_join() {
         let thread = std_thread::spawn(&TAKER, || {
+            let _expected = wz_test_panics::expected();
             panic!("the body's own panic");
         })
         .expect("a thread of the host");

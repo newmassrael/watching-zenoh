@@ -4039,6 +4039,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             .stepped(|pump| pump.take_input_now(peer, now_ms, most, sink))
     }
 
+    fn let_go(&mut self) {
+        // SAFETY: as `LinkRx::lent`'s.
+        unsafe { self.rx.link() }.link().let_go_lent();
+    }
+
     fn serve<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         // SAFETY: as `LinkRx::lent`'s: walked only while the pump is written.
         unsafe { LinkRx::link_mut(&mut self.rx.held) }
@@ -14263,7 +14268,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if grouped {
             self.takes.group_looks.fetch_add(1, Ordering::Relaxed);
         }
-        #[cfg(all(test, feature = "std", wz_face_places))]
+        #[cfg(all(test, feature = "std", any(wz_face_places, wz_dial_alone)))]
         if face.words.end.over() {
             self.takes.before_ended_look();
         }
@@ -19485,7 +19490,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         test,
         feature = "std",
         feature = "group",
-        feature = "app-transport",
         feature = "multicast-send-hold"
     ))]
     pub(crate) fn group_row_due_us(&self) -> Option<u64> {

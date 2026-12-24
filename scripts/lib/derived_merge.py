@@ -44,22 +44,30 @@ The merge has two stages.
 Stage 2 takes its inputs in two steps, as a hermetic build does, so the merge is a function of the
 two commits and never of what the machine that runs it downloaded before:
 
-* the fetch: every copy of the lock the merge's commits hold (ours, theirs and each merge base's)
-  is vendored in its own commit's tree, where its manifests are the ones it locks
-  (`cargo vendor --locked`, from the download cache when that holds them, else from the registry
-  and git remotes). It takes exactly the packages those locks name, each checked against the
-  checksum its lock holds, into one directory of the merge's own;
+* the crates: exactly the packages the copies of the lock name that the merge's commits hold (ours,
+  theirs and each merge base's), in one directory of the merge's own (`fetch`). Of a crate cargo
+  resolves by its manifest alone, so a crate of crates.io is there as its manifest and an empty file
+  at each place a target of it has (`crate_shape`), and that is kept by the checksum its lock holds
+  (`CRATES_KEPT`): the .crate is read from the machine's download cache once, its digest held to the
+  checksum, and a crate that cache lacks is downloaded there first (`cargo fetch` of the copies). A
+  lock that names a package of another source, a git remote, is vendored whole
+  (`cargo vendor --locked`);
 * the resolution: `cargo metadata --offline` with a download cache of its own, empty, and each
   source the locks use replaced by that directory, so the crates the locks pin are the only ones
   it can take.
 
+Neither reads more of a tree than its manifests, so of a tree only what `LOCK_READS` names is
+written out, and each Rust source as an empty file: cargo finds a package's targets by the names.
+Writing four whole trees and unpacking every crate took 10 to 33 s for each merge of a lock, where the
+resolution takes under one, and a landing makes such a merge for each item that moves a lock.
+
 The resolution never reaches the network; the fetch takes only what a committed lock pins by
 checksum. A merged workspace that needs a crate no copy of the lock pins (a manifest asks for a
 version none holds) is the one conflict left to a person, and is refused with the crate named,
-`offline resolution needs <crate>, which no lock of the merge pins`. A fetch that cannot run is
-refused as that, `fetch failed: <crate>` (a registry or remote that did not give the crate), or
-`fetch failed: the <side> copy of <lock> is not the lock of its own manifests` (a side committed
-a lock its manifests move, so it pins nothing to fetch by), each with cargo's own lines.
+`offline resolution needs <crate>, which no lock of the merge pins`. A fetch that did not give a
+crate is refused as that, `fetch failed: <crate>`, with cargo's own lines. A side whose lock its own
+manifests move merges by what it pins; where the copies are vendored it is refused as
+`fetch failed: the <side> copy of <lock> is not the lock of its own manifests`.
 
 ## A generated file
 
@@ -307,6 +315,12 @@ GENERATE_RUN = f"python3 -I {WZ_CONFIG} --write"
 #: covers moves nothing the resolution reads.
 LOCK_READS = ("**/Cargo.toml", "**/Cargo.lock", "**/.cargo/**", "**/rust-toolchain", "**/rust-toolchain.toml",
               ".gitmodules")
+#: The source a lock names for a crate of crates.io.
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+#: The directory of the user's cache that holds, by its checksum, what cargo resolves a crate by.
+CRATES_KEPT = "wz-crate-shapes"
+#: Where cargo looks for a target of a crate that gives it no path.
+_TARGET_PLACE = re.compile(r"src/(?:lib|main)\.rs|build\.rs|src/bin/[^/]+(?:/main)?\.rs")
 #: A registered command that runs this driver, whatever it wraps it in.
 OWN_COMMAND = re.compile(r"derived_merge\.py['\"]?\s+--merge\b")
 #: The size of a conflict marker where git asks for none other (its `conflict-marker-size`).
@@ -848,7 +862,7 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
             if kept:
                 return Outcome(ours, note=f"{path}: our copy, which the landing derives again: {why}")
             return Outcome(None, note=f"{path}: git's text merge, not generated: {why}")
-        with host.materialize(tree) as root:
+        with host.materialize(tree, LOCK_READS if is_lock else None) as root:
             if is_lock:
                 # Fetched first, by the locks the merge's commits hold, and resolved after with no
                 # crate but those: the merge is the trees', whatever this machine downloaded before.
@@ -888,6 +902,51 @@ def _keep(path: pathlib.Path, data: bytes) -> None:
     os.replace(part, path)
 
 
+def _touch(root: pathlib.Path, paths: list[str]) -> None:
+    """An empty file at each of `paths` under `root`."""
+    for directory in sorted({os.path.dirname(path) for path in paths}):
+        (root / directory).mkdir(parents=True, exist_ok=True)
+    for path in paths:
+        (root / path).touch()
+
+
+def crate_shape(names: list[str], manifest: str) -> list[str]:
+    """The files of a crate, of its files' `names`, by which cargo finds the targets of its `manifest`:
+    those at the places a target has with no path of its own, and those the manifest gives as one."""
+    told = set(re.findall(r'(?m)^path = "([^"\\]+)"$', manifest))
+    return sorted(n for n in names if (n in told or _TARGET_PLACE.fullmatch(n))
+                  and not n.startswith("/") and ".." not in n.split("/"))
+
+
+def _keep_crate(at: pathlib.Path, package: Package, data: bytes) -> pathlib.Path | None:
+    """`at`, the shape of the crate whose .crate is `data`, made whole or not at all; None where the
+    archive has no manifest."""
+    top = f"{package.name}-{package.version}/"
+    names: list[str] = []
+    manifest = None
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        for member in tar:
+            name = member.name.removeprefix(top)
+            if member.isfile():
+                names.append(name)
+                if name == "Cargo.toml":
+                    manifest = tar.extractfile(member).read()
+    if manifest is None:
+        return None
+    part = pathlib.Path(tempfile.mkdtemp(prefix=".part-", dir=at.parent))
+    try:
+        (part / "Cargo.toml").write_bytes(manifest)
+        _touch(part, crate_shape(names, manifest.decode("utf-8")))
+        (part / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": package.checksum}),
+                                                   encoding="utf-8")
+        with contextlib.suppress(OSError):
+            # Another merge may have kept it in between: its own is the same.
+            part.rename(at)
+    finally:
+        shutil.rmtree(part, ignore_errors=True)
+    return at if at.is_dir() else None
+
+
 def _held(entry: pathlib.Path | None, key: str, data: bytes) -> dict:
     """A derived file's bytes, kept under `entry` by the digest of `key`, or held in the answer."""
     if entry is None:
@@ -919,7 +978,8 @@ class GitHost:
                                             git's merge of HEAD and the commit, made in a
                                             scratch work tree of links to the checkout
         merge_bases(commit) -> [commit]     the merge bases of HEAD and the commit
-        materialize(tree)                   a context: the tree written out, its root
+        materialize(tree, reads)            a context: the tree written out, its root; with `reads`,
+                                            what those globs name of it (`_write_reads`)
         fetch(root, path, sides) -> Path | None
                                             the crates each side's (name, commit) copy of the lock
                                             pins, fetched into the scratch beside root, and the
@@ -945,8 +1005,9 @@ class GitHost:
         self.missing: list[str] = []
         self.top = pathlib.Path(self._git("rev-parse", "--show-toplevel", cwd=pathlib.Path.cwd()).strip())
 
-    def _git(self, *args: str, cwd: pathlib.Path | None = None, env: dict | None = None) -> str:
-        run = subprocess.run(["git", *args], cwd=self.top if cwd is None else cwd,
+    def _git(self, *args: str, cwd: pathlib.Path | None = None, env: dict | None = None,
+             given: str | None = None) -> str:
+        run = subprocess.run(["git", *args], cwd=self.top if cwd is None else cwd, input=given,
                              env=self.env if env is None else env, capture_output=True, text=True, check=False)
         if run.returncode != 0:
             said = [line for line in run.stderr.splitlines() if line.strip()]
@@ -1085,13 +1146,13 @@ class GitHost:
         return run.stdout.split()
 
     @contextlib.contextmanager
-    def materialize(self, tree: str) -> Iterator[pathlib.Path]:
+    def materialize(self, tree: str, reads: tuple[str, ...] | None = None) -> Iterator[pathlib.Path]:
         """The root the tree is written out at, written when a method first reads it (_ready), so
         a path whose derivation is kept writes out nothing."""
         made = scratch_dir("tree")
         roots = self.__dict__.setdefault("_roots", {})
         root = made / "tree"
-        roots[root] = [tree, False]
+        roots[root] = [tree, False, reads]
         try:
             yield root
         finally:
@@ -1101,20 +1162,27 @@ class GitHost:
     def _ready(self, root: pathlib.Path) -> None:
         held = self.__dict__.get("_roots", {}).get(root)
         if held is not None and not held[1]:
-            self.missing = self._write_tree(held[0], root)
+            self.missing = self._write_tree(held[0], root, held[2])
             held[1] = True
 
-    def _write_tree(self, tree: str, root: pathlib.Path) -> list[str]:
+    def _write_tree(self, tree: str, root: pathlib.Path, reads: tuple[str, ...] | None = None) -> list[str]:
         """The tree written out at root, each submodule as _submodule gives it; the submodules it
-        could not give."""
+        could not give. With `reads`, only the files those globs name, and each other Rust source as an
+        empty file, by which cargo finds a package's targets."""
         env = {**self.env, "GIT_INDEX_FILE": str(root.parent / f"index-{root.name}")}
+        entries = [entry.split("\t", 1) for entry in self._git("ls-tree", "-r", "-z", tree).split("\0") if entry]
         self._git("read-tree", tree, env=env)
-        self._git("checkout-index", "--all", f"--prefix={root}/", env=env)
+        if reads is None:
+            self._git("checkout-index", "--all", f"--prefix={root}/", env=env)
+        else:
+            read = re.compile("|".join(f"(?:{glob_regex(glob).pattern})" for glob in reads))
+            files = [path for meta, path in entries if not meta.startswith("160000")]
+            taken = {path for path in files if read.fullmatch(path)}
+            self._git("checkout-index", "-z", "--stdin", f"--prefix={root}/", env=env,
+                      given="".join(f"{path}\0" for path in sorted(taken)))
+            _touch(root, [path for path in files if path.endswith(".rs") and path not in taken])
         missing: list[str] = []
-        for entry in self._git("ls-tree", "-r", "-z", tree).split("\0"):
-            if not entry:
-                continue
-            meta, sub_path = entry.split("\t", 1)
+        for meta, sub_path in entries:
             mode, _kind, oid = meta.split()
             if mode == "160000" and not self._submodule(root, sub_path, oid):
                 missing.append(sub_path)
@@ -1147,34 +1215,123 @@ class GitHost:
         return True
 
     def fetch(self, root: pathlib.Path, path: str, sides: list) -> pathlib.Path | None:
-        """The crates the sides' copies of the lock pin, each copy in its own commit's tree, where
-        its manifests are the ones it locks: `cargo vendor --locked` takes exactly the packages a
-        lock names, each checked against the checksum the lock holds, into one directory beside
-        root. From this machine's download cache first, with no network; from the registries and
-        git remotes when the cache lacks one. Returns the configuration that has cargo take the
-        locks' sources from that directory, or None where no copy pins a crate of any source."""
-        scratch = root.parent
-        workspace = pathlib.PurePosixPath(path).parent.as_posix()
-        pinned = scratch / "pinned"
-        places: list[tuple[str, str]] = [(str(pinned), "<pinned crates>")]
-        manifests: list[pathlib.Path] = []
-        missing: list[str] = []
-        seen: set[str] = set()
-        for number, (side, commit) in enumerate(sides):
+        """The crates the sides' copies of the lock pin, in one directory beside root, and the
+        configuration that has cargo take the locks' sources from there; None where no copy pins a
+        crate of any source. The module's docstring says how each source's are had."""
+        blobs: dict[str, tuple[str, str]] = {}
+        for side, commit in sides:
             blob = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{commit}:{path}"], cwd=self.top,
                                   env=self.env, capture_output=True, text=True, check=False).stdout.strip()
             # A side with no copy (a lock both sides added) pins nothing; a copy another side holds
             # too pins what that side's does.
-            if not blob or blob in seen:
-                continue
-            seen.add(blob)
-            tree = scratch / f"side-{number}"
-            missing += [f"{side}: {sub}" for sub in self._write_tree(f"{commit}^{{tree}}", tree)]
+            if blob:
+                blobs.setdefault(blob, (side, commit))
+        pins: dict[Key, Package] = {}
+        for blob in blobs:
+            try:
+                held = parse_lock(self._git("cat-file", "blob", blob))
+            except Malformed as err:
+                raise Refused(f"the {blobs[blob][0]} copy is no lock this merge reads: {err}") from None
+            pins.update((key, package) for key, package in held.packages.items() if package.source is not None)
+        if not pins:
+            return None
+        if any(p.source != CRATES_IO or p.checksum is None for p in pins.values()):
+            return self._vendored(root, path, list(blobs.values()))
+        crates = list(pins.values())
+        kept = self._crates_kept(root.parent)
+        shapes = self._shapes(kept, crates)
+        lacking = [p for p in crates if p.key not in shapes]
+        said = ""
+        if lacking:
+            # A copy cargo cannot fetch by is no matter where the others' downloads give its crates.
+            said = self._download(root, path, list(blobs.values()))
+            shapes.update(self._shapes(kept, lacking))
+            lacking = [p for p in lacking if p.key not in shapes]
+        if lacking:
+            workspace = pathlib.PurePosixPath(path).parent.as_posix()
+            named = ", ".join(f"{p.name} v{p.version}" for p in lacking)
+            raise Refused(f"fetch failed: {named} (cargo fetch of the merge's copies of {workspace}/{LOCK}): "
+                          f"{said or 'cargo said nothing, and its download cache holds no such crate'}")
+        pinned = root.parent / "pinned"
+        pinned.mkdir()
+        for package in crates:
+            (pinned / f"{package.name}-{package.version}").symlink_to(shapes[package.key], target_is_directory=True)
+        config = root.parent / "pinned.toml"
+        config.write_text(f'[source.crates-io]\nreplace-with = "pinned"\n\n[source.pinned]\n'
+                          f"directory = {json.dumps(str(pinned))}\n", encoding="utf-8")
+        return config
+
+    def _home(self) -> str:
+        return self.env.get("HOME") or os.path.expanduser("~")
+
+    def _crates_kept(self, scratch: pathlib.Path) -> pathlib.Path:
+        """Where this user's shapes of crates are kept from one merge to the next; in `scratch`, for this
+        merge alone, where the user's cache takes none."""
+        kept = pathlib.Path(self.env.get("XDG_CACHE_HOME") or pathlib.Path(self._home()) / ".cache") / CRATES_KEPT
+        with contextlib.suppress(OSError):
+            kept.mkdir(parents=True, exist_ok=True)
+        if not os.access(kept, os.W_OK):
+            kept = scratch / CRATES_KEPT
+            kept.mkdir()
+        return kept
+
+    def _shapes(self, kept: pathlib.Path, crates: list) -> dict:
+        """The directory in `kept` of each of `crates` (Key -> path): there already by its checksum, or
+        made of its .crate in cargo's download cache; none for one neither holds."""
+        downloads = pathlib.Path(self.env.get("CARGO_HOME") or pathlib.Path(self._home()) / ".cargo") / "registry/cache"
+
+        def shape(package: Package) -> pathlib.Path | None:
+            at = kept / package.checksum
+            if at.is_dir():
+                return at
+            for registry in sorted(downloads.glob("*")):
+                try:
+                    data = (registry / f"{package.name}-{package.version}.crate").read_bytes()
+                except OSError:
+                    continue
+                if hashlib.sha256(data).hexdigest() == package.checksum:
+                    return _keep_crate(at, package, data)
+            return None
+
+        return {p.key: at for p in crates if (at := shape(p)) is not None}
+
+    def _side_trees(self, root: pathlib.Path, path: str, sides: list) -> tuple[list, list, list]:
+        """The tree of each side's commit written out beside root as far as cargo reads it: the manifests
+        of the lock's workspace there, (path, name) of each tree, and the submodules not here."""
+        workspace = pathlib.PurePosixPath(path).parent.as_posix()
+        manifests: list[pathlib.Path] = []
+        places: list[tuple[str, str]] = []
+        missing: list[str] = []
+        for number, (side, commit) in enumerate(sides):
+            tree = root.parent / f"side-{number}"
+            missing += [f"{side}: {sub}" for sub in self._write_tree(f"{commit}^{{tree}}", tree, LOCK_READS)]
             lay_out_in_place(tree, workspace)
             manifests.append(tree / workspace / "Cargo.toml")
             places.append((str(tree), f"<{side} tree>"))
-        if not manifests:
-            return None
+        return manifests, places, missing
+
+    def _download(self, root: pathlib.Path, path: str, sides: list) -> str:
+        """The crates of each side's copy of the lock downloaded into this machine's cache, and what cargo
+        said of those it did not get, on one line."""
+        manifests, places, _missing = self._side_trees(root, path, sides)
+        said: list[str] = []
+        for manifest in manifests:
+            run = subprocess.run(["cargo", "fetch", "--manifest-path", str(manifest)], cwd=manifest.parent,
+                                 env=self._foreign_env(), capture_output=True, text=True, check=False)
+            if run.returncode != 0:
+                said.append(_cargo_said(run.stderr, tuple(places), self._home()))
+        return " | ".join(said)
+
+    def _vendored(self, root: pathlib.Path, path: str, sides: list) -> pathlib.Path | None:
+        """The crates of the sides' copies of the lock, each copy in its own commit's tree, where its
+        manifests are the ones it locks: `cargo vendor --locked` takes exactly the packages a lock names,
+        each checked against the checksum the lock holds, from this machine's download cache first, with no
+        network, and from the registries and git remotes when the cache lacks one."""
+        scratch = root.parent
+        workspace = pathlib.PurePosixPath(path).parent.as_posix()
+        pinned = scratch / "pinned"
+        manifests, trees, missing = self._side_trees(root, path, sides)
+        places = [(str(pinned), "<pinned crates>"), *trees]
         command = ["vendor", "--locked", "--respect-source-config", "--manifest-path", str(manifests[0])]
         for manifest in manifests[1:]:
             command += ["--sync", str(manifest)]
@@ -1211,7 +1368,7 @@ class GitHost:
         run = subprocess.run(["cargo", "metadata", "--offline", "--format-version", "1", *config,
                               "--manifest-path", str(lock.parent / "Cargo.toml")],
                              cwd=lock.parent, env={**self._foreign_env(), "CARGO_HOME": str(home)},
-                             capture_output=True, text=True, check=False)
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
         if run.returncode != 0:
             places = ((str(root.parent / "pinned"), "<pinned crates>"), (str(root), "<merged tree>"))
             why = cargo_refusal(run.stderr, workspace, places, os.path.expanduser("~"))
@@ -1868,8 +2025,8 @@ class _Host:
         return self._bases
 
     @contextlib.contextmanager
-    def materialize(self, tree: str) -> Iterator[pathlib.Path]:
-        self.asked.append(("materialize", tree))
+    def materialize(self, tree: str, reads: tuple[str, ...] | None = None) -> Iterator[pathlib.Path]:
+        self.asked.append(("materialize", tree, reads))
         yield pathlib.Path("merged")
 
     def fetch(self, root: pathlib.Path, path: str, sides: list) -> pathlib.Path | None:
@@ -1939,12 +2096,12 @@ def _rustfmt_case(expect) -> bool:
     return True
 
 
-def _crate(name: str, version: str) -> bytes:
+def _crate(name: str, version: str, source: str = "") -> bytes:
     """A .crate as a registry serves it: the package gzipped in a tar under `<name>-<version>/`."""
     held = io.BytesIO()
     with tarfile.open(fileobj=held, mode="w:gz") as tar:
         for member, text in (("Cargo.toml", f'[package]\nname = "{name}"\nversion = "{version}"\nedition = "2021"\n'),
-                             ("src/lib.rs", "")):
+                             ("src/lib.rs", source)):
             data = text.encode("utf-8")
             info = tarfile.TarInfo(f"{name}-{version}/{member}")
             info.size = len(data)
@@ -1963,7 +2120,8 @@ def _cargo_case(expect) -> bool:
     with in_scratch("cargo") as top:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "CARGO"))}
         env.update({"GIT_AUTHOR_NAME": "wz", "GIT_AUTHOR_EMAIL": "wz@example.invalid",
-                    "GIT_COMMITTER_NAME": "wz", "GIT_COMMITTER_EMAIL": "wz@example.invalid"})
+                    "GIT_COMMITTER_NAME": "wz", "GIT_COMMITTER_EMAIL": "wz@example.invalid",
+                    "XDG_CACHE_HOME": str(top / "kept")})
 
         def run(cwd: pathlib.Path, *args: str, home: pathlib.Path | None = None) -> str:
             done = subprocess.run(list(args), cwd=cwd, capture_output=True, text=True, check=False,
@@ -2011,13 +2169,13 @@ def _cargo_case(expect) -> bool:
         run(repo, "git", "config", "merge.wz-derived.driver",
             f"{shlex.quote(sys.executable)} {shlex.quote(str(pathlib.Path(__file__).resolve()))} --merge %O %A %B %P")
 
-        def commit(texts: dict, lock: bool = True) -> str:
-            files(repo, texts)
+        def commit(texts: dict, lock: bool = True, at: pathlib.Path = repo) -> str:
+            files(at, texts)
             if lock:
-                run(repo / "ws", "cargo", "generate-lockfile", home=author)
-            run(repo, "git", "add", "-A")
-            run(repo, "git", "commit", "-q", "-m", "fixture")
-            return run(repo, "git", "rev-parse", "HEAD").strip()
+                run(at / "ws", "cargo", "generate-lockfile", home=author)
+            run(at, "git", "add", "-A")
+            run(at, "git", "commit", "-q", "-m", "fixture")
+            return run(at, "git", "rev-parse", "HEAD").strip()
 
         # The workspace patches a crate of the registry with a copy in the tree, as crates/ does.
         ws = '[workspace]\nmembers = [{}]\nresolver = "2"\n\n[patch.crates-io]\nwzfx-p = {{ path = "../patched" }}\n'
@@ -2043,11 +2201,13 @@ def _cargo_case(expect) -> bool:
                                                            f'wzfx-g = {{ git = "{gitdep.as_uri()}" }}\n'),
                 "extra/Cargo.toml": manifest("extra", deps='wzfx-b = "1"\n')})
 
-        def merge(other: str, cache: pathlib.Path) -> tuple[Outcome, str]:
+        def merge(other: str, cache: pathlib.Path, at: pathlib.Path = repo) -> tuple[Outcome, str]:
             host = GitHost.__new__(GitHost)
-            host.env = {**env, "CARGO_HOME": str(cache), f"GITHEAD_{other}": "theirs"}
-            host.top, host.marker_size, host.missing = repo, MARKER_SIZE, []
-            texts = [run(repo, "git", "show", f"{rev}:ws/Cargo.lock") for rev in (base, "HEAD", other)]
+            host.env = {**env, "CARGO_HOME": str(cache), "XDG_CACHE_HOME": str(cache / "kept"),
+                        f"GITHEAD_{other}": "theirs"}
+            host.top, host.marker_size, host.missing = at, MARKER_SIZE, []
+            shared = run(at, "git", "merge-base", "HEAD", other).strip()
+            texts = [run(at, "git", "show", f"{rev}:ws/Cargo.lock") for rev in (shared, "HEAD", other)]
             return merge_path("ws/Cargo.lock", *texts, host), merge_lock_texts(*texts)
 
         cold = home("machine")
@@ -2081,6 +2241,73 @@ def _cargo_case(expect) -> bool:
         # Red if a side whose lock its own manifests move is fetched by what cargo would choose now.
         expect("a side's lock its own manifests do not hold is refused, named",
                (out.refused or "").startswith("fetch failed: the theirs copy of ws/Cargo.lock"), out)
+
+        # Locks of crates.io's crates alone, which are kept by their checksums and vendored by no one.
+        plain = top / "plain"
+        plain.mkdir()
+        run(plain, "git", "init", "-q")
+        run(plain, "git", "config", "merge.wz-derived.driver",
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(pathlib.Path(__file__).resolve()))} --merge %O %A %B %P")
+        two = '[workspace]\nmembers = ["app", "tool"]\nresolver = "2"\n'
+        shared = commit({".gitattributes": "ws/Cargo.lock merge=wz-derived\n", "ws/Cargo.toml": two,
+                         **{f"{at}/Cargo.toml": manifest(at.rsplit("/", 1)[-1]) for at in ("ws/app", "ws/tool", "extra")},
+                         **{f"{at}/src/lib.rs": "" for at in ("ws/app", "ws/tool", "extra")}}, at=plain)
+
+        def their(deps: str, lock: bool = True) -> str:
+            run(plain, "git", "checkout", "-q", shared)
+            return commit({"ws/tool/Cargo.toml": manifest("tool", deps=deps)}, lock, plain)
+
+        adds, reaches = their('wzfx-b = "1"\n'), their('extra = { path = "../../extra" }\n')
+        behind, wants = their('wzfx-a = "1"\n', False), their('wzfx-b = "1"\n', False)
+        run(plain, "git", "checkout", "-q", shared)
+        commit({"ws/app/Cargo.toml": manifest("app", deps='wzfx-a = "1"\n'),
+                "extra/Cargo.toml": manifest("extra", deps='wzfx-b = "1"\n')}, at=plain)
+        warm = home("plain-1")
+        out, stage1 = merge(adds, warm, plain)
+        # Red if a crate this machine has not downloaded is not, or cargo finds no target in its shape.
+        expect("a lock of crates.io's crates resolves on a machine that has downloaded none",
+               out == Outcome(stage1) and 'name = "wzfx-a"' in stage1 and 'name = "wzfx-b"' in stage1, out)
+        shutil.rmtree(warm / "registry")
+        registry.rename(aside / registry.name)
+        out, _ = merge(adds, warm, plain)
+        # Red if a crate's shape is made again for each merge, or a kept one is not looked for first.
+        expect("and again by what was kept, with the downloads and the registry gone", out == Outcome(stage1), out)
+        (aside / registry.name).rename(registry)
+        out, _ = merge(reaches, warm, plain)
+        # Red if the resolution is given a crate the machine keeps that no lock of the merge pins.
+        expect("a crate no lock of the merge pins is refused though its shape is kept",
+               (out.refused or "").startswith("offline resolution needs wzfx-b"), out)
+        # Red if what a side's stale lock gives depends on what the machine holds.
+        for name, other, holds in (("asks for a pinned crate merges", behind, lambda o: (o.text or "").count(' "wzfx-a",\n') == 2),
+                                   ("asks for one no copy pins is refused", wants, lambda o: (o.refused or "").startswith(
+                                       "offline resolution needs wzfx-b"))):
+            got = [merge(other, cache, plain)[0] for cache in (warm, home(f"plain-{other[:7]}"))]
+            expect(f"a side whose lock its manifests move and that {name}, on any machine",
+                   holds(got[0]) and got[0] == got[1], got)
+        (dl / "wzfx-a-1.0.0.crate").rename(aside / "wzfx-a-1.0.0.crate")
+        out, _ = merge(adds, home("plain-3"), plain)
+        expect("a crate of crates.io the registry does not serve is a fetch that failed, named",
+               (out.refused or "").startswith("fetch failed: wzfx-a v1.0.0 (cargo fetch"), out)
+        (aside / "wzfx-a-1.0.0.crate").rename(dl / "wzfx-a-1.0.0.crate")
+        bare = home("plain-4")
+        (bare / "kept").write_text("", encoding="utf-8")
+        out, _ = merge(adds, bare, plain)
+        # Red if a user's cache that takes nothing ends the merge.
+        expect("a lock resolves where nothing can be kept", out == Outcome(stage1), out)
+        # A download cache whose file is not the crate the lock pins.
+        host = GitHost.__new__(GitHost)
+        host.env, kept = {**env, "CARGO_HOME": str(top / "forged")}, top / "forged-kept"
+        kept.mkdir()
+        cached = top / "forged/registry/cache/any/wzfx-a-1.0.0.crate"
+        cached.parent.mkdir(parents=True)
+        cached.write_bytes(_crate("wzfx-a", "1.0.0", "// another\n"))
+        real = (dl / "wzfx-a-1.0.0.crate").read_bytes()
+        pinned = Package("wzfx-a", "1.0.0", CRATES_IO, hashlib.sha256(real).hexdigest(), ())
+        # Red if a crate is taken by its name and version, and not by the checksum the lock holds.
+        expect("a download that is not the crate its lock pins is not taken",
+               host._shapes(kept, [pinned]) == {} and not any(kept.iterdir()))
+        cached.write_bytes(real)
+        expect("CONTROL: the crate it pins is", list(host._shapes(kept, [pinned])) == [pinned.key])
 
         # A pinning repository's workspace, which excludes wz and does not carry it (pinning_layout):
         # its lock resolves only with wz laid out under its root, here a link to the tree's root.
@@ -2319,6 +2546,13 @@ def selftest() -> int:
     else:
         expect("refused: a copy that is no lock", False, "it merged")
 
+    names = ["Cargo.toml", "src/lib.rs", "src/inner.rs", "src/bin/one.rs", "src/bin/two/main.rs", "src/bin/two/x.rs",
+             "build.rs", "lib/other.rs", "tests/it.rs", "../out.rs"]
+    # Red if a target cargo looks for has no file in the crate's shape, or the whole crate is kept.
+    expect("a crate's shape is its targets' files", crate_shape(names, '[lib]\npath = "lib/other.rs"\n[[bin]]\n'
+                                                                       'path = "../out.rs"\n[[bin]]\npath = "gone.rs"\n')
+           == ["build.rs", "lib/other.rs", "src/bin/one.rs", "src/bin/two/main.rs", "src/lib.rs"])
+
     # The driver's stages, on a host of fixtures.
     b_text, o_text, t_text = render_lock(base), render_lock(ours), render_lock(theirs)
     stage1 = merge_lock_texts(b_text, o_text, t_text)
@@ -2329,8 +2563,8 @@ def selftest() -> int:
     # other crates than those.
     sides = [("ours", "HEAD"), ("theirs", "c0ffee"), ("ancestor", "ba5e")]
     expect("a lock is what cargo resolves from stage 1's, from the crates the copies pin", out == Outcome("cargo's lock")
-           and host.asked == [("merged_tree", "c0ffee"), ("materialize", "tree-of-c0ffee"), ("merge_bases", "c0ffee"),
-                              ("fetch", "crates/Cargo.lock", sides),
+           and host.asked == [("merged_tree", "c0ffee"), ("materialize", "tree-of-c0ffee", LOCK_READS),
+                              ("merge_bases", "c0ffee"), ("fetch", "crates/Cargo.lock", sides),
                               ("resolve", "crates/Cargo.lock", stage1, pathlib.Path("pinned.toml"))],
            (out, host.asked))
     host = _Host(bases=("ba5e", "ba5e2"))

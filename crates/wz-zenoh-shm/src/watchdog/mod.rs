@@ -18,3 +18,13 @@
 tested_crate_module!(periodic_task);
 tested_crate_module!(validator);
 tested_crate_module!(confirmator);
+
+/// Let the watchdog of this process give up on no buffer from here on. Between a sender's last hold
+/// of a buffer and the receiver's first nobody confirms it, so what a receiver reads is a matter of how
+/// long the host leaves its thread, which a test whose sessions keep no host's time does not judge.
+#[cfg(feature = "test-support")]
+pub fn stand_still() {
+    // One interval that never ends: the check a validator makes as it starts finds nothing to check.
+    *validator::GLOBAL_VALIDATOR.write() =
+        validator::WatchdogValidator::new(std::time::Duration::MAX);
+}

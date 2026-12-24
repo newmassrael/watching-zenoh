@@ -593,6 +593,8 @@ tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt
 # The numbers the scouting tests give to sockets of their own (a group's port, a TCP listener's):
 # a number the kernel never autoselects, taken without a socket bound for the moment of the pick.
 wz-host-test-support = { path = "../wz-host-test-support" }
+# The shared-memory tests stop the watchdog of the segments, which counts on the host's clock.
+zenoh-shm = { path = "../wz-zenoh-shm", features = ["test-support"] }
 # The simulated world of this crate's own tests, whose generator it is.
 wz-workload = { path = "../wz-workload", default-features = false }
 # Where the example plugin's library is built, which the loader's tests load
@@ -606,6 +608,12 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 # test pumps.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2"
+
+# The tests whose subject is the host itself, the sockets, threads and interfaces a session runs on,
+# as one executable named after the package.
+[[test]]
+name = "zenoh_system"
+path = "tests/system/main.rs"
 
 [lints]
 workspace = true

@@ -49,8 +49,7 @@ use wz_codegen_build::{enter_network, libtest_name, NetworkRun};
 
 const KEYEXPR: &str = "wz/scouting-autoconnect/demo";
 
-/// A group of this file's own, apart from the ones `scouting_open.rs`, `session_roles.rs` and
-/// `scouting_ttl.rs` use: the peer is to meet only the responder the test starts.
+/// A group of this file's own, apart from the ones `scouting_open.rs` and `scouting_ttl.rs` use: the peer is to meet only the responder the test starts.
 fn group(n: u16) -> (Ipv4Addr, u16, String) {
     (
         Ipv4Addr::new(224, 0, 0, 231),
