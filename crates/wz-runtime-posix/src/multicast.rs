@@ -78,8 +78,7 @@ pub enum Loopback {
 
 /// The multicast keys a UDP locator's `#` span carries, and the two link policies, as one value.
 /// `Default` is a locator that states none: no interface pin, no extra groups, the system's hop
-/// limit and loopback, an unpinned link allowed. The traffic class (`#dscp=`) is not here: it marks
-/// the send socket once made (`mark_traffic_class`).
+/// limit and loopback, an unpinned link allowed, what it sends unmarked.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SocketConfig<'a> {
     /// `#iface=<name>`, or an address with `interface-by-address`: the interface the membership
@@ -96,6 +95,11 @@ pub struct SocketConfig<'a> {
     /// Read in a build with `multicast-locator-keys` alone, as zenoh-pico's link reads no such key.
     #[cfg(feature = "multicast-locator-keys")]
     pub bind: Option<SocketAddr>,
+    /// `#dscp=<n>`: the traffic class of what the SENDING socket sends, as written; `None` leaves
+    /// it unmarked. Read in a build with `multicast-locator-keys` alone, as zenoh-pico's link
+    /// reads no such key.
+    #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
+    pub dscp: Option<u32>,
     /// The `multicast-loopback` policy.
     pub loopback: Loopback,
     /// The `multicast-link-requires-iface` policy: a multicast LINK whose locator resolved to no
@@ -1033,6 +1037,11 @@ fn lay_link_told<S: MulticastSocket>(
         named => named,
     };
     let write = sent_from::<S>(&plan, cfg.loopback, hops, port).map_err(MulticastError::Socket)?;
+    // The link sends on this socket alone, so it alone is marked, as upstream's link marks its own.
+    #[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
+    if let Some(dscp) = cfg.dscp {
+        mark_traffic_class(&write.socket, dscp).map_err(MulticastError::Socket)?;
+    }
     #[cfg(feature = "group-destinations")]
     let destinations = match told {
         Told::Destination if S::GIVES_DESTINATION => destinations_of(&plan, cfg.iface.is_some()),
@@ -1281,8 +1290,8 @@ fn sent_from<S: MulticastSocket>(
 
 /// Mark what `socket` sends with the traffic class `dscp` (`#dscp=`), as written. A platform
 /// whose socket of this family has no such option warns and sends unmarked, as upstream does.
-#[cfg(feature = "host-multicast")]
-pub fn mark_traffic_class<S: MulticastSocket>(socket: &S, dscp: u32) -> Result<(), S::Error> {
+#[cfg(all(feature = "host-multicast", feature = "multicast-locator-keys"))]
+fn mark_traffic_class<S: MulticastSocket>(socket: &S, dscp: u32) -> Result<(), S::Error> {
     if !socket.set_traffic_class(dscp)? {
         wz_session_core::diag_warn!(
             "{} DSCP is unsupported on this platform",
@@ -3830,7 +3839,112 @@ mod tests {
         ));
     }
 
+    /// A link that states `#dscp=` marks the socket it sends on with the value as written and
+    /// leaves the one it reads the group on alone, and one that states none marks neither. Turned
+    /// red by a link that marks its joined socket, or that drops the class it was given.
+    #[cfg(feature = "multicast-locator-keys")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have"
+    )]
+    fn a_link_marks_what_it_sends_with_the_class_it_states() {
+        let class = |socket: &PosixUdpSocket| option(socket, libc::IPPROTO_IP, libc::IP_TOS, -1);
+        for (dscp, sent_with) in [(Some(0x28), 0x28), (None, 0)] {
+            let cfg = SocketConfig {
+                iface: Some(LOOPBACK_IFACE),
+                dscp,
+                ..SocketConfig::default()
+            };
+            let link = lay_link::<PosixUdpSocket>(IpAddr::V4(GROUP), 0, &cfg)
+                .expect("a link on the loopback");
+            assert_eq!(
+                (class(&link.write), class(&link.read)),
+                (sent_with, 0),
+                "{dscp:?}"
+            );
+        }
+    }
+
+    /// An IPv6 link pinned by the name of an interface joins its group on that interface, by its
+    /// index, and sends out of it with the hop limit it states. The membership is read by asking
+    /// for it again, which the kernel refuses of a socket that holds it on that interface. Turned
+    /// red by a link that joins or sends by the system's choice.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have"
+    )]
+    fn an_ipv6_link_pinned_by_name_joins_and_sends_on_its_interface() {
+        let iface = if cfg!(target_os = "linux") {
+            "lo"
+        } else {
+            "lo0"
+        };
+        let cfg = SocketConfig {
+            iface: Some(iface),
+            #[cfg(feature = "multicast-locator-keys")]
+            ttl: Some(8),
+            ..SocketConfig::default()
+        };
+        let group = IpAddr::V6(GROUP_V6);
+        let link = lay_link::<PosixUdpSocket>(group, 0, &cfg).expect("a link on the loopback");
+        let named = iface_selector(iface, true).expect("the loopback holds ::1");
+        assert_ne!(named.index, 0, "CONTROL: 0 is the system's choice");
+        assert_eq!(
+            link.read
+                .join_group(group, GroupInterface::Index(named.index)),
+            Err(PosixNetError::Membership(libc::EADDRINUSE))
+        );
+        let sends = |name| option(&link.write, libc::IPPROTO_IPV6, name, -1);
+        assert_eq!(
+            u32::try_from(sends(libc::IPV6_MULTICAST_IF)),
+            Ok(named.index)
+        );
+        #[cfg(feature = "multicast-locator-keys")]
+        assert_eq!(sends(libc::IPV6_MULTICAST_HOPS), 8);
+    }
+
+    /// A scouting socket goes on past an IPv4 membership the kernel refuses to the groups after
+    /// it, and a link, whose membership is the link, ends at it. The refused group is an address
+    /// that is none; the one after it is read as held by asking for it again. Turned red by a
+    /// scout that ends at the refusal or skips what follows it, or a link that opens past one.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test binds UDP sockets on the host's loopback, which the interpreter does not have"
+    )]
+    fn a_scouting_socket_goes_on_past_a_membership_the_kernel_refuses() {
+        let after = IpAddr::V4(Ipv4Addr::new(239, 1, 0, 2));
+        let joins = [IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)), after];
+        let plan = Plan {
+            joins: &joins,
+            ..v4_plan(Some(Ipv4Addr::LOCALHOST))
+        };
+        let joined = |skip_refused_v4| {
+            joined_on::<PosixUdpSocket>(
+                &plan,
+                plan.wildcard(0),
+                skip_refused_v4,
+                Loopback::OsDefault,
+                Told::Nothing,
+            )
+        };
+        assert_eq!(
+            joined(false).map(|bound| bound.peer),
+            Err(PosixNetError::Membership(libc::EINVAL))
+        );
+        let scout = joined(true).expect("a scouting socket past the refusal");
+        assert_eq!(
+            scout
+                .socket
+                .join_group(after, GroupInterface::V4(Ipv4Addr::LOCALHOST)),
+            Err(PosixNetError::Membership(libc::EADDRINUSE))
+        );
+    }
+
     /// `#dscp=` marks what an IPv4 socket sends with the value as written.
+    #[cfg(feature = "multicast-locator-keys")]
     #[test]
     #[cfg_attr(
         miri,
