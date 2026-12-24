@@ -3584,10 +3584,11 @@ impl CloseMark {
     }
 
     /// Mark the session released by its close, its lock let go of: a row closed from here closes
-    /// whole.
+    /// whole. Stored, not raised: the one close that took the session from [`Self::CLOSING`]
+    /// releases it, and nothing marks it higher before.
     #[cfg(feature = "threads")]
     fn release(&self) {
-        self.0.fetch_max(Self::RELEASED, Ordering::Release);
+        self.0.store(Self::RELEASED, Ordering::Release);
     }
 
     /// Whether the close released the session ([`Self::release`]).
@@ -3597,10 +3598,10 @@ impl CloseMark {
     }
 
     /// The time the close gave a reader to read its links' peers to their ends is over: the rows
-    /// go with nothing more waited for.
+    /// go with nothing more waited for. Said by the close that released the session, after it did.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
     fn expire(&self) {
-        self.0.fetch_max(Self::EXPIRED, Ordering::Release);
+        self.0.store(Self::EXPIRED, Ordering::Release);
     }
 
     /// Whether that time is over ([`Self::expire`]).
@@ -3754,7 +3755,7 @@ pub(crate) struct Takes {
     #[cfg(feature = "std")]
     pub(crate) close_window: crate::engine::once_call::OnceCall<CloseWindow>,
     /// The rounds a thread that let go of the links of a closed session waited for their peers in
-    /// (`Session::read_out_links`): a driver's turn waits in none (`Session::driven_close`).
+    /// (`Session::let_go_links`): a driver's turn waits in none (`Session::driven_close`).
     #[cfg(all(feature = "std", any(feature = "listen", feature = "group")))]
     pub(crate) read_out_waits: core::sync::atomic::AtomicUsize,
     /// Set by a test: what the close runs once, handed the session, as soon as it marked the
@@ -24856,6 +24857,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The close waits as long as the task takes, what a stop that gave up left too.
         #[cfg(feature = "task-deadlines")]
         let _ = self.stop_reader(None);
+        // Whether the close may wait for a reader or for a close before it: one from inside a call of
+        // the session's, or by the thread that sits in the reader's seat, may be what they wait for.
+        #[cfg(feature = "threads")]
+        let waits = joins && !self.seat.sits_here();
         #[cfg(feature = "threads")]
         self.closed.begin_close();
         #[cfg(not(feature = "threads"))]
@@ -24908,7 +24913,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(all(wz_send_lock, wz_in_place))]
             drop(send);
             #[cfg(feature = "threads")]
-            self.close_again();
+            if waits {
+                self.close_again();
+            }
             return;
         }
         // No handle reaches the session from here on: a key, a query or a token kept past the
@@ -24947,6 +24954,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(send);
         #[cfg(any(feature = "listen", feature = "group"))]
         let _read_us = self.drain_links();
+        #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
+        let _read_us = if waits { _read_us } else { 0 };
         // A reader that stands up from here closes the rows where this close finds the seat taken
         // (`Self::let_go_link`): the session is released, so a row it closes closes whole.
         #[cfg(feature = "threads")]
@@ -25033,15 +25042,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.closed.released(Ordering::Acquire)
     }
 
-    /// A close of a session another close of it closed or is closing: from outside the session's
-    /// own calls it returns once the first released it, the rows the first left to a reader that
-    /// went since let go of here. One from inside a call waits for nothing, as the first may be
-    /// waiting for that call.
+    /// A close of a session another close of it closed or is closing, from outside the session's own
+    /// calls: it returns once the first released it, the rows the first left to a reader that went
+    /// since let go of here.
     #[cfg(feature = "threads")]
     fn close_again(&self) {
-        if self.deliveries.delivers_here() || self.seat.sits_here() {
-            return;
-        }
         while self.closed.closes(Ordering::Acquire) {
             sleep_us(direct::READER_LOOK_US);
         }

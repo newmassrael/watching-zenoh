@@ -53,7 +53,7 @@ the link's drop, which holds the link alone.
 | another thread | that reader, as it stands up | the reader, or the due |
 | the closing thread itself, in a callback | the read the callback runs in, as it ends | its own writes alone |
 
-The links are read out side by side (`read_out_links`), so the whole waits for the slowest peer alone.
+The links are read out side by side (`let_go_links`), so the whole waits for the slowest peer alone.
 The close marks the session released **before** it tries the seat, and a reader looks at the mark
 **after** it stood up, with a fence between the two on either side
 (`ReaderSeat::sit_after_a_mark`, `Seated`'s drop): a close that tried first could find the seat

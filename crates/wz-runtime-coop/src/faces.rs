@@ -5577,14 +5577,15 @@ impl<
             self.finish_end(faces);
             return DrainTurn::Drained { read_us: 0 };
         }
-        let mut first_due = None::<u64>;
+        // Past every due while no link owes: a close's due lies below the clock's end.
+        let mut first_due = u64::MAX;
         let mut read_by = 0;
         #[cfg(wz_link_steps)]
         let mut step_us = None::<u64>;
         for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
             match wire.close_turn(now) {
                 CloseTurn::Owes { due_us } => {
-                    first_due = Some(first_due.map_or(due_us, |first: u64| first.min(due_us)));
+                    first_due = first_due.min(due_us);
                     // A link no wait is made on is looked at again at the next tick.
                     if let Some(wait) = wire.room_wait().map(LinkWait::room) {
                         let _ = on.push(wait);
@@ -5599,13 +5600,13 @@ impl<
                 CloseTurn::Held | CloseTurn::Ended => {}
             }
         }
-        let Some(due) = first_due else {
+        if first_due == u64::MAX {
             self.finish_end(faces);
             return DrainTurn::Drained {
                 read_us: read_by.saturating_sub(now),
             };
-        };
-        let left_us = due.saturating_sub(now);
+        }
+        let left_us = first_due.saturating_sub(now);
         #[cfg(wz_link_steps)]
         let left_us = step_us.map_or(left_us, |us| left_us.min(us));
         DrainTurn::Owes { left_us }
@@ -8499,10 +8500,6 @@ mod tests {
         }
 
         fn fact_close_turn(&self, _now_us: u64) -> CloseTurn {
-            CloseTurn::Ended
-        }
-
-        fn fact_read_out_turn(&self, _now_us: u64, _waits: bool) -> CloseTurn {
             CloseTurn::Ended
         }
 

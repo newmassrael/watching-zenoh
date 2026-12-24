@@ -91,7 +91,7 @@ fn over_tcp() -> super::Stated {
 /// made on the reader's own thread, which waits for no reader, and its wait is made after it on
 /// another, given 30 ms. CONTROL: the close left the link held. Turned red by a close that reads
 /// the link beside the reader or waits past its time (`Session::let_go_link_by`), or by a reader
-/// that waits for a peer whose time is spent (`CloseMark::expire`, `Session::read_out_links`).
+/// that waits for a peer whose time is spent (`CloseMark::expire`, `Session::let_go_links`).
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
@@ -127,7 +127,7 @@ fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
 /// whose peers have not ended their streams are waited for there side by side, by the thread that
 /// holds the rows' read slots, so two silent peers hold the close no longer than one. CONTROL: both
 /// links were up. Turned red by a close that leaves each link's peer to that link's own end
-/// (`Session::read_out_links` left out of `Session::let_go_links`), which waits for one after
+/// (no read of them in `Session::let_go_links`), which waits for one after
 /// the other.
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]

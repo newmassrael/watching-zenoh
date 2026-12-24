@@ -2194,6 +2194,15 @@ const SERVICE_WAIT_US: u64 = SERVICE_WAIT_MS as u64 * 1_000;
 /// microseconds (`StreamFlow::close_turn`).
 const CLOSE_LINGER_US: u64 = wz_session_core::caps::LINK_CLOSE_LINGER_US as u64;
 
+/// Tell the library's log that a close let go of its link before the link's peer ended its stream.
+fn tell_peer_unread() {
+    wz_session_core::diag_warn!(
+        target: wz_session_core::diag::LINK_TARGET,
+        "a link's close let go before its peer ended its stream: what the peer had not \
+         read may be lost"
+    );
+}
+
 /// Whether the build ends links side by side, by turns that may leave one's close owing to whoever
 /// closes it next (`crate::faces::FacePlaces::closes_side_by_side`). A build without closes each
 /// link whole, in one call.
@@ -4769,7 +4778,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         let mut clock = CloseClock::default();
         // The due the last turn answered, and when a turn first answered it.
         let mut owed = (CLOSE_UNTIMED, 0);
-        loop {
+        let last = loop {
             let now_us = clock.now_us();
             let took_us = match self.close_turn(now_us) {
                 CloseTurn::Owes { due_us } => {
@@ -4789,15 +4798,18 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
                         self.stream_socket().wait_writable(bound_us).1
                     }
                 }
-                // Told to wait for nothing, the link's last turn gives up on nothing either.
-                CloseTurn::Reads { due_us } if waits_room_alone && !left => {
-                    state.wait_no_more();
-                    due_us.wrapping_sub(now_us)
-                }
-                // Ended, or the peer's to end, which the link's reader reads (`Self::read_out_turn`).
-                _ => return,
+                turn => break turn,
             };
             clock.waited(took_us);
+        };
+        // Ended, or the peer's to end, which the link's reader reads (`Self::read_out_turn`). Told to
+        // wait for nothing, the link's last turn gives up on nothing either; made past the loop,
+        // which a flag read inside it has the compiler write twice.
+        if let CloseTurn::Reads { due_us } = last {
+            if waits_room_alone && !left {
+                state.wait_no_more();
+                self.close_turn(due_us);
+            }
         }
     }
 
@@ -4907,11 +4919,7 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             };
         }
         let cause = if waits && shaped {
-            wz_session_core::diag_warn!(
-                target: wz_session_core::diag::LINK_TARGET,
-                "a link's close let go before its peer ended its stream: what the peer had not \
-                 read may be lost"
-            );
+            tell_peer_unread();
             LostCause::CloseExpired
         } else {
             LostCause::ClosedHere
@@ -4959,8 +4967,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`Self::read_room` of a pooled buffer), and its peer's end is read by either. A turn reads
     // at most `CLOSE_READS_PER_TURN` times, so a peer that sends without pause still leaves the
     // close its clock.
-    // Out of line: one body for a turn and for the link's drop.
-    #[inline(never)]
+    // Out of line where a reader's turns read a peer out beside the link's drop: one body for both.
+    #[cfg_attr(any(feature = "listen", feature = "group"), inline(never))]
     fn read_to_peer_end(&self, mut right: ReadRight<'_>) -> bool {
         let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
         for _ in 0..CLOSE_READS_PER_TURN {
@@ -4980,18 +4988,27 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // Out of line: every link's drop calls it.
     #[inline(never)]
     fn read_out(&mut self) {
-        let mut clock = CloseClock::default();
-        while let CloseTurn::Reads { .. } = self.read_out_turn(clock.now_us(), true) {
-            clock.waited(SERVICE_WAIT_US);
-        }
         let Some(state) = self.stream() else {
             return;
         };
-        let shut = !state.begin_shutdown(&self.tx.hold());
-        if shut && self.stream_socket().close_with_unread_resets() {
-            if let Ok(mut reading) = self.rx.reading.try_borrow_mut() {
-                self.read_to_peer_end(reading.right.lend());
+        let (shut, due_us) = {
+            let tx = self.tx.hold();
+            (!state.begin_shutdown(&tx), state.close_due_us(&tx))
+        };
+        if !shut || !self.stream_socket().close_with_unread_resets() {
+            return;
+        }
+        // SAFETY: the link is borrowed alone, so no other right reads its socket meanwhile.
+        let mut right = unsafe { ReadRight::of_one_socket() };
+        let mut clock = CloseClock::default();
+        while !self.read_to_peer_end(right.lend()) && due_us != CLOSE_ENDED {
+            if clock.now_us() >= due_us {
+                tell_peer_unread();
+                return;
             }
+            self.stream_socket()
+                .wait_readable_by(right.lend(), SERVICE_WAIT_MS);
+            clock.waited(SERVICE_WAIT_US);
         }
     }
 
