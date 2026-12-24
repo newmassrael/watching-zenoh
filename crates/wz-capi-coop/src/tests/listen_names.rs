@@ -104,7 +104,7 @@ const RETRY: OpenRetry = OpenRetry::For { ms: 1 };
 
 /// A port whose host the resolver does not answer at first is listened on again under the open's
 /// retry and bound once it does, as zenoh listens on any endpoint again that it could not open
-/// (`zenoh/src/net/runtime/orchestrator.rs` @ `while self.add_listener(listener.clone()).await.is_err() {`).
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `if self.add_listener(listener.clone()).await.is_ok() {`).
 /// The CONTROL is an open that tries once. Turned red by a host of no address refused as a text
 /// that names none, which no retry follows (`TransportState::listen_row`).
 #[test]
@@ -132,6 +132,8 @@ fn a_port_whose_host_resolves_later_is_bound_by_the_opens_retry() {
 #[test]
 fn a_host_resolved_later_is_dialled_by_the_opens_retry() {
     let sim = Sim::new(1);
+    // The wait between two tries is an idle wait of the world, which moves its clock.
+    sim.spend_idle_waits();
     let _router = sim.tcp_stand_in(STAND_IN_AT, 0x21, CatchAll::None);
     let dialling = |retry| {
         client_config()
