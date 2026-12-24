@@ -1,6 +1,8 @@
 # A turn runs only what has work (replacement ST-RX3)
 
-Status: design, 2026-12-24, before any code; replacement **ST-RX3** (`deploy/size-steps/register/ST-RX3.toml`).
+Status: 2026-12-24, replacement **ST-RX3** (`deploy/size-steps/register/ST-RX3.toml`). Its steps ST-RX3-1 to ST-RX3-3
+are on their branch; section 5 says what each took and what is open. Sections 1 and 2 are the design they were written
+by, and section 2 says where the code took another way.
 Kind: a structural replacement, judged at its completion (section 6).
 Figures are **M** for a count of a run, **R** read from the source on `st-rx-door` 9e1b333940e, **E** estimated.
 The bodies the questions stand in (`turn_marked`, `row_turn`) and the taking of rare branches out of them are
@@ -24,7 +26,7 @@ rxs-U took part of it, so the sums are counted anew on the sha the code is writt
 
 ### 1.1 The row's step (`walk` in `row_turn`, 256 instructions, 1,378 B on 36 lines)
 
-| # | asked, every turn | instr | about B | set by, on which thread | cleared by | kept today in |
+| # | asked, every turn | instr | about B | set by, on which thread | cleared by | kept, as counted, in |
 |---|---|---:|---:|---|---|---|
 | 1 | a refused Request's Final is kept | \ | | the row's read (`keep_refused`) | the sender of the row's answers, with its last (`pop_refused`) | `OwesMark`, `FINAL` |
 | 2 | a reply is held for want of room | 11 | 45 | any thread that answers, under the store's lock (`hold`) | the sender, with the row's last, under that lock | `OwesMark`, `REPLIES` |
@@ -83,6 +85,8 @@ most are, is one load and one branch. The door reads it once for a row, in place
 What it deletes: `gated`, both words of `EndFlags`, `Left::Placing`, the two asks of `owing_any` around a walk (a row
 that owes is owed its own turn, which its bit says, and it sends its own), `end_owed_wait` where no wait began,
 `resume_answer_owed` where no answer is owed.
+As built, the walk reads the word once before the link's read and once after it, and one test of the bits it serves
+(`Debts::serves`) covers them all. A wait keeps its instant in `owed_since_us`; the bit alone says that one began.
 
 **The row's due word.** It has the protocol already: a re-arm written while the deadlines are read has them read again
 (`DueWord::begin_read`, `rearm`, `hold`). Two kinds of work join it:
@@ -98,6 +102,13 @@ that owes is owed its own turn, which its bit says, and it sends its own), `end_
   word names a wait, or what the link holds is not what the facts say. No setter gains a write for it. The one thing to
   hold: a reading of the deadlines inside the link's service takes the re-arm (`DueWord::hold`), so the service answers
   that it took one, and the turn tells the facts for it. A face of a group has no such machine and tells as now.
+
+As built, the service answers nothing new. The machine of a link is stepped by the walk of its row and by nothing else, and
+a walk that found the due re-armed tells the whole facts at its end. So the one reader that can take a re-arm outside a
+walk, the wait that reads the word to sleep by it, takes none that a change of the machine wrote. A turn whose due word
+stands, whose work word names nothing and whose facts hold a standing link leaves the facts as told; a build with debug
+assertions reads the session there and compares. A request from outside stands in the due word until it is taken:
+`TransportTimers::read_due` keeps the word to be read anew while one does.
 
 **What stays a word of its own**, with the reason:
 
@@ -143,17 +154,26 @@ it: with the lock the search finds no loss, and without it, it does.
 
 ## 4. Data
 
-The new bits take no room: the word is a `usize` whose low 15 bits are used and whose rest counts the drops of a group.
-Seven bits more leave that count 10 bits on a target of 32, over the 4 the build asserts; it saturates, as now. `gated` and the two of `EndFlags` go, 3 B a row in room
-the row's alignment leaves. RAM +0.
+The new bits take no room. The word holds, from its low end: `FINAL`, `REPLIES`, `TOLD`, `ROW`, `KEPT`, `ENDED`,
+`ASKED`, `ANSWER` and `WAITS`, one bit each; the ring's head and tail, 3 bits each; its ready bits, 4; and the count of a
+group's drops in what is left, 13 bits on a target of 32, over the 4 the build asserts. It saturates, as before. A build
+that owes no answers and tells its declarations at once keeps the word as one byte, which these bits fill but for `WAITS`, a bit such
+a build has no use for: a further bit it needs is given a place among the low eight. The two words of `EndFlags` are
+gone, and `gated` goes with its step. RAM +0.
 
 ## 5. Steps
 
-| step | what | deletes | estimate |
-|---|---|---|---|
-| ST-RX3a | the marks' rule: `OwesMark` widened, its model tests and their controls, no reader moved | | code of the setters alone, 0 to 40 B |
-| ST-RX3b | `GATED`, `ENDED`, `ASKED`, `PLACING`, `ANSWER`, `WAITS` and `CHAINS` moved to the word, one at a time; the turn and the door read the word | the words of 9 to 11, the asks of 6 to 11 and 22, 24's asks of them | 50 to 70 instructions |
-| ST-RX3c | a request from outside and a move of the link's session told by the due word; the facts told only where a mark says so | the asks of 12, 13's second, 14 where nothing moved, 24's of the facts | 80 to 110 instructions |
+| step | what | deletes | estimate | state |
+|---|---|---|---|---|
+| ST-RX3a | the marks' rule: its model tests and their controls, no reader moved | | none | made |
+| ST-RX3-1 | the program's read hands its seat to the read by a last call, so no frame of the door stands under the turn | `read_seated`; the frame of `read_direct` under a turn | 80 B of stack **M** | made |
+| ST-RX3-2 | `ENDED`, `ASKED`, `ANSWER` and `WAITS` in the work word; a walk serves them behind one test | `EndFlags`; the asks of 6 to 8 and 10; the look after a row that was stepped | 40 to 55 instructions | made |
+| ST-RX3-3 | a request from outside and a move of the link's session told by the due word; the facts told only where a mark says so; a quiet step reads one word a row | the asks of 12, 13's second, 14 where nothing moved, 22, 24's of the facts | 80 to 110 instructions | made |
+| ST-RX3-4 | `GATED` and `PLACING` in the work word. Neither fact is in the build of one thread | the words of 9 and 11 | 5 instructions, with a router or with threads | open |
+| `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | open: made only if a count in the build of threads shows it pays |
+
+ST-RX3-1 to ST-RX3-3 are not measured yet: the figures above are the design's estimates, and the 80 B is the frame of
+`read_direct` as painted at `69c8dff1743`.
 
 Together 130 to 180 of the message's 5,037, 530 to 730 B of code **E**. At 38 B a line, the fullness of `row_turn` **M**, that is 14
 to 19 lines if the branches left are taken out of the turn's lines (rxs), and about half of it if they stay between them.
@@ -162,14 +182,15 @@ Against the distances of section 0 (24 with threads, 12 in one) it is not shown 
 ## 6. Done when
 
 - a marked turn of a row that owes nothing loads the work word twice, the due word once and the facts' word once, and asks nothing else
-  of the row, the link's session or the engine's store: held by a test that counts what a turn asks;
+  of the row, the link's session or the engine's store: held by a test that counts what a turn asks (that the session is
+  not read: `a_step_that_finds_a_link_marked_turns_its_row_with_no_look`);
 - every word this note says goes is gone, with no second place for its fact;
 - the row's lines and the message's instructions, counted by the same runs as section 1, are less in both forms, and RAM
   +0 in the four images;
 - the judged cell is won back: the first-level misses of a gathered receive in the build of one thread, 376 on main
   `cbb475cae40` and 508 on `9e1b333940e` **M** against the target's 168. The bodies that run at every turn are what this
   replacement makes smaller, so it is not done over 376;
-- the stack of the second session at its peak is not over main's, 7,320 **M** (section 8.2);
+- the stack of the second session at its peak is not over that of the main it is measured against (section 8.2);
 - every row of section 8 is repaid or refused by a measurement.
 
 ## 7. What this note does not claim
@@ -215,9 +236,13 @@ The sums less 560 are the 128 and the 192 the painting read **M**; the frames ar
 measured anew **E**. Where the door is shut the read stands on `read_direct` and on `pump` at once, 784 under the walk's
 frame: the two peaks of the recovery grew by it, 3,960 to 4,104 and 5,936 to 6,224 **M**.
 
+At `69c8dff1743`, the branch as it landed, the peak is 7,416 against 7,272 of its main **M**. The answering side of a
+query took 192 off the peak of a later main without the door, 7,128 at `a7f89afbc80` **M**; the two together are not
+measured.
+
 | what repays it | whose |
 |---|---|
-| the door's frame is gone before the read is called | this lane |
+| the door's frame is gone before the read is called: 80 **M** as painted | ST-RX3-1 |
 | the marked turn and the pump stand in one frame, not on each other | the one body of the rows, `rx-session.md` |
 
 ### 8.3 Cells lost now that were not

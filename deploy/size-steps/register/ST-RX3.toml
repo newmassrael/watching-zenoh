@@ -13,11 +13,10 @@ owner = "st-rx"
 # cbb475cae40 and 508 at 9e1b333940e, against 168. What the steps before it grew by is owed to its completion too
 # (section 8): pdef 1,312, api 1,296, ship 1,108, the 64 of the second session's stack and three L1 cells lost now.
 # Its first part, the searches of the marks' rules (mod searches of owed.rs), moves no body and is no size step.
+# ST-RX3-1 to ST-RX3-3 are rows of their own; this row holds what is open of the note's section 5, the router's gate and the
+# placing left as bits of the word, and the debts of section 8.
 estimate = [-400, 200]
 deletes = [
-    "the row's gated flag, the two flags of its link's end and the placing left, each a word of its own",
-    "the two asks of a turn whether any face owes answers, and the ends of a wait that never began",
-    "the two asks of a turn whether the link was asked something from outside its loop",
-    "the facts of a link read off its session where nothing of it moved",
+    "the row's gated flag and the placing left, each a word of its own",
 ]
-after = ["ST-RX2"]
+after = ["ST-RX3-3"]
