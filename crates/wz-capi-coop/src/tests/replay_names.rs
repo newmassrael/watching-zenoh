@@ -93,22 +93,24 @@ fn amid_a_replay(id: ExprId, key: &str, told: bool) -> (ExprId, Option<String>) 
     }
 }
 
-/// How `peer` was sent the key of each put, each get's the same and none of either by a declaration
-/// the peer had not been told.
+/// How a get names the key declared as `id` right after a put named it `put`. The same, but where
+/// each face keeps a place of its own and no plan is written: there a get writes the link what it is
+/// owed before it names its key, and a put does not, so the get names by `id` what the put, made
+/// before that declaration was told, named whole.
+#[cfg(feature = "query")]
+fn get_after_a_put(put: &(ExprId, Option<String>), id: ExprId) -> (ExprId, Option<String>) {
+    if cfg!(all(wz_face_places, not(wz_plans), not(wz_told_at_once))) {
+        (id, None)
+    } else {
+        put.clone()
+    }
+}
+
+/// How `peer` was sent the key of each put, none of them by a declaration the peer had not been
+/// told; what it was sent of each get is [`requests_of`].
 fn names_of(peer: &StandIn) -> Vec<(ExprId, Option<String>)> {
     peer.seen(|seen| {
         assert_eq!(seen.undeclared_pushes, [], "a put the peer cannot resolve");
-        #[cfg(feature = "query")]
-        assert_eq!(
-            seen.undeclared_requests,
-            [],
-            "a get the peer cannot resolve"
-        );
-        #[cfg(feature = "query")]
-        assert_eq!(
-            seen.request_wire, seen.push_keys,
-            "a get names its key as the put before it"
-        );
         seen.push_keys.clone()
     })
 }
@@ -135,6 +137,12 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
             names_of(&peer),
             [(id, None)],
             "CONTROL: a link told the declaration is sent its id (seed {seed:#x})"
+        );
+        #[cfg(feature = "query")]
+        assert_eq!(
+            requests_of(&peer),
+            [(id, None)],
+            "CONTROL: and a get's (seed {seed:#x})"
         );
         drop(peer);
         sim.reads_until(&client, "the link to be lost", || client.faces_up() == 0);
@@ -170,6 +178,12 @@ fn a_write_made_before_a_new_links_replay_names_its_key_so_the_peer_reads_it() {
             named[1],
             (id, None),
             "by its id after the replay (seed {seed:#x})"
+        );
+        #[cfg(feature = "query")]
+        assert_eq!(
+            requests_of(&next),
+            [get_after_a_put(&named[0], id), (id, None)],
+            "a get before the replay and one after it (seed {seed:#x})"
         );
         for hold in holds {
             hold.release(&*client);
@@ -223,6 +237,12 @@ fn a_write_amid_a_paced_replay_names_its_key_so_the_peer_reads_it() {
             names_of(&next),
             named,
             "read until the replay ended, by its id after it (seed {seed:#x})"
+        );
+        #[cfg(feature = "query")]
+        assert_eq!(
+            requests_of(&next),
+            named,
+            "a get names its key as the put before it (seed {seed:#x})"
         );
         for hold in holds {
             hold.release(&*client);

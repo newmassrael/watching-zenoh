@@ -4,7 +4,7 @@
 //! The application's half of a session whose shape the build fixes, laid out as a field of the
 //! session's region (`crate::region::StateRegion`) instead of lent from an arena: the half and the
 //! rows of the faces' sets. The application's half is lent its rows, the bytes the session's
-//! image lays out after its head from the half's own description ([`app_row_bytes`]), by the
+//! image lays out after its arena from the half's own description ([`app_row_bytes`]), by the
 //! writes that description folds to, and handed the region's key arena at the open
 //! (`RegistryRegion::open`), and held to the session's limits as it is bound
 //! (`RegistryRegion::bind`); a face's set is written over its place and handed the
@@ -26,6 +26,7 @@ use wz_heap::late_commit::{LateRef, OpenCommit};
 use wz_session_core::bounded::{commit_laid_out, late_room};
 use wz_session_core::bounded::{
     laid_out_bytes, write_laid_out, LaidLine, LaidLines, LayoutRefused, RegionLines, ZeroEmpty,
+    ARENA_ALIGN,
 };
 use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
@@ -33,6 +34,7 @@ use wz_session_core::session_tables::{TableRows, SESSION_TABLE_LINES};
 use wz_session_core::slot_observer::SLOT_OBSERVER_LINES;
 
 use super::{App, AppHold};
+use crate::arena::ROWS_BESIDE;
 use crate::engine::CoopTables;
 use crate::region::RegionField;
 
@@ -51,7 +53,7 @@ const fn app_lines<Abi: EngineCallbacks>() -> RegionLines<APP_LINE_ROOM> {
 const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 
 /// The bytes of the rows the application's half of callback set `Abi` lays out, from its own
-/// description ([`app_lines`]): what the session's image lays out for them after its head
+/// description ([`app_lines`]): what the session's image lays out for them after its arena
 /// (`crate::image::take_with_arena`), so each set's rows are its own size. A constant of the set's
 /// types, folded by the build, so it is the image's static layout and not a row of the arena's
 /// plan, which holds only what the open's config sizes: a call at run time would build and walk
@@ -59,12 +61,82 @@ const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 #[inline(always)]
 pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
     const {
-        let folded = laid_out_bytes(app_lines::<Abi>().seq_lines());
+        let folded = laid_out_bytes(app_lines::<Abi>().seq_lines(), ROWS_BESIDE);
         assert!(folded.is_ok(), "{}", LayoutRefused::of(&folded));
         match folded {
             Ok(bytes) => bytes,
             Err(_) => 0,
         }
+    }
+}
+
+/// What a session's image lays past its arena (`crate::image::take_with_arena`): the rows of the
+/// application's half of callback set `Abi` ([`app_row_bytes`]), and right past them the blocks of
+/// the session's keys. The slots its declarations take lie down from the rows' end where the tables
+/// lie beside one another ([`ROWS_BESIDE`]) and the keys' texts up from it, so the two meet in one
+/// page, and the open leaves up to a page before the rows to say where in it.
+pub(crate) struct AfterArena<Abi>(core::marker::PhantomData<Abi>);
+
+impl<Abi: EngineCallbacks> AfterArena<Abi> {
+    /// The bytes the place the two meet at is chosen in: the host's page, or a span where the tables
+    /// lie apart, which is no choice.
+    const PAGE: usize = {
+        #[cfg(feature = "host-pages")]
+        let page = wz_host_sync::pages::ALIGN;
+        #[cfg(not(feature = "host-pages"))]
+        let page = ARENA_ALIGN;
+        page
+    };
+
+    /// How far into its page the rows end and the keys start: the page parted as the rows and the
+    /// build's keys part their bytes, so the declarations that fill the one fill the other.
+    const MEET: usize = {
+        let rows = app_row_bytes::<Abi>() as u64;
+        let keys = SessionLimits::BUILD.key_arena_bytes() as u64;
+        let at = match (Self::PAGE as u64)
+            .saturating_mul(rows)
+            .checked_div(rows.saturating_add(keys))
+        {
+            Some(at) => at as usize,
+            None => 0,
+        };
+        at & !(ARENA_ALIGN.wrapping_sub(1))
+    };
+
+    /// The bytes past the arena but the keys': the rows, and what the open may leave before them.
+    pub(crate) const BYTES: usize = app_row_bytes::<Abi>()
+        .saturating_add(Self::PAGE)
+        .saturating_sub(ARENA_ALIGN);
+
+    /// The bytes of [`Self::BYTES`] no row of a table takes: what is left before the rows, and past
+    /// its own bound beside each table shorter than the longest ([`ROWS_BESIDE`]). No open and no
+    /// table writes one of them.
+    #[cfg(feature = "memory-rows")]
+    pub(crate) const UNUSED: usize = {
+        let described = app_lines::<Abi>();
+        let mut lines = described.seq_lines();
+        let mut left = Self::BYTES;
+        while let [line, rest @ ..] = lines {
+            left = left.saturating_sub((line.room as usize).saturating_mul(line.stride as usize));
+            lines = rest;
+        }
+        left
+    };
+
+    /// Where the rows start in the bytes past the arena, `span`, so that they end [`Self::MEET`]
+    /// bytes into a page: at the span itself where the tables lie apart.
+    ///
+    /// # Safety
+    /// [`Self::BYTES`] bytes lie at `span`, on an arena's alignment, in one block.
+    pub(in crate::engine) unsafe fn rows_in(span: NonNull<u8>) -> NonNull<u8> {
+        if !ROWS_BESIDE {
+            return span;
+        }
+        let end = (span.as_ptr() as usize).wrapping_add(app_row_bytes::<Abi>());
+        let left = Self::MEET.wrapping_sub(end) & Self::PAGE.wrapping_sub(1);
+        // SAFETY: the caller's contract: less than a page, on a span's alignment as both ends are, so
+        // the rows end inside the bytes that count a page less a span before them.
+        unsafe { span.add(left) }
     }
 }
 
@@ -90,7 +162,7 @@ pub(crate) const fn app_table<Abi: EngineCallbacks>(
 }
 
 /// The application's half of a session of the build's shape, a field of the session's region. The
-/// half's rows lie in the session's image after its head (`RegistryRegion::open`); a face's place
+/// half's rows lie in the session's image, after its arena (`RegistryRegion::open`); a face's place
 /// lies in its face's row (`super::FacePlaceStore`), so the region keeps none.
 pub(crate) struct RegistryRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
     app: MaybeUninit<AppHold<Abi>>,
@@ -107,7 +179,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
     /// The writes of the open over the application's half: its description folded by the build,
     /// each column's span a constant, in the room its lines have.
     const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> = &{
-        let folded = LaidLines::of(app_lines::<Abi>().seq_lines());
+        let folded = LaidLines::of(app_lines::<Abi>().seq_lines(), ROWS_BESIDE);
         assert!(folded.is_ok(), "{}", LayoutRefused::of(&folded));
         match folded {
             Ok(laid) => laid,
@@ -155,19 +227,19 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
     pub(in crate::engine) const LATE_ROOM: usize = late_room(Self::APP_LAID);
 
     /// Commit the rows the open lent the half of the placed registry region at `at`
-    /// ([`Self::open`]): of each table its first `kept`, and what lies beside the tables' rows,
-    /// the rest of each a chunk at a time as the table first adds a row there. `false` when the
-    /// memory has no page to give, and then the open is refused.
+    /// ([`Self::open`]): of each table its first `kept`, and what lies beside the tables' rows and
+    /// past them in the block's `bytes`, the rest of each a chunk at a time as the table first adds
+    /// a row there. `false` when the memory has no page to give, and then the open is refused.
     ///
     /// # Safety
     /// `at` points at a `RegistryRegion` [`Self::open`] lent the rows `rows_at` bytes into the
-    /// block at `block`, whose pages `account` commits, before any table adds a row; the block and
+    /// block at `block`, of `bytes`, whose pages `account` commits, before any table adds a row; the block and
     /// its account stand while the half does.
     #[cfg(wz_rows_late)]
     pub(in crate::engine) unsafe fn commit_rows(
         at: NonNull<Self>,
         (block, account): (NonNull<u8>, LateRef),
-        rows_at: usize,
+        (rows_at, bytes): (usize, usize),
         kept: usize,
     ) -> bool {
         // SAFETY: the caller's contract: a field of a region at a pointer that is not null, lent
@@ -181,7 +253,7 @@ impl<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> RegistryRe
                 rows_at,
                 kept,
                 &mut walk,
-            ) && walk.finish(rows_at.saturating_add(app_row_bytes::<Abi>()))
+            ) && walk.finish(bytes)
         }
     }
 
@@ -337,6 +409,101 @@ mod tests {
             core::ptr::drop_in_place(row);
             std::alloc::dealloc(block, layout);
         }
+    }
+
+    /// The application's rows end where in a page the keys are to start wherever the bytes past the
+    /// arena lie, inside those bytes, the page parted so that both have a part of it; where the tables
+    /// lie apart they start at the first of those bytes and none is left. Turned red by an end off its
+    /// place, by rows that start past the bytes left for them, or by a page given to one side whole.
+    #[test]
+    fn the_rows_end_where_in_a_page_the_keys_start() {
+        type After = AfterArena<wz_capi_port::PortCallbacks>;
+        let rows = app_row_bytes::<wz_capi_port::PortCallbacks>();
+        const PAGE: usize = 4096;
+        let mut memory = std::vec![0_u128; (After::BYTES + PAGE) / ARENA_ALIGN];
+        let base = NonNull::from(&mut *memory).cast::<u8>();
+        for off in [0, ARENA_ALIGN, PAGE - ARENA_ALIGN] {
+            // SAFETY: the bytes past the arena lie in the memory, which no table takes of.
+            let (span, at) = unsafe {
+                let span = base.add(off);
+                (span, After::rows_in(span))
+            };
+            let left = at.as_ptr() as usize - span.as_ptr() as usize;
+            assert!(left + rows <= After::BYTES, "off {off}: {left} bytes left");
+            let end = at.as_ptr() as usize + rows;
+            if ROWS_BESIDE {
+                assert_eq!(end % After::PAGE, After::MEET, "off {off}");
+            } else {
+                assert_eq!((left, rows), (0, After::BYTES), "off {off}");
+            }
+        }
+        assert_eq!(After::MEET != 0, ROWS_BESIDE, "the tables have a part");
+        const { assert!(After::MEET < After::PAGE, "and the keys have the rest") };
+    }
+
+    /// The tables' rows and the session's keys, one against the other in the block, are filled to
+    /// their ends, every declaration the build's tables hold and then the key arena to its last block,
+    /// and each keeps what it was given. Turned red by a table whose rows reach the keys' first block,
+    /// or by tables beside one another that share a slot's bytes.
+    #[test]
+    fn tables_and_keys_filled_to_their_ends_keep_what_they_were_given() {
+        use wz_session_core::locality::Locality;
+        use wz_session_core::session_tables::KeyForm;
+
+        let limits = SessionLimits::BUILD;
+        let mut block = Block::zeroed();
+        // SAFETY: the block is a zeroed `Region` this test alone reaches; the half bound and the
+        // keys below are dropped before it (declared after it).
+        let (keys, mut app) = unsafe {
+            let keys = block.place(&limits);
+            let app = RegistryRegion::bind(
+                Region::registry_at(block.region),
+                &limits,
+                &table_rows(&limits).expect("under the build's"),
+            );
+            (keys, app)
+        };
+        let mut declared = std::vec![];
+        while let Ok(row) = app
+            .tables
+            .declare_keyexpr(&std::format!("k/{}", declared.len()))
+        {
+            declared.push(row);
+        }
+        assert!(declared.len() > 1, "CONTROL: a few keys are declared");
+        let mut subscribers = 0;
+        loop {
+            // SAFETY: `hears_nothing` reads nothing, and no context or drop is given.
+            let sink = unsafe {
+                wz_capi_port::SubscriberSink::raw(hears_nothing, core::ptr::null_mut(), None)
+            };
+            let row = crate::engine::SubscriberRow::<wz_capi_port::PortCallbacks>::new(sink, false);
+            let key = std::format!("k/{}", subscribers % declared.len());
+            let form = KeyForm::default();
+            let made = app
+                .tables
+                .declare_subscriber(&key, Locality::Any, form, row);
+            if made.is_err() {
+                break;
+            }
+            subscribers += 1;
+        }
+        assert!(subscribers > 1, "CONTROL: a few subscribers are declared");
+        let mut held = std::vec![];
+        for bytes in [[0xff_u8; 32].as_slice(), &[0xff; 1]] {
+            while let Ok(block) = keys.bytes(bytes) {
+                held.push(block);
+            }
+        }
+        assert!(!held.is_empty(), "CONTROL: the key arena had room left");
+        for (at, row) in declared.iter().enumerate() {
+            let kept = app.tables.keyexpr(row.handle).expect("the row stands");
+            assert_eq!(kept.key(), std::format!("k/{at}"));
+        }
+        assert_eq!(app.tables.subscribers().len(), subscribers);
+        drop(held);
+        drop(app);
+        assert_eq!(keys.counts().used, 0, "every key is given back once");
     }
 
     /// Placed, the region's registry holds the application's tables at the rows the plan of the
@@ -725,18 +892,18 @@ mod tests {
     }
 
     /// The columns of the application's rows of callback set `PortCallbacks`, each by the count
-    /// that sizes it, its room and its row's bytes, where it starts after the head of the
-    /// session's image and the pages it spans: what names the pages a process wrote of those rows
-    /// (`docs/size/steps/listener-face-at-open.md`, section 8). Read with `--ignored --nocapture`
-    /// under the features and the limits of the build to read; it asserts only that the columns
-    /// sum to the rows' bytes.
+    /// that sizes it, its room and its row's bytes, where it starts in the block of a
+    /// session of an arena of no bytes and the pages it spans, each table as if apart: what names the pages a process
+    /// wrote of those rows (`docs/size/steps/listener-face-at-open.md`, section 8). Read with
+    /// `--ignored --nocapture` under the features and the limits of the build to read; it asserts
+    /// only that the columns sum to the rows' bytes.
     #[test]
     #[ignore = "a measurement: prints where each column of the application's rows lies, by page"]
     fn print_where_each_column_of_the_application_rows_lies() {
         use wz_session_core::bounded::{Arena, Shape};
 
         const PAGE: usize = 4096;
-        let [_, rows_at, ..] = crate::engine::image_layout::block_parts(0);
+        let [_, _, rows_at, ..] = crate::engine::image_layout::block_parts(0);
         let mut at = 0_usize;
         for (index, line) in app_lines::<wz_capi_port::PortCallbacks>()
             .seq_lines()
@@ -762,10 +929,11 @@ mod tests {
             );
             at += bytes;
         }
-        assert_eq!(
-            at,
-            app_row_bytes::<wz_capi_port::PortCallbacks>(),
-            "the columns sum to the rows' bytes"
+        // Tables beside one another take as many slots of each as the longest has.
+        let rows = app_row_bytes::<wz_capi_port::PortCallbacks>();
+        assert!(
+            if ROWS_BESIDE { at <= rows } else { at == rows },
+            "the columns' {at} bytes are the rows' {rows}"
         );
     }
 }

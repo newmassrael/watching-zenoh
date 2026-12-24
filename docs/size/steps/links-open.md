@@ -15,7 +15,8 @@ stack's dial (`IpLinks::begin_initiator_for`, `made_now`) and the socket's makin
 its link through the same last body. The engine's walk over its endpoints (`open_links`) and the
 session's handshake are not in this cell.
 
-None of the measured images builds `dial-in-flight`: `begin_initiator_for` is the form that calls
+None of the measured images built `dial-in-flight`, a switch retired since (every build begins a
+stream's connect without waiting, `docs/design/coop-dial-paths.md`): `begin_initiator_for` is the form that calls
 `IpLinks::dial` (`ip_stack.rs` lines 1098 and 1105 carry its bytes), so `connect_started_with`
 has one caller there, `connect_within`.
 

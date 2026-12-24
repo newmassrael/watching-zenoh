@@ -49,7 +49,7 @@ use crate::abi::{
 use crate::bytes::{BytesState, Outbound, Payload};
 use crate::ffi::{guard_val, guarded, CClosure as FfiClosure};
 use crate::keyexpr::{keyexpr_str, KeyexprState};
-use crate::option_defaults::{image, preset, write_defaults, Defaults};
+use crate::option_defaults::{defaults, preset, write_defaults, Defaults};
 use crate::publisher::{ZC_LOCALITY_ANY, Z_CONGESTION_CONTROL_BLOCK, Z_PRIORITY_DATA};
 use crate::reply_keyexpr::{parameters_has_anyke, reply_keyexpr_is_covered};
 use crate::result::{ZResult, Z_ENULL, Z_EUNAVAILABLE, Z_OK};
@@ -885,14 +885,17 @@ const _: () = {
 #[no_mangle]
 pub unsafe extern "C" fn z_queryable_options_default(this_: *mut z_queryable_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &QUERYABLE_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), QUERYABLE_DEFAULTS) };
 }
 
 /// The defaults [`z_queryable_options_default`] writes: not complete, any origin.
-static QUERYABLE_DEFAULTS: Defaults = Defaults::of::<z_queryable_options_t>(image!(&[preset!(
+const QUERYABLE_DEFAULTS: Defaults = defaults!(
     z_queryable_options_t,
-    allowed_origin: c_int = ZC_LOCALITY_ANY
-)]));
+    &[preset!(
+        z_queryable_options_t,
+        allowed_origin: c_int = ZC_LOCALITY_ANY
+    )]
+);
 
 /// Both fields of a `z_queryable_options_t`, resolved, with upstream's defaults
 /// standing in for a NULL pointer, or `Z_EINVAL` for an origin the enum does not name.
@@ -1513,18 +1516,21 @@ pub struct z_query_reply_options_t {
 #[no_mangle]
 pub unsafe extern "C" fn z_query_reply_options_default(this_: *mut z_query_reply_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &REPLY_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), REPLY_DEFAULTS) };
 }
 
 /// The defaults [`z_query_reply_options_default`] writes: a reply's levels, BLOCK and data
 /// priority, over null pointers and no express.
-static REPLY_DEFAULTS: Defaults = Defaults::of::<z_query_reply_options_t>(image!(&[
-    preset!(
-        z_query_reply_options_t,
-        congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
-    ),
-    preset!(z_query_reply_options_t, priority: c_int = Z_PRIORITY_DATA),
-]));
+const REPLY_DEFAULTS: Defaults = defaults!(
+    z_query_reply_options_t,
+    &[
+        preset!(
+            z_query_reply_options_t,
+            congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
+        ),
+        preset!(z_query_reply_options_t, priority: c_int = Z_PRIORITY_DATA),
+    ]
+);
 
 /// Whether zenoh-c refuses a reply at `ke` under `timestamp` to `query`, which it answers
 /// `Z_EGENERIC` as every failed reply (`zenoh-c/src/queryable.rs` @
@@ -1658,18 +1664,21 @@ pub unsafe extern "C" fn z_query_reply_del_options_default(
     this_: *mut z_query_reply_del_options_t,
 ) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &REPLY_DEL_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), REPLY_DEL_DEFAULTS) };
 }
 
 /// The defaults [`z_query_reply_del_options_default`] writes: the levels of a put reply
 /// ([`z_query_reply_options_default`]) over null pointers and no express.
-static REPLY_DEL_DEFAULTS: Defaults = Defaults::of::<z_query_reply_del_options_t>(image!(&[
-    preset!(
-        z_query_reply_del_options_t,
-        congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
-    ),
-    preset!(z_query_reply_del_options_t, priority: c_int = Z_PRIORITY_DATA),
-]));
+const REPLY_DEL_DEFAULTS: Defaults = defaults!(
+    z_query_reply_del_options_t,
+    &[
+        preset!(
+            z_query_reply_del_options_t,
+            congestion_control: c_int = Z_CONGESTION_CONTROL_BLOCK
+        ),
+        preset!(z_query_reply_del_options_t, priority: c_int = Z_PRIORITY_DATA),
+    ]
+);
 
 /// zenoh-c `z_query_reply_err_options_t` (`zenoh_commons.h:1086-1091`) — 8
 /// bytes, one field.
@@ -1694,11 +1703,11 @@ pub unsafe extern "C" fn z_query_reply_err_options_default(
     this_: *mut z_query_reply_err_options_t,
 ) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &REPLY_ERR_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), REPLY_ERR_DEFAULTS) };
 }
 
 /// The defaults [`z_query_reply_err_options_default`] writes: a null encoding.
-static REPLY_ERR_DEFAULTS: Defaults = Defaults::of::<z_query_reply_err_options_t>(&[]);
+const REPLY_ERR_DEFAULTS: Defaults = defaults!(z_query_reply_err_options_t);
 
 /// Answer a query with an application-level ERROR (zenoh-c
 /// `z_query_reply_err`).

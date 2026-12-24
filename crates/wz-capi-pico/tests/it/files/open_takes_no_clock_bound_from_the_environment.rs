@@ -3,12 +3,12 @@
 //
 //! A pico session that holds a node clock (its advanced publisher and `z_timestamp_new` stamp with
 //! it: a registrable clock's build, or a session whose `advanced-node-clock` policy is on, as the
-//! open here states) is refused at its open when its clock was refused: `UHLC_MAX_DELTA_MS`
-//! stating a bound the clock does not honour fails `z_open` with
-//! `_Z_ERR_CONFIG_INVALID_VALUE`, and opens nothing. Under the build's own bound the same open
-//! succeeds, which is the control. Each open runs in a child process of this test binary,
-//! because the variable is the process's: set in this one, it would refuse the clock of every
-//! test running beside it.
+//! open here states) takes the clock's bound from its program and none from the environment, as
+//! zenoh-pico reads no environment: `UHLC_MAX_DELTA_MS` stating what is no bound leaves the open
+//! as it is, and `zext_runtime_limits_apply_document` states `CLOCK_MAX_FORWARD_STEP_MS`, refused
+//! by the door where it is no bound the build allows. The bound the clock then runs under is
+//! `coop_node_clock_ask`'s, asked by its own tests. The open runs in a child process of this test
+//! binary, because the variable and the runtime's limits are the process's.
 #![cfg(feature = "link-tcp")]
 #![cfg(all(
     feature = "peer",
@@ -24,7 +24,9 @@
 
 use std::ffi::CString;
 
-use wz_capi_pico::result::{Z_ERR_CONFIG_INVALID_VALUE, Z_OK};
+#[cfg(feature = "config-document")]
+use wz_capi_pico::result::Z_ERR_CONFIG_INVALID_VALUE;
+use wz_capi_pico::result::Z_OK;
 use wz_capi_pico::{
     z_config_default, z_config_loan_mut, z_config_move, z_internal_session_check, z_open,
     z_owned_config_t, z_owned_session_t, z_session_drop, z_session_move, zp_config_insert,
@@ -36,7 +38,7 @@ use wz_host_test_support::free_port;
 const CHILD: &str = "WZ_CAPI_PICO_CLOCK_BOUND_CHILD";
 
 const NAME: &str =
-    "files::open_refuses_a_refused_clock::a_session_whose_clock_bound_is_refused_does_not_open";
+    "files::open_takes_no_clock_bound_from_the_environment::a_program_states_the_clocks_bound_and_the_environment_none";
 
 /// A peer listening on a port of its own: what `z_open` answered, and whether a session was made.
 fn open_alone() -> (i8, bool) {
@@ -76,49 +78,68 @@ fn open_alone() -> (i8, bool) {
     }
 }
 
-/// What the open came to in a child process whose `UHLC_MAX_DELTA_MS` is `stated`.
-fn open_under(stated: &str) -> String {
+/// The clock's bound, stated by the program for its runtime: a value that is no bound the build
+/// allows is refused, and one it allows is taken.
+#[cfg(feature = "config-document")]
+fn state_the_bound() {
+    use wz_session_core::limit_binding::{LimitSpec, LimitValue};
+    use wz_session_core::limits::ClockMaxForwardStepMs;
+
+    let state = |ms: &str| {
+        let text = CString::new(format!(
+            "{{ zext: {{ limits: {{ CLOCK_MAX_FORWARD_STEP_MS: {ms} }} }} }}"
+        ))
+        .unwrap();
+        // SAFETY: a live string.
+        unsafe { wz_capi_pico::config_policy::zext_runtime_limits_apply_document(text.as_ptr()) }
+    };
+    for refused in ["\"soon\"", "-1", "4294967296"] {
+        assert_eq!(state(refused), Z_ERR_CONFIG_INVALID_VALUE, "{refused}");
+    }
+    let allowed = ClockMaxForwardStepMs::DOMAIN.contains(LimitValue::Integer(250));
+    assert_eq!(
+        state("250"),
+        if allowed {
+            Z_OK
+        } else {
+            Z_ERR_CONFIG_INVALID_VALUE
+        }
+    );
+}
+
+#[test]
+fn a_program_states_the_clocks_bound_and_the_environment_none() {
+    let _program = crate::programs::admit();
+    if std::env::var_os(CHILD).is_some() {
+        // Before the process's first object, which takes the runtime's limits.
+        #[cfg(feature = "config-document")]
+        state_the_bound();
+        let (code, made) = open_alone();
+        println!("CLOCK-BOUND-OPEN {code} {made}");
+        return;
+    }
     let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
         .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
-        .env("UHLC_MAX_DELTA_MS", stated)
+        .env("UHLC_MAX_DELTA_MS", "soon")
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run the open in a process of its own");
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
         output.status.success(),
-        "the child under `{stated}` failed:\n{stdout}\n{}",
+        "the child failed:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     // The test harness prints the child's line after the test's own name on the same line, so the
     // mark is looked for anywhere in a line.
-    stdout
-        .lines()
-        .find_map(|line| {
-            line.split_once("CLOCK-BOUND-OPEN ")
-                .map(|(_, verdict)| verdict)
-        })
-        .map(str::to_owned)
-        .unwrap_or_else(|| panic!("the child under `{stated}` ran no open:\n{stdout}"))
-}
-
-#[test]
-fn a_session_whose_clock_bound_is_refused_does_not_open() {
-    let _program = crate::programs::admit();
-    if std::env::var_os(CHILD).is_some() {
-        let (code, made) = open_alone();
-        println!("CLOCK-BOUND-OPEN {code} {made}");
-        return;
-    }
+    let verdict = stdout.lines().find_map(|line| {
+        line.split_once("CLOCK-BOUND-OPEN ")
+            .map(|(_, verdict)| verdict)
+    });
     assert_eq!(
-        open_under("soon"),
-        format!("{Z_ERR_CONFIG_INVALID_VALUE} false"),
-        "a refused clock fails the open and leaves no session"
-    );
-    assert_eq!(
-        open_under(&wz_session_core::caps::CLOCK_MAX_FORWARD_STEP_MS.to_string()),
-        format!("{Z_OK} true"),
-        "the control: the build's own bound, which every build allows"
+        verdict,
+        Some(format!("{Z_OK} true").as_str()),
+        "a variable that is no bound refuses no open:\n{stdout}"
     );
 }
