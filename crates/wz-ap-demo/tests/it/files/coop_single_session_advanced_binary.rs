@@ -8,9 +8,16 @@
 //!
 //! Every process is a `wz-ap-demo` over loopback unicast, the listener's port the one its host
 //! chose, read off its `listening on` line. The samples the late client prints were put before
-//! it opened, so only the cache can have delivered them.
+//! it opened, so only the cache can have delivered them. A build of `preset-ap-full`, whose zenoh
+//! crate runs the tokio engine, refuses the flag and has none of them
+//! (`coop_demo::tokio_engine_refusal`).
 
-#![cfg(all(unix, feature = "engine-coop", feature = "advanced"))]
+#![cfg(all(
+    unix,
+    feature = "engine-coop",
+    feature = "advanced",
+    not(feature = "preset-ap-full")
+))]
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};

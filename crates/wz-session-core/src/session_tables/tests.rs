@@ -14304,6 +14304,81 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     assert!(plain(&tables, filter).is_none(), "nor stated after");
 }
 
+/// A write filter's plain way let go of is stated again as its declaration kept it, from the
+/// levels the row's word holds by then: named by the declaration the row holds, with the head of
+/// the new QoS, and once the levels are what they were with the head it was declared with. A row
+/// that holds no declaration keeps none. Turned red by a way stated from other levels than the
+/// word's or named by another declaration (`SessionTables::state_write_filter_plain`), or one
+/// stated for a row that names its key whole. A build with no Push codec keeps no way.
+#[cfg(all(feature = "alloc", feature = "codec-push"))]
+#[test]
+fn a_write_filters_plain_way_is_stated_again_from_the_levels_its_word_holds() {
+    use crate::publish_options::QosLevels;
+    use core::sync::atomic::Ordering;
+    let mut tables = of_build::<Calls>();
+    let declared = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Drop,
+        priority: crate::qos::Priority::DEFAULT,
+        is_express: false,
+        reliability: crate::sample::Reliability::Reliable,
+        destination: Locality::Any,
+    };
+    let changed = QosLevels {
+        congestion_control: crate::qos::CongestionControl::Block,
+        priority: crate::qos::Priority::from_wire(2),
+        ..declared
+    };
+    let made = declare_in(
+        &mut tables,
+        Asked {
+            key: "demo/x",
+            stated: own_stated(own_key::OwnPrefix::Whole, None, false),
+            links: None,
+        },
+        Entity::Filter(own_key::RowAsk::WriteFilter {
+            plane: Plane::Subscribers,
+            word: declared.to_bits(),
+            timeout_ms: 0,
+            node: None,
+            aggregate: false,
+            asks: own_key::Asking::Always,
+            schema: None,
+            plain: true,
+        }),
+    )
+    .expect("a filter with room");
+    let filter: WriteFilterHandle = made.entity.row.handle().unwrap();
+    let own = own_of(&tables, &made);
+    let whole = tables
+        .declare_write_filter(Plane::Subscribers, "demo/y", false)
+        .unwrap()
+        .handle;
+    let row = tables.write_filters().get(filter).unwrap();
+    let head = || row.plain().map(|way| way.head.expect("a declared key"));
+    let kept = head().expect("CONTROL: the way of its declaration");
+    for levels in [changed, declared] {
+        tables.keep_write_filter_plain(filter, None);
+        assert!(head().is_none(), "let go of");
+        row.filter_facts()
+            .word()
+            .store(levels.to_bits(), Ordering::Relaxed);
+        tables.state_write_filter_plain(filter);
+        let qos = levels.plain_params().and_then(|params| params.qos);
+        assert_eq!(
+            head(),
+            crate::lent_push::PutHead::new(own.id, qos.expect("a QoS byte")),
+            "{levels:?}"
+        );
+        assert_eq!(row.plain_params(), levels.plain_params());
+    }
+    assert_eq!(head(), Some(kept), "the way it was declared with again");
+    tables.state_write_filter_plain(whole);
+    assert!(
+        tables.write_filters().get(whole).unwrap().plain().is_none(),
+        "a key named whole keeps none"
+    );
+}
+
 /// A write filter's row keeps every link until its entity's ABI limits it, and the set it is
 /// limited to after; a filter the tables hold no more keeps nothing. Turned red by a row that
 /// starts limited, a limit that is not kept, or one kept by a filter that went.

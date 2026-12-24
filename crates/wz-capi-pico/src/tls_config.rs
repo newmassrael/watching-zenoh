@@ -804,7 +804,9 @@ mod tests {
 
     fn session_tls(cfg: &ConfigState) -> Result<SessionTls, crate::result::ZResult> {
         let open = crate::session::open_config(cfg).expect("a mode pico reads");
-        resolve_session_tls(cfg, &open, &crate::session::ReadEndpoints::of(&open, false))
+        let mut read = crate::session::ReadEndpoints::unread();
+        read.fill(&open, false);
+        resolve_session_tls(cfg, &open, &read)
     }
 
     /// The material of the link of the endpoint written `endpoint` in `role`, the first of its role

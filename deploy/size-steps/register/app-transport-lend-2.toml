@@ -1,0 +1,12 @@
+title = "step 2 of 5: the link reads its row's places where they lie, its buffer taking only a batch cut between them"
+design = "docs/size/steps/link-reads-into-the-place.md"
+section = "9"
+status = "branch"
+branch = "ao-lend-1224"
+change = "I3c7d785cebbe3dd486988927adea80e158c0a219"
+families = []
+cases = ["*"]
+owner = "ao-1222"
+estimate = [0, 0]
+after = ["app-transport-lend-1"]
+deletes = ["the copy of every message in AppStreamSocket::try_read, in a build with the capability"]

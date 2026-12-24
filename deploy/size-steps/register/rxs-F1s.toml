@@ -1,0 +1,17 @@
+title = "a build of one thread hands a repeated Push as one, its link keeping the last"
+design = "docs/size/steps/rx-session.md"
+section = "2.21"
+status = "branch"
+branch = "rxs-front-1224"
+change = "Ia488689fbeebee91e37cf64ed830dd48d5b35759"
+families = ["read-turn"]
+cases = ["pico-client-coop-nostd"]
+owner = "rx-session-1223"
+# Judged on the receive of the build of one thread: 4,897 at 904b84d5d7c to below 4,250. Measured
+# at 43226dc9b13 with push-runs off and on: 4,850 to 3,045 (the reference 4,286), sixteen 40,722 to 6,663
+# (18,656), the second session's stack 7,176 to 7,000; cells lost 128 to 101.
+# Lost by it, and rxs-V's to win back: an attachment 5,502 to 5,812 (5,563), a batch of deletes with options
+# 52,396 to 53,515 (52,768). A delete costs 293 more and a query 190: neither can be a repeat, and each is
+# looked for. A link of that build holds 136 B more, the one kept Push (note 2.21).
+deletes = ["the asking for threads of push-runs"]
+after = ["rxs-F1"]

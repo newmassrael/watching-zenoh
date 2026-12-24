@@ -86,7 +86,7 @@ and group buffers stay the arena's, and the cells' table still bounds the links 
 (`TransportRows::links_from`). Only the link rows of the plan go: under the pipeline policy the plan
 lays out no `LinkReceiveBuffers`, `LinkReceiveHeads`, `LinkTransmitRecord` or `LinkTransmitSlots`,
 and `BufferSource::tables` answers none, so no payload names a pooled cell
-(`payload_cell_in` in `crates/wz-capi-coop/src/engine.rs`) and what a callback keeps is copied, as
+(`RxShares::cell_of` in `crates/wz-capi-coop/src/engine.rs`) and what a callback keeps is copied, as
 the zenoh-c ABI copies it today.
 
 The policy is fixed when the build is compiled. `wz-capi-coop`'s feature `link-pipeline` (which
