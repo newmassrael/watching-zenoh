@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The unit tests of five modules of wz-runtime-tokio that waited on the host are taken off it, and those of them that the engines which stay already hold are deleted. The asking window's sockets, the serial link over a pseudo-terminal and the advanced publisher's beacon are asked of wz-runtime-posix, wz-runtime-coop, wz-capi-coop and wz-ext-pubsub, each compared by its body with the test that holds the same thing there. The queue of a link's writer, the sending of a multicast group and the lock under a session have no counterpart while the engine stays, so their tests are written again where they are: a wait in a test ends by a notice or by a clock the test turns, and a turn that spins on a lock this thread keeps is refused by name in place of hanging.
+'''
+changes = '''
+- wz-capi-coop scout: loopback_set names what an ask socket's loopback is set to; a new test holds each of its three answers
+- wz-runtime-tokio sync: stand_in, a test's wait that ends by a notice on its own variable or by its limit, and lock_order's refusal of a turn that spins on a lock kept beside it; one new test each
+- wz-runtime-tokio writer_queue, link_tx_pool, session_glue, multicast_glue, multicast_pipeline, storage_replication_service, advanced_subscriber: their waits are judged with no sleep, no thread and no wall clock; multicast_pipeline gets a test of a JOIN that reads past what was handed over
+- wz-runtime-tokio serial_pipeline: the handshake's limit is read exactly on the paused clock; the tests over a pseudo-terminal and the pairs the coop serial link holds are deleted, with those of scouting_fanout, advanced_publisher, session_glue and multicast_glue that have a counterpart
+- scripts/run-ci.sh: layer C1i's leg of the fan-out's sockets is gone, its four tests being deleted; deploy/test-sets/removed.toml says where each is held
+'''
+verification = '''
+- wz-runtime-tokio with every feature: the changed modules' tests, 414 passed; wz-capi-coop scout, 28 passed
+- every test that took a deleted one's place, and those written again, were red under a defect put in the code they hold, on branches that do not land
+- the tests, clippy and gates are of the tip merged with main at 0d401aa54ed; clippy of all targets with warnings denied, exit 0: wz-runtime-tokio in its widest form and its default one; wz-capi-coop with scout-survey and multicast-loopback on this item before it was merged onto the one ahead
+- the static gates exit 0; fact_owner_gate --entities exits 1 on its list of names held twice, to which this adds none
+- size of nostd, api and pdef against main at 0d401aa54ed: flash and ram +0 each; the ship image was not measured
+'''
+carry = '''
+- the modules of wz-runtime-tokio that are left and reach the host are taken in later items: the link readers, the accept loop, the ring and the datagram pipelines
+- the tests written again in place go when the engine is deleted
+'''
