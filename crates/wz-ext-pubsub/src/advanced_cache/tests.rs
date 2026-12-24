@@ -706,7 +706,7 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
     // The QoS each reply is written with, and whether it is a data reply.
     let mut staged: Vec<QosLevel> = Vec::new();
     {
-        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
             assert!(
                 matches!(parts.kind, PartsKind::Reply { .. }),
                 "the cache writes only data replies"
@@ -754,7 +754,7 @@ fn the_cache_replies_on_its_own_qos_not_the_querys() {
     };
     let mut written: Vec<QosLevel> = Vec::new();
     {
-        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: ReplyParts<'_>| {
+        let mut pass = ReplyPass::new(ReplyBounds::BUILD, |parts: &ReplyParts<'_>| {
             written.push(parts.qos)
         });
         let mut responder = QueryResponder::new(
