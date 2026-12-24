@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The two programs that hold wz's macros against upstream's pass clippy again. No lane ran clippy on them; the forms judged after a landing were the first to, and both were red at each of those turns.
+'''
+changes = '''
+- The trait whose impl the macro copies has one bound in the list and one in the where clause, on two parameters: clippy refuses both on one, and the macro is still given both places.
+- The struct update RegisterParam writes after every literal is allowed in the module that derives it. It is upstream's shape, and one variant sets every field on purpose.
+'''
+verification = '''
+- cargo clippy --all-targets -- -D warnings of probe-wz and of probe-up, each in a run of its own: exit 0. Both failed on main with three errors.
+- tests/zenoh_macros.rs, both_crates_macros_become_programs_that_compute_alike: 1 ran, 1 passed. The other three tests of the file were not run.
+'''
+carry = '''
+- Nothing is carried.
+'''
