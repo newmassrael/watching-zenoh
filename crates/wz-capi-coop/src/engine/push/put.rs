@@ -2680,9 +2680,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether each write of the entity `put` is a write of carries more than its payload, as its
     /// filter's row says (`PlainWay::bodied`): a plan of such a one is read only by a write that
-    /// brings a body.
+    /// brings a body. One that brings none was let through by its decision because its entity's
+    /// carry none (`Self::decide_put`), so the row is asked only for one that brings a body.
     #[cfg(wz_prepared_puts)]
     fn carries_body(core: &EngineState<L, C, Abi>, put: &PutOn<'_>) -> bool {
+        if put.by.body().is_none() {
+            return false;
+        }
         Self::filter_row(core, put.filter())
             .and_then(|row| row.plain())
             .is_some_and(|way| way.bodied)
