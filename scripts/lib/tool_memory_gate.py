@@ -490,27 +490,6 @@ def selftest() -> int:
         os.path.isdir = looked
     expect("a process that ends while it is measured reads as ended, its children none and its memory none",
            read_gone == ([], [], [(0, gone.pid, b"")], (0, 0)), read_gone)
-    if sys.platform.startswith("linux"):
-        with tempfile.TemporaryDirectory() as tmp:
-            pipe = os.path.join(tmp, "pipe")
-            os.mkfifo(pipe)
-            # Its child opens the pipe before it becomes the program, and waits there for a writer.
-            starts = subprocess.Popen([sys.executable, "-I", "-c", "import os, sys\nkept = bytearray(b'1') * (40 << 20)\n"
-                                       "os.waitpid(os.posix_spawn(sys.executable, [sys.executable, '-I', '-c', 'pass'], "
-                                       "{}, file_actions=[(os.POSIX_SPAWN_OPEN, 0, sys.argv[1], os.O_RDONLY, 0)]), 0)", pipe])
-            by = time.monotonic() + hang
-            while not any(tool_memory._on_loan(p) for p in _descendants(starts.pid)) and time.monotonic() < by:
-                time.sleep(0.01)
-            alone = tool_memory._pss_kb(starts.pid)
-            borrowed = [tool_memory._pss_kb(p) for p in _descendants(starts.pid)]
-            counted = _group_kb(starts.pid)
-            with open(pipe, "wb"):
-                pass
-            starts.wait()
-        expect("CONTROL: a child that has not become its program reads as holding all its parent holds",
-               alone > 40 << 10 and len(borrowed) == 1 and borrowed[0] >= alone * 9 // 10, (alone, borrowed))
-        # Red if a tool that starts a program were counted twice: one of 70 MB was stopped at its 128.
-        expect("a program a tool is starting holds no memory of its own yet", counted <= alone * 11 // 10, (alone, counted))
     by_name = {b.name: b for b in budgets}
     expect("a run takes the table of its flag", budget_of(by_name, "a.py", ["x", "--check"]).mem_mb == 20)
     expect("a run of no flag of its own takes the tool's", budget_of(by_name, "a.py", ["--lanes"]).mem_mb == 10)

@@ -265,30 +265,6 @@ def _descendants(pid: int) -> list[int]:
     return out
 
 
-def _on_loan(pid: int) -> bool:
-    """Whether the child `pid` runs on its parent's memory still: a program is started by a child that borrows
-    it (vfork) until it has become the program, and the thread that started it sleeps uninterruptibly till
-    then. Each of the two reads as holding the whole, whose pages are mapped once."""
-    parent = _read(f"/proc/{pid}/stat").rpartition(b")")[2].split()[1:2]
-    if not parent:
-        return False
-    try:
-        tasks = os.listdir(f"/proc/{int(parent[0])}/task")
-    except (FileNotFoundError, ProcessLookupError):
-        return False
-    return any(_read(f"/proc/{int(parent[0])}/task/{task}/stat").rpartition(b")")[2].split()[:1] == [b"D"]
-               for task in tasks)
-
-
-def _fork_kb(pid: int) -> int:
-    """What the fork `pid` of a tool holds, in KB: nothing where its memory is its parent's (`_on_loan`). A
-    worker whose parent waits for a disk reads so too, for as long as that wait: the next reading counts it."""
-    lent = _on_loan(pid)
-    held = _pss_kb(pid)
-    # Asked on both sides of the reading: the program may start, or its starter fall asleep, between the two.
-    return 0 if lent or _on_loan(pid) else held
-
-
 def _group_parts(root: int, forks_only: bool) -> list[tuple[int, int, bytes]]:
     """(KB, pid, command line) of `root` and each descendant: its proportional anonymous memory and
     swap; with `forks_only`, of those that still run `root`'s command line (its forks, not the
@@ -298,7 +274,7 @@ def _group_parts(root: int, forks_only: bool) -> list[tuple[int, int, bytes]]:
     for pid in [root, *_descendants(root)]:
         argv = _read(f"/proc/{pid}/cmdline")
         if pid == root or not forks_only or argv == line:
-            out.append((_pss_kb(pid) if pid == root or argv != line else _fork_kb(pid), pid, argv))
+            out.append((_pss_kb(pid), pid, argv))
     return out
 
 
@@ -516,7 +492,7 @@ def _watch(ended: int, owner: int, mb: int, name: str) -> None:
         held = sum(_status_kb(p)[1] for p in pids)
         if held > line_kb and len(pids) > 1:
             # Forks share pages, which that sum counts once each.
-            held = _pss_kb(owner) + sum(_fork_kb(p) for p in pids[1:])
+            held = sum(_pss_kb(p) for p in pids)
         took = time.monotonic() - start
         if told:
             # A signal that comes as the tool enters a sleep or a wait is not seen before that ends.
