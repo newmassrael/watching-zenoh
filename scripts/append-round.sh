@@ -38,6 +38,10 @@
 # the first append: `scripts/file-round.sh` files a landing's rounds this way, and asked
 # once a round, the reads that do not depend on the round were most of its time.
 #
+# THE REASONS OF THE INVENTORY filed beside the rounds (`scripts/lib/inventory_edits.py`): each
+# `--reason-file <f>` is a text an entry of the inventory will hold, judged by the preconditions of a
+# round's prose and written by the caller. With reasons and no round's arguments they are all it judges.
+#
 # NOTHING IS APPENDED WHEN ANYTHING IS REFUSED, and everything refused is said: a check
 # that finds something does not keep the next one from being asked, each names the prose
 # file and the line (`<file>:<line>: <why>`), and the script ends 1 after the last.
@@ -95,7 +99,13 @@ prose_files=()
 # The three files the CLI reads as one bullet per line; the decision file is
 # prose and is not among them.
 bullet_files=()
+reasons=0
 for arg in "$@"; do
+    if [[ "$prev" == --reason-file ]]; then
+        prose_files+=("$arg")
+        prev=""
+        continue
+    fi
     case "$prev" in
         --impact) impact+="${impact:+,}$arg"; saw_impact=$((saw_impact + 1)) ;;
         --entry-id) entries+=("$arg") ;;
@@ -111,13 +121,16 @@ for arg in "$@"; do
         --changes-file=*|--verification-file=*|--carry-file=*)
             prose_files+=("${arg#*=}"); bullet_files+=("${arg#*=}") ;;
         --check-only) check_only=1; prev="$arg"; continue ;;
+        --reason-file) reasons=$((reasons + 1)); prev="$arg"; continue ;;
     esac
     passthrough+=("$arg")
     prev="$arg"
 done
 
 # One round's arguments may come in any order; of several, each begins with its `--entry-id`.
-if [[ ${#starts[@]} -le 1 ]]; then
+if [[ $reasons -gt 0 && ${#passthrough[@]} -eq 0 ]]; then
+    starts=()
+elif [[ ${#starts[@]} -le 1 ]]; then
     starts=(0)
 elif [[ ${starts[0]} -ne 0 ]]; then
     echo "append-round: FAIL of several rounds, each one's arguments begin with its --entry-id" >&2
@@ -155,8 +168,8 @@ fi
 sections=""
 # shellcheck disable=SC2329  # run by `part`
 read_sections() { sections="$(mnemosyne-cli query --list-sections)"; }
-part "sections" read_sections
-if [[ -z "$sections" ]]; then
+[[ ${#starts[@]} -eq 0 ]] || part "sections" read_sections
+if [[ ${#starts[@]} -gt 0 && -z "$sections" ]]; then
     echo "append-round: FAIL the section space came back EMPTY" >&2
     echo "  Every id would 'miss' and the refusal would be meaningless." >&2
     exit 1

@@ -10112,9 +10112,16 @@ typedef struct wz_dissect_value_question {
  * or CDR string that stops being UTF-8 past the limit is read and not refused.
  * Three values are read to their end and not copied, because nothing states
  * where or how long that is: a JSON string, a CDR `wstring`, and the text of a
- * protobuf field no schema names. A message that arrived in fragments is put
- * together once to be read, and a payload whose declared encoding is a text, a
- * JSON or a CBOR one is checked against it whole.
+ * protobuf field no schema names. A message that arrived in fragments is read
+ * where the fragments lie by a `text` rule, and put together once to be read by
+ * another; a payload whose declared encoding is a text, a JSON or a CBOR one is
+ * checked against it whole.
+ *
+ * WHAT THE HANDLE KEEPS IS THE LIMIT'S TOO. Of each payload the selector picks it
+ * keeps the first bytes the limit of the call that met the message asked for. A
+ * later call under a larger limit, or none, reads the rest from the message, and
+ * where its body was let go of in between (`stream_bytes_total`) the record is
+ * `retired`, as one let go of before it was met is.
  *
  * @bound max_value_bytes work-ceiling -- a value is read and copied no further
  * than it but for the three above, and one it cuts says so (`cut`) beside its
