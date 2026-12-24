@@ -288,9 +288,10 @@ endpoint-metadata = []
 
 # `listen-host-names`: an endpoint to listen on may name its host, which the network's resolver
 # answers with the addresses the port is bound on, the first that takes it, as zenoh's listener
-# binds one (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Without it a
-# listener's endpoint names an address, and one that names a host is refused. Off unless asked
-# for: a build that listens on addresses alone links no resolver for its listeners.
+# binds one (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`) and
+# zenoh-pico's. The resolver is the one its dials ask, and over a network without one a listener's
+# endpoint names an address and links nothing for a name. Without the feature every listener's
+# does, and one that names a host is refused.
 listen-host-names = ["listen"]
 
 # Links over a serial line (`serial/` locators): the locator of one, read and written with the

@@ -180,14 +180,16 @@ fn quoted(path: &std::path::Path) -> String {
 
 /// A `tls/` hub presents the certificate its config names, and a client that trusts it as its
 /// root reaches it; one that names no root does not. The certificate is issued to `localhost`,
-/// and the client dials that name, which a `tls/` dial checks against the certificate.
+/// and the client dials that name, which a `tls/` dial checks against the certificate; the hub
+/// listens on it by the name too. Turned red by a listener of a name bound without the material
+/// its endpoint states.
 #[test]
 fn a_tls_hub_is_reached_by_a_client_that_trusts_its_certificate() {
     let (cert, key) = localhost_cert_key_pem();
     let (cert_file, key_file) = (file_of(&cert), file_of(&key));
     let port = free_port();
-    let listen = format!("tls/127.0.0.1:{port}");
-    let dial = format!("tls/localhost:{port}");
+    let listen = format!("tls/localhost:{port}");
+    let dial = listen.clone();
     // SAFETY: fresh configs and sessions, each closed before the function returns.
     unsafe {
         let (rc, hub) = open_with(&hub_entries(
@@ -257,22 +259,23 @@ fn a_tls_certificate_path_that_cannot_be_read_fails_the_open() {
     }
 }
 
-/// A `ws/` hub is reached by a `ws/` client that dials its host by name, and a `tcp/` client at the
-/// same port is refused: the hub runs the WebSocket upgrade before the session. Turned red by a
-/// `ws/` host name refused before the network's resolver is asked.
+/// A `ws/` hub that listens on its host by name is reached by a `ws/` client that dials the name, and
+/// a `tcp/` client at the same port is refused: the hub runs the WebSocket upgrade before the
+/// session. Turned red by a `ws/` host name refused, to listen on or to dial, before the network's
+/// resolver is asked.
 #[test]
 fn a_ws_hub_is_reached_by_a_ws_client_and_not_by_plain_tcp() {
     let port = free_port();
     // SAFETY: fresh configs and sessions, each closed before the function returns.
     unsafe {
-        let (rc, hub) = open_with(&hub_entries(&format!("ws/127.0.0.1:{port}"), &[]));
+        let (rc, hub) = open_with(&hub_entries(&format!("ws/localhost:{port}"), &[]));
         assert_eq!(rc, Z_OK, "the ws hub opens");
         let over_ws = client_reaches(
             &hub,
             &client_entries(&format!("ws/localhost:{port}"), &[]),
             "wz/link-kinds/ws",
         );
-        let (rc, plain) = open_with(&client_entries(&format!("tcp/127.0.0.1:{port}"), &[]));
+        let (rc, plain) = open_with(&client_entries(&format!("tcp/localhost:{port}"), &[]));
         close_session(plain);
         close_session(hub);
         assert!(over_ws, "nothing reached the ws hub from a ws client");

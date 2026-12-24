@@ -1032,8 +1032,12 @@ impl<T: TransportFaces> TransportState<T> {
             |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
         let at = match parse_listen_locator(self.endpoints.listen_text(row)) {
             Ok(at) => at,
+            // Asked of the links, so a stack whose constant says it resolves no name links no walk
+            // of a host's addresses.
             #[cfg(feature = "listen-host-names")]
-            Err(DialRefused::BadAddress) => return self.listen_host(row).map_err(refused),
+            Err(DialRefused::BadAddress) if self.links.links().resolves() => {
+                return self.listen_host(row).map_err(refused)
+            }
             Err(why) => return Err(refused(Refusal::Locator(why))),
         };
         self.listen_at(row, at)
@@ -1041,22 +1045,19 @@ impl<T: TransportFaces> TransportState<T> {
     }
 
     /// Listen on the endpoint the config lists in `row`, which names no address, on the first of
-    /// the addresses the network answers its host with that takes the port, as zenoh's listener
-    /// tries each (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Refused
-    /// as the last address was; as a text that names no address where it names no host either, or
-    /// one the network answers no address of; and as [`DialRefused::NoResolver`] over a network
-    /// that answers none.
+    /// the addresses the network answers its host with that takes the port, as zenoh-pico's
+    /// listener tries each (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+    /// `for (struct addrinfo *it = endpoint._iptcp; it != NULL; it = it->ai_next) {`) and zenoh's
+    /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). The resolver is the
+    /// dial's. Refused as the last address was, and as a text that names no address where it names
+    /// no host either, or one the network answers no address of.
     #[cfg(feature = "listen-host-names")]
     fn listen_host(&mut self, row: usize) -> Result<(), Refusal> {
         let mut found = [crate::dial::UNRESOLVED; crate::dial::HOST_ADDRESSES];
         let (link, count) = {
             let name = crate::locator_text::read_listen_host(self.endpoints.listen_text(row))
                 .ok_or(Refusal::Locator(DialRefused::BadAddress))?;
-            let links = self.links.links();
-            if !links.resolves() {
-                return Err(Refusal::Locator(DialRefused::NoResolver));
-            }
-            (name.link(), links.resolve(&name, &mut found))
+            (name.link(), self.links.links().resolve(&name, &mut found))
         };
         let mut refused = Refusal::Locator(DialRefused::BadAddress);
         for at in found.iter().take(count) {
