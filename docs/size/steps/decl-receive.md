@@ -984,9 +984,15 @@ How the fourth is held to be safe:
 - the walk hands the link two changes and settles both or neither, so a link with no room owes both still;
 - a pair is made up to the frame's room less 128 bytes, which the heads of the frame and of both messages do not
   reach at the widest ids, so no pair is cut into fragments;
-- a build whose links rewrite, count or carry each message by itself sends the two apart, as does a build whose
-  session comes back over a new link, one that names its keys in forms of its own, and one that tells each row as it
-  is declared.
+- a frame of the two that is lost is two messages lost, in every place a build counts them;
+- a link that names keys in a form of its own, a shared dictionary's or each key whole, is sent the two apart;
+- a build whose links rewrite or carry each message by itself sends the two apart, as does a build whose session
+  comes back over a new link, one that declares a key at its first use, and one that tells each row as it is
+  declared.
+
+The three images the bytes are judged on are all of that last kind, so none of them holds the pair, and what the pair
+costs in the library's own build is not read off them. At `5c6b4385ba8` over main `4551322e15f` (M): static rows
+-192 B, the client -80, the whole interface +32, that last all read-only data; static RAM 0 in each.
 
 A client that is refused whole on its one link writes each row as it is announced, so its declaration still
 goes in two frames. Its retraction goes in one.

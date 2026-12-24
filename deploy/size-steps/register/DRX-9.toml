@@ -10,8 +10,11 @@ owner = "decl-rx-1223"
 after = ["DRX-8"]
 # Judged on the token's four cells and the watcher's (note 10.6), in both wire forms; the measuring lane has not
 # run this branch yet, and a declaration sent is not won by what is built (E, note 10.8).
-# Owed from DRX-8: nostd +16 and one instruction for every Declare there.
-estimate = [-16, 0]
+# Read at 5c6b4385ba8 over main 4551322e15f: nostd -192 B, pdef -80, api +32, that last all read-only data; static RAM 0
+# in each. The nostd +16 owed from DRX-8 is paid; its one instruction for every Declare is not judged until a run is
+# measured. All three images tell each row as it is declared and hold no pair of messages.
+measured = ["nostd=-192", "pdef=-80", "api=+32"]
+estimate = [-192, 32]
 deletes = [
     "a token's record read as a move of the peers' declarations",
     "the declared epoch's move for a row no verdict reads",
