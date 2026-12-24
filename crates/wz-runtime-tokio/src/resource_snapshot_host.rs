@@ -12,11 +12,8 @@
 //!
 //! # What the operating system is asked
 //!
-//! * The CPU use is the share of the time the machine's CPUs were busy between two readings, from
-//!   the jiffy counters of `/proc/stat`. It is the machine's, not the process's: a node on a
-//!   shared host reports how loaded the host it runs on is. The first reading has no earlier one to
-//!   subtract and says nothing.
-//! * The tasks are the threads of this process (`/proc/self/status`).
+//! * The CPU use of the machine and the threads of this process, which are the node's tasks, as
+//!   [`HostLoadReader`] reads them.
 //! * The heap is not measured: the standard library keeps no count of what the allocator has
 //!   handed out, and the snapshot says it was not measured and not that it is zero.
 //!
@@ -29,6 +26,7 @@ use std::time::Duration;
 // task read the same time, and a test that pauses the runtime's time pauses both.
 use tokio::time::Instant;
 
+use wz_platform::host_load::HostLoadReader;
 use wz_session_core::limits::RuntimeLimits;
 use wz_session_core::resource_snapshot::{
     BuildMessageReading, BuildSampler, ResourceReading, ResourceSource,
@@ -37,55 +35,11 @@ use wz_session_core::resource_snapshot::{
 /// The message reading a node hands the service on each sample.
 pub type NodeMessageReading = BuildMessageReading;
 
-/// The jiffies the machine's CPUs have spent busy and in all, from the first line of
-/// `/proc/stat` (`cpu  user nice system idle iowait irq softirq steal ...`). Idle time and the
-/// time spent waiting for input and output are not busy; guest time is already in user time and
-/// is not added again.
-fn parse_cpu_jiffies(stat: &str) -> Option<(u64, u64)> {
-    let line = stat.lines().next()?;
-    let mut fields = line.split_whitespace();
-    if fields.next()? != "cpu" {
-        return None;
-    }
-    let mut counts = [0u64; 8];
-    for slot in &mut counts {
-        *slot = fields.next()?.parse().ok()?;
-    }
-    let [user, nice, system, idle, iowait, irq, softirq, steal] = counts;
-    let busy = user
-        .checked_add(nice)?
-        .checked_add(system)?
-        .checked_add(irq)?
-        .checked_add(softirq)?
-        .checked_add(steal)?;
-    let total = busy.checked_add(idle)?.checked_add(iowait)?;
-    Some((busy, total))
-}
-
-/// The threads of the process, from the `Threads:` line of `/proc/self/status`.
-fn parse_threads(status: &str) -> Option<u16> {
-    let line = status.lines().find(|line| line.starts_with("Threads:"))?;
-    let count: u64 = line["Threads:".len()..].trim().parse().ok()?;
-    Some(u16::try_from(count).unwrap_or(u16::MAX))
-}
-
-/// The share of the time busy between two readings of [`parse_cpu_jiffies`], in thousandths.
-/// `None` when no time passed between them, or a counter went backwards (a reset the reader
-/// cannot tell from a wrap).
-fn busy_permille(earlier: (u64, u64), later: (u64, u64)) -> Option<u16> {
-    let busy = later.0.checked_sub(earlier.0)?;
-    let total = later.1.checked_sub(earlier.1)?;
-    if total == 0 || busy > total {
-        return None;
-    }
-    // `busy <= total`, so the quotient is at most 1000.
-    Some((u128::from(busy) * 1000 / u128::from(total)) as u16)
-}
-
-/// The hosted platform's [`ResourceSource`]: CPU use and threads from `/proc`, nothing else.
+/// The hosted platform's [`ResourceSource`]: CPU use and threads as the host says them
+/// ([`HostLoadReader`]), nothing else.
 #[derive(Debug, Default)]
 pub struct HostResourceSource {
-    previous_cpu: Option<(u64, u64)>,
+    load: HostLoadReader,
 }
 
 impl HostResourceSource {
@@ -97,24 +51,11 @@ impl HostResourceSource {
 
 impl ResourceSource for HostResourceSource {
     fn read(&mut self) -> ResourceReading {
-        let now = std::fs::read_to_string("/proc/stat")
-            .ok()
-            .and_then(|stat| parse_cpu_jiffies(&stat));
-        let cpu_permille = match (self.previous_cpu, now) {
-            (Some(earlier), Some(later)) => busy_permille(earlier, later),
-            _ => None,
-        };
-        // A failed read leaves the baseline where it was: the next reading spans the gap.
-        if now.is_some() {
-            self.previous_cpu = now;
-        }
-        let tasks = std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|status| parse_threads(&status));
+        let load = self.load.read();
         ResourceReading {
-            cpu_permille,
+            cpu_permille: load.cpu_permille,
             heap: None,
-            tasks,
+            tasks: load.threads,
             events_dropped: None,
         }
     }
@@ -312,80 +253,6 @@ mod tests {
     use wz_session_core::caps::SNAPSHOT_PERIOD_MS;
     use wz_session_core::resource_snapshot::HeapReading;
 
-    const STAT: &str = "cpu  100 20 30 700 50 5 5 10 0 0\ncpu0 50 10 15 350 25 2 2 5 0 0\nintr 1\n";
-
-    #[test]
-    fn the_cpu_line_of_proc_stat_gives_busy_and_total_jiffies() {
-        // busy = user + nice + system + irq + softirq + steal = 100 + 20 + 30 + 5 + 5 + 10;
-        // total adds idle 700 and iowait 50.
-        assert_eq!(parse_cpu_jiffies(STAT), Some((170, 920)));
-        assert_eq!(
-            parse_cpu_jiffies("cpu0 1 2 3 4 5 6 7 8\n"),
-            None,
-            "not the total line"
-        );
-        assert_eq!(parse_cpu_jiffies("cpu  1 2 3\n"), None, "too few fields");
-        assert_eq!(parse_cpu_jiffies(""), None);
-        assert_eq!(
-            parse_cpu_jiffies("cpu  a 2 3 4 5 6 7 8\n"),
-            None,
-            "not numbers"
-        );
-    }
-
-    #[test]
-    fn the_share_busy_is_taken_between_two_readings_and_refuses_what_is_not_one() {
-        assert_eq!(busy_permille((0, 0), (250, 1000)), Some(250));
-        assert_eq!(busy_permille((100, 400), (100, 800)), Some(0), "all idle");
-        assert_eq!(busy_permille((0, 0), (500, 500)), Some(1000), "all busy");
-        assert_eq!(busy_permille((10, 10), (10, 10)), None, "no time passed");
-        assert_eq!(
-            busy_permille((10, 100), (5, 200)),
-            None,
-            "a counter went backwards"
-        );
-        assert_eq!(
-            busy_permille((0, 0), (300, 200)),
-            None,
-            "more busy than there was time"
-        );
-    }
-
-    #[test]
-    fn the_threads_of_the_process_are_read_from_the_status_file() {
-        assert_eq!(
-            parse_threads("Name:\tx\nThreads:\t12\nSigQ:\t0/1\n"),
-            Some(12)
-        );
-        assert_eq!(
-            parse_threads("Threads:\t999999\n"),
-            Some(u16::MAX),
-            "clamped, not wrapped"
-        );
-        assert_eq!(parse_threads("Name:\tx\n"), None);
-        assert_eq!(parse_threads("Threads:\tmany\n"), None);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_host_source_answers_threads_at_once_and_cpu_from_the_second_reading() {
-        let mut source = HostResourceSource::new();
-        let first = source.read();
-        assert!(
-            first.tasks.is_some_and(|tasks| tasks >= 1),
-            "this test is a thread"
-        );
-        assert_eq!(first.cpu_permille, None, "no earlier reading to subtract");
-        assert_eq!(first.heap, None, "the heap is not measured");
-        // Burn a little CPU so the two readings are not identical, then read again.
-        let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(30) {
-            std::hint::black_box(0u64);
-        }
-        let second = source.read();
-        assert!(second.cpu_permille.is_none_or(|share| share <= 1000));
-    }
-
     struct Fixed(ResourceReading);
 
     impl ResourceSource for Fixed {
@@ -451,8 +318,10 @@ mod tests {
         assert!(json.contains("\"events_dropped\":null,"), "{json}");
     }
 
-    #[test]
-    fn the_service_takes_one_snapshot_per_period_and_serves_it_as_json() {
+    // The paused clock stands still between the two polls, however long the test's thread is off
+    // its processor.
+    #[tokio::test(start_paused = true)]
+    async fn the_service_takes_one_snapshot_per_period_and_serves_it_as_json() {
         let service = SnapshotService::new(&RuntimeLimits::BUILD);
         assert_eq!(service.latest_json(), None, "nothing before the first poll");
         let mut source = Fixed(ResourceReading {

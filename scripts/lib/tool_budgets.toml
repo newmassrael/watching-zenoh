@@ -2062,6 +2062,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."zephyr_fault.py"]
+mem_mb = 512
+where = "local"
+
+[tool."zephyr_fault.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."zephyr_patch_queue.py"]
 mem_mb = 512
 where = "local"

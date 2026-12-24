@@ -11,52 +11,37 @@
 //! root store holds the dialling device's own self-signed certificate: that is how a router pins
 //! a device by certificate. The dial must complete, each end must name the other's key, and
 //! bytes must cross both ways through the stream the link would run over; a router that pins
-//! another certificate must refuse the device.
+//! another certificate must refuse the device. The connections are in memory and both ends run on
+//! the test's thread (`common/memory.rs`).
 //!
 //! The channel runs here, so this links the library `vendored` builds.
 #![cfg(feature = "vendored")]
 
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
-use std::sync::{Arc, Mutex, MutexGuard, Once};
-use std::thread;
+mod common;
+#[path = "common/memory.rs"]
+mod memory;
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, MutexGuard};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::WebPkiClientVerifier;
-use rustls::{RootCertStore, ServerConfig, ServerConnection, StreamOwned};
+use rustls::{RootCertStore, ServerConfig};
 
+use common::{library, peer_details};
+use memory::{at, Dial, Network};
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::session_drive::{Locator, SessionLinks};
-use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
+use wz_runtime_coop::stream_link::{NoDial, StreamDial, StreamSocket};
 use wz_runtime_posix::net::PosixUdpSocket;
-use wz_runtime_posix::stream::PosixTcpDial;
 use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
-use wz_session_core::transport_refusal::LinkOpenError;
-use wz_tls_mbedtls::channel::{start, Identity, Zid};
+use wz_tls_mbedtls::channel::{Identity, Zid};
 use wz_tls_mbedtls::stream::{HandshakeBudget, TlsDial};
 
-const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-
-/// `port` on the IPv4 loopback.
-fn at(port: u16) -> SocketAddr {
-    SocketAddr::new(LOOPBACK, port)
-}
-
-/// The library keeps process-wide state with no lock (its profile has one thread), and the test
-/// harness runs tests on several: a test holds this while it uses the library.
-static LIBRARY: Mutex<()> = Mutex::new(());
-static STARTED: Once = Once::new();
-
-/// The library, started once, and a device identity for the test that holds the lock.
+/// The library, held for the test, and a device identity.
 fn device() -> (MutexGuard<'static, ()>, &'static Identity) {
-    let guard = LIBRARY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    STARTED.call_once(|| {
-        let arena: &'static mut [u8] = vec![0u8; 256 << 10].leak();
-        start(arena).expect("the library starts");
-    });
+    let guard = library();
     let id = Identity::generate(c"CN=wz-device").expect("the device's identity");
     (guard, Box::leak(Box::new(id)))
 }
@@ -85,9 +70,6 @@ impl RouterIdentity {
 
 /// zenohd's server configuration with mutual TLS on, pinning `root` (a certificate, DER).
 fn router_config(own: &RouterIdentity, root: &[u8]) -> Arc<ServerConfig> {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .ok();
     let mut roots = RootCertStore::empty();
     roots
         .add(CertificateDer::from(root.to_vec()))
@@ -95,7 +77,10 @@ fn router_config(own: &RouterIdentity, root: &[u8]) -> Arc<ServerConfig> {
     let client_auth = WebPkiClientVerifier::builder(roots.into())
         .build()
         .expect("a client verifier");
-    let config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let (provider, time) = peer_details();
+    let config = ServerConfig::builder_with_details(provider, time)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3")
         .with_client_cert_verifier(client_auth)
         .with_single_cert(
             vec![own.cert.der().clone()],
@@ -105,38 +90,8 @@ fn router_config(own: &RouterIdentity, root: &[u8]) -> Arc<ServerConfig> {
     Arc::new(config)
 }
 
-/// The router's side of one connection: the handshake, then an echo of what the device sends
-/// until it ends the session. The certificate the router verified, or why it refused.
-fn serve(listener: TcpListener, config: Arc<ServerConfig>) -> Result<Vec<u8>, std::io::Error> {
-    let (tcp, _) = listener.accept()?;
-    let conn = ServerConnection::new(config).expect("a server session");
-    let mut tls = StreamOwned::new(conn, tcp);
-    let mut buf = [0u8; 4096];
-    loop {
-        match tls.read(&mut buf)? {
-            0 => break,
-            n => {
-                tls.write_all(&buf[..n])?;
-                tls.flush()?;
-            }
-        }
-    }
-    let presented = tls
-        .conn
-        .peer_certificates()
-        .expect("a verified device certificate");
-    Ok(presented[0].to_vec())
-}
-
-/// A router listening on loopback, serving one connection in its own thread.
-fn listen(config: Arc<ServerConfig>) -> (u16, thread::JoinHandle<Result<Vec<u8>, std::io::Error>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-    let port = listener.local_addr().expect("its port").port();
-    (port, thread::spawn(move || serve(listener, config)))
-}
-
-fn dial(device: &'static Identity) -> TlsDial<PosixTcpDial> {
-    TlsDial::new(PosixTcpDial::DEFAULT, device).with_budget(HandshakeBudget {
+fn dial(network: &Network, device: &'static Identity) -> TlsDial<Dial> {
+    TlsDial::new(network.dial(), device).with_budget(HandshakeBudget {
         wait_ms: 100,
         waits: 50,
     })
@@ -145,10 +100,13 @@ fn dial(device: &'static Identity) -> TlsDial<PosixTcpDial> {
 #[test]
 fn a_device_dials_a_router_that_pins_its_certificate_and_each_names_the_others_key() {
     let (_library, device) = device();
+    let network = Network::new();
     let router = RouterIdentity::generate();
-    let (port, served) = listen(router_config(&router, device.certificate_der()));
+    let served = network.serve(router_config(&router, device.certificate_der()));
 
-    let stream = dial(device).dial(at(port)).expect("the channel opens");
+    let stream = dial(&network, device)
+        .dial(at(served.port))
+        .expect("the channel opens");
     assert_eq!(
         stream.peer_zid(),
         Some(router.zid()),
@@ -177,13 +135,10 @@ fn a_device_dials_a_router_that_pins_its_certificate_and_each_names_the_others_k
     assert_eq!(&echoed[2..], &batch[..]);
 
     stream.shutdown();
-    let presented = served
-        .join()
-        .expect("the router's thread")
-        .expect("the router served");
+    let presented = served.ended().expect("the router served");
     assert_eq!(
-        presented,
-        device.certificate_der(),
+        presented.as_deref(),
+        Some(device.certificate_der()),
         "the router verified the device's own certificate"
     );
 }
@@ -191,57 +146,39 @@ fn a_device_dials_a_router_that_pins_its_certificate_and_each_names_the_others_k
 #[test]
 fn a_router_that_pins_another_certificate_refuses_the_device() {
     let (_library, device) = device();
+    let network = Network::new();
     let router = RouterIdentity::generate();
     let stranger = RouterIdentity::generate();
-    let (port, served) = listen(router_config(&router, stranger.cert.der()));
+    let served = network.serve(router_config(&router, stranger.cert.der()));
 
-    // TLS 1.3 completes the CLIENT's handshake once it has sent its Finished, and the router's
-    // verdict on the client's certificate follows it: the refusal reaches the device before the dial
-    // returns (the dial is refused) or just after (the dial returns and the session ends at its
-    // first read). Which of the two it sees depends on the scheduling of the two ends, so the test
-    // holds what does not: the device is never left with a session that carries data.
-    match dial(device).dial(at(port)) {
-        Err(error) => assert!(
-            matches!(error, LinkOpenError::Refused),
-            "the dial of a refused device fails as a refusal"
-        ),
-        Ok(stream) => {
-            let mut buf = [0u8; 16];
-            let mut ended = false;
-            for _ in 0..100 {
-                stream.wait_readable(100);
-                match stream.try_read(&mut buf) {
-                    Ok(Some(0)) | Err(_) => {
-                        ended = true;
-                        break;
-                    }
-                    Ok(Some(_)) => panic!("data from a router that refused the device"),
-                    Ok(None) => {}
-                }
-            }
-            assert!(
-                ended,
-                "the session of a device the router refused ends at its first read"
-            );
-        }
-    }
+    // TLS 1.3 completes the client's handshake once it has sent its Finished, and the router's
+    // verdict on the client's certificate follows it: the dial returns before the refusal can
+    // reach the device, which finds it at its first read. No data ever comes.
+    let stream = dial(&network, device)
+        .dial(at(served.port))
+        .expect("the client's half of the handshake completes");
+    let mut buf = [0u8; 16];
+    let read = network.until(|| stream.try_read(&mut buf).transpose());
     assert!(
-        served.join().expect("the router's thread").is_err(),
-        "the router refused the handshake"
+        matches!(read, Some(Ok(0) | Err(_))),
+        "the first read of a device the router refused ends its session: {read:?}"
     );
+    assert!(served.ended().is_err(), "the router refused the handshake");
 }
 
 #[test]
-fn a_tls_locator_opens_the_stream_link_over_the_channel_on_the_hosts_links() {
+fn a_tls_locator_opens_the_stream_link_over_the_channel_of_its_links() {
     let (_library, device) = device();
+    let network = Network::new();
     let router = RouterIdentity::generate();
-    let (port, served) = listen(router_config(&router, device.certificate_der()));
+    let served = network.serve(router_config(&router, device.certificate_der()));
 
-    // The heap profile's links over the host's sockets, given the channel for `tls/`.
-    let links = IpLinks::<PosixUdpSocket, PosixTcpDial>::new(LOOPBACK, PosixTcpDial::DEFAULT)
-        .with_tls(dial(device));
+    // The heap profile's links, given the channel for `tls/`; a `tls/` locator reaches neither
+    // their datagram sockets nor their plain dial.
+    let links = IpLinks::<PosixUdpSocket, NoDial>::new(IpAddr::V4(Ipv4Addr::LOCALHOST), NoDial)
+        .with_tls(dial(&network, device));
     let link = links
-        .open_initiator(Locator::tls(at(port)))
+        .open_initiator(Locator::tls(at(served.port)))
         .expect("the secure stream link opens")
         .into_sink();
     assert_eq!(
@@ -251,7 +188,7 @@ fn a_tls_locator_opens_the_stream_link_over_the_channel_on_the_hosts_links() {
     );
     assert_eq!(
         link.link_endpoints().as_ref().map(|ends| ends.dst.as_str()),
-        Some(format!("tls/127.0.0.1:{port}").as_str())
+        Some(format!("tls/{}", at(served.port)).as_str())
     );
     assert_eq!(
         link.peer_credential_zid(),
@@ -261,8 +198,7 @@ fn a_tls_locator_opens_the_stream_link_over_the_channel_on_the_hosts_links() {
 
     link.close(wz_session_core::link::CloseWait::Room);
     let presented = served
-        .join()
-        .expect("the router's thread")
+        .ended()
         .expect("the router served until the device ended the session");
-    assert_eq!(presented, device.certificate_der());
+    assert_eq!(presented.as_deref(), Some(device.certificate_der()));
 }

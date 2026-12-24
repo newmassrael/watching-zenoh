@@ -26,28 +26,31 @@ fn one_subregion() -> SouthPartition {
     SouthPartition::Custom(vec![SouthSubregion { filters: None }])
 }
 
+/// The config of a router node that keeps its south as `south`.
+fn router(south: SouthPartition) -> crate::tests::Stated {
+    client_config().with(|config| CoopConfig {
+        whatami: WhatAmI::Router,
+        zid: config_zid(0xa1),
+        lease_ms: 60_000,
+        node: Some(crate::NodeAsk {
+            south,
+            timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
+            runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+            drop_future_timestamp: false,
+            interest_timeout: None,
+            link_weights: Default::default(),
+        }),
+        ..config
+    })
+}
+
 /// The bound a client that dials a router node keeping its south as `south` was told on the
 /// node's Open in the world of `seed`, `None` for none.
 fn told(seed: u64, south: SouthPartition) -> Option<Bound> {
     let sim = Sim::new(seed);
     let node = sim.open_handed(
         SESSION_HOST,
-        client_config()
-            .with(|config| CoopConfig {
-                whatami: WhatAmI::Router,
-                zid: config_zid(0xa1),
-                lease_ms: 60_000,
-                node: Some(crate::NodeAsk {
-                    south,
-                    timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
-                    runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
-                    drop_future_timestamp: false,
-                    interest_timeout: None,
-                    link_weights: Default::default(),
-                }),
-                ..config
-            })
-            .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
+        router(south).listen(vec![format!("tcp/{SESSION_HOST}:0")]),
     );
     let bound = crate::tests::listened(&node)
         .pop()
@@ -71,6 +74,57 @@ fn told(seed: u64, south: SouthPartition) -> Option<Bound> {
     }
 }
 
+/// The bound a peer that listens was told on the Open of a router node keeping its south as
+/// `south` that dials it, in the world of `seed`, `None` for none: the node's half of the
+/// handshake is the initiator's here, and the listener's in [`told`].
+fn told_by_its_dialler(seed: u64, south: SouthPartition) -> Option<Bound> {
+    let sim = Sim::new(seed);
+    let peer = sim.open_handed(
+        SESSION_HOST,
+        client_config()
+            .with(|config| CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xb2),
+                lease_ms: 60_000,
+                ..config
+            })
+            .listen(vec![format!("tcp/{SESSION_HOST}:0")]),
+    );
+    let bound = crate::tests::listened(&peer)
+        .pop()
+        .expect("one port is bound");
+    let node = sim.open_handed(
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)),
+        router(south).dial(vec![bound]),
+    );
+    sim.turns_until("the node's link to the peer to come up", || {
+        node.faces_up() >= 1 && peer.faces_up() >= 1
+    });
+    match peer.announced_bounds().as_slice() {
+        [(_, bound)] => *bound,
+        listed => panic!("the peer stands on one face, listed {}", listed.len()),
+    }
+}
+
+/// A router tells a peer it dials the bound it tells one that dials it: south where its subregion
+/// takes the peer, and none on the preset, the CONTROL. Turned red by an OpenSyn that carries no
+/// bound where the OpenAck carries one, or by a link of the preset that announces one.
+#[cfg(feature = "south-bound")]
+#[test]
+fn a_router_tells_a_peer_it_dials_that_it_lies_south() {
+    each_seed(|seed| {
+        assert_eq!(
+            told_by_its_dialler(seed, one_subregion()),
+            Some(Bound::South)
+        );
+        assert_eq!(
+            told_by_its_dialler(seed, SouthPartition::Auto),
+            None,
+            "CONTROL: the preset gives no bound"
+        );
+    });
+}
+
 /// A router on the preset places a client by the two roles alone and announces no bound for it,
 /// in every build. Turned red by a link that announces a bound its node's partition gives none.
 #[test]
@@ -92,5 +146,8 @@ fn a_router_that_places_a_client_south_tells_it_so() {
 #[cfg(not(feature = "south-bound"))]
 #[test]
 fn a_build_without_the_bound_announces_none_whatever_the_partition() {
-    each_seed(|seed| assert_eq!(told(seed, one_subregion()), None));
+    each_seed(|seed| {
+        assert_eq!(told(seed, one_subregion()), None);
+        assert_eq!(told_by_its_dialler(seed, one_subregion()), None);
+    });
 }

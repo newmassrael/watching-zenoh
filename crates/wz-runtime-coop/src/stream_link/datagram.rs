@@ -37,7 +37,8 @@ use crate::erased_socket::{
 use crate::link_storage::{RxRegion, TxRegion};
 use crate::session_drive::{LinkProto, OnUnit, PostedRead};
 use crate::udp_link::{
-    datagram_of, ends_fit, power_of_two_within, DatagramSocket, Received, SERVICE_WAIT_MS,
+    datagram_of, ends_fit, power_of_two_within, DatagramSocket, OnDatagram, Received,
+    SERVICE_WAIT_MS,
 };
 
 /// What a link over a datagram socket keeps beside what every link keeps: the peer it is bound to
@@ -447,21 +448,24 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         };
         loop {
             let mut lent = false;
-            let read = self.datagram_socket().lend_recv(&mut |datagram, from| {
-                // The datagram a receive kept is at the head again, admitted already.
-                let kept = matches!(self.rx.behind.replace(Behind::Unread), Behind::Whole { .. });
-                if !kept && !self.admit(peer, from, datagram) {
-                    return true;
-                }
-                lent = true;
-                self.rx.asked.set(Asked::Nothing);
-                f.call(datagram);
-                let keep = self.rx.asked.get() == Asked::Keep;
-                if keep {
-                    self.rx.behind.set(Behind::Whole { more: false });
-                }
-                !keep
-            });
+            let read = self.datagram_socket().lend_recv(OnDatagram::new(
+                &mut |datagram: &[u8], from: SocketAddr| {
+                    // The datagram a receive kept is at the head again, admitted already.
+                    let kept =
+                        matches!(self.rx.behind.replace(Behind::Unread), Behind::Whole { .. });
+                    if !kept && !self.admit(peer, from, datagram) {
+                        return true;
+                    }
+                    lent = true;
+                    self.rx.asked.set(Asked::Nothing);
+                    f.call(datagram);
+                    let keep = self.rx.asked.get() == Asked::Keep;
+                    if keep {
+                        self.rx.behind.set(Behind::Whole { more: false });
+                    }
+                    !keep
+                },
+            ));
             match read {
                 Ok(true) if lent => return true,
                 Ok(true) => {}

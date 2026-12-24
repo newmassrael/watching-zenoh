@@ -111,7 +111,22 @@ mod host {
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::host::Clock;
     /// The host's random source, which the session's links draw from.
+    #[cfg(not(all(
+        test,
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    )))]
     pub(super) type Entropy = wz_runtime_posix::host::Entropy;
+    /// The tests' own in a build that has their simulated world: the host's source but for a
+    /// session of the world, which draws from the world's seed.
+    #[cfg(all(
+        test,
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    pub(super) type Entropy = crate::api::sim_world::Entropy;
     /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::host::UdpSocket;
 
@@ -138,8 +153,24 @@ mod host {
         wz_runtime_posix::host::Clock
     }
 
+    #[cfg(not(all(
+        test,
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    )))]
     pub(super) fn entropy() -> Entropy {
         wz_runtime_posix::host::Entropy
+    }
+
+    #[cfg(all(
+        test,
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    pub(super) fn entropy() -> Entropy {
+        crate::api::sim_world::Entropy::of_the_open()
     }
 }
 
@@ -1658,6 +1689,12 @@ mod tests {
     ))]
     mod router_rules;
     mod router_rules_host;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
+    mod two_peers;
 
     /// The NICs the host names for its loopback address, as its stack answers a socket bound
     /// there: what a link over loopback keeps from its making.
@@ -1682,50 +1719,6 @@ mod tests {
                   scouting: {{ multicast: {{ enabled: false }} }} }}"#
         ))
         .expect("a configuration zenoh reads")
-    }
-
-    /// A put past a batch reaches a subscriber of another session as the storage its fragments
-    /// were rejoined in, handed on as a reference to it and not a copy. CONTROL: a put that fits a
-    /// batch, whose receive buffer the engine names no storage of to this crate, is copied.
-    /// Turned red by `payload_of_sample` copying a payload whose storage the engine names, or a
-    /// rejoined message handed up kept rather than lent (`OwnStaging::lend`, the lend of
-    /// `face_rejoin`), or walked without its storage as the frame (`walk_rejoined`).
-    #[test]
-    fn a_put_past_a_batch_is_handed_on_as_the_storage_it_was_rejoined_in() {
-        use std::sync::{mpsc, Mutex};
-
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let dialler = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        let key = "lab/coop/rejoined";
-        let (told, heard) = mpsc::channel();
-        let told = Mutex::new(told);
-        let _subscriber = listener
-            .declare_subscriber(key)
-            .callback(move |sample| {
-                let payload = sample.payload();
-                let lent = super::super::port_glue::lies_in_received_storage(payload);
-                let _ = told.lock().map(|told| told.send((payload.len(), lent)));
-            })
-            .wait()
-            .expect("declares");
-        for (size, lent) in [(200_000, true), (64, false)] {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut reached = None;
-            while reached.is_none() && Instant::now() < deadline {
-                dialler.put(key, vec![7u8; size]).wait().expect("puts");
-                reached = heard.recv_timeout(Duration::from_millis(200)).ok();
-            }
-            assert_eq!(reached, Some((size, lent)), "a put of {size} bytes");
-            // What the puts before the first heard left in flight.
-            while heard.recv_timeout(Duration::from_millis(100)).is_ok() {}
-        }
-        dialler.close().wait().expect("closes");
-        listener.close().wait().expect("closes");
     }
 
     /// What a call made inside a callback answered, and how long it took.
@@ -2642,180 +2635,6 @@ mod tests {
         );
     }
 
-    /// A session with a namespace sends what it puts under it and hears what arrives under it with
-    /// the namespace taken off, its program's keys bare, as upstream's session does through the
-    /// decorator its runtime sets on each face (`zenoh/src/net/runtime/mod.rs` @
-    /// `(face.state.id, Arc::new(Namespace::new(ns.clone(), face)))`). Turned red by a build
-    /// without the decorator (the open is refused) or one that sends the program's key as it is.
-    #[test]
-    fn a_namespace_prefixes_what_the_session_sends_and_strips_what_it_hears() {
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let plain = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let namespaced = crate::open(
-            Config::from_json5(&format!(
-                r#"{{ mode: "peer", namespace: "lab",
-                      connect: {{ endpoints: [{endpoint}] }},
-                      scouting: {{ multicast: {{ enabled: false }} }} }}"#
-            ))
-            .expect("a configuration zenoh reads"),
-        )
-        .wait()
-        .expect("a session with a namespace opens");
-        let (callback, received) = heard();
-        let _outside = plain
-            .declare_subscriber("lab/coop/ns")
-            .callback(callback)
-            .wait()
-            .expect("declares");
-        assert_eq!(
-            put_until_heard(&namespaced, "coop/ns", "in", &received).as_deref(),
-            Some("lab/coop/ns Put in")
-        );
-        let (callback, received) = heard();
-        let _inside = namespaced
-            .declare_subscriber("coop/back")
-            .callback(callback)
-            .wait()
-            .expect("declares");
-        assert_eq!(
-            put_until_heard(&plain, "lab/coop/back", "out", &received).as_deref(),
-            Some("coop/back Put out")
-        );
-    }
-
-    /// A publisher's put and delete reach the other session's subscriber, a put of a publisher
-    /// that writes to its own session alone reaches that session's subscriber and not the peer's,
-    /// and an undeclared publisher is one the session no longer holds. Turned red by a publisher
-    /// the engine does not declare, or a publisher's put that does not keep its destination.
-    #[test]
-    fn a_publishers_data_reaches_the_subscribers_its_destination_names() {
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let dialler = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        let key = "lab/coop/published";
-        let (callback, received) = heard();
-        let _subscriber = listener
-            .declare_subscriber(key)
-            .callback(callback)
-            .wait()
-            .expect("declares");
-        let publisher = dialler.declare_publisher(key).wait().expect("declares");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut first = None;
-        while first.is_none() && Instant::now() < deadline {
-            publisher.put("one").wait().expect("puts");
-            first = received.recv_timeout(Duration::from_millis(100)).ok();
-        }
-        assert_eq!(first.as_deref(), Some(format!("{key} Put one").as_str()));
-        publisher.delete().wait().expect("deletes");
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let mut deleted = false;
-        while !deleted && Instant::now() < deadline {
-            if let Ok(heard) = received.recv_timeout(Duration::from_millis(100)) {
-                deleted = heard == format!("{key} Delete ");
-            }
-        }
-        assert!(deleted, "the publisher's delete reached the subscriber");
-
-        let own = "lab/coop/own";
-        let (own_callback, own_received) = heard();
-        let _own = dialler
-            .declare_subscriber(own)
-            .callback(own_callback)
-            .wait()
-            .expect("declares");
-        let (peer_callback, peer_received) = heard();
-        let _peer = listener
-            .declare_subscriber(own)
-            .callback(peer_callback)
-            .wait()
-            .expect("declares");
-        let local = dialler
-            .declare_publisher(own)
-            .allowed_destination(crate::sample::Locality::SessionLocal)
-            .wait()
-            .expect("declares");
-        local.put("here").wait().expect("puts");
-        assert_eq!(
-            next_heard(&own_received).as_deref(),
-            Some(format!("{own} Put here").as_str())
-        );
-        assert_eq!(
-            peer_received.recv_timeout(Duration::from_millis(500)).ok(),
-            None,
-            "a session-local publisher's put reached a peer"
-        );
-        publisher.undeclare().wait().expect("undeclares");
-        local.undeclare().wait().expect("undeclares");
-    }
-
-    /// A publisher's matching listener is told when a peer's subscriber on its key comes and when
-    /// it goes, and its matching status reads the same; a publisher that writes to its peers alone
-    /// does not count its own session's subscriber. Turned red by a matching listener or status the
-    /// engine does not carry, a destination not handed to the engine, or a peer's subscriber not
-    /// counted.
-    #[test]
-    fn a_publishers_matching_follows_the_subscribers_its_destination_counts() {
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let dialler = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        let key = "lab/coop/matched";
-        let publisher = dialler.declare_publisher(key).wait().expect("declares");
-        let matching = |publisher: &crate::pubsub::Publisher<'_>| {
-            publisher
-                .matching_status()
-                .wait()
-                .expect("a matching status")
-                .matching()
-        };
-        assert!(!matching(&publisher), "nothing subscribes yet");
-        let (sender, told) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _listening = publisher
-            .matching_listener()
-            .callback(move |status: crate::matching::MatchingStatus| {
-                let _ = sender.lock().unwrap().send(status.matching());
-            })
-            .wait()
-            .expect("a matching listener");
-        let subscriber = listener
-            .declare_subscriber(key)
-            .callback(|_| {})
-            .wait()
-            .expect("declares");
-        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(true));
-        assert!(matching(&publisher), "a peer's subscriber matches");
-        subscriber.undeclare().wait().expect("undeclares");
-        assert_eq!(told.recv_timeout(Duration::from_secs(5)).ok(), Some(false));
-        assert!(!matching(&publisher), "the peer's subscriber is gone");
-
-        let remote_only = dialler
-            .declare_publisher(key)
-            .allowed_destination(crate::sample::Locality::Remote)
-            .wait()
-            .expect("declares");
-        let _own = dialler
-            .declare_subscriber(key)
-            .callback(|_| {})
-            .wait()
-            .expect("declares");
-        assert!(matching(&publisher), "the session's own subscriber counts");
-        assert!(
-            !matching(&remote_only),
-            "a publisher to the peers alone counts no subscriber of its own session"
-        );
-    }
-
     /// The replies a get of `selector` from `session` is answered with within a couple of
     /// seconds, as `(key, payload)`.
     fn admin_answers(session: &crate::Session, selector: &str) -> Vec<(String, String)> {
@@ -2939,101 +2758,6 @@ mod tests {
             },
             received,
         )
-    }
-
-    /// What `received` hears next, waiting up to five seconds.
-    fn next_heard(received: &std::sync::mpsc::Receiver<String>) -> Option<String> {
-        received.recv_timeout(Duration::from_secs(5)).ok()
-    }
-
-    /// The keys of the tokens a liveliness get of `key` from `session` is answered with, sorted.
-    fn tokens_alive(session: &crate::Session, key: &str) -> Vec<String> {
-        let replies = session
-            .liveliness()
-            .get(key)
-            .timeout(Duration::from_secs(1))
-            .wait()
-            .expect("the liveliness get is asked");
-        let mut keys: Vec<String> = replies
-            .iter()
-            .filter_map(|reply| reply.result().ok().map(|s| s.key_expr().to_string()))
-            .collect();
-        keys.sort();
-        keys
-    }
-
-    /// A token one session declares is told to the other session's liveliness subscriber, to one
-    /// declared after it with its history, and answers the other's liveliness get; its
-    /// undeclaration is told as a delete and leaves the get unanswered. Turned red by an engine
-    /// that refuses the token, the subscriber or the get, by a subscriber declared with its
-    /// history that is not told of a token already alive, or by a retraction that is not told.
-    #[test]
-    fn a_token_reaches_the_other_sessions_liveliness_subscribers_and_get() {
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let dialler = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        let (live, told) = heard();
-        let _subscriber = listener
-            .liveliness()
-            .declare_subscriber("lab/live/**")
-            .callback(live)
-            .wait()
-            .expect("a liveliness subscriber is declared");
-        let token = dialler
-            .liveliness()
-            .declare_token("lab/live/a")
-            .wait()
-            .expect("a token is declared");
-        assert_eq!(next_heard(&told).as_deref(), Some("lab/live/a Put "));
-
-        let (late, told_late) = heard();
-        let _late = listener
-            .liveliness()
-            .declare_subscriber("lab/live/**")
-            .history(true)
-            .callback(late)
-            .wait()
-            .expect("a liveliness subscriber with its history is declared");
-        assert_eq!(next_heard(&told_late).as_deref(), Some("lab/live/a Put "));
-        assert_eq!(tokens_alive(&listener, "lab/live/**"), ["lab/live/a"]);
-
-        token.undeclare().wait().expect("the token is undeclared");
-        assert_eq!(next_heard(&told).as_deref(), Some("lab/live/a Delete "));
-        assert_eq!(
-            next_heard(&told_late).as_deref(),
-            Some("lab/live/a Delete ")
-        );
-        assert!(tokens_alive(&listener, "lab/live/**").is_empty());
-    }
-
-    /// A session's own token is told to its own liveliness subscriber and answers its own
-    /// liveliness get, as upstream's session tells and answers it. Turned red by a session opened
-    /// with its tokens told to its peers alone (`liveliness_to_self`).
-    #[test]
-    fn a_sessions_own_token_reaches_its_own_liveliness_subscriber_and_get() {
-        let session = crate::open(peer(r#""tcp/127.0.0.1:0""#, ""))
-            .wait()
-            .expect("a peer opens alone");
-        let (live, told) = heard();
-        let _subscriber = session
-            .liveliness()
-            .declare_subscriber("lab/own/**")
-            .callback(live)
-            .wait()
-            .expect("a liveliness subscriber is declared");
-        let token = session
-            .liveliness()
-            .declare_token("lab/own/a")
-            .wait()
-            .expect("a token is declared");
-        assert_eq!(next_heard(&told).as_deref(), Some("lab/own/a Put "));
-        assert_eq!(tokens_alive(&session, "lab/own/**"), ["lab/own/a"]);
-        token.undeclare().wait().expect("the token is undeclared");
-        assert_eq!(next_heard(&told).as_deref(), Some("lab/own/a Delete "));
     }
 
     /// A listener the stack could not bind is named, by the row the engine gives it, in the words
@@ -3181,9 +2905,10 @@ mod tests {
             .wait()
             .expect("the dialling peer opens");
         let zid = dialler.zid().to_string();
-        assert_eq!(next_heard(&events), Some(format!("{zid} Put")));
+        let next = || events.recv_timeout(Duration::from_secs(5)).ok();
+        assert_eq!(next(), Some(format!("{zid} Put")));
         dialler.close().wait().expect("closes");
-        assert_eq!(next_heard(&events), Some(format!("{zid} Delete")));
+        assert_eq!(next(), Some(format!("{zid} Delete")));
     }
 
     /// Put `payload` on `key` from `from` until `received` hears something or five seconds pass:
@@ -3203,170 +2928,6 @@ mod tests {
             }
         }
         None
-    }
-
-    /// A put of either session reaches the other's subscriber, and a delete after it; once the
-    /// subscriber is undeclared, nothing more reaches its callback. Turned red by a publish that
-    /// is not handed to the engine, or a subscription the engine does not declare to its peer.
-    #[test]
-    fn a_put_and_a_delete_cross_two_sessions_of_the_engine_each_way() {
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let dialler = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        for (from, to, key) in [
-            (&dialler, &listener, "lab/coop/in"),
-            (&listener, &dialler, "lab/coop/out"),
-        ] {
-            let (callback, received) = heard();
-            let subscriber = to
-                .declare_subscriber(key)
-                .callback(callback)
-                .wait()
-                .expect("declares");
-            // A subscriber that stays declared: what it is handed after the undeclaration was
-            // sent after the put to the undeclared one, over the same link, so it is read after.
-            let marker = format!("{key}/marker");
-            let (marker_callback, marker_received) = heard();
-            let _marker = to
-                .declare_subscriber(marker.as_str())
-                .callback(marker_callback)
-                .wait()
-                .expect("declares");
-            assert!(put_until_heard(from, &marker, "ready", &marker_received).is_some());
-            assert_eq!(
-                put_until_heard(from, key, "one", &received).as_deref(),
-                Some(format!("{key} Put one").as_str())
-            );
-            from.delete(key).wait().expect("deletes");
-            // The puts before it may still be arriving; the delete is the last thing sent.
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let mut deleted = false;
-            while !deleted && Instant::now() < deadline {
-                if let Ok(heard) = received.recv_timeout(Duration::from_millis(100)) {
-                    deleted = heard == format!("{key} Delete ");
-                }
-            }
-            assert!(deleted, "the delete reached the subscriber of {key}");
-            subscriber.undeclare().wait().expect("undeclares");
-            from.put(key, "two").wait().expect("puts");
-            from.put(marker.as_str(), "after").wait().expect("puts");
-            let after = format!("{marker} Put after");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut marked = false;
-            while !marked && Instant::now() < deadline {
-                if let Ok(heard) = marker_received.recv_timeout(Duration::from_millis(100)) {
-                    marked = heard == after;
-                }
-            }
-            assert!(marked, "the put after the undeclaration reached {marker}");
-            assert_eq!(
-                received.try_recv().ok(),
-                None,
-                "an undeclared subscriber was handed a sample"
-            );
-        }
-    }
-
-    /// A message longer than a batch crosses in fragments and is rejoined whole by the session
-    /// that receives it, up to the size upstream rejoins (`transport/link/rx/max_message_size`)
-    /// and not only up to the zenoh-pico preset's bound of the build. Turned red by a build of this
-    /// engine whose chains are held to that bound (`grow-with-peers` dropped from `engine-coop`).
-    #[test]
-    fn a_message_longer_than_a_batch_is_rejoined_whole() {
-        const LENGTH: usize = 200_000;
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, ""))
-            .wait()
-            .expect("the listening peer opens");
-        let dialler = crate::open(peer("", &endpoint))
-            .wait()
-            .expect("the dialling peer opens");
-        let (sender, received) = std::sync::mpsc::channel();
-        let sender = std::sync::Mutex::new(sender);
-        let _subscriber = listener
-            .declare_subscriber("lab/coop/long")
-            .callback(move |sample: crate::sample::Sample| {
-                let _ = sender
-                    .lock()
-                    .unwrap()
-                    .send(sample.payload().to_bytes().into_owned());
-            })
-            .wait()
-            .expect("declares");
-        let payload: Vec<u8> = (0..LENGTH).map(|at| (at % 251) as u8).collect();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut heard = None;
-        while heard.is_none() && Instant::now() < deadline {
-            dialler
-                .put("lab/coop/long", payload.clone())
-                .wait()
-                .expect("puts");
-            heard = received.recv_timeout(Duration::from_millis(200)).ok();
-        }
-        assert_eq!(heard.as_deref().map(<[u8]>::len), Some(LENGTH));
-        assert!(
-            heard.as_deref() == Some(payload.as_slice()),
-            "the bytes differ"
-        );
-    }
-
-    /// A peer that states a batch of 64 bytes, under the room of its handshake's messages, opens a
-    /// client that dials it, and a put longer than that batch crosses each way in fragments and is
-    /// rejoined whole: the batch bounds what the link carries once open, not its handshake. Turned
-    /// red by an acceptor whose handshake reads or writes at the batch it states, or whose
-    /// fragments of a message overrun the batch it agreed.
-    #[test]
-    fn a_peer_of_a_batch_under_its_handshake_opens_a_client_and_rejoins_its_puts() {
-        const LENGTH: usize = 300;
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let small = Config::from_json5(&format!(
-            r#"{{ mode: "peer",
-                  listen: {{ endpoints: [{endpoint}] }},
-                  transport: {{ link: {{ tx: {{ batch_size: 64 }} }} }},
-                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
-        ))
-        .expect("a configuration zenoh reads");
-        let listener = crate::open(small)
-            .wait()
-            .expect("the peer of a small batch opens");
-        let dialler = crate::open(client(&endpoint))
-            .wait()
-            .expect("a client of the peer of a small batch opens");
-        let payload: Vec<u8> = (0..LENGTH).map(|at| (at % 251) as u8).collect();
-        for (from, to, key) in [
-            (&dialler, &listener, "lab/coop/small/up"),
-            (&listener, &dialler, "lab/coop/small/down"),
-        ] {
-            let (sender, received) = std::sync::mpsc::channel();
-            let sender = std::sync::Mutex::new(sender);
-            let _subscriber = to
-                .declare_subscriber(key)
-                .callback(move |sample: crate::sample::Sample| {
-                    let _ = sender
-                        .lock()
-                        .unwrap()
-                        .send(sample.payload().to_bytes().into_owned());
-                })
-                .wait()
-                .expect("declares");
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut heard = None;
-            while heard.is_none() && Instant::now() < deadline {
-                from.put(key, payload.clone()).wait().expect("puts");
-                heard = received.recv_timeout(Duration::from_millis(200)).ok();
-            }
-            assert!(
-                heard.as_deref() == Some(payload.as_slice()),
-                "a put of {LENGTH} bytes on {key}: {:?} bytes heard",
-                heard.as_deref().map(<[u8]>::len)
-            );
-        }
-        dialler.close().wait().expect("closes");
-        listener.close().wait().expect("closes");
     }
 
     /// A put a client sends just before it closes reaches the subscriber of the peer it dialled:

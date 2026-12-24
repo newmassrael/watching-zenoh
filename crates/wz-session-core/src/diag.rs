@@ -191,8 +191,12 @@ pub fn level() -> Option<Level> {
 /// Hand one record to the process's logger: what a diagnostic expands to once its level is kept.
 /// The record carries its target alone: no module path, source file or line of the call is
 /// named, so none is held by the image that writes it.
+// Out of line: the record the facade reads would otherwise be built in the frame of each function
+// that writes a diagnostic, under whatever that function calls, whether or not one is written.
 #[cfg(feature = "log")]
 #[doc(hidden)]
+#[cold]
+#[inline(never)]
 pub fn __write(level: log::Level, target: &str, args: core::fmt::Arguments<'_>) {
     log::logger().log(
         &log::Record::builder()

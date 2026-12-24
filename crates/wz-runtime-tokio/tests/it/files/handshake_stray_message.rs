@@ -72,7 +72,7 @@ async fn deliver(
 /// An initiator that sent its OpenSyn and is given the InitAck again (a peer whose first answer
 /// it already took): `fail` ends the attempt INVALID, `ignore` keeps waiting and the OpenAck that
 /// follows still completes the establishment.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_policy() {
     for value in [HandshakeStrayMessage::Fail, HandshakeStrayMessage::Ignore] {
         let Some((actions, mut engine)) = session_under(value) else {
@@ -126,7 +126,7 @@ async fn a_repeated_init_ack_after_the_open_syn_fails_or_is_dropped_by_the_polic
 /// as they were, though the repeat names another node, another role and a narrower batch. The
 /// policy drops such a message "before anything is taken from it". Turned red by a receipt that
 /// records an Init's facts before the machine's step has admitted it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session() {
     for value in [
         HandshakeStrayMessage::Ignore,
@@ -182,7 +182,7 @@ async fn a_repeated_init_ack_dropped_under_ignore_takes_nothing_from_the_session
 /// which is what an owner that brings a link up asks. Turned red by a reading of the
 /// establishment's time stamp as the state, which stays set through `Closing`, or by a completed
 /// handshake read off the machine's state.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_session_in_closing_is_not_established() {
     let Some((actions, mut engine)) = session_under(HandshakeStrayMessage::Fail) else {
         return;
@@ -209,7 +209,7 @@ async fn a_session_in_closing_is_not_established() {
 }
 
 /// An OpenAck that reaches an initiator still waiting for its InitAck is out of its step too.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_open_ack_before_the_init_ack_fails_or_is_dropped_by_the_policy() {
     for value in ALL_VALUES {
         let Some((actions, mut engine)) = session_under(value) else {
@@ -237,7 +237,7 @@ async fn an_open_ack_before_the_init_ack_fails_or_is_dropped_by_the_policy() {
 /// A late InitAck that reaches an ESTABLISHED session: under `ignore` it is dropped and is no
 /// sign of the peer's life, so the lease stamp it would have set stays unset; under `fail` the
 /// session keeps upstream's rule, where every message the peer sends counts for the lease.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_late_init_ack_keeps_out_of_the_lease_only_under_ignore() {
     for value in ALL_VALUES {
         let Some((actions, mut engine)) = session_under(value) else {
@@ -282,7 +282,7 @@ async fn a_late_init_ack_keeps_out_of_the_lease_only_under_ignore() {
 /// The acceptor's side: an InitAck where an InitSyn is awaited, and the InitSyn again where the
 /// OpenSyn is awaited (a peer that resent its first message because the InitAck was late).
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_acceptor_judges_a_message_out_of_its_step_by_the_policy() {
     use wz_session_wire_fixtures::craft_initsyn_wire;
     for value in [HandshakeStrayMessage::Fail, HandshakeStrayMessage::Ignore] {
@@ -364,7 +364,7 @@ fn recording_session_of(
 /// `ignore-and-replay`, initiator: the InitAck repeated after the OpenSyn went out is answered
 /// with the very OpenSyn bytes sent first, the step keeps waiting, the OpenAck still completes
 /// the establishment, and the establishment lets go of the held answer.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_ack_is_answered_with_the_open_syn_sent_first() {
     let Some((driver, actions, mut engine)) =
         recording_session_under(HandshakeStrayMessage::IgnoreAndReplay)
@@ -421,7 +421,7 @@ fn init_ack_with_cookie(cookie: &[u8]) -> Vec<u8> {
 /// `ignore-and-replay`, initiator, on the heap profile, which keeps a peer's cookie at any
 /// length: an OpenSyn echoing a cookie longer than `HANDSHAKE_COOKIE_BYTES` is held whole and
 /// replayed as it went out, as one with a short cookie is.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
     use wz_session_core::session_actions::HELD_ANSWER_MAX;
     let Some((driver, actions, mut engine)) =
@@ -460,7 +460,7 @@ async fn an_open_syn_echoing_a_long_cookie_is_held_whole_and_replayed() {
 /// with the very InitAck bytes sent first (the cookie in it is the one already issued), and the
 /// acceptor still awaits the OpenSyn.
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_syn_is_answered_with_the_init_ack_sent_first() {
     use wz_session_wire_fixtures::craft_initsyn_wire;
     let Some((driver, actions, mut engine)) =
@@ -527,7 +527,7 @@ async fn replay_of(
 /// level or its cookie is dropped as `ignore` drops it, nothing is sent, and the step keeps
 /// waiting. CONTROL: the same InitAck again is answered. Turned red by a replay that answers any
 /// InitAck the step does not await (`drive::step_verdict`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::craft_initack_wire_with_patch;
     let cookie = [0x44; 8];
@@ -579,7 +579,7 @@ async fn a_repeated_init_ack_other_than_the_one_answered_is_dropped_unanswered()
 /// is answered. Turned red by a replay that answers any InitSyn
 /// (`drive::step_verdict`).
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered() {
     use wz_session_wire_fixtures::{craft_initsyn_wire, craft_initsyn_wire_with_patch};
     let first = || craft_initsyn_wire_with_patch(1);
@@ -626,7 +626,7 @@ async fn a_repeated_init_syn_other_than_the_one_answered_is_dropped_unanswered()
 }
 
 /// Under `ignore` nothing is held, so the same repeat sends nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn under_ignore_no_answer_is_held_or_sent_again() {
     let Some((driver, actions, mut engine)) =
         recording_session_under(HandshakeStrayMessage::Ignore)
@@ -665,7 +665,7 @@ fn init_ack_cookie(init_ack: &[u8]) -> Vec<u8> {
 /// waiting, and the OpenSyn echoing the minted cookie still opens the session. Red while the
 /// acceptor drops every refused cookie silently whatever the policy.
 #[cfg(feature = "session-unicast-accept")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_open_syn_with_a_refused_cookie_is_judged_by_the_policy() {
     use wz_codecs::wire_const::{T_MID_CLOSE, T_MID_OPEN};
     use wz_runtime_tokio::session_glue::CloseReason;

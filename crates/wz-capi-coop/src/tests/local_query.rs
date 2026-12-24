@@ -6,7 +6,9 @@
 //! on the link, by the destination it is made with and the origin each queryable admits, and ends
 //! once the link's peer and every queryable of the session have answered; and a querier's write
 //! filter or matching listener that counts the session's own entities counts them. With the policy
-//! off, as upstream's, the session asks none of them and counts none of them.
+//! off, as upstream's, the session asks none of them and counts none of them. The tests that listen
+//! on a key are a build's with `key-matching-listener`: one without it refuses such a listener
+//! (`tests::entity_tables::a_build_without_key_listeners_refuses_one_as_not_built`).
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,9 +16,10 @@ use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::cancellation::{CancellationToken, TokenRef};
 use wz_capi_port::lodge::Strong;
-use wz_capi_port::{
-    EntityRow, FilterPlane, MatchingSink, QueryRow, QueryableSink, Refusal, ReplyCallback, WireKey,
-};
+use wz_capi_port::{EntityRow, QueryRow, QueryableSink, Refusal, ReplyCallback, WireKey};
+#[cfg(feature = "key-matching-listener")]
+use wz_capi_port::{FilterPlane, MatchingSink};
+#[cfg(feature = "key-matching-listener")]
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
@@ -107,6 +110,41 @@ fn get_for(destination: Locality) -> QueryOptions {
     get_unconsolidated().with_allowed_destination(destination)
 }
 
+/// What the program runs after the answer to the session's own get runs inside that get, once the
+/// Final ended it and not while its queryable's callback runs. The CONTROL is the get, which ended
+/// with the callback's reply. Turned red by an answer to the session's own get that runs nothing
+/// (`Session::answer`), which no walk of the links' rows comes by.
+#[cfg(feature = "replay-cache")]
+#[test]
+fn what_runs_after_an_answer_runs_inside_the_sessions_own_get() {
+    use super::queryable::{after, RanAfter};
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_delivering();
+        settle(&sim, &router, &engine, Command::Silence);
+        let ran = RanAfter::default();
+        let (told, session) = (ran.clone(), EngineHold::downgrade(&engine));
+        declare(
+            &engine,
+            "demo/lq/**",
+            Locality::SessionLocal,
+            move |engine, query, row| {
+                let held = session.upgrade().expect("the session answering its query");
+                assert!(after(&held, row, &told), "the query is being answered");
+                assert!(told.lock().unwrap().is_empty());
+                reply_own(engine, query, row, b"own").expect("a reply on the query's own key");
+                assert!(told.lock().unwrap().is_empty(), "its callback runs");
+            },
+        );
+        let (issued, leg) = ask(&engine, "demo/lq/a", &get_for(Locality::SessionLocal), None);
+        assert_eq!(issued, Ok(1));
+        assert!(leg.lock().unwrap().ended, "CONTROL: the get ended");
+        assert_eq!(*ran.lock().unwrap(), [true], "once its Final ended it");
+    });
+}
+
 /// A get made for the session alone reaches its own queryables inside the call and ends there,
 /// with nothing stepped and no router asked: the one that admits any origin and the one that
 /// admits only the session's own answer, and not the one that admits only a peer's.
@@ -189,6 +227,7 @@ fn with_the_policy_off_a_get_asks_no_queryable_of_the_session() {
 /// build under the policy on counts them
 /// (`a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked`). Turned red by a
 /// count read off the build rather than the session's policy.
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn with_the_policy_off_a_filter_and_a_listener_count_none_of_the_sessions_own_queryables() {
     each_seed(|seed| {
@@ -504,6 +543,7 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
 /// opens no filter, which counts where the session's own get goes, and matches the listener, which
 /// counts the session's own whatever their origin, as zenoh's matching status does
 /// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`).
+#[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
     each_seed(|seed| {

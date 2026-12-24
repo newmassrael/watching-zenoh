@@ -1735,7 +1735,9 @@ pub(crate) fn read_open<'cfg>(
         return Err(OpenRefused::KeySet(code));
     }
     if lacks_owned_address(cfg, &open, zid.is_some(), &policy) {
-        wz_session_core::diag_warn!("z_open: the open refuses this config: {}", NO_OWNED_ADDRESS);
+        // A local, since a `const` lent to the format is a constant holding an address.
+        let why = NO_OWNED_ADDRESS;
+        wz_session_core::diag_warn!("z_open: the open refuses this config: {why}");
         return Err(OpenRefused::NoOwnedAddress);
     }
     // How the session gossips, from the keys its document states for its role.
@@ -2289,8 +2291,8 @@ pub(crate) fn listened_endpoints<'a>(
 /// the open listens on the listen locator: the group it joins there, or the unicast locator it
 /// does not pass over. The locators it leaves to dial, none beside a group, are written in
 /// `views`, in the order they are dialled, as many as the region holds a row for
-/// (`REGION_DIALS`), and counted every one, so a config that states more is refused by the engine
-/// under `MAX_STATIC_CONNECT`: the open walks them here alone.
+/// (`REGION_DIALS`), and counted every one: a config that states more is refused as a value of the
+/// config the build does not take, here, where the open walks them alone and before it drops one.
 fn judged_endpoints<'cfg>(
     open: &OpenConfig<'cfg>,
     persistence: &OpenPersistence,
@@ -2337,7 +2339,7 @@ fn judged_endpoints<'cfg>(
     for endpoint in open.connect.iter() {
         match crate::endpoint::checked(endpoint, side) {
             Ok(()) => {
-                // A dial past the region's rows has no view; the count still holds it.
+                // A dial past the region's rows has no view; the count holds it, to be refused.
                 let _ = views.push(endpoint);
                 dials = dials.and([endpoint]);
             }
@@ -2354,6 +2356,9 @@ fn judged_endpoints<'cfg>(
         if !listening && dials.count == 0 {
             return Err(last);
         }
+    }
+    if dials.count > REGION_DIALS {
+        return Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE);
     }
     if open.listen.is_some() && !listening && open.connect.is_empty() {
         return Err(crate::result::Z_ERR_TRANSPORT_OPEN_FAILED);
@@ -2544,9 +2549,11 @@ mod open_persistence_tests {
     }
 
     /// The connect locators of `cfg` the judgement leaves to dial, as the open hands them to the
-    /// engine, and the count it hands beside them.
+    /// engine, and the count it hands beside them, or the code it refuses them with.
     #[cfg(feature = "link-tcp")]
-    fn left_to_dial(cfg: &ConfigState) -> (Vec<&str>, wz_capi_coop::open_source::Counted) {
+    fn left_to_dial(
+        cfg: &ConfigState,
+    ) -> Result<(Vec<&str>, wz_capi_coop::open_source::Counted), ZResult> {
         let open = open_config(cfg).expect("a mode pico takes");
         let mut views = DialViews::new_static();
         let (_, dials, _) = judged_endpoints(
@@ -2555,47 +2562,47 @@ mod open_persistence_tests {
             opened_group(open.listen, open.connect, &opening_policy()),
             false,
             &mut views,
-        )
-        .expect("the open goes on past what it cannot read");
-        (views.to_vec(), dials)
+        )?;
+        Ok((views.to_vec(), dials))
     }
 
-    /// The open writes a view of each connect locator it takes in the order it dials them, as many
-    /// as the region holds a row for, and counts every one; a group it joins leaves none to dial.
-    /// Turned red by a refused locator viewed or counted, an order other than the config's, views
-    /// written past the region's rows, or a count that stops where the views do.
+    /// The open writes a view of each connect locator it takes in the order it dials them, one it
+    /// refuses neither viewed nor counted; as many as the region holds rows for are taken, and one
+    /// more refuses the open; a group it joins leaves none to dial. Turned red by a refused locator
+    /// viewed or counted, an order other than the config's, or a locator past the rows dropped.
     #[test]
     #[cfg(feature = "link-tcp")]
-    fn the_open_views_the_locators_it_dials_and_counts_every_one() {
-        let cfg = config(&[
-            (Z_CONFIG_CONNECT_KEY, GOOD),
-            (Z_CONFIG_CONNECT_KEY, UNKNOWN),
-            (Z_CONFIG_CONNECT_KEY, ALSO_GOOD),
-            (Z_CONFIG_CONNECT_KEY, UNREAD),
-        ]);
-        let (views, dials) = left_to_dial(&cfg);
-        assert_eq!(views, &[ALSO_GOOD, GOOD][..REGION_DIALS.min(2)]);
-        assert_eq!((dials.count, dials.udp), (2, 0));
-
+    fn the_open_views_the_locators_it_dials_and_refuses_one_past_the_rows() {
         let texts: Vec<String> = (0..=REGION_DIALS)
             .map(|at| format!("tcp/10.0.0.{at}:7447"))
             .collect();
+        // A refused locator stands between each two the open takes.
         let entries: Vec<(u8, &str)> = texts
             .iter()
-            .map(|text| (Z_CONFIG_CONNECT_KEY, text.as_str()))
+            .flat_map(|text| {
+                [
+                    (Z_CONFIG_CONNECT_KEY, text.as_str()),
+                    (Z_CONFIG_CONNECT_KEY, UNKNOWN),
+                ]
+            })
             .collect();
-        let cfg = config(&entries);
-        let (views, dials) = left_to_dial(&cfg);
-        assert_eq!(views.len(), REGION_DIALS);
-        assert_eq!(views.first().copied(), texts.last().map(String::as_str));
+        let cfg = config(&entries[..2 * REGION_DIALS]);
+        let (views, dials) = left_to_dial(&cfg).expect("a row for each");
+        let dialled: Vec<&str> = texts[..REGION_DIALS]
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(views, dialled);
+        assert_eq!((dials.count, dials.udp), (REGION_DIALS, 0));
         assert_eq!(
-            dials.count,
-            REGION_DIALS + 1,
-            "the one past the rows is counted"
+            left_to_dial(&config(&entries)),
+            Err(crate::result::Z_ERR_CONFIG_INVALID_VALUE),
+            "one past the rows"
         );
 
         let cfg = config(&[(Z_CONFIG_LISTEN_KEY, GROUP), (Z_CONFIG_CONNECT_KEY, GOOD)]);
-        let (views, dials) = left_to_dial(&cfg);
+        let (views, dials) = left_to_dial(&cfg).expect("the group opens");
         assert_eq!(
             (views.len(), dials.count),
             (0, 0),
@@ -9447,6 +9454,177 @@ pub(crate) fn listening_on_loopback_with(
     });
     assert_eq!(code, Z_OK);
     session
+}
+
+/// What `z_open` answers for the endpoints it refuses as it reads them, and that one of them keeps
+/// no other from opening.
+#[cfg(all(test, feature = "link-tcp"))]
+mod endpoint_refusal_order_tests {
+    use super::*;
+    use crate::config::{z_config_default, z_config_loan_mut, z_config_move, zp_config_insert};
+    use crate::result::{
+        Z_ERR_CONFIG_LOCATOR_INVALID, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+        Z_ERR_SYSTEM_OUT_OF_MEMORY,
+    };
+    use wz_session_core::caps::MAX_LOCATOR_LEN;
+
+    /// An endpoint of a link the build has.
+    const TAKEN: &str = "tcp/127.0.0.1:7447";
+    /// A scheme no build has a link for.
+    const UNKNOWN: &str = "vsock/2:7447";
+
+    /// A text a byte longer than a row that starts with `head`.
+    fn past_a_row(head: &str) -> String {
+        let mut text = String::from(head);
+        text.extend(core::iter::repeat_n('7', MAX_LOCATOR_LEN + 1 - head.len()));
+        text
+    }
+
+    /// What `z_open` answers a config that states `entries`, in their order; a session it opens is
+    /// dropped.
+    fn answered(entries: &[(u8, &str)]) -> ZResult {
+        let mut session = z_owned_session_t::null_value();
+        // SAFETY: every pointer is to a live owned value of this frame, the open consumes the
+        // config, and the session is dropped once, a null one being no session.
+        unsafe {
+            let mut config: z_owned_config_t = core::mem::zeroed();
+            assert_eq!(z_config_default(&mut config), Z_OK);
+            for (key, value) in entries {
+                let value = std::ffi::CString::new(*value).expect("a locator holds no NUL");
+                assert_eq!(
+                    zp_config_insert(z_config_loan_mut(&mut config), *key, value.as_ptr()),
+                    Z_OK
+                );
+            }
+            let code = z_open(&mut session, z_config_move(&mut config), core::ptr::null());
+            z_session_drop(z_session_move(&mut session));
+            code
+        }
+    }
+
+    /// What `z_open` answers a client that connects to `dials`, in the order it walks them, which
+    /// is the last inserted first, as pico's is.
+    fn dialling(dials: &[&str]) -> ZResult {
+        let entries: Vec<(u8, &str)> = dials
+            .iter()
+            .rev()
+            .map(|dial| (Z_CONFIG_CONNECT_KEY, *dial))
+            .collect();
+        answered(&entries)
+    }
+
+    /// An endpoint is refused by its form, then its scheme, then its length: one with no scheme as
+    /// one pico's reading refuses, whatever its length, one of no link of the build by its scheme,
+    /// and one of a link past a row as pico's reading that has no memory to hold it. Each is passed
+    /// over, the last answered. Turned red by a text of no scheme left to the engine, by a length
+    /// judged before a scheme, or by an endpoint that ends the open for the ones after it.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+    )]
+    fn a_refused_endpoint_is_answered_by_its_form_its_scheme_and_its_length() {
+        let stream = past_a_row("tcp/127.0.0.1:");
+        let unknown = past_a_row("vsock/2:");
+        let unnamed = past_a_row("unnamed");
+        for (dials, code) in [
+            (&[stream.as_str()][..], Z_ERR_SYSTEM_OUT_OF_MEMORY),
+            (&[unknown.as_str()], Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (&[unnamed.as_str()], Z_ERR_CONFIG_LOCATOR_INVALID),
+            (&["unnamed"], Z_ERR_CONFIG_LOCATOR_INVALID),
+            (&[UNKNOWN, stream.as_str()], Z_ERR_SYSTEM_OUT_OF_MEMORY),
+            (
+                &[stream.as_str(), UNKNOWN],
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+            (
+                &[unnamed.as_str(), UNKNOWN],
+                Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN,
+            ),
+            (&[UNKNOWN, unnamed.as_str()], Z_ERR_CONFIG_LOCATOR_INVALID),
+        ] {
+            let heads: Vec<&str> = dials.iter().map(|dial| &dial[..7]).collect();
+            assert_eq!(dialling(dials), code, "{heads:?}");
+        }
+    }
+
+    /// A client told more endpoints than the build dials is refused, as a value of the config, and
+    /// not opened on those it has rows for; an endpoint it refuses is none of them. Turned red by
+    /// an endpoint past the rows dropped.
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+    )]
+    fn more_endpoints_than_the_build_dials_are_refused() {
+        let mut dials = vec![UNKNOWN];
+        dials.extend([TAKEN; REGION_DIALS + 1]);
+        assert_eq!(dialling(&dials), crate::result::Z_ERR_CONFIG_INVALID_VALUE);
+    }
+
+    /// The listen locator is judged before the connect locators, by the same order. Turned red by
+    /// the connect locators judged first, or a listen text of no scheme left to the engine.
+    #[cfg(feature = "peer")]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the open reads the host's clock and entropy, which the interpreter does not have"
+    )]
+    fn a_refused_listen_locator_is_answered_before_the_dials() {
+        let stream = past_a_row("tcp/127.0.0.1:");
+        let unnamed = past_a_row("unnamed");
+        for (listen, dial, code) in [
+            (stream.as_str(), UNKNOWN, Z_ERR_SYSTEM_OUT_OF_MEMORY),
+            (UNKNOWN, &stream, Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
+            (&unnamed, UNKNOWN, Z_ERR_CONFIG_LOCATOR_INVALID),
+        ] {
+            assert_eq!(
+                answered(&[(Z_CONFIG_CONNECT_KEY, dial), (Z_CONFIG_LISTEN_KEY, listen)]),
+                code,
+                "{}",
+                &listen[..7]
+            );
+        }
+    }
+
+    /// A client opens on the endpoint that answers, whatever endpoints it refuses stand before it,
+    /// as pico's walk goes on past each. Turned red by an endpoint past a row that ends the open.
+    #[cfg(all(feature = "peer", feature = "multi-thread"))]
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "the test opens sessions on the host's network, a free port and its \
+                  sockets, which the interpreter does not have"
+    )]
+    fn a_refused_endpoint_keeps_no_other_from_opening() {
+        let stream = past_a_row("tcp/127.0.0.1:");
+        let unnamed = past_a_row("unnamed");
+        let mut port = String::new();
+        let mut listener = z_owned_session_t::null_value();
+        let code = on_a_free_port(|endpoint| {
+            port = String::from(endpoint);
+            let listen = std::ffi::CString::new(endpoint).expect("a locator holds no NUL");
+            // SAFETY: every pointer is to a live owned value of this frame, and the open consumes
+            // the config.
+            unsafe {
+                let mut config: z_owned_config_t = core::mem::zeroed();
+                assert_eq!(z_config_default(&mut config), Z_OK);
+                assert_eq!(
+                    zp_config_insert(
+                        z_config_loan_mut(&mut config),
+                        Z_CONFIG_LISTEN_KEY,
+                        listen.as_ptr()
+                    ),
+                    Z_OK
+                );
+                z_open(&mut listener, z_config_move(&mut config), core::ptr::null())
+            }
+        });
+        assert_eq!(code, Z_OK);
+        assert_eq!(dialling(&[&unnamed, &stream, UNKNOWN, &port]), Z_OK);
+        // SAFETY: the listener is the live session opened above, dropped once.
+        unsafe { z_session_drop(z_session_move(&mut listener)) };
+    }
 }
 
 /// A `tcp/` endpoint that states zenoh-pico's link timeout, opened over the simulated world.
