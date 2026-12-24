@@ -30135,6 +30135,20 @@ layer_e18_zenoh_family_conformance() {
     _runci_leg zenoh-api-admin-get-beside-declarations -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_api_admin_get_beside_declarations
+    # The four files that open sessions, on the engine the default build does not select: the same
+    # package built with `engine-coop` alone, its tests and their controls the ones above.
+    _runci_leg zenoh-api-session.coop -- _runci_guarded_test "Layer E18 (differential, zenoh session open and close, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_session
+    _runci_leg zenoh-api-peer-publisher-before-router.coop -- _runci_guarded_test "Layer E18 (differential, zenoh peer publisher before a router, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_peer_publisher_before_router
+    _runci_leg zenoh-api-client-admin-space.coop -- _runci_guarded_test "Layer E18 (differential, zenoh client admin space, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_client_admin_space
+    _runci_leg zenoh-api-admin-get-beside-declarations.coop -- _runci_guarded_test "Layer E18 (differential, zenoh admin get beside declarations, the cooperative engine)" \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --no-default-features --features engine-coop --test zenoh_api_admin_get_beside_declarations
     _runci_leg zenoh-ts-stack-stamp -- _runci_guarded_test "Layer E18 (differential, zenoh timestamp stack stamp)" \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ts_stack_stamp

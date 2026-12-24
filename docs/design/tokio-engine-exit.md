@@ -33,7 +33,9 @@ The router left on tokio is the Rust API's, and the demo's (T9).
   (`crates/wz-runtime-tokio-test-support/Cargo.toml:59`) and `wz-runtime-tokio-multicast-tests`
   (`crates/wz-runtime-tokio-multicast-tests/Cargo.toml:46`).
 - Outside the manifests, `wz_config.py` reads the capability model from `wz-capi-core`'s
-  (`scripts/lib/wz_config.py:387`), so the crate cannot go before the model moves.
+  (`scripts/lib/wz_config.py:387`), so the crate cannot go before the model moves. Until it does, a
+  build that picks `wz-capi-coop`'s features directly is held by no implication of
+  `deploy/wz-config.toml`. Step 8 closes that hole.
 
 **Acceptance.**
 
