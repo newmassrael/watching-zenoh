@@ -202,7 +202,6 @@ use wz_session_core::session_tables::TableRows;
 
 #[cfg(wz_gossip_rows)]
 use crate::engine::gossip::held as gossip_rows;
-use crate::engine::ChainSource;
 use crate::form::SessionLock;
 #[cfg(not(wz_on_use))]
 use crate::image::ImageTail;
@@ -1937,7 +1936,7 @@ pub(crate) struct TransportTables {
     pub(crate) groups: <crate::LinkCount as CountKind>::Groups,
     /// What each of the session's reassembly Routers stages its chains as, with the most chains
     /// one holds open at once: the length of a chain's own buffer, taken at its first fragment.
-    pub(crate) reassembly: ChainSource,
+    pub(crate) reassembly: crate::engine::ChainSource,
     /// The rows of the endpoints' texts, none written, counted to the endpoints the config names and
     /// taken at the first written.
     pub(crate) endpoints: EndpointTexts<crate::StatePolicy>,
@@ -2104,7 +2103,7 @@ impl TransportRows {
         &self,
         laid: &Laid,
         #[cfg(feature = "reassembly-router")] routers: bool,
-    ) -> ChainSource {
+    ) -> crate::engine::ChainSource {
         // A table of fewer cells than the plan laid out lies inside the span it reserved: its
         // links and cells start no later than those of the whole table.
         let chains = self.lent_chains(
