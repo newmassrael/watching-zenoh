@@ -998,8 +998,9 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+# It reads every Rust source of crates/ in forks of itself, each of at most 71 MB (2026-12-24), as many as this holds.
 [tool."leg_filter_gate.py"]
-mem_mb = 512
+mem_mb = 1024
 where = "local"
 
 [tool."leg_filter_gate.py --selftest"]

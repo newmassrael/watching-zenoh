@@ -82,9 +82,9 @@ across their forms and account for every byte; the owned and lent walks of a
 Frame read each record at the same bytes; a codec's value survives its round
 trip; the Router delivers a chain exactly when it says it completed one; every
 outcome a session reports renders; a heap session's live heap grows by less
-than `GROWTH_LIMIT` (`ingress-common`) on any input; a slot session
-allocates nothing from its handshake to its last datagram and gives its slot
-and its pump cell back.
+than `GROWTH_LIMIT` (`wz_host_test_support::fed_input`) on any input; a slot
+session allocates nothing from its handshake to its last datagram and gives its
+slot and its pump cell back.
 
 ## Why several packages
 
@@ -107,8 +107,13 @@ row forwards is refused by name. A person running `cargo fuzz` inside
 on the main workspace's toolchain, through clippy with warnings denied; it is Layer
 Fzl, which a landing that moves the profile, the library or a target runs, so
 such a refusal or a door moved out from under a target is red there.
-`ingress-common` is what the ingress targets share, and depends on no crate
-of the session shell for the same reason.
+What the ingress targets share is two test crates of the product workspace,
+`wz-host-test-support` (`fed_input`) and `wz-session-wire-fixtures`
+(`opening`), which depend on no crate of the session shell for the same reason.
+The dependency goes this way alone: `layer_direction_gate` refuses a manifest
+of the product that names a path of this workspace, so a body a product test
+runs too (`coop_read`) lies in the product's crate, and the target reads it
+there.
 
 ## Seeds
 

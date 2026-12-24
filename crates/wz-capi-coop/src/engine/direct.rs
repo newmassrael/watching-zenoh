@@ -11497,20 +11497,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 break read;
             }
         };
-        // A link the wait found nothing on is not stepped, so no step told the read its flow.
-        #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
-        let read = read.map(|took| self.with_unstepped_flows(took));
         self.read_ends(kept_slot.as_deref_mut(), read)
     }
 
-    /// What a read came to, `took` what its steps did: one that took nothing answers by the flow
-    /// of its faces' links as well, whether its wait ended before it stepped any or stepped another.
-    /// Its caller is in the reader's seat and holds no row's slot.
+    /// What a read the program made came to, `took` what its steps did: one that took nothing
+    /// answers by the flow of its faces' links as well, whether its wait ended before it stepped any
+    /// or stepped another. Asked once the read is over, by the one caller that answers by the flow
+    /// (`Session::read_took`): a step, a `zp_spin_once` and a drive read none of it. A read a
+    /// callback made was refused, and asks no link.
     #[cfg(all(not(feature = "threads"), any(feature = "listen", feature = "group")))]
-    fn with_unstepped_flows(&self, took: Took) -> Took {
-        if took.read() != super::ReadTook::Nothing {
+    pub(super) fn with_unstepped_flows(&self, took: Took) -> Took {
+        if took.read() != super::ReadTook::Nothing || self.deliveries.delivers_here() {
             return took;
         }
+        // The rows' slots are the sitter's; the seat is free unless a read runs below this one.
+        let Some(_seat) = self.sit_to_read(0) else {
+            return took;
+        };
         let datagrams = self
             .direct
             .walked()

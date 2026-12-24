@@ -1980,7 +1980,10 @@ fn an_unbatched_link_opens_no_window_whoever_asks() {
             Ok(())
         );
     };
+    // A session that writes in lent slots alone sends through one.
+    let lends = cfg!(feature = "tx-lend-only");
     let (control, control_link) = bundle();
+    control_link.lends.store(lends, Ordering::SeqCst);
     control.enter_established();
     assert!(!control.unbatched());
     assert_eq!(control.batch_start(), Ok(()));
@@ -1994,6 +1997,7 @@ fn an_unbatched_link_opens_no_window_whoever_asks() {
     assert_eq!(control.batch_stop(), Ok(()));
 
     let (actions, link) = bundle();
+    link.lends.store(lends, Ordering::SeqCst);
     actions.state_unbatched();
     assert!(actions.unbatched());
     actions.enter_established();
@@ -2759,6 +2763,9 @@ mod reply_egress_gate {
     #[test]
     fn a_reply_the_gate_denies_is_not_written_and_one_it_admits_is() {
         let (actions, link) = established_bundle();
+        // A session that writes in lent slots alone sends through one.
+        link.lends
+            .store(cfg!(feature = "tx-lend-only"), Ordering::SeqCst);
         let gate = Gate::new(false);
         actions.set_egress_reply_gate(Some(gate.installed()));
 
@@ -18479,23 +18486,24 @@ mod linkstate_list_send {
 
 /// A session's own senders pacing their link's window (`SessionLinkActions::pace_link_window`), on a
 /// clock the test moves.
-#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+#[cfg(all(
+    feature = "paced-window",
+    feature = "codec-push",
+    target_has_atomic = "ptr"
+))]
 mod paced_window {
     use super::*;
 
-    /// The test's clock, in microseconds.
-    static NOW_US: AtomicU64 = AtomicU64::new(1_000_000);
-
-    /// A clock that reads [`NOW_US`] and that only the test moves.
-    struct HandClock;
+    /// A clock, in microseconds, that only the test that made it moves.
+    struct HandClock(Arc<AtomicU64>);
 
     impl TimeSource for HandClock {
         fn now_monotonic_ms(&self) -> u64 {
-            NOW_US.load(Ordering::SeqCst) / 1000
+            self.0.load(Ordering::SeqCst) / 1000
         }
 
         fn now_monotonic_us(&self) -> u64 {
-            NOW_US.load(Ordering::SeqCst)
+            self.0.load(Ordering::SeqCst)
         }
 
         fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
@@ -18515,8 +18523,29 @@ mod paced_window {
         }
     }
 
-    fn advance_us(us: u64) {
-        NOW_US.fetch_add(us, Ordering::SeqCst);
+    /// An established session of `link` whose window batches, over a clock of its own, which comes
+    /// back beside it; `state` is asked of the session before it is established.
+    fn paced(
+        link: &Arc<CountingLink>,
+        params: SessionInitParams,
+        state: impl FnOnce(&SessionLinkActions<PlainRuntime, HandClock>),
+    ) -> (
+        Arc<SessionLinkActions<PlainRuntime, HandClock>>,
+        Arc<AtomicU64>,
+    ) {
+        // A session that writes in lent slots alone sends through one.
+        link.lends
+            .store(cfg!(feature = "tx-lend-only"), Ordering::SeqCst);
+        let now_us = Arc::new(AtomicU64::new(1_000_000));
+        let actions = SessionLinkActions::<PlainRuntime, HandClock>::new_generic(
+            sink_of(link),
+            params,
+            HandClock(Arc::clone(&now_us)),
+        )
+        .expect("the heap has room");
+        state(&actions);
+        actions.enter_established();
+        (actions, now_us)
     }
 
     /// The payload of the `n`th put, which no other put and no header byte repeats.
@@ -18535,20 +18564,13 @@ mod paced_window {
     /// An unbatched link takes no paced window: the wake it is handed is never called, and a
     /// stream's put at the quiet floor, which a paced window holds, leaves at once. Turned red by
     /// a `TxConduits::pace` that paces an unbatched link.
-    #[cfg(all(feature = "codec-push", feature = "link-settings"))]
+    #[cfg(feature = "link-settings")]
     #[test]
     fn an_unbatched_link_takes_no_paced_window() {
         let link = Arc::new(CountingLink::default());
         let mut params = params();
         params.tx_queue.batching = true;
-        let actions = SessionLinkActions::<PlainRuntime, HandClock>::new_generic(
-            sink_of(&link),
-            params,
-            HandClock,
-        )
-        .expect("the heap has room");
-        actions.state_unbatched();
-        actions.enter_established();
+        let (actions, now_us) = paced(&link, params, |actions| actions.state_unbatched());
         let woken = Arc::new(AtomicUsize::new(0));
         let wake = {
             let woken = Arc::clone(&woken);
@@ -18564,7 +18586,7 @@ mod paced_window {
                 actions.send_push_literal("home/paced", &payload(n), true),
                 Ok(())
             );
-            advance_us(crate::link::SENDER_QUIET_FLOOR_US);
+            now_us.fetch_add(crate::link::SENDER_QUIET_FLOOR_US, Ordering::SeqCst);
         }
         assert_eq!(writes() - before, 3, "each put at once");
         assert_eq!(woken.load(Ordering::SeqCst), 0, "nothing owed to a wake");
@@ -18577,7 +18599,6 @@ mod paced_window {
     /// wakes, and leave together. Turned red by a sender that writes at the floor alone
     /// (`TxConduits::paced_may_write`), a receipt the window does not count
     /// (`SessionLinkActions::stamp_rx_activity_at`), or a write that does not take the count.
-    #[cfg(feature = "codec-push")]
     #[test]
     fn a_paced_sender_writes_for_a_turn_of_a_conversation_or_past_the_limit() {
         let link = Arc::new(CountingLink::default());
@@ -18589,13 +18610,8 @@ mod paced_window {
             limit_us > 2 * floor_us,
             "CONTROL: the limit lies past two floors"
         );
-        let actions = SessionLinkActions::<PlainRuntime, HandClock>::new_generic(
-            sink_of(&link),
-            params,
-            HandClock,
-        )
-        .expect("the heap has room");
-        actions.enter_established();
+        let (actions, now_us) = paced(&link, params, |_| ());
+        let advance_us = |us: u64| now_us.fetch_add(us, Ordering::SeqCst);
         let woken = Arc::new(AtomicUsize::new(0));
         let wake = {
             let woken = Arc::clone(&woken);
@@ -18620,7 +18636,7 @@ mod paced_window {
         assert_eq!(writes() - before, 1, "at the floor, a stream's put is held");
         assert_eq!(woken.load(Ordering::SeqCst), 1, "and owed to the wake");
 
-        actions.stamp_rx_activity_at(NOW_US.load(Ordering::SeqCst) / 1000);
+        actions.stamp_rx_activity_at(now_us.load(Ordering::SeqCst) / 1000);
         put(2);
         assert_eq!(
             writes() - before,

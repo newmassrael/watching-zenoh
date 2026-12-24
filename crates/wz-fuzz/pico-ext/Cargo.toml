@@ -336,7 +336,8 @@ publication-reached-targets = ["wz-capi-pico/publication-reached-targets"]
 [dependencies]
 libfuzzer-sys = "0.4.10"
 wz-capi-pico = { path = "../../wz-capi-pico", default-features = false }
-wz-fuzz-ingress-common = { path = "../ingress-common" }
+wz-host-test-support = { path = "../../wz-host-test-support" }
+wz-session-wire-fixtures = { path = "../../wz-session-wire-fixtures" }
 
 [[bin]]
 name = "pico_transport"
