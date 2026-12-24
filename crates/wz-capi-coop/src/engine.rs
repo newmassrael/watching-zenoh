@@ -25134,7 +25134,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Whether the session's close released it (`CloseMark::release`): its links' closes written and
     /// their ends told.
-    #[cfg(all(test, feature = "model", feature = "listen", feature = "threads"))]
+    #[cfg(all(
+        test,
+        feature = "model",
+        feature = "connectivity",
+        feature = "listen",
+        feature = "threads"
+    ))]
     pub(crate) fn is_released(&self) -> bool {
         self.closed.released(Ordering::Acquire)
     }

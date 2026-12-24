@@ -2836,7 +2836,12 @@ impl StreamSocket for SimStream {
 impl SimStream {
     /// What waits at this end, read by a test that holds the stream shared: the world hands over
     /// bytes it holds within the call, so no read is left with a system for another to meet.
-    #[cfg(feature = "listen")]
+    #[cfg(all(
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads"
+    ))]
     pub(super) fn read_now(&self, buf: &mut [u8]) -> Result<Option<usize>, StreamReset> {
         // SAFETY: the read ends within this call, in which no other read of the stream runs: the
         // world's streams are reached under its one state.
