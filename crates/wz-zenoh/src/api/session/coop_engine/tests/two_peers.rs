@@ -100,6 +100,52 @@ fn a_put_a_client_sends_just_before_it_closes_reaches_its_peer() {
     });
 }
 
+/// A put on a key the client declared, whose retraction and the client's close follow it at once, as
+/// zenoh-pico's `z_put` example sends them (`vendor/zenoh-pico/examples/unix/c11/z_put.c` @
+/// `z_undeclare_keyexpr(z_loan(s), z_move(ke));`), is heard under the key: the world is not turned
+/// from the declaration on, so the peer reads the four together. CONTROL: the same put naming the key
+/// as written, which no retraction follows. Turned red by a peer that reads the put's key after the
+/// declaration is gone, or lets the retraction or the close overtake the put.
+#[test]
+fn a_put_on_a_declared_key_is_heard_though_the_client_retracts_it_and_closes() {
+    for declared in [false, true] {
+        each_seed(|seed| {
+            let world = World::seeded(seed);
+            let at = World::locator(0);
+            let listener = world.opened(
+                &format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }} }}"#),
+                "the listening peer opens",
+            );
+            let (hears, received) = heard();
+            let _subscriber = listener
+                .declare_subscriber("lab/coop/**")
+                .callback(hears)
+                .wait()
+                .expect("declares");
+            let client = world.opened(
+                &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{at}"] }} }}"#),
+                "the client opens",
+            );
+            world.turns_to_rest();
+            if declared {
+                let key = client.declare_keyexpr("lab/coop/named").wait();
+                let key = key.expect("the key is declared");
+                client.put(&key, "last").wait().expect("puts");
+                client.undeclare(key).wait().expect("the key is retracted");
+            } else {
+                client.put("lab/coop/named", "last").wait().expect("puts");
+            }
+            drop(client);
+            world.turns_to_rest();
+            assert_eq!(
+                told(&received),
+                ["lab/coop/named Put last"],
+                "declared: {declared}"
+            );
+        });
+    }
+}
+
 /// A dialler whose dictionary covers two of three keys names those two by their ids where the
 /// endpoint's link states `shared`, which a listener with no dictionary cannot read, and the third
 /// by its text: the listener hears that one alone. CONTROL: under `literal` every key goes as its
