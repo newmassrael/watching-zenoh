@@ -13,6 +13,8 @@ owner = "rx-session-1223"
 # take back.
 # The images of rxs-K to rxs-S, rxs-L1 and this step together, from main 9abbb284680, flash bytes: nostd
 # 182,803 to 182,803 (+0), pdef 364,143 to 365,359 (+1,216), api 442,688 to 443,536 (+848), ship 543,270 to
-# 544,138 (+868); ram the same in all four. Owed by the replacement.
+# 544,138 (+868). The same steps with rxs-B1, from main cbb475cae40: nostd 183,791 to 183,791 (+0), pdef
+# 358,131 to 359,587 (+1,456), api 444,741 to 446,037 (+1,296), ship 544,214 to 545,274 (+1,060); ram the
+# same in all four both times. Owed by the replacement.
 deletes = ["the set of rows a marked turn gathered", "the second look at what a row is owed", "the second reading of the session's due"]
 after = ["rxs-S"]
