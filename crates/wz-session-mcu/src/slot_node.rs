@@ -1050,7 +1050,7 @@ pub struct ClientNode<
     const ACCEPTS: usize,
 > where
     C: ClockSource + Copy + 'static,
-    T: SlotStack + Bind<T::Driver> + Copy,
+    T: SlotStack + Bind<T::Driver> + Clone,
     E: EntropySource + Send + 'static,
     L: SessionLayer<C, T::Driver>,
     X: Accept<T::Driver>,
@@ -1146,7 +1146,7 @@ impl<
     >
 where
     C: ClockSource + Copy + 'static,
-    T: SlotStack + Bind<T::Driver> + Copy,
+    T: SlotStack + Bind<T::Driver> + Clone,
     E: EntropySource + Send + 'static,
     // `'static`: the layer and the acceptor are kept in the storage's arena, which outlives the run.
     L: SessionLayer<C, T::Driver> + 'static,
@@ -1312,7 +1312,7 @@ where
 pub struct RunningNode<C, T, E, L, X, R, A, const SESSIONS: usize, const ACCEPTS: usize>
 where
     C: ClockSource + Copy + 'static,
-    T: SlotStack + Bind<T::Driver> + Copy,
+    T: SlotStack + Bind<T::Driver> + Clone,
     E: EntropySource + Send + 'static,
     L: SessionLayer<C, T::Driver> + 'static,
     X: Accept<T::Driver> + 'static,
@@ -1348,7 +1348,7 @@ impl<C, T, E, L, X, R, A, P, const SESSIONS: usize, const ACCEPTS: usize> NodeLo
     for RunningNode<C, T, E, L, X, R, A, SESSIONS, ACCEPTS>
 where
     C: ClockSource + Copy + 'static,
-    T: SlotStack + Bind<T::Driver> + Copy,
+    T: SlotStack + Bind<T::Driver> + Clone,
     E: EntropySource + Send + 'static,
     L: SessionLayer<C, T::Driver> + 'static,
     X: Accept<T::Driver> + 'static,
@@ -1373,7 +1373,7 @@ impl<C, T, E, L, X, R, A, const SESSIONS: usize, const ACCEPTS: usize>
     RunningNode<C, T, E, L, X, R, A, SESSIONS, ACCEPTS>
 where
     C: ClockSource + Copy + 'static,
-    T: SlotStack + Bind<T::Driver> + Copy,
+    T: SlotStack + Bind<T::Driver> + Clone,
     E: EntropySource + Send + 'static,
     L: SessionLayer<C, T::Driver> + 'static,
     X: Accept<T::Driver> + 'static,
@@ -1473,7 +1473,7 @@ struct Assembly<'a, E, L, X, const ACCEPTS: usize> {
 pub const fn run_arena_bytes<C, T, E, L, X, const SESSIONS: usize, const ACCEPTS: usize>() -> usize
 where
     C: ClockSource + Copy + 'static,
-    T: SlotStack + Bind<T::Driver> + Copy,
+    T: SlotStack + Bind<T::Driver> + Clone,
     E: EntropySource + Send + 'static,
     L: SessionLayer<C, T::Driver> + 'static,
     X: Accept<T::Driver> + 'static,
@@ -1540,7 +1540,7 @@ fn assemble<
 >
 where
     C: ClockSource + Copy + 'static,
-    T: SlotStack + Bind<T::Driver> + Copy,
+    T: SlotStack + Bind<T::Driver> + Clone,
     E: EntropySource + Send + 'static,
     L: SessionLayer<C, T::Driver> + 'static,
     X: Accept<T::Driver> + 'static,
@@ -1566,7 +1566,7 @@ where
     } = parts;
     let host: &'static Host<C, T, E, SESSIONS> = storage
         .run
-        .put(|| SessionHost::new(local, &storage.sessions, &storage.pumps, stack))?;
+        .put(|| SessionHost::new(local, &storage.sessions, &storage.pumps, stack.clone()))?;
     let factory: &'static RefCell<ClientFactory<E, L>> = storage.run.put(|| {
         RefCell::new(ClientFactory {
             identity,
