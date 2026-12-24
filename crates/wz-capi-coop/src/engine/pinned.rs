@@ -25,6 +25,8 @@ use super::*;
 use wz_capi_port::EngineCallbacks;
 
 #[cfg(feature = "liveliness")]
+use super::registry::KnownTokens;
+#[cfg(feature = "liveliness")]
 use wz_session_core::bounded::PinRoom;
 #[cfg(feature = "liveliness")]
 use wz_session_core::declare::liveliness_subscriber::TokenNews;
@@ -109,11 +111,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     fn known_keys(&self, id: u64) -> Option<KnownKeys> {
         self.engine.config.liveliness_to_self?;
+        let subscribers = tables(&self.app).liveliness_subscribers();
+        let (_, row) = subscribers
+            .iter()
+            .find(|(_, row)| u64::from(row.id()) == id)?;
+        let reads = KnownTokens {
+            own: true,
+            ..KnownTokens::of_faces(row.key().as_str(), row.links())
+        };
         let mut known: Vec<(u64, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut cursor = HistoryCursor::default();
         while let Some((next, token, key)) =
-            registry::next_history_or_own_token(&self.app, &self.faces, id, cursor)
+            registry::next_known_token(&self.app, &self.faces, reads, cursor)
         {
             cursor = next;
             if seen.insert(key) {
@@ -250,11 +260,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         let core = &held.0;
         let tables = tables(&core.app);
-        let Some(id) = tables
-            .liveliness_subscribers()
-            .get(history.handle)
-            .map(|subscriber| subscriber.id())
-        else {
+        let Some(row) = tables.liveliness_subscribers().get(history.handle) else {
             return true;
         };
         #[cfg(feature = "liveliness-to-self")]
@@ -276,12 +282,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 history.token_id = *token_id;
             }
             None => {
-                let next = registry::next_history_token(
-                    &core.app,
-                    &core.faces,
-                    u64::from(id),
-                    history.cursor,
-                );
+                let known = KnownTokens::of_faces(row.key().as_str(), row.links());
+                let next =
+                    registry::next_known_token(&core.app, &core.faces, known, history.cursor);
                 let Some((at, token_id, text)) = next else {
                     return true;
                 };
