@@ -91,9 +91,10 @@ RAM 0: no field is added.
   conflicts (M, the measuring lane), what a message misses is what does not fit, not what collides. So a line this
   walk stops reading counts for one: the path touches 45 of them (M) and 26 to 29 after it (E). One layout tells
   nothing of a step, its spread is 10; a step is judged on instructions, and the lines over twenty.
-- Where the hand of repeats is taken the mark is met before this step: at `4805007fc9c` 221.5 misses a message of
-  8 B where the reference has 242.6, 222.9 to 244.4 at 64 B, 237.5 to 269.6 at 1,024 B (M). With one of the two
-  linkers the room at 8 B is 1.3. Where it is not taken a message misses 382 (M), which is the read's path and
+- Where the hand of repeats is taken the mark is met with this step and the payload's buffer named beside it, at
+  `4805007fc9c`: 221.5 misses a message of 8 B where the reference has 242.6, 222.9 to 244.4 at 64 B, 237.5 to
+  269.6 at 1,024 B (M); without the two, at `22299b8a538`, all three were lost. What each of them gave was not
+  read apart. With one of the two linkers the room at 8 B is 1.3. Where the hand is not taken a message misses 382 (M), which is the read's path and
   not this step's.
 - The cell's 33 are a division by a number that is one of a pool's constants, asked once a frame. It is the
   sample's row, not this one.
