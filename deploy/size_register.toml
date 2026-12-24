@@ -866,6 +866,10 @@ path = "docs/size/steps/rx-session.md"
 about = "the receiving session: the wake-up's turn and link read, and the declaration tables, against zenoh-pico"
 
 [[document]]
+path = "docs/size/steps/receive-walk.md"
+about = "The walk of a frame whose Push repeats one: what it costs, what goes, and the walk around the unit (B1, B3)"
+
+[[document]]
 path = "docs/size/steps/decl-receive.md"
 about = "A peer's declaration and undeclaration received, stage by stage against zenoh-pico and the reference (replacement DRX)"
 
