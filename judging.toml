@@ -1,7 +1,0 @@
-value = "3d42cc1a496ba843d9dc7cdb4e4e36a594a10eb4"
-at = 1798084632
-
-[[prefixes]]
-items = [3612, 3614, 3615, 3624, 3625, 3627, 3628, 3629, 3630, 3631, 3632, 3633, 3635, 3636, 3637, 3639, 3640, 3641, 3642, 3643, 3644, 3645]
-verdict = "fail"
-said = 'form:wz-capi-coop.e40e8fc6: c/named_key.rs:242: feature = "static-key-ids" and not(feature = "alloc") and test'
