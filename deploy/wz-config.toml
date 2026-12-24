@@ -1348,13 +1348,15 @@ os_needs = []
 # one. A build without it has zenoh-pico's side alone, so each is a constant of the build and no
 # rule of zenoh's is linked. The pico ABI has it off: no session of zenoh-pico's follows one, so
 # a build that names nothing is zenoh-pico's, and a package profile that turns it on states the
-# values its sessions run (a link held for the lease its peer advertised, `link-lease`).
+# values its sessions run (a link held for the lease its peer advertised, `link-lease`). The one
+# policy of it that is no such rule is `request-target`: every original's sessions run its first
+# value, and what a build without the capability leaves out is the other.
 upstream_on = ["zenoh", "zenoh-c"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone. It carries besides the omission of a get's target (request-target), which no session needs: without it a Request carries its target."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -12651,8 +12653,8 @@ zenoh = "answer-err"
 id = "request-target"
 kind = "choice"
 kconfig = "WZ_POLICY_REQUEST_TARGET"
-choices = ["omit", "carry"]
-default = "omit"
+choices = ["carry", "omit"]
+default = "carry"
 capability = "zenoh-session-rules"
 upstream = "Writes the target the asker of a get states into its Request (`zenoh/src/api/session.rs` @ `ext_target: target,`)."
 scope = "session"
@@ -12662,22 +12664,27 @@ mutability = "fixed"
 wire = "visible"
 since = 2
 help = '''
-Whether the Request of a get carries the target its asker states. `carry` is
-zenoh's: the target extension rides in every Request whose target is not the
-default. `omit`, as zenoh-pico does, keeps the target with the asker and
-writes no target into any Request, so a peer answers every query at its
-default target.
-A build without the zenoh-session-rules capability has only omit.
+Whether the Request of a get carries the target its asker states. Under
+`carry` the target extension rides in every Request whose target is not the
+default, so the peers and the router it goes to answer at that target. `omit`
+keeps the target with the asker and writes none into any Request: a peer then
+answers a query of the complete queryables from an incomplete one too.
+A build without the zenoh-session-rules capability has only carry.
 '''
 
 [policy.original_default]
-# zenoh-pico writes the default into every Request whatever its options state
+# What zenoh-pico's header promises of a target
+# (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @
+# `Z_QUERY_TARGET_ALL_COMPLETE: A set of complete queryables.`). Its body writes the default
+# into every Request whatever its options state
 # (`vendor/zenoh-pico/src/protocol/definitions/network.c` @
-# `msg->_body._request._ext_target = Z_QUERY_TARGET_BEST_MATCHING;`), which its
-# encoder leaves out.
-zenoh-pico = "omit"
-zenoh-c = "carry"
-zenoh = "carry"
+# `msg->_body._request._ext_target = Z_QUERY_TARGET_BEST_MATCHING;`), which breaks that promise
+# and is not followed: the cell `Z_QUERY_TARGET_ALL_COMPLETE 0 scene` of
+# deploy/capi-pico-differential/cells.toml.
+zenoh-pico = "carry"
+
+[policy.basis]
+omit = "upstream: zenoh-pico writes the default target into every Request, so none carries the one its asker stated (`vendor/zenoh-pico/src/protocol/definitions/network.c` @ `msg->_body._request._ext_target = Z_QUERY_TARGET_BEST_MATCHING;`)."
 
 [[policy]]
 id = "consolidation-numbering"
@@ -13536,7 +13543,7 @@ initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
 unwritable-reply = "refuse"
-request-target = "omit"
+request-target = "carry"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
 closed-entity-key = "take"
@@ -13664,7 +13671,7 @@ initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
 unwritable-reply = "refuse"
-request-target = "omit"
+request-target = "carry"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
 closed-entity-key = "take"

@@ -125,6 +125,12 @@ impl<const WORDS: usize, const GROUPS: usize> OwedLegs<WORDS, GROUPS> {
         rows_of(&self.owed)
     }
 
+    /// Whether the column names more than one place ([`several`]).
+    #[inline(always)]
+    pub fn names_several(&self) -> bool {
+        several(rows_of(&self.owed))
+    }
+
     /// Narrow the links' legs of the column to those `asks` keeps ([`narrowed`]).
     pub fn narrow(&mut self, first: bool, asks: impl FnMut(usize) -> bool) -> bool {
         narrowed(rows_of_mut(&mut self.owed), first, asks)
@@ -223,6 +229,17 @@ impl<const WORDS: usize> LegNotes<WORDS> {
     /// gate answered it at once. The rest it owes a Final of.
     pub fn given_back(&self, planned: &OwedLegs<WORDS, 0>) -> OwedLegs<WORDS, 0> {
         planned.less(&self.took().less(&self.passed()))
+    }
+}
+
+/// Whether `words` name more than one place: read off the one word most tables have, as every
+/// query of a session with one link reads it.
+#[inline(always)]
+pub(crate) fn several(words: &[u64]) -> bool {
+    match words {
+        [word] => word & word.wrapping_sub(1) != 0,
+        _ => first_bit_from(words, 0)
+            .is_some_and(|at| first_bit_from(words, at.wrapping_add(1)).is_some()),
     }
 }
 

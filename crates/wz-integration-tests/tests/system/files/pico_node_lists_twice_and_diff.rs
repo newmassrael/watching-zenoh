@@ -57,31 +57,38 @@ int main(int argc, char **argv) {
 }
 "#;
 
-/// What the program of the library in `libdir` lists of a session of `mode` with this test.
-fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
-    let (status, stdout, _) = run_dialling(|address| {
+/// The program `probe` of the library in `libdir`, run to its end with `argument` and the address of
+/// this test as the peer it dials: what it prints, and what its session said to the peer once open.
+pub(super) fn run(probe: &Path, libdir: &Path, argument: &str) -> (String, Vec<u8>) {
+    let (status, stdout, said) = run_dialling(|address| {
         let mut command = Command::new(probe);
         command
-            .args([mode, &format!("tcp/{address}")])
+            .args([argument, &format!("tcp/{address}")])
             .env("LD_LIBRARY_PATH", libdir);
         command
     });
     assert!(
         status.success(),
-        "{} failed as a {mode}, and said:\n{stdout}",
+        "{} failed for {argument}, and said:\n{stdout}",
         probe.display()
     );
-    stdout
+    (stdout, said)
 }
 
-/// The probe compiled against the library `name` of `libdir`, in a directory of its own in `dir`.
-fn compiled(dir: &Path, libdir: &Path, name: &str) -> PathBuf {
+/// What the program of the library in `libdir` lists of a session of `mode`.
+fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
+    run(probe, libdir, mode).0
+}
+
+/// The C program `source` compiled against the library `name` of `libdir`, in a directory of its own
+/// in `dir`.
+pub(super) fn compiled(dir: &Path, libdir: &Path, name: &str, source: &str) -> PathBuf {
     let dir = dir.join(name);
     std::fs::create_dir_all(&dir).expect("the build directory of one library");
-    let src = dir.join("wz_pico_node_lists.c");
-    std::fs::write(&src, PROBE).expect("write the probe source");
+    let src = dir.join("probe.c");
+    std::fs::write(&src, source).expect("write the probe source");
     compile_pico_source(&src, &dir, &zenoh_pico_include_dirs(), libdir, name)
-        .unwrap_or_else(|diag| panic!("the node lists probe does not link against {name}\n{diag}"))
+        .unwrap_or_else(|diag| panic!("the probe does not link against {name}\n{diag}"))
 }
 
 /// A client linked to a peer lists it under the peers on wz, as zenoh-pico's header promises, and
@@ -103,8 +110,8 @@ fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
     let cdylib = wz_capi_pico_cdylib();
     let wz_libdir = cdylib.parent().expect("cdylib has a parent");
     let pico_libdir = zenoh_pico_library_dir();
-    let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico");
-    let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico");
+    let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico", PROBE);
+    let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico", PROBE);
 
     let answers = |routers: u8, peers: u8| format!("routers={routers}\npeers={peers}\n");
     each_its_own(
