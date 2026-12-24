@@ -228,6 +228,7 @@
 "C1cb :: wz-runtime-tokio|tests/it/main.rs|files::session_fsm_driver_loop::r76_rx_malformed_surfaces_parse_error_and_framing_close" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1cb :: wz-runtime-tokio|tests/it/main.rs|files::session_fsm_driver_loop::r90_rx_frame_push_payload_decodes_via_push_codec" = "runs over the session core alone, in wz-session-core files::handshake"
 "C1cb :: wz-runtime-tokio|tests/it/main.rs|files::session_fsm_driver_loop::the_declaration_watch_runs_from_the_establishment_until_the_peers_final" = "runs over the session core alone, in wz-session-core files::handshake"
+"C1co :: wz-capi-pico|tests/it/main.rs|files::open_scouts_for_a_locator::an_open_with_no_locator_scouts_and_fails_when_nobody_answers" = "its fact is held by scout_world::tests::an_open_with_no_locator_scouts_for_its_budget_of_the_programs_time"
 "C1cq :: wz-capi-c|src/lib.rs|config::tests::the_environment_s_config_path_is_read_and_an_empty_one_is_unset" = "replaced by config::tests::the_environment_s_config_path_is_read_and_every_failure_is_an_io_error"
 "C1cq :: wz-capi-c|src/lib.rs|get::tests::auto_consolidation_is_negative_and_elides_the_wire_byte" = "replaced by get::tests::auto_consolidation_is_negative_and_named_as_the_build_resolves_it"
 "C1cq :: wz-capi-c|src/lib.rs|platform::tests::the_three_elapsed_readings_agree_on_one_interval" = "replaced by platform::tests::each_elapsed_reading_is_the_interval_in_its_unit"

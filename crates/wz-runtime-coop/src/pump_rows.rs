@@ -125,6 +125,12 @@ pub trait RowStore {
     /// Every row, in the order of the places, `None` for one not made yet.
     fn slots(&self) -> impl DoubleEndedIterator<Item = Option<&Self::Row>> + ExactSizeIterator;
 
+    /// The first `rows` of [`Self::slots`].
+    #[inline(always)]
+    fn first_slots(&self, rows: usize) -> impl Iterator<Item = Option<&Self::Row>> {
+        self.slots().take(rows)
+    }
+
     /// Every row made, with the store held alone.
     fn made_mut(&mut self) -> impl Iterator<Item = &mut Self::Row>;
 }
@@ -239,6 +245,11 @@ impl<R: crate::once_rows::MarkedRow, const N: usize> RowStore
         self.rows()
     }
 
+    #[inline(always)]
+    fn first_slots(&self, rows: usize) -> impl Iterator<Item = Option<&R>> {
+        self.first_rows(rows)
+    }
+
     fn made_mut(&mut self) -> impl Iterator<Item = &mut R> {
         self.iter_mut()
     }
@@ -348,7 +359,7 @@ impl<S: RowStore> PumpRows<S> {
     /// [`Self::hold_group`]), held or not; a row not made yet is passed over.
     #[inline(always)]
     pub fn walked(&self) -> impl Iterator<Item = &S::Row> {
-        self.rows.slots().take(self.held.load()).flatten()
+        self.rows.first_slots(self.held.load()).flatten()
     }
 
     /// The rows a read walks ([`Self::walked`]), each with its place: a row not made yet is
@@ -356,8 +367,7 @@ impl<S: RowStore> PumpRows<S> {
     #[inline(always)]
     pub fn walked_at(&self) -> impl Iterator<Item = (usize, &S::Row)> {
         self.rows
-            .slots()
-            .take(self.held.load())
+            .first_slots(self.held.load())
             .enumerate()
             .filter_map(|(at, row)| row.map(|row| (at, row)))
     }

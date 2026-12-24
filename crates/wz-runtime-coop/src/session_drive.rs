@@ -2909,26 +2909,60 @@ where
     }
 }
 
-/// How a dial begins ([`SessionLinks::begin_initiator_in`]): its link made at once, written in the
-/// place the dial was handed, or the dial left under way, written in the place a later ask hands
-/// it ([`PendingDial::poll_in`]).
+/// What a dial left under way is handed to as it begins ([`SessionLinks::begin_initiator_in`]):
+/// its holder's place for it ([`DialRoom`]), or what makes it the holder's own on its way there. A
+/// link made in the call is handed to none.
+// A type and no `dyn`: the stack that begins the dial writes it where it stays, so no body between
+// the two holds a copy of it in the frame the stack's open runs under.
 #[cfg(not(feature = "session-slot"))]
-pub enum DialBegun<D> {
-    /// The link was made in the call, and is written in the place it was handed.
-    Made,
-    /// The dial is under way; its place holds nothing.
-    Pending(D),
+pub trait KeepDial<D> {
+    /// Keep `dial`, which is under way.
+    fn keep(self, dial: D);
 }
 
 #[cfg(not(feature = "session-slot"))]
-impl<D> DialBegun<D> {
-    /// The same beginning, a dial under way held as `side` makes it.
-    pub fn map<E>(self, side: impl FnOnce(D) -> E) -> DialBegun<E> {
-        match self {
-            Self::Made => DialBegun::Made,
-            Self::Pending(dial) => DialBegun::Pending(side(dial)),
-        }
+impl<D, F: FnOnce(D)> KeepDial<D> for F {
+    #[inline(always)]
+    fn keep(self, dial: D) {
+        self(dial);
     }
+}
+
+/// A holder's place for a dial, in which one begins ([`begin_in_place`]).
+// One type for every caller that begins a dial, so a build holds each stack's begin once.
+#[cfg(not(feature = "session-slot"))]
+pub struct DialRoom<'a, D> {
+    dial: &'a mut Option<D>,
+    kept: &'a mut bool,
+}
+
+#[cfg(not(feature = "session-slot"))]
+impl<D> KeepDial<D> for DialRoom<'_, D> {
+    #[inline(always)]
+    fn keep(self, dial: D) {
+        *self.dial = Some(dial);
+        *self.kept = true;
+    }
+}
+
+/// Begin a dial by `begin` in `dial`, its holder's place for it, in place of the one refused that
+/// lies there: under way in it, or none once the link was made in the call. A dial refused as it
+/// begins leaves the place as it was.
+#[cfg(not(feature = "session-slot"))]
+#[inline(always)]
+pub(crate) fn begin_in_place<D>(
+    dial: &mut Option<D>,
+    begin: impl FnOnce(DialRoom<'_, D>) -> Result<(), LinkOpenError>,
+) -> Result<(), LinkOpenError> {
+    let mut kept = false;
+    begin(DialRoom {
+        dial: &mut *dial,
+        kept: &mut kept,
+    })?;
+    if !kept {
+        *dial = None;
+    }
+    Ok(())
 }
 
 /// A dial a holder that keeps each link in a cell of its own began
@@ -2955,22 +2989,23 @@ where
     /// for it ([`LinkBody::held`]): refused as `begin` refuses, a cell it claimed given back.
     pub fn begin(
         cells: &N::Cells,
-        begin: impl FnOnce(&mut dyn BodyPlace<B>) -> Result<DialBegun<D>, LinkOpenError>,
+        begin: impl FnOnce(DialRoom<'_, D>, &mut dyn BodyPlace<B>) -> Result<(), LinkOpenError>,
     ) -> Result<Self, LinkOpenError> {
-        let (made, begun) = B::held(cells, |place| {
-            let begun = begin(place)?;
-            Ok((matches!(begun, DialBegun::Made), begun))
+        let (made, dial) = B::held(cells, |place| {
+            let mut dial = None;
+            begin_in_place(&mut dial, |room| begin(room, place))?;
+            Ok((dial.is_none(), dial))
         })?;
-        Ok(Self::of(begun, made))
+        Ok(Self::of(dial, made))
     }
 
-    /// The dial `begun` began, the link it made at once being `made`, held in a cell of the
-    /// holder's.
-    pub fn of(begun: DialBegun<D>, made: Option<OpenedLink<B::Pump, N>>) -> Self {
-        match (begun, made) {
-            (DialBegun::Pending(dial), _) => Self::Pending(dial),
-            (DialBegun::Made, Some(made)) => Self::Made(made),
-            (DialBegun::Made, None) => Self::Answered,
+    /// The dial left under way, or none where the link was made at once: `made`, held in a cell
+    /// of the holder's.
+    pub fn of(dial: Option<D>, made: Option<OpenedLink<B::Pump, N>>) -> Self {
+        match (dial, made) {
+            (Some(dial), _) => Self::Pending(dial),
+            (None, Some(made)) => Self::Made(made),
+            (None, None) => Self::Answered,
         }
     }
 
@@ -3266,8 +3301,8 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         to: Locator,
     ) -> Result<HeldDial<Self::Dial, Self::Body, N>, LinkOpenError> {
-        HeldDial::begin(&self.link_cells(), |place| {
-            self.begin_initiator_in(to, place)
+        HeldDial::begin(&self.link_cells(), |keep, place| {
+            self.begin_initiator_in(to, keep, place)
         })
     }
 
@@ -3479,17 +3514,19 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     }
 
     /// [`Self::open_initiator_in`], begun without waiting for the link's connection to be made: a
-    /// link made at once is written in `place` ([`DialBegun::Made`]), and a dial left under way
-    /// ([`DialBegun::Pending`]) is asked again ([`PendingDial::poll_in`]) until its link is made
-    /// or refused, so a dial that is slow to be answered or refused (a stream's connect) does not
-    /// hold whoever holds the session meanwhile. The default makes the link here, as
-    /// [`Self::open_initiator_in`] does, which is the answer of a stack whose dials do not wait.
+    /// link made at once is written in `place`, and a dial left under way is handed to `keep`,
+    /// whose holder asks it again ([`PendingDial::poll_in`]) until its link is made or refused, so
+    /// a dial that is slow to be answered or refused (a stream's connect) does not hold whoever
+    /// holds the session meanwhile. The default makes the link here, as [`Self::open_initiator_in`]
+    /// does, which is the answer of a stack whose dials do not wait.
     fn begin_initiator_in(
         &self,
         to: Locator,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        self.open_initiator_in(to, place).map(|()| DialBegun::Made)
+    ) -> Result<(), LinkOpenError> {
+        let _ = keep;
+        self.open_initiator_in(to, place)
     }
 
     /// [`Self::begin_initiator_in`] of `to` as one address of `peer`, the endpoint a dial of the
@@ -3504,10 +3541,11 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         &self,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
+        keep: impl KeepDial<Self::Dial>,
         place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
+    ) -> Result<(), LinkOpenError> {
         refuse_unread_endpoint(peer.endpoint())?;
-        self.begin_initiator_in(to, place)
+        self.begin_initiator_in(to, keep, place)
     }
 
     /// A listener on `at`, which yields one link for each connection a peer opens to it. A stack
@@ -3576,18 +3614,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
         Err(LinkOpenError::Unsupported)
     }
 
-    /// [`Self::begin_initiator_for`] at `to`, the next address of `peer`'s host a dial that began as
-    /// `earlier` dials (`crate::dial`): on the stack that began `earlier`, for a value that holds
-    /// more than one. The provided form is [`Self::begin_initiator_for`].
+    /// [`Self::begin_initiator_for`] in `dial`, its holder's place for it: for the next address of
+    /// `peer`'s host after the one the dial there was refused at (`crate::dial`), on the stack that
+    /// began that one, for a value that holds more than one, and for a dial's first address where
+    /// `dial` holds none. The provided form is [`Self::begin_initiator_for`].
     fn begin_initiator_as(
         &self,
-        earlier: &Self::Dial,
+        dial: &mut Option<Self::Dial>,
         to: Locator,
         peer: crate::stream_link::DialPeer<'_>,
         place: &mut dyn BodyPlace<Self::Body>,
-    ) -> Result<DialBegun<Self::Dial>, LinkOpenError> {
-        let _ = earlier;
-        self.begin_initiator_for(to, peer, place)
+    ) -> Result<(), LinkOpenError> {
+        begin_in_place(dial, |room| self.begin_initiator_for(to, peer, room, place))
     }
 
     /// The dial of `peer`'s endpoint (`crate::dial`) over the stack a link stated to ride
@@ -4046,8 +4084,8 @@ pub trait PendingDial<B: LinkBody<N>, N: crate::link_cells::CountKind = crate::l
     const NAMES_ANSWER: bool = false;
 }
 
-/// The dial of a stack whose dials do not wait: every link it begins is made in the call
-/// ([`DialBegun::Made`]), so no dial of it is ever left under way, and none is made.
+/// The dial of a stack whose dials do not wait: every link it begins is made in the call, so no
+/// dial of it is ever left under way, and none is made.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub struct Dialled<B, N = crate::link_cells::OneTask>(
     core::convert::Infallible,
