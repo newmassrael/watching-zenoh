@@ -559,8 +559,10 @@ text read with no build:
   load-bearing: `tests::admission_heap` names no source and opens its sessions on the host's
   links through the test root's `open_with`, and a read of what a module names alone put it in
   the unit layer.
-- **Two trees**: the gate reads this tree and the one it stands on (where it left main, and on main
-  its first parent) with one reader. A module outside `tests/system/` that reaches a source it did
+- **Two trees**: where a change lands, the gate reads this tree and the one it stands on (the commit
+  it left main at) with one reader. Main's tip is named to it (`--base`) by the push hook and the
+  check before a submission: it reads no `origin/main` of the clone's own, which may be weeks old and
+  would lay on one item what others landed. A module outside `tests/system/` that reaches a source it did
   not reach there is a finding, and so is a new one. A module that takes a new name is let through:
   a crate may have as many new modules that reach the host as it has lost, reaching nothing the lost
   ones did not. So the modules that are left only fall, and no file records them: a list would be a
@@ -568,7 +570,8 @@ text read with no build:
   was made clean and is still there makes room for none. A crate made later starts at none.
   A bench's clock is what it measures, and is no source of it; any other is.
 - **Findings**: beside those, a population of zero modules in either tree (the gate lost its
-  subject) and a clone in which git has no such commit.
+  subject) and a named commit this clone does not have. A lane names none: it reads the tree, and
+  its verdict is that tree's alone.
 - **What is left**: `--owed` prints each module that reaches a source outside the place, and which.
 - **Wiring**: pre-push gate 1g (`.githooks/pre-push`), on the commit a landing puts on main; and in
   Layer C0 of `scripts/run-ci.sh` the two legs `deterministic_test_layer_gate.selftest` and

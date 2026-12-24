@@ -16,9 +16,10 @@
 //! with a tracked manifest under `crates/`, read with comments and literal bodies blanked and placed
 //! in the cargo target it is compiled into.
 //!
-//! Which modules still do is no table's: the code says it. The gate reads two trees with one reader,
-//! this one and the one it stands on ([`base_tree`]), and refuses a module that reaches a source
-//! here and did not there ([`judge`]), so those that are left only fall.
+//! Which modules still do is no table's: the code says it. Named the commit a change lands on
+//! (`--base`), the gate reads two trees with one reader, this one and the one it stands on
+//! ([`base_tree`]), and refuses a module that reaches a source here and did not there ([`judge`]),
+//! so those that are left only fall. Named none, it reads this tree and says how many are left.
 //!
 //! A crate's `tests/system/` is the system layer by its place
 //! (`docs/design/system-test-place.md`): a module there may reach the host. What it
@@ -1533,41 +1534,52 @@ fn failed(message: impl std::fmt::Display) -> Report {
     Report::refused(format!("deterministic-test-layer: FAIL -- {message}"))
 }
 
-fn check(cx: &Context) -> Report {
+/// The tree read, and judged against the tree it left `base` at where that is named.
+fn check(cx: &Context, base: Option<&str>) -> Report {
     let read = |corpus: &Corpus, of: &str| Reached::of(corpus).map_err(|e| format!("{of}: {e}"));
-    let here = match cx.corpus() {
-        Ok(corpus) => read(corpus, "this tree"),
+    let corpus = match cx.corpus() {
+        Ok(corpus) => corpus,
         Err(e) => return failed(e),
     };
-    let (commit, before) = match base_tree::of(cx) {
-        Ok(base) => base,
+    let before = match base.map(|named| base_tree::of(cx, named)).transpose() {
+        Ok(before) => before,
         Err(e) => return failed(e),
     };
-    let (here, base) = match (here, read(&before, &format!("the base {commit}"))) {
-        (Ok(here), Ok(base)) => (here, base),
-        (Err(e), _) | (_, Err(e)) => return failed(e),
+    let here = match read(corpus, "this tree") {
+        Ok(here) => here,
+        Err(e) => return failed(e),
     };
-    let found = judge(&here, &base);
     let mut report = Report::default();
-    if !found.is_empty() {
-        report.code = 1;
-        report.err(format!(
-            "deterministic-test-layer: FAIL -- a test module reaches the host outside the system \
-             layer's place, and did not at {commit}:"
-        ));
-        for f in &found {
-            report.err(format!("  - {f}"));
+    let counted = match before {
+        None => "counted against no tree, which --base names".to_string(),
+        Some((commit, before)) => {
+            let base = match read(&before, &format!("the base {commit}")) {
+                Ok(base) => base,
+                Err(e) => return failed(e),
+            };
+            let found = judge(&here, &base);
+            if !found.is_empty() {
+                report.code = 1;
+                report.err(format!(
+                    "deterministic-test-layer: FAIL -- a test module reaches the host outside the \
+                     system layer's place, and did not at {commit}:"
+                ));
+                for f in &found {
+                    report.err(format!("  - {f}"));
+                }
+                report.err(format!(
+                    "  Move it to the simulated world, a clock that stands, the model checker or a \
+                     seed, or to its crate's {PLACE} where the host is its subject: \
+                     docs/design/system-test-place.md, section 2."
+                ));
+                return report;
+            }
+            format!("{} at {commit}", base.owed().count())
         }
-        report.err(format!(
-            "  Move it to the simulated world, a clock that stands, the model checker or a seed, or \
-             to its crate's {PLACE} where the host is its subject: \
-             docs/design/system-test-place.md, section 2."
-        ));
-        return report;
-    }
+    };
     report.out(format!(
         "deterministic-test-layer: ok -- {} test module(s) of {} crate(s): {} in the unit layer, {} \
-         in a crate's {PLACE}, {} owed a move, {} at {commit}",
+         in a crate's {PLACE}, {} owed a move, {counted}",
         here.reach.len(),
         here.reach
             .keys()
@@ -1576,8 +1588,7 @@ fn check(cx: &Context) -> Report {
             .len(),
         here.unit().count(),
         here.placed(),
-        here.owed().count(),
-        base.owed().count()
+        here.owed().count()
     ));
     report
 }
@@ -2836,6 +2847,7 @@ fn selftest() -> Report {
 
 const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check"),
+    base_tree::ARG,
     Arg::flag(&["--selftest"], "selftest"),
     Arg::flag(&["--owed"], "owed")
         .help("print each module outside the system layer that reaches a source, and which"),
@@ -2871,8 +2883,14 @@ impl Gate for DeterministicTestLayer {
         Some(SELFTEST_READS)
     }
 
+    /// What the push hook and the check before a submission ask, with the commit they name.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--check", "--base", "HEAD"]]
+    }
+
     fn check(&self, cx: &Context) -> Report {
-        check(cx)
+        check(cx, None)
     }
 
     fn selftest(&self, _cx: &Context) -> Report {
@@ -2894,7 +2912,7 @@ impl Gate for DeterministicTestLayer {
                 Err(e) => failed(e),
             };
         }
-        self.check(cx)
+        check(cx, base_tree::named(&args))
     }
 
     fn cli(&self) -> Cli {
@@ -2994,7 +3012,8 @@ mod tests {
         assert_eq!(
             none.stderr,
             "usage: wz-verify deterministic_test_layer_gate [-h]\n                                               \
-             (--check | --selftest | --owed)\n\
+             (--check | --selftest | --owed)\n                                               \
+             [--base BASE]\n\
              wz-verify deterministic_test_layer_gate: error: one of the arguments --check --selftest --owed is required\n"
         );
         let both = GATE.main(&cx, &["--check".to_string(), "--owed".to_string()]);

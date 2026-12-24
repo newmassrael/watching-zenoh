@@ -276,8 +276,8 @@ TIP_GATES = (
     TipGate("1f", "scripts/lib/runci_plan.py",
             ("python3", "-I", "-B", "scripts/lib/runci_plan.py", "--check", "--tree", "{range}")),
     TipGate("1g", WZ_VERIFY,
-            ("bash", WZ_VERIFY, "deterministic_test_layer_gate", "--check"),
-            clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True),
+            ("bash", WZ_VERIFY, "deterministic_test_layer_gate", "--check", "--base", "{start}"),
+            clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True, waited=True),
     TipGate("1h", "scripts/lib/capi_library_build.py",
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
     TipGate("1j", "scripts/lib/capi_abi_baseline_gate.py",
@@ -287,8 +287,8 @@ TIP_GATES = (
             clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
     TipGate("1m", "scripts/lib/neutral_basis_gate.py",
             ("python3", "-I", "-B", "scripts/lib/neutral_basis_gate.py", "--range", "{range}")),
-    # It counts two whole trees, past what the others are given, and no lane counts against a base: what it
-    # did not end here only the queue would say, so it is waited for.
+    # 1g and 1n read two whole trees, past what the others are given, and no lane counts against a base:
+    # what one did not end here only the queue would say, so both are waited for.
     TipGate("1n", WZ_VERIFY,
             ("bash", WZ_VERIFY, "host_test_rule_gate", "--check", "--base", "{start}"),
             clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True, waited=True),
@@ -1780,8 +1780,9 @@ def selftest() -> int:
         # Red when a gate that is waited for is given up like another, and its refusal reads as a pass.
         expect("a gate that is waited for refuses past the time of the others",
                [(g.name, text) for g, text in got] == [("1j", "undeclared")] and said == [], (got, said))
-        expect("the capability macros, the host tests' count, the feature models and the legs' filters are waited for",
-               [g.name for g in TIP_GATES if g.waited] == ["1j", "1n", "model", "legs"],
+        expect("the test modules' layer, the capability macros, the host tests' count, the feature models and the legs' "
+               "filters are waited for",
+               [g.name for g in TIP_GATES if g.waited] == ["1g", "1j", "1n", "model", "legs"],
                [g.name for g in TIP_GATES if g.waited])
         lanes = TipGate("arms", "gate.sh", ("bash", "-c", "sleep 600", "{range}"), judge="the lanes judge it")
         got, said = tip_gates(root, start, judged, (lanes,), 0.0)

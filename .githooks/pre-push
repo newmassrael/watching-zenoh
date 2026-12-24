@@ -653,18 +653,25 @@ done
 # grades: worktree
 # A unit test reaches no wall clock, host socket, thread of its own, host entropy, process or
 # shared state outside its crate's tests/system (docs/deterministic-tests.md section 5). Those that
-# still do are read here and at the commit this one left main at, and a module that reaches what it
-# did not there is refused, so those only fall. The gate reads the checkout's crates, so it is read
-# only when those are the commit for main's, as the integrator's clean checkout of the candidate is.
+# still do are read here and at main's tip on origin, which the gate is told, and a module that
+# reaches what it did not there is refused, so those only fall. The gate reads the checkout's crates,
+# so it is read only when those are the commit for main's, as the integrator's clean checkout of the
+# candidate is.
 if [[ $pushes_main -eq 1 ]]; then
-    if [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
+    if [[ -z "$main_base" || "$main_base" == "$zero_sha" ]]; then
+        echo "pre-push: [gate 1g] main has no tip on origin to judge the test modules against;" >&2
+        echo "          they were NOT read." >&2
+        _prepush_refuse 2
+    elif [[ "$(git rev-parse HEAD)" != "$main_sha" ]] \
         || [[ -n "$(git status --porcelain --untracked-files=normal --ignore-submodules=all \
             -- crates)" ]]; then
         echo "pre-push: [gate 1g] the checkout is not the commit for main ($main_sha), clean;" >&2
         echo "          its test modules were NOT read." >&2
         _prepush_refuse 2
-    elif ! _prepush_judged bash scripts/wz-verify.sh deterministic_test_layer_gate --check; then
-        echo "pre-push: [gate 1g] a test module reaches the host outside the system layer (above)." >&2
+    elif ! _prepush_judged bash scripts/wz-verify.sh deterministic_test_layer_gate --check \
+            --base "$main_base"; then
+        echo "pre-push: [gate 1g] a test module reaches the host outside the system layer, or this" >&2
+        echo "          clone lacks main's tip (above)." >&2
         echo "          Move it to the simulated world, or to its crate's tests/system:" >&2
         echo "          docs/design/system-test-place.md, section 2" >&2
         _prepush_refuse

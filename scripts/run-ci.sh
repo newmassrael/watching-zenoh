@@ -3799,8 +3799,8 @@ layer_c0_test_discipline() {
     # function of its script and its seed: a test module of the covered crates reaches no wall
     # clock, host socket, thread of its own, host entropy or process, directly or through the
     # helpers it takes from another test module; one whose subject is the host lives in its crate's
-    # tests/system. Those that still do elsewhere are counted against the commit this one stands on
-    # (on main, its first parent), and only fall.
+    # tests/system. That no other came to reach one is the landing's to say, against the main it lands
+    # on (pre-push gate 1g): here the tree is read, and how many are left is told.
     _runci_leg deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --selftest
     _runci_leg deterministic_test_layer_gate --after deterministic_test_layer_gate.selftest -- bash scripts/wz-verify.sh deterministic_test_layer_gate --check
     # What a test may do on the host it reaches (docs/design/flake-zero.md section 5.4): it waits

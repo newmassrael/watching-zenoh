@@ -67,7 +67,7 @@ pub fn of(cx: &Context, named: &str) -> Result<(String, Corpus), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gates::host_test_rule_gate;
+    use crate::gates::{deterministic_test_layer_gate, host_test_rule_gate};
     use wz_corpus::scratch::Fixture;
 
     fn git(fx: &Fixture, args: &[&str]) -> String {
@@ -101,7 +101,10 @@ mod tests {
         let fx = Fixture::new();
         fx.commit(&[("a", Some("1"))], &[]);
         let zero = "0".repeat(40);
-        for gate in [host_test_rule_gate::GATE] {
+        for gate in [
+            deterministic_test_layer_gate::GATE,
+            host_test_rule_gate::GATE,
+        ] {
             for named in ["", "no-such-branch", &zero] {
                 let argv = ["--check", "--base", named].map(String::from);
                 let report = gate.main(&Context::new(fx.root().to_path_buf()), &argv);
