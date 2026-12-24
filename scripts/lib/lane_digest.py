@@ -6309,7 +6309,7 @@ def _reader_version() -> str:
     it imports, followed through their imports. Read from the files and not from the modules this
     process holds, so a run under a profiler, through `runpy` or as an imported module keys the
     store alike. Kept (`READER_STORE`) with each file's size and modification time, and read back
-    while every file still has both: parsing the files costs more than a plan the store knows."""
+    while every file still has both: reading the files costs more than a plan the store knows."""
     kept = _kept_reader_version()
     if kept is not None:
         return kept
@@ -6323,17 +6323,12 @@ def _reader_version() -> str:
         stat = path.stat()
         data = path.read_bytes()
         found[path] = (stat, data)
-        for node in ast.walk(ast.parse(data, filename=str(path))):
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
-                names = [node.module]
-            else:
-                continue
-            for name in names:
-                near = _SELF.parent / f"{name.split('.')[0]}.py"
-                if near.is_file():
-                    stack.append(near)
+        # By its lines: a syntax tree of this file is some seventy megabytes, which a tool that keys one
+        # build would hold for its imports alone.
+        for name in lane_graph._python_imports(data.decode("utf-8", "replace")):
+            near = _SELF.parent / f"{name}.py"
+            if near.is_file():
+                stack.append(near)
     h = hashlib.sha256(SCHEMA.encode())
     for path in sorted(found):
         h.update(f"\0{path.name}\0".encode())
@@ -11887,6 +11882,15 @@ def selftest() -> int:
         # is read back after one of them changed.
         expect("the reader's version is read back while its files stand, and hashed again after",
                back == "kept" and stale == fresh and str(_SELF) in doc["files"], (fresh, back, stale))
+        # Red if the lines name fewer modules than the code imports: a change of the one left out would
+        # read records another reader made.
+        held = {Path(name) for name in doc["files"]}
+        loads = {_SELF.parent / f"{name.split('.')[0]}.py" for path in held
+                 for node in ast.walk(ast.parse(path.read_bytes()))
+                 for name in ([alias.name for alias in node.names] if isinstance(node, ast.Import) else
+                              [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else [])}
+        expect("the reader's version is of every module its files import",
+               len(held) > 5 and {path for path in loads if path.is_file()} <= held, sorted(map(str, loads - held)))
         READER_STORE = None
         _reader_version.cache_clear()
     moded = ('import argparse\n\nparser = argparse.ArgumentParser()\nparser.add_argument("--a", action="store_true")\n'
