@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A live dissection handle holds every message body under one byte ceiling, stream_bytes_total. A body has one owner: the reassembled stream while it holds the bytes, then the message list, and a message joined out of fragments is read from the fragments' bytes instead of from a joined copy. Before, a row whose stream was trimmed kept a decoded copy of its message that no ceiling bounded and no figure counted. Past the ceiling the oldest bodies go and nothing else: the record, the rows, the headers and every verdict already said stay, and the byte doors answer that the bytes are retired. One word, retired, names the cause in the row documents, the selection documents and the field values, so a body let go of is never read as a body that was not there. stream_bytes_per_direction now bounds only the stream's own copy and retires no message. The default stays 80 MiB under the live tap preset.
+'''
+changes = '''
+- wz-session-core passive_messages.rs, passive.rs, unit_skeleton.rs: a list keeps a unit's bytes, counts its bodies, and lets the oldest go while its rows read on
+- wz-capture lib.rs, plaintext.rs, tcp_facts.rs: one enforcement over streams, plaintext, datagrams, QUIC, TLS and serial lists; the facts of a TCP flow's segments are counted
+- wz-capture filter, agg, exchange, field_path, payload, e2e_plane, field_values, fields_json, selection_json: content let go of has a type of its own and is undecided, declined or retired, and never absent
+- dropped_by_limits: bodies and body_bytes; retention held: body_bytes
+- document revisions: census 31, summary 13, fields 104, row_facts 45, session_table 19, selection 10, selection_since 8, field_values 7, transfers 6, retention 9, health 9
+- wz_dissect.h: what the ceiling takes, what each function then answers, and what is readable at the next step; no symbol and no change of who frees, so no ABI revision
+- verdict_leg_mutation.py: the loss of a body alone is a leg of DissectionDrops::any
+'''
+verification = '''
+- red first: twice the messages under one byte ceiling held twice the bytes by the allocator's count, and the report did not say so; green now, with and without the per-direction ceiling, and what is held grows by what is reported
+- wz-capture, dissect and fixtures: 2160 passed, among them every document over bodies let go, on a stream and on datagrams, each the same whatever stands in for a body
+- wz-session-core: 151 passed in passive_messages, unit_skeleton and passive; the oldest body is found by a place that only moves forward, held by a count of rows looked at
+- wz-capi-dissect: 174 passed over the documents, live handles, header and ceilings, 90 again on the tip, and the four handle memory gates
+- clippy with warnings denied and all targets, exit 0: wz-session-core in three forms, wz-capture in two, wz-capi-dissect, wz-analyze
+- the static gates: exit 0, but the entity holders' verdict, which is red with types this change does not add
+- red and not of this change: dissect::tests::a_sliced_put_past_the_node_capacity_is_read_as_the_wire_says, whose view decode answers ChainEntryRefused
+- not run: the C consumer, the discard and integer-cell gates, the sizes
+'''
+carry = '''
+- The images' sizes were not measured; wz-session-core's list code is reached by the analyzer alone
+- Whether the whole of the reported 6.9 GB was this copy is answered by an allocator count over a flow of that size, not yet run
+- A cell that keeps payloads between two calls of the field values holds copies the cursor frees; the bounded value reads that follow this change remove them
+'''
