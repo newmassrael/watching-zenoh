@@ -51,10 +51,12 @@ owner = "lc8-n-r-1223"
 # O-2 (the dispatch, push and push_within) and O-3 (the send place taken in the walk) is one body, and
 # its design names each call left and what lives across it before any of it is built.
 # CONDITION: a put that states a time stamp goes the same way. Today it reads no kept plan. MEASURED
-# at the same commit, sent on end, against the compared stack's: throughput 0.653 of its at 8 B and
-# 0.765 at 64 B, locked operations 23.16 / 6.35, stores 978 / 474, cycles 2,198 / 1,271. So the win
-# at 8 B is a bare put's alone. The kept plan leaves the stamp's place and each put fills it,
-# and that is the first step after this one. There are no two ways.
+# at the same commit, sent on end, both on the system's clock, against the compared stack's: throughput
+# 0.688 of its at 8 B and 0.763 at 64 B, locked operations 18.16 / 6.34, stores 981 / 485, cycles
+# 2,186 / 1,329. So the win at 8 B is a bare put's alone. An attachment, an encoding, two pieces of
+# payload and a delete lose in one batch the same way (SIMULATED, main 3d42cc1a496). The kept plan is
+# the head up to the key; one body writes all that follows the key at each put, whatever it brings. It
+# is the first step after this one, and there are no two ways.
 # The group of the threaded runtime sends by the dispatch too, so GroupTx::send_within goes.
 # COMPLETION, the stack of a one-threaded session: the publisher's puts a new link sets off stay below
 # the compared stack's 2,952 B at their deepest. Main 23e56125455 goes 3,912 B deep there (SIMULATED):
@@ -63,6 +65,9 @@ owner = "lc8-n-r-1223"
 # (PutGoes::Sent), the leg built of it and the groups' copy; publish_stated the options of the put
 # its bare form was refused as; legs_unheld the legs' record and the set of faces with no room, which
 # LC-10 makes only where a face has none.
+# A warm put's chain in such a session goes 3,960 B at 10b58cbeeeb against the compared stack's 3,224
+# (SIMULATED): the kept way is to pass no such frame, and the general way to stay below it too. A bare
+# kept put there runs 1,424 instructions in a batch of sixteen against 1,270, and is to run fewer.
 # The blocking wait stays bounded in time. A put that joins a frame reads no clock today: what goes
 # is the record of a wait of zero.
 deletes = ["Session::publish_kept as a frame of its own", "TxRoute::push", "FrameEmit", "PushOn", "GroupTx::send_within", "Session::leg_place_of", "a sender's name made for every put"]
