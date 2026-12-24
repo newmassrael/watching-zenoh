@@ -839,18 +839,19 @@ mod tests {
             let mut last = z_owned_condvar_t::null_value();
             z_condvar_init(&mut last);
             let key = last.key;
+            let mut next = z_owned_condvar_t::null_value();
             model::scope(|scope| {
                 scope.spawn(|| {
                     // Taken while the condvar is live or not found once it is dropped.
                     let _ = z_condvar_signal(&z_loaned_condvar_t { key });
                 });
                 z_condvar_drop(&mut z_moved_condvar_t { _this: last });
-                let mut next = z_owned_condvar_t::null_value();
                 z_condvar_init(&mut next);
-                let state = condvar_state(next.key).expect("the condvar just made is live");
-                assert!(!state.under_guard(|| state.pending.load(Ordering::Relaxed)));
-                z_condvar_drop(&mut z_moved_condvar_t { _this: next });
             });
+            // Read once the signalling thread has ended, however late its signal came.
+            let state = condvar_state(next.key).expect("the condvar just made is live");
+            assert!(!state.under_guard(|| state.pending.load(Ordering::Relaxed)));
+            z_condvar_drop(&mut z_moved_condvar_t { _this: next });
             z_mutex_drop(&mut z_moved_mutex_t { _this: m_owned });
         });
     }
