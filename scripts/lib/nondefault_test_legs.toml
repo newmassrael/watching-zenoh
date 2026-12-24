@@ -6160,6 +6160,12 @@
 "wz-capi-pico:session_memory_door::a_document:e2fb2680 session-step" = ""
 "wz-capi-pico:session_memory_door::a_document:e2fb2680 time-base" = ""
 
+# The places of a session whose tables take their memory on use (`tables-on-use`), counted by the
+# rows of the advanced plane's objects (`advanced`).
+"wz-capi-pico:session_places:::17010cfa" = "wz-capi-pico|hook|session_places::|"
+"wz-capi-pico:session_places:::17010cfa advanced" = ""
+"wz-capi-pico:session_places:::17010cfa tables-on-use" = ""
+
 # A session's region of the process pool (`object-pool-region`).
 "wz-capi-pico:session_region::tests:::d3759313" = "wz-capi-pico|hook|session_region::tests::|"
 "wz-capi-pico:session_region::tests:::d3759313 object-pool-region" = ""
