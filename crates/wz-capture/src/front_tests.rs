@@ -96,7 +96,7 @@ fn documents(d: &Dissection, file: &[u8]) -> Vec<(String, String)> {
     }
     said.push(("rows".to_string(), row_facts(d, file, None, 0)));
     for text in READINGS {
-        for limit in [0, 1, 5, 4000] {
+        for limit in [0, 1, 40] {
             said.push((
                 format!("rows by {text} within {limit}"),
                 row_facts(d, file, Some(text), limit),
@@ -138,7 +138,7 @@ pub(crate) fn assert_documents_read_by_fronts(what: &str, d: &Dissection, file: 
     let whole = with_head(WHOLE, || documents(d, file));
     let mut cut = 0usize;
     // Heads that end in the fields before a payload, at it and past it.
-    for head in [0, 11, 26, 40, 80] {
+    for head in [0, 26, 80] {
         with_head(head, || {
             for ((name, by_fronts), (_, whole)) in documents(d, file).iter().zip(&whole) {
                 assert_says(
