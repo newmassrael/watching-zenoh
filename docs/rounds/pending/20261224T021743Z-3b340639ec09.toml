@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The packaged C library holds two more tables with no address in them, so the loader writes nothing for either: an options struct's default values, and the named policy profiles. An endpoint that states no config is read by its length alone. These are steps RL-19, RL-4c and RL-20 of the replacement RL, on top of RL-15 to RL-18. The replacement is judged when it is finished.
+'''
+changes = '''
+- an options default's three lengths, in 16 bits each, and its bytes lie in one constant; every options default door of the three C ABI crates hands the one writer its row's place
+- a profile a session reads is its place in the table and its values, and its id is read from one text
+- an endpoint with an empty config is read by the length of it, with no look for its keys
+- rows RL-19, RL-4c and RL-20, and docs/size/steps/reloc-free.md 3.4.2, 3.5.1, 3.7.1 and 3.10.2; 3.7.1 lists what changes here when the code generator holds a chain's site as a number
+'''
+verification = '''
+- images, 48a3e9f47b against main 9abbb284680: flash pdef -681, api -1,091, nostd -342, RAM the same in each; the commit after it changes only docs and register rows
+- tests, on that main: 55 of wz-capi-pico with its host feature set, 79 of wz-session-core with every feature and 13 of wz-capi-c passed, selected by name
+- clippy with warnings denied, every target: wz-capi-pico with its host feature set exits 0 on that main; wz-session-core with every feature, wz-capi-c and wz-capi-pico-ext exit 0 before that main was merged
+- mutants: 20 of the lines changed since RL-15, none survived
+- the static gates of the lane's list exit 0
+- not measured: the image ship, the shared library's bytes the loader writes, an open's call and its stack
+- not run here, left to the landing's lanes: runtime_mutable_surface_gate, policy_fold_gate, lock_form_gate, leg_filter_gate, miri_inventory, package_face_gate, sibling_import_path_gate, capi_abi_baseline_gate, capi_manual, derive_outputs_gate, out_source_hash_gate
+'''
+carry = '''
+- the chains' name tables, 1,424 bytes the loader writes, wait for the code generator's site as a number; the one place to change is written in docs/size/steps/reloc-free.md 3.7.1
+- an open's call of session 2 is 273 instructions longer over RL-15 to RL-18; whether the empty config's read takes any of it back is not measured
+'''
