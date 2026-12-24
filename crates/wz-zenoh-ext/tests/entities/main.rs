@@ -61,15 +61,19 @@ fn alone(world: &Arc<World>, stamping: bool) -> Node {
     )
 }
 
-/// A session that is closed: a client no one listened for, whose run ended with its one dial. (A
-/// close asked of a session waits for the thread that drives it, which here is the test's.)
+/// A session that is closed: a client whose one link was let go of before anything was said on it,
+/// which ends its run. (A close asked of a session waits for the thread that drives it, which here
+/// is the test's.)
 fn closed(world: &Arc<World>) -> Node {
-    let nobody = World::locator(1);
+    let at = World::locator(1);
+    let listener = world.listener_by_hand(&at);
     let session = world.opened(
-        &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{nobody}"] }} }}"#),
+        &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{at}"] }} }}"#),
         "a client begins its dial",
     );
     session.may_end();
+    drop(listener.next_dial());
+    drop(listener);
     world.turns_until("the client's run ends", || session.is_over());
     assert!(session.is_closed(), "CONTROL: its session is closed");
     session
