@@ -2373,7 +2373,7 @@ mod tests {
         let mut said = Vec::new();
         said.extend(
             rows.profile
-                .map(|profile| format!("profile {}", profile.id)),
+                .map(|profile| format!("profile {}", profile.id())),
         );
         said.extend(
             rows.statements
