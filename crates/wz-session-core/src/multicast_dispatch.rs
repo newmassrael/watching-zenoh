@@ -1533,6 +1533,10 @@ impl<F: crate::driver_loop::EventSink + ?Sized> crate::driver_loop::EventSink fo
         self.sink.room_for_member()
     }
 
+    fn keeps_requests(&self) -> bool {
+        self.sink.keeps_requests()
+    }
+
     fn judges(&self) -> bool {
         self.gate.is_some() || self.sink.judges()
     }

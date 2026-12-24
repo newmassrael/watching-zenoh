@@ -164,6 +164,11 @@ impl Place {
     fn at(self) -> usize {
         self.0.get() as usize - 1
     }
+
+    /// The place as a number, which is another row's once this one is taken out.
+    pub(crate) fn number(self) -> u64 {
+        u64::from(self.0.get())
+    }
 }
 
 #[derive(Clone)]

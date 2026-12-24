@@ -127,6 +127,16 @@ impl<const R: usize> Book<R> {
             .any(|(_, record)| record.state == State::Reserved)
     }
 
+    /// Whether a published record lies behind one still reserved, and so waits for its writer.
+    pub(super) fn published_behind_reserved(&self) -> bool {
+        self.held()
+            .filter(|(_, record)| record.state == State::Reserved)
+            .any(|(_, reserved)| {
+                self.held()
+                    .any(|(_, record)| record.published() && reserved.before(record))
+            })
+    }
+
     /// Book a record of `want` bytes in a ring of `len`: its place and where it starts.
     pub(super) fn reserve(&mut self, len: usize, want: usize) -> Option<(usize, usize)> {
         let at = self.place(len, want)?;
@@ -345,6 +355,32 @@ mod tests {
         assert!(book.leads(2), "reserved before the one at place 1");
         book.leave(2, 0, 0);
         assert!(book.leads(1));
+    }
+
+    /// A published record is held back by a record reserved before it and by none reserved after,
+    /// whatever is published in front of both. Turned red by an answer that reads the oldest record
+    /// alone, or one that counts any reserved record.
+    #[test]
+    fn a_published_record_waits_for_those_reserved_before_it() {
+        let mut book = Book::<4>::EMPTY;
+        assert_eq!(book.reserve(16, 4), Some((0, 0)));
+        assert_eq!(book.reserve(16, 4), Some((1, 4)));
+        assert_eq!(book.reserve(16, 4), Some((2, 8)));
+        assert!(!book.published_behind_reserved(), "nothing published");
+        book.hand_back(0, 0, 4, 0);
+        assert!(!book.published_behind_reserved(), "published in front");
+        book.hand_back(2, 8, 12, 0);
+        assert!(
+            book.published_behind_reserved(),
+            "behind the one at place 1"
+        );
+        book.hand_back(1, 4, 8, 0);
+        assert!(!book.published_behind_reserved(), "none reserved");
+        assert_eq!(book.reserve(16, 4), Some((3, 12)));
+        assert!(
+            !book.published_behind_reserved(),
+            "reserved behind them all"
+        );
     }
 
     /// Turns are compared as they wrap: the record reserved after the last turn is the newest.

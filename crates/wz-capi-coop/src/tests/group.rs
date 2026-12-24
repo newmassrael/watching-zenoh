@@ -2381,6 +2381,43 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     SessionDrive::close(&*first);
 }
 
+/// A declaration's row is read for the words of a group alone: a session that joined none reads it
+/// not, and one that joined a group reads it once, which it tells the group. Turned red by
+/// `Replays::tell_groups_declared` reading the row before it asks whether a group is joined.
+#[cfg(all(feature = "std", not(wz_told_at_once)))]
+#[test]
+fn a_declaration_is_read_for_a_group_only_where_one_is_joined() {
+    use super::{sim::Sim, CatchAll};
+    use crate::engine::rows_read_for_groups;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let linked = sim.open(sim.config());
+        sim.rest(&linked);
+        let before = rows_read_for_groups();
+        let _heard = subscribe(&linked, "demo/group/none");
+        assert_eq!(
+            rows_read_for_groups(),
+            before,
+            "a session of no group reads no row for one"
+        );
+    });
+
+    let network = Arc::new(Network::default());
+    let member = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+    let before = rows_read_for_groups();
+    let told = member.groups_told();
+    let _heard = subscribe(&member, "demo/group/one");
+    assert_eq!(
+        rows_read_for_groups(),
+        before + 1,
+        "CONTROL: a member reads the declaration's row once"
+    );
+    assert!(member.groups_told() > told, "and tells its group of it");
+    SessionDrive::close(&*member);
+}
+
 /// A session whose one transport is a group holds a transport from its open to its close, read from
 /// the kind of the group's place as well as from the face records. Turned red by a reading of the
 /// face records alone (`TransportState::holds_transport` without its kind arm).

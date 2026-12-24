@@ -347,6 +347,7 @@ mod world {
     /// a second as zenoh-pico does (`crate::session::read_open`).
     #[test]
     fn a_peer_on_each_address_of_the_list_exchanges_with_the_listener() {
+        let _program = crate::programs::admit_sessions(3);
         unsafe { two_peers_exchange(&two_entries("tcp/192.0.2.1:7447", "tcp/192.0.2.1:7448")) };
     }
 
@@ -355,6 +356,7 @@ mod world {
     /// (`unicast_endpoints`), or a second handshake of the entry never taken.
     #[test]
     fn a_peer_on_each_address_of_one_entry_exchanges_with_the_listener() {
+        let _program = crate::programs::admit_sessions(3);
         unsafe { two_peers_exchange(&one_entry("tcp/192.0.2.1:7447", "tcp/192.0.2.1:7448")) };
     }
 }

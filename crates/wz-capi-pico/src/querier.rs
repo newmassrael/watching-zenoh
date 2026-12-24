@@ -59,7 +59,7 @@ use crate::matching::{
     declare_on_filter, status_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
     z_owned_matching_listener_t,
 };
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::reply_keyexpr::z_reply_keyexpr_t;
 use crate::result::{ZResult, Z_EINVAL, Z_ERR_SESSION_CLOSED, Z_OK};
 use crate::session::{z_loaned_session_t, EngineHold, PicoSessionHandle, RowAsk};
@@ -162,8 +162,9 @@ const _: () = {
 
 /// The defaults [`z_querier_options_default`] writes: a get's shape at pico's defaults, as
 /// [`z_get_options_default`](crate::get::z_get_options_default) writes it, the encoding null.
-pub(crate) static QUERIER_DEFAULTS: Defaults = Defaults::of::<z_querier_options_t>(
-    crate::option_defaults::image!(&crate::get::shape_defaults!(z_querier_options_t)),
+pub(crate) const QUERIER_DEFAULTS: Defaults = defaults!(
+    z_querier_options_t,
+    &crate::get::shape_defaults!(z_querier_options_t)
 );
 
 /// Default querier options (pico `z_querier_options_default`,
@@ -173,17 +174,17 @@ pub(crate) static QUERIER_DEFAULTS: Defaults = Defaults::of::<z_querier_options_
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_options_default(options: *mut z_querier_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &QUERIER_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), QUERIER_DEFAULTS) };
 }
 
 /// The defaults [`z_querier_get_options_default`] writes: every moved field null.
-pub(crate) static QUERIER_GET_DEFAULTS: Defaults = Defaults::of::<z_querier_get_options_t>(&[]);
+pub(crate) const QUERIER_GET_DEFAULTS: Defaults = defaults!(z_querier_get_options_t);
 
 /// Default per-get options (pico `z_querier_get_options_default`).
 #[no_mangle]
 pub unsafe extern "C" fn z_querier_get_options_default(options: *mut z_querier_get_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &QUERIER_GET_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), QUERIER_GET_DEFAULTS) };
 }
 
 // --- handle ----------------------------------------------------------------

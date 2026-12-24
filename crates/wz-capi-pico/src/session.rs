@@ -56,7 +56,7 @@ use crate::config_policy::PolicyStatements;
 use crate::endpoint::Side;
 use crate::ffi::guarded;
 use crate::open_purpose::OpenOf;
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 // The list of the groups the config's rows join, the one value of the open the heap holds here.
 #[cfg(feature = "session-groups")]
 use crate::prelude::*;
@@ -739,7 +739,7 @@ pub(crate) fn resolve_open(
 /// The process pools are sized by the same (`crate::process_pool`).
 ///
 /// The bound is what a table holds, not what the open writes: where the session's tables take
-/// their memory on use (`tables-on-use`, the zenoh-pico preset's `table-memory` axis), a table
+/// their memory on use (`tables-on-use`, the `on-use` option of the `table-memory` axis), a table
 /// opens empty and takes its rows at its first one, so the open writes nothing for it whatever its
 /// bound, as zenoh-pico's open allocates no list of entities.
 pub(crate) const fn opening_limits() -> SessionLimits {
@@ -4941,7 +4941,7 @@ const fn largest_image(regions: &PresetRegions) -> Option<usize> {
     let mut most = 0;
     while let [region, after @ ..] = rest {
         if let Ok(region) = region {
-            match Engine::image_block_layout(region) {
+            match Engine::image_block_layout(region, &opening_limits()) {
                 Some(layout) if layout.align() <= wz_capi_coop::arena::STATIC_BLOCK_ALIGN => {
                     if layout.size() > most {
                         most = layout.size();
@@ -5042,7 +5042,8 @@ mod preset_open_tests {
             .iter()
             .filter_map(|region| region.as_ref().ok())
             .map(|region| {
-                super::Engine::image_block_layout(region).expect("the image lies in memory")
+                super::Engine::image_block_layout(region, &super::opening_limits())
+                    .expect("the image lies in memory")
             })
             .collect();
         assert!(!laid.is_empty(), "the build lays a region out");
@@ -5412,9 +5413,8 @@ mod preset_region_tests {
     }
 
     /// The block each shape of session the build opens takes, by part: the engine's bytes, the
-    /// head and the application's rows ahead of the arena, and the arena's tables and the places
-    /// the engine and this ABI keep beside them; each part by where it starts in the block and the
-    /// page it starts on. What names the pages a process wrote of a session's block
+    /// image's head with the application's rows, and the arena's tables and the places the engine
+    /// and this ABI keep beside them; the keys' blocks count with the head and the rows. What names the pages a process wrote of a session's block
     /// (`docs/size/steps/listener-face-at-open.md`, section 8). Run with `cargo test -p
     /// wz-capi-pico --lib the_block_of_each_shape_by_part_measured -- --ignored --nocapture` under
     /// the features and limits of the build to read.
@@ -5437,7 +5437,7 @@ mod preset_region_tests {
             let (Ok(region), Ok(shape)) = (region, shape) else {
                 continue;
             };
-            let block = super::Engine::image_block_layout(region)
+            let block = super::Engine::image_block_layout(region, &limits)
                 .expect("the image lies in memory")
                 .size();
             let reserved = region.reserved_bytes().expect("the region's bytes");
@@ -5445,14 +5445,11 @@ mod preset_region_tests {
                 .expect("the shape's tables lay out")
                 .reserved_bytes()
                 .expect("the tables' bytes");
-            let arena_at = block - reserved;
             std::println!(
-                "block-part: {shape:?}: block {block} B, {} pages; head and application rows \
-                 {arena_at} B, pages 0-{}; arena {reserved} B from page {}, its tables {tables} B \
-                 and its places {} B",
+                "block-part: {shape:?}: block {block} B, {} pages; head, application rows and \
+                 keys {} B; arena {reserved} B, its tables {tables} B and its places {} B",
                 block.div_ceil(PAGE),
-                arena_at.saturating_sub(1) / PAGE,
-                arena_at / PAGE,
+                block - reserved,
                 reserved - tables,
             );
         }
@@ -5754,16 +5751,22 @@ mod region_kind_tests {
 
 /// The node clock the cooperative engine's open builds in its place for a session under
 /// `policy`: where the session holds one (`crate::session_ext::holds_node_clock`), a clock that
-/// stamps whatever the role, as a pico session's timestamps come from its own zid, under the build's
-/// runtime limits, since a pico session holds its limits alone; where it holds none, no clock, and
-/// a sample takes the system clock's time ordered by the session's last time given.
+/// stamps whatever the role, as a pico session's timestamps come from its own zid, under the bound
+/// the process's runtime holds (`process`), since a pico session holds its limits alone; where it
+/// holds none, no clock, and a sample takes the system clock's time ordered by the session's last
+/// time given.
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
-fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClockAsk> {
+fn coop_node_clock_ask(
+    policy: &SessionPolicy,
+    process: &wz_session_core::process_limits::ProcessRows,
+) -> Option<wz_capi_coop::NodeClockAsk> {
     crate::session_ext::holds_node_clock(policy).then_some(wz_capi_coop::NodeClockAsk {
         enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
         limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
-        // pico's config states no bound: the build's, which `UHLC_MAX_DELTA_MS` may move.
-        max_delta_ms: None,
+        // zenoh-pico reads no environment, so the bound is stated here and `UHLC_MAX_DELTA_MS`,
+        // which moves an unstated one, moves nothing: `CLOCK_MAX_FORWARD_STEP_MS` as
+        // `zext_runtime_limits_apply_document` states it, else the build's.
+        max_delta_ms: Some(process.clock_max_forward_step_ms()),
         // pico's config has no such key: upstream's default, which stamps such a Put again.
         drop_future_timestamp: false,
     })
@@ -5986,8 +5989,11 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
         Ok(admitted) => admitted,
         Err(refused) => return Err(purpose.refused(&wz_capi_coop::OpenError::Arena(refused))),
     };
+    // The process's snapshot, which `zext_runtime_limits_apply_document` states before the first
+    // machine and this open takes.
+    let process_rows = purpose.process_rows();
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
-    let node_clock = coop_node_clock_ask(policy);
+    let node_clock = coop_node_clock_ask(policy, &process_rows);
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
     let node_clock: Option<wz_capi_coop::NodeClockAsk> = None;
     // A read waits on the link as long as pico's socket receive times out; a step of a session the
@@ -6063,9 +6069,7 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             clock_moves: None,
             // The clock pico's session stamps with, whatever its role, in the engine's place.
             node_clock,
-            // The process's snapshot, which `zext_runtime_limits_apply_document` states before
-            // the first machine and this open takes.
-            process_rows: purpose.process_rows(),
+            process_rows,
             // A peer this session meets as a peer is told the Final of the initial interest
             // after its replay, over its first transport only where its policy says so.
             initial_final: initial_final(policy),
@@ -7084,12 +7088,15 @@ mod coop_node_clock_ask_tests {
     use super::coop_node_clock_ask;
     use crate::session_ext::holds_node_clock;
     use wz_node_time::node_clock::TimestampingEnabled;
+    use wz_session_core::limits::RuntimeLimits;
     use wz_session_core::policy::{AdvancedNodeClock, SessionPolicy};
+    use wz_session_core::process_limits::ProcessRows;
 
     /// The open asks for a clock exactly where the session holds one, a clock every role stamps
-    /// with under the build's bound; off, a build without a registrable clock asks for none, and a
-    /// sample takes the system clock's time. Turned red by an ask made whatever the policy says
-    /// (`coop_node_clock_ask` without `holds_node_clock`).
+    /// with under the bound the process holds; off, a build without a registrable clock asks for
+    /// none, and a sample takes the system clock's time. Turned red by an ask made whatever the policy says
+    /// (`coop_node_clock_ask` without `holds_node_clock`), and by an ask that states no bound,
+    /// which leaves it to the environment.
     #[test]
     fn the_open_asks_for_a_node_clock_only_where_the_session_holds_one() {
         for value in [AdvancedNodeClock::Off, AdvancedNodeClock::On] {
@@ -7097,7 +7104,7 @@ mod coop_node_clock_ask_tests {
             if policy.select_advanced_node_clock(value).is_err() {
                 continue;
             }
-            let ask = coop_node_clock_ask(&policy);
+            let ask = coop_node_clock_ask(&policy, &ProcessRows::BUILD);
             assert_eq!(ask.is_some(), holds_node_clock(&policy), "{}", value.id());
             if value == AdvancedNodeClock::Off {
                 assert_eq!(
@@ -7112,8 +7119,32 @@ mod coop_node_clock_ask_tests {
                     TimestampingEnabled::all(true),
                     "every role stamps"
                 );
-                assert_eq!(ask.max_delta_ms, None, "the build's bound");
+                assert_eq!(
+                    ask.max_delta_ms,
+                    Some(wz_session_core::caps::CLOCK_MAX_FORWARD_STEP_MS),
+                    "the build's bound, stated"
+                );
             }
+        }
+    }
+
+    /// The bound a program states for its runtime is the clock's. Turned red by an ask that states
+    /// the build's bound whatever the process holds.
+    #[test]
+    fn the_clocks_bound_is_the_one_the_process_holds() {
+        let mut policy = SessionPolicy::defaults();
+        // A build that decides the policy refuses it; its clock, where it has one, is asked below.
+        let _ = policy.select_advanced_node_clock(AdvancedNodeClock::On);
+        let stated = wz_session_core::caps::CLOCK_MAX_FORWARD_STEP_MS / 2 + 1;
+        let mut limits = RuntimeLimits::defaults();
+        if limits.select_clock_max_forward_step_ms(stated).is_err() {
+            return;
+        }
+        let process = ProcessRows::of(&limits).expect("a bound lends no rows");
+        let ask = coop_node_clock_ask(&policy, &process);
+        assert_eq!(ask.is_some(), holds_node_clock(&policy));
+        if let Some(ask) = ask {
+            assert_eq!(ask.max_delta_ms, Some(stated));
         }
     }
 }
@@ -7915,14 +7946,14 @@ pub struct zp_send_join_options_t {
 
 /// The defaults [`zp_read_options_default`] writes: not a single read.
 #[cfg(not(feature = "multi-thread"))]
-static READ_DEFAULTS: Defaults = Defaults::of::<zp_read_options_t>(&[]);
+const READ_DEFAULTS: Defaults = defaults!(zp_read_options_t);
 
 /// pico `zp_read_options_default`: `single_read = false`.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_read_options_default(options: *mut zp_read_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &READ_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), READ_DEFAULTS) };
 }
 
 /// pico `zp_read`: read and process what the session's links hold. zenoh-pico's read answers by
@@ -7987,7 +8018,7 @@ pub unsafe extern "C" fn zp_read(
 
 /// The defaults [`zp_send_keep_alive_options_default`] writes.
 #[cfg(not(feature = "multi-thread"))]
-static SEND_KEEP_ALIVE_DEFAULTS: Defaults = Defaults::of::<zp_send_keep_alive_options_t>(&[]);
+const SEND_KEEP_ALIVE_DEFAULTS: Defaults = defaults!(zp_send_keep_alive_options_t);
 
 /// pico `zp_send_keep_alive_options_default`.
 #[cfg(not(feature = "multi-thread"))]
@@ -7996,7 +8027,7 @@ pub unsafe extern "C" fn zp_send_keep_alive_options_default(
     options: *mut zp_send_keep_alive_options_t,
 ) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &SEND_KEEP_ALIVE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), SEND_KEEP_ALIVE_DEFAULTS) };
 }
 
 /// pico `zp_send_keep_alive`: send a KeepAlive now, on each link that is up. A session with no
@@ -8039,14 +8070,14 @@ pub unsafe extern "C" fn zp_send_keep_alive(
 
 /// The defaults [`zp_send_join_options_default`] writes.
 #[cfg(not(feature = "multi-thread"))]
-static SEND_JOIN_DEFAULTS: Defaults = Defaults::of::<zp_send_join_options_t>(&[]);
+const SEND_JOIN_DEFAULTS: Defaults = defaults!(zp_send_join_options_t);
 
 /// pico `zp_send_join_options_default`.
 #[cfg(not(feature = "multi-thread"))]
 #[no_mangle]
 pub unsafe extern "C" fn zp_send_join_options_default(options: *mut zp_send_join_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &SEND_JOIN_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), SEND_JOIN_DEFAULTS) };
 }
 
 /// pico `zp_send_join`: send a Join now. zenoh-pico sends one only on a multicast or raw-ethernet
@@ -8573,11 +8604,12 @@ const _: () = assert!(
 
 /// The defaults [`z_subscriber_options_default`] writes: with `locality-options-sub` an
 /// `allowed_origin` of `z_locality_default()`, `Z_LOCALITY_ANY`.
-static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(
-    crate::option_defaults::image!(&[
+const SUBSCRIBER_DEFAULTS: Defaults = defaults!(
+    z_subscriber_options_t,
+    &[
         #[cfg(feature = "locality-options-sub")]
         crate::option_defaults::preset!(z_subscriber_options_t, allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY),
-    ]),
+    ]
 );
 
 /// Fill default subscriber options (pico `z_subscriber_options_default`).
@@ -8587,16 +8619,18 @@ static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(
 #[no_mangle]
 pub unsafe extern "C" fn z_subscriber_options_default(options: *mut z_subscriber_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &SUBSCRIBER_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), SUBSCRIBER_DEFAULTS) };
 }
 
 /// The defaults [`z_open_options_default`] writes: with `multi-thread` the read task started and
 /// the lease task not, no task attributes, and no admin space.
-static OPEN_DEFAULTS: Defaults =
-    Defaults::of::<z_open_options_t>(crate::option_defaults::image!(&[
+const OPEN_DEFAULTS: Defaults = defaults!(
+    z_open_options_t,
+    &[
         #[cfg(feature = "multi-thread")]
         crate::option_defaults::preset!(z_open_options_t, auto_start_read_task: bool = true),
-    ]));
+    ]
+);
 
 /// Fill default open options (pico `z_open_options_default`): the read task
 /// starts and the lease task does not (`vendor/zenoh-pico/src/api/api.c` @
@@ -8609,11 +8643,11 @@ static OPEN_DEFAULTS: Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn z_open_options_default(options: *mut z_open_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &OPEN_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), OPEN_DEFAULTS) };
 }
 
 /// The defaults [`z_close_options_default`] writes.
-static CLOSE_DEFAULTS: Defaults = Defaults::of::<z_close_options_t>(&[]);
+const CLOSE_DEFAULTS: Defaults = defaults!(z_close_options_t);
 
 /// Fill default close options (pico `z_close_options_default`).
 ///
@@ -8622,12 +8656,12 @@ static CLOSE_DEFAULTS: Defaults = Defaults::of::<z_close_options_t>(&[]);
 #[no_mangle]
 pub unsafe extern "C" fn z_close_options_default(options: *mut z_close_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &CLOSE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), CLOSE_DEFAULTS) };
 }
 
 /// The defaults [`zp_task_read_options_default`] writes: no task attributes.
 #[cfg(feature = "multi-thread")]
-static TASK_READ_DEFAULTS: Defaults = Defaults::of::<zp_task_read_options_t>(&[]);
+const TASK_READ_DEFAULTS: Defaults = defaults!(zp_task_read_options_t);
 
 /// Fill default read-task options (pico `zp_task_read_options_default`).
 ///
@@ -8637,12 +8671,12 @@ static TASK_READ_DEFAULTS: Defaults = Defaults::of::<zp_task_read_options_t>(&[]
 #[no_mangle]
 pub unsafe extern "C" fn zp_task_read_options_default(options: *mut zp_task_read_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &TASK_READ_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), TASK_READ_DEFAULTS) };
 }
 
 /// The defaults [`zp_task_lease_options_default`] writes: no task attributes.
 #[cfg(feature = "multi-thread")]
-static TASK_LEASE_DEFAULTS: Defaults = Defaults::of::<zp_task_lease_options_t>(&[]);
+const TASK_LEASE_DEFAULTS: Defaults = defaults!(zp_task_lease_options_t);
 
 /// Fill default lease-task options (pico `zp_task_lease_options_default`).
 ///
@@ -8652,7 +8686,7 @@ static TASK_LEASE_DEFAULTS: Defaults = Defaults::of::<zp_task_lease_options_t>(&
 #[no_mangle]
 pub unsafe extern "C" fn zp_task_lease_options_default(options: *mut zp_task_lease_options_t) {
     // SAFETY: the caller's.
-    unsafe { write_defaults(options.cast(), &TASK_LEASE_DEFAULTS) };
+    unsafe { write_defaults(options.cast(), TASK_LEASE_DEFAULTS) };
 }
 
 #[cfg(test)]
@@ -8678,7 +8712,7 @@ mod option_default_tests {
                     want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
                 }
             });
-            let subscriber = defaulted(&SUBSCRIBER_DEFAULTS, |at| {
+            let subscriber = defaulted(SUBSCRIBER_DEFAULTS, |at| {
                 z_subscriber_options_default(at.cast());
             });
             assert_eq!(subscriber, want, "a subscriber hears from anywhere");
@@ -8690,30 +8724,30 @@ mod option_default_tests {
                     want.auto_start_read_task = true;
                 }
             });
-            let open = defaulted(&OPEN_DEFAULTS, |at| z_open_options_default(at.cast()));
+            let open = defaulted(OPEN_DEFAULTS, |at| z_open_options_default(at.cast()));
             assert_eq!(open, want, "the read task started, the lease task not");
 
-            assert!(zero(defaulted(&CLOSE_DEFAULTS, |at| {
+            assert!(zero(defaulted(CLOSE_DEFAULTS, |at| {
                 z_close_options_default(at.cast());
             })));
             #[cfg(not(feature = "multi-thread"))]
             {
-                assert!(zero(defaulted(&READ_DEFAULTS, |at| {
+                assert!(zero(defaulted(READ_DEFAULTS, |at| {
                     zp_read_options_default(at.cast());
                 })));
-                assert!(zero(defaulted(&SEND_KEEP_ALIVE_DEFAULTS, |at| {
+                assert!(zero(defaulted(SEND_KEEP_ALIVE_DEFAULTS, |at| {
                     zp_send_keep_alive_options_default(at.cast());
                 })));
-                assert!(zero(defaulted(&SEND_JOIN_DEFAULTS, |at| {
+                assert!(zero(defaulted(SEND_JOIN_DEFAULTS, |at| {
                     zp_send_join_options_default(at.cast());
                 })));
             }
             #[cfg(feature = "multi-thread")]
             {
-                assert!(zero(defaulted(&TASK_READ_DEFAULTS, |at| {
+                assert!(zero(defaulted(TASK_READ_DEFAULTS, |at| {
                     zp_task_read_options_default(at.cast());
                 })));
-                assert!(zero(defaulted(&TASK_LEASE_DEFAULTS, |at| {
+                assert!(zero(defaulted(TASK_LEASE_DEFAULTS, |at| {
                     zp_task_lease_options_default(at.cast());
                 })));
             }
