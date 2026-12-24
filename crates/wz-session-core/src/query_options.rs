@@ -1943,9 +1943,9 @@ mod tests {
         let mut wire = TsStack::new(point::SEND | point::ROUTE);
         assert!(wire.record(point::ROUTE, alloc::vec![1], false));
         let opts = QueryOptions::get().with_ts_stack(Some(local.clone()), Some(wire.clone()));
-        let (ask, mut joined) = (opts.ask(), Vec::new());
+        let (ask, mut joined, mut asked) = (opts.ask(), Vec::new(), None);
         let own = ask
-            .own_query(7, "demo/a", None, &mut joined, &mut None)
+            .own_query(7, "demo/a", None, &mut joined, &mut asked)
             .expect("the options carry it");
         assert_eq!(own.record().ts_stack, Some(&local));
         assert_eq!(
@@ -1954,9 +1954,9 @@ mod tests {
             "CONTROL: the leg on a link leaves with the wire stack"
         );
         let plain = QueryOptions::get();
-        let (ask, mut joined) = (plain.ask(), Vec::new());
+        let (ask, mut joined, mut asked) = (plain.ask(), Vec::new(), None);
         let own = ask
-            .own_query(7, "demo/a", None, &mut joined, &mut None)
+            .own_query(7, "demo/a", None, &mut joined, &mut asked)
             .expect("the options carry it");
         assert_eq!(own.record().ts_stack, None);
     }

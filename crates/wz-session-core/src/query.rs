@@ -7188,9 +7188,9 @@ mod tests {
         ];
         for (at, opts) in carried.iter().enumerate() {
             let body = opts.loopback_query().expect("the builder carries it");
-            let (ask, mut joined) = (opts.ask(), Vec::new());
+            let (ask, mut joined, mut asked) = (opts.ask(), Vec::new(), None);
             let own = ask
-                .own_query(7, "demo/a", None, &mut joined, &mut None)
+                .own_query(7, "demo/a", None, &mut joined, &mut asked)
                 .expect("the options carry it");
             let mut replies = KeptReplies::new();
             reg.local_query_with_value(
@@ -7224,8 +7224,8 @@ mod tests {
         ];
         for (at, opts) in refused.iter().enumerate() {
             assert!(opts.loopback_query().is_err(), "case {at}");
-            let (ask, mut joined) = (opts.ask(), Vec::new());
-            let own = ask.own_query(7, "demo/a", None, &mut joined, &mut None);
+            let (ask, mut joined, mut asked) = (opts.ask(), Vec::new(), None);
+            let own = ask.own_query(7, "demo/a", None, &mut joined, &mut asked);
             assert!(own.is_err(), "case {at}");
         }
     }

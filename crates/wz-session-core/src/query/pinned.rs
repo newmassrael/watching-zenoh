@@ -465,14 +465,14 @@ mod tests {
     #[test]
     fn an_own_space_alias_pins_the_query_under_our_key() {
         let (request, peer, own) = fixture();
-        let mut room = QueryRoom::default();
+        let (mut room, mut asked) = (QueryRoom::default(), None);
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let query = QueryPeer::default()
             .pin_request(
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut None,
+                &mut asked,
                 &mut finals.of_link(1, 0),
             )
             .expect("an M=0 alias resolves in our space");
@@ -558,14 +558,14 @@ mod tests {
         let passed = declare("q/b");
         let reached = declare("q/a");
         assert_ne!(passed, reached);
-        let mut room = QueryRoom::default();
+        let (mut room, mut asked) = (QueryRoom::default(), None);
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let mut query = QueryPeer::default()
             .pin_request(
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut None,
+                &mut asked,
                 &mut finals.of_link(1, 0),
             )
             .expect("an M=0 alias resolves in our space");
@@ -605,14 +605,14 @@ mod tests {
                 .declare_queryable(key, Locality::Any, false, KeyForm::default(), Numbered(n))
                 .is_ok());
         }
-        let mut room = QueryRoom::default();
+        let (mut room, mut asked) = (QueryRoom::default(), None);
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let mut query = QueryPeer::default()
             .pin_request(
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut None,
+                &mut asked,
                 &mut finals.of_link(1, 0),
             )
             .expect("an M=0 alias resolves in our space");
@@ -649,12 +649,13 @@ mod tests {
             })
         );
         assert!(none.is_empty(), "a walk that ended stays ended");
+        let mut asked_again = None;
         let mut again = QueryPeer::default()
             .pin_request(
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut None,
+                &mut asked_again,
                 &mut finals.of_link(1, 0),
             )
             .expect("the same Request pins again");
@@ -700,14 +701,14 @@ mod tests {
             3,
             "CONTROL: the subscriber's row stands between the queryables"
         );
-        let mut room = QueryRoom::default();
+        let (mut room, mut asked) = (QueryRoom::default(), None);
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let mut query = QueryPeer::default()
             .pin_request(
                 &request,
                 MappingSpaces::with_own(&peer, &own),
                 &mut room,
-                &mut None,
+                &mut asked,
                 &mut finals.of_link(1, 0),
             )
             .expect("an M=0 alias resolves in our space");
@@ -729,13 +730,13 @@ mod tests {
     #[test]
     fn without_an_own_space_the_same_alias_pins_no_query() {
         let (request, peer, _) = fixture();
-        let mut room = QueryRoom::default();
+        let (mut room, mut asked) = (QueryRoom::default(), None);
         let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
         let pinned = QueryPeer::default().pin_request(
             &request,
             MappingSpaces::peer_only(&peer),
             &mut room,
-            &mut None,
+            &mut asked,
             &mut finals.of_link(1, 0),
         );
         assert!(pinned.is_none());

@@ -1587,13 +1587,13 @@ mod tests {
         let mut pinned = 0;
         for (i, request) in cases.iter().enumerate() {
             let (owned, _) = both(request);
-            let mut room = crate::query::pinned::QueryRoom::default();
+            let (mut room, mut asked) = (crate::query::pinned::QueryRoom::default(), None);
             let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             let query = QueryPeer::default().pin_request(
                 request,
                 &peer,
                 &mut room,
-                &mut None,
+                &mut asked,
                 &mut finals.of_link(1, 0),
             );
             let staged: Vec<_> = owed(&mut finals);
@@ -1720,13 +1720,13 @@ mod tests {
                     "rid {rid}: the lent pin stages its Final"
                 );
             }
-            let mut room = crate::query::pinned::QueryRoom::default();
+            let (mut room, mut asked) = (crate::query::pinned::QueryRoom::default(), None);
             let mut finals = crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static();
             let pinned = QueryPeer::default().pin_request(
                 &request,
                 &peer,
                 &mut room,
-                &mut None,
+                &mut asked,
                 &mut finals.of_link(1, 0),
             );
             assert!(pinned.is_none(), "rid {rid}: nor by the owned pin");
