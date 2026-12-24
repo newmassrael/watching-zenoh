@@ -881,13 +881,13 @@ the bytes lie on until the Query is handed, and its link passes over it.
 | where the batch lies | its last record a Query |
 | --- | --- |
 | the receive buffer the link has of its own, which its next receive alone writes | passed over, not lent again |
-| a buffer of a pool, which another link may read into first | kept, as in S2Q-9 |
-| a place of the stream's own, let go of as the receive ends | kept |
+| a buffer of a pool, which another link may read into first | kept, as in S2Q-9; since S2Q-11 left (9.7) |
+| a place of the stream's own, let go of as the receive ends | kept; since S2Q-11 left (9.7) |
 | the buffer a link holds while the pool its session told it of waits | kept: the receive that takes the pool lets go of it |
 | a batch inflated into the reader's buffer | kept: the buffer lies as long as the stop stands |
-| a link that does not say (the provided form of `leaves_lent`) | kept |
+| a link that does not say (the provided form of `leave_lent`) | kept |
 
-The link says it from inside the lend (`SessionDatagramLink::leaves_lent`), and is asked only of a
+The link says it from inside the lend (`SessionDatagramLink::leave_lent`), and is asked only of a
 datagram whose walk stopped, so a datagram with no Query left asks nothing. A Query with a record
 behind it stops the walk as before: the datagram is kept, and read on from there.
 
