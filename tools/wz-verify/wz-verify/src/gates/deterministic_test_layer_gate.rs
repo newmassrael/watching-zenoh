@@ -52,11 +52,12 @@
 //! that are not UTF-8 are replaced.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use wz_corpus::argparse::{Arg, Cli, Group};
+use wz_corpus::jobs::par_map;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::{py, Corpus, Literals};
+use wz_corpus::{py, Corpus, Literals, SourceFile};
 
 use crate::base_tree;
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
@@ -419,7 +420,10 @@ pub fn is_test_path(rel: &str) -> bool {
 pub fn owner(path: &str, crates: &[String]) -> String {
     let mut best = "";
     for krate in crates {
-        if path.starts_with(&format!("{krate}/")) && krate.len() > best.len() {
+        let holds = path
+            .strip_prefix(krate.as_str())
+            .is_some_and(|rest| rest.starts_with('/'));
+        if holds && krate.len() > best.len() {
             best = krate;
         }
     }
@@ -660,13 +664,9 @@ type Decl = (String, Vec<String>, Option<String>);
 /// blanked; a `#[path]` is read at the same place in the text with only the comments taken
 /// out, which has the same length.
 fn declared<'a>(
-    source: &str,
     text: &str,
     kept: impl FnOnce() -> Result<&'a str, String>,
 ) -> Result<Vec<Decl>, String> {
-    if !MOD_DECL_HINT.is_match(source) {
-        return Ok(Vec::new());
-    }
     let inline: Vec<(usize, usize, String)> = INLINE_MOD
         .finditer(text)
         .iter()
@@ -701,49 +701,129 @@ fn offset(text: &str, part: &str) -> usize {
     part.as_ptr() as usize - text.as_ptr() as usize
 }
 
-/// The files a walk may read: a set of paths of a corpus.
+/// What was read of the files, the modules and the targets of a tree, kept for the tree read after
+/// it: what the two hold alike is read once.
+#[derive(Default)]
+pub(crate) struct Held<'c> {
+    files: Kept<File<'c>>,
+    modules: Kept<Module<'c>>,
+    targets: Kept<Target<'c>>,
+}
+
+type Kept<V> = HashMap<String, Arc<V>>;
+
+/// Each of `asked` by its name: what `held` has of that name where `same` says it was read from the
+/// same, and else a reading of it, which `held` keeps. The readings are made over the workers the
+/// run is given.
+fn read_once<Q: Sync, V: Send + Sync>(
+    held: &mut Kept<V>,
+    asked: Vec<(String, Q)>,
+    same: impl Fn(&V, &Q) -> bool,
+    read: impl Fn(&Q) -> Result<V, String> + Sync,
+) -> Result<BTreeMap<String, Arc<V>>, String> {
+    let fresh: Vec<&(String, Q)> = asked
+        .iter()
+        .filter(|(name, of)| !held.get(name).is_some_and(|had| same(had, of)))
+        .collect();
+    let made = par_map(&fresh, |(name, of)| pyre::reading(name, || read(of)));
+    for ((name, _), value) in fresh.into_iter().zip(made) {
+        held.insert(name.clone(), Arc::new(value?));
+    }
+    Ok(asked
+        .into_iter()
+        .map(|(name, _)| {
+            let value = Arc::clone(&held[&name]);
+            (name, value)
+        })
+        .collect())
+}
+
+/// An inline module: the names of those that hold it and its own, outermost first, and its span
+/// with the attributes on it.
+type Inline = (Vec<String>, usize, usize);
+
+/// One file of a tree: its text, and what the walk of the targets and the population take from it.
+struct File<'c> {
+    file: &'c SourceFile,
+    source: &'c str,
+    decls: Vec<Decl>,
+    /// Its outermost inline test modules ([`inline_test_modules`]).
+    inline: Vec<Inline>,
+}
+
+impl<'c> File<'c> {
+    /// The file read; its text is blanked only where something in it may be read there.
+    fn read(file: &'c SourceFile, source: &'c str) -> Result<Self, String> {
+        let decls = if MOD_DECL_HINT.is_match(source) {
+            let kept = || file.stripped(Literals::Keep).map_err(|e| e.to_string());
+            declared(blanked(file)?, kept)?
+        } else {
+            Vec::new()
+        };
+        let inline = if source.contains("test") && INLINE_MOD.is_match(source) {
+            inline_test_modules(blanked(file)?)
+        } else {
+            Vec::new()
+        };
+        Ok(File {
+            file,
+            source,
+            decls,
+            inline,
+        })
+    }
+}
+
+/// The text of a file with comments and literal bodies blanked.
+fn blanked(file: &SourceFile) -> Result<&str, String> {
+    file.stripped(Literals::Blank).map_err(|e| e.to_string())
+}
+
+/// The files a walk may read, by path.
+#[derive(Default)]
 pub struct Tree<'c> {
-    corpus: &'c Corpus,
-    paths: BTreeSet<String>,
+    files: BTreeMap<String, Arc<File<'c>>>,
 }
 
 impl<'c> Tree<'c> {
-    pub fn new(corpus: &'c Corpus, paths: impl IntoIterator<Item = String>) -> Self {
-        Tree {
-            corpus,
-            paths: paths.into_iter().collect(),
+    /// The files of `corpus` at `paths`, those `held` has of the same text taken from it.
+    pub(crate) fn read(
+        corpus: &'c Corpus,
+        paths: impl IntoIterator<Item = String>,
+        held: &mut Held<'c>,
+    ) -> Result<Self, String> {
+        let mut asked = Vec::new();
+        for path in paths {
+            let file = corpus
+                .file(&path)
+                .ok_or_else(|| format!("{path}: no such file"))?;
+            asked.push((path, (file, file.text().map_err(|e| e.to_string())?)));
         }
+        let files = read_once(
+            &mut held.files,
+            asked,
+            |had, (_, source)| had.source == *source,
+            |(file, source)| File::read(file, source),
+        )?;
+        Ok(Tree { files })
     }
 
-    /// Every file of the corpus.
-    pub fn whole(corpus: &'c Corpus) -> Self {
-        Tree::new(corpus, corpus.files().iter().map(|f| f.path().to_string()))
+    /// Every file of the corpus, read for this tree alone.
+    pub fn whole(corpus: &'c Corpus) -> Result<Self, String> {
+        let paths = corpus.files().iter().map(|f| f.path().to_string());
+        Tree::read(corpus, paths, &mut Held::default())
     }
 
     fn has(&self, path: &str) -> bool {
-        self.paths.contains(path)
-    }
-
-    fn file(&self, path: &str) -> Result<&'c wz_corpus::SourceFile, String> {
-        self.corpus
-            .file(path)
-            .ok_or_else(|| format!("{path}: no such file"))
-    }
-
-    fn source(&self, path: &str) -> Result<&'c str, String> {
-        self.file(path)?.text().map_err(|e| e.to_string())
+        self.files.contains_key(path)
     }
 
     fn blanked(&self, path: &str) -> Result<&'c str, String> {
-        self.file(path)?
-            .stripped(Literals::Blank)
-            .map_err(|e| e.to_string())
-    }
-
-    fn kept(&self, path: &str) -> Result<&'c str, String> {
-        self.file(path)?
-            .stripped(Literals::Keep)
-            .map_err(|e| e.to_string())
+        let read = self
+            .files
+            .get(path)
+            .ok_or_else(|| format!("{path}: no such file"))?;
+        blanked(read.file)
     }
 }
 
@@ -753,9 +833,8 @@ pub type Population<'c> = BTreeMap<String, &'c str>;
 
 /// The population of the files at `paths`, read from the tree.
 pub fn population<'c>(tree: &Tree<'c>, paths: &[String]) -> Result<Population<'c>, String> {
-    paths
-        .iter()
-        .map(|path| Ok((path.clone(), tree.blanked(path)?)))
+    par_map(paths, |path| Ok((path.clone(), tree.blanked(path)?)))
+        .into_iter()
         .collect()
 }
 
@@ -771,7 +850,7 @@ fn under_test_cfg(attrs: &str) -> bool {
 /// test build, found in the file's text with comments and literal bodies blanked: the inline
 /// modules that hold it and its own name, outermost first, and its span with the attributes on
 /// it.
-fn inline_test_modules(text: &str) -> Vec<(Vec<String>, usize, usize)> {
+fn inline_test_modules(text: &str) -> Vec<Inline> {
     let inline: Vec<(usize, usize, &str)> = INLINE_MOD
         .finditer(text)
         .iter()
@@ -814,19 +893,19 @@ fn inline_test_modules(text: &str) -> Vec<(Vec<String>, usize, usize)> {
 /// file's, then each inline module's name, joined by `INLINE_SEP`.
 fn inline_files<'c>(tree: &Tree<'c>, crates: &[String]) -> Result<Population<'c>, String> {
     let mut out = Population::new();
-    for path in &tree.paths {
+    for (path, read) in tree
+        .files
+        .iter()
+        .filter(|(_, read)| !read.inline.is_empty())
+    {
         let krate = owner(path, crates);
         if !crates.contains(&krate) || !path.ends_with(".rs") || is_test_path(below(path, &krate)) {
             continue;
         }
-        let source = tree.source(path)?;
-        if !source.contains("test") || !INLINE_MOD.is_match(source) {
-            continue;
-        }
-        let text = tree.blanked(path)?;
-        for (chain, head, end) in inline_test_modules(text) {
+        let text = blanked(read.file)?;
+        for (chain, head, end) in &read.inline {
             let module = format!("{path}{INLINE_SEP}{}", chain.join(INLINE_SEP));
-            out.insert(module, &text[head..end]);
+            out.insert(module, &text[*head..*end]);
         }
     }
     Ok(out)
@@ -840,9 +919,9 @@ pub fn placements(
     tree: &Tree,
     crates: &[String],
     roots: &[String],
-) -> Result<BTreeMap<String, Vec<Placement>>, String> {
+) -> BTreeMap<String, Vec<Placement>> {
     let mut starts: BTreeSet<String> = roots.iter().cloned().collect();
-    for path in &tree.paths {
+    for path in tree.files.keys() {
         let krate = owner(path, crates);
         if path.ends_with(".rs") && TARGET_ROOT.match_(below(path, &krate)).is_some() {
             starts.insert(path.clone());
@@ -852,7 +931,6 @@ pub fn placements(
     // The modules each file already is in a target: a file that would be in one of them again,
     // or below one of them (a `#[path]` that leads back up its own tree), is not walked twice.
     let mut seen: HashMap<(String, String), Vec<ModPath>> = HashMap::new();
-    let mut decls: HashMap<String, Vec<Decl>> = HashMap::new();
     let mut stack: Vec<(String, String, ModPath, bool)> = starts
         .iter()
         .filter(|root| tree.has(root))
@@ -868,12 +946,6 @@ pub fn placements(
             .entry(path.clone())
             .or_default()
             .insert((unit.clone(), module.clone()));
-        if !decls.contains_key(&path) {
-            let source = tree.source(&path)?;
-            let text = tree.blanked(&path)?;
-            let listed = declared(source, text, || tree.kept(&path))?;
-            decls.insert(path.clone(), listed);
-        }
         let here = py::dirname(&path);
         let own = if owns {
             here.clone()
@@ -881,7 +953,7 @@ pub fn placements(
             let base = py::basename(&path);
             py::join(&here, &base[..base.len() - ".rs".len()])
         };
-        for (name, inline, attr) in &decls[&path] {
+        for (name, inline, attr) in &tree.files[&path].decls {
             let candidates: Vec<(String, bool)> = match attr {
                 Some(attr) => {
                     let base = if inline.is_empty() {
@@ -910,10 +982,10 @@ pub fn placements(
             }
         }
     }
-    Ok(found
+    found
         .into_iter()
         .map(|(path, places)| (path, places.into_iter().collect()))
-        .collect())
+        .collect()
 }
 
 /// `posixpath.join(base, *parts)`.
@@ -985,32 +1057,33 @@ pub fn expand_use(tree: &str) -> Vec<Vec<String>> {
     out
 }
 
-/// One file of the population, as the reach reads it.
+/// One module of the population, as the reach reads it.
 struct Module<'c> {
     text: &'c str,
     items: BTreeMap<String, Vec<(usize, usize)>>,
     mods: Vec<(usize, usize)>,
+    /// What its own text reaches.
+    own: Sources,
 }
 
 impl<'c> Module<'c> {
-    fn new(text: &'c str) -> Self {
+    fn read(text: &'c str) -> Self {
         Module {
             text,
             items: items_of(text),
             mods: inline_mods(text),
+            own: of_module(text),
         }
     }
 }
 
-/// The modules of the population one target holds, each by its module path: the index of the
-/// population's module.
-type Units = BTreeMap<String, HashMap<ModPath, usize>>;
+/// The modules of the population one target holds, by their paths in it.
+type Modules<'c> = BTreeMap<ModPath, Arc<Module<'c>>>;
 
-/// A module of the population where one target puts it.
-struct Place {
-    pop: usize,
-    unit: String,
-    module: ModPath,
+/// A module of the population where its target puts it.
+struct Place<'t, 'c> {
+    at: &'t ModPath,
+    module: &'t Module<'c>,
     /// A path in code that starts at a file module this one declares.
     child_path: Option<Re>,
     imports: Vec<(ModPath, String)>,
@@ -1023,7 +1096,7 @@ fn resolve(
     segs: &[String],
     at: &[String],
     depth: usize,
-    modules: &HashMap<ModPath, usize>,
+    modules: &Modules,
 ) -> Option<(ModPath, String)> {
     let head = segs.first()?;
     let (base, rest): (Vec<String>, &[String]) = if head == "crate" {
@@ -1063,19 +1136,14 @@ fn resolve(
 
 /// What the imports and paths of a span of a file take from other modules of the population
 /// placed in its target.
-fn refs_in(
-    place: &Place,
-    module: &Module,
-    modules: &HashMap<ModPath, usize>,
-    a: usize,
-    b: usize,
-) -> Vec<(ModPath, String)> {
+fn refs_in(place: &Place, modules: &Modules, a: usize, b: usize) -> Vec<(ModPath, String)> {
     let mut out = Vec::new();
+    let module = place.module;
     let part = &module.text[a..b];
     for m in USE_DECL.finditer(part) {
         let depth = depth_at(&module.mods, a + m.start());
         for segs in expand_use(m.g(1)) {
-            if let Some(hit) = resolve(&segs, &place.module, depth, modules) {
+            if let Some(hit) = resolve(&segs, place.at, depth, modules) {
                 out.push(hit);
             }
         }
@@ -1087,7 +1155,7 @@ fn refs_in(
         for m in pattern.finditer(part) {
             let segs: Vec<String> = m.g(1).split("::").map(str::to_string).collect();
             let depth = depth_at(&module.mods, a + m.start());
-            if let Some(hit) = resolve(&segs, &place.module, depth, modules) {
+            if let Some(hit) = resolve(&segs, place.at, depth, modules) {
                 out.push(hit);
             }
         }
@@ -1169,12 +1237,11 @@ fn taken(
     refs: Vec<(ModPath, String)>,
     text: &str,
     names: &HashSet<&str>,
-    modules: &HashMap<ModPath, usize>,
-    pops: &[Module],
+    modules: &Modules,
 ) -> Vec<(ModPath, String)> {
     let mut out = Vec::new();
     for (module, item) in refs {
-        let items = &pops[modules[&module]].items;
+        let items = &modules[&module].items;
         if item == "*" {
             let all: BTreeSet<&str> = items.keys().map(String::as_str).collect();
             for n in named(text, names, &all) {
@@ -1208,55 +1275,42 @@ fn known_crates<'a>(
     }
 }
 
-/// The sources each module of the population reaches, by path. `tree` is every file the walk
-/// of the targets may read, `crates` the covered ones and `roots` the target paths the
-/// manifests name.
-pub fn reach_of(
-    files: &Population,
-    tree: &Tree,
-    crates: Option<&[String]>,
-    roots: &[String],
-) -> Result<BTreeMap<String, Vec<&'static str>>, String> {
-    let known = known_crates(files.keys(), crates);
-    let sorted: Vec<&String> = files.keys().collect();
-    let pops: Vec<Module> = files.values().copied().map(Module::new).collect();
-    let walked = placements(tree, &known, roots)?;
+/// One target as it was read: its modules, and the sources the imports of each reach in it.
+struct Target<'c> {
+    modules: Modules<'c>,
+    reach: BTreeMap<ModPath, Sources>,
+}
 
-    // A place the walk found comes before one read from a path, so a file placed by its path
-    // alone never takes the module of one a declaration placed.
-    let mut units: Units = BTreeMap::new();
-    let mut spots: Vec<(usize, String, ModPath)> = Vec::new();
-    for walk in [true, false] {
-        for (pop, path) in sorted.iter().enumerate() {
-            let found: Vec<Placement> = if walk {
-                walked.get(*path).cloned().unwrap_or_default()
-            } else if walked.contains_key(*path) {
-                Vec::new()
-            } else {
-                derived_place(path, &owner(path, &known), tree)
-                    .into_iter()
-                    .collect()
-            };
-            for (unit, module) in found {
-                let claimed = *units
-                    .entry(unit.clone())
-                    .or_default()
-                    .entry(module.clone())
-                    .or_insert(pop);
-                if claimed == pop {
-                    spots.push((pop, unit, module));
-                }
-            }
+impl<'c> Target<'c> {
+    fn read(modules: &Modules<'c>) -> Self {
+        Target {
+            modules: modules.clone(),
+            reach: imported(modules),
         }
     }
+
+    /// Whether it was read from the modules given, each at the same path.
+    fn holds(&self, modules: &Modules<'c>) -> bool {
+        self.modules.len() == modules.len()
+            && self
+                .modules
+                .iter()
+                .zip(modules)
+                .all(|((at, had), (path, module))| at == path && Arc::ptr_eq(had, module))
+    }
+}
+
+/// The sources the imports of each module of a target reach in it.
+fn imported(modules: &Modules) -> BTreeMap<ModPath, Sources> {
     let mut places: Vec<Place> = Vec::new();
-    for (pop, unit, module) in spots {
-        let modules = &units[&unit];
-        let n = module.len();
+    for (at, module) in modules {
+        // The paths below a module's are one run after it in the order of the map.
         let children: BTreeSet<&String> = modules
-            .keys()
-            .filter(|m| m.len() == n + 1 && m[..n] == module[..])
-            .map(|m| &m[n])
+            .range(at.clone()..)
+            .map(|(path, _)| path)
+            .take_while(|path| path.starts_with(at))
+            .filter(|path| path.len() == at.len() + 1)
+            .filter_map(|path| path.last())
             .collect();
         let child_path = (!children.is_empty()).then(|| {
             let alternatives: Vec<String> = children.iter().map(|c| pyre::escape(c)).collect();
@@ -1269,28 +1323,25 @@ pub fn reach_of(
             )
         });
         let mut place = Place {
-            pop,
-            unit,
+            at,
             module,
             child_path,
             imports: Vec::new(),
         };
-        let module = &pops[pop];
-        let refs = refs_in(&place, module, modules, 0, module.text.len());
-        place.imports = taken(refs, module.text, &referred(module.text), modules, &pops);
+        let refs = refs_in(&place, modules, 0, module.text.len());
+        place.imports = taken(refs, module.text, &referred(module.text), modules);
         places.push(place);
     }
 
-    type Key = (String, ModPath, String);
+    type Key = (ModPath, String);
     let mut keys: HashMap<Key, usize> = HashMap::new();
     let mut reach: Vec<Sources> = Vec::new();
-    let mut edges: Vec<Vec<Key>> = Vec::new();
+    let mut edges: Vec<BTreeSet<Key>> = Vec::new();
     for place in &places {
-        let module = &pops[place.pop];
-        let modules = &units[&place.unit];
+        let module = place.module;
         let imported: BTreeSet<&str> = place.imports.iter().map(|(_, i)| i.as_str()).collect();
         for (name, spans) in &module.items {
-            let key = (place.unit.clone(), place.module.clone(), name.clone());
+            let key = (place.at.clone(), name.clone());
             let text = spans
                 .iter()
                 .map(|(a, b)| &module.text[*a..*b])
@@ -1299,10 +1350,8 @@ pub fn reach_of(
             let refs = referred(&text);
             let mut out: BTreeSet<Key> = BTreeSet::new();
             for (a, b) in spans {
-                let hits = refs_in(place, module, modules, *a, *b);
-                for (m, i) in taken(hits, &text, &refs, modules, &pops) {
-                    out.insert((place.unit.clone(), m, i));
-                }
+                let hits = refs_in(place, modules, *a, *b);
+                out.extend(taken(hits, &text, &refs, modules));
             }
             let others: BTreeSet<&str> = module
                 .items
@@ -1311,22 +1360,18 @@ pub fn reach_of(
                 .filter(|n| n != name)
                 .collect();
             for n in named(&text, &refs, &others) {
-                out.insert((place.unit.clone(), place.module.clone(), n));
+                out.insert((place.at.clone(), n));
             }
             let refer = named(&text, &refs, &imported);
             for (m, i) in &place.imports {
                 if refer.contains(i) {
-                    out.insert((place.unit.clone(), m.clone(), i.clone()));
+                    out.insert((m.clone(), i.clone()));
                 }
             }
             out.remove(&key);
-            let at = *keys.entry(key).or_insert_with(|| {
-                reach.push(0);
-                edges.push(Vec::new());
-                reach.len() - 1
-            });
-            reach[at] = direct(&text);
-            edges[at] = out.into_iter().collect();
+            keys.insert(key, reach.len());
+            reach.push(direct(&text));
+            edges.push(out);
         }
     }
     let edges: Vec<Vec<usize>> = edges
@@ -1346,21 +1391,82 @@ pub fn reach_of(
             }
         }
     }
+    places
+        .iter()
+        .map(|place| {
+            let taken = place
+                .imports
+                .iter()
+                .filter_map(|import| keys.get(import))
+                .fold(0, |all, at| all | reach[*at]);
+            (place.at.clone(), taken)
+        })
+        .collect()
+}
 
-    let mut result = BTreeMap::new();
-    for (pop, path) in sorted.iter().enumerate() {
-        let mut got = of_module(pops[pop].text);
-        for place in places.iter().filter(|p| p.pop == pop) {
-            for (module, item) in &place.imports {
-                let key = (place.unit.clone(), module.clone(), item.clone());
-                if let Some(at) = keys.get(&key) {
-                    got |= reach[*at];
+/// The sources each module of the population reaches, by path. `tree` is every file the walk
+/// of the targets may read, `crates` the covered ones and `roots` the target paths the
+/// manifests name. A module and a target `held` has of the same text are taken from it.
+pub(crate) fn reach_of<'c>(
+    files: &Population<'c>,
+    tree: &Tree,
+    crates: Option<&[String]>,
+    roots: &[String],
+    held: &mut Held<'c>,
+) -> Result<BTreeMap<String, Vec<&'static str>>, String> {
+    let known = known_crates(files.keys(), crates);
+    let modules = read_once(
+        &mut held.modules,
+        files.iter().map(|(p, text)| (p.clone(), *text)).collect(),
+        |had, text| had.text == *text,
+        |text| Ok(Module::read(text)),
+    )?;
+    let walked = placements(tree, &known, roots);
+
+    // A place the walk found comes before one read from a path, so a file placed by its path
+    // alone never takes the module of one a declaration placed.
+    let mut targets: BTreeMap<String, Modules> = BTreeMap::new();
+    let mut spots: Vec<(&str, String, ModPath)> = Vec::new();
+    for walk in [true, false] {
+        for (path, module) in &modules {
+            let found: Vec<Placement> = if walk {
+                walked.get(path).cloned().unwrap_or_default()
+            } else if walked.contains_key(path) {
+                Vec::new()
+            } else {
+                derived_place(path, &owner(path, &known), tree)
+                    .into_iter()
+                    .collect()
+            };
+            for (target, at) in found {
+                let claimed = targets
+                    .entry(target.clone())
+                    .or_default()
+                    .entry(at.clone())
+                    .or_insert_with(|| Arc::clone(module));
+                if Arc::ptr_eq(claimed, module) {
+                    spots.push((path, target, at));
                 }
             }
         }
-        result.insert((*path).clone(), source_names(got));
     }
-    Ok(result)
+    let targets = read_once(
+        &mut held.targets,
+        targets.into_iter().collect(),
+        Target::holds,
+        |modules| Ok(Target::read(modules)),
+    )?;
+    let mut reach: BTreeMap<&str, Sources> = modules
+        .iter()
+        .map(|(path, module)| (path.as_str(), module.own))
+        .collect();
+    for (path, target, at) in &spots {
+        *reach.entry(path).or_default() |= targets[target].reach[at];
+    }
+    Ok(reach
+        .into_iter()
+        .map(|(path, sources)| (path.to_string(), source_names(sources)))
+        .collect())
 }
 
 /// What the test modules of a tree reach, and the crates they are of.
@@ -1372,17 +1478,21 @@ pub(crate) struct Reached {
 impl Reached {
     /// The reading of a tree; a tree of no test module is refused, since the gate would pass
     /// everything over it.
-    pub(crate) fn of(corpus: &Corpus) -> Result<Self, String> {
-        Self::below(corpus, "crates")
+    pub(crate) fn of<'c>(corpus: &'c Corpus, held: &mut Held<'c>) -> Result<Self, String> {
+        Self::below(corpus, "crates", held)
     }
 
     /// The reading of the tree below `dir` alone, a crate or a directory of them.
-    pub(crate) fn below(corpus: &Corpus, dir: &str) -> Result<Self, String> {
-        let t = tracked(corpus, dir)?;
+    pub(crate) fn below<'c>(
+        corpus: &'c Corpus,
+        dir: &str,
+        held: &mut Held<'c>,
+    ) -> Result<Self, String> {
+        let t = tracked(corpus, dir, held)?;
         if t.files.is_empty() {
             return Err("read no test module; the gate lost its subject".to_string());
         }
-        let mut reach = reach_of(&t.files, &t.tree, Some(&t.crates), &t.roots)?;
+        let mut reach = reach_of(&t.files, &t.tree, Some(&t.crates), &t.roots, held)?;
         for (path, sources) in &mut reach {
             if in_bench(path, &t.crates) {
                 sources.retain(|source| *source != "clock");
@@ -1484,7 +1594,11 @@ pub(crate) struct Tracked<'c> {
     pub(crate) roots: Vec<String>,
 }
 
-pub(crate) fn tracked<'c>(corpus: &'c Corpus, dir: &str) -> Result<Tracked<'c>, String> {
+pub(crate) fn tracked<'c>(
+    corpus: &'c Corpus,
+    dir: &str,
+    held: &mut Held<'c>,
+) -> Result<Tracked<'c>, String> {
     let paths = corpus.under(dir);
     let mut manifests: Vec<(&str, &str)> = Vec::new();
     for path in &paths {
@@ -1500,10 +1614,10 @@ pub(crate) fn tracked<'c>(corpus: &'c Corpus, dir: &str) -> Result<Tracked<'c>, 
         .filter(|p| p.ends_with(".rs"))
         .cloned()
         .collect();
-    let tree = Tree::new(corpus, rust);
+    let tree = Tree::read(corpus, rust, held)?;
     let tests: Vec<String> = tree
-        .paths
-        .iter()
+        .files
+        .keys()
         .filter(|path| {
             let krate = owner(path, &crates);
             covered.contains(krate.as_str()) && is_test_path(below(path, &krate))
@@ -1536,7 +1650,6 @@ fn failed(message: impl std::fmt::Display) -> Report {
 
 /// The tree read, and judged against the tree it left `base` at where that is named.
 fn check(cx: &Context, base: Option<&str>) -> Report {
-    let read = |corpus: &Corpus, of: &str| Reached::of(corpus).map_err(|e| format!("{of}: {e}"));
     let corpus = match cx.corpus() {
         Ok(corpus) => corpus,
         Err(e) => return failed(e),
@@ -1545,17 +1658,18 @@ fn check(cx: &Context, base: Option<&str>) -> Report {
         Ok(before) => before,
         Err(e) => return failed(e),
     };
-    let here = match read(corpus, "this tree") {
+    let mut held = Held::default();
+    let here = match Reached::of(corpus, &mut held) {
         Ok(here) => here,
-        Err(e) => return failed(e),
+        Err(e) => return failed(format!("this tree: {e}")),
     };
     let mut report = Report::default();
-    let counted = match before {
+    let counted = match &before {
         None => "counted against no tree, which --base names".to_string(),
         Some((commit, before)) => {
-            let base = match read(&before, &format!("the base {commit}")) {
+            let base = match Reached::of(before, &mut held) {
                 Ok(base) => base,
-                Err(e) => return failed(e),
+                Err(e) => return failed(format!("the base {commit}: {e}")),
             };
             let found = judge(&here, &base);
             if !found.is_empty() {
@@ -1595,7 +1709,7 @@ fn check(cx: &Context, base: Option<&str>) -> Report {
 
 /// The modules owed a move, each with what it reaches.
 fn print_owed(corpus: &Corpus) -> Report {
-    let here = match Reached::of(corpus) {
+    let here = match Reached::of(corpus, &mut Held::default()) {
         Ok(here) => here,
         Err(e) => return failed(e),
     };
@@ -1850,9 +1964,10 @@ fn sources_of(reach: &BTreeMap<String, Vec<&'static str>>, path: &str) -> Py {
 /// What a module of the fixture crate reaches, by its path below the crate.
 fn reach_cases() -> Vec<Case> {
     let (corpus, paths) = fixture_population();
-    let tree = Tree::new(&corpus, paths.clone());
+    let mut held = Held::default();
+    let tree = Tree::read(&corpus, paths.clone(), &mut held).unwrap_or_default();
     let files = population(&tree, &paths).unwrap_or_default();
-    let reach = reach_of(&files, &tree, None, &[]).unwrap_or_default();
+    let reach = reach_of(&files, &tree, None, &[], &mut held).unwrap_or_default();
     let at = |rel: &str| sources_of(&reach, &format!("{FIXTURE_CRATE}{rel}"));
     vec![
         (
@@ -1925,7 +2040,7 @@ fn fixture_reached(files: &[(&str, &str)]) -> Result<Reached, String> {
         .iter()
         .map(|path| (*path, "[package]\n"))
         .chain(files.iter().copied());
-    Reached::of(&Corpus::in_memory(texts))
+    Reached::of(&Corpus::in_memory(texts), &mut Held::default())
 }
 
 /// The judgement of a tree against the one it stands on.
@@ -2193,8 +2308,8 @@ fn placement_cases() -> Vec<Case> {
         .filter(|p| !population.iter().any(|q| q == p))
         .collect();
     let corpus = Corpus::in_memory(LAYOUTS.iter().copied());
-    let tree = Tree::whole(&corpus);
-    let placed = placements(&tree, &crates, &[]).unwrap_or_default();
+    let tree = Tree::whole(&corpus).unwrap_or_default();
+    let placed = placements(&tree, &crates, &[]);
     let it = "crates/wz-integration-tests/tests/";
     let session = "crates/wz-session-core/";
     let pathed = Corpus::in_memory([
@@ -2202,13 +2317,11 @@ fn placement_cases() -> Vec<Case> {
         ("crates/x/check/util.rs", ""),
     ]);
     let pathed_placed = placements(
-        &Tree::whole(&pathed),
+        &Tree::whole(&pathed).unwrap_or_default(),
         &["crates/x".to_string()],
         &["crates/x/check/entry.rs".to_string()],
-    )
-    .unwrap_or_default();
-    let empty = Corpus::in_memory(Vec::<(String, String)>::new());
-    let none = Tree::new(&empty, Vec::new());
+    );
+    let none = Tree::default();
     let derived: Vec<Py> = [
         "tests/it/files/a.rs",
         "tests/it/main.rs",
@@ -2300,9 +2413,10 @@ fn placement_cases() -> Vec<Case> {
 /// What the layouts' test modules reach.
 fn far() -> BTreeMap<String, Vec<&'static str>> {
     let corpus = Corpus::in_memory(LAYOUTS.iter().copied());
-    let tree = Tree::whole(&corpus);
+    let tree = Tree::whole(&corpus).unwrap_or_default();
     let files = population(&tree, &layout_population()).unwrap_or_default();
-    reach_of(&files, &tree, Some(&layout_crates()), &[]).unwrap_or_default()
+    let crates = layout_crates();
+    reach_of(&files, &tree, Some(&crates), &[], &mut Held::default()).unwrap_or_default()
 }
 
 /// What a module reaches through the module tree of its target.
@@ -2726,7 +2840,7 @@ fn inline_cases() -> Vec<Case> {
         ),
         ("crates/wz-other/src/held.rs", INLINE_PRODUCT),
     ]);
-    let tree = Tree::whole(&corpus);
+    let tree = Tree::whole(&corpus).unwrap_or_default();
     let crates = [
         "crates/wz-other".to_string(),
         "crates/wz-session-core".to_string(),
@@ -2735,7 +2849,8 @@ fn inline_cases() -> Vec<Case> {
     let module = |chain: &str| format!("{held}{INLINE_SEP}{chain}");
     let other = |chain: &str| format!("crates/wz-other/src/held.rs{INLINE_SEP}{chain}");
     let tests_text = inline.get(&module("tests")).copied().unwrap_or("");
-    let reach = reach_of(&inline, &tree, Some(&crates[..]), &[]).unwrap_or_default();
+    let mut reads = Held::default();
+    let reach = reach_of(&inline, &tree, Some(&crates[..]), &[], &mut reads).unwrap_or_default();
     let chains: Vec<Py> = tree
         .blanked(held)
         .map(inline_test_modules)
@@ -2954,6 +3069,58 @@ mod tests {
     #[test]
     fn deterministic_test_layer_judges_a_tree_against_the_one_it_stands_on() {
         holds(judge_cases());
+    }
+
+    /// A module the change left alone (`hears`) reaches less by one it takes from, so its target is
+    /// read again, and nothing else is.
+    #[test]
+    fn deterministic_test_layer_reads_once_what_two_trees_hold_alike() {
+        const HEARS: &str = "crates/a/tests/it/hears.rs";
+        const DIAL: &str = "crates/a/tests/it/dial.rs";
+        const ALONE: &str = "crates/a/tests/alone.rs";
+        const PRODUCT: &str = "crates/b/src/lib.rs";
+        const INLINE: &str = "crates/b/src/lib.rs::tests";
+        let tree = |dial: &'static str| {
+            Corpus::in_memory([
+                ("crates/a/Cargo.toml", "[package]\n"),
+                ("crates/b/Cargo.toml", "[package]\n"),
+                ("crates/a/tests/it/main.rs", "mod dial;\nmod hears;\n"),
+                (DIAL, dial),
+                (
+                    HEARS,
+                    "use super::dial::dial;\n\nfn t() {\n    dial();\n}\n",
+                ),
+                (ALONE, "fn t() {\n    std::thread::spawn(f);\n}\n"),
+                (PRODUCT, "#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n"),
+            ])
+        };
+        let before = tree("pub fn dial() {\n    std::net::UdpSocket::bind;\n}\n");
+        let after = tree("pub fn dial() {}\n");
+        let alone = Reached::of(&after, &mut Held::default()).expect("read alone");
+
+        let mut held = Held::default();
+        let first = Reached::of(&before, &mut held).expect("the first tree");
+        assert_eq!(first.reach[HEARS], ["socket"]);
+        let (files, modules, targets) = (
+            held.files.clone(),
+            held.modules.clone(),
+            held.targets.clone(),
+        );
+        let second = Reached::of(&after, &mut held).expect("the second tree");
+        assert_eq!(second.reach, alone.reach);
+        assert!(second.reach[HEARS].is_empty());
+
+        for path in [HEARS, ALONE, PRODUCT] {
+            assert!(Arc::ptr_eq(&files[path], &held.files[path]), "{path}");
+        }
+        for path in [HEARS, ALONE, INLINE] {
+            assert!(Arc::ptr_eq(&modules[path], &held.modules[path]), "{path}");
+        }
+        assert!(Arc::ptr_eq(&targets[ALONE], &held.targets[ALONE]));
+        assert!(!Arc::ptr_eq(&files[DIAL], &held.files[DIAL]));
+        assert!(!Arc::ptr_eq(&modules[DIAL], &held.modules[DIAL]));
+        let root = "crates/a/tests/it/main.rs";
+        assert!(!Arc::ptr_eq(&targets[root], &held.targets[root]));
     }
 
     #[test]

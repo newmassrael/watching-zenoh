@@ -1358,8 +1358,16 @@ fn helper_sites(reads: &BTreeMap<String, Read>, crates: &[String]) -> Vec<(Strin
 /// The sites of each module, by rule, with the lines of each.
 type Sites = BTreeMap<(String, &'static str), Vec<usize>>;
 
-/// What is known of each file read: one two trees hold alike is parsed once.
-type Known<'t> = HashMap<String, Kept<'t>>;
+/// What is known of the trees read: what two hold alike is read once.
+#[derive(Default)]
+struct Known<'t> {
+    /// Each file parsed.
+    parsed: Parsed<'t>,
+    /// What the layer gate read of them.
+    layer: layer::Held<'t>,
+}
+
+type Parsed<'t> = HashMap<String, Kept<'t>>;
 
 /// The reading of a file, with what it was read from.
 struct Kept<'t> {
@@ -1387,7 +1395,7 @@ fn census<'t>(
     crates: &[String],
     modelled: &BTreeSet<String>,
     reach: impl Fn(&str) -> Reach,
-    known: &mut Known<'t>,
+    known: &mut Parsed<'t>,
 ) -> Census {
     let mut out = Census::default();
     let mut reads: BTreeMap<String, Read> = BTreeMap::new();
@@ -1460,12 +1468,13 @@ fn census_of<'t>(
     corpus: &'t Corpus,
     known: &mut Known<'t>,
 ) -> Result<(Census, Vec<String>), String> {
-    let tracked = layer::tracked(corpus, "crates")?;
+    let tracked = layer::tracked(corpus, "crates", &mut known.layer)?;
     let reached = layer::reach_of(
         &tracked.files,
         &tracked.tree,
         Some(&tracked.crates),
         &tracked.roots,
+        &mut known.layer,
     )?;
     let mut paths: BTreeMap<String, bool> = BTreeMap::new();
     for module in tracked.files.keys() {
@@ -1519,7 +1528,7 @@ fn census_of<'t>(
             hosted: true,
         },
     };
-    let mut found = census(&files, &tracked.crates, &modelled, reach, known);
+    let mut found = census(&files, &tracked.crates, &modelled, reach, &mut known.parsed);
     // Every module of the layer gate is read here, or its sites would go unsaid.
     for module in tracked.files.keys() {
         // A support crate is read whole, its test modules in it.
@@ -1650,7 +1659,7 @@ fn check(cx: &Context, base: Option<&str>) -> Report {
         Ok(before) => before,
         Err(e) => return failed(e),
     };
-    let mut known = Known::new();
+    let mut known = Known::default();
     let (found, crates) = match whole(corpus, &mut known) {
         Ok(found) => found,
         Err(report) => return report,
@@ -1706,7 +1715,7 @@ fn check(cx: &Context, base: Option<&str>) -> Report {
 
 /// The sites of each module and rule.
 fn print_rows(corpus: &Corpus) -> Report {
-    let (found, _) = match whole(corpus, &mut Known::new()) {
+    let (found, _) = match whole(corpus, &mut Known::default()) {
         Ok(found) => found,
         Err(report) => return report,
     };
@@ -1721,11 +1730,12 @@ fn print_rows(corpus: &Corpus) -> Report {
 /// The test modules by crate and by what they are of the system layer, each with how many break no
 /// rule and the sites of each rule in the rest: what is left to move, and where.
 fn print_census(corpus: &Corpus) -> Report {
-    let (found, crates) = match whole(corpus, &mut Known::new()) {
+    let mut known = Known::default();
+    let (found, crates) = match whole(corpus, &mut known) {
         Ok(found) => found,
         Err(report) => return report,
     };
-    let here = match layer::Reached::of(corpus) {
+    let here = match layer::Reached::of(corpus, &mut known.layer) {
         Ok(here) => here,
         Err(e) => return failed(e),
     };
@@ -2145,7 +2155,7 @@ fn fixture_census(files: &[(&str, &str)]) -> Census {
         threads: true,
         hosted: true,
     };
-    census(&files, &crates, &modelled, reach, &mut Known::new())
+    census(&files, &crates, &modelled, reach, &mut Parsed::new())
 }
 
 /// What the fixture's comments say its sites are: a file, a line and a rule, each as often as it is.

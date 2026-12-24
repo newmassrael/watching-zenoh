@@ -14,7 +14,7 @@
 
 use std::collections::BTreeSet;
 
-use super::deterministic_test_layer_gate::Reached;
+use super::deterministic_test_layer_gate::{Held, Reached};
 use crate::gate::{Context, Gate, Origin, Reads, Report};
 use wz_corpus::{py, Corpus};
 
@@ -47,7 +47,7 @@ fn module_of(path: &str) -> Option<&str> {
 /// The modules that reach nothing of the host, by name: a filter runs a module whole, so one with a
 /// part that reaches it is none.
 fn modules(corpus: &Corpus) -> Result<Vec<String>, String> {
-    let here = Reached::below(corpus, CRATE)?;
+    let here = Reached::below(corpus, CRATE, &mut Held::default())?;
     let hosted: BTreeSet<&str> = here
         .owed()
         .filter_map(|(path, _)| module_of(path))
