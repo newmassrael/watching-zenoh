@@ -4217,7 +4217,7 @@ mod handshake_records {
     ))]
     #[test]
     fn an_init_ack_records_the_zid_its_read_made() {
-        use crate::inbound::{read_control, ControlFacts, InitFacts};
+        use crate::inbound::{control_read_of, ControlFacts, InitFacts};
         use wz_codecs::wire_const::{FLAG_T_INIT_A, PROTOCOL_VERSION, T_MID_INIT};
         const ZID: [u8; 2] = [0xAA, 0xBB];
         let (actions, _link) = bundle();
@@ -4234,7 +4234,7 @@ mod handshake_records {
             0x03,
         ];
         let (read, _) =
-            read_control(crate::ext_admit::ChainRules::BUILD, &wire).expect("an InitAck");
+            control_read_of(crate::ext_admit::ChainRules::BUILD, &wire).expect("an InitAck");
         let facts = *read.facts();
         actions.observe_control(&facts, crate::session_actions::TurnTime(0));
         assert_eq!(
@@ -4616,7 +4616,7 @@ mod lent_handshake {
     #[test]
     fn a_lent_open_syn_carries_the_bound_the_session_decided() {
         use crate::extbound::Bound;
-        use crate::inbound::{read_control, ExtChainRead};
+        use crate::inbound::{control_read_of, ExtChainRead};
         let link = LendingLink::of_width(512);
         let (actions, mut binding) = opener(&link);
         binding.link_driver_open();
@@ -4627,7 +4627,7 @@ mod lent_handshake {
         let sent = link.sent.lock().expect("the sends");
         assert_eq!(sent.len(), 2, "both OpenSyns were sent");
         let bound_of = |bytes: &[u8]| {
-            let (read, _) = read_control(crate::ext_admit::ChainRules::BUILD, bytes)
+            let (read, _) = control_read_of(crate::ext_admit::ChainRules::BUILD, bytes)
                 .expect("an Open the reader reads");
             read.chain().remote_bound().ok()
         };
