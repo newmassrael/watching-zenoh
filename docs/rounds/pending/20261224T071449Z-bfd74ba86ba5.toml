@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The table that names, for each capability of the zenoh-c ABI's own doors, the doors it carries was filed with the transfer endpoint's doors and left out one: wz_capi_c_transfer_endpoint_get_counts, which the ABI register and the source both hold under that capability. The test that reads the table against the source was red for that one name. The name is added.
+'''
+changes = '''
+- zenoh_c_abi_capability_doors: the transfer-endpoint row names wz_capi_c_transfer_endpoint_get_counts.
+'''
+verification = '''
+- every_wz_capi_c_door_stands_under_the_capability_the_table_names fails on the parent commit for this one name, and passes here with the reader's own control.
+'''
+carry = '''
+- None.
+'''
