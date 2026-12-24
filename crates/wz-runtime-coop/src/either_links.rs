@@ -524,6 +524,27 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for JoinedWaits<V, W> {
         }
     }
 
+    fn mark_of(&self, on: WaitOn) -> Option<u32> {
+        match (&self.0, on) {
+            (Sides::System(system), _) => system.mark_of(on),
+            (Sides::Program(program), _) => program.mark_of(on),
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(_, program), WaitOn::AppLink(_)) => program.waits.mark_of(on),
+            #[cfg(feature = "link-settings")]
+            (Sides::Both(system, _), _) => system.mark_of(on),
+        }
+    }
+
+    // Over both stacks the two words are read as one: a bit both use is a shared one.
+    fn marks(&self) -> u32 {
+        match &self.0 {
+            Sides::System(system) => system.marks(),
+            Sides::Program(program) => program.marks(),
+            #[cfg(feature = "link-settings")]
+            Sides::Both(system, program) => system.marks() | program.waits.marks(),
+        }
+    }
+
     type Wake = StackWake;
 
     // One stack's own wake, counted; over both, the one wake the program's links wake as well, so
