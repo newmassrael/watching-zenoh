@@ -410,6 +410,8 @@ struct NetState {
     clock: SetClock,
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
+    /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
+    members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
     /// How often the network has moved: a datagram sent or taken, a connection made, taken or
@@ -1102,6 +1104,9 @@ impl NetState {
     fn release(&mut self, id: usize, at: SocketAddr) {
         self.queues.remove(&at);
         self.ends.remove(&id);
+        for members in self.members.values_mut() {
+            members.remove(&at);
+        }
     }
 }
 
@@ -1176,9 +1181,17 @@ impl Net {
     }
 
     /// `bytes` from `from` to the end at `to`; a datagram for an end nobody bound is lost, as
-    /// UDP loses it.
+    /// UDP loses it. One for a group reaches each of its members but those on its sender's host.
     fn deliver(&self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
-        uncounted(|| self.deliver_counted_by_none(from, to, bytes));
+        uncounted(|| {
+            let members = self.state().members.get(&to).cloned();
+            let Some(members) = members else {
+                return self.deliver_counted_by_none(from, to, bytes);
+            };
+            for member in members.iter().filter(|member| member.ip() != from.ip()) {
+                self.deliver_counted_by_none(from, *member, bytes);
+            }
+        });
     }
 
     /// [`Self::deliver`], whose allocations are the world's.
@@ -2429,6 +2442,23 @@ impl SimUdpSocket {
         let (id, local) = uncounted(|| net.state().claim(claim)).ok_or(AddressHeld)?;
         Ok(Self { net, local, id })
     }
+
+    /// Receive the datagrams sent to `group` from here on, until the socket is let go of.
+    #[cfg(all(
+        feature = "group",
+        feature = "multicast-beside-unicast",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "push"
+    ))]
+    pub(super) fn receive_group(&self, group: SocketAddr) {
+        uncounted(|| {
+            let mut state = self.net.state();
+            state.members.entry(group).or_default().insert(self.local);
+        });
+    }
 }
 
 impl DatagramSocket for SimUdpSocket {
@@ -3472,9 +3502,24 @@ impl Sim {
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
+        self.open_over(self.ip_links(host), host, config, policy, key_ids)
+    }
+
+    /// [`Self::open_ip_keyed`] over `links`, made of the world's sockets on `host`.
+    pub(super) fn open_over<L>(
+        &self,
+        links: L,
+        host: IpAddr,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+        key_ids: crate::OpenKeyIds,
+    ) -> Result<EngineHold<Session<L, SetClock>>, crate::OpenError>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         Session::open_made_in(
-            self.ip_links(host),
+            links,
             self.clock(),
             self.entropy_on(host),
             config,
@@ -4541,15 +4586,15 @@ impl Sim {
         feature = "queryable",
         feature = "threads"
     ))]
-    pub(super) fn read_task_at_each_rest(
+    pub(super) fn read_task_at_each_rest<L: CoopLinks + 'static>(
         &self,
-        session: &EngineHold<IpEngine>,
+        session: &EngineHold<Session<L, SetClock>>,
         at_rest: impl FnMut(usize) -> bool + 'static,
     ) {
         /// The hook of rest `rest`, which sets the next one's.
-        fn at_rest_from(
+        fn at_rest_from<L: CoopLinks + 'static>(
             at_rest: Rc<RefCell<dyn FnMut(usize) -> bool>>,
-            session: EngineHold<IpEngine>,
+            session: EngineHold<Session<L, SetClock>>,
             ended: Rc<Cell<bool>>,
             rest: usize,
         ) {
