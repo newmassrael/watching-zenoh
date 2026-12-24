@@ -6703,8 +6703,8 @@ mod searches {
 
     /// A face whose owner's step found a send of another thread under way on the face's link goes
     /// back to the seat, which steps it at once, whichever of the two ends first: the send's let go
-    /// tells the owner while the owner owns the face, and the seat's wait names nothing of the link
-    /// of a face that waits so (`ReadFacts::waits_for_buffer`). The send is the listener's own put,
+    /// tells the owner while the owner owns the face, and the seat's wait names no room of the link
+    /// of a face that waits so (`ReadFacts::waits_for_place`). The send is the listener's own put,
     /// held in its write until the owner's step hands out the client's put; the callback runs inside
     /// the step, so the send may end before the step looks at the link, and the face then stays the
     /// owner's. CONTROL: the owner read the put in every schedule, and the search met both ends: a

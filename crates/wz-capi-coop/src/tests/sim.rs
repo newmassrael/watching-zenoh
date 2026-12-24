@@ -4787,6 +4787,13 @@ impl Sim {
             feature = "model",
             feature = "listen",
             feature = "push"
+        ),
+        all(
+            wz_place_waits,
+            wz_face_places,
+            wz_runtime_link_owes,
+            feature = "push",
+            any(feature = "listen", feature = "group")
         )
     ))]
     pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
@@ -4808,6 +4815,13 @@ impl Sim {
             feature = "model",
             feature = "listen",
             feature = "push"
+        ),
+        all(
+            wz_place_waits,
+            wz_face_places,
+            wz_runtime_link_owes,
+            feature = "push",
+            any(feature = "listen", feature = "group")
         )
     ))]
     pub(super) fn stop_beside_stream_writes(&self) {

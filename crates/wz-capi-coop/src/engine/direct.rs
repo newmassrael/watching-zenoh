@@ -6024,10 +6024,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             told.holds_input = false;
             told.waits_for_buffer = true;
         }
-        // An answer that waits for the face's place, which another send holds, waits on nothing
-        // of the link: the place's holder wakes the read as it lets go
-        // (`FaceSite::tell_reader_or_next`), and the face is stepped each pass meanwhile, as one
-        // waiting for a buffer is. A wait for its room would end at once where the link has room.
+        // An answer that waits for the face's place, which another send holds, waits for that
+        // send: the place's holder wakes the read as it lets go (`FaceSite::tell_reader_or_next`),
+        // and the face is stepped each pass meanwhile, reading what its peer sends. A wait for its
+        // room would end at once where the link has room.
         #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
         if records
             .owed_answer
@@ -6035,7 +6035,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             .as_ref()
             .is_some_and(super::replay::OwedAnswer::waits_place)
         {
-            told.waits_for_buffer = true;
+            told.waits_for_place = true;
         }
         #[cfg(wz_runtime_link_owes)]
         self.site.read_wrote(mark, link, &mut told);
@@ -10714,7 +10714,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// team (`owners`): its link is up and its turns ask nothing a readiness set cannot wait for.
     /// A link that waits for a receive buffer, one whose end is over and, with the engine's router,
     /// one the router does not read now stay with the seat, whose wait leaves their input out
-    /// until it may be read: a set would find it ready at every wait. So does a link that reads its
+    /// until it may be read: a set would find it ready at every wait. So does one that waits for the
+    /// holder of its face's place, which wakes the seat's reader. So does a link that reads its
     /// port's socket (`DirectFace::shares_port`): a set holds a socket once, under one face's key,
     /// and on Windows on one port alone, while any reader of it takes what came for the others.
     #[cfg(wz_owners)]
@@ -10727,7 +10728,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let read = face.site.facts().read();
-        read.established && !read.waits_for_buffer && !read.waits_for_room && !face.words.end.over()
+        read.established
+            && !read.waits_for_buffer
+            && !Self::waits_for_place(read)
+            && !read.waits_for_room
+            && !face.words.end.over()
     }
 
     /// Give the face of `claim`, a read's in the seat, to a thread of the read team where its turn
@@ -11372,12 +11377,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .count(),
             Ordering::Release,
         );
-        // A face whose read left its write to the holder of its place waits on nothing of its link
-        // until that holder tells its reader (`ReadFacts::waits_for_buffer`): a holder that let go
-        // while the owner still owned the face told the owner, so the seat steps the face at once.
+        // A face whose read left its write to the holder of its place writes it once that holder
+        // tells its reader (`ReadFacts::waits_for_place`): a holder that let go while the owner
+        // still owned the face told the owner, so the seat steps the face at once.
         for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| rows.holds(at)) {
             if let Some(face) = self.direct.get(at) {
-                if face.site.facts().read().waits_for_buffer {
+                let read = face.site.facts().read();
+                if read.waits_for_buffer || Self::waits_for_place(read) {
                     face.words.read.due.pump.lower(0);
                 }
             }
@@ -14104,12 +14110,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         due
     }
 
+    /// Whether the link whose read told `read` waits for the holder of its face's place, which
+    /// wakes the reader and names no face, so the pass after steps it whatever its wait found
+    /// (`ReadFacts::waits_for_place`): never where no other thread's send holds a place.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn waits_for_place(read: ReadFacts) -> bool {
+        cfg!(wz_place_waits) && read.waits_for_place
+    }
+
     /// Whether a pass at `pass`'s reading steps `face`'s pump, its read slot held, with nothing of
     /// the session held: the pass's wait found the face's entry ready, or every face as
     /// ready; the face gives no entry of its own a wait could find (a link that waits in its own
     /// loop, or none); its facts, `read`, say its link holds input already taken from its stack or
-    /// waits for a buffer, or it owes its stack a write; or its own time came (`due`,
-    /// `Self::step_due`). A chain staged in its Router is the pump's due (`Self::walk`). What the
+    /// waits for a buffer or for the holder of its place, or it owes its stack a write; or its own
+    /// time came (`due`, `Self::step_due`). A chain staged in its Router is the pump's due (`Self::walk`). What the
     /// caller holds is asked first, and what the wait's entry names last: a face the wait found
     /// ready asks its row nothing.
     #[cfg(any(feature = "listen", feature = "group"))]
@@ -14130,6 +14145,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             || pass.ready.contains(face.words.row)
             || read.holds_input
             || read.waits_for_buffer
+            || Self::waits_for_place(read)
             || owes()
             || facts.wait().is_none()
     }
@@ -14818,10 +14834,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`read_row`), a face whose row is `lent` passed over: read where the rows told other entries
     /// than the reader has (`Self::look_rows`), or its session's entries are put anew too. The same
     /// walk reads the rows' dues into `due_us`, as the look does. It sets `owes` where the next pass may owe a face a
-    /// turn whatever the wait finds: its link waits for another's buffer, or for its own room, as
-    /// it owes its stack a write, or a look is owed it (`Self::look_unwaited`). A row that holds no
-    /// link is owed none before its life's time, which its due holds, or its dial's answer, which the wait names: a turn made earlier reads
-    /// nothing (`Self::row_turn`).
+    /// turn whatever the wait finds: its link waits for another's buffer, for the holder of its
+    /// face's place, or for its own room, as it owes its stack a write, or a look is owed it
+    /// (`Self::look_unwaited`). A row that holds no link is owed none before its life's time, which
+    /// its due holds, or its dial's answer, which the wait names: a turn made earlier reads nothing (`Self::row_turn`).
     #[cfg(all(not(wz_one_face_read), any(feature = "listen", feature = "group")))]
     #[inline(always)]
     fn face_entries<'s>(
@@ -14845,7 +14861,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     let row = read_row(face, face.at());
                     *owes |= Self::look_unwaited(face)
                         || match &row.entry {
-                            Some(FaceEntry::Wait { on, .. }) => on.room,
+                            // A row that told its count waits for its input and no more.
+                            Some(FaceEntry::Wait { on, .. }) => {
+                                on.room
+                                    || (row.told.is_none()
+                                        && Self::waits_for_place(face.site.facts().read()))
+                            }
                             Some(FaceEntry::Unnamed) => true,
                             _ => false,
                         };
@@ -19152,6 +19173,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             past_owes |= self.told_owes(past);
         }
         (asked, agreed, past_owes)
+    }
+
+    /// Whether the dial role's read left what it writes to the holder of its face's place, as it last
+    /// told its facts (`ReadFacts::waits_for_place`).
+    #[cfg(all(
+        test,
+        wz_place_waits,
+        wz_face_places,
+        wz_runtime_link_owes,
+        feature = "push",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) fn dial_waits_for_place(&self) -> bool {
+        Self::waits_for_place(self.direct.dial().site.facts().read())
     }
 
     /// Have the dial role's facts say its link waits for another link's receive buffer, as its read
