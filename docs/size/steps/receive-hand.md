@@ -13,7 +13,7 @@ M is measured, D derived from machine code, E an estimate. Every figure of a for
 |---|---|---:|---|
 | B4-1 | the buffer a payload lies in, asked for each message and read by a holder alone | 31, 31 and 33 at 8, 64 and 1,024 B (M); 65 to 75 were estimated | built |
 | B4-2 | the sample's marshal and its cell written by two bodies | 10 to 15 (E) | not begun |
-| B2 | the questions and the moves between a lent unit and its frame | 45 to 50 by the count of section 4 (E) | not begun |
+| B2 | the questions and the moves between a lent unit and its frame | 63 to 93 by the count of section 4 (E) | not begun |
 | B4-3 | the two locked counts of a call begun and ended | - | not to be built (section 5) |
 
 A receive of one batch by the threaded library whose build keeps repeated Pushes, which is this path's best case (M):
@@ -24,7 +24,7 @@ A receive of one batch by the threaded library whose build keeps repeated Pushes
 | 64 B | 3,669 | 3,719 | 3,688 | +19 |
 | 1,024 B | 3,678 | 3,979 | 3,946 | +268 |
 
-- **B4-1 gave half of its estimate**, so B2's 45 to 50, counted the same way, is as likely 20 to 25 as whole.
+- **B4-1 gave half of its estimate**, so B2's 63 to 93, counted the same way, is as likely 31 to 46 as whole.
 - **The 3 at 8 B are no win**: whatever is put on this path takes them back. The cells are finished with 60 to
   spare at 8 and 64 B, which B2 and B4-2 reach only together and only if the counts hold.
 - From 64 to 1,024 B zenoh-pico pays 9 more and this path 258. That is the payload's two copies, from the
@@ -67,10 +67,17 @@ designed on it. Four pieces of work inside it go.
 
 | piece | why it is there | instructions (E) |
 |---|---|---:|
-| the stream is asked for more after every unit | the turn cannot tell that nothing lies behind the unit it was lent; the link knows and says so | 20 |
+| the link asked twice a message whether it holds input, 35 each (`StreamFlow::input_held`, 70 a message, M) | once by the walk after its unit (`FaceRx::takes_on`), once by what the read tells after it (`ReadFacts::of_link`); the receive that lent the unit knows the answer the first time, and the walk can hand it on to the second | 35 to 60 |
 | the session's state read into a step before it is compared | the compare with the established state stands behind the general one | 9 |
 | a frame's head written to memory and read back | the lean check and the full read answer by one value; a frame's own path needs no such value | 15 to 20 |
 | values captured by the closure and read again | they are asked once | 4 |
+
+The unit's closure is 224 instructions a message with the hand of repeats and without it (M), so this step serves
+every receive and not the repeated Push alone: a receive of 8 B with that hand off stands at 5,037 against
+zenoh-pico's 3,669 (M), 1,368 over. The pieces inside the closure are 28 to 33 of its 224.
+
+A stream that takes bytes between the two asks wakes the session, which a later step reads. That the first
+answer may be told in place of the second is to be proved by a test before the second ask goes.
 
 The lines of code this was estimated to take off are no reason to build it (section 1): it is judged on
 instructions.
