@@ -2666,9 +2666,6 @@ pub enum UnsentShared {
 #[derive(Clone, Copy)]
 #[cfg(wz_data_send)]
 struct NoRoom {
-    /// Its sender's again, with nothing counted.
-    #[cfg(feature = "alloc")]
-    again: bool,
     /// Its lane was another sender's, and it is refused as that.
     #[cfg(feature = "alloc")]
     lane_held: bool,
@@ -11604,17 +11601,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let wire_reliability = crate::reliability::Reliability::from_reliable_bool(reliable);
         #[cfg(not(feature = "codec-linkstate"))]
         let open = self.sends_open();
-        // Whether a message that finds no room is its sender's again, with nothing counted: a sender
-        // that asked once, or came back for the rest of what it sends.
-        #[cfg(feature = "alloc")]
-        let again = |stage| {
-            let again = stage == DispatchStage::Probe;
-            #[cfg(wz_chain_to_end)]
-            let again = again || to_end.is_some();
-            #[cfg(feature = "session-multicast")]
-            let again = again || group == Some(false);
-            again
-        };
         // The word that says whether a close was ordered says whether the sends are held back too,
         // so where it says neither nothing more is asked of a hold, here or below.
         #[cfg(feature = "codec-linkstate")]
@@ -11623,16 +11609,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             let open = self.sends_open();
             if open && self.sends_held() && !reserved && !self.goes_on_with_a_chain() {
+                // The senders the arm below for no room hands their message back to.
+                #[cfg(feature = "alloc")]
+                let again = stage == DispatchStage::Probe;
+                #[cfg(wz_chain_to_end)]
+                let again = again || to_end.is_some();
+                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                let again = again || group == Some(false);
+                #[cfg(not(feature = "alloc"))]
+                let again = false;
                 let refused = NoRoom {
-                    #[cfg(feature = "alloc")]
-                    again: again(stage),
                     #[cfg(feature = "alloc")]
                     lane_held: false,
                     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
                     of_group,
                     droppable,
                 };
-                return self.answer_held_back(stage, message, priority, refused);
+                return self.answer_held_back(stage, message, priority, again, refused);
             }
             open
         };
@@ -12013,9 +12006,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // is the caller's to send again when the link has room.
             // A lane held by another sender is a congestion drop, as no room is.
             Pushed::NotTaken | Pushed::Written(Ok(PushOutcome::Congested | PushOutcome::Held)) => {
+                #[cfg(feature = "alloc")]
+                if probing {
+                    return Ok(Dispatched::NoRoom);
+                }
+                #[cfg(wz_chain_to_end)]
+                if to_end.is_some() {
+                    return Ok(Dispatched::NoRoom);
+                }
+                #[cfg(all(feature = "session-multicast", feature = "alloc"))]
+                if group == Some(false) {
+                    return Ok(Dispatched::NoRoom);
+                }
                 let refused = NoRoom {
-                    #[cfg(feature = "alloc")]
-                    again: again(stage),
                     #[cfg(feature = "alloc")]
                     lane_held: held_dropped,
                     #[cfg(all(feature = "session-multicast", feature = "alloc"))]
@@ -16824,7 +16827,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
 
     /// What a message of a session that holds its sends back ([`Self::hold_sends`]) is answered:
     /// a block-first one is scheduled as ever, whose push meets the hold itself, and any other is
-    /// one its link has no room for. `priority` is its conduit's.
+    /// one its link has no room for, its sender's `again` where it asked once or came back for the
+    /// rest of what it sends. `priority` is its conduit's.
     #[cfg(all(feature = "codec-linkstate", wz_data_send))]
     #[cold]
     #[inline(never)]
@@ -16833,6 +16837,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         stage: DispatchStage,
         message: &crate::transport_tx::OutboundMessage<'_>,
         priority: Priority,
+        again: bool,
         refused: NoRoom,
     ) -> Result<Dispatched, SendWireError> {
         #[cfg(not(all(feature = "alloc", not(feature = "tx-lend-only"))))]
@@ -16858,6 +16863,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 return Ok(Dispatched::Sent);
             }
         }
+        if again {
+            return Ok(Dispatched::NoRoom);
+        }
         let reliability = crate::reliability::Reliability::from_reliable_bool(conduit.reliable);
         self.answer_no_room(
             refused,
@@ -16867,9 +16875,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     }
 
-    /// What a message its link had no room for is answered, on the conduit
-    /// `(reliability, priority)` of `route`: its sender's again where the sender asked once, and a
-    /// congestion drop otherwise, which a blocking message settles as the expiry of its wait.
+    /// What a message its link had no room for, and which is not its sender's again, is answered on
+    /// the conduit `(reliability, priority)` of `route`: a congestion drop, which a blocking
+    /// message settles as the expiry of its wait.
     #[cfg(wz_data_send)]
     #[cfg_attr(feature = "codec-linkstate", cold, inline(never))]
     #[cfg_attr(not(feature = "codec-linkstate"), inline(always))]
@@ -16880,10 +16888,6 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         _conduit: (crate::reliability::Reliability, Priority),
         _count: crate::transport_tx::TxCount,
     ) -> Result<Dispatched, SendWireError> {
-        #[cfg(feature = "alloc")]
-        if refused.again {
-            return Ok(Dispatched::NoRoom);
-        }
         #[cfg(feature = "transport-stats")]
         self.count_congestion_drop(_route, _conduit.0, _conduit.1, _count.class());
         #[cfg(feature = "alloc")]
