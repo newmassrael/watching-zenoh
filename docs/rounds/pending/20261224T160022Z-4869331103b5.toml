@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A debug build's lock-order check knows a lock by the place it was made. The tokio runtime makes a session's own locks through own_lock and its locals through new_local, and neither passed on where it was called, so every such lock had one name, the line in the runtime. The cache of a session's declarations and the counts of its transport were therefore one lock to the check. A replay after a reconnect waits for a conduit while it holds the cache, and a drain counts into the transport's counts while it holds a conduit: two orders of three locks, which the shared name turned into a cycle of two. The check ended the thread that replayed, so the demo sent the new peer no declaration and the next put did not come. The order of the locks is one way as the code reads, the cache, then a conduit, then the counts, which take no other lock, so no deadlock was behind the report and no order is changed. The two makers now pass on their caller, as the other makers of the runtime do. A release build carries neither the check nor the change.
+'''
+changes = '''
+- wz-runtime-tokio runtime_impl: own_lock and new_local carry track_caller under debug assertions
+- sync/lock_order: a test that each maker of the runtime's locks is classed by its caller
+- session_glue: a test that a session which drained and counted a batch replays its declarations on the next link
+'''
+verification = '''
+- both new tests were red without the two attributes, on a branch that does not land: the replay's with the report the demo ended on, the makers' at new_local
+- wz-runtime-tokio with every feature, 886 tests of its locks, sessions, reconnect, groups, links and queues, passed with the check on, before main at 9f1f351be6c was merged
+- after that merge: the 2 new tests and the 20 reconnect tests of wz_runtime_tokio_it passed; clippy of all targets with warnings denied, default and every feature, exit 0; the static gates exit 0
+- fact_owner_gate --entities exits 1 on its list of names held twice, to which this adds none
+- not run: the interop leg against a respawned zenohd, the landing preflight, the sizes
+'''
+carry = '''
+- the leg against a respawned zenohd is judged by Layer Z after the landing
+'''
