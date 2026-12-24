@@ -1,0 +1,15 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test of a write made before a new link's replay states how a get names its key in each form of the engine. Where each face keeps a place of its own and no plan is written, a get writes the link what it is owed before it names its key and names it by its declaration; the put before it names the key whole. The peer reads both. The test held the get to the put's name, which that form never promised.
+'''
+changes = '''
+- wz-capi-coop tests/replay_names.rs: the gets are read by their own list and held to an exact name in each test, the form that tells first named by its settings; no expectation of a put moved
+'''
+verification = '''
+- cargo test by name on 4f395c726be (main 9abbb284680 and this one commit), none failed: wz-capi-coop replay_names in the form of the nightly's red leg (18 features, no threads) ran 4, one of which fails on that main; with threads, face-send-places, connectivity, listen, push, query, queryable and std ran 4
+- cargo clippy --all-targets -D warnings on the same tip, exit 0: wz-capi-coop default, and in the form of the red leg
+- Static gates on 4f395c726be: 18 exit 0. No product line moved, so no image was measured
+'''
+carry = '''
+- One more test of the nightly was red in wz-capi-coop, a member's ask of a group it joined again; its cause is not known yet.
+'''
