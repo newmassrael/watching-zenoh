@@ -977,7 +977,8 @@ instructions named are estimates of the lines of 10.6's tables by function that 
    key in the first and its Interest after the tokens the session knows were handed. Where it knows none there is
    nothing to hand first, so both go in the first plan, in one frame. Where it knows one the two still go in two
    frames, the tokens handed between them: that is the case the measured cell `decl/wat` is, its token standing as
-   the watch begins, so this step does not take its second send.
+   the watch begins, so this step does not take its second send. DRX-10
+   takes it (11).
 
 How the fourth is held to be safe:
 
@@ -1005,8 +1006,60 @@ goes in two frames. Its retraction goes in one.
 | the walk from the first owed row through every kind's table | declare, sent | 690 |
 | the row written, marked owed, walked to and read again, where zenoh-pico sends from the call's arguments | sent | not split |
 | the key checked as text a second time | declare, sent | 133 |
-| the key's own frame ahead of a history that hands a token | watcher declared, both | not split |
 
 With the sums of 10.6, a declaration sent by two messages would read about 9,790 after 10.7 and 8,965 after the
 second and fourth lines above (E), with threads, against 8,439. **It is not yet won**, and the rest is in the third
 line, which is to be read beside zenoh-pico's four paths before a step is planned on it.
+
+## 11. A watcher's key held back with its history: DRX-10
+
+A watcher that asks for its history was told its key first, was handed the tokens the session knows, and then
+asked: two frames. zenoh-pico does it in the same order. The key now waits and goes in the frame of the ask.
+
+- **No new state.** A declared key's row already has a stage for a key no peer was told (`KeyexprStage::Local`), and
+  every path that names a key on the wire reads it. The step puts the row back in that stage while the history is
+  handed.
+- **What the history's callback declares on the key tells it first.** The first entity named on such a row moves it
+  to the wire and is told behind it, to every peer alike. So does the program's own declaration of the key where a
+  key is told as it is declared.
+- **A watcher its own callback undeclares names no key.** Its Interest's end still goes, as before this step and as
+  zenoh-pico sends it.
+- **Both values of `declared-key-announce` move a key by one body.** The early return of the value that tells each key
+  at once is deleted. Whether a key was told is read where its row is found, so no declaration looks for it twice.
+- **A client keeps the two frames.** Its one link's refusal of the key fails the declaration whole, which has to be
+  known before a token is handed.
+
+### 11.1 The cells it moves
+
+Measured at DRX-9, `b39cd0f0879`, many threads (M). The column after is an estimate: the one-message form, and what
+a second message in the same frame costs, read off the token's cells (2,343 sent, 1,448 received).
+
+| cell | reference | DRX-9, two messages | one message | after, two messages (E) |
+|---|---:|---:|---:|---:|
+| a watch begun, the session that asks | 11,332 | 18,242 | 14,360 | 16,700 |
+| a watch begun, the session that is asked | 3,787 | 5,473 | 3,400 | 4,850 |
+
+The session that is asked loses by about 1,060 (E) after it and wins in the one-message form. The session that asks
+loses in both. **This step is one of several and does not win the cell alone.**
+
+### 11.2 What the asking session does that zenoh-pico does not
+
+One token stands as the watch begins, so a key comparison should run once. The figures are the one-message
+column at DRX-9 (M); what goes is an estimate.
+
+| place | now (M) | what is ours alone | goes (E) |
+|---|---:|---|---:|
+| `keyexpr_walk`, `relate`, `keyexpr_chunk_relate`, `KeyFacts::of` | 1,570 | the one token is met with the watch's key twice: to decide whether a history is owed, and again to hand it. zenoh-pico meets each once, making its list | 785 |
+| `next_known_token` | 407 | walked three times: decided, handed, found at its end | 136 |
+| `finish_plan`, `begin_plan`, `CoreGuard::drop`, `write_told_decided` | 901 | the ask is an operation of its own after the history, with a hold and a plan of its own | 450 |
+| `next_held`, `Standing::next`, `first_bit_from`, `BlockRows::row`, `next_id`, `FaceTable::get`, `held` | 1,774 | the one neighbour's face is looked for by each stage | 1,000 |
+| `canon_status` | 230 | the key is checked as text a second time | 133 |
+| `next_untold`, `entry`, `hold_told_slot`, `settle_owed`, `say_declared`, `owe_declared`, `tell_again` | 724 | the row is written, marked owed, walked to and read again; zenoh-pico sends from the call's arguments | not split |
+
+The five lines with an estimate are 2,504. One message would then read 11,856 against 11,332, 524 over; two messages
+14,200. So the last line has to give 524 of its 724 for the one-message form, and nothing here holds the rest
+of the two-message form's 2,870. No step is started on these sums. The next places, in order:
+
+1. the token met once: the history's own walk finds that none is owed, so the look before it goes;
+2. the ask made under the hold in which the history finds its end;
+3. the face found once for an operation (it serves every declaration sent).

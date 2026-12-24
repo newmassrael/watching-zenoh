@@ -1,0 +1,20 @@
+title = "a watcher's key told in the frame of its ask, once its history is handed"
+design = "docs/size/steps/decl-receive.md"
+section = "11"
+status = "branch"
+branch = "drx-10b-1225"
+change = "If9c14bbdbbdf768714f60409d2dfe185b98e9f46"
+families = ["declare"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "decl-rx-1223"
+after = ["DRX-9"]
+# One of several steps for a watch begun: it does not win that cell alone (note 11.1 and 11.2, which name the next places).
+# The three images tell each row as it is declared and hold no key back.
+# Left as it was: a watcher its own history's callback undeclares still sends the end of an Interest it never sent, as
+# before this step (measured on the step below it) and as zenoh-pico's undeclaration does. A peer that knows no such
+# Interest drops the end.
+estimate = [0, 32]
+deletes = [
+    "the early return of a key moved to the wire where each is told as it is declared",
+    "the second look for a key's row as the program declares it",
+]
