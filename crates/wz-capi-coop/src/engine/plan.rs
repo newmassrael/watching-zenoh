@@ -105,6 +105,12 @@ impl Plan {
         }
     }
 
+    /// Whether the plan tells no face anything: a leg names an entry (`Draft::leg`), so a plan of
+    /// none has no leg.
+    pub(super) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     /// The declaration the operation fails whole where a write refuses it (`Draft::fails_whole`).
     pub(super) fn whole(&self) -> Option<DeclaredRow> {
         self.whole

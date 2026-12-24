@@ -3909,6 +3909,9 @@ pub(crate) struct Takes {
     /// and waits for one while every slot is taken.
     #[cfg(wz_plans)]
     pub(crate) plans_begun: core::sync::atomic::AtomicUsize,
+    /// The plans whose legs were written (`Session::write_plan`): those that hold one.
+    #[cfg(wz_plans)]
+    pub(crate) plans_written: core::sync::atomic::AtomicUsize,
     /// The place, counted from one, of the face whose link a test has refuse the operation's own
     /// message at its write after the take, the face keeping its link (`Session::write_leg_on`,
     /// `Self::own_after_take`); zero for none.
@@ -18758,8 +18761,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// and standing behind what the operation sends of its own (`Legs::stand_behind`). Whether a
     /// link refused the declaration the operation fails whole. Where no face may be owed anything,
     /// nothing is to write, to note or to stand behind, and no face is walked: every send asks
-    /// this twice. No face's word says it owes then, as each write of the tables' marks is noted
-    /// on the faces before the session's lock is let go of (`Session::note_owing`).
+    /// this twice.
     #[cfg(all(not(wz_plans), not(wz_told_at_once)))]
     #[inline(never)]
     fn tell_faces_owed(
@@ -18769,15 +18771,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> bool {
         // The operation's own message is held back from a face noted as left owing alone, and the
         // faces it stands behind were noted as they were named, so none of either is left here.
-        if tables(&core.app).owes_no_face() {
+        if self.owes_no_face(core) {
             #[cfg(test)]
             assert!(
-                core.owing_faces().is_empty()
-                    && legs.take_held_own().is_empty()
-                    && (0..self.direct.len())
-                        .filter_map(|at| self.direct.get(at))
-                        .all(|face| !direct::DirectRow::owes_told(face)),
-                "a face is owed what its mark does not name, or its word says it owes"
+                legs.take_held_own().is_empty(),
+                "a message of the operation's own waits behind a face owed nothing"
             );
             return false;
         }

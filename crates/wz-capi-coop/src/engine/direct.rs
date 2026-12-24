@@ -15609,6 +15609,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.direct.get(at).is_some_and(DirectFace::owes_told)
     }
 
+    /// Whether no face may be owed anything, as the tables' marks say: what a take asks before it
+    /// writes the faces what they are owed and notes them (`Self::note_owing`). No face's word
+    /// says it owes then, as each write of the marks is noted on the faces before the session's
+    /// lock is let go of.
+    #[cfg(not(wz_told_at_once))]
+    #[inline(always)]
+    pub(super) fn owes_no_face(&self, core: &mut EngineState<L, C, Abi>) -> bool {
+        let none = tables(&core.app).owes_no_face();
+        #[cfg(test)]
+        assert!(
+            !none
+                || core.owing_faces().is_empty()
+                    && (0..self.direct.len())
+                        .filter_map(|at| self.direct.get(at))
+                        .all(|face| !DirectRow::owes_told(face)),
+            "a face is owed what its mark does not name, or its word says it owes"
+        );
+        none
+    }
+
     /// Note on each face, in its word, whether it is owed changes of the declarations still,
     /// after a take that wrote what its link had room for (`Replays::owing_faces`): the one
     /// writer of that bit (`owed::OwesMark::tell_told`), under the session's lock, after the
@@ -17480,15 +17500,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // under the decision's own take, so none waits behind a face whose place another send
         // holds.
         let core = &mut held.0 .0;
-        let waits = self.write_told_decided(core, &slot);
-        let _ = self.note_owing(core);
+        let mut waits = super::ToldFaces::NONE;
+        if !self.owes_no_face(core) {
+            waits = self.write_told_decided(core, &slot);
+            let _ = self.note_owing(core);
+        }
         drop(held);
         for at in waits.places() {
             if matches!(self.write_told_of(at, true, Some(&slot)), Lend::Empty) {
                 self.wrote_off_link();
             }
         }
-        self.write_plan(PlanWrite::Plan(&slot), own);
+        // A declaration is told a face by what the tables say it is owed, above, and by no leg.
+        if !slot.plan().is_empty() {
+            self.write_plan(PlanWrite::Plan(&slot), own);
+        }
         slot.refused_whole()
     }
 
@@ -17507,6 +17533,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_plans)]
     #[inline(never)]
     fn write_plan(&self, legs: PlanWrite<'_, '_>, own: Option<&dyn SendTo<C, SinkOf<L>>>) {
+        #[cfg(test)]
+        if legs.slot().is_some() {
+            self.takes.plans_written.fetch_add(1, Ordering::Relaxed);
+        }
         let mut pass = |spent: bool, again: Option<&Again>, no_room: &mut DroppedOn| {
             let pass = PlanPass { spent, again };
             match legs {

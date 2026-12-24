@@ -922,6 +922,43 @@ fn a_history_with_no_token_on_its_key_is_walked_once_and_asks() {
     });
 }
 
+/// A declaration and a retraction are told the router by what the tables say its face is owed, so
+/// the plan each takes holds no leg and none is written; both reach the router. The CONTROL is a
+/// keep-alive the program asks for, a message of the operation's own, whose plan's leg is written.
+/// Turned red by a plan of no entry whose faces' legs are walked (`Session::finish_plan`).
+#[cfg(wz_plans)]
+#[test]
+fn a_declaration_writes_no_leg_of_its_plan() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        let counts = || {
+            (
+                engine.takes.plans_begun.load(SeqCst),
+                engine.takes.plans_written.load(SeqCst),
+            )
+        };
+        let (begun, written) = counts();
+        let (watch, _) = subscribe(&engine, "demo/watched", false);
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests >= 1)
+        });
+        engine.undeclare_entity(watch);
+        let after = counts();
+        assert!(after.0 > begun, "each decides through a plan");
+        assert_eq!(after.1, written, "and none has a leg to write");
+        assert_eq!(SessionDrive::send_keep_alive(&*engine), Ok(()));
+        assert_eq!(
+            counts().1,
+            written + 1,
+            "CONTROL: a message of the operation's own is a leg"
+        );
+    });
+}
+
 /// A session whose ABI tells its own tokens to itself (`CoopConfig::liveliness_to_self`) tells
 /// its own liveliness subscribers each of its tokens on their key as it is declared and as it is
 /// retracted, on the thread that declares or retracts it, and a subscriber that asks for history
