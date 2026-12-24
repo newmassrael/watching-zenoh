@@ -1167,6 +1167,12 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         git(root, "remote", "add", REMOTE, str(root))
         # A copy: a state with a link out of the tree is one no validation is recorded of.
         shutil.copytree(REPO_ROOT / "scripts", root / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        # The filing's own check reads a store and a gate binary (run-ci.sh, Layer C0i): here it says what it
+        # was asked of, and refuses a round of one word.
+        (root / "scripts/file-round.sh").write_text(
+            '[ "$*" = --check ] || exit 2\nfor f in docs/rounds/pending/*.toml; do\n    [ -f "$f" ] || continue\n'
+            '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
+            encoding="utf-8")
         start = fx.commit({"a.txt": "a\n", "b.txt": "b\n"})
         git(root, "checkout", "-q", "-b", "work")
         git(root, "branch", "-f", TARGET, start)
@@ -1230,12 +1236,24 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                  for name in ln.partition("(")[2].rstrip(")").split(", ")]
         # Red when a step runs untimed, or its time is not said.
         expect("land.sh: what each step took is said in one line",
-               steps == ["fetch", "descriptor", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
+               steps == ["fetch", "descriptor", "round", "readings", "tests", "preflight", "descriptor-commit", "submit"], said)
         rc, said, took, after = land(start, "--commit", start, "--ledger-only", *told)
         expect("land.sh: a round alone lands with --ledger-only",
                rc == 0 and took == [after] and _text(root, "rev-parse", f"{after}^").strip() == start, (rc, said))
         rc, said, took, _ = land(own, "--commit", own, "--ledger-only", *told)
         expect("land.sh: --ledger-only with a change beside the round is refused", rc == 1 and took == [], (rc, said))
+        (tools / "changes").write_text("unshaped\n", encoding="utf-8")
+        rc, said, took, after = land(own, "--commit", own, *told)
+        # Red when a round the integrator would refuse is submitted, or its descriptor is left behind.
+        expect("land.sh: a round its filing would refuse is not submitted, and leaves no descriptor",
+               rc == 1 and took == [] and after == own and "a bullet is wrapped" in said and "would not file" in said
+               and not _text(root, "status", "--porcelain", "--", "docs").strip(), (rc, said))
+        (tools / "changes").write_text("changes\n", encoding="utf-8")
+        git(root, "reset", "-q", "--hard", own)
+        carried = fx.commit({"docs/rounds/pending/20260101T000000Z-carried.toml": "unshaped\n"})
+        rc, said, took, _ = land(carried, "--commit", carried)
+        # Red when only a round written now is asked, and one the commit carries reaches the integrator unasked.
+        expect("land.sh: a round the commit carries is asked too", rc == 1 and took == [] and "carried.toml" in said, (rc, said))
         # Red when a folder another process moves under the call submits what it was moved to.
         (tools / "aside").write_text(f"git reset -q --hard {queued}\n", encoding="utf-8")
         rc, said, took, _ = land(own, "--commit", own)

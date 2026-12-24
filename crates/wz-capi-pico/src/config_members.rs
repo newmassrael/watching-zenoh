@@ -34,7 +34,7 @@
 use wz_session_core::bounded::{BoundedVec, Static};
 use wz_session_core::caps;
 use wz_session_core::json5::number_as_u64;
-use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer};
+use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer, TextRoom};
 #[cfg(feature = "listen-set")]
 use wz_session_core::json5_rows::{after_element, next_element, open_list, read_whole};
 use wz_session_core::json5_rows::{after_member, next_member, open_object, Refused};
@@ -1121,67 +1121,19 @@ fn push_listen<'t>(
 /// build whose document depth leaves no room for one fails to compile.
 const MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 1;
 
-/// The room a text of the document is decoded into to be matched against what the reader knows:
-/// longer than every name, id and value it matches ([`KnownText`]).
+/// The room a text of the document written with an escape is decoded into to be matched against
+/// what the reader knows: longer than every name, id and value it matches
+/// ([`Json5Str::text_in`]).
 pub(crate) const KNOWN_TEXT_MAX: usize = 64;
 
-/// A member's name or a string of the document decoded once into room of its own, then matched
-/// against each name, id or value the reader knows without being decoded again.
-pub(crate) struct KnownText {
-    bytes: [u8; KNOWN_TEXT_MAX],
-    len: usize,
-}
-
-impl KnownText {
-    /// `text` decoded, or `None` for one longer than [`KNOWN_TEXT_MAX`], which is nothing the
-    /// reader knows.
-    // One body for every text the reader matches, rather than the room's setting-up in each.
-    #[inline(never)]
-    pub(crate) fn of(text: &Json5Str<'_>) -> Option<Self> {
-        let mut known = Self {
-            bytes: [0; KNOWN_TEXT_MAX],
-            len: 0,
-        };
-        text.decode_into(&mut known).ok()?;
-        Some(known)
-    }
-
-    /// The decoded text's bytes.
-    pub(crate) fn as_bytes(&self) -> &[u8] {
-        self.bytes.get(..self.len).unwrap_or_default()
-    }
-
-    /// How many bytes the decoded text holds.
-    pub(crate) fn len(&self) -> usize {
-        self.len
-    }
-
-    /// The decoded text, which is UTF-8 as every text it is written from is; `None` is never
-    /// answered for a text of the document.
-    pub(crate) fn as_str(&self) -> Option<&str> {
-        core::str::from_utf8(self.as_bytes()).ok()
-    }
-
-    /// Whether the text is `known`.
-    pub(crate) fn is(&self, known: &str) -> bool {
-        self.as_bytes() == known.as_bytes()
-    }
-}
-
-impl core::fmt::Write for KnownText {
-    fn write_str(&mut self, text: &str) -> core::fmt::Result {
-        let end = self.len.checked_add(text.len()).ok_or(core::fmt::Error)?;
-        let room = self.bytes.get_mut(self.len..end).ok_or(core::fmt::Error)?;
-        room.copy_from_slice(text.as_bytes());
-        self.len = end;
-        Ok(())
-    }
-}
+/// Room for one such text.
+pub(crate) type KnownRoom = TextRoom<KNOWN_TEXT_MAX>;
 
 /// The member of `members` named `name` and its place, or `Refused` for a name the table does
-/// not hold there; the name is decoded once and matched against each.
+/// not hold there; the name is matched against each where the document holds it.
 fn find(members: Members, name: Json5Str<'_>) -> Result<(usize, Placed), Refused> {
-    let name = KnownText::of(&name).ok_or(Refused)?;
+    let mut room = KnownRoom::new();
+    let name = name.text_in(&mut room).ok_or(Refused)?;
     TABLE
         .members(members)
         .iter()
@@ -1213,7 +1165,9 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
                 match states_nothing {
                     Some(text)
                         if lex.at_string()
-                            && KnownText::of(&lex.string()?)
+                            && lex
+                                .string()?
+                                .text_in(&mut KnownRoom::new())
                                 .is_some_and(|known| known.as_bytes() == TABLE.name(text)) =>
                     {
                         Ok(())
