@@ -66,7 +66,7 @@ use wz_session_core::keyexpr_match::keyexpr_intersects;
 
 use crate::hash::{LocalKeySet, RemoteKeySet};
 use crate::key_tree::{KeyTree, TreeKey};
-use crate::member_rows::MemberRows;
+use crate::member_rows::KeyMembers;
 use crate::rows::Place;
 
 /// The peers interested in each key expression, each with the value `V` it
@@ -80,12 +80,12 @@ pub struct LinkstatepeerInterest<V> {
     /// R2908 — [`Versioned`], so every change to the table moves
     /// [`version`](Self::version) whichever method made it; a route cached
     /// against this table reads its freshness there.
-    rows: Versioned<MemberRows<Zid, V>>,
+    rows: Versioned<KeyMembers<Zid, V>>,
 }
 
 /// The table with the tree its keys stand on, for reading.
 pub struct PeerInterest<'s, V> {
-    rows: &'s MemberRows<Zid, V>,
+    rows: &'s KeyMembers<Zid, V>,
     keys: &'s KeyTree,
 }
 
@@ -102,7 +102,7 @@ impl<V> LinkstatepeerInterest<V> {
     /// writes a key is given again.
     pub fn new(keys: &mut KeyTree) -> Self {
         Self {
-            rows: Versioned::new(MemberRows::new(keys)),
+            rows: Versioned::new(KeyMembers::new(keys)),
         }
     }
 

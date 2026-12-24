@@ -12,7 +12,7 @@
 //! (`wz_session_core::keyexpr_match::keyexpr_intersects`), so the answer after the refine is the
 //! answer the full scan gave.
 //!
-//! The index holds a tree of its own beside its members ([`MemberRows`]), and takes no block a
+//! The index holds a tree of its own beside its members ([`KeyMembers`]), and takes no block a
 //! member or a node: a version of the tables that shares it copies the leaves of what it writes.
 
 use alloc::vec::Vec;
@@ -21,12 +21,12 @@ use core::hash::Hash;
 
 use crate::hash::RemoteKeyHasher;
 use crate::key_tree::KeyTree;
-use crate::member_rows::MemberRows;
+use crate::member_rows::KeyMembers;
 
 /// An index of members of type `M` by keyexpr. See the module documentation.
 pub struct KeyexprIndex<M> {
     keys: KeyTree,
-    members: MemberRows<M, ()>,
+    members: KeyMembers<M, ()>,
 }
 
 impl<M> KeyexprIndex<M> {
@@ -35,7 +35,7 @@ impl<M> KeyexprIndex<M> {
     pub fn new(hasher: RemoteKeyHasher) -> Self {
         let mut keys = KeyTree::new(hasher);
         Self {
-            members: MemberRows::new(&mut keys),
+            members: KeyMembers::new(&mut keys),
             keys,
         }
     }

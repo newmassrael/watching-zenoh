@@ -18,7 +18,7 @@ use crate::key_tree::{KeyTree, Store, TreeKey};
 use crate::rows::{Chained, Chains, Place, Rows};
 
 /// Members of type `M` on keys, with a `V` each. See the module documentation.
-pub(crate) struct MemberRows<M, V> {
+pub(crate) struct KeyMembers<M, V> {
     members: Rows<Member<M, V>>,
     /// The members by the node they stand under and themselves.
     by_member: Chains,
@@ -50,7 +50,7 @@ impl<M, V> Chained for Member<M, V> {
     }
 }
 
-impl<M, V> MemberRows<M, V> {
+impl<M, V> KeyMembers<M, V> {
     /// No member, on the tree `keys`, whose hasher the members are hashed under too: both are a
     /// remote's to choose.
     pub(crate) fn new(keys: &mut KeyTree) -> Self {
@@ -124,7 +124,7 @@ impl<M, V> MemberRows<M, V> {
     }
 }
 
-impl<M: Hash + Eq, V> MemberRows<M, V> {
+impl<M: Hash + Eq, V> KeyMembers<M, V> {
     fn hash_of(keys: &KeyTree, node: Place, member: &M) -> u32 {
         keys.hasher().hash_one((node, member)) as u32
     }
@@ -149,7 +149,7 @@ impl<M: Hash + Eq, V> MemberRows<M, V> {
     }
 }
 
-impl<M: Hash + Eq + Clone, V: Clone + PartialEq> MemberRows<M, V> {
+impl<M: Hash + Eq + Clone, V: Clone + PartialEq> KeyMembers<M, V> {
     /// Stand `member` on `keyexpr` with `value`, saying whether that changed anything: it did not
     /// stand there, or with another value.
     pub(crate) fn put(&mut self, keys: &mut KeyTree, keyexpr: &str, member: M, value: V) -> bool {
@@ -182,7 +182,7 @@ impl<M: Hash + Eq + Clone, V: Clone + PartialEq> MemberRows<M, V> {
     }
 }
 
-impl<M: Hash + Eq + Clone, V: Clone> MemberRows<M, V> {
+impl<M: Hash + Eq + Clone, V: Clone> KeyMembers<M, V> {
     /// Take `member` off `keyexpr`, saying whether it stood there. A member that did not writes
     /// nothing.
     pub(crate) fn remove(&mut self, keys: &mut KeyTree, keyexpr: &str, member: &M) -> bool {
@@ -229,7 +229,7 @@ impl<M: Hash + Eq + Clone, V: Clone> MemberRows<M, V> {
     }
 }
 
-impl<M, V> Clone for MemberRows<M, V> {
+impl<M, V> Clone for KeyMembers<M, V> {
     fn clone(&self) -> Self {
         Self {
             members: self.members.clone(),
@@ -239,9 +239,9 @@ impl<M, V> Clone for MemberRows<M, V> {
     }
 }
 
-impl<M, V> fmt::Debug for MemberRows<M, V> {
+impl<M, V> fmt::Debug for KeyMembers<M, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MemberRows")
+        f.debug_struct("KeyMembers")
             .field("len", &self.len())
             .finish_non_exhaustive()
     }
@@ -264,8 +264,8 @@ mod tests {
     #[test]
     fn tables_on_one_tree_hold_their_own_members_of_a_key() {
         let mut keys = tree();
-        let mut one: MemberRows<u8, u32> = MemberRows::new(&mut keys);
-        let mut other: MemberRows<u8, u32> = MemberRows::new(&mut keys);
+        let mut one: KeyMembers<u8, u32> = KeyMembers::new(&mut keys);
+        let mut other: KeyMembers<u8, u32> = KeyMembers::new(&mut keys);
         assert!(one.put(&mut keys, "demo/a", 1, 10));
         assert!(!one.put(&mut keys, "demo/a", 1, 10), "nothing changed");
         assert!(one.put(&mut keys, "demo/a", 1, 11), "the value did");
@@ -302,7 +302,7 @@ mod tests {
         let mut other = KeyTree::new(RemoteKeyHasher::new(0x3e3b_0001, 0x3e3b_0003));
         let (a, b) = (one.make("a"), one.make("b"));
         assert_eq!(other.make("a"), a, "the same place");
-        let hash = |keys: &KeyTree, node| MemberRows::<u64, ()>::hash_of(keys, node, &7);
+        let hash = |keys: &KeyTree, node| KeyMembers::<u64, ()>::hash_of(keys, node, &7);
         assert_ne!(hash(&one, a), hash(&other, a));
         assert_ne!(hash(&one, a), hash(&one, b));
     }
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn a_member_leaves_every_key_and_no_other_member() {
         let mut keys = tree();
-        let mut rows: MemberRows<u8, ()> = MemberRows::new(&mut keys);
+        let mut rows: KeyMembers<u8, ()> = KeyMembers::new(&mut keys);
         for (key, members) in [("a", [1, 2, 3]), ("b/*", [2, 1, 3]), ("c", [2, 3, 1])] {
             for member in members {
                 assert!(rows.put(&mut keys, key, member, ()));
