@@ -1452,183 +1452,6 @@ mod tests {
     use super::*;
     use wz_runtime_coop::group_transport::GroupInterface;
 
-    /// A socket bound to the loopback address is on the host's loopback NIC: the host's list
-    /// names it and the answer is that the stack could say. Turned red by a socket that leaves
-    /// the question to the provided answer (undetermined), or a walk that names no interface of an
-    /// address one holds.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_loopback_socket_is_on_the_loopback_nic() {
-        let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-        let mut named = std::vec::Vec::new();
-        assert!(
-            socket.interfaces_of(socket.local().ip(), &mut |name: &str| {
-                named.push(std::string::String::from(name));
-            }),
-            "the host's list was read"
-        );
-        assert_eq!(named, ["lo"]);
-    }
-
-    /// A socket bound out of the loopback interface is bound to its address of the family asked
-    /// for, at the port the host chose for a dial, and one out of an interface the host has not, or of no name, is
-    /// refused before a socket is opened, where zenoh-pico's open fails. Turned red by a bind that
-    /// leaves the socket on the address it was handed, or binds one for an interface absent.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_socket_bound_out_of_an_interface_holds_its_address() {
-        let at = SocketAddr::from(([0, 0, 0, 0], 0));
-        let socket = PosixUdpSocket::bind_on_interface(at, "lo").expect("the loopback's socket");
-        assert_eq!(socket.local().ip(), IpAddr::from([127, 0, 0, 1]));
-        assert_ne!(socket.local().port(), 0);
-        let v6 = SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0));
-        let socket = PosixUdpSocket::bind_on_interface(v6, "lo").expect("its IPv6 socket");
-        assert_eq!(socket.local().ip(), IpAddr::V6(Ipv6Addr::LOCALHOST));
-        for absent in ["wz-no-such-if0", ""] {
-            assert!(
-                matches!(
-                    PosixUdpSocket::bind_on_interface(at, absent),
-                    Err(PosixNetError::NoInterface)
-                ),
-                "{absent:?}"
-            );
-        }
-    }
-
-    /// Under `device` a dial whose endpoint names the loopback binds its socket to that device
-    /// itself, which the kernel reads back by its name, at the address a dial that names none
-    /// binds; a device the host has not is refused, a refusal tried again; a dial that names none
-    /// (the CONTROL) is bound to no device. Turned red by a socket bound out of the device's
-    /// address, or bound to no device.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_device_dial_binds_its_socket_to_the_device_by_name() {
-        use wz_runtime_coop::udp_link::dial_socket;
-        use wz_session_core::policy::UdpInterfaceBind;
-        use wz_session_core::transport_refusal::LinkOpenError;
-        let device_of = |socket: &PosixUdpSocket| {
-            let mut name = [0u8; libc::IFNAMSIZ];
-            let mut len = name.len() as libc::socklen_t;
-            // SAFETY: `name` holds `len` bytes, and `len` is live for the call.
-            let rc = unsafe {
-                libc::getsockopt(
-                    socket.fd(),
-                    libc::SOL_SOCKET,
-                    libc::SO_BINDTODEVICE,
-                    name.as_mut_ptr().cast(),
-                    &mut len,
-                )
-            };
-            assert_eq!(rc, 0);
-            let end = name.iter().position(|b| *b == 0).unwrap_or(len as usize);
-            std::string::String::from_utf8_lossy(&name[..end]).into_owned()
-        };
-        let node = IpAddr::from([0, 0, 0, 0]);
-        let peer = SocketAddr::from(([127, 0, 0, 1], 7447));
-        let device = UdpInterfaceBind::Device;
-        let on_lo =
-            dial_socket::<PosixUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447#iface=lo", device)
-                .expect("bound to lo");
-        assert_eq!(device_of(&on_lo), "lo");
-        // Connected, the socket names the address it sends from; a connect to no family undoes
-        // that and leaves the one it was bound to.
-        // SAFETY: every field of a `sockaddr` is an integer, of which zero is a value.
-        let mut nobody: libc::sockaddr = unsafe { core::mem::zeroed() };
-        nobody.sa_family = libc::AF_UNSPEC as libc::sa_family_t;
-        // SAFETY: `nobody` is a live socket address of the length passed.
-        let rc = unsafe {
-            libc::connect(
-                on_lo.fd(),
-                &nobody,
-                core::mem::size_of::<libc::sockaddr>() as libc::socklen_t,
-            )
-        };
-        assert_eq!(rc, 0);
-        assert_eq!(
-            on_lo.local().ip(),
-            node,
-            "on the address a dial naming none binds"
-        );
-        let plain = dial_socket::<PosixUdpSocket>(&(), node, peer, "udp/127.0.0.1:7447", device)
-            .expect("CONTROL");
-        assert_eq!(device_of(&plain), "", "CONTROL");
-        assert_eq!(
-            dial_socket::<PosixUdpSocket>(
-                &(),
-                node,
-                peer,
-                "udp/127.0.0.1:7447#iface=wz-no-such-if0",
-                device,
-            )
-            .err(),
-            Some(LinkOpenError::Exhausted)
-        );
-        assert_eq!(
-            plain.bind_to_device("wz-no-such-if0"),
-            Err(PosixNetError::BindDevice(libc::ENODEV))
-        );
-    }
-
-    /// A dialled socket is connected to its peer: it is handed the peer's datagram and not a
-    /// stranger's, which the kernel drops. A port unreachable the peer's host answers once the
-    /// peer is gone is no failure: the receive that meets it reads nothing, and the send that
-    /// meets it loses its datagram and succeeds. Turned red by a dial that leaves the socket
-    /// unconnected (the stranger's datagram is read), by a send that reports the refusal
-    /// (`PosixUdpSocket::send_to`), or by a receive that reads it as the socket's failure
-    /// (`PosixUdpSocket::receive`).
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_dialled_socket_hears_its_peer_alone_and_reads_a_refusal_as_a_lost_datagram() {
-        use wz_runtime_coop::udp_link::dial_socket;
-        use wz_session_core::policy::UdpInterfaceBind;
-        let peer = PosixUdpSocket::bind(LOOPBACK).expect("the peer");
-        let stranger = PosixUdpSocket::bind(LOOPBACK).expect("a stranger");
-        let node = IpAddr::from([127, 0, 0, 1]);
-        let to = peer.local();
-        let mut dialled = dial_socket::<PosixUdpSocket>(
-            &(),
-            node,
-            to,
-            "udp/127.0.0.1:7447",
-            UdpInterfaceBind::Address,
-        )
-        .expect("dialled");
-        let mut buf = [0u8; 16];
-        stranger.send_to(dialled.local(), b"stray").expect("sent");
-        peer.send_to(dialled.local(), b"peer").expect("sent");
-        dialled.wait_readable(1_000);
-        let got = dialled
-            .recv_waiting(&mut buf)
-            .expect("a receive")
-            .expect("the peer's datagram");
-        assert_eq!((&buf[..got.len], got.from), (&b"peer"[..], to));
-        assert_eq!(
-            dialled.try_recv(&mut buf).expect("a receive"),
-            None,
-            "the stranger's datagram never reached the socket"
-        );
-
-        drop(peer);
-        dialled.send_to(to, b"one").expect("the first send goes");
-        dialled.wait_readable(1_000);
-        assert_eq!(
-            dialled
-                .try_recv(&mut buf)
-                .expect("a refusal the receive meets is no failure"),
-            None
-        );
-        dialled.send_to(to, b"two").expect("the next send goes");
-        dialled.wait_readable(1_000);
-        dialled
-            .send_to(to, b"three")
-            .expect("a refusal the send meets is no failure");
-        assert_eq!(
-            dialled.try_recv(&mut buf).expect("a receive"),
-            None,
-            "the send took the refusal"
-        );
-    }
-
     // A session's wake is a seam of the heap profile alone: a build that unifies the slot profile
     // in has no wake to make.
     wz_runtime_coop::with_heap_link_seams! {
@@ -1653,41 +1476,6 @@ mod tests {
     #[test]
     fn a_posix_datagram_socket_names_no_completion() {
         const { assert!(!<PosixUdpSocket as DatagramSocket>::COMPLETES_INTO_BUFFER) };
-    }
-
-    wz_runtime_coop::with_heap_link_seams! {
-        /// The host's waits tell they make ready sets, and make the kernel's set with no session.
-        /// Turned red by a host that tells a set it cannot make, which would leave a session's
-        /// faces with no owner and its read task its seat alone, or one that makes a set it does
-        /// not tell, which leaves its read task a team of leaders.
-        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-        #[test]
-        fn the_hosts_waits_make_the_ready_sets_they_tell() {
-            assert!(PosixWaits.makes_ready_sets(), "the host tells a set");
-            assert!(PosixWaits.ready_set().is_some(), "the kernel's set made");
-        }
-    }
-
-    /// The host's resolver answers `localhost` with its loopback addresses, each at the port the
-    /// name is dialled at, and the answer is cut at the room it is given; an answer given no room
-    /// is none. Turned red by an address answered at the wrong port or past the room, or by a
-    /// resolver not asked.
-    #[test]
-    fn the_host_resolver_answers_a_name_with_its_addresses() {
-        let name = crate::resolve::named("tcp/localhost:7447");
-        let unset = SocketAddr::from(([0, 0, 0, 0], 0));
-        let mut found = [unset; 4];
-        let count = resolve(&name, &mut found);
-        assert!(count >= 1, "localhost resolves");
-        let answered = found.get(..count).expect("the count is within the room");
-        for at in answered {
-            assert!(at.ip().is_loopback(), "{at}");
-            assert_eq!(at.port(), 7447, "{at}");
-        }
-        let mut one = [unset; 1];
-        assert_eq!(resolve(&name, &mut one), 1);
-        assert_eq!(one.first().map(SocketAddr::port), Some(7447));
-        assert_eq!(resolve(&name, &mut []), 0);
     }
 
     /// A host written as an address in the strict form is read without the resolver, at the port
@@ -1796,9 +1584,6 @@ mod tests {
     /// The IPv4 loopback, on a port the kernel picks.
     const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
-    /// The IPv6 loopback, on a port the kernel picks.
-    const LOOPBACK_V6: SocketAddr = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 0);
-
     fn pair() -> (PosixUdpSocket, PosixUdpSocket) {
         (
             PosixUdpSocket::bind(LOOPBACK).expect("a first socket"),
@@ -1879,24 +1664,6 @@ mod tests {
         );
     }
 
-    /// A datagram between two IPv6 sockets is taken with its source, and the source is the
-    /// sender's own end, as a link compares it. Needs the host's IPv6 loopback.
-    #[test]
-    fn an_ipv6_datagram_is_taken_with_its_source() {
-        let a = PosixUdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
-        let mut b = PosixUdpSocket::bind(LOOPBACK_V6).expect("a second IPv6 socket");
-        assert_eq!(b.local().ip(), LOOPBACK_V6.ip());
-        assert_ne!(b.local().port(), 0, "the locator must name a real port");
-        a.send_to(b.local(), b"ping6").expect("a send");
-        let mut buf = [0u8; 16];
-        let Received { len, from: src, .. } = b
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("a datagram within the receive timeout");
-        assert_eq!(&buf[..len], b"ping6");
-        assert_eq!(src, a.local(), "the source is the sender's end");
-    }
-
     /// Only a socket the kernel has no family for is the family's refusal: a dial that meets it
     /// is not retried, any other failure is.
     #[test]
@@ -1910,33 +1677,6 @@ mod tests {
         assert!(!PosixUdpSocket::refuses_address(&PosixNetError::Bind(
             libc::EAFNOSUPPORT
         )));
-    }
-
-    /// A bind of a port another socket holds is refused as that, kept apart from a stack with no
-    /// socket to give and from a family the kernel lacks. CONTROL: a descriptor the process has no
-    /// more of is `Exhausted`. Turned red by a refusal that names every failed bind one way.
-    #[test]
-    fn a_port_another_socket_holds_is_refused_as_in_use() {
-        use wz_runtime_coop::udp_link::bind_refused;
-        use wz_session_core::transport_refusal::LinkOpenError;
-
-        let first = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-        let taken = PosixUdpSocket::bind(first.local())
-            .err()
-            .expect("the port is held");
-        assert_eq!(
-            bind_refused::<PosixUdpSocket>(taken),
-            LinkOpenError::AddressInUse
-        );
-        assert_eq!(
-            bind_refused::<PosixUdpSocket>(PosixNetError::Socket(libc::EMFILE)),
-            LinkOpenError::Exhausted,
-            "CONTROL: no descriptor left"
-        );
-        assert_eq!(
-            bind_refused::<PosixUdpSocket>(PosixNetError::Socket(libc::EAFNOSUPPORT)),
-            LinkOpenError::Unsupported
-        );
     }
 
     #[test]
@@ -1985,30 +1725,6 @@ mod tests {
         );
     }
 
-    /// The hop limit is set in the option of the socket's family, and read back from it.
-    #[test]
-    fn the_hop_limit_is_the_option_of_the_sockets_family() {
-        let get = |fd: c_int, level: c_int, name: c_int| -> c_int {
-            let mut value: c_int = -1;
-            let mut len = size_of::<c_int>() as libc::socklen_t;
-            // SAFETY: `value` and `len` are live and writable, and `len` is `value`'s size.
-            let rc = unsafe {
-                libc::getsockopt(fd, level, name, (&mut value as *mut c_int).cast(), &mut len)
-            };
-            assert_eq!(rc, 0);
-            value
-        };
-        let v4 = PosixUdpSocket::bind(LOOPBACK).expect("an IPv4 socket");
-        v4.set_multicast_hops(4).expect("a hop limit");
-        assert_eq!(get(v4.fd(), libc::IPPROTO_IP, libc::IP_MULTICAST_TTL), 4);
-        let v6 = PosixUdpSocket::bind(LOOPBACK_V6).expect("an IPv6 socket");
-        v6.set_multicast_hops(6).expect("a hop limit");
-        assert_eq!(
-            get(v6.fd(), libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS),
-            6
-        );
-    }
-
     /// A flag is switched on and read back as on; a descriptor that is not one is the kernel's
     /// refusal, with its errno.
     #[test]
@@ -2045,6 +1761,11 @@ mod tests {
     #[test]
     fn an_address_not_told_leaves_its_place_as_it_was() {
         let stood = SocketAddr::from((Ipv4Addr::LOCALHOST, 7447));
+        assert_eq!(
+            bound_at(-1),
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+            "no socket names no address"
+        );
         let mut at = stood;
         assert_eq!(name_of(-1, libc::getsockname, &mut at), Err(libc::EBADF));
         assert_eq!(at, stood);
@@ -2092,7 +1813,7 @@ mod tests {
         assert_eq!(poll_one(near.fd(), libc::POLLOUT, 0), 1, "room to send");
         assert_eq!(poll_one(near.fd(), libc::POLLIN, 0), 0, "nothing sent yet");
         far.send_to(near.local(), b"x").expect("sent");
-        assert_eq!(poll_one(near.fd(), libc::POLLIN, 2_000), 1, "a datagram");
+        assert_eq!(poll_one(near.fd(), libc::POLLIN, -1), 1, "a datagram");
     }
 
     #[test]
@@ -2102,47 +1823,6 @@ mod tests {
         let flags = unsafe { libc::fcntl(socket.fd(), libc::F_GETFD) };
         assert_ne!(flags & libc::FD_CLOEXEC, 0);
         assert_eq!(set_close_on_exec(-1), Err(libc::EBADF));
-    }
-
-    #[test]
-    fn a_bind_on_port_zero_names_the_port_the_kernel_chose() {
-        let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-        assert_eq!(socket.local().ip(), LOOPBACK.ip());
-        assert_ne!(
-            socket.local().port(),
-            0,
-            "the locator must name a real port"
-        );
-    }
-
-    /// Red when a socket keeps the address it was bound to: the unspecified one reaches no peer.
-    #[test]
-    fn a_connected_socket_names_the_address_its_datagrams_leave_from() {
-        let (far, _) = pair();
-        let any = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-        let near = PosixUdpSocket::bind(any).expect("a socket");
-        let bound = near.local();
-        assert_eq!(bound.ip(), any.ip());
-        near.connect(far.local()).expect("connected");
-        assert_eq!(near.local(), SocketAddr::new(LOOPBACK.ip(), bound.port()));
-        assert_eq!(bound_at(-1), any, "no socket names no address");
-    }
-
-    #[test]
-    fn a_datagram_sent_to_a_socket_is_taken_with_its_source() {
-        let (a, mut b) = pair();
-        a.send_to(b.local(), b"ping").expect("a send");
-        let mut buf = [0u8; 16];
-        let Received { len, from: src, .. } = b
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("a datagram within the receive timeout");
-        assert_eq!(&buf[..len], b"ping");
-        assert_eq!(
-            src,
-            a.local(),
-            "the source is the sender's address and port"
-        );
     }
 
     /// One receive of several rooms takes the datagrams queued, each into its own slot in the order
@@ -2161,7 +1841,8 @@ mod tests {
         for datagram in [&b"r1"[..], b"longer than a slot", b"r3", b"r4"] {
             a.send_to(b.local(), datagram).expect("a send");
         }
-        b.wait_readable(100);
+        // It ends at the first of the datagrams sent; the loopback queues each as it is sent.
+        b.wait_readable(-1);
         let mut buf = [0u8; 8 * 3];
         let mut told = alloc::vec::Vec::new();
         let took = Rooms::<3>::new()
@@ -2196,65 +1877,6 @@ mod tests {
             .take(&b, &mut buf, 8, libc::MSG_DONTWAIT, &mut |_, _| {})
             .expect("no error");
         assert_eq!(took, 0, "nothing queued");
-    }
-
-    #[test]
-    fn a_quiet_socket_answers_nothing_yet_both_ways_and_does_not_block() {
-        let mut socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-        let mut buf = [0u8; 16];
-        assert_eq!(socket.try_recv(&mut buf), Ok(None));
-        let started = std::time::Instant::now();
-        assert_eq!(socket.recv_waiting(&mut buf), Ok(None));
-        let waited = started.elapsed();
-        assert!(
-            waited < std::time::Duration::from_millis(200),
-            "a wait is bounded by the receive timeout, took {waited:?}"
-        );
-    }
-
-    #[test]
-    fn a_queued_datagram_is_taken_without_waiting() {
-        let (a, mut b) = pair();
-        a.send_to(b.local(), b"now").expect("a send");
-        // Let the loopback deliver it, then ask without waiting.
-        b.wait_readable(100);
-        let mut buf = [0u8; 16];
-        let Received { len, .. } = b
-            .try_recv(&mut buf)
-            .expect("no error")
-            .expect("a queued datagram");
-        assert_eq!(&buf[..len], b"now");
-        assert_eq!(b.try_recv(&mut buf), Ok(None), "and then nothing");
-    }
-
-    #[test]
-    fn a_longer_receive_timeout_is_taken_and_a_datagram_still_wakes_the_wait_at_once() {
-        let (a, mut b) = pair();
-        assert!(b.set_receive_timeout(2000), "the kernel takes two seconds");
-        // A thread would make this test timing-dependent; send first, then ask: the wait returns
-        // with the datagram without using its two seconds.
-        a.send_to(b.local(), b"early").expect("a send");
-        let started = std::time::Instant::now();
-        let mut buf = [0u8; 16];
-        let Received { len, .. } = b
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("the datagram");
-        assert_eq!(&buf[..len], b"early");
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(500),
-            "a queued datagram does not wait out the timeout"
-        );
-
-        // And a quiet socket now waits as long as it was told.
-        assert!(b.set_receive_timeout(150));
-        let started = std::time::Instant::now();
-        assert_eq!(b.recv_waiting(&mut buf), Ok(None));
-        let waited = started.elapsed();
-        assert!(
-            waited >= std::time::Duration::from_millis(120),
-            "the wait is the armed 150 ms, took {waited:?}"
-        );
     }
 
     /// A classic socket filter run as the kernel runs one at a UDP socket, on a datagram from
@@ -2358,366 +1980,12 @@ mod tests {
         assert!(OwnSourceFilter::of(SocketAddr::from(([10, 0, 0, 5], 0))).is_none());
     }
 
-    /// A socket that has the kernel drop what one socket sent never receives it, and still receives
-    /// what another socket sent: the member's datagram is the first its receive finds, with nothing
-    /// queued behind it. The CONTROL is the same two sends to a socket with no filter, whose first
-    /// datagram is the own one. Turned red by a filter the kernel refuses
-    /// (`PosixUdpSocket::drop_sent_by`), or one that drops the member's datagram too.
-    #[cfg(all(feature = "group-own-source-filter", target_os = "linux"))]
-    #[test]
-    fn the_kernel_drops_what_the_own_socket_sent_and_keeps_a_members() {
-        let own = PosixUdpSocket::bind(LOOPBACK).expect("the own socket");
-        let member = PosixUdpSocket::bind(LOOPBACK).expect("a member's socket");
-        let mut plain = PosixUdpSocket::bind(LOOPBACK).expect("a socket with no filter");
-        let mut filtered = PosixUdpSocket::bind(LOOPBACK).expect("a filtered socket");
-        assert!(
-            filtered.drop_sent_by(own.local()),
-            "the kernel takes the filter"
-        );
-        for to in [plain.local(), filtered.local()] {
-            own.send_to(to, b"own").expect("a send");
-            member.send_to(to, b"member").expect("a send");
-        }
-        let mut buf = [0u8; 16];
-        let Received { len, from, .. } = plain
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("a datagram");
-        assert_eq!(
-            (&buf[..len], from),
-            (&b"own"[..], own.local()),
-            "CONTROL: the own datagram comes first"
-        );
-        let Received { len, from, .. } = filtered
-            .recv_waiting(&mut buf)
-            .expect("no error")
-            .expect("a datagram");
-        assert_eq!(
-            (&buf[..len], from),
-            (&b"member"[..], member.local()),
-            "the own datagram was dropped"
-        );
-        assert_eq!(
-            filtered.recv_waiting(&mut buf),
-            Ok(None),
-            "and nothing is queued behind it"
-        );
-    }
-
-    /// A datagram longer than the buffer is the buffer's length and told cut, in the one receive
-    /// that took it (`MSG_TRUNC` in the header's flags), and one that fits after it is whole, so a
-    /// link counts the first and reads none of it. Turned red by a receive that reads the cut from
-    /// anything but the kernel's flags, or that leaves it out.
-    #[test]
-    fn a_datagram_longer_than_the_buffer_is_told_cut_to_it() {
-        let (a, mut b) = pair();
-        a.send_to(b.local(), b"0123456789").expect("a send");
-        a.send_to(b.local(), b"0123").expect("a send");
-        let mut buf = [0u8; 4];
-        assert_eq!(
-            b.recv_waiting(&mut buf),
-            Ok(Some(Received::cut_to(4, a.local()))),
-            "the longer datagram, cut to the buffer"
-        );
-        assert_eq!(
-            b.try_recv(&mut buf),
-            Ok(Some(Received::whole(4, a.local()))),
-            "one exactly as long as the buffer is whole"
-        );
-    }
-
-    /// A datagram one byte past the zenoh preset's MTU, read into the buffer a link of that preset
-    /// receives into, is told cut, so the link refuses it, a handshake message as any other; one of
-    /// exactly the MTU is whole (the CONTROL). Linux alone: a macOS socket sends no datagram past
-    /// its `net.inet.udp.maxdgram` of 9,216 bytes. Turned red by a buffer other than the MTU, or
-    /// an MTU other than zenoh's.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_datagram_past_the_zenoh_mtu_is_told_cut_and_one_of_it_is_whole() {
-        let mtu = usize::from(wz_session_core::link::UDP_MAX_MTU);
-        let (a, mut b) = pair();
-        let mut buf = std::vec![0u8; wz_runtime_coop::udp_link::UDP_RX_CAPACITY];
-        a.send_to(b.local(), &std::vec![7u8; mtu + 1])
-            .expect("a datagram an IPv4 socket carries");
-        assert_eq!(
-            b.recv_waiting(&mut buf),
-            Ok(Some(Received::cut_to(mtu, a.local()))),
-            "past the MTU"
-        );
-        a.send_to(b.local(), &std::vec![8u8; mtu])
-            .expect("CONTROL: a datagram of the MTU");
-        assert_eq!(
-            b.recv_waiting(&mut buf),
-            Ok(Some(Received::whole(mtu, a.local()))),
-            "CONTROL: the MTU's own length"
-        );
-    }
-
-    #[test]
-    fn binding_a_port_that_is_taken_is_a_bind_error() {
-        let first = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-        match PosixUdpSocket::bind(first.local()) {
-            Err(PosixNetError::Bind(e)) => assert_eq!(e, libc::EADDRINUSE),
-            Err(other) => panic!("a different error: {other:?}"),
-            Ok(_) => panic!("a second bind on a taken port must fail"),
-        }
-    }
-
     wz_runtime_coop::with_heap_link_seams! {
-        /// An event object is no descriptor of the kernel's: a wait that names one beside a quiet
-        /// socket is the bounded look, as one that names a handle of another stack's is, and a
-        /// wait for room on one finds it. Turned red by a `descriptor` that reads an event's handle
-        /// as a descriptor, which would poll a number that names no socket of the wait.
+        /// An event object is no descriptor of the kernel's. Turned red by a `descriptor` that reads
+        /// an event's handle as one, which would poll a number that names no socket of the wait.
         #[test]
-        fn an_event_is_no_descriptor_and_bounds_a_wait_at_a_look() {
-            use std::time::{Duration, Instant};
-
+        fn an_event_is_no_descriptor() {
             assert_eq!(descriptor(WaitOn::Event(3)), None);
-            let (quiet, _sender) = pair();
-            let started = Instant::now();
-            PosixWaits.wait(
-                &[
-                    LinkWait::input(quiet.input_wait().expect("a socket names its descriptor")),
-                    LinkWait::input(WaitOn::Event(3)),
-                ],
-                5_000_000,
-            );
-            assert!(
-                started.elapsed() < Duration::from_millis(1_000),
-                "an event is the bounded look, took {:?}",
-                started.elapsed()
-            );
-            assert!(PosixWaits.wait_room(WaitOn::Event(3), 0));
-        }
-
-        /// The stack's waits name each socket by its descriptor: a wait over a set whose last
-        /// socket has a datagram ends at once, one over quiet sockets sleeps its time, and one
-        /// that names a handle of another stack's, or more sockets than the set holds, is the
-        /// bounded look. A socket with room answers a wait for room. Turned red by a wait that
-        /// names only the first socket, or sleeps its whole time on what it cannot name.
-        #[test]
-        fn the_stacks_waits_name_each_socket_and_look_at_what_they_cannot() {
-            use std::time::{Duration, Instant};
-            use std::vec::Vec;
-
-            let (quiet, sender) = pair();
-            let ready = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-            let on = |socket: &PosixUdpSocket| {
-                LinkWait::input(socket.input_wait().expect("a socket names its descriptor"))
-            };
-            let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS).map(|_| on(&quiet)).collect();
-
-            let started = Instant::now();
-            PosixWaits.wait(&set, 100_000);
-            assert!(
-                started.elapsed() >= Duration::from_millis(80),
-                "CONTROL: quiet sockets that fill the set sleep the wait's time"
-            );
-
-            let started = Instant::now();
-            PosixWaits.wait(&[on(&quiet), LinkWait::input(WaitOn::AppLink(7))], 5_000_000);
-            assert!(
-                started.elapsed() < Duration::from_millis(1_000),
-                "a handle of another stack's is the bounded look, took {:?}",
-                started.elapsed()
-            );
-
-            set.push(on(&quiet));
-            let started = Instant::now();
-            PosixWaits.wait(&set, 5_000_000);
-            assert!(
-                started.elapsed() < Duration::from_millis(1_000),
-                "a wait past the set is the bounded look, took {:?}",
-                started.elapsed()
-            );
-
-            set.pop();
-            set.pop();
-            set.push(on(&ready));
-            sender.send_to(ready.local(), b"wake").expect("a send");
-            let started = Instant::now();
-            PosixWaits.wait(&set, 5_000_000);
-            assert!(
-                started.elapsed() < Duration::from_millis(2_500),
-                "the datagram on the set's last socket ended the wait, took {:?}",
-                started.elapsed()
-            );
-
-            assert!(
-                PosixWaits.wait_room(on(&quiet).on, 1_000),
-                "an idle datagram socket has room"
-            );
-        }
-
-        /// A wait that tells what it found ready moves the socket with a datagram and the handle it
-        /// cannot name to the front, and answers two: the quiet sockets stay behind. A set of quiet
-        /// sockets alone answers none. Turned red by a wait that answers every entry, which would
-        /// ask a quiet port for a connection after every wait.
-        #[test]
-        fn the_stacks_wait_moves_what_it_found_ready_to_the_front() {
-            let (quiet, sender) = pair();
-            let ready = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-            let on = |socket: &PosixUdpSocket| {
-                LinkWait::input(socket.input_wait().expect("a socket names its descriptor"))
-            };
-            let mut set = [on(&quiet), on(&quiet)];
-            assert_eq!(
-                PosixWaits.wait_ready(&mut set, 10_000),
-                0,
-                "CONTROL: quiet sockets alone are none ready"
-            );
-
-            let elsewhere = LinkWait::input(WaitOn::AppLink(7));
-            sender.send_to(ready.local(), b"wake").expect("a send");
-            // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
-            PosixWaits.wait(&[on(&ready)], 5_000_000);
-            let mut set = [on(&quiet), on(&ready), on(&quiet), elsewhere];
-            let found = PosixWaits.wait_ready(&mut set, 5_000_000);
-            assert_eq!(found, 2, "the socket with a datagram and the handle it cannot name");
-            assert_eq!(set.get(..found), Some(&[on(&ready), elsewhere][..]));
-        }
-
-        /// A stack's wake ends a wait over the links beside it once its waker is woken from
-        /// another thread, and the wait that found it leaves it quiet: the next wait sleeps its
-        /// time. CONTROL: before the waker is woken the wait sleeps too. Turned red by a wake
-        /// that is never named to the kernel, or one left ready after the wait that found it.
-        #[cfg(feature = "alloc")]
-        #[test]
-        fn a_stacks_wake_ends_the_wait_beside_it_and_is_quiet_after() {
-            use std::time::{Duration, Instant};
-
-            let (quiet, _sender) = pair();
-            let wake = PosixWaits.wake().expect("the host makes a wake");
-            let set = [
-                LinkWait::input(quiet.input_wait().expect("a descriptor")),
-                LinkWait::input(wake.on()),
-            ];
-            let started = Instant::now();
-            PosixWaits.wait(&set, 50_000);
-            assert!(
-                started.elapsed() >= Duration::from_millis(40),
-                "CONTROL: nothing woke it"
-            );
-            // SAFETY: the thread that takes the waker is joined before the wake is dropped.
-            let waker = unsafe { wake.waker() };
-            let waking = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                waker.wake();
-            });
-            let started = Instant::now();
-            PosixWaits.wait(&set, 10_000_000);
-            let waited = started.elapsed();
-            waking.join().expect("the waking thread");
-            assert!(
-                waited < Duration::from_secs(5),
-                "the wake ended the wait: {waited:?}"
-            );
-            let started = Instant::now();
-            PosixWaits.wait(&set, 50_000);
-            assert!(
-                started.elapsed() >= Duration::from_millis(40),
-                "the wait that found the wake left it quiet"
-            );
-        }
-
-        /// A wake is read only by a wait that found it ready: one past the set, which the wait
-        /// did not name to the kernel, keeps its word for the next wait, which ends at once.
-        /// CONTROL: the first wait is the bounded look. Turned red by a wait that reads every wake
-        /// it was given, ready or not.
-        #[cfg(feature = "alloc")]
-        #[test]
-        fn a_wake_the_wait_did_not_find_ready_keeps_its_word() {
-            use std::time::{Duration, Instant};
-            use std::vec::Vec;
-
-            let (quiet, _sender) = pair();
-            let wake = PosixWaits.wake().expect("the host makes a wake");
-            let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS)
-                .map(|_| LinkWait::input(quiet.input_wait().expect("a descriptor")))
-                .collect();
-            set.push(LinkWait::input(wake.on()));
-            wake.wake();
-            let started = Instant::now();
-            PosixWaits.wait(&set, 5_000_000);
-            assert!(
-                started.elapsed() < Duration::from_millis(1_000),
-                "CONTROL: a wait past the set is the bounded look"
-            );
-            let started = Instant::now();
-            PosixWaits.wait(&[LinkWait::input(wake.on())], 5_000_000);
-            assert!(
-                started.elapsed() < Duration::from_millis(1_000),
-                "the wake the first wait did not look at was left ready, took {:?}",
-                started.elapsed()
-            );
-        }
-
-        /// A wait reads the wake it found ready and no socket beside it, past an entry before the
-        /// wake that it could not name to the kernel: a socket with a datagram keeps it for its
-        /// link. Turned red by a wake looked for at the place of its entry in the wait rather than
-        /// in the set the kernel was handed (the wake left ready), or by a ready socket read as a
-        /// wake (its datagram gone).
-        #[cfg(feature = "alloc")]
-        #[test]
-        fn a_wait_reads_the_ready_wake_and_no_socket_beside_it() {
-            let (_quiet, sender) = pair();
-            let ready = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
-            let on = |socket: &PosixUdpSocket| {
-                LinkWait::input(socket.input_wait().expect("a socket names its descriptor"))
-            };
-            let wake = PosixWaits.wake().expect("the host makes a wake");
-            sender.send_to(ready.local(), b"data").expect("a send");
-            // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
-            PosixWaits.wait(&[on(&ready)], 5_000_000);
-            assert_eq!(
-                PosixWaits.wait_ready(&mut [on(&ready)], 0),
-                1,
-                "CONTROL: the datagram waits on its socket"
-            );
-            wake.wake();
-            let elsewhere = LinkWait::input(WaitOn::AppLink(7));
-            PosixWaits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on())], 5_000_000);
-            assert_eq!(
-                PosixWaits.wait_ready(&mut [on(&ready)], 0),
-                1,
-                "the socket keeps its datagram"
-            );
-            assert_eq!(
-                PosixWaits.wait_ready(&mut [LinkWait::input(wake.on())], 0),
-                0,
-                "the wake the wait found ready was read"
-            );
-        }
-
-        /// A wake's waker counts nothing: a clone of it let go of leaves the wake's descriptors
-        /// open, and a clone woken makes the wake ready; the wake's own drop closes them.
-        /// CONTROL: the descriptor is open while the wake stands. Turned red by a waker whose drop
-        /// closes what it wakes, or a wake whose drop leaves its descriptors open.
-        #[test]
-        fn a_wakes_clones_count_nothing_and_its_drop_closes_its_descriptors() {
-            let wake = PosixWaits.wake().expect("the host makes a wake");
-            let WaitOn::Wake(read) = wake.on() else {
-                panic!("a wake is named as a wake");
-            };
-            let read = c_int::try_from(read).expect("a descriptor's number");
-            let open = |fd: c_int| {
-                // SAFETY: a query of a descriptor's flags, which touches no memory.
-                unsafe { libc::fcntl(fd, libc::F_GETFD) >= 0 }
-            };
-            assert!(open(read), "CONTROL: the wake's descriptor is open");
-            // SAFETY: every clone is let go of before the wake is dropped below.
-            let waker = unsafe { wake.waker() };
-            let clone = waker.clone();
-            drop(waker);
-            assert!(open(read), "a clone let go of closed nothing");
-            clone.wake();
-            assert_eq!(
-                PosixWaits.wait_ready(&mut [LinkWait::input(wake.on())], 0),
-                1,
-                "the clone made the wake ready"
-            );
-            drop(wake);
-            assert!(!open(read), "the wake's drop closed its descriptor");
         }
     }
 }

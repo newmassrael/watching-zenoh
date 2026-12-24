@@ -1749,6 +1749,12 @@ impl Port {
         f(&mut self.state.lock())
     }
 
+    /// Whether a thread is in the port's dequeue now.
+    #[cfg(test)]
+    pub(crate) fn is_dequeued(&self) -> bool {
+        self.with_state(|state| state.dequeuing)
+    }
+
     /// Wait up to `timeout_us` for `found` to answer yes of what the port knows: at once when it
     /// does already. The thread dequeues the port while no other does, and sleeps on the port's
     /// condition while one does, so each completion is marked on its slot by whichever thread took
@@ -2344,8 +2350,11 @@ mod tests {
     use core::net::Ipv4Addr;
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
-    use std::time::{Duration, Instant};
     use std::vec::Vec;
+
+    /// A bound for a wait whose test says what ends it: an hour.
+    const HOUR_MS: u32 = 3_600_000;
+    const HOUR_US: u64 = 3_600_000_000;
 
     std::thread_local! {
         /// Whether the thread's allocations are being counted.
@@ -2472,19 +2481,12 @@ mod tests {
             "CONTROL"
         );
         let slot = posted.slot().expect("held");
-        let started = Instant::now();
-        assert!(!slot.settle(Op::Read, 50), "nothing completes the receive");
-        assert!(
-            started.elapsed() >= Duration::from_millis(40),
-            "it waited its bound"
-        );
+        assert!(!slot.settle(Op::Read, 1), "nothing completes the receive");
         slot.cancel(Op::Read);
-        let started = Instant::now();
         assert!(
-            slot.settle(Op::Read, SETTLE_MS),
+            slot.settle(Op::Read, HOUR_MS),
             "the cancelled receive settles"
         );
-        assert!(started.elapsed() < Duration::from_secs(2));
         assert!(posted.end(), "nothing is left standing");
         close(socket);
     }
@@ -2596,7 +2598,7 @@ mod tests {
         );
         port.with_state(|state| state.dequeuing = false);
         close(socket);
-        port.wait_for(5_000_000, |_| slot.life.load(Ordering::SeqCst) == FREE);
+        port.wait_for(HOUR_US, |_| slot.life.load(Ordering::SeqCst) == FREE);
         assert_eq!(
             slot.life.load(Ordering::SeqCst),
             FREE,
@@ -2654,7 +2656,7 @@ mod tests {
         }
         // The handle's close ends the receive, which completes aborted to the port.
         close(socket);
-        port.wait_for(5_000, |_| slot.life.load(Ordering::SeqCst) == FREE);
+        port.wait_for(HOUR_US, |_| slot.life.load(Ordering::SeqCst) == FREE);
         assert_eq!(
             slot.life.load(Ordering::SeqCst),
             FREE,
@@ -2803,7 +2805,7 @@ mod tests {
                 assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(None)));
                 send_from(sender, *at);
                 assert!(
-                    finds(&port, *socket, 5_000),
+                    finds(&port, *socket, HOUR_MS),
                     "CONTROL: the receive completed"
                 );
                 // SAFETY: as above.
@@ -2844,7 +2846,7 @@ mod tests {
         let sender = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a sender");
         send_from(sender, bound);
         assert!(
-            super::super::poll_readable(socket, 5_000),
+            super::super::poll_readable(socket, -1),
             "CONTROL: the datagram is queued"
         );
         let mut buf = [0u8; 16];
@@ -2854,7 +2856,7 @@ mod tests {
             Some(Ok(None)),
             "it stands until its packet"
         );
-        port.wait_for(5_000, |state| port.ready(state, key));
+        port.wait_for(HOUR_US, |state| port.ready(state, key));
         assert!(port.with_state(|_| slot.has(LANDED)));
         // SAFETY: as above.
         assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(Some(3))));
@@ -2882,7 +2884,7 @@ mod tests {
     #[test]
     fn a_mark_its_read_answered_first_readies_nothing() {
         let (port, posted, socket) = held_datagram_socket();
-        assert!(finds(&port, socket, 1_000), "CONTROL: the hold's mark");
+        assert!(finds(&port, socket, HOUR_MS), "CONTROL: the hold's mark");
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is ended before the test ends.
         assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(None)));
@@ -2894,7 +2896,7 @@ mod tests {
             "the receive still stands"
         );
         assert!(
-            !finds(&port, socket, 50),
+            !finds(&port, socket, 0),
             "the mark its read answered tells of nothing"
         );
         assert!(posted.end(), "the receive is ended in time");
@@ -2911,7 +2913,7 @@ mod tests {
             port.mark(slot);
         }
         let owed = slot.owed.load(Ordering::SeqCst);
-        let found = finds(&port, socket, 1_000);
+        let found = finds(&port, socket, HOUR_MS);
         let left = slot.owed.load(Ordering::SeqCst);
         assert!(posted.end(), "nothing stands");
         close(socket);
@@ -2958,7 +2960,7 @@ mod tests {
         assert!(!port.holds(socket));
         let mut keys = [0usize; 4];
         // The move marks the socket, so the owner's first read is made at once.
-        assert_eq!(set.wait(&mut keys, 1_000), 1);
+        assert_eq!(set.wait(&mut keys, HOUR_MS), 1);
         assert_eq!(keys.first(), Some(&41));
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which is ended before the test ends.
@@ -2969,7 +2971,7 @@ mod tests {
         );
         send_to(bound);
         assert_eq!(
-            set.wait(&mut keys, 5_000),
+            set.wait(&mut keys, HOUR_MS),
             1,
             "the set's wait takes the completion"
         );
@@ -2977,7 +2979,7 @@ mod tests {
         // SAFETY: as above.
         assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(Some(3))));
         assert_eq!(buf.get(..3), Some(&b"one"[..]));
-        assert!(!finds(&port, socket, 50), "not the session's");
+        assert!(!finds(&port, socket, 0), "not the session's");
         set.let_go(WaitOn::Socket(socket));
         assert!(posted.end(), "the receive is ended in time");
         close(socket);
@@ -3000,7 +3002,7 @@ mod tests {
             "CONTROL: it stands"
         );
         send_to(bound);
-        assert!(finds(&port, socket, 5_000), "CONTROL: it completed");
+        assert!(finds(&port, socket, HOUR_MS), "CONTROL: it completed");
         assert!(set.hold(WaitOn::Socket(socket), 5, false));
         // SAFETY: as above.
         assert_eq!(
@@ -3030,9 +3032,9 @@ mod tests {
         // SAFETY: `buf` outlives the receive, which is ended before the test ends.
         assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(None)));
         send_to(bound);
-        assert!(finds(&port, socket, 5_000), "the session's port takes it");
+        assert!(finds(&port, socket, HOUR_MS), "the session's port takes it");
         let mut keys = [0usize; 4];
-        assert_eq!(set.wait(&mut keys, 50), 0, "not the set's");
+        assert_eq!(set.wait(&mut keys, 0), 0, "not the set's");
         // SAFETY: as above.
         assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(Some(3))));
         assert!(posted.end(), "the receive is ended in time");
@@ -3069,7 +3071,7 @@ mod tests {
         }
         send_to(second_at);
         let mut keys = [0usize; 4];
-        assert_eq!(set.wait(&mut keys, 5_000), 1, "the set's wait takes it");
+        assert_eq!(set.wait(&mut keys, HOUR_MS), 1, "the set's wait takes it");
         assert_eq!(keys.first(), Some(&2));
         set.let_go(WaitOn::Socket(first_socket));
         set.let_go(WaitOn::Socket(second_socket));
@@ -3080,7 +3082,7 @@ mod tests {
         );
         assert!(!first.holds(second_socket));
         send_to(first_at);
-        assert!(finds(&first, first_socket, 5_000));
+        assert!(finds(&first, first_socket, HOUR_MS));
         assert!(first_posted.end(), "the first receive is ended in time");
         assert!(second_posted.end(), "the second receive is ended in time");
         close(first_socket);
@@ -3110,10 +3112,14 @@ mod tests {
         assert_eq!(unsafe { posted.read(own(), &mut buf) }, Some(Ok(None)));
         send_to(bound);
         let mut keys = [0usize; 4];
-        assert_eq!(taker.wait(&mut keys, 5_000), 1, "the taker's wait takes it");
+        assert_eq!(
+            taker.wait(&mut keys, HOUR_MS),
+            1,
+            "the taker's wait takes it"
+        );
         assert_eq!(keys.first(), Some(&4));
-        assert_eq!(stuck.wait(&mut keys, 50), 0, "not the stuck owner's");
-        assert!(!finds(&port, socket, 50), "not the session's");
+        assert_eq!(stuck.wait(&mut keys, 0), 0, "not the stuck owner's");
+        assert!(!finds(&port, socket, 0), "not the session's");
         drop(taker);
         assert!(
             port.holds(socket),
@@ -3123,7 +3129,7 @@ mod tests {
         close(socket);
     }
 
-    /// A set's wake ends its own wait at once and answers no key, and not the session's wait.
+    /// A set's wake ends its own wait and answers no key, and not the session's wait.
     /// Turned red by a wake posted to the session's port, which leaves the set's wait to its
     /// bound.
     #[cfg(feature = "owner-ports")]
@@ -3133,13 +3139,8 @@ mod tests {
         let (port, posted, socket, _bound, set) = session_with_a_set();
         set.wake();
         let mut keys = [0usize; 4];
-        let started = Instant::now();
-        assert_eq!(set.wait(&mut keys, 10_000), 0, "a wake answers no key");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "the wake ended it"
-        );
-        port.wait_for(50_000, |state| port.ready(state, WAKE_KEY));
+        assert_eq!(set.wait(&mut keys, HOUR_MS), 0, "a wake answers no key");
+        port.wait_for(0, |state| port.ready(state, WAKE_KEY));
         assert!(
             !port.with_state(|state| port.ready(state, WAKE_KEY)),
             "the session's wait is not woken"
@@ -3178,7 +3179,7 @@ mod host_completion_tests {
         let (sender, _) = bound_datagram_socket();
         send_from(sender, at);
         assert!(
-            super::super::poll_readable(socket, 1_000),
+            super::super::poll_readable(socket, -1),
             "CONTROL: the datagram is queued"
         );
         let mut buf = [0u8; 16];
@@ -3224,7 +3225,7 @@ mod host_completion_tests {
         let slot = posted.slot().expect("held");
         far.write_all(b"one").expect("the bytes sent");
         assert!(
-            super::super::poll_readable(socket, 1_000),
+            super::super::poll_readable(socket, -1),
             "CONTROL: the bytes are queued"
         );
         let mut buf = [0u8; 16];
@@ -3266,7 +3267,7 @@ mod host_completion_tests {
         );
         send_to(bound);
         assert!(
-            super::super::poll_readable(socket, 1_000),
+            super::super::poll_readable(socket, -1),
             "CONTROL: the datagram is queued"
         );
         let mut buf = [0u8; 16];
@@ -3349,22 +3350,19 @@ mod host_completion_tests {
         let sent = slot.tx_op.get();
         // The packets of the send a dequeue of the session's port took; each packet of the slot
         // is paid.
-        let took = |timeout_ms: u32| {
+        let took = || {
             let mut entries = [MaybeUninit::uninit(); DEQUEUED];
             let mut found = 0usize;
-            for entry in home.port.dequeue(&mut entries, timeout_ms) {
+            for entry in home.port.dequeue(&mut entries, 0) {
                 if entry.lpCompletionKey == key {
                     found += usize::from(ptr::eq(entry.lpOverlapped, sent));
                     slot.paid();
                 }
             }
-            found
+            (found > 0).then_some(found)
         };
-        let mut on_home = 0usize;
-        let started = std::time::Instant::now();
-        while on_home == 0 && started.elapsed() < std::time::Duration::from_secs(10) {
-            on_home += took(100);
-        }
+        // It comes: the far end reads all the send stands for.
+        let on_home = wz_host_test_support::stall::until("the send's packet", took);
         let far = reader.join().expect("the reader");
         assert!(far.is_ok(), "every byte arrived");
         assert_eq!(

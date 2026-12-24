@@ -23,6 +23,8 @@ use zenoh::Session;
 use wz_storage::storage_backend::StorageBackend;
 use wz_storage::storage_config::StorageConfig;
 use wz_storage::storage_manager::{VolumeRegistry, VolumeRegistryError};
+#[cfg(feature = "storage-mgr-garbage-collection")]
+use wz_storage::storage_service::SharedState;
 use wz_storage::storage_volume::Volume;
 
 #[cfg(feature = "storage-mgr-garbage-collection")]
@@ -80,6 +82,18 @@ struct Entry {
     _collector: GarbageCollector,
 }
 
+/// The sweep of the storage `config` describes, whose data is `state`, on the config's schedule.
+#[cfg(feature = "storage-mgr-garbage-collection")]
+fn collector_of<B>(
+    state: SharedState<B>,
+    config: &StorageConfig,
+) -> std::io::Result<GarbageCollector>
+where
+    B: StorageBackend + Send + 'static,
+{
+    GarbageCollector::spawn(state, config.garbage_collection.clone(), &config.name)
+}
+
 /// The storages a host keeps, by name, over a registry of named volumes. Empty at first: register
 /// the volumes, then add the storages their configs describe.
 #[derive(Default)]
@@ -133,12 +147,8 @@ impl HostedStorageManager {
         )
         .map_err(StorageManagerError::Service)?;
         #[cfg(feature = "storage-mgr-garbage-collection")]
-        let collector = GarbageCollector::spawn(
-            storage.shared_state(),
-            config.garbage_collection.clone(),
-            &config.name,
-        )
-        .map_err(StorageManagerError::Collector)?;
+        let collector = collector_of(storage.shared_state(), &config)
+            .map_err(StorageManagerError::Collector)?;
         self.storages.insert(
             config.name.clone(),
             Entry {

@@ -1319,6 +1319,9 @@ where
     G: TableGrowth,
     W2: MemberRow,
 {
+    // A member's Query is handed by the walk of its datagram (`AskPlace::under_walk`).
+    const LEAVES_QUERIES: bool = false;
+
     // The begin of a step whose session ended reads nothing after it. A run that waits judges the
     // members before its first wait, which may last to its deadline: a lapse due at the step's
     // reading is not held over it.

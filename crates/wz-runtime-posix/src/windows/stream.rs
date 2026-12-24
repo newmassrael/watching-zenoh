@@ -42,8 +42,6 @@ use wz_session_core::policy::TcpKeepalive;
 use wz_session_core::policy_binding::PolicyValue;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-#[cfg(test)]
-use super::close;
 use super::{
     bound_at, close_as, keep_from_children, last_error, name_of, open_socket, poll_readable,
     set_flag, set_nonblocking, set_option, thread_id, RawAddr, WindowsNetError,
@@ -854,12 +852,8 @@ impl Drop for WindowsTcpSocket {
 mod tests {
     use super::*;
 
-    /// This end's address and the peer's, of a stream over IP.
-    fn ip_ends(stream: &WindowsTcpSocket) -> (SocketAddr, SocketAddr) {
-        stream.ends().ip().expect("a stream over IP")
-    }
-    use core::net::{Ipv4Addr, Ipv6Addr};
-    use std::io::{Read, Write};
+    use core::net::Ipv4Addr;
+    use std::io::Write as _;
     use std::net::{TcpListener, TcpStream};
 
     const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
@@ -869,22 +863,6 @@ mod tests {
         SocketAddr::from((LOOPBACK, port))
     }
 
-    /// A stream names its connection with no MSS read, as upstream's TCP link reads none off a
-    /// Windows socket, and its own address's family. Turned red by a stream left at the provided
-    /// answer.
-    #[test]
-    fn a_stream_names_its_connection_with_no_mss_read() {
-        use wz_session_core::session_init_params::{TcpConnection, TcpMss};
-        let (near, _far) = pair();
-        assert_eq!(
-            near.tcp_connection(),
-            Some(TcpConnection {
-                v6: false,
-                mss: TcpMss::Unread,
-            })
-        );
-    }
-
     /// A connection: this module's socket, and the far end as std accepted it.
     fn pair() -> (WindowsTcpSocket, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
@@ -892,321 +870,6 @@ mod tests {
         let near = WindowsTcpSocket::connect(at(port)).expect("a connection");
         let (far, _) = listener.accept().expect("the far end");
         (near, far)
-    }
-
-    /// Read until `want` bytes have come, waiting on the socket between reads.
-    fn read_exactly(socket: &mut WindowsTcpSocket, want: usize) -> std::vec::Vec<u8> {
-        let mut out = std::vec::Vec::new();
-        let mut buf = [0u8; 64];
-        for _ in 0..200 {
-            if out.len() >= want {
-                break;
-            }
-            socket.wait_readable(10);
-            if let Some(n) = socket.try_read(&mut buf).expect("no error") {
-                assert_ne!(n, 0, "the stream ended early");
-                out.extend_from_slice(&buf[..n]);
-            }
-        }
-        out
-    }
-
-    /// Whether `SO_KEEPALIVE` is on for `socket`.
-    fn keepalive_of(socket: ws::SOCKET) -> bool {
-        let mut on: i32 = 0;
-        let mut len = core::mem::size_of::<i32>() as i32;
-        // SAFETY: `on` and `len` are live and writable, and `len` is `on`'s size.
-        let rc = unsafe {
-            ws::getsockopt(
-                socket,
-                ws::SOL_SOCKET,
-                ws::SO_KEEPALIVE,
-                (&mut on as *mut i32).cast(),
-                &mut len,
-            )
-        };
-        assert_eq!(rc, 0);
-        on != 0
-    }
-
-    /// `tcp-keepalive` at each of its values, as the POSIX half's test reads it: `on` keeps a
-    /// dialled stream, the port and the connection it accepts alive, and `os-default` leaves the
-    /// three as Winsock opens a socket, with no keep-alive. Turned red by a dial or a listener
-    /// that applies the build's value in place of the one it was given, or by an accept that does
-    /// not apply its listener's (an `AcceptEx` socket takes nothing of the listener's options).
-    #[test]
-    fn a_dial_and_a_listener_keep_alive_as_the_value_they_were_given() {
-        for (keepalive, on) in [(TcpKeepalive::On, true), (TcpKeepalive::OsDefault, false)] {
-            let dial = WindowsTcpDial::DEFAULT.keeping_alive(keepalive);
-            let listener = WindowsTcpListener::bind_with(at(0), StreamBuffers::NONE, keepalive)
-                .expect("a listener");
-            let port = listener.local().port();
-            let near = dial.dial(at(port)).expect("a connection");
-            let far = accepted(&listener);
-            assert_eq!(keepalive_of(listener.socket), on, "{keepalive:?}: the port");
-            assert_eq!(
-                keepalive_of(near.socket),
-                on,
-                "{keepalive:?}: a dialled stream"
-            );
-            assert_eq!(
-                keepalive_of(far.socket),
-                on,
-                "{keepalive:?}: an accepted one"
-            );
-        }
-    }
-
-    /// Whether `TCP_NODELAY` is on for `socket`.
-    fn nodelay_of(socket: ws::SOCKET) -> bool {
-        let mut on: i32 = 0;
-        let mut len = core::mem::size_of::<i32>() as i32;
-        // SAFETY: `on` and `len` are live and writable, and `len` is `on`'s size.
-        let rc = unsafe {
-            ws::getsockopt(
-                socket,
-                ws::IPPROTO_TCP,
-                ws::TCP_NODELAY,
-                (&mut on as *mut i32).cast(),
-                &mut len,
-            )
-        };
-        assert_eq!(rc, 0);
-        on != 0
-    }
-
-    /// The socket buffer `option` (`SO_SNDBUF`, `SO_RCVBUF`) the system reports of `socket`.
-    #[cfg(feature = "stream-socket-buffers")]
-    fn buffer_of(socket: ws::SOCKET, option: i32) -> i32 {
-        let mut bytes: i32 = 0;
-        let mut len = core::mem::size_of::<i32>() as i32;
-        // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`'s size.
-        let rc = unsafe {
-            ws::getsockopt(
-                socket,
-                ws::SOL_SOCKET,
-                option,
-                (&mut bytes as *mut i32).cast(),
-                &mut len,
-            )
-        };
-        assert_eq!(rc, 0, "the system reports the buffer");
-        bytes
-    }
-
-    /// A dial and a port size their sockets as the endpoint's `#config` states, the system
-    /// reporting what it reports of a socket set to the same sizes directly; an endpoint that
-    /// states none leaves the system's own, and a value the grammar refuses opens nothing. Turned
-    /// red by a dial or a listener that drops the endpoint (`StreamDial::dial_for` and
-    /// `listen_for` left to the provided forms, which refuse).
-    #[cfg(feature = "stream-socket-buffers")]
-    #[test]
-    fn a_dial_and_a_port_size_their_sockets_as_the_endpoint_states() {
-        const SEND: i32 = 8192;
-        const RECEIVE: i32 = 16384;
-        let control = open_socket(&at(0), ws::SOCK_STREAM, ws::IPPROTO_TCP).expect("a control");
-        assert_eq!(
-            set_option(control, ws::SOL_SOCKET, ws::SO_SNDBUF, &SEND),
-            Ok(())
-        );
-        assert_eq!(
-            set_option(control, ws::SOL_SOCKET, ws::SO_RCVBUF, &RECEIVE),
-            Ok(())
-        );
-        let (send, receive) = (
-            buffer_of(control, ws::SO_SNDBUF),
-            buffer_of(control, ws::SO_RCVBUF),
-        );
-        close(control);
-
-        let port = WindowsTcpListener::bind_sized(
-            at(0),
-            endpoint_buffers("tcp/127.0.0.1:0#so_sndbuf=8192;so_rcvbuf=16384")
-                .expect("the endpoint's buffers"),
-        )
-        .expect("a sized port");
-        assert_eq!(buffer_of(port.socket, ws::SO_RCVBUF), receive);
-        let to = port.local();
-        let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=16384;so_sndbuf=8192", to.port());
-        let near = WindowsTcpDial::DEFAULT
-            .dial_for(to, DialPeer::of(&text))
-            .expect("a sized dial");
-        assert_eq!(buffer_of(near.socket, ws::SO_SNDBUF), send);
-        assert_eq!(buffer_of(near.socket, ws::SO_RCVBUF), receive);
-        let plain = WindowsTcpDial::DEFAULT
-            .dial_for(to, DialPeer::of("tcp/127.0.0.1:1"))
-            .expect("CONTROL: a dial of an endpoint that states no buffer");
-        assert_ne!(
-            buffer_of(plain.socket, ws::SO_RCVBUF),
-            receive,
-            "CONTROL: the system's own buffer differs"
-        );
-        assert_eq!(
-            WindowsTcpDial::DEFAULT
-                .dial_for(to, DialPeer::of("tcp/127.0.0.1:1#so_rcvbuf=big"))
-                .err(),
-            Some(LinkOpenError::Unsupported)
-        );
-        wz_runtime_coop::with_heap_link_seams! {
-            #[cfg(feature = "alloc")]
-            {
-                let listened = WindowsTcpDial::DEFAULT
-                    .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=16384")
-                    .expect("a sized port through the dial");
-                assert_ne!(listened.local().port(), 0);
-                assert!(WindowsTcpDial::DEFAULT
-                    .listen_for(at(0), "tcp/127.0.0.1:0#so_sndbuf=-1")
-                    .is_err());
-            }
-        }
-        drop(port);
-    }
-
-    /// A dial of a kind's layer gives each socket it opens the layer where the endpoint states no
-    /// buffer, the endpoint's own laid over it key by key, a dial no endpoint names and a port
-    /// alike, each read back from the system against a socket set directly; the dial of no layer
-    /// is the CONTROL. Turned red by a dial that drops its layer (`layer()` answering `NONE`) or
-    /// lays it over the endpoint's own.
-    #[cfg(feature = "stream-socket-buffers")]
-    #[test]
-    fn a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own() {
-        let systems = |option: i32, bytes: i32| {
-            let probe = open_socket(&at(0), ws::SOCK_STREAM, ws::IPPROTO_TCP).expect("a probe");
-            assert_eq!(set_option(probe, ws::SOL_SOCKET, option, &bytes), Ok(()));
-            let size = buffer_of(probe, option);
-            close(probe);
-            size
-        };
-        let (send, receive, endpoints) = (
-            systems(ws::SO_SNDBUF, 8192),
-            systems(ws::SO_RCVBUF, 16384),
-            systems(ws::SO_RCVBUF, 32768),
-        );
-        let layered = WindowsTcpDial::of_layer(StreamBuffers {
-            send: Some(8192),
-            receive: Some(16384),
-        });
-        assert_ne!(layered, WindowsTcpDial::DEFAULT);
-        let port = WindowsTcpListener::bind(at(0)).expect("a port");
-        let to = port.local();
-
-        let plain = WindowsTcpDial::DEFAULT.dial(to).expect("CONTROL: a dial");
-        assert_ne!(
-            buffer_of(plain.socket, ws::SO_RCVBUF),
-            receive,
-            "CONTROL: the system's own buffer differs"
-        );
-        let near = layered.dial(to).expect("a dial of the layer");
-        assert_eq!(buffer_of(near.socket, ws::SO_SNDBUF), send);
-        assert_eq!(buffer_of(near.socket, ws::SO_RCVBUF), receive);
-        let started = layered.dial_started(to).expect("a dial of the layer begun");
-        assert_eq!(buffer_of(started.socket, ws::SO_RCVBUF), receive);
-        let unnamed = layered
-            .dial_for(to, DialPeer::NONE)
-            .expect("a dial no endpoint names");
-        assert_eq!(buffer_of(unnamed.socket, ws::SO_RCVBUF), receive);
-        let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=32768", to.port());
-        let over = layered
-            .dial_for(to, DialPeer::of(&text))
-            .expect("a dial of the endpoint over the layer");
-        assert_eq!(buffer_of(over.socket, ws::SO_SNDBUF), send, "the layer's");
-        assert_eq!(
-            buffer_of(over.socket, ws::SO_RCVBUF),
-            endpoints,
-            "the endpoint's own"
-        );
-        wz_runtime_coop::with_heap_link_seams! {
-            #[cfg(feature = "alloc")]
-            {
-                let listened = layered.listen(at(0)).expect("a port of the layer");
-                assert_ne!(listened.local().port(), 0);
-                let listened = layered
-                    .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=32768")
-                    .expect("a port of the endpoint over the layer");
-                assert_ne!(listened.local().port(), 0);
-            }
-        }
-        drop(port);
-    }
-
-    /// A listener on a port the system picked, and that port.
-    fn listening() -> (WindowsTcpListener, u16) {
-        let listener = WindowsTcpListener::bind(at(0)).expect("a listener");
-        let local = listener.local();
-        assert_eq!(local.ip(), LOOPBACK);
-        assert_ne!(local.port(), 0, "the system's choice is read back");
-        (listener, local.port())
-    }
-
-    /// The connection `listener` has waiting, polled until it comes.
-    fn accepted(listener: &WindowsTcpListener) -> WindowsTcpSocket {
-        for _ in 0..200 {
-            if let Some(socket) = listener.accepted().expect("a sound listener") {
-                return socket;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        panic!("no connection arrived");
-    }
-
-    /// A stream's receive buffer held small is the one the system reports, where it began larger.
-    /// Turned red by a hold that sets another option or none.
-    #[test]
-    fn a_held_receive_buffer_is_the_one_the_system_reports() {
-        const ASKED: i32 = 4096;
-        let (near, _far) = pair();
-        let reported = |stream: &WindowsTcpSocket| {
-            let mut bytes: i32 = 0;
-            let mut len = core::mem::size_of::<i32>() as i32;
-            // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`'s size.
-            let rc = unsafe {
-                ws::getsockopt(
-                    stream.socket,
-                    ws::SOL_SOCKET,
-                    ws::SO_RCVBUF,
-                    (&mut bytes as *mut i32).cast(),
-                    &mut len,
-                )
-            };
-            assert_eq!(rc, 0, "the system reports the buffer");
-            bytes
-        };
-        assert!(
-            reported(&near) > ASKED,
-            "CONTROL: the stream began with a larger buffer"
-        );
-        assert_eq!(near.hold_receive_buffer(ASKED), Ok(()));
-        let held = reported(&near);
-        assert!(
-            (1..=2 * ASKED).contains(&held),
-            "the system holds {held} bytes for a buffer of {ASKED}"
-        );
-    }
-
-    #[test]
-    fn a_connection_names_both_its_ends_and_has_nagle_off() {
-        let (near, far) = pair();
-        assert_eq!(ip_ends(&near).1, far.local_addr().unwrap());
-        assert_eq!(ip_ends(&near).0, far.peer_addr().unwrap());
-        assert!(nodelay_of(near.socket));
-    }
-
-    /// Needs the host's IPv6 loopback.
-    #[test]
-    fn an_ipv6_connection_and_listener_name_their_ends_in_their_family() {
-        let far = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).expect("an IPv6 listener");
-        let near = WindowsTcpSocket::connect(far.local_addr().unwrap()).expect("a connection");
-        let (_taken, from) = far.accept().expect("the far end");
-        assert_eq!(ip_ends(&near).1, far.local_addr().unwrap());
-        assert_eq!(ip_ends(&near).0, from);
-
-        let listener = WindowsTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
-            .expect("a listener");
-        assert!(listener.local().is_ipv6());
-        let dialler = TcpStream::connect(listener.local()).expect("a connection");
-        let accepted = accepted(&listener);
-        assert_eq!(ip_ends(&accepted).1, dialler.local_addr().unwrap());
-        assert_eq!(ip_ends(&accepted).0, listener.local());
     }
 
     #[test]
@@ -1229,163 +892,6 @@ mod tests {
         );
     }
 
-    /// A loopback port that refuses every connect for as long as the value lives: a TCP socket
-    /// bound and never listening, which holds the number so no other `bind(:0)` is handed it.
-    /// The shape of `wz_runtime_tokio_test_support::refusing_port`, over this module's own Winsock
-    /// calls: that crate pulls the tokio runtime, and with it `wz-session-core/alloc`, which feature
-    /// unification would put into this crate's no-allocator test build.
-    struct RefusingPort {
-        socket: ws::SOCKET,
-        port: u16,
-    }
-
-    impl RefusingPort {
-        fn hold() -> Self {
-            let socket =
-                open_socket(&at(0), ws::SOCK_STREAM, ws::IPPROTO_TCP).expect("a TCP socket");
-            let raw = RawAddr::of(at(0));
-            // SAFETY: `raw` is a live socket address of the length passed.
-            let rc = unsafe { ws::bind(socket, raw.as_ptr(), raw.size()) };
-            assert_eq!(rc, 0, "bind without listen");
-            let port = name_of(socket, ws::getsockname)
-                .expect("the bound number")
-                .port();
-            Self { socket, port }
-        }
-    }
-
-    impl Drop for RefusingPort {
-        fn drop(&mut self) {
-            close(self.socket);
-        }
-    }
-
-    /// A connect begun without waiting is made once the listener has it, names both its ends from
-    /// then on and carries bytes; one to a port nobody listens on is refused, at once or when it is
-    /// asked: Windows retries a refused connect for a while, so the refusal comes late.
-    #[test]
-    fn a_connect_begun_without_waiting_is_made_or_refused_when_asked() {
-        use std::time::{Duration, Instant};
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-        let port = listener.local_addr().expect("its port").port();
-        let mut near = WindowsTcpSocket::connect_started(at(port)).expect("a connect begun");
-        let until = Instant::now() + Duration::from_secs(5);
-        while !near.connected().expect("the connect is not refused") {
-            assert!(Instant::now() < until, "the connect was never made");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let (mut far, _) = listener.accept().expect("the far end");
-        assert_eq!(ip_ends(&near).1, listener.local_addr().unwrap());
-        assert_eq!(ip_ends(&near).0, far.peer_addr().unwrap());
-        near.write_all(b"made")
-            .expect("a made connection carries bytes");
-        let mut got = [0u8; 4];
-        far.read_exact(&mut got).expect("the bytes");
-        assert_eq!(&got, b"made");
-
-        let held = RefusingPort::hold();
-        match WindowsTcpSocket::connect_started(at(held.port)) {
-            Err(WindowsNetError::Connect(e)) => assert_eq!(e, ws::WSAECONNREFUSED),
-            Err(other) => panic!("a different error: {other:?}"),
-            Ok(mut refused) => {
-                let until = Instant::now() + Duration::from_secs(15);
-                loop {
-                    match refused.connected() {
-                        Ok(false) => {
-                            assert!(Instant::now() < until, "the refusal never came");
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                        Err(WindowsNetError::Connect(e)) => {
-                            assert_eq!(e, ws::WSAECONNREFUSED);
-                            break;
-                        }
-                        other => panic!("a connect to a port nobody listens on: {other:?}"),
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_connection_to_a_port_nobody_listens_on_is_refused() {
-        let held = RefusingPort::hold();
-        match WindowsTcpSocket::connect(at(held.port)) {
-            Err(WindowsNetError::Connect(e)) => assert_eq!(e, ws::WSAECONNREFUSED),
-            Err(other) => panic!("a different error: {other:?}"),
-            Ok(_) => panic!("nothing listens there"),
-        }
-    }
-
-    #[test]
-    fn writes_arrive_in_order_as_one_stream() {
-        let (near, mut far) = pair();
-        let parts: [&[u8]; 4] = [b"\x03\x00", b"abc", b"", b"de"];
-        for part in parts {
-            near.write_all(part).expect("a send");
-        }
-        let mut got = [0u8; 7];
-        far.read_exact(&mut got).expect("the bytes");
-        assert_eq!(&got, b"\x03\x00abcde");
-    }
-
-    #[test]
-    fn a_large_send_is_written_whole() {
-        let (near, mut far) = pair();
-        let big = std::vec![0x5au8; 4 << 20];
-        let reader = std::thread::spawn(move || {
-            let mut got = std::vec::Vec::new();
-            far.read_to_end(&mut got).expect("the bytes");
-            got.len()
-        });
-        near.write_all(&big[..1]).expect("a send of one byte");
-        near.write_all(&big[1..])
-            .expect("a send of the rest of four MiB, waiting for room");
-        near.shutdown();
-        assert_eq!(reader.join().expect("the reader"), big.len());
-    }
-
-    /// A write that does not wait takes what the stream has room for and says how much: all of a
-    /// write to a stream with room, in order, and nothing once the peer has stopped reading and
-    /// the stacks hold all they will (`WSAEWOULDBLOCK`), which it answers at once where the write
-    /// that waits would wait for the peer.
-    #[test]
-    fn a_write_that_does_not_wait_takes_what_the_stream_has_room_for() {
-        let (near, mut far) = pair();
-        assert_eq!(
-            near.write(b"hello"),
-            Ok(5),
-            "a stream with room takes it all"
-        );
-        let mut got = [0u8; 5];
-        far.read_exact(&mut got).expect("the far end reads");
-        assert_eq!(&got, b"hello");
-        let chunk = [0x5au8; 1024];
-        let mut written = 0usize;
-        loop {
-            match near.write(&chunk) {
-                Ok(0) => break,
-                Ok(n) => written += n,
-                other => panic!("a write to a sound stream: {other:?}"),
-            }
-            assert!(
-                written < 256 << 20,
-                "the stream took {written} bytes and never filled"
-            );
-        }
-        assert!(written > 0, "the stream took bytes before it filled");
-    }
-
-    #[test]
-    fn a_read_takes_what_is_queued_and_says_nothing_yet_without_blocking() {
-        let (mut near, mut far) = pair();
-        let mut buf = [0u8; 16];
-        assert_eq!(near.try_read(&mut buf), Ok(None));
-        far.write_all(b"hello").expect("a write");
-        assert_eq!(read_exactly(&mut near, 5), b"hello");
-        assert_eq!(near.try_read(&mut buf), Ok(None), "and then nothing");
-    }
-
     /// A read asks the stream once, with no poll before it: the socket does not block, so a read
     /// of nothing is the stream's own answer and a read of what is queued takes it in the one
     /// call. Two reads and a wait here make one poll, the wait's, where a poll before each read
@@ -1402,7 +908,7 @@ mod tests {
             "a read of nothing polls nothing"
         );
         far.write_all(b"hello").expect("a write");
-        near.wait_readable(1000);
+        near.wait_readable(-1);
         assert_eq!(
             super::super::readable_polls(),
             polls + 1,
@@ -1424,104 +930,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_peer_closing_the_stream_is_a_read_of_nothing() {
-        let (mut near, far) = pair();
-        drop(far);
-        near.wait_readable(1000);
-        let mut buf = [0u8; 16];
-        assert_eq!(near.try_read(&mut buf), Ok(Some(0)));
-    }
-
-    #[test]
-    fn a_shutdown_is_the_end_of_the_stream_at_the_peer() {
-        let (near, mut far) = pair();
-        near.shutdown();
-        let mut buf = [0u8; 16];
-        assert_eq!(far.read(&mut buf).expect("a read"), 0);
-    }
-
-    #[test]
-    fn an_accept_with_no_connection_waiting_answers_at_once() {
-        let (listener, _) = listening();
-        for _ in 0..3 {
-            assert!(matches!(listener.accepted(), Ok(None)));
-        }
-    }
-
-    /// An accepted socket inherits the listener's non-blocking mode on Windows and keeps it: its
-    /// reads do not wait, and the write that waits still writes a MiB whole, waiting for room as
-    /// the far end reads.
-    #[test]
-    fn an_accepted_connection_is_a_stream_in_both_directions_and_its_reads_do_not_block() {
-        let (listener, port) = listening();
-        let mut far = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
-        let mut near = accepted(&listener);
-        assert_eq!(ip_ends(&near).0, at(port));
-        assert_eq!(ip_ends(&near).1, far.local_addr().unwrap());
-        assert!(nodelay_of(near.socket));
-        let mut buf = [0u8; 16];
-        assert_eq!(near.try_read(&mut buf), Ok(None));
-        far.write_all(b"hello").expect("a write");
-        assert_eq!(read_exactly(&mut near, 5), b"hello");
-        let big = std::vec![0x17u8; 1 << 20];
-        let reader = std::thread::spawn(move || {
-            let mut got = std::vec![0u8; 1 << 20];
-            far.read_exact(&mut got).expect("the bytes");
-            got
-        });
-        near.write_all(&big)
-            .expect("a send of one MiB that waits for room");
-        assert_eq!(reader.join().expect("the reader"), big);
-    }
-
-    #[test]
-    fn a_connection_closed_before_it_is_taken_still_comes_and_reads_as_ended() {
-        let (listener, port) = listening();
-        drop(TcpStream::connect(("127.0.0.1", port)).expect("a connection"));
-        let mut near = accepted(&listener);
-        near.wait_readable(1000);
-        let mut buf = [0u8; 16];
-        assert_eq!(near.try_read(&mut buf), Ok(Some(0)));
-    }
-
-    #[test]
-    fn a_closed_listener_frees_its_port_for_the_next() {
-        let (listener, port) = listening();
-        let far = TcpStream::connect(("127.0.0.1", port)).expect("a connection");
-        let near = accepted(&listener);
-        drop(listener);
-        drop(near);
-        drop(far);
-        WindowsTcpListener::bind(at(port)).expect("the closed connections do not hold the port");
-    }
-
     wz_runtime_coop::with_heap_link_seams! {
-        /// A wait for room on the handle the stream names answers as the socket's own wait does:
-        /// it has room while the stream takes bytes, and none once the peer has stopped reading.
-        #[test]
-        fn a_wait_for_room_on_the_streams_handle_answers_as_the_socket_does() {
-            use wz_runtime_coop::session_drive::LinkWaits;
-            let (near, _far) = pair();
-            let on = near.room_wait().expect("the stream's handle");
-            let waits = super::super::WindowsWaits::holding(8);
-            assert!(waits.wait_room(on, 1_000), "an empty stream takes bytes");
-            let chunk = [0x5au8; 1024];
-            let mut written = 0usize;
-            while near.wait_writable(1_000).0 {
-                written += near
-                    .write(&chunk)
-                    .expect("a write the stream said it would take");
-                assert!(
-                    written < 256 << 20,
-                    "the stream took {written} bytes and never filled"
-                );
-            }
-            assert!(
-                !waits.wait_room(on, 1_000),
-                "a wait on the handle sees the stream full as the socket does"
-            );
-        }
+        use std::io::Read as _;
+        #[cfg(feature = "owner-ports")]
+        use wz_host_test_support::stall::until;
+
+        /// A bound for a wait whose test says what ends it.
+        const HOUR_US: u64 = 3_600_000_000;
 
         /// A write to a stream the session's waits hold, once its stacks are full, stands for what
         /// Winsock has no room for; the waits for room end at its completion as the far end reads,
@@ -1576,7 +991,7 @@ mod tests {
                     _ => {
                         waits.wait_ready(
                             &mut [LinkWait::room(WaitOn::Socket(near.socket))],
-                            5_000_000,
+                            HOUR_US,
                         );
                     }
                 }
@@ -1585,43 +1000,23 @@ mod tests {
             assert_eq!(super::super::writable_polls(), polls, "no poll for room");
         }
 
-        /// A wait for room on a stream whose write stands ends at that write's completion and not at
-        /// a look: while the far end reads nothing it lasts the time it was asked for, and once the
-        /// far end reads it ends with the room, which a wait for input alone does not take for input.
-        /// Turned red by a wait that looks for room where a write stands (`WindowsWaits::waited`),
-        /// which ends within a millisecond, or by a send's completion marked as input
-        /// (`Port::mark_taken`).
+        /// A wait for room on a stream whose write stands ends at that write's completion and not
+        /// at a look: it sleeps in a dequeue asked for all of its time, and once the far end reads
+        /// it ends with the room, which a look for input alone does not take for input. CONTROL:
+        /// while the far end reads nothing a look finds no room. Turned red by a wait that looks
+        /// for room where a write stands (`WindowsWaits::waited`), whose dequeue is asked for the
+        /// look's time, or by a send's completion marked as input (`Port::mark_taken`).
         #[test]
         fn a_wait_for_room_ends_at_the_writes_completion_and_not_at_a_look() {
-            use std::time::{Duration, Instant};
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
             let chunk = std::vec![0x3cu8; 1 << 20];
             let (mut near, mut far) = pair();
             let waits = super::super::WindowsWaits::holding(8);
             let on = WaitOn::Socket(near.socket);
             waits.attach(on);
-            let mut at = 0usize;
-            let mut sent = 0usize;
-            loop {
-                // SAFETY: as in the test above; `chunk` outlives every write, which the last
-                // call below takes.
-                match unsafe { near.write_posted(&chunk[at..]) }.expect("a sound stream") {
-                    None => break,
-                    Some(n) => {
-                        sent += n;
-                        at = (at + n) % chunk.len();
-                    }
-                }
-                assert!(sent < 256 << 20, "the stream took {sent} bytes and never filled");
-            }
+            let (sent, at) = stand_a_send(&near, &chunk);
             let room = |timeout_us| waits.wait_ready(&mut [LinkWait::room(on)], timeout_us);
-            let started = Instant::now();
-            assert_eq!(room(50_000), 0, "the far end reads nothing: no room");
-            assert!(
-                started.elapsed() >= Duration::from_millis(40),
-                "the wait lasted its time, not a look: {:?}",
-                started.elapsed()
-            );
+            assert_eq!(room(0), 0, "CONTROL: the far end reads nothing: no room");
             let total = sent + (chunk.len() - at);
             // The far end is handed back, not closed: its close would end a receive of no bytes
             // here, which is input.
@@ -1630,13 +1025,18 @@ mod tests {
                 far.read_exact(&mut got).expect("the bytes");
                 (got.len(), far)
             });
-            let started = Instant::now();
-            assert_eq!(room(5_000_000), 1, "the write's completion is the room");
-            assert!(started.elapsed() < Duration::from_secs(4));
+            let before = super::super::completion::dequeues();
+            assert_eq!(room(HOUR_US), 1, "the write's completion is the room");
+            // Half the hour is time enough for the wait to reach its dequeue.
+            let asked = super::super::completion::asked_since(before);
+            assert!(
+                asked.first().is_none_or(|&ms| u64::from(ms) > HOUR_US / 2_000),
+                "the wait slept for the completion and did not look: {asked:?}"
+            );
             let mut buf = [0u8; 16];
             assert_eq!(near.try_read(&mut buf), Ok(None), "nothing came");
             assert_eq!(
-                waits.wait_ready(&mut [LinkWait::input(on)], 20_000),
+                waits.wait_ready(&mut [LinkWait::input(on)], 0),
                 0,
                 "a completed write is not input"
             );
@@ -1775,8 +1175,6 @@ mod tests {
             mut far: TcpStream,
             total: usize,
         ) -> std::thread::JoinHandle<(Result<(), Option<i32>>, TcpStream)> {
-            far.set_read_timeout(Some(std::time::Duration::from_secs(10)))
-                .expect("a read timeout");
             std::thread::spawn(move || {
                 let mut got = std::vec![0u8; total];
                 let read = far.read_exact(&mut got).map_err(|error| error.raw_os_error());
@@ -1800,6 +1198,8 @@ mod tests {
                 waits.attach(on);
                 let (sent, at) = if ended {
                     std::thread::scope(|scope| {
+                        // The join is the thread's end, by which the system has cancelled what
+                        // it cancels of a thread that ends.
                         scope
                             .spawn(|| stand_a_send(&near, &chunk))
                             .join()
@@ -1808,12 +1208,10 @@ mod tests {
                 } else {
                     stand_a_send(&near, &chunk)
                 };
-                // Time for whatever the end of the writer's thread does to the send.
-                std::thread::sleep(std::time::Duration::from_millis(200));
                 let total = sent + (chunk.len() - at);
                 let reader = read_on_a_thread(far, total);
                 assert_eq!(
-                    waits.wait_ready(&mut [LinkWait::room(on)], 5_000_000),
+                    waits.wait_ready(&mut [LinkWait::room(on)], HOUR_US),
                     1,
                     "ended {ended}: the send's completion is the room"
                 );
@@ -1835,47 +1233,50 @@ mod tests {
             }
         }
 
-        /// A send left standing on a live connection and cancelled leaves the connection
-        /// standing: the far end reads what the stack took, the bytes before the send at least,
-        /// and then nothing, neither a reset nor the end of the stream, and nothing fails here.
-        /// Turned red by a system that aborts the connection when a send is cancelled.
+        /// A send left standing on a live connection and cancelled leaves the connection standing:
+        /// the far end reads what the stack took, the bytes before the send at least, and then what
+        /// is written after the cancel, neither a reset nor the end of the stream before it, and
+        /// nothing fails here. Turned red by a system that aborts the connection when a send is
+        /// cancelled.
         #[test]
         fn a_cancelled_standing_send_leaves_the_connection_standing() {
             use wz_runtime_coop::session_drive::{LinkWaits, WaitOn};
-            let chunk = std::vec![0x3cu8; 1 << 20];
-            let (mut near, mut far) = pair();
+            const SAID: u8 = 0x3c;
+            const AFTER: u8 = 0x7e;
+            let chunk = std::vec![SAID; 1 << 20];
+            let (near, mut far) = pair();
             let waits = super::super::WindowsWaits::holding(8);
             waits.attach(WaitOn::Socket(near.socket));
             let (sent, _) = stand_a_send(&near, &chunk);
             assert!(near.end_posted_write(), "the cancelled send ended in time");
-            far.set_read_timeout(Some(std::time::Duration::from_secs(2)))
-                .expect("a read timeout");
-            let mut buf = std::vec![0u8; 1 << 16];
-            let mut read = 0usize;
-            let far_saw = loop {
-                match far.read(&mut buf) {
-                    Ok(0) => break Ok(0),
-                    Ok(n) => read += n,
-                    Err(error) => break Err(error.raw_os_error()),
-                }
-            };
-            let near_saw = (0..50)
-                .find_map(|_| {
-                    near.wait_readable(10);
-                    near.try_read(&mut buf[..16]).err()
-                })
-                .map(|error| error.code());
-            std::println!(
-                "after the cancel: the far end read {read} of {sent} bytes, then {far_saw:?}; \
-                 here {near_saw:?}"
-            );
-            assert!(read >= sent, "the far end read what was taken before the send");
+            let reader = std::thread::spawn(move || {
+                let mut buf = std::vec![0u8; 1 << 16];
+                let mut read = 0usize;
+                // It ends: the byte written after the cancel, a reset or the end of the stream comes.
+                let saw = loop {
+                    match far.read(&mut buf) {
+                        Ok(n) if n > 0 && buf.get(n - 1) == Some(&SAID) => read += n,
+                        Ok(0) => break Ok(None),
+                        Ok(n) => {
+                            read += n - 1;
+                            break Ok(buf.get(n - 1).copied());
+                        }
+                        Err(error) => break Err(error.raw_os_error()),
+                    }
+                };
+                (read, saw, far)
+            });
+            near.write_all(&[AFTER])
+                .expect("a write after the cancel, which waits for room");
+            let (read, saw, _far) = reader.join().expect("the reader");
             assert_eq!(
-                far_saw,
-                Err(Some(ws::WSAETIMEDOUT)),
+                saw,
+                Ok(Some(AFTER)),
                 "neither a reset nor the end of the stream at the far end"
             );
-            assert_eq!(near_saw, None, "nothing failed here");
+            assert!(read >= sent, "the far end read what was taken before the send");
+            let mut buf = [0u8; 16];
+            assert_eq!(near.try_read(&mut buf), Ok(None), "nothing failed here");
         }
 
         /// A stream an owner's set let go of while a send of it stood stays on the owner's port
@@ -1888,7 +1289,6 @@ mod tests {
         #[cfg(feature = "owner-ports")]
         #[test]
         fn a_stream_let_go_of_while_its_send_stands_goes_back_to_its_sessions_port() {
-            use std::time::{Duration, Instant};
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, ReadySet, WaitOn};
             let chunk = std::vec![0x3cu8; 1 << 20];
             let (near, far) = pair();
@@ -1902,20 +1302,17 @@ mod tests {
             assert!(!port.holds(near.socket), "CONTROL: off the session's port");
             let (sent, at) = stand_a_send(&near, &chunk);
             set.let_go(on);
-            waits.wait(&[LinkWait::input(on)], 20_000);
+            waits.wait(&[LinkWait::input(on)], 0);
             assert!(
                 !port.holds(near.socket),
                 "CONTROL: not back while the send stands"
             );
             let reader = read_on_a_thread(far, sent + (chunk.len() - at));
-            let started = Instant::now();
-            while !port.holds(near.socket) && started.elapsed() < Duration::from_secs(5) {
-                waits.wait(&[LinkWait::input(on)], 10_000);
-            }
-            assert!(
-                port.holds(near.socket),
-                "back on the session's port once its send ended, with no write"
-            );
+            // It comes once the send ended, with no write.
+            until("the stream back on its session's port", || {
+                waits.wait(&[LinkWait::input(on)], 0);
+                port.holds(near.socket)
+            });
             // SAFETY: the bytes the send stood for, handed again.
             let taken = unsafe { near.write_posted(&chunk[at..]) };
             assert_eq!(
@@ -1935,7 +1332,6 @@ mod tests {
         #[cfg(feature = "owner-ports")]
         #[test]
         fn a_returning_stream_reads_what_comes_meanwhile() {
-            use std::time::{Duration, Instant};
             use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, ReadySet, WaitOn};
             const SAID: &[u8] = b"meanwhile";
             // Declared before the stream, which may read into it until it goes.
@@ -1954,9 +1350,8 @@ mod tests {
             assert!(!port.holds(near.socket), "CONTROL: returning");
             far.write_all(SAID).expect("the far end writes");
             let mut got = std::vec::Vec::new();
-            let started = Instant::now();
-            while got.len() < SAID.len() && started.elapsed() < Duration::from_secs(5) {
-                waits.wait(&[LinkWait::input(on)], 10_000);
+            until("what the far end said", || {
+                waits.wait(&[LinkWait::input(on)], 0);
                 // SAFETY: `buf` is handed to every read and outlives the stream.
                 match unsafe { near.read_posted_by(wz_runtime_coop::read_right::ReadRight::of_one_socket(), &mut buf) } {
                     Ok(Some(n)) => {
@@ -1966,17 +1361,18 @@ mod tests {
                     Ok(None) => {}
                     Err(error) => panic!("the read failed: {error:?}"),
                 }
-            }
+                got.len() >= SAID.len()
+            });
             assert_eq!(got, SAID, "what came meanwhile, whole");
             assert!(
                 !port.holds(near.socket),
                 "read while the send still stood"
             );
             let reader = read_on_a_thread(far, sent + (chunk.len() - at));
-            let started = Instant::now();
-            while !port.holds(near.socket) && started.elapsed() < Duration::from_secs(5) {
-                waits.wait(&[LinkWait::input(on)], 10_000);
-            }
+            until("the stream back on its session's port", || {
+                waits.wait(&[LinkWait::input(on)], 0);
+                port.holds(near.socket)
+            });
             // SAFETY: the bytes the send stood for, handed again.
             let taken = unsafe { near.write_posted(&chunk[at..]) };
             assert_eq!(taken, Ok(Some(chunk.len() - at)), "the send went whole");

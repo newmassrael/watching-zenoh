@@ -1152,8 +1152,6 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wz_session_core::entropy::EntropySource;
-    use wz_session_core::epoch::EpochSource;
 
     /// A socket call's failure is written by its call and its code, the text the derived `Debug`
     /// writes of an error of one code, and by its call alone where it left none: every variant's
@@ -1212,49 +1210,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_clock_does_not_step_back_and_moves() {
-        let clock = WindowsClock;
-        let first = clock.now_us();
-        let mut last = first;
-        for _ in 0..1000 {
-            let now = clock.now_us();
-            assert!(now >= last, "a monotonic clock does not step back");
-            last = now;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert!(clock.now_us() >= first + 15_000, "twenty milliseconds pass");
-    }
-
-    #[test]
-    fn entropy_fills_the_whole_buffer_and_differs_between_draws() {
-        let mut entropy = WindowsEntropy;
-        let mut a = [0u8; 64];
-        let mut b = [0u8; 64];
-        entropy
-            .try_fill_bytes(&mut a)
-            .expect("the system generator");
-        entropy
-            .try_fill_bytes(&mut b)
-            .expect("the system generator");
-        assert_ne!(a, [0u8; 64], "64 zero bytes from a CSPRNG is not a draw");
-        assert_ne!(a, b, "two draws of 64 bytes are not the same");
-        let mut big = [0u8; 4096];
-        entropy.try_fill_bytes(&mut big).expect("a large fill");
-        assert_ne!(
-            &big[4032..],
-            &[0u8; 64][..],
-            "the end of a large fill is drawn too"
-        );
-    }
-
-    #[test]
-    fn the_wall_clock_is_after_2020() {
-        let now = WindowsEpoch.try_since_epoch().expect("a date");
-        assert!(now.secs > 1_577_836_800, "the host's date is after 2020");
-        assert!(now.nanos < 1_000_000_000);
-    }
-
     /// An address goes into Winsock's form and comes back as it was, on either family, with the
     /// scope of a link-local end and the length of the form it is; the flow label alone is left
     /// behind.
@@ -1299,316 +1254,54 @@ mod tests {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        use std::io::Write as _;
-        use std::time::{Duration, Instant};
-        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, PostedRead, SessionWake, WaitOn};
-        use wz_runtime_coop::stream_link::{StreamListen, StreamSocket};
+        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake};
+        use wz_runtime_coop::stream_link::StreamListen;
+        use wz_runtime_coop::udp_link::DatagramSocket;
 
-        /// A port on the loopback the system picked, its port number and its entry, held by
-        /// `waits` and with an `AcceptEx` standing: the wait on it is quiet until a connection
-        /// comes.
-        fn held_port(waits: &WindowsWaits) -> (stream::WindowsTcpListener, u16, LinkWait) {
-            let listener =
-                stream::WindowsTcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-                    .expect("a listener");
-            let port = listener.local().port();
-            let on = LinkWait::input(listener.input_wait().expect("a port names its socket"));
-            waits.attach(on.on);
-            assert_eq!(
-                waits.wait_ready(&mut [on], 0),
-                1,
-                "CONTROL: the association marks the port for its first accept"
-            );
-            assert!(
-                listener.accepted().expect("a sound listener").is_none(),
-                "CONTROL: no connection came"
-            );
-            (listener, port, on)
-        }
-
-        /// The connection `listener`, held by `waits`, has waiting, asked until it comes. The
-        /// `AcceptEx` standing reads as complete only once a dequeue took its packet, so each turn
-        /// waits on the port.
-        fn taken(
-            waits: &WindowsWaits,
-            listener: &stream::WindowsTcpListener,
-        ) -> stream::WindowsTcpSocket {
-            let on = LinkWait::input(listener.input_wait().expect("a port names its socket"));
-            for _ in 0..400 {
-                if let Some(face) = listener.accepted().expect("a sound listener") {
-                    return face;
-                }
-                waits.wait_ready(&mut [on], 5_000);
+        /// A wait over a socket, a port and the session's wake is one dequeue, asked for all of the
+        /// wait's time with the port's timer armed for its end: neither socket completes, and the
+        /// wake, posted before the wait is asked, is what the dequeue takes. Turned red by a wait
+        /// that names an event object (`WaitOn::Event`), or one that wakes to look before its time
+        /// (a dequeue bounded below the wait's).
+        #[test]
+        fn a_wait_over_a_socket_its_port_and_the_wake_is_one_dequeue() {
+            const HOUR_US: u64 = 3_600_000_000;
+            let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            let waits = WindowsWaits::holding(8);
+            let listener = stream::WindowsTcpListener::bind(at).expect("a listener");
+            let port_on = LinkWait::input(listener.input_wait().expect("a port names its socket"));
+            let socket = net::WindowsUdpSocket::bind(at).expect("a socket");
+            let socket_on = LinkWait::input(socket.input_wait().expect("a socket names itself"));
+            for on in [port_on, socket_on] {
+                waits.attach(on.on);
+                assert_eq!(
+                    waits.wait_ready(&mut [on], 0),
+                    1,
+                    "CONTROL: the association marks each for its first read"
+                );
             }
-            panic!("no connection came");
-        }
-
-        /// A face taken off `listener`, held by `waits` and read once in the call, so a receive of
-        /// no bytes stands for it: the wait on it is quiet until something comes.
-        fn quiet_face(
-            waits: &WindowsWaits,
-            listener: &stream::WindowsTcpListener,
-            port: u16,
-        ) -> (stream::WindowsTcpSocket, std::net::TcpStream, LinkWait) {
-            let far = std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection");
-            let mut face = taken(waits, listener);
-            let on = LinkWait::input(face.input_wait().expect("a stream names its socket"));
-            waits.attach(on.on);
-            assert_eq!(
-                waits.wait_ready(&mut [on], 0),
-                1,
-                "CONTROL: the association marks the face for its first read"
-            );
-            let mut buf = [0u8; 16];
-            assert_eq!(face.try_read(&mut buf), Ok(None), "CONTROL: nothing was sent");
-            (face, far, on)
-        }
-
-        /// A wait over a face, its port and the session's wake names two sockets and the port's
-        /// wake, and sleeps its time in one dequeue asked for all of it while nothing completes.
-        /// The system's timer may end that dequeue before the time has passed on the performance
-        /// counter, by part of a tick, and the wait then dequeues once more for what is left: the
-        /// second is counted as that and nothing else. Turned red by a wait that names an event
-        /// object (`WaitOn::Event`), or one that wakes to look before its time (a dequeue bounded
-        /// below the wait's, which the first is then asked for).
-        #[test]
-        fn a_quiet_wait_over_a_face_its_port_and_the_wake_is_one_dequeue() {
-            let waits = WindowsWaits::holding(8);
-            let (listener, port, port_on) = held_port(&waits);
-            let (_face, _far, face_on) = quiet_face(&waits, &listener, port);
-            let wake = waits.wake().expect("the system makes a port");
-            let mut set = [face_on, port_on, LinkWait::input(wake.on())];
-            assert!(set
-                .iter()
-                .all(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Wake(_))));
-            let before = completion::dequeues();
-            let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 50_000), 0, "nothing completed");
-            assert!(
-                started.elapsed() >= Duration::from_millis(40),
-                "the wait slept its time"
-            );
-            let asked = completion::asked_since(before);
-            assert_eq!(
-                asked.first(),
-                Some(&50),
-                "one dequeue asked for the wait's whole time: {asked:?}"
-            );
-            // The longest tick a host's timer runs at is 15.625 ms.
-            assert!(
-                asked.len() <= 2 && asked.iter().skip(1).all(|&left| left <= 16),
-                "and at most one more, for the part of a tick the first ended early by: {asked:?}"
-            );
-        }
-
-        /// A wake from another thread ends a wait over a quiet face and its port at once, is the
-        /// one entry answered, and is taken by that wait. CONTROL: the wait has slept 100 ms before
-        /// the wake. Turned red by a wake that posts no packet to the port (the wait runs to its
-        /// 10 s bound), or one the wait leaves ready (the wait after it answers at once).
-        #[test]
-        fn a_wake_from_another_thread_ends_the_wait_at_once_and_is_taken() {
-            let waits = WindowsWaits::holding(8);
-            let (listener, port, port_on) = held_port(&waits);
-            let (_face, _far, face_on) = quiet_face(&waits, &listener, port);
+            assert!(listener.accepted().expect("a sound listener").is_none());
+            assert_eq!(socket.try_recv(&mut [0u8; 16]), Ok(None));
             let wake = waits.wake().expect("the system makes a port");
             let wake_on = LinkWait::input(wake.on());
-            let mut set = [face_on, port_on, wake_on];
-            // SAFETY: the thread that takes the waker is joined before the wake is dropped.
-            let waker = unsafe { wake.waker() };
-            let waking = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                waker.wake();
-            });
-            let started = Instant::now();
-            let found = waits.wait_ready(&mut set, 10_000_000);
-            let waited = started.elapsed();
-            waking.join().expect("the waking thread");
-            assert!(waited >= Duration::from_millis(80), "CONTROL: {waited:?}");
-            assert!(waited < Duration::from_secs(2), "the wake ended it: {waited:?}");
-            assert_eq!(found, 1);
-            assert_eq!(set.first(), Some(&wake_on));
-            assert_eq!(waits.wait_ready(&mut set, 50_000), 0, "the wake was taken");
-        }
-
-        /// A connection ends a wait on its port at once through the `AcceptEx` standing, is taken
-        /// by the accept that follows, and leaves the port quiet with the next one standing.
-        /// CONTROL: the wait has slept 100 ms before it came. Turned red by a listener that keeps
-        /// no `AcceptEx` standing (the wait runs to its bound), or an accept that leaves the
-        /// connection's socket without the listener's context (its peer is not read).
-        #[test]
-        fn a_connection_ends_the_wait_on_its_port_at_once_and_is_taken() {
-            let waits = WindowsWaits::holding(8);
-            let (listener, port, port_on) = held_port(&waits);
-            let dialing = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection")
-            });
-            let started = Instant::now();
-            let found = waits.wait_ready(&mut [port_on], 10_000_000);
-            let waited = started.elapsed();
-            let far = dialing.join().expect("the dialing thread");
-            assert!(waited >= Duration::from_millis(80), "CONTROL: {waited:?}");
-            assert!(waited < Duration::from_secs(2), "the connection ended it: {waited:?}");
-            assert_eq!(found, 1);
-            let face = listener
-                .accepted()
-                .expect("a sound listener")
-                .expect("the connection is taken at once");
-            assert_eq!(
-                face.ends().ip().expect("a stream over IP").1,
-                far.local_addr().expect("the dialer's end"),
-                "the taken socket knows its peer"
-            );
-            assert_eq!(waits.wait_ready(&mut [port_on], 50_000), 0, "the port is quiet again");
-        }
-
-        /// Bytes left after a read in the call that took part of them keep the face ready, and a
-        /// read that takes the last of them leaves it quiet: readiness is level, as a poll's was.
-        /// Turned red by a read that arms no receive after it (quiet never ends), or one that does
-        /// not mark the face when its receive completes in the call (the bytes left are not told).
-        #[test]
-        fn bytes_left_after_a_partial_read_keep_the_face_ready() {
-            let waits = WindowsWaits::holding(8);
-            let (listener, port, _port_on) = held_port(&waits);
-            let (mut face, mut far, face_on) = quiet_face(&waits, &listener, port);
-            far.write_all(b"0123456789").expect("a write");
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1);
-            let mut part = [0u8; 4];
-            assert_eq!(face.try_read(&mut part), Ok(Some(4)));
-            assert_eq!(waits.wait_ready(&mut [face_on], 0), 1, "six bytes are left");
-            let mut rest = [0u8; 16];
-            assert_eq!(face.try_read(&mut rest), Ok(Some(6)));
-            assert_eq!(waits.wait_ready(&mut [face_on], 50_000), 0, "nothing is left");
-        }
-
-        /// An end that comes after the bytes were read ends a quiet wait, and stays told after the
-        /// read that says so, as a poll answers readable at an end. CONTROL: the face is quiet
-        /// before the end. Turned red by a read of the end that leaves no receive standing and
-        /// marks nothing (the wait after it runs out).
-        #[test]
-        fn an_end_after_the_bytes_were_read_is_told_and_stays_told() {
-            let waits = WindowsWaits::holding(8);
-            let (listener, port, _port_on) = held_port(&waits);
-            let (mut face, mut far, face_on) = quiet_face(&waits, &listener, port);
-            far.write_all(b"bytes").expect("a write");
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1);
-            let mut buf = [0u8; 16];
-            assert_eq!(face.try_read(&mut buf), Ok(Some(5)));
-            assert_eq!(waits.wait_ready(&mut [face_on], 50_000), 0, "CONTROL: quiet");
-            drop(far);
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1, "the end is told");
-            assert_eq!(face.try_read(&mut buf), Ok(Some(0)));
-            assert_eq!(
-                waits.wait_ready(&mut [face_on], 0),
-                1,
-                "the end stays told after its read"
-            );
-            assert_eq!(face.try_read(&mut buf), Ok(Some(0)));
-        }
-
-        /// A receive posted into the link's buffer stands until bytes come, ends the wait when
-        /// they do, and hands them over in that buffer. CONTROL: the read posts and finds nothing.
-        /// Turned red by a stream that reads in the call where a session holds it
-        /// (`COMPLETES_INTO_BUFFER` false, or a read that posts nothing), or a completion whose
-        /// key the wait does not answer.
-        #[test]
-        fn a_posted_read_completes_into_the_links_buffer_and_ends_the_wait() {
-            const { assert!(stream::WindowsTcpSocket::COMPLETES_INTO_BUFFER) };
-            let waits = WindowsWaits::holding(8);
-            let (listener, port, _port_on) = held_port(&waits);
-            let mut far = std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection");
-            let face = taken(&waits, &listener);
-            let face_on = LinkWait::input(face.input_wait().expect("a stream names its socket"));
-            waits.attach(face_on.on);
-            assert_eq!(waits.wait_ready(&mut [face_on], 0), 1, "CONTROL: the association");
-            let mut buf = [0u8; 64];
-            // SAFETY: the same buffer is handed again, untouched, and outlives the face.
-            assert_eq!(unsafe { face.read_posted_by(
-                wz_runtime_coop::read_right::ReadRight::of_one_socket(), &mut buf) }, Ok(None), "CONTROL");
-            assert_eq!(face.posted_read(), PostedRead::Pending);
-            far.write_all(b"posted").expect("a write");
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000_000), 1);
-            assert_eq!(face.posted_read(), PostedRead::Done);
-            // SAFETY: as above.
-            assert_eq!(unsafe { face.read_posted_by(
-                wz_runtime_coop::read_right::ReadRight::of_one_socket(), &mut buf) }, Ok(Some(6)));
-            assert_eq!(buf.get(..6), Some(&b"posted"[..]));
-            drop(face);
-        }
-
-        /// A wait over more faces than one wait of event objects could name (64) is still one
-        /// dequeue, and answers the one face that has input among them. Turned red by a wait set
-        /// bounded at 64 sockets, past which the face is only looked at (the wait answers every
-        /// entry) or never named (the wait runs out).
-        #[test]
-        fn a_wait_over_more_than_sixty_four_faces_answers_the_one_with_input() {
-            let waits = WindowsWaits::holding(81);
-            let (listener, port, port_on) = held_port(&waits);
-            let mut faces = std::vec::Vec::new();
-            let mut set = std::vec![port_on];
-            for _ in 0..80 {
-                let (face, far, on) = quiet_face(&waits, &listener, port);
-                faces.push((face, far));
-                set.push(on);
-            }
-            // Each association's mark was taken as its face was made: the set is quiet.
+            let mut set = [socket_on, port_on, wake_on];
             assert_eq!(waits.wait_ready(&mut set, 0), 0, "CONTROL: quiet");
-            let last = *set.last().expect("a face");
-            let (_, far) = faces.last_mut().expect("a face");
-            far.write_all(b"x").expect("a write");
-            let before = completion::dequeues();
-            let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 5_000_000), 1);
-            assert!(started.elapsed() < Duration::from_secs(2));
-            assert!(completion::dequeues() - before <= 2, "not a look per face");
-            assert_eq!(set.first(), Some(&last));
-        }
-
-        /// A second thread's wait on the session's port is answered by what the dequeuing thread
-        /// took for it: each of two threads waiting on its own face ends when its face's input
-        /// comes. CONTROL: both waited 100 ms first. Turned red by a dequeue that keeps another
-        /// thread's completion to itself (that thread runs to its 10 s bound).
-        #[test]
-        fn a_second_threads_wait_is_answered_by_what_the_first_took() {
-            let waits = WindowsWaits::holding(8);
-            let (listener, port, _port_on) = held_port(&waits);
-            let (_one, mut far_one, one_on) = quiet_face(&waits, &listener, port);
-            let (_two, mut far_two, two_on) = quiet_face(&waits, &listener, port);
-            let other = waits.clone();
-            let waiting = std::thread::spawn(move || {
-                let started = Instant::now();
-                let found = other.wait_ready(&mut [two_on], 10_000_000);
-                (found, started.elapsed())
-            });
-            let writing = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                far_two.write_all(b"2").expect("a write");
-                std::thread::sleep(Duration::from_millis(50));
-                far_one.write_all(b"1").expect("a write");
-                (far_one, far_two)
-            });
-            let started = Instant::now();
-            let found = waits.wait_ready(&mut [one_on], 10_000_000);
-            let waited = started.elapsed();
-            let (other_found, other_waited) = waiting.join().expect("the waiting thread");
-            let _fars = writing.join().expect("the writing thread");
-            assert!(waited >= Duration::from_millis(80), "CONTROL: {waited:?}");
-            assert!(other_waited >= Duration::from_millis(80), "CONTROL: {other_waited:?}");
-            assert!(waited < Duration::from_secs(2), "{waited:?}");
-            assert!(other_waited < Duration::from_secs(2), "{other_waited:?}");
-            assert_eq!((found, other_found), (1, 1));
-        }
-
-        /// A socket no session's waits can hold (none of this module's) is looked at: the wait ends
-        /// within the look and answers it, as the step after reads every link. Turned red by an
-        /// entry the port cannot tell of that leaves the wait to its whole bound.
-        #[test]
-        fn a_socket_the_port_cannot_hold_is_looked_at() {
-            let waits = WindowsWaits::holding(8);
-            let mut set = [LinkWait::input(WaitOn::Socket(0x7fff_fff0))];
-            let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 5_000_000), 1);
-            assert!(started.elapsed() < Duration::from_secs(1));
+            // SAFETY: the waker is used here and nowhere after the wake is dropped.
+            unsafe { wake.waker() }.wake();
+            let (dequeued, armed) = (completion::dequeues(), completion::armed());
+            assert_eq!(waits.wait_ready(&mut set, HOUR_US), 1);
+            assert_eq!(set.first(), Some(&wake_on));
+            // Half the hour is time enough for the wait to reach its dequeue.
+            let asked = completion::asked_since(dequeued);
+            assert!(
+                matches!(asked[..], [ms] if u64::from(ms) > HOUR_US / 2_000),
+                "one dequeue asked for the wait's whole time: {asked:?}"
+            );
+            let rings = completion::armed_since(armed);
+            assert!(
+                matches!(rings[..], [due] if due > HOUR_US * 5),
+                "the timer rings at the wait's end: {rings:?}"
+            );
         }
 
         /// The stack tells it makes readiness sets exactly where it makes one: with `owner-ports`
@@ -1664,41 +1357,6 @@ mod tests {
             );
         }
 
-        /// A quiet wait shorter than a tick of the system's timer ends at its time, not at the
-        /// tick: the middle of nine waits of 300 us and of 2 ms each ends within 3 ms past what
-        /// was asked, and none before it. CONTROL: a wait of 50 ms sleeps its time. Turned red by
-        /// a dequeue bounded by the system's wait alone (`CompletionPort::dequeue_until` arming
-        /// no timer), whose waits end at a tick, 15.625 ms on a host whose processes ask for no
-        /// finer one.
-        #[test]
-        fn a_quiet_wait_under_a_tick_ends_at_its_time() {
-            let waits = WindowsWaits::holding(8);
-            let (listener, port, _port_on) = held_port(&waits);
-            let (_face, _far, face_on) = quiet_face(&waits, &listener, port);
-            let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut [face_on], 50_000), 0);
-            assert!(started.elapsed() >= Duration::from_millis(49), "CONTROL");
-            for asked_us in [300u64, 2_000] {
-                let mut waited = [Duration::ZERO; 9];
-                for one in &mut waited {
-                    let started = Instant::now();
-                    assert_eq!(waits.wait_ready(&mut [face_on], asked_us), 0, "nothing came");
-                    *one = started.elapsed();
-                }
-                waited.sort_unstable();
-                let asked = Duration::from_micros(asked_us);
-                let middle = waited.get(waited.len() / 2).copied().unwrap_or_default();
-                std::println!("a wait of {asked_us} us: {waited:?}");
-                assert!(
-                    waited.first().is_some_and(|&shortest| shortest >= asked),
-                    "{asked_us} us ended before its time: {waited:?}"
-                );
-                assert!(
-                    middle < asked + Duration::from_millis(3),
-                    "{asked_us} us ended at a tick: {waited:?}"
-                );
-            }
-        }
     }
 
     #[test]

@@ -72,8 +72,8 @@
 use std::io;
 use std::net::SocketAddr;
 
-use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::time::{timeout, Duration};
 
 use zenoh::internal::runtime::ZRuntime;
@@ -85,6 +85,8 @@ mod http;
 mod json;
 #[cfg(feature = "rest-sse-subscribe")]
 mod sse;
+#[cfg(test)]
+mod tests;
 
 /// Default GET query timeout (ms). A `GET` whose queryable never answers is
 /// bounded to this so the HTTP connection cannot hang forever; the HTTP-side
@@ -139,10 +141,8 @@ pub async fn serve_on(listener: TcpListener, session: Session) -> io::Result<()>
 
 /// Handle one accepted connection: read+parse one request under a timeout,
 /// dispatch it, write one response, close (no keep-alive — `Connection: close`).
-async fn handle_connection(session: Session, mut stream: TcpStream) {
-    let (mut rd, mut wr) = stream.split();
-
-    let outcome = match timeout(READ_TIMEOUT, http::read_request(&mut rd)).await {
+async fn handle_connection(session: Session, mut stream: impl AsyncRead + AsyncWrite + Unpin) {
+    let outcome = match timeout(READ_TIMEOUT, http::read_request(&mut stream)).await {
         // Timed out waiting for a complete request head/body.
         Err(_) => bridge::Outcome::Response(http::Response::text(
             408,
@@ -163,8 +163,8 @@ async fn handle_connection(session: Session, mut stream: TcpStream) {
         bridge::Outcome::Response(response) => {
             let bytes = response.encode();
             let _ = timeout(WRITE_TIMEOUT, async {
-                let _ = wr.write_all(&bytes).await;
-                let _ = wr.flush().await;
+                let _ = stream.write_all(&bytes).await;
+                let _ = stream.flush().await;
             })
             .await;
         }
@@ -172,7 +172,7 @@ async fn handle_connection(session: Session, mut stream: TcpStream) {
         // stream its samples until the client disconnects (then undeclare).
         #[cfg(feature = "rest-sse-subscribe")]
         bridge::Outcome::Sse(keyexpr) => {
-            sse::stream(&session, keyexpr, &mut wr).await;
+            sse::stream(&session, keyexpr, &mut stream).await;
         }
     }
 }
