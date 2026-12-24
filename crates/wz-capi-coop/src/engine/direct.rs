@@ -9456,8 +9456,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// truth, and the step made then looks at all. Nothing is left where a row it turned was looked
     /// at, names another entry, or is owed something, nor where the session's own turn was made or
     /// input was sorted to another row.
+    // Out of line: a read that was told no marks, of a program that waits or of the read task,
+    // carries neither its frame nor its code.
     #[cfg(any(feature = "listen", feature = "group"))]
-    #[inline(always)]
+    #[inline(never)]
     fn turn_marked(
         &self,
         own: &mut ReaderOwn,
@@ -11416,9 +11418,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             *now_us = self.due.now_us();
         }
         // What the wait found is marked where its readers read it: nothing after the wait reads
-        // the rows, and no take of the session tells it.
+        // the rows, and no take of the session tells it. A read that ends here has no reader of it.
         #[cfg(any(feature = "listen", feature = "group"))]
-        let brings = self.mark_found(own, found, ready);
+        let looks = quiet.is_some() && waits;
+        #[cfg(feature = "group")]
+        let ends = !self.joins_groups;
+        #[cfg(all(feature = "listen", not(feature = "group")))]
+        let ends = true;
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let brings = !(looks && ends && found == 0) && self.mark_found(own, found, ready);
         #[cfg(not(any(feature = "listen", feature = "group")))]
         self.mark_dials_answered(&own.room, found);
         // Whether the wait found nothing, with nothing owed and nothing due by its end as it was
@@ -11428,7 +11436,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // were read by that clock as the look was gathered, and what a ring leaves stands in the
         // words the next gather reads. Only a wait that took time has them read again.
         #[cfg(any(feature = "listen", feature = "group"))]
-        let idle = quiet.is_some() && waits && (found == 0 || !waited && !brings);
+        let idle = looks && (found == 0 || !waited && !brings);
         // Nothing to read, to write or to look at: the read ends where it waited, with no row
         // reached and nothing of the session held, as zenoh-pico's read returns at its socket's
         // timeout. The read task reads again.
@@ -11438,10 +11446,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if task {
                 self.takes.bound_ends.fetch_add(1, Ordering::Relaxed);
             }
-            #[cfg(feature = "group")]
-            let ends = !self.joins_groups;
-            #[cfg(not(feature = "group"))]
-            let ends = true;
             if ends {
                 #[cfg(test)]
                 self.takes.passes_ended.fetch_add(1, Ordering::Release);
