@@ -1,0 +1,9 @@
+[[inventory_add]]
+id = "debt-pico-config-keys-accepted-and-not-heard"
+status = "active"
+reason = '''OPEN (filed 2026-12-24): wz-capi-pico accepts two configuration keys that nothing reads. scouting/multicast/enabled (key 0x45, MULTICAST_SCOUTING_KEY) and timestamping/enabled (key 0x4A, ADD_TIMESTAMP_KEY) are stored by the insert and by a document's member table (crates/wz-capi-pico/src/config_members.rs), and no open reads either, so a program that turns multicast scouting off, or sample time stamps on, is answered success and gets the session it would have had without the key. zenoh-pico does the same (vendor/zenoh-pico/src/net/config.c only writes the scouting default), so this is no gap of the preset; it is a setting that is accepted and not heard. Paid when each key the configuration surface accepts is read by the open or refused at the insert by its name, held by a test that lists every accepted key and fails on one that is neither.'''
+
+[[inventory_add]]
+id = "debt-coop-row-keeps-copies-of-its-link"
+status = "active"
+reason = '''OPEN (filed 2026-12-24): a row of the cooperative engine keeps, beside its link, copies and second handles of what the link or the row already holds: RowLink (crates/wz-runtime-coop/src/transport/state.rs), a place kept beside the body it points at; LinkCells and RowSend (crates/wz-capi-coop/src/engine/direct.rs), what a link's parts and its send place keep apart from the link's record; and the written ends (WRITTEN_ENDS and LinkTexts, crates/wz-session-core/src/face.rs), the locators of a row's two ends copied out for each reader. Branch stay-in-take-1220 (a972044412d) removed them and did not land; its commits stay readable for reference and were not checked against main. The table of S2 holds the names. Paid when a row's fact has one holder and the four types are gone, with no larger image.'''

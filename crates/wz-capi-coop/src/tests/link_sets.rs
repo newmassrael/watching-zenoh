@@ -862,6 +862,303 @@ fn a_publish_on_one_connect_rows_slot_reaches_that_endpoint_alone() {
     });
 }
 
+/// A session that dials both of its connect rows and declares a publisher on the slot of row `row`,
+/// whose bare put goes the plain way: the session and the publisher's write filter. `opener`, the
+/// node behind the other row, declares the subscriber that opens the filter, so it stays open
+/// whatever becomes of the set's own link; the filter counts every face, whatever the set. A lost
+/// link is dialled again soon.
+#[cfg(all(feature = "push", feature = "link-sets", feature = "listen"))]
+fn publisher_on_a_row(
+    sim: &Sim,
+    row: u8,
+    opener: &super::sim::StandIn,
+) -> (crate::EngineHold<IpEngine>, wz_capi_port::FilterId) {
+    use super::sim::STAND_IN_AT;
+    use wz_session_core::link_restriction::LinkSlot;
+    let engine = sim.open_ip_under(
+        sim.config()
+            .with(|config| crate::CoopConfig {
+                dial_set: crate::DialSet::Every,
+                whatami: wz_session_core::WhatAmI::Peer,
+                redial_ms: core::num::NonZeroU64::new(50),
+                open_timeout_ms: 300,
+                ..config
+            })
+            .dial(vec![
+                format!("udp/{STAND_IN_AT}"),
+                format!("udp/{SECOND_AT}"),
+            ]),
+        sets_policy(),
+    );
+    assert_eq!(engine.faces_up(), 2, "a face up to each endpoint");
+    let slot = LinkSlot::dial(row.into())
+        .expect("a connect row of the build")
+        .get();
+    let filter = plain_publisher_on_set(&engine, "demo/pub/p", slots([slot]));
+    opener.send(super::Command::DeclareSubscriber(7, "demo/pub/**"));
+    sim.reads_until(
+        &engine,
+        "the opener's subscriber to open the filter",
+        || !engine.write_filter_active(filter),
+    );
+    // What else the nodes tell is read, so nothing a kept put stands on moves under the puts.
+    sim.rest(&engine);
+    (engine, filter)
+}
+
+/// Where the node behind a session's second connect row accepts.
+#[cfg(all(feature = "push", feature = "link-sets", feature = "listen"))]
+const SECOND_AT: core::net::SocketAddr = core::net::SocketAddr::new(
+    core::net::IpAddr::V4(core::net::Ipv4Addr::new(10, 0, 0, 3)),
+    7447,
+);
+
+/// Declare a publisher on `keyexpr`, limited to `links`, whose bare put goes the plain way.
+#[cfg(all(feature = "push", feature = "link-sets"))]
+fn plain_publisher_on_set(
+    engine: &IpEngine,
+    keyexpr: &str,
+    links: LinkRestriction,
+) -> wz_capi_port::FilterId {
+    let ask = super::publisher_ask(super::levels_to(Locality::Remote), true);
+    engine
+        .declare_row(keyexpr, super::filter_key(None), links.into(), ask)
+        .expect("declared on its set")
+        .0
+        .row_id()
+}
+
+/// A bare put of `payload` by the publisher of `filter`, as its door makes it.
+#[cfg(all(feature = "push", feature = "link-sets"))]
+fn bare_put(
+    engine: &IpEngine,
+    filter: wz_capi_port::FilterId,
+    payload: &[u8],
+) -> wz_capi_port::FilteredPut {
+    let facts = super::facts_of(super::levels_to(Locality::Remote));
+    super::DoorPut::put_as_door(
+        engine,
+        filter,
+        payload,
+        wz_capi_port::FilteredWrite::Bare(facts),
+    )
+}
+
+/// The payloads `node` received, in the order they came.
+#[cfg(all(feature = "push", feature = "link-sets"))]
+fn payloads(node: &super::sim::StandIn) -> Vec<Vec<u8>> {
+    node.seen(|s| s.samples.iter().map(|(_, v)| v.clone()).collect())
+}
+
+/// The bare puts of a publisher limited to a set go to the faces of the set alone, the ones after
+/// the first too, which a build that keeps a put with the faces its take reached sends from that
+/// kept put. A build that keeps the plan on the publisher's row, which names no face, plans none.
+/// The CONTROL is the publish on every link after them, which reaches the first node too, so a put
+/// that went to it would have come before. Turned red by a decision that plans no put of a
+/// publisher on a set (`Session::decide_put`), by one that plans it on the row, or by a kept put
+/// sent to a face its take did not reach (`Session::put_prepared`).
+#[cfg(all(feature = "push", feature = "link-sets", feature = "listen"))]
+#[test]
+fn the_bare_puts_of_a_publisher_on_a_set_are_kept_for_the_faces_of_its_set() {
+    use wz_capi_port::FilteredPut;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::Held);
+        let second = sim.stand_in_as(SECOND_AT, 0xc5, CatchAll::Held);
+        let (engine, filter) = publisher_on_a_row(&sim, 1, &first);
+        #[cfg(wz_prepared_puts)]
+        let ready = super::plain_put::prepared(&engine);
+        for _ in 0..4 {
+            assert_eq!(bare_put(&engine, filter, b"set"), FilteredPut::Sent(Ok(0)));
+        }
+        #[cfg(wz_prepared_puts)]
+        assert_eq!(
+            super::plain_put::prepared(&engine) - ready,
+            3,
+            "each put after the first is sent as the take of the first kept it"
+        );
+        assert_eq!(
+            engine.plan_state(filter).1,
+            cfg!(wz_prepared_puts),
+            "a plan stands only where it names the faces it is for"
+        );
+        engine
+            .publish_on_wire_all(
+                "demo/pub/every",
+                &WireKey::literal(),
+                b"every",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a publish on every link");
+        let every = b"every".to_vec();
+        sim.reads_until(&engine, "both nodes to receive the last publish", || {
+            payloads(&first).contains(&every) && payloads(&second).contains(&every)
+        });
+        assert_eq!(payloads(&first), vec![every.clone()], "seed {seed:#x}");
+        let mut set = vec![b"set".to_vec(); 4];
+        set.push(every);
+        assert_eq!(payloads(&second), set, "seed {seed:#x}");
+    });
+}
+
+/// A put kept for a publisher's set is forgotten as a link of the set goes: the put after it is
+/// decided anew, reaches no face and is answered as a put on a set of no face is, and once the
+/// link is up again the puts reach it, the ones after the first from the plan. The CONTROL is the
+/// kept put that stands before the link goes. Turned red by a change of a link that leaves the
+/// kept put (`Declarations::write_verdicts_at`) or by a take that keeps a put for the faces of an
+/// earlier one.
+#[cfg(all(wz_prepared_puts, feature = "link-sets", feature = "listen"))]
+#[test]
+fn a_put_kept_for_a_set_is_forgotten_as_a_link_of_the_set_goes_and_comes() {
+    use wz_capi_port::FilteredPut;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::Held);
+        let second = sim.stand_in_as(SECOND_AT, 0xc5, CatchAll::Held);
+        let (engine, filter) = publisher_on_a_row(&sim, 0, &second);
+        let put = |payload: &[u8]| {
+            assert_eq!(bare_put(&engine, filter, payload), FilteredPut::Sent(Ok(0)));
+        };
+        put(b"before");
+        assert!(
+            engine.prepared_stands(filter),
+            "CONTROL: the put is kept while the link stands"
+        );
+        first.send(super::Command::Close);
+        drop(first);
+        sim.reads_until(&engine, "the first link to be lost", || {
+            engine.faces_up() == 1
+        });
+        assert!(
+            !engine.prepared_stands(filter),
+            "seed {seed:#x}: the kept put went with the link it was for"
+        );
+        put(b"away");
+
+        let first = sim.stand_in(CatchAll::Held);
+        sim.steps_with_time(&engine, 10, "the first link to come up again", || {
+            engine.faces_up() == 2
+        });
+        sim.rest(&engine);
+        let ready = super::plain_put::prepared(&engine);
+        for _ in 0..3 {
+            put(b"again");
+        }
+        assert_eq!(
+            super::plain_put::prepared(&engine) - ready,
+            2,
+            "seed {seed:#x}: the first put after the link came up is decided anew"
+        );
+        sim.reads_until(&engine, "the first node to receive them", || {
+            payloads(&first).len() == 3
+        });
+        assert_eq!(
+            payloads(&first),
+            vec![b"again".to_vec(); 3],
+            "seed {seed:#x}"
+        );
+        assert!(
+            payloads(&second).is_empty(),
+            "seed {seed:#x}: the second node is not of the set"
+        );
+    });
+}
+
+/// The bare puts of a publisher limited to a set reach no node whose link comes up outside it: the
+/// first after it came up is decided anew, and it and the ones sent from the plan after it reach the
+/// set's node alone. The CONTROL is the publish on every link after them, the one publish the node
+/// outside the set receives. Turned red by a kept put that names a face by where it stood, or by a
+/// link that comes up and is put among the faces of a kept put.
+#[cfg(all(wz_prepared_puts, feature = "link-sets", feature = "listen"))]
+#[test]
+fn a_put_kept_for_a_set_reaches_no_link_that_comes_up_outside_it() {
+    use wz_capi_port::FilteredPut;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let first = sim.stand_in(CatchAll::Held);
+        let second = sim.stand_in_as(SECOND_AT, 0xc5, CatchAll::Held);
+        let (engine, filter) = publisher_on_a_row(&sim, 1, &second);
+        assert_eq!(bare_put(&engine, filter, b"set"), FilteredPut::Sent(Ok(0)));
+        first.send(super::Command::Close);
+        drop(first);
+        sim.reads_until(&engine, "the link outside the set to be lost", || {
+            engine.faces_up() == 1
+        });
+        assert_eq!(bare_put(&engine, filter, b"set"), FilteredPut::Sent(Ok(0)));
+
+        let first = sim.stand_in(CatchAll::Held);
+        sim.steps_with_time(
+            &engine,
+            10,
+            "the link outside the set to come up again",
+            || engine.faces_up() == 2,
+        );
+        sim.rest(&engine);
+        let ready = super::plain_put::prepared(&engine);
+        for _ in 0..3 {
+            assert_eq!(bare_put(&engine, filter, b"set"), FilteredPut::Sent(Ok(0)));
+        }
+        assert_eq!(
+            super::plain_put::prepared(&engine) - ready,
+            2,
+            "seed {seed:#x}: the first put after the link came up is decided anew"
+        );
+        engine
+            .publish_on_wire_all(
+                "demo/pub/p",
+                &wz_capi_port::WireKey::literal(),
+                b"every",
+                &PublishOptions::put().with_locality(Locality::Remote),
+            )
+            .expect("a session with links publishes");
+        sim.reads_until(&engine, "both nodes to receive the last publish", || {
+            [&first, &second]
+                .iter()
+                .all(|node| payloads(node).iter().any(|sample| sample == b"every"))
+        });
+        assert_eq!(payloads(&first), vec![b"every".to_vec()], "seed {seed:#x}");
+        let mut set = vec![b"set".to_vec(); 5];
+        set.push(b"every".to_vec());
+        assert_eq!(payloads(&second), set, "seed {seed:#x}");
+    });
+}
+
+/// A bare put of a publisher whose set names no face the session holds is answered as the same put
+/// with options is, however many came before it, and reaches no node. The CONTROL is the publish on
+/// every link after them, the one publish the router receives. Turned red by a kept put that reads
+/// a set of no face as every face, or by one answered otherwise than the put its take decided.
+#[cfg(all(feature = "push", feature = "link-sets"))]
+#[test]
+fn a_bare_put_on_a_set_of_no_face_reaches_nobody_and_is_answered_as_any_put_is() {
+    use wz_capi_port::{FilteredPut, FilteredWrite};
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = open_on_sets(&sim);
+        let filter = plain_publisher_on_set(&engine, "demo/pub/away", slots([AWAY]));
+        router.send(super::Command::DeclareSubscriber(7, "demo/pub/**"));
+        sim.reads_until(
+            &engine,
+            "the router's subscriber to open the filter",
+            || !engine.write_filter_active(filter),
+        );
+        sim.rest(&engine);
+        let options = PublishOptions::put().with_locality(Locality::Remote);
+        let stated = engine.publish_filtered(filter, b"away", FilteredWrite::Options(&options));
+        assert_eq!(stated, FilteredPut::Sent(Ok(0)));
+        for _ in 0..3 {
+            assert_eq!(bare_put(&engine, filter, b"away"), stated, "seed {seed:#x}");
+        }
+        engine
+            .publish_on_wire_all("demo/pub/every", &WireKey::literal(), b"every", &options)
+            .expect("a publish on every link");
+        sim.reads_until(&engine, "the router to receive the last publish", || {
+            !payloads(&router).is_empty()
+        });
+        assert_eq!(payloads(&router), vec![b"every".to_vec()], "seed {seed:#x}");
+    });
+}
+
 /// A publish is handed a leg on the faces its own take reached, whatever a take after it reached
 /// before its walk: a publish on a set of no face the session holds is handed none, though the
 /// next take, of a publish on every link, reached the dial role's face. The CONTROL is that next
