@@ -144,7 +144,7 @@ impl WsSource for Open {
 }
 
 /// A stack with no link of its own, whose network knows the host `router.example` at [`SERVER`]'s
-/// address and no other.
+/// address and no other name.
 struct NoLinks;
 
 impl SessionLinks for NoLinks {
@@ -182,13 +182,15 @@ impl SessionLinks for NoLinks {
         name: &crate::locator_text::NamedHost<'_>,
         found: &mut [SocketAddr],
     ) -> usize {
-        match found.first_mut() {
-            Some(first) if name.host() == "router.example" => {
-                *first = SocketAddr::new(SERVER.ip(), name.port());
-                1
-            }
-            _ => 0,
-        }
+        let known = (name.host() == "router.example").then_some(SERVER.ip());
+        // A dial that reads no address itself hands one to the resolver, which answers it as it
+        // is.
+        let host = known.or_else(|| name.host().parse().ok());
+        let (Some(first), Some(host)) = (found.first_mut(), host) else {
+            return 0;
+        };
+        *first = SocketAddr::new(host, name.port());
+        1
     }
 }
 

@@ -3059,8 +3059,9 @@ pub mod formats {
             messages: &MessagePaths<'_>,
             limit: ValueLimit,
         ) -> Result<Vec<PayloadField>, PayloadFormatError> {
-            let whole = payload.whole().ok_or(PayloadFormatError::NotHeld)?;
-            self.decode_within(&whole, messages, limit)
+            payload
+                .with_whole(|whole| self.decode_within(whole, messages, limit))
+                .ok_or(PayloadFormatError::NotHeld)?
         }
 
         /// R311y873 — the ENCODINGS this format is for, by their table name in
@@ -3629,6 +3630,9 @@ pub mod formats {
         /// declaration: the caller says it of the documents it asks for, and
         /// no text of the map's carries it.
         value_limit: ValueLimit,
+        /// Where a payload that has to be read whole and came in pieces is put
+        /// together ([`Self::lend_buffer`]).
+        room: core::cell::RefCell<Vec<u8>>,
     }
 
     /// R311y726 — a handle to ONE declaration installed in a [`FormatMap`].
@@ -3908,7 +3912,21 @@ pub mod formats {
                 key_tables: Vec::new(),
                 transfer_rules: RuleList::default(),
                 value_limit: ValueLimit::NONE,
+                room: core::cell::RefCell::default(),
             }
+        }
+
+        /// Put a payload that has to be read whole and came in pieces together in
+        /// `buffer`, which a caller that keeps one between walks lends: it grows to
+        /// the longest such payload and [`Self::take_buffer`] gives it back. A map
+        /// that was lent none has one of its own, taken when it first needs it.
+        pub fn lend_buffer(&self, buffer: Vec<u8>) {
+            self.room.replace(buffer);
+        }
+
+        /// The buffer payloads were put together in, for the next walk.
+        pub fn take_buffer(&self) -> Vec<u8> {
+            self.room.take()
         }
 
         /// Read at most `limit` of each string and byte string of the payloads

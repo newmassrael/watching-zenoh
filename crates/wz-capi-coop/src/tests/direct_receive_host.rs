@@ -5,8 +5,7 @@
 //!
 //! Two host threads are the subject: one reads the run and the other sleeps on the session's lock,
 //! and what is judged is when the first lets the second in. The simulated world is bound to the one
-//! thread that made it, so a wait on that lock has no turn of its own there; the module's row in
-//! `docs/deterministic-tests/system-layer.tsv` says so. The link, the peer and the clock are the
+//! thread that made it, so a wait on that lock has no turn of its own there. The link, the peer and the clock are the
 //! simulated world's, and the host's clock is read by the guard of a wait that never comes alone.
 //! The tests of the same run on one thread are in `tests::direct_receive`.
 

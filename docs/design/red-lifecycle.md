@@ -194,10 +194,10 @@ files, 49,320 lines. Until then `--ahead` leaves out what an open item already h
   therefore read again, and nothing is lost between the two.
 - *Filing twice writes nothing.* A blob may hold a run an earlier one held. A selftest files one
   blob twice, and the second filing must write nothing.
-- *No mark lives in a clone.* `red_life.py --forms` keeps the last tip it read in the `.git` of
-  the clone it ran in, so another clone begins again and a deleted one forgets. It takes the tip it
-  begins at from the queue's record instead. It compiles, so it is judged after the landing and is
-  no part of a reading.
+- *No mark lives in a clone.* A mark in a clone's `.git` is begun again by another clone and forgotten
+  with a deleted one, so a reading takes the tip it begins at from the queue's record. The forms of main
+  are no reading: they are compiled after the landing (`scripts/lib/postsubmit_forms.py`), which keeps
+  what it knows with the clone's receipts, where losing it costs a compile and no red.
 - *Its silence is seen.* `land.sh --status` and the end of a submission print the time and hash of
   the last reading and of the last one that landed. A reading that failed, or none for the last
   three landings, is printed as a red of the reading itself. The timer never had this check.
