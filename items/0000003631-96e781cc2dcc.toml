@@ -1,9 +1,21 @@
 seq = 3631
 id = "96e781cc2dcc"
-order = 3627
 
 [submit]
 commit = "a900b25bc7cf46a51db91804200977f59bb51bc0"
 base = "23e56125455ff79d7ff487a46e8a7285393ea0ed"
 machine = "mf977c53d872e"
 at = 1798075484
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@3d42cc1a496b before any candidate held it: form:wz-session-core.51244621 failed (exit 1)"
+report = "m4ebcafa55b94:0000003631-96e781cc2dcc/alone-3d42cc1a496b.log"
+at = 1798088600
+spared = 7
+
+[[return.actions]]
+name = "form:wz-session-core.51244621"
+state = "fail"
+exit = 1
+tail = ["256 | use crate::network_message::NetworkMessage;", "| ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^", "|", "= note: `-D unused-imports` implied by `-D warnings`", "= help: to override `-D warnings` add `#[allow(unused_imports)]`", "error: could not compile `wz-session-core` (lib) due to 1 previous error"]
