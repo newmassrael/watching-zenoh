@@ -1413,6 +1413,13 @@ const READ_BUFFER_BACK: u32 = 1 << 6;
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
 const READ_CLOSE_MASK: u64 = 0xff;
+/// The bits of a read's word that owe its link a step, or a wait on more than its input.
+#[cfg(any(feature = "listen", feature = "group"))]
+const READ_UNREST: u32 = READ_HOLDS_INPUT
+    | READ_WAITS_FOR_BUFFER
+    | READ_WAITS_FOR_ROOM
+    | READ_STOPPED
+    | READ_BUFFER_BACK;
 
 impl ReadFacts {
     /// What the read tells of `link`, the link it steps, read as the type its pump reads it as,
@@ -1453,28 +1460,14 @@ impl ReadFacts {
 
     /// The facts as one word, written at once.
     fn word(self) -> u32 {
-        let mut word = 0;
-        if self.established {
-            word |= READ_ESTABLISHED;
-        }
-        if self.holds_input {
-            word |= READ_HOLDS_INPUT;
-        }
-        if self.waits_for_buffer {
-            word |= READ_WAITS_FOR_BUFFER;
-        }
-        if self.waits_for_room {
-            word |= READ_WAITS_FOR_ROOM;
-        }
-        if self.reads_stopped {
-            word |= READ_STOPPED;
-        }
-        if self.peer_closed {
-            word |= READ_PEER_CLOSED;
-        }
-        // The session's words of its reasons fit the byte; one that did not would read as none.
-        word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
-        word
+        u32::from(self.established) * READ_ESTABLISHED
+            | u32::from(self.holds_input) * READ_HOLDS_INPUT
+            | u32::from(self.waits_for_buffer) * READ_WAITS_FOR_BUFFER
+            | u32::from(self.waits_for_room) * READ_WAITS_FOR_ROOM
+            | u32::from(self.reads_stopped) * READ_STOPPED
+            | u32::from(self.peer_closed) * READ_PEER_CLOSED
+            // The byte of the mask, so nothing is cut off: the session's words of its reasons fit it.
+            | ((self.close_word & READ_CLOSE_MASK) as u32) << READ_CLOSE_SHIFT
     }
 
     /// The facts `word` holds ([`Self::word`]): a wait for a buffer a buffer came back for since
@@ -1503,6 +1496,12 @@ pub struct ReadTurn {
 }
 
 impl ReadTurn {
+    /// Whether the step changed anything the read tells: nothing below holds of one that did not.
+    #[inline(always)]
+    pub fn is_change(self) -> bool {
+        self.was != self.now
+    }
+
     /// Whether the link's session moved: it was established, or staged a Close, or its peer's
     /// came, or one of them went.
     pub fn moves_link(self) -> bool {
@@ -1754,7 +1753,7 @@ impl SiteFacts {
     /// ([`Self::buffer_back`]) stays marked then, on the word whose wait it answers.
     #[inline(always)]
     pub fn tell_step(&self, step: ReadTurn) {
-        if step.was != step.now {
+        if step.is_change() {
             let _one = self.one_teller();
             self.read.store(step.now, Ordering::Release);
         }
@@ -1845,20 +1844,40 @@ impl SiteFacts {
     #[inline(always)]
     pub fn look_row(&self) -> RowLook {
         let told = self.wait_seq.load(Ordering::Acquire);
-        let read = self.read();
-        let plain = !(read.holds_input
-            || read.waits_for_buffer
-            || read.waits_for_room
-            || read.reads_stopped);
-        #[cfg(wz_link_owes)]
-        let plain = plain && !self.owes_write();
+        let word = self.read.load(Ordering::Acquire);
+        let plain = self.rests_at(word);
         // A stack's own timer moves with no tell.
         let plain = plain && !cfg!(wz_link_steps) && told & 1 == 0;
         RowLook {
-            established: read.established,
-            holds: read.holds_input && self.placed_wait() != PlacedWait::None,
+            established: word & READ_ESTABLISHED != 0,
+            holds: !plain && self.read().holds_input && self.placed_wait() != PlacedWait::None,
             told: plain.then_some(told),
         }
+    }
+
+    /// Whether the row, turned by the holder of the face's read with no look at its link's life,
+    /// leaves its link waited on for its input alone, as [`Self::look_row`] reads it: whether the
+    /// link is established then, and `None` where it owes a step or waits on more. What the wait
+    /// names is told by that holder alone, as it places a link or lets one go, so the entry the
+    /// row had before the turn is its entry still.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    pub fn turned_to_rest(&self) -> Option<bool> {
+        let word = self.read.load(Ordering::Acquire);
+        (self.rests_at(word) && !cfg!(wz_link_steps)).then_some(word & READ_ESTABLISHED != 0)
+    }
+
+    /// Whether the link is waited on for its input alone, the read's word being `word`: nothing
+    /// held, stopped or waited for beside it, no input sorted for it and no write owed.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(always)]
+    fn rests_at(&self, word: u32) -> bool {
+        let rests = word & READ_UNREST == 0;
+        #[cfg(feature = "udp-listen")]
+        let rests = rests && self.sorted.load(Ordering::Acquire) != SORT_TOLD;
+        #[cfg(wz_link_owes)]
+        let rests = rests && !self.owes_write();
+        rests
     }
 
     /// What a walk reads of the row at `at` in the face table while its face rests: no entry, and
@@ -11050,6 +11069,68 @@ mod tests {
             last = count(&facts);
             assert!(last >= ended, "a place cleared for its next link keeps it");
         }
+    }
+
+    /// Every word a read can tell reads back as it was told, and a row turned to rest is one a look
+    /// finds waited on for its input alone, its link established as told. CONTROL: both kinds are
+    /// met. Turned red by a fact left out of the word (`ReadFacts::word`) or out of what keeps a row
+    /// from its rest (`READ_UNREST`).
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_row_turned_to_rest_is_one_a_look_finds_so() {
+        let facts = SiteFacts::new();
+        let mut rested = [0; 2];
+        for bits in 0..64_u8 {
+            for close_word in [0, 1, READ_CLOSE_MASK] {
+                let set = |at: u8| bits & (1 << at) != 0;
+                let told = ReadFacts {
+                    established: set(0),
+                    holds_input: set(1),
+                    waits_for_buffer: set(2),
+                    waits_for_room: set(3),
+                    reads_stopped: set(4),
+                    close_word,
+                    peer_closed: set(5),
+                };
+                facts.tell(told);
+                assert_eq!(facts.read(), told);
+                let look = facts.look_row();
+                assert_eq!(look.established, told.established, "{told:?}");
+                let rests = facts.turned_to_rest();
+                assert_eq!(
+                    rests,
+                    look.told.map(|_| told.established),
+                    "{told:?}: as a look reads it"
+                );
+                let owes = set(1) || set(2) || set(3) || set(4) || cfg!(wz_link_steps);
+                assert_eq!(rests.is_none(), owes, "{told:?}");
+                rested[usize::from(owes)] += 1;
+            }
+        }
+        assert!(
+            rested[1] > 0 && (rested[0] > 0 || cfg!(wz_link_steps)),
+            "CONTROL: {rested:?}"
+        );
+        facts.tell(ReadFacts::default());
+        #[cfg(wz_link_owes)]
+        {
+            let mark = facts.write_mark();
+            let _ = facts.wrote(mark, true);
+            assert_eq!(facts.turned_to_rest(), None, "a write is owed");
+            let _ = facts.wrote(facts.write_mark(), false);
+        }
+        #[cfg(feature = "udp-listen")]
+        {
+            facts.hear_sorted();
+            facts.tell_sorted();
+            assert_eq!(facts.turned_to_rest(), None, "input was sorted for it");
+            facts.take_sorted();
+        }
+        assert_eq!(
+            facts.turned_to_rest().is_none(),
+            cfg!(wz_link_steps),
+            "and it rests again"
+        );
     }
 
     /// A link's node told twice fails a debug build: it is told once for each link the place is
