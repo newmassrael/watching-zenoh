@@ -5596,9 +5596,11 @@ int main(void) {
      * sum, so a program that budgets by it reads three words before any group.
      * 2: `quic_packets`, the QUIC packets a handle keeps for a key that has not
      * arrived. 3: `values`, what the values doors keep between calls, and
-     * `e2e`, what the handle's judge of the end-to-end frames keeps. */
+     * `e2e`, what the handle's judge of the end-to-end frames keeps.
+     * 4: `payload_room`, the buffer a payload that came in pieces is put
+     * together in. A key arrives; nothing retires. */
     revisioned[20].name = "memory";
-    revisioned[20].revision = 3;
+    revisioned[20].revision = 4;
     revisioned[20].doc = NULL;
     {
         wz_dissect_live *kept = NULL;

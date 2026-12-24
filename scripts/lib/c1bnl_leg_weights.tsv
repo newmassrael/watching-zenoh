@@ -719,14 +719,12 @@ wz-runtime-coop:faces:::381af856 0  # wz-runtime-coop --features <3> faces::
 wz-runtime-coop:faces:::83785510 0  # wz-runtime-coop --features <4> faces::
 wz-runtime-coop:faces::tests:::233372a0 0  # wz-runtime-coop --features <5> faces::tests::
 wz-runtime-coop:faces::tests:::4444886b 0  # wz-runtime-coop --features <4> faces::tests::
-wz-runtime-coop:faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to:b2720d1b 0  # wz-runtime-coop --features <27> faces::tests::a_dial_without_dials_in_flight_is_refused_by_the_address_it_was_under_way_to
 wz-runtime-coop:faces::tests::a_link_s_own_timer_bounds_the_read_s_wait:1ed0b3c0 0  # wz-runtime-coop --features <1> faces::tests::a_link_s_own_timer_bounds_the_read_s_wait
 wz-runtime-coop:faces::tests::a_port_s_own_timer_bounds_the_read_s_wait:a81e4f24 0  # wz-runtime-coop --features <2> faces::tests::a_port_s_own_timer_bounds_the_read_s_wait
 wz-runtime-coop:faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted:031064eb 0  # wz-runtime-coop --features <3> faces::tests::the_link_totals_keep_what_the_links_let_go_of_had_counted
 wz-runtime-coop:faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up:8cd72ffe 0  # wz-runtime-coop --features <3> faces::tests::with_the_admission_a_crossing_link_in_its_handshake_ends_no_link_that_came_up
 wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7 0  # wz-runtime-coop --features <2> faces::tests::with_the_admission_links_that_both_ran
 wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 0  # wz-runtime-coop --features <2> ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer
-wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b 0  # wz-runtime-coop --features <27> ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun
 wz-runtime-coop:link_body::tests:::561b2707 0  # wz-runtime-coop --features <1> link_body::tests::
 wz-runtime-coop:locator_text::tests:::1ed0b3c0 0  # wz-runtime-coop --features <1> locator_text::tests::
 wz-runtime-coop:locator_text::tests:::43f3d306 0  # wz-runtime-coop --features <1> locator_text::tests::
