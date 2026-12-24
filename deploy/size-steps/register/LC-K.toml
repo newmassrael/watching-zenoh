@@ -1,0 +1,19 @@
+title = "a publisher's write that names nodes or asks a report is sent from its kept plan"
+design = "docs/design/put-link-choice.md"
+section = "12.7"
+status = "branch"
+branch = "rxs-asks-1225"
+change = "I3026fbcc880689c6fbd94cc08f9c967236920070"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on three cells of sixteen puts gathered in one batch, at main 98c14191105, the reference in
+# brackets, instructions and L1 misses: a delete with a report 75,770 (49,586) and 3,407 (907); a put to one
+# node of four 115,477 (114,450) and 3,102 (1,875); the same with a report 120,677 (114,994) and 3,381
+# (1,876). A bare put must not go up. Measured with threads at 5a894eee131, each of sixteen: a delete with a
+# report 57,545 (57,547) and 758 (1,293); a put to one node of four 67,211 (139,841) and 515 (2,680); with a
+# report 72,411 (140,447) and 547 (2,686). Owed, instructions a put, L1 not told apart: a bare put 24, one of
+# levels or a report 49, one of an encoding and an attachment 93, to four neighbours 33, 58 and 81. No cell
+# turned to lost. Images over 622af4ae891: nostd 0, pdef, api and ship 32 each, RAM 0.
+deletes = ["the options made of a publisher's put that names a list of nodes or asks a link report", "WriteStatements::states_levels_alone"]
+after = ["LC-7"]

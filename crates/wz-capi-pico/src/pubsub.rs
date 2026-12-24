@@ -5497,11 +5497,12 @@ pub(crate) unsafe fn write_family(
 /// take of its filter kept, as a bare put is ([`bare_put`]), with all it carries after its key
 /// and riding by the levels `stated` lays over the publisher's where it states any
 /// ([`WriteFilter::bare_write`]). The payload is read where the program holds it, in however many
-/// pieces, and spent once the write is answered. `stated`, where a door states anything, is told
-/// what became of the write. `None`, with nothing sent and the payload not spent, for what the
-/// family answers: no plan, no payload for a put, an attachment refused its join, levels the
-/// options state, or a statement refused or of where the write goes
-/// ([`WriteStatements::states_no_reach`]).
+/// pieces, and spent once the write is answered. `stated`, where a door states anything, states no
+/// more than a plan is sent with ([`WriteStatements::goes_by_plan`]) and is told what became of the
+/// write. `None`, with nothing sent and the payload not spent, for what the family answers: no plan,
+/// as a publisher addressed to one node keeps none, no payload for a put, an attachment refused its
+/// join, levels the options state, a statement refused, or nodes named on a session that lets none
+/// be addressed.
 ///
 /// # Safety
 /// As [`bare_put`]'s, `payload` read only for a put.
@@ -5525,6 +5526,14 @@ unsafe fn kept_write(
         // SAFETY: the caller's.
         unsafe {
             on_plan(publisher, |engine, publisher, facts| {
+                // A write that names nodes is refused by the family where its session lets none be
+                // addressed.
+                #[cfg(feature = "publication-targets")]
+                if stated.is_some_and(WriteStatements::names_nodes)
+                    && !PublisherBits(facts.word().load(Ordering::Relaxed)).admits_targets()
+                {
+                    return None;
+                }
                 // A write the publisher cannot fill is refused by the family.
                 publisher
                     .bare_write(engine, facts, body.as_ref(), stated, |own| {
@@ -5790,7 +5799,7 @@ unsafe fn send_on_publisher<'a>(
     if retry.is_some() && !handle.publisher.admits_retry(&handle.engine) {
         return crate::result::ZEXT_ERR_POLICY_OFF;
     }
-    let mut opts = (retry.is_some() || stated.is_some_and(|stated| !stated.states_no_reach()))
+    let mut opts = (retry.is_some() || stated.is_some_and(|stated| !stated.goes_by_plan()))
         .then(|| parts.options(kind, levels));
     // Options made carry the body themselves.
     let body = if opts.is_none() {
