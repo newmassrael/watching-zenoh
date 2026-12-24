@@ -323,29 +323,6 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// [`Self::skip_trivia`] where the next byte may begin some, and nothing done where it begins a
-    /// token: what a walk asks for between two tokens, most of which touch.
-    #[inline]
-    pub(crate) fn next_token(&mut self) -> Result<(), Json5Error> {
-        match self.peek() {
-            Some(b' ' | b'\t' | b'\r' | b'\n' | b'/') => self.skip_trivia(),
-            _ => Ok(()),
-        }
-    }
-
-    /// [`Self::consume`] past any trivia before `byte`, which begins none itself.
-    #[inline]
-    pub(crate) fn consume_next(
-        &mut self,
-        byte: u8,
-        expected: &'static str,
-    ) -> Result<(), Json5Error> {
-        if self.peek() != Some(byte) {
-            self.skip_trivia()?;
-        }
-        self.consume(byte, expected)
-    }
-
     /// Whether the next byte starts a number.
     pub fn at_number(&self) -> bool {
         matches!(self.peek(), Some(c) if c == b'-' || c == b'+' || c.is_ascii_digit() || c == b'.')
