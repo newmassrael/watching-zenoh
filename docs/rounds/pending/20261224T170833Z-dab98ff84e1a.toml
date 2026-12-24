@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A failing integration test now says how a child process that is gone had ended. The guard that prints what a failing test needs named only a child still running, so a peer that had aborted read in the log as silence and the test's own timeout took the blame. The guard now asks the child: one still running shows its threads as before, one that is gone names its signal or exit code.
+'''
+changes = '''
+- wz-integration-tests: ChildGuard prints the child's state at failure in every case, by one function, and a unit test holds an aborted child and a running one to it
+'''
+verification = '''
+- cargo test of wz-integration-tests, a_failing_test_is_told_how_its_child_ended: 1 passed
+- clippy of wz-integration-tests with all targets and warnings denied, its one form: exit 0
+- the static gates and the four checks of wz-verify: exit 0
+- not run: the integration tests themselves
+'''
+carry = '''
+- A child the harness kills before it asks is named by that kill, as the system reports one status a child
+'''
