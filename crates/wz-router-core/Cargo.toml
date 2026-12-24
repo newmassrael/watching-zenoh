@@ -265,6 +265,8 @@ wz-shm-host = { path = "../wz-shm-host" }
 wz-session-core = { path = "../wz-session-core", default-features = false, features = [
     "secure-channel",
     "session-close-ingress",
+    # The atomics and the spins of a session's sends are the model checker's too.
+    "model",
     "action-trace",
     "attachment-bytes",
     "carries-interest-answer",
