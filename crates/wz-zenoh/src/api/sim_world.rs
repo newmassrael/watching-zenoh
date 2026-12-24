@@ -56,7 +56,9 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 
+use wz_capi_coop::ClockSource;
 use wz_session_core::entropy::{EntropyHolding, EntropySource, EntropyUnavailable, SharedDraw};
 use wz_workload::mutation::splitmix64;
 use zenoh_core::Wait;
@@ -67,6 +69,7 @@ use crate::api::config::Config;
 use crate::config::{AppLinkKind, AppPort, LinkHandle, ProgramEvent, ProgramOpen, ProgramSend};
 use crate::config::{InboundRefusal, ProgramTime, ProgramTransport, TimeBase, TimeBaseStorage};
 use crate::session::{DrivenRun, DrivenSession, DrivenTurn, Session, SessionDriver};
+use crate::time::NTP64;
 
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
 /// hangs.
@@ -85,6 +88,11 @@ const QUIET_MS: u64 = 1_000;
 /// The world's time when it is made, in nanoseconds: an epoch of its own, apart from zero.
 const EPOCH_NS: u64 = 1_000_000_000;
 
+/// The instant of the wall clock a world's time counts from: after any stamp a test makes of a few
+/// seconds past the Unix epoch, and years before the host's clock, so neither is taken for a stamp
+/// of the world's.
+const WALL_NS: u64 = 1_000_000_000 * 1_000_000_000;
+
 /// The world's stream for the order its passes turn the sessions in, apart from the ones its
 /// sessions draw from.
 const SCHEDULE_STREAM: u64 = 0x5343_4845_4455_4c45;
@@ -93,14 +101,22 @@ const SCHEDULE_STREAM: u64 = 0x5343_4845_4455_4c45;
 const STREAM_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
 
 thread_local! {
-    /// The stream the session this thread is opening in a world draws from.
-    static OPENING: Cell<Option<u64>> = const { Cell::new(None) };
+    /// What the session this thread is opening in a world has of it.
+    static OPENING: Cell<Option<Lent>> = const { Cell::new(None) };
 }
 
-/// Run `open` with `stream` as what a session it opens draws from. The stream is that open's
+/// What a session of a world has in place of the host's: the stream it draws from, and the world's
+/// time, by which it stamps.
+#[derive(Clone, Copy)]
+struct Lent {
+    stream: u64,
+    now_ns: &'static AtomicU64,
+}
+
+/// Run `open` with `lent` as what a session it opens draws from and stamps by. It is that open's
 /// alone, however it ends: any other open of the process, on this thread later or on another now,
-/// draws from the host's source.
-fn drawing_from<T>(stream: u64, open: impl FnOnce() -> T) -> T {
+/// has the host's source and the host's clock.
+fn lending<T>(lent: Lent, open: impl FnOnce() -> T) -> T {
     struct Closed;
     impl Drop for Closed {
         fn drop(&mut self) {
@@ -108,7 +124,7 @@ fn drawing_from<T>(stream: u64, open: impl FnOnce() -> T) -> T {
         }
     }
     let _closed = Closed;
-    OPENING.set(Some(stream));
+    OPENING.set(Some(lent));
     open()
 }
 
@@ -128,7 +144,7 @@ impl Entropy {
     pub(crate) fn of_the_open() -> Self {
         OPENING
             .get()
-            .map_or(Self::Host, |stream| Self::Seeded(AtomicU64::new(stream)))
+            .map_or(Self::Host, |lent| Self::Seeded(AtomicU64::new(lent.stream)))
     }
 
     fn fill(&self, buf: &mut [u8]) -> Result<(), EntropyUnavailable> {
@@ -156,8 +172,50 @@ impl EntropyHolding for Entropy {
     const SHARED: Option<SharedDraw<Self>> = Some(SharedDraw::new(Self::fill));
 }
 
+/// The clock of a session of a build with the world: the host's, and for a session a world opens
+/// one that tells the world's wall clock. That session's timers run on the world's time base, so
+/// what this clock adds to them is the time the session stamps by.
+#[derive(Clone, Copy)]
+pub enum Clock {
+    /// The host's clock, whose wall clock is the host's.
+    Host(wz_runtime_posix::host::Clock),
+    /// A world's time.
+    World(&'static AtomicU64),
+}
+
+impl Clock {
+    /// The clock of the session this thread is opening.
+    pub(crate) fn of_the_open() -> Self {
+        OPENING
+            .get()
+            .map_or(Self::Host(wz_runtime_posix::host::Clock), |lent| {
+                Self::World(lent.now_ns)
+            })
+    }
+}
+
+impl ClockSource for Clock {
+    fn now_us(&self) -> u64 {
+        match self {
+            Self::Host(clock) => clock.now_us(),
+            Self::World(now_ns) => now_ns.load(Ordering::Acquire) / 1_000,
+        }
+    }
+
+    fn tells_the_wall() -> bool {
+        true
+    }
+
+    fn wall_ns(&self) -> Option<u64> {
+        match self {
+            Self::Host(_) => None,
+            Self::World(now_ns) => Some(WALL_NS + now_ns.load(Ordering::Acquire)),
+        }
+    }
+}
+
 /// The world's time, as its sessions' time base reads it.
-struct WorldTime(Arc<AtomicU64>);
+struct WorldTime(&'static AtomicU64);
 
 impl ProgramTime for WorldTime {
     fn now_ns(&self) -> u64 {
@@ -280,7 +338,7 @@ pub struct World {
     seed: u64,
     state: Mutex<State>,
     /// The world's time, in nanoseconds.
-    now_ns: Arc<AtomicU64>,
+    now_ns: &'static AtomicU64,
     /// The time base every session of the world runs on, which reads [`Self::now_ns`].
     time_base: TimeBase,
 }
@@ -467,7 +525,8 @@ impl World {
 
     /// A world of streams under `seed`, with no listener yet.
     pub fn seeded(seed: u64) -> Arc<Self> {
-        let now_ns = Arc::new(AtomicU64::new(EPOCH_NS));
+        // Read by the world's sessions to their end, as the storage of its time base is.
+        let now_ns: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(EPOCH_NS)));
         Arc::new(Self {
             seed,
             state: Mutex::new(State {
@@ -479,7 +538,7 @@ impl World {
             // world's and outlives it.
             time_base: TimeBase::new(
                 Box::leak(Box::new(TimeBaseStorage::new())),
-                WorldTime(Arc::clone(&now_ns)),
+                WorldTime(now_ns),
             )
             .expect("a storage of its own"),
             now_ns,
@@ -527,7 +586,11 @@ impl World {
         config.set_transport(program);
         config.set_time_base(self.time_base.clone());
         let open = state(crate::open(config));
-        let (session, driver) = drawing_from(stream, || open.for_driver().wait())?;
+        let lent = Lent {
+            stream,
+            now_ns: self.now_ns,
+        };
+        let (session, driver) = lending(lent, || open.for_driver().wait())?;
         let run = driver.run();
         let mut state = self.state();
         let key = state.next_key;
@@ -859,6 +922,11 @@ impl World {
         self.now_ns.load(Ordering::Acquire)
     }
 
+    /// The time of the world's wall clock, by which its sessions stamp.
+    pub fn wall_time(&self) -> NTP64 {
+        Duration::from_nanos(WALL_NS + self.now_ns()).into()
+    }
+
     /// Move the world's time on by `ms`, and tell its sessions' time base.
     fn advance_ms(&self, ms: u64) {
         self.now_ns
@@ -1058,15 +1126,20 @@ mod tests {
 
     use super::*;
 
-    /// Only the open of a world's session draws from the world's seed: whatever else opens in a
-    /// build that has the world draws from the host's source, before a world stands, beside one, and
-    /// once a session of it opened, was refused or panicked. A seeded source in any of them would
-    /// make a real session's cookies and nonces a function of a constant. The stream is a value of
-    /// the thread that opens, so an open on another thread has none. CONTROL: within the open the source is the stream. Turned red by a source chosen
-    /// by the build alone, and by a stream left behind by an open that ended.
+    /// Only the open of a world's session draws from the world's seed and stamps by its time:
+    /// whatever else opens in a build that has the world has the host's source and clock, before a
+    /// world stands, beside one, and once a session of it opened, was refused or panicked. A seeded
+    /// source in any of them would make a real session's cookies and nonces a function of a
+    /// constant, and a world's clock its stamps. What is lent is a value of the thread that opens,
+    /// so an open on another thread has none. CONTROL: within the open the source is the stream and
+    /// the clock the world's. Turned red by a source or a clock chosen by the build alone, and by
+    /// what an open that ended left behind.
     #[test]
-    fn an_open_outside_a_world_draws_from_the_hosts_source() {
-        let is_hosts = || matches!(Entropy::of_the_open(), Entropy::Host);
+    fn an_open_outside_a_world_draws_from_the_hosts_source_and_stamps_by_its_clock() {
+        let is_hosts = || {
+            matches!(Entropy::of_the_open(), Entropy::Host)
+                && Clock::of_the_open().wall_ns().is_none()
+        };
         assert!(is_hosts(), "before a world stands");
         let world = World::new();
         assert!(is_hosts(), "beside a world");
@@ -1082,14 +1155,23 @@ mod tests {
         .expect("a configuration zenoh reads");
         assert!(world.open(datagram).is_err(), "a datagram is refused");
         assert!(is_hosts(), "after an open of the world was refused");
-        drawing_from(7, || {
+        let lent = Lent {
+            stream: 7,
+            now_ns: world.now_ns,
+        };
+        lending(lent, || {
             assert!(
                 matches!(Entropy::of_the_open(), Entropy::Seeded(ref stream) if stream.load(Ordering::Relaxed) == 7),
                 "CONTROL: within an open of the world"
             );
+            assert_eq!(
+                Clock::of_the_open().wall_ns(),
+                Some(WALL_NS + world.now_ns()),
+                "CONTROL: within an open of the world"
+            );
         });
         let unwound =
-            std::panic::catch_unwind(|| drawing_from::<()>(7, || panic!("an open that panics")));
+            std::panic::catch_unwind(|| lending::<()>(lent, || panic!("an open that panics")));
         assert!(unwound.is_err(), "CONTROL: the open panicked");
         assert!(is_hosts(), "after an open that panicked");
     }
@@ -1098,14 +1180,16 @@ mod tests {
     /// the initial sequence numbers and the zids among it, is the same in two runs of one seed, and
     /// no two of the fixed seeds carry the same. Turned red by a session of the world that draws from
     /// the host's source or takes a zid of the host's, by a pass whose order anything but the seed
-    /// decides, or by anything a session sends that reads the host's clock.
+    /// decides, or by anything a session sends that reads the host's clock, the stamp of the node
+    /// that puts among it.
     #[test]
     fn a_run_of_one_seed_carries_the_same_bytes_and_another_seed_others() {
         let run = |seed: u64| {
             let world = World::seeded(seed);
             // The segment a session offers its peers shared memory by is the host's to name.
-            let no_shm = "transport: { shared_memory: { enabled: false } }";
-            let [listening, dialling] = world.two_peers([no_shm, no_shm]);
+            let stamping = "transport: { shared_memory: { enabled: false } }, \
+                            timestamping: { enabled: true }";
+            let [listening, dialling] = world.two_peers([stamping, stamping]);
             let _subscriber = listening
                 .declare_subscriber("lab/world/run")
                 .callback(|_| {})
@@ -1126,6 +1210,86 @@ mod tests {
             traces.insert(trace);
         }
         assert_eq!(traces.len(), SEEDS.len(), "each seed is a run of its own");
+    }
+
+    /// Whether `stamp` is one a session of `world` made since `from`, by the world's wall clock: not
+    /// before it, and no more than what a clock counts within one reading past the world's time now.
+    fn made_since(world: &World, from: NTP64, stamp: NTP64) -> bool {
+        from.as_secs() <= stamp.as_secs()
+            && stamp.to_duration() <= world.wall_time().to_duration() + Duration::from_millis(1)
+    }
+
+    /// A session of the world stamps by the world's wall clock whether its node holds a clock or
+    /// not: one that holds none gives the time itself. Turned red by a node clock, or by a session's
+    /// stamp without one, that reads the host's.
+    #[test]
+    fn a_session_of_the_world_stamps_by_the_worlds_clock() {
+        let world = World::new();
+        let [stamping, bare] = world.two_peers(["timestamping: { enabled: true }", ""]);
+        let from = world.wall_time();
+        assert_eq!(*bare.new_timestamp().get_time(), from);
+        let first = *stamping.new_timestamp().get_time();
+        assert!(made_since(&world, from, first), "{first:?} from {from:?}");
+        world.advance_ms(3_000);
+        let later = world.wall_time();
+        assert_eq!(later.as_secs(), from.as_secs() + 3);
+        assert_eq!(*bare.new_timestamp().get_time(), later);
+        let second = *stamping.new_timestamp().get_time();
+        assert!(
+            made_since(&world, later, second),
+            "{second:?} from {later:?}"
+        );
+    }
+
+    /// A router of the world stamps what it forwards by the world's wall clock. CONTROL: the client
+    /// that put it holds no clock, so the stamp is the router's. Turned red by a router whose clock
+    /// is over the host's time.
+    #[test]
+    fn a_router_of_the_world_stamps_what_it_forwards_by_the_worlds_clock() {
+        each_seed(|seed| {
+            let world = World::seeded(seed);
+            let at = World::locator(0);
+            let router = world.opened(
+                &format!(r#"{{ mode: "router", listen: {{ endpoints: ["{at}"] }} }}"#),
+                "the router opens",
+            );
+            let [putting, hearing] = ["the putting client", "the hearing client"].map(|what| {
+                world.opened(
+                    &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{at}"] }} }}"#),
+                    what,
+                )
+            });
+            let heard = Arc::new(Mutex::new(Vec::new()));
+            let _subscriber = hearing
+                .declare_subscriber("lab/world/stamped")
+                .callback({
+                    let heard = Arc::clone(&heard);
+                    move |sample| {
+                        let stamp = sample.timestamp().copied();
+                        heard.lock().expect("no callback panicked").push(stamp);
+                    }
+                })
+                .wait()
+                .expect("declares");
+            world.turns_to_rest();
+            let from = world.wall_time();
+            putting
+                .put("lab/world/stamped", "bare")
+                .wait()
+                .expect("puts");
+            world.turns_to_rest();
+            let heard = heard.lock().expect("no callback panicked");
+            let [Some(stamp)] = heard[..] else {
+                panic!("one stamped sample is heard: {heard:?}");
+            };
+            assert_eq!(
+                stamp.get_id().to_le_bytes(),
+                router.zid().to_le_bytes(),
+                "CONTROL: the stamp is the router's"
+            );
+            let time = *stamp.get_time();
+            assert!(made_since(&world, from, time), "{time:?} from {from:?}");
+        });
     }
 
     /// A stream the listener's transport accepted is no rest while its session has not taken it,
