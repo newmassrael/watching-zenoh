@@ -576,6 +576,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         mut no_room: DroppedOn,
         mut pass: LaterPass<'_>,
     ) -> PassesEnded {
+        // The faces that hold the send back behind a topology list are written it and asked again,
+        // before a sender that waits for no room is refused.
+        #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+        if self.tell_lists(&no_room) {
+            let mut found = DroppedOn::none(mark);
+            pass.call(false, &Again::outside_the_lines(no_room), &mut found);
+            no_room = found;
+            if no_room.is_empty() {
+                return PassesEnded::Done;
+            }
+        }
         if self.waits_for_no_room() {
             #[cfg(feature = "push")]
             if wait.droppable() {
@@ -640,6 +651,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(again) = again else {
                 return PassesEnded::Done;
             };
+            #[cfg(all(feature = "gossip", not(wz_told_at_once)))]
+            self.tell_lists(&no_room);
             let mut found = DroppedOn::none(mark);
             pass.call(spent, again, &mut found);
             if apart {

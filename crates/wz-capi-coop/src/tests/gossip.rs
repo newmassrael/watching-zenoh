@@ -507,3 +507,153 @@ fn an_open_waits_for_its_own_endpoints_past_the_gossips_window() {
         });
     }
 }
+
+/// Three peers whose gossip crosses more than one link, each told of every node, none dialling a
+/// node it is told of: M, and A up beside it with a subscriber on `demo/gossip/**`, the world at
+/// rest; the endpoint M is bound to and where the stream A dialled is bound on A's host.
+#[cfg(not(wz_told_at_once))]
+struct Told {
+    m: HandedSession,
+    _a: HandedSession,
+    heard: Arc<Mutex<Vec<Vec<u8>>>>,
+    m_at: String,
+    a_end: SocketAddr,
+}
+
+#[cfg(not(wz_told_at_once))]
+fn told_of_every_node() -> Option<GossipAsk> {
+    let mut policy = GossipPolicy::shipped(WhatAmI::Peer);
+    policy.multihop = true;
+    policy.autoconnect = WhatAmIMatcher::empty();
+    Some(GossipAsk::of(policy))
+}
+
+#[cfg(not(wz_told_at_once))]
+impl Told {
+    fn new(sim: &Sim) -> Self {
+        let (m, m_at) = peer(sim, 2, 0xa1, None, told_of_every_node());
+        let (a, _) = peer(sim, 3, 0xb2, Some(&m_at), told_of_every_node());
+        sim.turns_until("M to hold A", || m.faces_up() == 1 && a.faces_up() == 1);
+        let heard = hearing(&a);
+        sim.turns_to_rest();
+        let at = m_at.strip_prefix("tcp/").expect("a tcp endpoint");
+        let a_end = sim
+            .dialled_from(host(3), at.parse().expect("an address"))
+            .expect("the stream A dialled");
+        // What M writes from here on: A's stream was made first, so it is read first.
+        sim.record_writes_from(host(2));
+        Self {
+            m,
+            _a: a,
+            heard,
+            m_at,
+            a_end,
+        }
+    }
+
+    /// C, a third peer, begins its dial to M.
+    fn joined(&self, sim: &Sim) -> HandedSession {
+        peer(sim, 4, C_ZID, Some(&self.m_at), told_of_every_node()).0
+    }
+}
+
+/// The byte C's zid is four of.
+#[cfg(not(wz_told_at_once))]
+const C_ZID: u8 = 0xc3;
+
+/// Where `bytes` first stand in `written`.
+#[cfg(not(wz_told_at_once))]
+fn first_of(written: &[u8], bytes: &[u8]) -> Option<usize> {
+    written.windows(bytes.len()).position(|at| at == bytes)
+}
+
+/// A face whose peer takes nothing holds back no other face's open, and is told of the new node
+/// before anything sent to it once its peer takes bytes again: C comes up on M with the clock
+/// standing still while A takes no byte, so nothing waited for A, and M's first put after A reads
+/// again, made before M's own turn, stands behind the list that names C. Turned red by a new face
+/// held until every list was sent (the clock does not move, so the turns run out), by a list
+/// dropped for want of room, or by a put written to a face that is owed one.
+#[cfg(not(wz_told_at_once))]
+#[test]
+fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let told = Told::new(&sim);
+        sim.withhold_room(told.a_end);
+        let c = told.joined(&sim);
+        sim.turns_until("C to come up while A takes nothing", || {
+            told.m.faces_up() == 2 && c.faces_up() == 1
+        });
+        assert_eq!(
+            sim.recorded_writes().len(),
+            1,
+            "seed {seed:#x}: CONTROL: M wrote to C alone"
+        );
+        super::sim::room_again(told.a_end);
+        put(&told.m, b"after-room");
+        sim.turns_until("A to hear the put", || {
+            !told.heard.lock().unwrap().is_empty()
+        });
+        let written = sim.recorded_writes();
+        assert_eq!(written.len(), 2, "seed {seed:#x}: A's stream and C's");
+        let list = first_of(&written[0], &[C_ZID; 4]).expect("A is told of C");
+        let data = first_of(&written[0], b"after-room").expect("A is sent the put");
+        assert!(
+            list < data,
+            "seed {seed:#x}: the put at byte {data} overtook the list at {list}"
+        );
+        sim.turns_to_rest();
+        assert_eq!(
+            told.heard.lock().unwrap().as_slice(),
+            [b"after-room".to_vec()],
+            "seed {seed:#x}: once"
+        );
+    });
+}
+
+/// A put on another thread beside the turns that bring C up on M, in every order they meet in.
+#[cfg(all(feature = "threads", feature = "model", not(wz_told_at_once)))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wz_host_sync::model::scope;
+
+    /// Wherever the put reaches C, which it does only once M holds C's face up, A was told of C
+    /// before it. The CONTROL is that among the schedules the put reached C and that it missed it.
+    /// Turned red by a face up before the lists its coming up makes are its neighbours' debts
+    /// (`Session::gossip_owes_faces` left to a later hold of the session).
+    #[test]
+    fn a_put_that_meets_a_new_face_stands_behind_the_list_that_names_it() {
+        let seen: Arc<[AtomicUsize; 2]> = Arc::default();
+        let counted = Arc::clone(&seen);
+        every_schedule(move |sim| {
+            let told = Told::new(sim);
+            let m: &IpEngine = &told.m;
+            let _c = scope(|threads| {
+                let putting = threads.spawn(|| put(m, b"beside"));
+                // The open turns the world until C is up.
+                let c = told.joined(sim);
+                sim.turns_until("M to hold C beside the put", || m.faces_up() == 2);
+                putting.join();
+                c
+            });
+            sim.turns_to_rest();
+            let written = sim.recorded_writes();
+            let reached_c = first_of(&written[1], b"beside").is_some();
+            counted[usize::from(reached_c)].fetch_add(1, Ordering::Relaxed);
+            let list = first_of(&written[0], &[C_ZID; 4]).expect("A is told of C");
+            let data = first_of(&written[0], b"beside").expect("A is sent the put");
+            assert!(
+                !reached_c || list < data,
+                "the put at byte {data} overtook the list at {list}"
+            );
+        });
+        for (at, reached) in ["missed C", "reached C"].iter().enumerate() {
+            assert!(
+                seen[at].load(Ordering::Relaxed) > 0,
+                "CONTROL: a schedule's put {reached}"
+            );
+        }
+    }
+}

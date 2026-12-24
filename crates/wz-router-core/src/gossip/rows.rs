@@ -5,11 +5,13 @@
 //! policy states, over a table whose rows a store holds (`docs/design/gossip-fixed-rows.md`).
 //!
 //! [`GossipTable`] is told that a face came up, went down, or that a list arrived, and answers the
-//! lists to send and the nodes to dial. A list arrives as the view a record read where its frame
-//! lies ([`LinkstateListView`]) and is walked entry by entry; what the table owes is written into
-//! bytes its caller holds ([`Owed`]): each list as the bytes the codec writes, with the face it is
-//! for, and each node named to dial as its zid and the locators it had when it was named. The
-//! caller sends and dials them once it lets go of whatever it held the table under.
+//! faces to tell and the nodes to dial. A list arrives as the view a record read where its frame
+//! lies ([`LinkstateListView`]) and is walked entry by entry. What a face is to be told is kept in
+//! its own row ([`FaceDebt`]): which fields of which nodes' entries. It is written as one list when
+//! the face can take it ([`GossipTable::tell`]), from the table as it then stands, so what a face
+//! that takes nothing is owed grows with no list and costs no other face its own. Each node named
+//! to dial is written into bytes the caller holds ([`Owed`]), its zid and the locators it had when
+//! it was named, for the caller to dial once it lets go of whatever it held the table under.
 //!
 //! The rows are a store's ([`GossipStore`]): [`FixedGossipStore`] and [`HeldGossipStore`] hold a
 //! fixed number of nodes, locators and faces, as a build that fixes what its peers add holds them,
@@ -98,7 +100,7 @@ pub struct GossipCounts {
     /// Entries dropped because the far end's number for their node found no room among the
     /// numbers its face keeps.
     pub entries_refused: u32,
-    /// Lists not sent: longer than the owed span had room for.
+    /// Lists not sent: longer than the whole owed span.
     pub lists_unsent: u32,
     /// Nodes named to dial whose dial the owed span had no room for.
     pub dials_unsent: u32,
@@ -149,6 +151,17 @@ pub trait FaceNumbers: Default {
     fn get(&self, psid: u64) -> Option<Zid>;
     /// Whether any number stands for a zid.
     fn any(&self) -> bool;
+}
+
+/// What a face is still to be told: which fields ([`Details`]) of the entry of which node rows.
+pub trait FaceDebt: Default {
+    /// `fields` of the entry of the node of `row` are owed, beside those owed already. A store
+    /// keeps room for every row it holds, so none is refused.
+    fn owe(&mut self, row: usize, fields: u8);
+    /// The fields owed of the entry of the node of `row`; 0 for none.
+    fn owed(&self, row: usize) -> u8;
+    /// Nothing is owed of the node of `row`.
+    fn settle(&mut self, row: usize);
 }
 
 /// A node the table holds: its identity and role, the sequence numbers that last set it and its
@@ -219,14 +232,17 @@ pub enum NodeSlot<L, K> {
 
 /// A face the table holds: its id, the zid of its far end where the handshake gave a usable one,
 /// whether that far end is a node the table links to, its role, whether it announced itself
-/// south of this node, and its numbers for the nodes.
-pub struct FaceRow<M> {
+/// south of this node, its numbers for the nodes, and what it is still to be told.
+pub struct FaceRow<M, D> {
     face: u64,
     zid: Option<Zid>,
     linked: bool,
     whatami: WhatAmI,
     south: bool,
     numbers: M,
+    debt: D,
+    /// Whether `debt` owes anything: what `GossipTable::owing` counts.
+    owes: bool,
 }
 
 /// Where a table's rows are held: its node rows (the first the session's own) and its face rows.
@@ -237,14 +253,16 @@ pub trait GossipStore {
     type Links: LinkedRows;
     /// The numbers of a face row.
     type Numbers: FaceNumbers;
+    /// What a face row is still to be told.
+    type Debt: FaceDebt;
     /// The node rows.
     fn nodes(&self) -> &[NodeSlot<Self::Locators, Self::Links>];
     /// The node rows, to change.
     fn nodes_mut(&mut self) -> &mut [NodeSlot<Self::Locators, Self::Links>];
     /// The face rows.
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers>>];
+    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>];
     /// The face rows, to change.
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers>>];
+    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>];
     /// One more node row, never used, after the rows held, where the store grows with what the
     /// peers add: whether it added one. A store of a fixed number of rows adds none.
     fn grow_nodes(&mut self) -> bool {
@@ -263,7 +281,7 @@ pub type NodeSlotOf<const NODES: usize, const LOCATORS: usize> =
 
 /// A face row of the shape [`FixedGossipStore`] and [`HeldGossipStore`] hold: numbers for up to
 /// `NODES` nodes.
-pub type FaceSlotOf<const NODES: usize> = Option<FaceRow<FixedNumbers<NODES>>>;
+pub type FaceSlotOf<const NODES: usize> = Option<FaceRow<FixedNumbers<NODES>, FixedDebt<NODES>>>;
 
 /// The locators of a node row of [`FixedGossipStore`]: `N` rows of a locator each.
 pub struct FixedLocators<const N: usize> {
@@ -437,12 +455,42 @@ impl<const N: usize> FaceNumbers for FixedNumbers<N> {
     }
 }
 
+/// The debt of a face row of [`FixedGossipStore`]: a byte of fields for each of the store's node
+/// rows.
+pub struct FixedDebt<const N: usize> {
+    fields: [u8; N],
+}
+
+impl<const N: usize> Default for FixedDebt<N> {
+    fn default() -> Self {
+        Self { fields: [0; N] }
+    }
+}
+
+impl<const N: usize> FaceDebt for FixedDebt<N> {
+    fn owe(&mut self, row: usize, fields: u8) {
+        if let Some(owed) = self.fields.get_mut(row) {
+            *owed |= fields;
+        }
+    }
+
+    fn owed(&self, row: usize) -> u8 {
+        self.fields.get(row).copied().unwrap_or(0)
+    }
+
+    fn settle(&mut self, row: usize) {
+        if let Some(owed) = self.fields.get_mut(row) {
+            *owed = 0;
+        }
+    }
+}
+
 /// A store of a fixed number of rows: `NODES` node rows, the session's own among them, each
 /// keeping `LOCATORS` locators, and `FACES` face rows, each keeping as many numbers as there are
 /// node rows. Nothing past them is held.
 pub struct FixedGossipStore<const NODES: usize, const LOCATORS: usize, const FACES: usize> {
     nodes: [NodeSlot<FixedLocators<LOCATORS>, FixedLinks<NODES>>; NODES],
-    faces: [Option<FaceRow<FixedNumbers<NODES>>>; FACES],
+    faces: [FaceSlotOf<NODES>; FACES],
 }
 
 impl<const NODES: usize, const LOCATORS: usize, const FACES: usize>
@@ -478,6 +526,7 @@ impl<const NODES: usize, const LOCATORS: usize, const FACES: usize> GossipStore
     type Locators = FixedLocators<LOCATORS>;
     type Links = FixedLinks<NODES>;
     type Numbers = FixedNumbers<NODES>;
+    type Debt = FixedDebt<NODES>;
 
     fn nodes(&self) -> &[NodeSlot<Self::Locators, Self::Links>] {
         &self.nodes
@@ -487,11 +536,11 @@ impl<const NODES: usize, const LOCATORS: usize, const FACES: usize> GossipStore
         &mut self.nodes
     }
 
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers>>] {
+    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>] {
         &self.faces
     }
 
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers>>] {
+    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>] {
         &mut self.faces
     }
 }
@@ -526,6 +575,7 @@ where
     type Locators = FixedLocators<LOCATORS>;
     type Links = FixedLinks<NODES>;
     type Numbers = FixedNumbers<NODES>;
+    type Debt = FixedDebt<NODES>;
 
     // A row past `NODES` is none of the table's: a node's links and a face's numbers have room
     // for `NODES` rows alone.
@@ -539,11 +589,11 @@ where
         self.nodes.get_mut(..len).unwrap_or_default()
     }
 
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers>>] {
+    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>] {
         &self.faces
     }
 
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers>>] {
+    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>] {
         &mut self.faces
     }
 }
@@ -552,7 +602,7 @@ where
 pub type GrownNodeSlot = NodeSlot<GrownLocators, GrownLinks>;
 
 /// A face row of [`GrowingGossipStore`].
-pub type GrownFaceSlot = Option<FaceRow<GrownNumbers>>;
+pub type GrownFaceSlot = Option<FaceRow<GrownNumbers, GrownDebt>>;
 
 /// The locators of a node row of [`GrowingGossipStore`]: as many as the node states, each held to
 /// the length a locator row of the fixed stores holds, so a node keeps the same locators in either.
@@ -658,6 +708,34 @@ impl FaceNumbers for GrownNumbers {
     }
 }
 
+/// The debt of a face row of [`GrowingGossipStore`]: a byte of fields for each row up to the last
+/// it was ever owed.
+#[derive(Default)]
+pub struct GrownDebt {
+    fields: Vec<u8>,
+}
+
+impl FaceDebt for GrownDebt {
+    fn owe(&mut self, row: usize, fields: u8) {
+        if self.fields.len() <= row {
+            self.fields.resize(row + 1, 0);
+        }
+        if let Some(owed) = self.fields.get_mut(row) {
+            *owed |= fields;
+        }
+    }
+
+    fn owed(&self, row: usize) -> u8 {
+        self.fields.get(row).copied().unwrap_or(0)
+    }
+
+    fn settle(&mut self, row: usize) {
+        if let Some(owed) = self.fields.get_mut(row) {
+            *owed = 0;
+        }
+    }
+}
+
 /// A store that grows with what the peers add, as a build that grows with its peers holds its
 /// gossip: a node row and a face row are added when none is free, and a node's locators, links and
 /// numbers are as many as it states. Nothing is refused for want of a row. The rows it adds are
@@ -680,6 +758,7 @@ impl GossipStore for GrowingGossipStore {
     type Locators = GrownLocators;
     type Links = GrownLinks;
     type Numbers = GrownNumbers;
+    type Debt = GrownDebt;
 
     fn nodes(&self) -> &[NodeSlot<Self::Locators, Self::Links>] {
         &self.nodes
@@ -689,11 +768,11 @@ impl GossipStore for GrowingGossipStore {
         &mut self.nodes
     }
 
-    fn faces(&self) -> &[Option<FaceRow<Self::Numbers>>] {
+    fn faces(&self) -> &[Option<FaceRow<Self::Numbers, Self::Debt>>] {
         &self.faces
     }
 
-    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers>>] {
+    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers, Self::Debt>>] {
         &mut self.faces
     }
 
@@ -708,13 +787,8 @@ impl GossipStore for GrowingGossipStore {
     }
 }
 
-/// The record tags of an owed span.
-const TAG_LIST: u8 = 1;
-const TAG_DIAL: u8 = 2;
-/// A list's record before its bytes: the tag, the face (8 bytes) and the length (4 bytes).
-const LIST_HEAD: usize = 13;
-/// A dial's record before its body: the tag and the body's length (4 bytes).
-const DIAL_HEAD: usize = 5;
+/// A dial's record before its body: the body's length.
+const DIAL_HEAD: usize = 4;
 
 /// The most bytes a vle writes of a number below 2^16: a row's number, and a count of rows or of
 /// locators.
@@ -747,21 +821,21 @@ const fn entry_bytes(nodes: usize, locators: usize, row_vle: usize) -> usize {
 }
 
 /// The bytes of the span a table of `nodes` node rows, each keeping `locators` locators, is lent
-/// to owe what it decides in ([`Owed`]): two lists of every node with every field, one for a new
-/// face and one more for what a list read is passed on. What a turn owes past it is not sent and
-/// is counted ([`GossipCounts::lists_unsent`], [`GossipCounts::dials_unsent`]).
+/// ([`Owed`]): a dial of every node, and beside them one list of every node with every field. A
+/// dial past it is not made and is counted ([`GossipCounts::dials_unsent`]).
 pub const fn owed_span_bytes(nodes: usize, locators: usize) -> usize {
-    2 * (LIST_HEAD + ROW_VLE + nodes * longest_entry_bytes(nodes, locators))
+    let dial = DIAL_HEAD + 1 + ZID_BYTES + 1 + locators * (2 + LOCATOR_BYTES);
+    nodes * dial + VLE_LEN + nodes * longest_entry_bytes(nodes, locators)
 }
 
 /// The bytes a list's entries are first given where the owed bytes grow, for each entry: a list
 /// that needs more is written again into twice the room, up to the most it can take.
 const GROWN_ENTRY_GUESS: usize = 64;
 
-/// What a table owes once its caller lets go of it: lists, each with the face it is for, and the
-/// nodes named to dial. Records are read back in the order they were written ([`Self::records`]).
-/// They are written into a span the caller lends, of a fixed length, where what has no room left is
-/// not owed and is counted ([`Self::new`]); or into bytes that grow to hold every record
+/// The nodes a table named to dial, read back in the order they were written ([`Self::dials`]), and
+/// the room after them, where a list is written to be sent ([`GossipTable::tell`]). They are
+/// written into a span the caller lends, of a fixed length, where a dial with no room left is not
+/// owed and is counted ([`Self::new`]); or into bytes that grow to hold every one
 /// ([`Self::growing`]).
 pub struct Owed<'s> {
     room: Room<'s>,
@@ -777,7 +851,7 @@ enum Room<'s> {
 }
 
 impl<'s> Owed<'s> {
-    /// Nothing owed, in `span`.
+    /// No dial, in `span`.
     pub fn new(span: &'s mut [u8]) -> Self {
         Self {
             room: Room::Lent(span),
@@ -785,9 +859,9 @@ impl<'s> Owed<'s> {
         }
     }
 
-    /// The records an earlier `Owed` wrote in its first `used` bytes, still owed, and room for
+    /// The dials an earlier `Owed` wrote in its first `used` bytes, still owed, and room for
     /// more after them in `span`: what a caller that keeps its span between calls owes into.
-    pub fn resume(span: &'s mut [u8], used: usize) -> Self {
+    fn resume(span: &'s mut [u8], used: usize) -> Self {
         let used = used.min(span.len());
         Self {
             room: Room::Lent(span),
@@ -795,8 +869,8 @@ impl<'s> Owed<'s> {
         }
     }
 
-    /// The records `bytes` holds, still owed, and the ones owed after them, `bytes` growing to
-    /// hold each: nothing is unsent for want of room. `bytes` holds the records alone once the
+    /// The dials `bytes` holds, still owed, and the ones owed after them, `bytes` growing to
+    /// hold each: nothing is unsent for want of room. `bytes` holds the dials alone once the
     /// `Owed` is let go of.
     pub fn growing(bytes: &'s mut Vec<u8>) -> Self {
         let used = bytes.len();
@@ -806,7 +880,7 @@ impl<'s> Owed<'s> {
         }
     }
 
-    /// The bytes the records owed take, from the span's first.
+    /// The bytes the dials owed take, from the span's first.
     pub fn used(&self) -> usize {
         self.used
     }
@@ -822,18 +896,18 @@ impl<'s> Owed<'s> {
         self.settle();
     }
 
-    /// What is owed, in the order it was written.
-    pub fn records(&self) -> OwedRecords<'_> {
+    /// The dials owed, in the order they were written.
+    pub fn dials(&self) -> OwedDials<'_> {
         let bytes: &[u8] = match &self.room {
             Room::Lent(span) => span,
             Room::Grown(bytes) => bytes,
         };
-        OwedRecords {
+        OwedDials {
             rest: bytes.get(..self.used).unwrap_or(&[]),
         }
     }
 
-    /// The room after the records owed: the rest of a lent span, or at least `at_least` bytes of
+    /// The room after the dials owed: the rest of a lent span, or at least `at_least` bytes of
     /// grown ones.
     fn room(&mut self, at_least: usize) -> Option<&mut [u8]> {
         match &mut self.room {
@@ -848,79 +922,57 @@ impl<'s> Owed<'s> {
         }
     }
 
-    /// Grown bytes cut back to the records they hold.
+    /// Grown bytes cut back to the dials they hold.
     fn settle(&mut self) {
         if let Room::Grown(bytes) = &mut self.room {
             bytes.truncate(self.used);
         }
     }
 
-    /// Owe the list of `count` entries `write` writes, for `face`, its entries taking at most
-    /// `longest` bytes: `false`, with nothing owed, when a lent span has no room for it or
-    /// `write` fails. Grown bytes give the entries room by doubling it until `write` succeeds or
-    /// the room reaches `longest`, so `write` may be called more than once.
-    fn push_list(
+    /// `read` handed the list of `count` entries `write` writes after the dials owed, its entries
+    /// taking at most `longest` bytes, and the room let go of after: `None` when a lent span has no
+    /// room for it or `write` fails. Grown bytes give the entries room by doubling it until `write`
+    /// succeeds or the room reaches `longest`, so `write` may be called more than once.
+    fn with_list<R>(
         &mut self,
-        face: u64,
         count: usize,
         longest: usize,
         mut write: impl FnMut(&mut SliceSink<'_>) -> bool,
-    ) -> bool {
-        let most = LIST_HEAD.saturating_add(VLE_LEN).saturating_add(longest);
+        read: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        let most = VLE_LEN.saturating_add(longest);
         let grown = matches!(self.room, Room::Grown(_));
         let mut room = if grown {
-            most.min((LIST_HEAD + VLE_LEN).saturating_add(count.saturating_mul(GROWN_ENTRY_GUESS)))
+            most.min(VLE_LEN.saturating_add(count.saturating_mul(GROWN_ENTRY_GUESS)))
         } else {
             most
         };
-        loop {
-            let written = self.write_list(face, count, room, &mut write);
-            self.settle();
-            if written || !grown || room >= most {
-                return written;
+        let written = loop {
+            let written = self.write_list(count, room, &mut write);
+            if written.is_some() || !grown || room >= most {
+                break written;
             }
             room = room.saturating_mul(2).min(most);
-        }
+        };
+        let read = written.and_then(|len| self.room(len)?.get(..len).map(read));
+        self.settle();
+        read
     }
 
-    /// One attempt of [`Self::push_list`] in `room` bytes of grown ones.
+    /// One attempt of [`Self::with_list`] in `room` bytes of grown ones: the bytes it wrote.
     fn write_list(
         &mut self,
-        face: u64,
         count: usize,
         room: usize,
         write: &mut impl FnMut(&mut SliceSink<'_>) -> bool,
-    ) -> bool {
-        let Some(room) = self.room(room) else {
-            return false;
-        };
-        let Some((head, body)) = room.split_at_mut_checked(LIST_HEAD) else {
-            return false;
-        };
+    ) -> Option<usize> {
+        let room = self.room(room)?;
         let mut prefix = [0u8; VLE_LEN];
         let prefix_len = encode_zint(&mut prefix, count as u64);
-        let Some((count_at, entries)) = body.split_at_mut_checked(prefix_len) else {
-            return false;
-        };
-        count_at.copy_from_slice(prefix.get(..prefix_len).unwrap_or(&[]));
-        let written = {
-            let mut sink = SliceSink::new(entries);
-            if !write(&mut sink) {
-                return false;
-            }
-            sink.position()
-        };
-        let len = prefix_len + written;
-        let Ok(len_field) = u32::try_from(len) else {
-            return false;
-        };
-        let mut header = [0u8; LIST_HEAD];
-        header[0] = TAG_LIST;
-        header[1..9].copy_from_slice(&face.to_le_bytes());
-        header[9..13].copy_from_slice(&len_field.to_le_bytes());
-        head.copy_from_slice(&header);
-        self.used += LIST_HEAD + len;
-        true
+        let (count_at, entries) = room.split_at_mut_checked(prefix_len)?;
+        count_at.copy_from_slice(prefix.get(..prefix_len)?);
+        let mut sink = SliceSink::new(entries);
+        write(&mut sink).then(|| prefix_len + sink.position())
     }
 
     /// Owe a dial of `zid` at the locators `locators` keeps: `false`, with nothing owed, when
@@ -948,7 +1000,6 @@ impl<'s> Owed<'s> {
             }
             at += bytes.len();
         };
-        put(&[TAG_DIAL]);
         put(&len_field.to_le_bytes());
         // A zid is at most sixteen bytes.
         put(&[zid.len() as u8]);
@@ -963,21 +1014,6 @@ impl<'s> Owed<'s> {
         self.settle();
         true
     }
-}
-
-/// One thing a table owes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwedRecord<'a> {
-    /// A link-state list for `face`, the bytes its encode wrote: what a session sends as the
-    /// link-state OAM that carries them.
-    List {
-        /// The face, by the id the host brought it up under.
-        face: u64,
-        /// The list's bytes.
-        list: &'a [u8],
-    },
-    /// A node named to dial.
-    Dial(NamedDial<'a>),
 }
 
 /// A node named to dial, as it stood when it was named: its zid and where it said it can be
@@ -1019,47 +1055,68 @@ impl<'a> Iterator for NamedLocators<'a> {
     }
 }
 
-/// The records of an [`Owed`] span.
+/// The dials of an [`Owed`] span.
 #[derive(Clone, Debug)]
-pub struct OwedRecords<'a> {
+pub struct OwedDials<'a> {
     rest: &'a [u8],
 }
 
-impl<'a> OwedRecords<'a> {
-    /// The records an [`Owed`] wrote in `bytes`, the span's first [`Owed::used`] bytes: what a
+impl<'a> OwedDials<'a> {
+    /// The dials an [`Owed`] wrote in `bytes`, the span's first [`Owed::used`] bytes: what a
     /// caller reads back of a span it kept once it let go of the table.
     pub fn of(bytes: &'a [u8]) -> Self {
         Self { rest: bytes }
     }
 }
 
-impl<'a> Iterator for OwedRecords<'a> {
-    type Item = OwedRecord<'a>;
+/// The span a table's caller keeps between its calls: the dials owed from the first of `B`'s bytes to
+/// `used`, and the room after them, where a list is written to be sent.
+pub struct OwedSpan<B> {
+    bytes: B,
+    used: usize,
+}
 
-    fn next(&mut self) -> Option<OwedRecord<'a>> {
-        let (&tag, rest) = self.rest.split_first()?;
-        match tag {
-            TAG_LIST => {
-                let (face, rest) = rest.split_first_chunk::<8>()?;
-                let (len, rest) = rest.split_first_chunk::<4>()?;
-                let (list, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
-                self.rest = rest;
-                Some(OwedRecord::List {
-                    face: u64::from_le_bytes(*face),
-                    list,
-                })
-            }
-            TAG_DIAL => {
-                let (len, rest) = rest.split_first_chunk::<4>()?;
-                let (body, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
-                self.rest = rest;
-                let (&zid_len, body) = body.split_first()?;
-                let (zid, body) = body.split_at_checked(usize::from(zid_len))?;
-                let (_, locators) = body.split_first()?;
-                Some(OwedRecord::Dial(NamedDial { zid, locators }))
-            }
-            _ => None,
-        }
+impl<B: DerefMut<Target = [u8]>> OwedSpan<B> {
+    /// The span over `bytes`, owing nothing.
+    pub fn over(bytes: B) -> Self {
+        Self { bytes, used: 0 }
+    }
+
+    /// `f` handed the span, after the dials owed.
+    pub fn with<R>(&mut self, f: impl FnOnce(&mut Owed<'_>) -> R) -> R {
+        let mut owed = Owed::resume(&mut self.bytes, self.used);
+        let made = f(&mut owed);
+        self.used = owed.used();
+        made
+    }
+
+    /// Whether any dial is owed.
+    pub fn owes(&self) -> bool {
+        self.used != 0
+    }
+
+    /// The dials owed.
+    pub fn dials(&self) -> OwedDials<'_> {
+        OwedDials::of(self.bytes.get(..self.used).unwrap_or(&[]))
+    }
+
+    /// No dial is owed any longer.
+    pub fn clear(&mut self) {
+        self.used = 0;
+    }
+}
+
+impl<'a> Iterator for OwedDials<'a> {
+    type Item = NamedDial<'a>;
+
+    fn next(&mut self) -> Option<NamedDial<'a>> {
+        let (len, rest) = self.rest.split_first_chunk::<DIAL_HEAD>()?;
+        let (body, rest) = rest.split_at_checked(u32::from_le_bytes(*len) as usize)?;
+        self.rest = rest;
+        let (&zid_len, body) = body.split_first()?;
+        let (zid, body) = body.split_at_checked(usize::from(zid_len))?;
+        let (_, locators) = body.split_first()?;
+        Some(NamedDial { zid, locators })
     }
 }
 
@@ -1073,13 +1130,17 @@ enum Details {
     ZidOnly,
 }
 
+/// The field bits of a face's debt ([`FaceDebt`]): the entry carries the zid, and the links.
+const FIELD_ZID: u8 = 1;
+const FIELD_LINKS: u8 = 2;
+
 impl Details {
-    /// Whether the entry carries the zid, and whether it carries the links.
-    fn fields(self) -> (bool, bool) {
+    /// The fields the entry carries, as a face's debt keeps them.
+    fn fields(self) -> u8 {
         match self {
-            Details::Full => (true, true),
-            Details::LinksOnly => (false, true),
-            Details::ZidOnly => (true, false),
+            Details::Full => FIELD_ZID | FIELD_LINKS,
+            Details::LinksOnly => FIELD_LINKS,
+            Details::ZidOnly => FIELD_ZID,
         }
     }
 }
@@ -1130,6 +1191,8 @@ pub struct GossipTable<S: GossipStore> {
     freed: u64,
     /// How many nodes the list being read changed so far.
     changed: u32,
+    /// How many faces are still to be told something.
+    owing: usize,
 }
 
 impl<S: GossipStore> GossipTable<S> {
@@ -1169,6 +1232,7 @@ impl<S: GossipStore> GossipTable<S> {
             multihop: policy.multihop,
             freed: 0,
             changed: 0,
+            owing: 0,
         })
     }
 
@@ -1353,7 +1417,7 @@ impl<S: GossipStore> GossipTable<S> {
         }
     }
 
-    fn face_row(&self, at: usize) -> Option<&FaceRow<S::Numbers>> {
+    fn face_row(&self, at: usize) -> Option<&FaceRow<S::Numbers, S::Debt>> {
         self.store.faces().get(at).and_then(Option::as_ref)
     }
 
@@ -1364,9 +1428,12 @@ impl<S: GossipStore> GossipTable<S> {
             .position(|slot| slot.as_ref().is_some_and(|row| row.face == face))
     }
 
-    fn put_face(&mut self, slot: usize, row: FaceRow<S::Numbers>) {
+    fn put_face(&mut self, slot: usize, row: FaceRow<S::Numbers, S::Debt>) {
         if let Some(place) = self.store.faces_mut().get_mut(slot) {
-            *place = Some(row);
+            let before = place.replace(row);
+            if before.is_some_and(|before| before.owes) {
+                self.owing = self.owing.saturating_sub(1);
+            }
         }
     }
 
@@ -1386,7 +1453,7 @@ impl<S: GossipStore> GossipTable<S> {
 
     /// A face came up: its far end is brought into the table and told, with the faces that hear
     /// of a new link, what upstream's `Gossip::add_link` tells (`zenoh/src/net/protocol/gossip.rs`
-    /// @ `pub(crate) fn add_link(`), its lists owed in `owed`.
+    /// @ `pub(crate) fn add_link(`), each face owed what it is to be told ([`Self::tell`]).
     ///
     /// A client's face is not gossip's ([`takes_face_of`]): nothing of it is held and nothing is
     /// owed. A face with no usable zid, or one that is this node's own, is held and not linked: a
@@ -1395,7 +1462,7 @@ impl<S: GossipStore> GossipTable<S> {
     /// A far end with no node row free is held as a face with no zid is, and counted
     /// ([`GossipCounts::neighbours_refused`]); a face with no face row free is not held, and is
     /// counted the same way.
-    pub fn face_up(&mut self, face: u64, who: FaceSeen<'_>, owed: &mut Owed<'_>) {
+    pub fn face_up(&mut self, face: u64, who: FaceSeen<'_>) {
         if !takes_face_of(who.whatami_wire) {
             return;
         }
@@ -1422,6 +1489,8 @@ impl<S: GossipStore> GossipTable<S> {
             whatami,
             south: false,
             numbers: S::Numbers::default(),
+            debt: S::Debt::default(),
+            owes: false,
         };
         let Some(neighbour) = neighbour else {
             self.put_face(slot, row);
@@ -1475,7 +1544,7 @@ impl<S: GossipStore> GossipTable<S> {
                 // The new link is told every node: under multihop each with its links, and
                 // otherwise by its zid, with the session's own links where it leads to a gateway.
                 let multihop = self.multihop;
-                self.owe_list(owed, id, |table, each| {
+                self.owe_list(index, |table, each| {
                     table.held_rows().all(|row| {
                         let details = if multihop || (row == SELF_ROW && gateway) {
                             Details::Full
@@ -1493,11 +1562,11 @@ impl<S: GossipStore> GossipTable<S> {
                 // Single hop tells a gateway the new node with the session's links, always; under
                 // multihop every link hears it, and of a node already held only the links.
                 if was_new || !self.multihop {
-                    self.owe_list(owed, id, |_, each| {
+                    self.owe_list(index, |_, each| {
                         each(at, Details::ZidOnly) && each(SELF_ROW, Details::LinksOnly)
                     });
                 } else {
-                    self.owe_list(owed, id, |_, each| each(SELF_ROW, Details::LinksOnly));
+                    self.owe_list(index, |_, each| each(SELF_ROW, Details::LinksOnly));
                 }
             }
         }
@@ -1514,6 +1583,9 @@ impl<S: GossipStore> GossipTable<S> {
         let Some(row) = self.store.faces_mut().get_mut(slot).and_then(Option::take) else {
             return;
         };
+        if row.owes {
+            self.owing = self.owing.saturating_sub(1);
+        }
         if !row.linked {
             return;
         }
@@ -1573,6 +1645,10 @@ impl<S: GossipStore> GossipTable<S> {
                     node.links.remove(row);
                 }
             }
+            // The row's next node is another: nothing owed of this one is told under its number.
+            for face in self.store.faces_mut().iter_mut().flatten() {
+                face.debt.settle(row);
+            }
         }
     }
 
@@ -1593,9 +1669,9 @@ impl<S: GossipStore> GossipTable<S> {
     }
 
     /// `list` arrived on `face`: what it tells is taken in, what that changed is passed on, and
-    /// the nodes it makes worth dialling are named, read off the list where it lies, its lists and
-    /// dials owed in `owed`. A list from a face that is not linked (one with no zid, or a face the
-    /// table does not hold) is dropped, as upstream drops one from a link it does not hold.
+    /// the nodes it makes worth dialling are named in `owed`, read off the list where it lies. A list
+    /// from a face that is not linked (one with no zid, or a face the table does not hold) is dropped,
+    /// as upstream drops one from a link it does not hold.
     ///
     /// The list is walked twice, and single hop three times: the far end's numbers are
     /// registered, then each entry is taken under the sequence gate, and single hop then gives
@@ -1681,9 +1757,7 @@ impl<S: GossipStore> GossipTable<S> {
             if count == 0 {
                 continue;
             }
-            self.owe_list(owed, id, |table, each| {
-                table.passed_on(target, source, each)
-            });
+            self.owe_list(index, |table, each| table.passed_on(target, source, each));
         }
 
         for slot in self.store.nodes_mut().iter_mut() {
@@ -1920,27 +1994,121 @@ impl<S: GossipStore> GossipTable<S> {
         }
     }
 
-    /// Owe for `face` the list whose entries `select` hands its callback, each a row and the
-    /// fields it carries. A list the span has no room for is not sent, and is counted.
+    /// Owe the face row `at` the entries `select` hands its callback, each a row and the fields it
+    /// carries, beside what it is owed already.
     fn owe_list(
         &mut self,
-        owed: &mut Owed<'_>,
-        face: u64,
+        at: usize,
         select: impl Fn(&Self, &mut dyn FnMut(usize, Details) -> bool) -> bool,
     ) {
-        let mut count: usize = 0;
-        select(self, &mut |_, _| {
-            count += 1;
+        // The debt is out of its row while `select` reads the table.
+        let Some(mut debt) = self
+            .store
+            .faces_mut()
+            .get_mut(at)
+            .and_then(Option::as_mut)
+            .map(|row| core::mem::take(&mut row.debt))
+        else {
+            return;
+        };
+        let mut owes = false;
+        select(self, &mut |row, details| {
+            debt.owe(row, details.fields());
+            owes = true;
             true
         });
-        let longest = count.saturating_mul(self.entry_bound());
-        let sent = owed.push_list(face, count, longest, |sink| {
-            select(self, &mut |row, details| {
-                self.write_entry(sink, row, details)
-            })
-        });
-        if !sent {
-            bump(&mut self.counts.lists_unsent);
+        if let Some(row) = self.store.faces_mut().get_mut(at).and_then(Option::as_mut) {
+            row.debt = debt;
+            if owes && !row.owes {
+                row.owes = true;
+                self.owing += 1;
+            }
+        }
+    }
+
+    /// Whether any face is still to be told something.
+    pub fn owes_lists(&self) -> bool {
+        self.owing != 0
+    }
+
+    /// Whether the face `face` is still to be told something.
+    pub fn owes_list(&self, face: u64) -> bool {
+        self.owes_lists()
+            && self
+                .face_at(face)
+                .and_then(|at| self.face_row(at))
+                .is_some_and(|row| row.owes)
+    }
+
+    /// The faces still to be told something.
+    pub fn owing_faces(&self) -> impl Iterator<Item = u64> + '_ {
+        self.store
+            .faces()
+            .iter()
+            .flatten()
+            .filter(|row| row.owes)
+            .map(|row| row.face)
+    }
+
+    /// Tell the face `face` what it is owed: `send` handed one list of it, written in `room` from
+    /// the table as it stands, and answering whether the face took it. What a face did not take it
+    /// is owed still, and it is written anew for the next `send`. Whether the face is owed anything
+    /// after. A list with no room beside the dials owed waits until they are gone, and one longer
+    /// than the whole of `room` is not sent and is counted ([`GossipCounts::lists_unsent`]).
+    pub fn tell(
+        &mut self,
+        face: u64,
+        room: &mut Owed<'_>,
+        send: impl FnOnce(&[u8]) -> bool,
+    ) -> bool {
+        let Some(at) = self.face_at(face) else {
+            return false;
+        };
+        let Some(row) = self.face_row(at).filter(|row| row.owes) else {
+            return false;
+        };
+        let entries = || {
+            self.held_rows()
+                .map(move |node| (node, row.debt.owed(node)))
+                .filter(|&(_, fields)| fields != 0)
+        };
+        let count = entries().count();
+        let took = if count == 0 {
+            // Every node the face was owed was let go of.
+            Some(true)
+        } else {
+            let longest = count.saturating_mul(self.entry_bound());
+            room.with_list(
+                count,
+                longest,
+                |sink| entries().all(|(node, fields)| self.write_entry(sink, node, fields)),
+                send,
+            )
+        };
+        match took {
+            Some(true) => {}
+            Some(false) => return true,
+            None if !room.is_empty() => return true,
+            None => bump(&mut self.counts.lists_unsent),
+        }
+        self.settle_face(at);
+        false
+    }
+
+    /// No face is told anything it is owed: its session's lists are another's to send.
+    pub fn forget_lists(&mut self) {
+        for at in 0..self.store.faces().len() {
+            self.settle_face(at);
+        }
+    }
+
+    /// The face row `at` is owed nothing.
+    fn settle_face(&mut self, at: usize) {
+        if let Some(row) = self.store.faces_mut().get_mut(at).and_then(Option::as_mut) {
+            row.debt = S::Debt::default();
+            if core::mem::take(&mut row.owes) {
+                self.owing = self.owing.saturating_sub(1);
+            }
         }
     }
 
@@ -1956,15 +2124,15 @@ impl<S: GossipStore> GossipTable<S> {
         entry_bytes(self.store.nodes().len(), locators, VLE_LEN)
     }
 
-    /// Write the entry of the node of `row` with `details`'s fields into `sink`, as the graph
+    /// Write the entry of the node of `row` with `fields` ([`Details::fields`]) into `sink`, as the graph
     /// makes it: numbered by its row, the zid where it is carried, the role, the locators where
     /// the node is the session or a direct neighbour or the policy is multihop, the links where
     /// they are carried, and the gateway bit.
-    fn write_entry(&self, sink: &mut SliceSink<'_>, row: usize, details: Details) -> bool {
+    fn write_entry(&self, sink: &mut SliceSink<'_>, row: usize, fields: u8) -> bool {
         let Some(node) = self.node(row) else {
             return false;
         };
-        let (want_zid, want_links) = details.fields();
+        let (want_zid, want_links) = (fields & FIELD_ZID != 0, fields & FIELD_LINKS != 0);
         let carry_locators =
             (self.multihop || row == SELF_ROW || self.is_direct_neighbour(&node.zid))
                 && !node.locators.is_empty();
@@ -2094,26 +2262,44 @@ mod tests {
     /// The lists, by face, and the dials, in order, a table owes.
     type Said = (BTreeMap<u64, Vec<Entry>>, Vec<(Vec<u8>, Vec<String>)>);
 
-    fn owed_said(owed: &Owed<'_>) -> Said {
+    /// Every list `table` owes, by the face it is for, each face taking its own.
+    fn take_lists<S: GossipStore>(table: &mut GossipTable<S>) -> Vec<(u64, Vec<u8>)> {
+        let faces: Vec<u64> = table.owing_faces().collect();
+        let mut lists = Vec::new();
+        for face in faces {
+            let mut bytes = Vec::new();
+            let left = table.tell(face, &mut Owed::growing(&mut bytes), |list| {
+                lists.push((face, list.to_vec()));
+                true
+            });
+            assert!(!left, "a list a face took is owed no more");
+        }
+        assert!(!table.owes_lists(), "every face took its list");
+        lists
+    }
+
+    fn owed_said<S: GossipStore>(table: &mut GossipTable<S>, owed: &Owed<'_>) -> Said {
         let mut lists = BTreeMap::new();
-        let mut dials = Vec::new();
-        for record in owed.records() {
-            match record {
-                OwedRecord::List { face, list } => {
-                    let view =
-                        LinkstateListView::decode(&mut SceCursor::new(list)).expect("a list");
-                    let mut again = Vec::new();
-                    let Ok(()) = view.encode(&mut VecSink::new(&mut again));
-                    assert_eq!(again, list, "the codec's own bytes for the list");
-                    assert!(lists.insert(face, read(list)).is_none(), "one list a face");
-                }
-                OwedRecord::Dial(dial) => dials.push((
+        for (face, list) in take_lists(table) {
+            let view = LinkstateListView::decode(&mut SceCursor::new(&list)).expect("a list");
+            let mut again = Vec::new();
+            let Ok(()) = view.encode(&mut VecSink::new(&mut again));
+            assert_eq!(again, list, "the codec's own bytes for the list");
+            assert!(lists.insert(face, read(&list)).is_none(), "one list a face");
+        }
+        (lists, named(owed))
+    }
+
+    /// The dials `owed` holds, in order: each node's zid and locators.
+    fn named(owed: &Owed<'_>) -> Vec<(Vec<u8>, Vec<String>)> {
+        owed.dials()
+            .map(|dial| {
+                (
                     dial.zid().to_vec(),
                     dial.locators().map(str::to_string).collect(),
-                )),
-            }
-        }
-        (lists, dials)
+                )
+            })
+            .collect()
     }
 
     /// A node of a mesh twice: the table over the fixed store and over the growing one, each told
@@ -2203,13 +2389,9 @@ mod tests {
 
         fn up(&mut self, node: usize, face: u64, who: &FaceIdentity) -> Vec<(usize, u64, Vec<u8>)> {
             let twin = &mut self.nodes[node];
-            let mut span = vec![0u8; 1 << 16];
-            let mut fixed = Owed::new(&mut span);
-            twin.fixed.face_up(face, who.seen(), &mut fixed);
-            let mut bytes = Vec::new();
-            let mut grown = Owed::growing(&mut bytes);
-            twin.grown.face_up(face, who.seen(), &mut grown);
-            self.compare(node, &fixed, &grown)
+            twin.fixed.face_up(face, who.seen());
+            twin.grown.face_up(face, who.seen());
+            self.compare(node, &Owed::new(&mut []), &Owed::new(&mut []))
         }
 
         /// Both ends of the link `a` holds on `face` go down.
@@ -2245,45 +2427,36 @@ mod tests {
             }
         }
 
-        /// What the two twins of `node` owe for one event, compared: the same records, byte for
-        /// byte, and no bound of the fixed store met. The lists, for the far ends.
+        /// What the two twins of `node` owe for one event, compared: the same lists, byte for byte,
+        /// and the same dials, and no bound of the fixed store met. The lists, for the far ends.
         fn compare(
             &mut self,
             node: usize,
             fixed: &Owed<'_>,
             grown: &Owed<'_>,
         ) -> Vec<(usize, u64, Vec<u8>)> {
-            let fixed_records: Vec<OwedRecord<'_>> = fixed.records().collect();
-            let grown_records: Vec<OwedRecord<'_>> = grown.records().collect();
+            let twin = &mut self.nodes[node];
+            let lists = take_lists(&mut twin.fixed);
             assert_eq!(
-                grown_records, fixed_records,
+                take_lists(&mut twin.grown),
+                lists,
                 "node {node}: the growing store owes what the fixed one owes"
             );
-            let twin = &self.nodes[node];
+            let dials = named(fixed);
+            assert_eq!(named(grown), dials, "node {node}: and names the same dials");
             assert_eq!(
                 twin.fixed.counts(),
                 GossipCounts::default(),
                 "no bound is met"
             );
             assert_eq!(twin.grown.counts(), GossipCounts::default());
-            let mut out = Vec::new();
-            let (lists, dials) = owed_said(fixed);
-            assert_eq!(
-                lists.len(),
-                fixed_records
-                    .iter()
-                    .filter(|r| matches!(r, OwedRecord::List { .. }))
-                    .count()
-            );
-            for record in fixed_records {
-                if let OwedRecord::List { face, list } = record {
-                    out.push((node, face, list.to_vec()));
-                }
-            }
             self.dialled
                 .extend(dials.into_iter().map(|(zid, at)| (node, zid, at)));
             self.compared += 1;
-            out
+            lists
+                .into_iter()
+                .map(|(face, list)| (node, face, list))
+                .collect()
         }
 
         fn pump(&mut self, mut queue: Vec<(usize, u64, Vec<u8>)>) {
@@ -2578,24 +2751,10 @@ mod tests {
             routers_only,
         )
         .expect("a zid");
-        let mut bytes = Vec::new();
-        table.face_up(
-            1,
-            identity(2, WIRE_PEER, None).seen(),
-            &mut Owed::growing(&mut bytes),
-        );
-        assert!(bytes.is_empty(), "a peer is not a target");
-        table.face_up(
-            2,
-            identity(3, WIRE_ROUTER, None).seen(),
-            &mut Owed::growing(&mut bytes),
-        );
-        let told: Vec<u64> = OwedRecords::of(&bytes)
-            .filter_map(|record| match record {
-                OwedRecord::List { face, .. } => Some(face),
-                OwedRecord::Dial(_) => None,
-            })
-            .collect();
+        table.face_up(1, identity(2, WIRE_PEER, None).seen());
+        assert!(!table.owes_lists(), "a peer is not a target");
+        table.face_up(2, identity(3, WIRE_ROUTER, None).seen());
+        let told: Vec<u64> = table.owing_faces().collect();
         assert_eq!(told, [2], "only the router is told");
     }
 
@@ -2609,44 +2768,38 @@ mod tests {
         let mut table =
             GossipTable::new(GrowingGossipStore::new(), &zid(1), WhatAmI::Peer).expect("a zid");
         let mut bytes = Vec::new();
-        table.face_up(
-            7,
-            identity(9, WIRE_CLIENT, None).seen(),
-            &mut Owed::growing(&mut bytes),
-        );
+        table.face_up(7, identity(9, WIRE_CLIENT, None).seen());
         assert!(
-            bytes.is_empty(),
+            !table.owes_lists(),
             "a client is sent no topology on coming up"
         );
         assert!(
             table.face_at(7).is_none(),
             "nothing of the client's face is held"
         );
-        table.face_up(
-            8,
-            identity(2, WIRE_PEER, None).seen(),
-            &mut Owed::growing(&mut bytes),
-        );
-        assert!(
-            OwedRecords::of(&bytes)
-                .all(|record| matches!(record, OwedRecord::List { face: 8, .. })),
+        table.face_up(8, identity(2, WIRE_PEER, None).seen());
+        assert_eq!(
+            table.owing_faces().collect::<Vec<u64>>(),
+            [8],
             "a peer coming up is not announced to the client"
         );
-        bytes.clear();
+        take_lists(&mut table);
         table.received(7, &view(&empty), &mut Owed::growing(&mut bytes));
         assert!(bytes.is_empty(), "a list from a client is not taken in");
+        assert!(!table.owes_lists(), "nor answered");
 
         let own = zid(1);
         let none = [0u8; 16];
         for who in [hub_seen(&own), FaceSeen::default(), hub_seen(&none)] {
-            table.face_up(3, who, &mut Owed::growing(&mut bytes));
-            assert!(bytes.is_empty(), "nothing is told to {who:?}");
+            table.face_up(3, who);
+            assert!(!table.owes_lists(), "nothing is told to {who:?}");
             table.received(
                 3,
                 &view(&hub_bootstrap(&[locator(1)], &[2])),
                 &mut Owed::growing(&mut bytes),
             );
             assert!(bytes.is_empty(), "a list on {who:?} is dropped");
+            assert!(!table.owes_lists(), "and told to no one");
             assert!(table.face_at(3).is_some(), "CONTROL: the face is held");
             table.face_down(3);
         }
@@ -2662,8 +2815,7 @@ mod tests {
             GossipTable::new(GrowingGossipStore::new(), &zid(9), WhatAmI::Peer).expect("a zid");
         let hub = zid(1);
         let mut bytes = Vec::new();
-        table.face_up(5, hub_seen(&hub), &mut Owed::growing(&mut bytes));
-        bytes.clear();
+        table.face_up(5, hub_seen(&hub));
         assert!(!table.told_by(5), "the face came up and told nothing yet");
         let mut oam =
             wz_session_core::linkstate_oam::linkstate_oam_owned_of(&list).expect("an OAM");
@@ -2671,8 +2823,7 @@ mod tests {
         let read = OamView::decode(&mut SceCursor::new(&wire)).expect("an OAM");
         table.inbound(5, &read, &mut Owed::growing(&mut bytes));
         assert!(
-            OwedRecords::of(&bytes)
-                .any(|record| matches!(record, OwedRecord::Dial(dial) if dial.zid() == zid(2))),
+            OwedDials::of(&bytes).any(|dial| dial.zid() == zid(2)),
             "the list is taken in and node 2 named to dial"
         );
         assert_eq!(table.node_count(), 3, "CONTROL: this node, the hub and 2");
@@ -2684,50 +2835,44 @@ mod tests {
         let other = OamView::decode(&mut SceCursor::new(&wire)).expect("an OAM");
         let mut fresh =
             GossipTable::new(GrowingGossipStore::new(), &zid(9), WhatAmI::Peer).expect("a zid");
-        bytes.clear();
-        fresh.face_up(5, hub_seen(&hub), &mut Owed::growing(&mut bytes));
+        fresh.face_up(5, hub_seen(&hub));
+        take_lists(&mut fresh);
         bytes.clear();
         fresh.inbound(5, &other, &mut Owed::growing(&mut bytes));
         assert!(bytes.is_empty(), "an OAM of another id is not gossip's");
+        assert!(!fresh.owes_lists(), "and is answered on no face");
         assert_eq!(fresh.node_count(), 2, "this node and the hub alone");
         assert!(!fresh.told_by(5), "nor a list the hub told");
     }
 
-    /// Owed bytes that grow hold every record however long, after the records they already held,
-    /// and hold the records alone once the `Owed` is let go of. Turned red by grown bytes that
-    /// keep the room a list was first given, or a record written over one already owed.
+    /// A list written after the dials owed is read whole however long, in grown bytes and in a lent
+    /// span with the room for it, and its room is let go of: the bytes hold the dials alone. Turned
+    /// red by grown bytes that keep a list's room, a list cut short, or one written over a dial.
     #[test]
-    fn grown_bytes_hold_every_record_after_the_ones_they_held() {
-        let mut bytes = Vec::new();
-        {
-            let mut owed = Owed::growing(&mut bytes);
-            assert!(owed.push_list(7, 0, 0, |_| true));
-        }
-        let first = bytes.len();
+    fn a_list_is_written_after_the_dials_and_its_room_let_go_of() {
         let long = [0x5au8; 4 * GROWN_ENTRY_GUESS];
-        {
-            let mut owed = Owed::growing(&mut bytes);
-            assert_eq!(owed.used(), first, "resumed after what the bytes held");
-            assert!(owed.push_list(8, 1, long.len(), |sink| sink.write_bytes(&long).is_ok()));
-        }
-        let records: Vec<OwedRecord<'_>> = OwedRecords::of(&bytes).collect();
-        assert_eq!(records.len(), 2, "{records:?}");
-        assert_eq!(
-            records[0],
-            OwedRecord::List {
-                face: 7,
-                list: &[0]
-            }
-        );
-        let OwedRecord::List { face: 8, list } = records[1] else {
-            panic!("the long list: {records:?}");
+        let mut kept = FixedLocators::<1>::default();
+        assert!(kept.keep("tcp/1.2.3.4:5"));
+        let check = |mut owed: Owed<'_>| {
+            assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &kept));
+            let used = owed.used();
+            let read = owed.with_list(
+                1,
+                long.len(),
+                |sink| sink.write_bytes(&long).is_ok(),
+                <[u8]>::to_vec,
+            );
+            let read = read.expect("room for the list");
+            assert_eq!(read[0], 1, "the count");
+            assert_eq!(read[1..], long, "every byte");
+            assert_eq!(owed.used(), used, "a list is no dial");
+            assert_eq!(named(&owed), [(zid(3), vec!["tcp/1.2.3.4:5".to_string()])]);
+            used
         };
-        assert_eq!(list.len(), 1 + long.len(), "the count and every byte");
-        assert_eq!(
-            bytes.len(),
-            first + LIST_HEAD + 1 + long.len(),
-            "nothing past the records"
-        );
+        let mut bytes = Vec::new();
+        let used = check(Owed::growing(&mut bytes));
+        assert_eq!(bytes.len(), used, "nothing past the dials");
+        check(Owed::new(&mut vec![0u8; 8 * GROWN_ENTRY_GUESS]));
     }
 
     /// The list a hub (zid 1, reachable at `locator(1)`) tells a new face from node 9, once each
@@ -2749,34 +2894,17 @@ mod tests {
             let mut peer = table(n);
             peer.set_self_locators([locator(n).as_str()]);
             let mut ignored = Vec::new();
-            hub.face_up(
-                face,
-                identity(n, WIRE_PEER, None).seen(),
-                &mut Owed::growing(&mut ignored),
-            );
-            let mut told = Vec::new();
-            peer.face_up(
-                0,
-                identity(1, WIRE_PEER, None).seen(),
-                &mut Owed::growing(&mut told),
-            );
-            for record in OwedRecords::of(&told) {
-                if let OwedRecord::List { list, .. } = record {
-                    hub.received(face, &view(list), &mut Owed::growing(&mut ignored));
-                }
+            hub.face_up(face, identity(n, WIRE_PEER, None).seen());
+            peer.face_up(0, identity(1, WIRE_PEER, None).seen());
+            for (_, list) in take_lists(&mut peer) {
+                hub.received(face, &view(&list), &mut Owed::growing(&mut ignored));
             }
+            take_lists(&mut hub);
         }
-        let mut told = Vec::new();
-        hub.face_up(
-            99,
-            identity(9, WIRE_PEER, None).seen(),
-            &mut Owed::growing(&mut told),
-        );
-        OwedRecords::of(&told)
-            .find_map(|record| match record {
-                OwedRecord::List { face: 99, list } => Some(list.to_vec()),
-                _ => None,
-            })
+        hub.face_up(99, identity(9, WIRE_PEER, None).seen());
+        take_lists(&mut hub)
+            .into_iter()
+            .find_map(|(face, list)| (face == 99).then_some(list))
             .expect("the new face is told")
     }
 
@@ -2804,8 +2932,8 @@ mod tests {
         let mut table = table_of::<3, 2, 4>(9);
         let mut span = vec![0u8; 4096];
         let mut owed = Owed::new(&mut span);
-        table.face_up(5, hub_seen(&hub), &mut owed);
-        owed.clear();
+        table.face_up(5, hub_seen(&hub));
+        take_lists(&mut table);
         table.received(5, &view(&list), &mut owed);
         // The hub's list: itself, 2, 3, 4 and this node, numbered 0 to 4; the face keeps three.
         assert_eq!(
@@ -2816,7 +2944,7 @@ mod tests {
                 ..GossipCounts::default()
             }
         );
-        let (lists, dials) = owed_said(&owed);
+        let (lists, dials) = owed_said(&mut table, &owed);
         assert!(lists.is_empty(), "nothing is passed on to the hub alone");
         assert_eq!(
             dials,
@@ -2840,24 +2968,23 @@ mod tests {
         let mut span = vec![0u8; 4096];
         let mut owed = Owed::new(&mut span);
         let (two, hub) = (zid(2), zid(1));
-        table.face_up(1, hub_seen(&two), &mut owed);
-        table.face_up(2, hub_seen(&hub), &mut owed);
-        let (lists, _) = owed_said(&owed);
+        table.face_up(1, hub_seen(&two));
+        table.face_up(2, hub_seen(&hub));
+        let (lists, _) = owed_said(&mut table, &owed);
         assert_eq!(
             lists.keys().copied().collect::<Vec<_>>(),
             [1],
             "CONTROL: the face that found a row is told; the other is not"
         );
         assert_eq!(table.counts().neighbours_refused, 1);
-        owed.clear();
         table.received(2, &view(&list), &mut owed);
         assert!(owed.is_empty(), "a list from the refused face is dropped");
+        assert!(!table.owes_lists(), "and told to no one");
         assert_eq!(table.node_count(), 2);
 
         let mut narrow = table_of::<4, 2, 1>(9);
-        owed.clear();
-        narrow.face_up(1, hub_seen(&two), &mut owed);
-        narrow.face_up(2, hub_seen(&hub), &mut owed);
+        narrow.face_up(1, hub_seen(&two));
+        narrow.face_up(2, hub_seen(&hub));
         assert_eq!(narrow.counts().neighbours_refused, 1, "no face row is left");
         assert_eq!(narrow.node_count(), 2);
     }
@@ -2881,8 +3008,8 @@ mod tests {
         let mut span = vec![0u8; 4096];
         let mut owed = Owed::new(&mut span);
         let hub = zid(1);
-        table.face_up(5, hub_seen(&hub), &mut owed);
-        let (lists, _) = owed_said(&owed);
+        table.face_up(5, hub_seen(&hub));
+        let (lists, _) = owed_said(&mut table, &owed);
         let own = lists[&5]
             .iter()
             .find(|entry| entry.psid == 0)
@@ -2890,7 +3017,6 @@ mod tests {
         assert_eq!(own, Some(vec![locator(9)]), "the kept locator rides");
 
         let list = hub_bootstrap(&[locator(1), "udp/10.0.0.1:7447".to_string()], &[]);
-        owed.clear();
         table.received(5, &view(&list), &mut owed);
         assert_eq!(
             table.counts().locators_refused,
@@ -2904,17 +3030,26 @@ mod tests {
         assert_eq!(kept, Some(locator(1)));
     }
 
-    /// A list or a dial the owed span has no room for is not written, and each is counted; what
-    /// the list told is still taken in. Turned red by a record cut short, a refusal not counted,
-    /// or a list dropped whole when only its owed answer had no room.
+    /// A list longer than the whole span and a dial the span has no room for are not written, and
+    /// each is counted; what a list told is still taken in. A list with no room beside the dials
+    /// alone is owed still. Turned red by a refusal not counted, by a face owed for ever a list no
+    /// span could hold, or by a list dropped because dials were written before it.
     #[test]
     fn what_the_span_has_no_room_for_is_unsent_and_counted() {
         let hub = zid(1);
         let mut table = table_of::<8, 2, 4>(9);
-        let mut tight = [0u8; 8];
+        let mut tight = [0u8; 32];
+        table.face_up(5, hub_seen(&hub));
         let mut owed = Owed::new(&mut tight);
-        table.face_up(5, hub_seen(&hub), &mut owed);
-        assert!(owed.is_empty());
+        assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &FixedLocators::<1>::default()));
+        assert!(
+            table.tell(5, &mut owed, |_| true),
+            "owed until the dials are gone"
+        );
+        assert_eq!(table.counts().lists_unsent, 0);
+        owed.clear();
+        assert!(!table.tell(5, &mut owed, |_| true), "no span will hold it");
+        assert!(!table.owes_lists());
         assert_eq!(table.counts().lists_unsent, 1, "the bootstrap");
 
         let list = hub_bootstrap(&[locator(1)], &[2, 3]);
@@ -2978,8 +3113,8 @@ mod tests {
         .expect("a zid");
         let mut span = vec![0u8; 4096];
         let mut owed = Owed::new(&mut span);
-        table.face_up(5, hub_seen(&hub), &mut owed);
-        owed.clear();
+        table.face_up(5, hub_seen(&hub));
+        take_lists(&mut table);
         table.received(5, &view(&list), &mut owed);
         assert_eq!(
             table.counts(),
@@ -2992,7 +3127,7 @@ mod tests {
              own entry, whose number found no room"
         );
         assert_eq!(table.node_count(), 3);
-        let (_, dials) = owed_said(&owed);
+        let (_, dials) = owed_said(&mut table, &owed);
         let [(dialled, at)] = dials.as_slice() else {
             panic!("one node is dialled: {dials:?}");
         };
@@ -3007,32 +3142,117 @@ mod tests {
         );
     }
 
-    /// The records of a span read back as they were written: a list's face and bytes, a dial's
-    /// zid and locators, in order.
+    /// A face that takes nothing is owed each thing once however often it is told anew, costs no
+    /// other face its own, and is told all of it in one list when it takes one, written from the
+    /// nodes as they then stand: the newest sequence number, and nothing of a node let go of.
+    /// Turned red by a debt cleared before the face took the list, one kept after, one that grows
+    /// with the lists, or one that outlives its node.
     #[test]
-    fn owed_records_read_back_as_written() {
+    fn a_face_that_takes_nothing_is_owed_one_list_of_the_nodes_as_they_stand() {
+        fn check<S: GossipStore>(store: S) {
+            let mut table = GossipTable::with_policy(
+                store,
+                &zid(9),
+                WhatAmI::Peer,
+                policy_of(WhatAmI::Peer, true),
+            )
+            .expect("a zid");
+            let mut bytes = Vec::new();
+            table.face_up(1, hub_seen(&zid(1)));
+            assert!(
+                table.tell(1, &mut Owed::growing(&mut bytes), |_| false),
+                "a list not taken is owed"
+            );
+            for n in [2u8, 3] {
+                table.face_up(u64::from(n), identity(n, WIRE_PEER, None).seen());
+                assert!(!table.tell(u64::from(n), &mut Owed::growing(&mut bytes), |_| true));
+                assert_eq!(
+                    table.owing_faces().collect::<Vec<u64>>().contains(&1),
+                    true,
+                    "the first face is owed still"
+                );
+            }
+            take_faces_but(&mut table, 1);
+            table.face_down(3);
+            assert!(table.owes_list(1) && !table.owes_list(2));
+
+            let mut heard = Vec::new();
+            assert!(!table.tell(1, &mut Owed::growing(&mut bytes), |list| {
+                heard = read(list);
+                true
+            }));
+            let own_sn = table.node(SELF_ROW).expect("its own node").sn;
+            let own = heard.iter().find(|entry| entry.zid == Some(zid(9)));
+            assert_eq!(own.map(|entry| entry.sn), Some(own_sn), "as it now stands");
+            let mut zids: Vec<_> = heard.iter().filter_map(|entry| entry.zid.clone()).collect();
+            zids.sort_unstable();
+            assert_eq!(zids, [zid(1), zid(2), zid(9)], "each once, and not 3");
+            assert!(!table.owes_lists());
+            assert!(!table.tell(1, &mut Owed::growing(&mut bytes), |_| {
+                panic!("a face owed nothing is sent nothing")
+            }));
+            assert_eq!(table.counts(), GossipCounts::default());
+        }
+
+        fn take_faces_but<S: GossipStore>(table: &mut GossipTable<S>, but: u64) {
+            let faces: Vec<u64> = table.owing_faces().filter(|face| *face != but).collect();
+            for face in faces {
+                assert!(!table.tell(face, &mut Owed::growing(&mut Vec::new()), |_| true));
+            }
+        }
+
+        check(Ample::new());
+        check(GrowingGossipStore::new());
+    }
+
+    /// A face that goes down, or comes up again in its place, takes what it was owed with it, and
+    /// lists forgotten are owed to no face. Turned red by a table that says it owes a list it has
+    /// no face for.
+    #[test]
+    fn a_face_gone_and_lists_forgotten_leave_nothing_owed() {
+        let (one, two) = (zid(1), zid(2));
+        let mut table = table_of::<8, 2, 4>(9);
+        table.face_up(1, hub_seen(&one));
+        assert!(table.owes_lists(), "CONTROL: the bootstrap");
+        table.face_down(1);
+        assert!(!table.owes_lists(), "gone with its face");
+
+        table.face_up(1, hub_seen(&one));
+        table.face_up(1, FaceSeen::default());
+        assert!(!table.owes_lists(), "the row's face is another");
+
+        table.face_up(1, hub_seen(&one));
+        table.face_up(2, hub_seen(&two));
+        table.forget_lists();
+        assert!(!table.owes_lists());
+        assert_eq!(table.owing_faces().count(), 0);
+        table.face_down(1);
+        table.face_up(3, hub_seen(&one));
+        assert_eq!(
+            take_lists(&mut table).len(),
+            1,
+            "a new face is owed its own"
+        );
+    }
+
+    /// The dials of a span read back as they were written: zid and locators, in order.
+    #[test]
+    fn owed_dials_read_back_as_written() {
         let mut span = vec![0u8; 256];
         let mut owed = Owed::new(&mut span);
-        assert!(owed.push_list(7, 0, 0, |_| true));
         let mut kept = FixedLocators::<2>::default();
         assert!(kept.keep("tcp/1.2.3.4:5") && kept.keep("udp/1.2.3.4:5"));
         assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &kept));
-        let records: Vec<OwedRecord<'_>> = owed.records().collect();
-        assert_eq!(records.len(), 2);
+        assert!(owed.push_dial(&Zid::from_slice(&zid(4)), &FixedLocators::<2>::default()));
         assert_eq!(
-            records[0],
-            OwedRecord::List {
-                face: 7,
-                list: &[0]
-            }
-        );
-        let OwedRecord::Dial(dial) = records[1] else {
-            panic!("a dial");
-        };
-        assert_eq!(dial.zid(), zid(3));
-        assert_eq!(
-            dial.locators().collect::<Vec<_>>(),
-            ["tcp/1.2.3.4:5", "udp/1.2.3.4:5"]
+            named(&owed),
+            [
+                (
+                    zid(3),
+                    vec!["tcp/1.2.3.4:5".to_string(), "udp/1.2.3.4:5".to_string()]
+                ),
+                (zid(4), vec![])
+            ]
         );
     }
 
@@ -3043,9 +3263,9 @@ mod tests {
     /// anywhere in the three.
     #[test]
     fn a_face_comes_and_goes_with_the_heap_refusing() {
-        // Single hop: the bootstrap and two dials. Multihop: those, and the two nodes the list
-        // introduced passed back on the face it came on.
-        for (multihop, expected) in [(false, (3, 2, 1)), (true, (4, 2, 1))] {
+        // One list tells the hub: the bootstrap, and under multihop the two nodes its own list
+        // introduced beside it.
+        for (multihop, expected) in [(false, (1, 2, 1)), (true, (1, 2, 1))] {
             assert_eq!(
                 heap_refusing(multihop),
                 Some(expected),
@@ -3054,8 +3274,8 @@ mod tests {
         }
     }
 
-    /// What `a_face_comes_and_goes_with_the_heap_refusing` reads: the records owed, the dials
-    /// among them and the nodes held once the face went down.
+    /// What `a_face_comes_and_goes_with_the_heap_refusing` reads: the lists sent, the
+    /// dials named and the nodes held once the face went down.
     fn heap_refusing(multihop: bool) -> Option<(usize, usize, usize)> {
         let list = hub_list(&[locator(1)], &[2, 3], multihop);
         let hub = zid(1);
@@ -3071,16 +3291,20 @@ mod tests {
         table.set_self_locators([locator(9).as_str()]);
         crate::test_heap::refused(|| {
             let mut owed = Owed::new(&mut span);
-            table.face_up(5, hub_seen(&hub), &mut owed);
+            table.face_up(5, hub_seen(&hub));
             let view = LinkstateListView::decode(&mut SceCursor::new(&list)).ok()?;
             table.received(5, &view, &mut owed);
-            let records = owed.records().count();
-            let dials = owed
-                .records()
-                .filter(|record| matches!(record, OwedRecord::Dial(_)))
-                .count();
+            let dials = owed.dials().count();
+            owed.clear();
+            let mut lists = 0;
+            if table.tell(5, &mut owed, |_| {
+                lists += 1;
+                true
+            }) {
+                return None;
+            }
             table.face_down(5);
-            Some((records, dials, table.node_count()))
+            Some((lists, dials, table.node_count()))
         })
     }
 
@@ -3111,22 +3335,29 @@ mod tests {
             policy,
         )
         .expect("a zid");
-        fn said(table: &mut dyn FnMut(&mut Owed<'_>)) -> Vec<u8> {
+        fn said<S: GossipStore>(
+            table: &mut GossipTable<S>,
+            event: impl FnOnce(&mut GossipTable<S>, &mut Owed<'_>),
+        ) -> (Vec<(u64, Vec<u8>)>, Vec<(Vec<u8>, Vec<String>)>) {
             let mut span = vec![0u8; 4096];
-            let used = {
-                let mut owed = Owed::new(&mut span);
-                table(&mut owed);
-                owed.used()
-            };
-            span.truncate(used);
-            span
+            let mut owed = Owed::new(&mut span);
+            event(table, &mut owed);
+            (take_lists(table), named(&owed))
         }
-        let up_fixed = said(&mut |owed| fixed.face_up(5, hub_seen(&hub), owed));
-        let up_held = said(&mut |owed| held.face_up(5, hub_seen(&hub), owed));
-        assert!(!up_fixed.is_empty(), "CONTROL: the hub is told the session");
+        let up_fixed = said(&mut fixed, |table, _| table.face_up(5, hub_seen(&hub)));
+        let up_held = said(&mut held, |table, _| table.face_up(5, hub_seen(&hub)));
+        assert!(
+            !up_fixed.0.is_empty(),
+            "CONTROL: the hub is told the session"
+        );
         assert_eq!(up_held, up_fixed);
-        let heard_fixed = said(&mut |owed| fixed.received(5, &view(&list), owed));
-        let heard_held = said(&mut |owed| held.received(5, &view(&list), owed));
+        let heard_fixed = said(&mut fixed, |table, owed| {
+            table.received(5, &view(&list), owed)
+        });
+        let heard_held = said(&mut held, |table, owed| {
+            table.received(5, &view(&list), owed)
+        });
+        assert!(!heard_fixed.1.is_empty(), "CONTROL: a node is dialled");
         assert_eq!(heard_held, heard_fixed);
         assert_eq!(held.counts(), fixed.counts());
         assert_eq!(
@@ -3158,14 +3389,9 @@ mod tests {
     #[test]
     fn a_single_hop_graph_reads_as_upstreams() {
         let mut table = table_of::<6, 2, 4>(1);
-        let mut span = vec![0u8; 4096];
         // Slots fill in the order the faces come; ids are not in that order.
         for (face, n) in [(9, 3), (2, 2), (5, 3), (7, 4)] {
-            table.face_up(
-                face,
-                identity(n, WIRE_PEER, None).seen(),
-                &mut Owed::new(&mut span),
-            );
+            table.face_up(face, identity(n, WIRE_PEER, None).seen());
         }
         let mut text = String::new();
         table.write_graph(&mut text);
@@ -3193,10 +3419,10 @@ mod tests {
             GossipTable::with_policy(GrowingGossipStore::new(), &zid(9), WhatAmI::Peer, policy)
                 .expect("a zid");
         let mut span = vec![0u8; 8192];
-        fixed.face_up(5, hub_seen(&hub), &mut Owed::new(&mut span));
+        fixed.face_up(5, hub_seen(&hub));
         fixed.received(5, &view(&list), &mut Owed::new(&mut span));
         let mut bytes = Vec::new();
-        grown.face_up(5, hub_seen(&hub), &mut Owed::growing(&mut bytes));
+        grown.face_up(5, hub_seen(&hub));
         grown.received(5, &view(&list), &mut Owed::growing(&mut bytes));
         // Each line without its numbers: a node's label, or an edge's cost.
         let shape = |text: &str| {
@@ -3239,38 +3465,24 @@ mod tests {
         );
     }
 
-    /// A span kept between calls is owed into again where its records end, and its records are
-    /// read back from its bytes alone. Turned red by a `resume` that writes over what was owed,
-    /// or by a `used` that is not where the records end.
+    /// A span kept between calls is owed into again where its dials end, and they are read back
+    /// from its bytes alone, until it is cleared. Turned red by a `resume` that writes over what was
+    /// owed, by a `used` that is not where the dials end, or by dials left after a clear.
     #[test]
-    fn a_resumed_span_owes_after_its_records() {
-        let mut span = vec![0u8; 256];
-        let first = {
-            let mut owed = Owed::new(&mut span);
-            assert!(owed.push_list(7, 0, 0, |_| true));
-            owed.used()
-        };
+    fn a_resumed_span_owes_after_its_dials() {
         let mut kept = FixedLocators::<1>::default();
         assert!(kept.keep("tcp/1.2.3.4:5"));
-        let used = {
-            let mut owed = Owed::resume(&mut span, first);
-            assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &kept));
-            owed.used()
-        };
-        assert!(used > first);
-        let records: Vec<OwedRecord<'_>> =
-            OwedRecords::of(span.get(..used).expect("within")).collect();
-        assert_eq!(records.len(), 2, "{records:?}");
-        assert_eq!(
-            records[0],
-            OwedRecord::List {
-                face: 7,
-                list: &[0]
-            }
-        );
-        assert!(matches!(records[1], OwedRecord::Dial(dial) if dial.zid() == zid(3)));
-        // A record count past the span is held to the span.
-        assert_eq!(Owed::resume(&mut span, 999).used(), 256);
+        let mut span = OwedSpan::over(vec![0u8; 256]);
+        assert!(!span.owes());
+        assert!(span.with(|owed| owed.push_dial(&Zid::from_slice(&zid(2)), &kept)));
+        assert!(span.with(|owed| owed.push_dial(&Zid::from_slice(&zid(3)), &kept)));
+        let zids: Vec<Vec<u8>> = span.dials().map(|dial| dial.zid().to_vec()).collect();
+        assert_eq!(zids, [zid(2), zid(3)]);
+        span.clear();
+        assert!(!span.owes());
+        assert_eq!(span.dials().count(), 0);
+        // A dial count past the span is held to the span.
+        assert_eq!(Owed::resume(&mut [0u8; 256], 999).used(), 256);
     }
 
     /// An entry with every field at its longest fits the bound the owed span is sized by: the
@@ -3313,6 +3525,6 @@ mod tests {
         for (written, bound) in [longest::<17, 4>(), longest::<1, 0>(), longest::<300, 2>()] {
             assert!(written <= bound, "{written} bytes past the bound {bound}");
         }
-        assert!(owed_span_bytes(17, 4) >= 2 * (LIST_HEAD + 17 * longest_entry_bytes(17, 4)));
+        assert!(owed_span_bytes(17, 4) >= VLE_LEN + 17 * longest_entry_bytes(17, 4));
     }
 }
