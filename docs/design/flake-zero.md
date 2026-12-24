@@ -175,7 +175,8 @@ no second run that would find it made.
 The environment, the working directory and mutable statics are process-wide, and libtest runs a
 binary's tests on threads of one process: a write there is read by whichever test the schedule
 puts after it. A test takes its state by value (a config, a value of its own); a test whose
-subject is the environment runs it in a child process (as `open_refuses_a_refused_clock` does).
+subject is the environment runs it in a child process (as
+`open_takes_no_clock_bound_from_the_environment` does).
 Files live in a directory the test creates and owns. The order of tests is part of the seed
 (section 5.2), so an order dependence is found and is not luck.
 
@@ -290,7 +291,7 @@ test module (a macro's arguments parsed too) and of the test-support crates. Its
 (a deadline or a bounded wait asserted or branched on), `clock`, `sleep`, `wait` (a bounded wait
 whose answer is not the verdict), `helper` (a call of a helper that keeps a deadline of its own),
 `log` (a process read as ready from its output), `port` (written down outside a network of the
-test's own), `free-port` (picked, let go, bound again), `order` (the order of two threads read as
+test's own; one a test looks for in a printed text opens nothing and is no site), `free-port` (picked, let go, bound again), `order` (the order of two threads read as
 the answer), `unmodeled` (a lock, a condition variable, a barrier or a channel of `std::sync` where
 the model checker searches). A bench's clock is its subject and no site.
 
@@ -303,13 +304,17 @@ through. What `cfg(not(feature = "model"))` holds no search reaches. A lock in a
 searched test calls into is not seen.
 
 How many sites there are is no table's: the count is the code's, and a second record of it would
-make two changes that each take sites out contradict each other's rows. The gate counts two trees
-with one reader, this one and the commit it left main at (on main, its first parent), and refuses
-a crate that has more sites of a rule than before, naming the modules that grew. In a crate's
-`tests/system/` it refuses any site, whatever the tree before had. Fewer or as many
+make two changes that each take sites out contradict each other's rows. Where a change lands, the
+gate counts two trees with one reader, this one and the commit it left main at, and refuses
+a crate that has more sites of a rule than before, naming the modules that grew. Fewer or as many
 pass, a module that moves within its crate is no new site, and a crate made later starts at none.
-A clone in which git has no such commit fails the gate, which says so. The two trees take 29 s in
-the test profile on a build host where one took 16: a file both hold alike is parsed once.
+Main's tip is named to it (`--base`) by who asks: the push hook as origin gives it, the check
+before a submission as it merges onto it. It reads no `origin/main` of the clone's own, which is as
+old as the clone's last fetch and lays on one item what others landed before it; and a clone in
+which git has no such commit fails the gate, which says so. The two trees take 29 s in
+the test profile on a build host where one took 16: a file both hold alike is parsed once. In a
+crate's `tests/system/` it refuses any site, whatever the tree before had; that is all a lane asks
+of it, with no base, so its verdict there is the tree's alone.
 `--census` prints by crate the modules owed a move and those in the place, with the sites of each
 rule: what is left to move, and where. This gate is the only one that counts them: the layer gate says which modules
 reach the host, and no line.

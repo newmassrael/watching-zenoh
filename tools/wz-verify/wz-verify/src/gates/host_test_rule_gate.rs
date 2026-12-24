@@ -18,13 +18,13 @@
 //! alone cannot state a verdict that is a time.
 //!
 //! Each site has one of the rules of [`RULES`]. How many there may be is no table's: the count is
-//! the code's, and a second record of it would be edited beside it. The gate counts two trees with
-//! one reader, this one and the one it stands on ([`base_tree`]), and refuses a crate that has more
-//! sites of a rule here than there. So a crate's sites only fall, a module that moves within its
-//! crate is no new site, and a crate made later starts at none. In a crate's `tests/system/`, the
-//! system layer's place (`docs/design/system-test-place.md`), there is no site at all, whatever the
-//! tree before had. A base git does not have is a
-//! failure, said as one: a gate that compared with nothing would pass everything.
+//! the code's, and a second record of it would be edited beside it. Named the commit it lands on
+//! (`--base`), the gate counts two trees with one reader, this one and the one it stands on
+//! ([`base_tree`]), and refuses a crate that has more sites of a rule here than there. So a crate's
+//! sites only fall, a module that moves within its crate is no new site, and a crate made later
+//! starts at none. A named base git does not have is a failure, said as one. In a crate's
+//! `tests/system/`, the system layer's place (`docs/design/system-test-place.md`), there is no site
+//! at all, whatever the tree before had, and that a lane says of its tree with no base.
 //!
 //! # What it does not read
 //!
@@ -113,6 +113,10 @@ pub const RULES: [(&str, &str); 10] = [
         "a lock of `std::sync` is taken where the model checker searches and does not see it",
     ),
 ];
+
+/// The methods that look for a string in another: an address looked for in what a program printed is
+/// none the test opens or listens at.
+const SEARCHES: [&str; 5] = ["contains", "ends_with", "find", "matches", "starts_with"];
 
 /// The rules whose site makes the function that holds it a keeper of a deadline of its own.
 const TIMED: [&str; 4] = [VERDICT, CLOCK, SLEEP, WAIT];
@@ -755,6 +759,15 @@ fn is_wild(pat: &syn::Pat) -> bool {
     matches!(pat, syn::Pat::Wild(_))
 }
 
+/// Whether an argument is a string written there, borrowed or not.
+fn text(arg: &syn::Expr) -> bool {
+    match arg {
+        syn::Expr::Reference(e) => text(&e.expr),
+        syn::Expr::Lit(e) => matches!(e.lit, syn::Lit::Str(_)),
+        _ => false,
+    }
+}
+
 /// The port a number written as a literal is, where it is one a test wrote down.
 fn written_port(expr: &syn::Expr) -> bool {
     match expr {
@@ -980,7 +993,11 @@ impl<'ast> Visit<'ast> for Reader<'_> {
             }
             _ => {}
         }
-        visit::visit_expr_method_call(self, node);
+        self.visit_expr(&node.receiver);
+        let sought = SEARCHES.contains(&name.as_str());
+        for arg in node.args.iter().filter(|arg| !(sought && text(arg))) {
+            self.visit_expr(arg);
+        }
     }
 
     fn visit_expr_tuple(&mut self, node: &'ast syn::ExprTuple) {
@@ -1622,13 +1639,15 @@ fn whole<'t>(corpus: &'t Corpus, known: &mut Known<'t>) -> Result<(Census, Vec<S
     Ok((found, crates))
 }
 
-fn check(cx: &Context) -> Report {
+/// The tree held to the place's rule, and counted against the tree it left `base` at where that is
+/// named.
+fn check(cx: &Context, base: Option<&str>) -> Report {
     let corpus = match cx.corpus() {
         Ok(corpus) => corpus,
         Err(e) => return failed(e),
     };
-    let (commit, before) = match base_tree::of(cx) {
-        Ok(base) => base,
+    let before = match base.map(|named| base_tree::of(cx, named)).transpose() {
+        Ok(before) => before,
         Err(e) => return failed(e),
     };
     let mut known = Known::new();
@@ -1636,24 +1655,36 @@ fn check(cx: &Context) -> Report {
         Ok(found) => found,
         Err(report) => return report,
     };
-    let (had, had_crates) = match census_of(&before, &mut known) {
-        Ok((had, _)) if !had.unread.is_empty() => {
-            return failed(format!(
-                "the base {commit} is not read whole: {}",
-                had.unread.join("; ")
-            ))
-        }
-        Ok(had) => had,
-        Err(e) => return failed(format!("the base {commit}: {e}")),
-    };
+    let total = |of: &Census| of.sites.values().map(Vec::len).sum::<usize>();
     let mut findings = placed(&found, &crates);
-    findings.extend(grown((&found, &crates), (&had, &had_crates)));
+    let (more, counted) = match &before {
+        None => (
+            String::new(),
+            "counted against no tree, which --base names".to_string(),
+        ),
+        Some((commit, tree)) => {
+            let (had, had_crates) = match census_of(tree, &mut known) {
+                Ok((had, _)) if !had.unread.is_empty() => {
+                    return failed(format!(
+                        "the base {commit} is not read whole: {}",
+                        had.unread.join("; ")
+                    ))
+                }
+                Ok(had) => had,
+                Err(e) => return failed(format!("the base {commit}: {e}")),
+            };
+            findings.extend(grown((&found, &crates), (&had, &had_crates)));
+            (
+                format!(", or in more places than at {commit}"),
+                format!("{} at {commit}; no crate has more of a rule", total(&had)),
+            )
+        }
+    };
     let mut report = Report::default();
     if !findings.is_empty() {
         report.code = 1;
         report.err(format!(
-            "host-test-rule: FAIL -- the tests wait on the host where the layer has no site, or in \
-             more places than at {commit}:"
+            "host-test-rule: FAIL -- the tests wait on the host where the layer has no site{more}:"
         ));
         for finding in &findings {
             report.err(format!("  - {finding}"));
@@ -1665,12 +1696,10 @@ fn check(cx: &Context) -> Report {
         ));
         return report;
     }
-    let total = |of: &Census| of.sites.values().map(Vec::len).sum::<usize>();
     report.out(format!(
-        "host-test-rule: ok -- {} test module(s): {} site(s), {} at {commit}; no crate has more of a rule",
+        "host-test-rule: ok -- {} test module(s): {} site(s), {counted}",
         found.modules.len(),
         total(&found),
-        total(&had)
     ));
     report
 }
@@ -1753,6 +1782,7 @@ fn print_census(corpus: &Corpus) -> Report {
 
 const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check"),
+    base_tree::ARG,
     Arg::flag(&["--selftest"], "selftest"),
     Arg::flag(&["--rows"], "rows").help("print the sites of each module and rule"),
     Arg::flag(&["--census"], "census").help(
@@ -1790,8 +1820,14 @@ impl Gate for HostTestRule {
         Some(SELFTEST_READS)
     }
 
+    /// What the push hook and the check before a submission ask, with the commit they name.
+    #[cfg(test)]
+    fn lane_forms(&self) -> &'static [&'static [&'static str]] {
+        &[&["--check", "--base", "HEAD"]]
+    }
+
     fn check(&self, cx: &Context) -> Report {
-        check(cx)
+        check(cx, None)
     }
 
     fn selftest(&self, _cx: &Context) -> Report {
@@ -1822,7 +1858,7 @@ impl Gate for HostTestRule {
         } else if args.flag("census") {
             print_census
         } else {
-            return self.check(cx);
+            return check(cx, base_tree::named(&args));
         };
         match cx.corpus() {
             Ok(corpus) => read(corpus),
@@ -1981,6 +2017,8 @@ fn ports() {
     let _ = "tcp/[::1]:7447"; // port
     let _ = format!("tcp/127.0.0.1:{}", 7447);
     let _ = "version 1.2.3.4, 7447";
+    assert!(printed.contains("10.0.0.1:1111 -> 10.0.0.2:7447"));
+    assert!(printed.contains(&dialled("127.0.0.1:7447"))); // port
 }
 
 #[test]

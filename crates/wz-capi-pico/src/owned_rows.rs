@@ -105,14 +105,17 @@ std::thread_local! {
 }
 
 /// Whether the release the one drop body is about to run is counted instead of run: `true` on a
-/// thread inside [`releases`], whose blocks hold values the test made up.
-pub(crate) fn counted_instead() -> bool {
+/// thread inside [`releases`], whose blocks hold values the test made up, unless `made_up` says the
+/// block holds none: a gravestone whose type's release the library runs, as it passes over the
+/// parts it finds null (`crate::abi::Live::Parts`), and which is then run. `made_up` is asked on
+/// such a thread alone, whose blocks are written whole.
+pub(crate) fn counted_instead(made_up: impl FnOnce() -> bool) -> bool {
     COUNTED.with(|counted| match counted.get() {
-        Some(seen) => {
+        Some(seen) if made_up() => {
             counted.set(Some(seen + 1));
             true
         }
-        None => false,
+        _ => false,
     })
 }
 
@@ -372,7 +375,8 @@ mod tests {
     /// no drop or no null in it fails too: its door is not on the rule's body. Turned red by a
     /// take that copies and leaves the source (`core::ptr::write_bytes(src, 0, size)` in
     /// `crate::abi::take_block` gone, or a take of its own that copies), a drop that runs its
-    /// release for a gravestone (`if !holds` in `crate::abi::retire_with` gone), a drop of
+    /// release for a gravestone (`if !holds` in `crate::abi::retire_with` gone; a link's release,
+    /// which is run for one, that does not pass over its null texts), a drop of
     /// its own beside the rule's body (`z_bytes_drop` off it), a null that leaves a word
     /// (`write_bytes` in `crate::abi::obj_null` gone), a check that reads another word than the
     /// gravestone's (`closure_check` reading the context), or a family door whose body calls
@@ -414,9 +418,10 @@ mod tests {
     /// the asking thread's alone, so the tests that run beside this one let their values go.
     #[test]
     fn a_release_outside_the_count_is_run() {
-        assert!(!counted_instead());
-        assert_eq!(releases(|| assert!(counted_instead())), 1);
-        assert!(!counted_instead());
+        assert!(!counted_instead(|| true));
+        assert_eq!(releases(|| assert!(counted_instead(|| true))), 1);
+        assert_eq!(releases(|| assert!(!counted_instead(|| false))), 0);
+        assert!(!counted_instead(|| true));
     }
 
     /// The words and the marks of `text`, as far as the doors below need C's tokens.

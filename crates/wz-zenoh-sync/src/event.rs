@@ -322,39 +322,16 @@ impl Drop for Waiter {
 #[cfg(test)]
 mod tests {
     use std::{
-        future::Future,
-        pin::{pin, Pin},
-        sync::{
-            atomic::{AtomicUsize, Ordering},
-            Arc,
-        },
-        task::{Context, Poll, Wake},
+        pin::pin,
+        sync::Arc,
+        task::Poll,
         time::{Duration, Instant},
     };
 
     use event_listener::Listener;
+    use wz_host_test_support::turns::{polled, Woken};
 
     use super::{new, WaitDeadlineError, WaitError, WaitTimeoutError};
-
-    /// How many times a waiting task was woken.
-    #[derive(Default)]
-    struct Woken(AtomicUsize);
-
-    impl Woken {
-        fn times(&self) -> usize {
-            self.0.load(Ordering::SeqCst)
-        }
-    }
-
-    impl Wake for Woken {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    fn polled<T>(wait: Pin<&mut impl Future<Output = T>>, woken: &Arc<Woken>) -> Poll<T> {
-        wait.poll(&mut Context::from_waker(&Arc::clone(woken).into()))
-    }
 
     /// A notification that finds no waiter is kept for the next wait, and two are kept as one; a wait
     /// until a deadline ends with an error once the last notifier is gone. Turned red by a

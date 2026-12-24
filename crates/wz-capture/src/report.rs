@@ -1285,7 +1285,7 @@ impl<'a> CaptureReport<'a> {
         }
         s.push_str(&format!(
             ",\"drops\":{{\"frames\":{},\"stream_bytes\":{},\"skipped\":{},\"flows\":{},\
-             \"scouting\":{},\"scout_askers\":{}}}",
+             \"scouting\":{},\"scout_askers\":{},\"bodies\":{},\"body_bytes\":{}}}",
             drops.frames,
             drops.stream_bytes,
             drops.skipped,
@@ -1294,7 +1294,9 @@ impl<'a> CaptureReport<'a> {
             // is a bound that reports itself as the wire, which is the one thing
             // this object exists to prevent.
             drops.scouting,
-            drops.scout_askers
+            drops.scout_askers,
+            drops.bodies,
+            drops.body_bytes
         ));
         // R311y714 (§1.1f) — the node plane, in the export. Absent rather
         // than empty when the plane was not built: `"nodes":[]` would say the
@@ -2441,11 +2443,13 @@ impl<'a> CaptureReport<'a> {
         if let Some(p) = self.payloads {
             s.push_str(&format!(
                 "payloads: {} judged, {} contradicted their declaration, \
-                 {} unknown encoding id(s), {} not on the wire\n",
+                 {} unknown encoding id(s), {} not on the wire, \
+                 {} let go of before they were read\n",
                 p.payloads(),
                 p.contradictions().len(),
                 p.unknown_ids(),
-                p.descriptors()
+                p.descriptors(),
+                p.retired()
             ));
             // Beside the finding count, and deliberately: a narrowed census
             // reports findings about the payloads it kept and says nothing
@@ -2880,14 +2884,15 @@ fn payloads_json(p: &crate::payload::PayloadCensus, s: &mut String) {
     s.push_str("\"payloads\":{");
     s.push_str(&format!(
         "\"judged\":{},\"not_as_declared\":{},\"unknown_ids\":{},\
-         \"descriptors_not_on_the_wire\":{}",
+         \"descriptors_not_on_the_wire\":{},\"retired\":{}",
         p.payloads(),
         p.contradictions().len(),
         p.unknown_ids(),
         // R311y622 (§1.1o) — beside the finding count, never inside it: a
         // descriptor is data this capture could never have held, not a
         // publisher's mistake.
-        p.descriptors()
+        p.descriptors(),
+        p.retired()
     ));
     s.push_str(",\"selection\":");
     selection_json(p.selection(), s);
@@ -2902,8 +2907,13 @@ fn payloads_json(p: &crate::payload::PayloadCensus, s: &mut String) {
         quote_into(&row.declared, s);
         s.push_str(&format!(
             ",\"payloads\":{},\"consistent\":{},\"not_as_declared\":{},\
-             \"descriptors\":{},\"bytes\":{}}}",
-            row.payloads, row.consistent, row.not_as_declared, row.descriptors, row.bytes
+             \"descriptors\":{},\"retired\":{},\"bytes\":{}}}",
+            row.payloads,
+            row.consistent,
+            row.not_as_declared,
+            row.descriptors,
+            row.retired,
+            row.bytes
         ));
     }
     s.push_str("],\"findings\":[");
@@ -3617,6 +3627,13 @@ pub fn write_dropped_by_limits<W: DocOut>(d: &crate::Dissection, out: &mut W) {
     out.uint(drops.scouting as u64);
     out.key("scout_askers");
     out.uint(drops.scout_askers as u64);
+    // The messages whose bodies the byte ceiling (`caps.stream_bytes_total`)
+    // took from rows that stay, and the bytes of them: `stream_bytes` counts
+    // what no row reads any more.
+    out.key("bodies");
+    out.uint(drops.bodies as u64);
+    out.key("body_bytes");
+    out.uint(drops.body_bytes as u64);
     out.key("caps");
     out.open_map();
     out.key("frames_per_flow");
@@ -3674,7 +3691,7 @@ pub fn dropped_by_limits_text(d: &crate::Dissection) -> String {
     format!(
         "  dissection caps: {} frame(s) of {}{total}, {} stream byte(s) of {}, \
          {} skipped of {}, {} flow(s) of {}, {} scouting datagram(s) of {}, \
-         {} scout asker(s) of {}\n",
+         {} scout asker(s) of {}, {} message bodies of {} byte(s) of {} in all\n",
         drops.frames,
         cap(l.frames_per_flow),
         drops.stream_bytes,
@@ -3686,7 +3703,10 @@ pub fn dropped_by_limits_text(d: &crate::Dissection) -> String {
         drops.scouting,
         cap(l.frames_per_flow),
         drops.scout_askers,
-        cap(l.max_scout_askers)
+        cap(l.max_scout_askers),
+        drops.bodies,
+        drops.body_bytes,
+        cap(l.stream_bytes_total)
     )
 }
 

@@ -6,9 +6,10 @@
 //! much the streams of a run hold. The sockets are found among the descriptors `/dev/fd` lists.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::time::{Duration, Instant};
 
 use libc::c_int;
+
+use crate::stall::until;
 
 /// A socket's two buffers as the kernel reports them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,18 +32,20 @@ pub fn asked(send: c_int, receive: c_int) -> SocketBuffers {
     buffers_of(fd).expect("the probe's buffers are read")
 }
 
-/// The buffers of this process's socket that listens on `port` of IPv4, once one does, within
-/// five seconds: a session may bind its listeners behind its open.
+/// The buffers of this process's socket that listens on `port` of IPv4, once one does: a session
+/// may bind its listeners behind its open.
+#[track_caller]
 pub fn of_listener(port: u16) -> SocketBuffers {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let found = descriptors().find(|&fd| listens_on(fd, port));
-        if let Some(buffers) = found.and_then(buffers_of) {
-            return buffers;
-        }
-        assert!(Instant::now() < deadline, "nothing listens on port {port}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    until(format_args!("a listener on port {port}"), || {
+        descriptors()
+            .find(|&fd| listens_on(fd, port))
+            .and_then(buffers_of)
+    })
+}
+
+/// The buffers of `socket`, one end of a connection the caller holds.
+pub fn of_socket(socket: &impl AsRawFd) -> SocketBuffers {
+    buffers_of(socket.as_raw_fd()).expect("a socket's buffers are read")
 }
 
 /// Ask the kernel for buffers of `bytes` both ways on every TCP socket of this process with
@@ -146,51 +149,4 @@ fn option_of(fd: c_int, option: c_int) -> Option<c_int> {
         )
     };
     (rc == 0).then_some(value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A listener's buffers are found by its port and read as the kernel holds them for the sizes
-    /// it was asked for; one asked for nothing reads otherwise (the CONTROL). Turned red by a
-    /// search that finds another socket or reads the wrong option.
-    #[test]
-    fn a_listeners_buffers_are_read_by_its_port() {
-        let wanted = asked(8192, 16384);
-        let own = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a listener");
-        let port = own.local_addr().expect("its port").port();
-        assert_ne!(of_listener(port), wanted, "CONTROL: the kernel's own");
-        let sized = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a listener");
-        for (option, bytes) in [(libc::SO_SNDBUF, 8192), (libc::SO_RCVBUF, 16384)] {
-            assert!(set_option(sized.as_raw_fd(), option, bytes));
-        }
-        let port = sized.local_addr().expect("its port").port();
-        assert_eq!(of_listener(port), wanted);
-    }
-
-    /// Every socket of a port is asked for the size, the listener and both ends of a connection
-    /// to it, and no socket of another port is (the CONTROL). Turned red by a search that leaves
-    /// out an end or takes a socket by anything but the port.
-    #[test]
-    fn the_sockets_of_a_port_are_held_to_the_size_asked() {
-        const HELD: c_int = 8192;
-        let connection = || {
-            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a listener");
-            let at = listener.local_addr().expect("its port");
-            let dialled = std::net::TcpStream::connect(at).expect("a connection");
-            let (accepted, _) = listener.accept().expect("the connection is taken");
-            (listener, dialled, accepted, at.port())
-        };
-        let (listener, dialled, accepted, port) = connection();
-        let (_other, other_dialled, other_accepted, _) = connection();
-        assert_eq!(hold_sockets_of(port, HELD), 3);
-        let wanted = asked(HELD, HELD);
-        let held = |fd: c_int| buffers_of(fd).expect("a socket's buffers");
-        assert_eq!(held(listener.as_raw_fd()), wanted, "the listener");
-        assert_eq!(held(dialled.as_raw_fd()), wanted, "the end that dialled");
-        assert_eq!(held(accepted.as_raw_fd()), wanted, "the end accepted");
-        assert_ne!(held(other_dialled.as_raw_fd()), wanted, "CONTROL");
-        assert_ne!(held(other_accepted.as_raw_fd()), wanted, "CONTROL");
-    }
 }

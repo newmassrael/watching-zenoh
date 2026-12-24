@@ -32,7 +32,6 @@
   <sce:feature name="carries-connect-joins-group"/>
   <sce:feature name="carries-declaration-sync-lose-link"/>
   <sce:feature name="carries-dial-address-reader"/>
-  <sce:feature name="carries-dial-in-flight"/>
   <sce:feature name="carries-ext-body-rules"/>
   <sce:feature name="carries-group-tx-coalesce"/>
   <sce:feature name="carries-handshake-regions"/>
@@ -158,6 +157,7 @@
   <sce:feature name="link-wire-reports"/>
   <sce:feature name="listen-set"/>
   <sce:feature name="listener-sets" requires="alloc"/>
+  <sce:feature name="liveliness-by-key" requires="liveliness-subscriber"/>
   <sce:feature name="liveliness-get" requires="codec-declare rx-control"/>
   <sce:feature name="liveliness-subscriber" requires="codec-declare rx-control"/>
   <sce:feature name="liveliness-token" requires="codec-declare declare-final rx-control"/>

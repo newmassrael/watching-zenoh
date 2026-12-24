@@ -1,0 +1,15 @@
+title = "the face's row parted: the fields the open writes in the open's run, the rest after it"
+design = "docs/size/steps/tables-at-open.md"
+section = "6.8"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# A step of ALLOC-open for the pages a session holds. The first face's row is 8,272 B, of which a
+# joined dialler's second session holds 2,390 not zero, on three pages. The step leaves at most
+# 3,800 B of it in the run the open writes, so the run is three pages and a session six, 24 KiB of
+# the 26 it may take. Estimates, but for the row's bytes: which fields are written with zeros is its
+# first reading.
+estimate = [-256, 256]
+deletes = ["the rows no one has used that stand between the fields of a face's row the open writes"]
+after = ["AO-link-page"]

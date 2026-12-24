@@ -44,17 +44,20 @@ A judgment runs where its inputs are, once.
 
 ## 3. The submit side after this design
 
-Steps 1, 2, 3, 5, 6 and 7. Step 3 also refuses an impact id with white space in it (no section
-id of the store holds any; such an id is a phrase, not an id). Step 4 leaves
-`land.sh`: nothing on the submit side reads the store, builds a tool or reads the upstream
-checkout. `file-round.sh --check` stays, unchanged, as the whole dry run an author may ask for
-before landing; it needs `mnemosyne-cli` and tools/wz-verify, so it is run through bx
-(`bx -- bash scripts/file-round.sh --check <descriptor>`), where bx places it.
+Every step of section 1. Step 3 also refuses an impact id with white space in it (no section
+id of the store holds any; such an id is a phrase, not an id).
 
-What an author loses: an impact id that names no section, or a citation that does not resolve,
-is returned by the integrator (`derive-failed`, the derive's own words) after the item's turn,
-not refused before submission. That is the integrator's verdict on the tree the round is filed
-on, where the local check judged another tree and could pass a round the integrator refuses.
+Step 4 was taken out of `land.sh` on 2026-12-10, for the tool it built on the session's machine and
+because the integrator judges the same round again, and it is back. Items are judged many at a time
+now, and a derive that fails on one item's round ends the turn of all: on 2026-12-24 a hard-wrapped
+bullet of one item failed a turn of 25. The build is gone too: bx makes a gate binary the machine has not
+kept (section 4). `land.sh` runs `file-round.sh --check` with no file, so the round being submitted and every
+descriptor the commit already carries are asked by the script that files them, and there is no
+second list of the checks. The step that must not be made twice is a build; this one reads prose for
+seconds.
+
+The integrator's verdict, on the tree the round is filed on, still decides: a section or a cited
+line that main removed since is returned there (`derive-failed`, the derive's own words).
 
 ## 4. Tool binaries are made once for their sources
 
@@ -143,7 +146,8 @@ Exit codes are split the same way. Submitting: 0 submitted (or nothing to land),
 refused before anything was submitted (the commit named is not HEAD, the preflight, the
 descriptor), 2 usage, a dirty tree or no bx, 3 the queue did not take the item. Waiting: 0 landed, 1 returned, 3 cancelled, not in the
 queue or its end not known, 4 landed and the branch was not moved because that conflicted or the
-tree had uncommitted changes, 2 usage.
+tree had uncommitted changes, 5 a form does not compile at the queue's tip since this item, which is still
+in the queue, 2 usage.
 
 A branch whose item is still open may be submitted again with more commits. The second item
 carries the first one's commits, so their reach overlaps and the queue lands them in its order;
@@ -155,6 +159,18 @@ and arguments after `--` would file a second round for the same work: the prefli
 that (`land_preflight.py --check --new-round`), and `bash scripts/land.sh --commit <sha>` with no
 round lands it again, as before. The preflight already reads the open items for step 2, so this costs no second
 read of the queue.
+
+**The queue's tip is compiled while the items wait** (`scripts/lib/queue_forms.py`). Two items that merge
+without a conflict may not compile together: on 2026-12-24 one item had taken away a method another
+called, one added an import main had gained at another line of the same file, and two had added one dependency to
+a manifest. The integrator finds that when the second item's turn comes, after the whole of its wait.
+So `land.sh` starts, once the item is submitted and apart from the call, a compile of the forms gate 1l
+would ask, by its judge, at the commit that holds main and every open item. One runs at a time in a
+clone and one waits for it, so many submissions close together are one compile, of what is new since
+the last. A red is narrowed to the item it starts failing at and is told, never acted on: the item stays
+in the queue. `--wait` ends with it once, in 5, and `--status` shows it. The verdicts are a file of the
+clone, so a wait reads nothing more of the remote. The third of the three needs no compiler, and the
+preflight returns it: a merge that leaves a manifest cargo does not read is a conflict.
 
 The steps' records (section 6) keep `submit` as the handover alone and `wait` as the queue's
 time, so the time on this machine is every step but `wait`.

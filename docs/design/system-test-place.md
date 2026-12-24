@@ -78,7 +78,8 @@ does; both run before a landing (pre-push gates 1g and 1n, the landing's preflig
 
 Until no module is owed a move, the first row is judged against the commit the tree left main at,
 read with the same reader: a module that reaches what it did not there is refused, and so is a new
-one, unless it is one of that crate's under a new name. In the place itself the count is held at
+one, unless it is one of that crate's under a new name. The hook and the preflight name main's tip
+to both gates, and a lane, which names none, judges the place alone. In the place itself the count is held at
 none from the first file, so a file that moves there moves clean.
 
 There is no table, no list of exceptions and no comment that turns the gate off. How many are left

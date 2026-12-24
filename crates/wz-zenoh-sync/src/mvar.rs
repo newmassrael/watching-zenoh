@@ -113,75 +113,96 @@ impl<T> Default for Mvar<T> {
     }
 }
 
+// Every test runs on one thread: a call that waits is polled, or turned by a seed's order.
 #[cfg(test)]
 mod tests {
-    use zenoh_result::ZResult;
+    use std::{cell::RefCell, pin::pin, sync::Arc, task::Poll};
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn mvar() -> ZResult<()> {
-        use std::{sync::Arc, time::Duration};
+    use wz_host_test_support::{
+        seeds::each_seed,
+        turns::{polled, turn_to_ends, Woken},
+    };
 
-        use super::Mvar;
+    use super::Mvar;
 
-        const TIMEOUT: Duration = Duration::from_secs(60);
+    /// How many values each putter puts, and each taker takes.
+    const EACH: usize = 16;
 
-        let count: usize = 1_000;
-        let mvar: Arc<Mvar<usize>> = Arc::new(Mvar::new());
-
-        let c_mvar = mvar.clone();
-        let ch = tokio::task::spawn(async move {
-            for _ in 0..count {
-                let n = c_mvar.take().await;
-                print!("-{n} ");
-            }
-        });
-
-        let ph = tokio::task::spawn(async move {
-            for i in 0..count {
-                mvar.put(i).await;
-                print!("+{i} ");
-            }
-        });
-
-        let _ = tokio::time::timeout(TIMEOUT, ph).await?;
-        let _ = tokio::time::timeout(TIMEOUT, ch).await?;
-        println!();
-        Ok(())
+    async fn puts(mvar: &Mvar<(usize, usize)>, putter: usize) {
+        for nth in 0..EACH {
+            mvar.put((putter, nth)).await;
+        }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_call_is_counted_as_waiting_only_while_it_waits() {
-        use std::{sync::Arc, time::Duration};
+    async fn takes(mvar: &Mvar<(usize, usize)>, taken: &RefCell<Vec<(usize, usize)>>) {
+        for _ in 0..EACH {
+            let value = mvar.take().await;
+            taken.borrow_mut().push(value);
+        }
+    }
 
-        use super::Mvar;
+    /// Two putters and two takers all end, in whatever order they run, and every value is taken
+    /// once, those of one putter in their order. Turned red by a put or a take that notifies
+    /// nobody.
+    #[test]
+    fn what_two_putters_put_two_takers_take_once_and_in_order() {
+        each_seed(|seed| {
+            let mvar = Mvar::new();
+            let taken = RefCell::new(Vec::new());
+            turn_to_ends(
+                seed,
+                vec![
+                    Box::pin(puts(&mvar, 0)),
+                    Box::pin(puts(&mvar, 1)),
+                    Box::pin(takes(&mvar, &taken)),
+                    Box::pin(takes(&mvar, &taken)),
+                ],
+            );
+            assert!(!mvar.has_put_waiting() && !mvar.has_take_waiting());
+            let taken = taken.into_inner();
+            for putter in 0..2 {
+                let of_it = taken.iter().filter(|(by, _)| *by == putter);
+                let nths: Vec<usize> = of_it.map(|(_, nth)| *nth).collect();
+                assert_eq!(nths, (0..EACH).collect::<Vec<_>>(), "putter {putter}");
+            }
+        });
+    }
 
-        let mvar = Arc::new(Mvar::new());
+    /// Turned red by a count that takes in a call that waits for nothing, that ends before the
+    /// wait does, or that a wait dropped before its end leaves behind.
+    #[test]
+    fn a_call_is_counted_as_waiting_only_while_it_waits() {
+        let mvar = Mvar::new();
+        let put = |value: u8| polled(pin!(mvar.put(value)), &Arc::default());
+        let woken = Arc::<Woken>::default();
         // A put into an empty mvar and a take of a full one wait for nothing.
-        mvar.put(1_u8).await;
+        assert!(put(1).is_ready());
         assert!(!mvar.has_put_waiting());
-        assert_eq!(mvar.take().await, 1);
+        assert_eq!(polled(pin!(mvar.take()), &woken), Poll::Ready(1));
         assert!(!mvar.has_take_waiting());
         // A take of an empty one waits, and is counted until the put it waited for.
-        let taker = mvar.clone();
-        let take = tokio::spawn(async move { taker.take().await });
-        while !mvar.has_take_waiting() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        mvar.put(2).await;
-        let taken = tokio::time::timeout(Duration::from_secs(10), take)
-            .await
-            .expect("the take ended")
-            .expect("the take ran");
-        assert_eq!(taken, 2);
+        let mut take = pin!(mvar.take());
+        assert!(polled(take.as_mut(), &woken).is_pending());
+        assert!(mvar.has_take_waiting());
+        assert!(put(2).is_ready());
+        assert_eq!(woken.times(), 1);
+        assert_eq!(polled(take, &woken), Poll::Ready(2));
         assert!(!mvar.has_take_waiting());
+        // A put into a full one likewise, until the take.
+        assert!(put(3).is_ready());
+        let mut held = pin!(mvar.put(4));
+        assert!(polled(held.as_mut(), &woken).is_pending());
+        assert!(mvar.has_put_waiting());
+        assert_eq!(polled(pin!(mvar.take()), &woken), Poll::Ready(3));
+        assert_eq!(woken.times(), 2);
+        assert!(polled(held, &woken).is_ready());
+        assert!(!mvar.has_put_waiting());
+        assert_eq!(polled(pin!(mvar.take()), &woken), Poll::Ready(4));
         // A take that is dropped while it waits is no longer counted.
-        let taker = mvar.clone();
-        let take = tokio::spawn(async move { taker.take().await });
-        while !mvar.has_take_waiting() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        take.abort();
-        let _ = take.await;
+        let mut dropped = Box::pin(mvar.take());
+        assert!(polled(dropped.as_mut(), &woken).is_pending());
+        assert!(mvar.has_take_waiting());
+        drop(dropped);
         assert!(!mvar.has_take_waiting());
     }
 }

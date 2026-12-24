@@ -38,10 +38,20 @@ pub use log as __log;
 /// A peer by its id in a record, as zenoh prints one, so a record of either end names the peer the
 /// other end's records do; `none` where the handshake told of no id. Written through the core's one
 /// writer of hexadecimal digits: a slice's `Debug` brings the formatter's builders into the library.
-#[cfg(feature = "codec-close")]
+// Under the condition of its readers, the session's own modules: a build that reads a Close and
+// runs no session names no peer.
+#[cfg(all(
+    feature = "codec-close",
+    feature = "storage-profile",
+    feature = "session-unicast"
+))]
 pub(crate) struct PeerId<'a>(pub(crate) Option<&'a [u8]>);
 
-#[cfg(feature = "codec-close")]
+#[cfg(all(
+    feature = "codec-close",
+    feature = "storage-profile",
+    feature = "session-unicast"
+))]
 impl core::fmt::Display for PeerId<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let Some(zid) = self.0 else {
@@ -407,7 +417,11 @@ mod tests {
     /// A peer is named by its id's digits from the high end, no zero before them, whether or not the
     /// wire form ends in zero bytes, and a peer of no known id by `none`. Turned red by digits in
     /// the order of the bytes, or by an absent id written as an empty text.
-    #[cfg(feature = "codec-close")]
+    #[cfg(all(
+        feature = "codec-close",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
     #[test]
     fn a_peer_is_named_as_zenoh_prints_its_id() {
         let text = |zid: Option<&[u8]>| alloc::format!("{}", super::PeerId(zid));

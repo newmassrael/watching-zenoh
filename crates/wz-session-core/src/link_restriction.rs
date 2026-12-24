@@ -364,6 +364,59 @@ impl FaceLink {
     }
 }
 
+/// The links that hold a token on one key beside the token a piece of news tells of: what a row
+/// told of keys judges the news by, a `Put` that is no key's first and a `Delete` that is not its
+/// last telling it nothing.
+///
+/// Every holder's slots are kept in one set, since a row reads a link by either of its names
+/// ([`RowLinks::admits`]). A row that reads its set by a rule (`LinkRule`) is read here by either
+/// name too: no preset that is told of keys states one.
+#[cfg(feature = "liveliness-by-key")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KeyHolders {
+    /// Whether anything holds the key.
+    any: bool,
+    /// Whether a holder is behind no link, so every row hears it.
+    #[cfg(feature = "link-sets")]
+    own: bool,
+    /// The slots of the links that hold the key, and those their peers are given.
+    #[cfg(feature = "link-sets")]
+    slots: u64,
+}
+
+#[cfg(feature = "liveliness-by-key")]
+impl KeyHolders {
+    /// The link of `face` holds the key.
+    pub fn hold(&mut self, face: FaceLink) {
+        self.any = true;
+        #[cfg(feature = "link-sets")]
+        for slot in [face.slot(), face.peer_slot()].into_iter().flatten() {
+            self.slots |= 1u64 << slot.get();
+        }
+        #[cfg(not(feature = "link-sets"))]
+        let _ = face;
+    }
+
+    /// The session holds the key itself.
+    pub fn hold_own(&mut self) {
+        self.any = true;
+        #[cfg(feature = "link-sets")]
+        {
+            self.own = true;
+        }
+    }
+
+    /// Whether a row of `links` hears the key alive through one of the holders.
+    pub fn reach(self, links: RowLinks) -> bool {
+        #[cfg(feature = "link-sets")]
+        if let LinkRestriction::Only(mask) = links.restriction() {
+            return self.own || self.slots & mask != 0;
+        }
+        let _ = links;
+        self.any
+    }
+}
+
 /// The links a row of the application half may be reached through and told to: its entity's
 /// [`LinkRestriction`], kept in the row where several faces share the half (`link-sets`), so the
 /// selection of a delivery and of an answer to a peer reads it beside the row's locality. Without
@@ -1003,6 +1056,24 @@ pub fn peer_slot_of(rows: &[PeerSlotRow], zid: &[u8]) -> Option<LinkSlot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row of no set hears any holder, a row of a set the holders its set names by either slot
+    /// and the session's own, and no holder reaches none. Turned red by `KeyHolders::hold`
+    /// leaving out a slot, or `KeyHolders::reach` reading `any` for a set.
+    #[cfg(all(feature = "liveliness-by-key", feature = "link-sets"))]
+    #[test]
+    fn the_holders_of_a_key_reach_the_rows_whose_links_name_one_of_them() {
+        let of = |n: u8| RowLinks::of(LinkRestriction::only([n]).unwrap());
+        let mut holders = KeyHolders::default();
+        assert!(!holders.reach(RowLinks::ANY), "nobody holds the key");
+        holders.hold(FaceLink::of(slot(1)).with_peer(slot(9)));
+        assert!(holders.reach(RowLinks::ANY));
+        assert!(holders.reach(of(1)), "by the link's slot");
+        assert!(holders.reach(of(9)), "by its peer's");
+        assert!(!holders.reach(of(2)), "a link that holds nothing");
+        holders.hold_own();
+        assert!(holders.reach(of(2)), "the session's own is behind no link");
+    }
 
     fn slot(n: u8) -> Option<LinkSlot> {
         LinkSlot::new(n)

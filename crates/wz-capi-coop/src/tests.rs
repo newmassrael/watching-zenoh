@@ -737,6 +737,33 @@ enum Command {
         feature = "liveliness"
     ))]
     HoldCache(&'static [u8]),
+    /// [`Command::HoldCache`] whose sample of the number `.1` is a delete.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
+    HoldCacheDeleting(&'static [u8], u8),
+    /// Hold a cache at the advanced publisher's key `.0` whose samples, one for each number of
+    /// `.1` carried as its payload, say no source: the cache of a publisher that numbers nothing.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
+    HoldUnnumberedCache(&'static str, &'static [u8]),
+    /// Push `.1` on the key stamped with the time `.2` by the clock of the one-byte id `.3`, and no
+    /// source: a sample of an advanced publisher that stamps and does not number.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness",
+        feature = "push"
+    ))]
+    PushStampedBy(&'static str, &'static [u8], u64, u8),
 }
 
 impl Command {
@@ -1011,6 +1038,15 @@ struct Seen {
     /// extension out, in the order they arrived.
     #[cfg(feature = "query")]
     request_qos: Vec<wz_session_core::sample::QosLevel>,
+    /// The target each query the session asked carried, none where it left the extension out, in
+    /// the order they arrived.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
+    request_targets: Vec<Option<wz_session_core::query_mode::QueryTarget>>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
     #[cfg(all(
         feature = "advanced",
@@ -1809,6 +1845,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             )
                             .unwrap_or(wz_session_core::sample::QosLevel::DEFAULT),
                         );
+                        #[cfg(all(
+                            feature = "advanced",
+                            feature = "ticker",
+                            feature = "query",
+                            feature = "liveliness"
+                        ))]
+                        {
+                            use wz_session_core::ext_view::{walked, ExtEntryView as _};
+                            use wz_session_core::query_mode::{QueryTarget, TARGET_EXT_HEADER};
+                            let target = walked(request.extensions.as_option())
+                                .find(|ext| ext.eid() == TARGET_EXT_HEADER)
+                                .and_then(|ext| ext.zint())
+                                .and_then(QueryTarget::from_wire_byte);
+                            seen.request_targets.push(target);
+                        }
                         if let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) =
                             &request.body
                         {
@@ -2504,50 +2555,102 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 feature = "liveliness"
             ))]
             Command::HoldCache(sns) => {
-                use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
-                use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
-                // The ring holds every sample it is given: the default depth is one, and a cache
-                // of one answers a range with its last sample alone.
-                let store = CacheStore::new(CacheConfig {
-                    max_samples: sns.len().max(1),
-                    ..CacheConfig::default()
-                });
-                for &sn in sns {
-                    store.retain(
-                        SampleBody::of("demo/data", &[sn], SampleKind::Put),
-                        Some(&SourceInfo::new(
-                            &ADVANCED_PUBLISHER_ZID,
-                            ADVANCED_PUBLISHER_EID,
-                            u32::from(sn),
-                        )),
-                        &TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
-                    );
-                }
-                let cache = store.query_handler(|| 0);
-                let asked = self.seen.clone();
-                self.observer
-                    .borrow_mut()
-                    .with_app(|app| {
-                        app.queryables.register_sink(
-                            ADVANCED_PUBLISHER_KEY,
-                            Locality::Any,
-                            false,
-                            BoxedQuerySink::new(
-                                move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                                    asked.lock().unwrap().selectors.push(
-                                        String::from_utf8_lossy(query.parameters.unwrap_or(&[]))
-                                            .into_owned(),
-                                    );
-                                    cache(query, out);
-                                },
-                            ),
-                        )
-                    })
-                    .expect("the router's cache");
-                self.seen.lock().unwrap().settled = true;
+                self.hold_cache(ADVANCED_PUBLISHER_KEY, sns, None, true);
+            }
+            #[cfg(all(
+                feature = "advanced",
+                feature = "ticker",
+                feature = "query",
+                feature = "liveliness"
+            ))]
+            Command::HoldCacheDeleting(sns, deleted) => {
+                self.hold_cache(ADVANCED_PUBLISHER_KEY, sns, Some(deleted), true);
+            }
+            #[cfg(all(
+                feature = "advanced",
+                feature = "ticker",
+                feature = "query",
+                feature = "liveliness"
+            ))]
+            Command::HoldUnnumberedCache(key, sns) => {
+                self.hold_cache(key, sns, None, false);
+            }
+            #[cfg(all(
+                feature = "advanced",
+                feature = "ticker",
+                feature = "query",
+                feature = "liveliness",
+                feature = "push"
+            ))]
+            Command::PushStampedBy(key, value, time, clock) => {
+                let stamp = wz_session_core::sample::TimestampHint::new(time, &[clock]).unwrap();
+                let meta = wz_session_core::metadata::PushMetadata {
+                    timestamp: Some(&stamp),
+                    ..Default::default()
+                };
+                let _ = self
+                    .actions
+                    .send_push_with_meta_literal(key, value, true, &meta);
             }
         }
         true
+    }
+
+    /// Hold a cache at `key` that answers as an advanced publisher's own does, out of one sample
+    /// for each number of `sns`: the number its payload, the one of `deleted` a delete, and
+    /// each `numbered` by its source or by nothing.
+    #[cfg(all(
+        feature = "advanced",
+        feature = "ticker",
+        feature = "query",
+        feature = "liveliness"
+    ))]
+    fn hold_cache(&self, key: &'static str, sns: &[u8], deleted: Option<u8>, numbered: bool) {
+        use wz_ext_pubsub::advanced_cache::{CacheConfig, CacheStore, SampleBody};
+        use wz_session_core::sample::{SampleKind, SourceInfo, TimestampHint};
+        // The ring holds every sample it is given: the default depth is one, and a cache
+        // of one answers a range with its last sample alone.
+        let store = CacheStore::new(CacheConfig {
+            max_samples: sns.len().max(1),
+            ..CacheConfig::default()
+        });
+        for &sn in sns {
+            let source = SourceInfo::new(
+                &ADVANCED_PUBLISHER_ZID,
+                ADVANCED_PUBLISHER_EID,
+                u32::from(sn),
+            );
+            let payload = [sn];
+            let body = if deleted == Some(sn) {
+                SampleBody::of("demo/data", &[], SampleKind::Del)
+            } else {
+                SampleBody::of("demo/data", &payload, SampleKind::Put)
+            };
+            store.retain(
+                body,
+                numbered.then_some(&source),
+                &TimestampHint::new(100 + u64::from(sn), &ADVANCED_PUBLISHER_ZID).unwrap(),
+            );
+        }
+        let cache = store.query_handler(|| 0);
+        let asked = self.seen.clone();
+        self.observer
+            .borrow_mut()
+            .with_app(|app| {
+                app.queryables.register_sink(
+                    key,
+                    Locality::Any,
+                    false,
+                    BoxedQuerySink::new(move |query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+                        asked.lock().unwrap().selectors.push(
+                            String::from_utf8_lossy(query.parameters.unwrap_or(&[])).into_owned(),
+                        );
+                        cache(query, out);
+                    }),
+                )
+            })
+            .expect("the router's cache");
+        self.seen.lock().unwrap().settled = true;
     }
 }
 
@@ -4462,6 +4565,62 @@ fn a_growing_sessions_step_leaves_a_best_effort_chain_open() {
     );
     let _ = SessionDrive::read(&*engine, false);
     assert_eq!(open_chains(), 1, "the step leaves the chain open");
+}
+
+/// The word of a write filter let go of is cleared by the let-go of the hold that let it go, the
+/// session's last filter with it, and a let-go that finds no filter and no word keeps what the
+/// verdicts stand at as one that writes them does. Turned red by a let-go that leaves the
+/// verdicts because no filter stands while a gone one's word is still published
+/// (`Declarations::write_verdicts_at`), or that leaves what they stand at as it was.
+#[test]
+#[cfg(feature = "push")]
+fn the_last_write_filters_word_goes_with_it() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let declare = || {
+        engine
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/o",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id
+    };
+    let filter = declare();
+    let (word, stands) = engine.verdict_published(filter);
+    assert!(word.is_some(), "CONTROL: a filter declared has its word");
+    assert!(stands, "the verdicts stand at the session's inputs");
+    engine.undeclare_write_filter(filter);
+    assert_eq!(
+        engine.verdict_published(filter),
+        (None, true),
+        "the word goes with the last filter"
+    );
+    engine
+        .declare_entity_on_wire(
+            "demo/o",
+            WireKey::literal(),
+            None,
+            wz_capi_port::ListenerAsk::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
+        )
+        .expect("declared");
+    assert_eq!(
+        engine.verdict_published(filter),
+        (None, true),
+        "a let-go with no filter keeps what the verdicts stand at"
+    );
+    let again = declare();
+    assert!(
+        engine.verdict_published(again).0.is_some(),
+        "a filter declared after has its word"
+    );
 }
 
 /// A Push and, after it in the same batch, the retraction of the router's subscriber that opened a
@@ -7733,6 +7892,8 @@ mod declare_on_use;
 ))]
 mod declare_on_interest;
 mod dial_in_flight;
+// A step that dials waits for no connection, and the open sleeps for the one it waits for.
+mod redial_step;
 // What the program lets go of on a session a step ended, before its close.
 mod ended_session;
 // What a session's open writes beside its state, and how the words of its life move.
@@ -7885,6 +8046,9 @@ mod filter_scope;
 mod get;
 #[cfg(feature = "link-report")]
 pub(crate) use get::Reported;
+// What a peer's open waits for of the nodes it reached: their declarations and their gossip.
+#[cfg(all(feature = "open-plan", feature = "gossip", feature = "liveliness"))]
+mod start_conditions;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(all(feature = "push", feature = "gossip"))]
 mod gossip;
@@ -8123,6 +8287,18 @@ mod owned_faces;
     feature = "push"
 ))]
 mod quiet_read;
+// A multicast group of the simulated world, joined over its datagram sockets by a session that
+// listens beside it.
+#[cfg(all(
+    feature = "group",
+    feature = "multicast-beside-unicast",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "push"
+))]
+mod world_group;
 // The listener entries of a session's listen list, each counting its handshakes against its own
 // budget or the session's.
 #[cfg(all(
@@ -8399,11 +8575,7 @@ mod program_order;
 mod routed_ping;
 // What a session tells its links of the policies of its links, and of the interfaces its process
 // lends a link.
-#[cfg(any(
-    feature = "dial-in-flight",
-    feature = "dial-address-reader",
-    feature = "link-interfaces"
-))]
+#[cfg(any(feature = "dial-address-reader", feature = "link-interfaces"))]
 mod link_policies;
 mod stated;
 

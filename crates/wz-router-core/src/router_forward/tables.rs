@@ -70,11 +70,9 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// (the `RouterFaceState.tier` says which net), so the flood can scope to a
     /// single net by filtering this map.
     ///
-    /// Each face behind an `Arc` of its own, so that a clone of the tables copies the map's
-    /// entries and not the faces' alias tables; a write to one face goes through
-    /// [`face_mut`](Self::face_mut). Held by id and by tier in a [`FaceTable`], persistent, so a
-    /// fan-out into one tier visits that tier's faces and a write of one face under `snapshot`
-    /// copies the path to it (`router_forward/face_table.rs`).
+    /// Held by id and by tier in a [`FaceTable`], persistent, so a fan-out into one tier visits
+    /// that tier's faces and a write of one face under `snapshot`, which goes through
+    /// [`face_mut`](Self::face_mut), copies the path to it (`router_forward/face_table.rs`).
     pub(super) faces: FaceTable<F, L>,
     /// `resource-snapshot` — what the receive paths of the faces that have gone had counted when
     /// they went, retired in the step that removes the face, so the router's reading
@@ -137,10 +135,10 @@ pub struct Tables<F: FaceIo, L: RouterEngine> {
     /// advertised, so the map needs no lock of its own.
     ///
     /// It grows by one key per token a client holds, and every token declaration records into it,
-    /// so it is persistent as the client stores are: a write under the snapshot value copies one
-    /// path of it and not every key advertised before (`docs/router-table-snapshots.md` § 6.5).
+    /// so it lies in rows as the client stores do: a write under the snapshot value copies the
+    /// leaves it touches and not every key advertised before (`docs/router-table-snapshots.md` § 6.5).
     #[cfg(feature = "routing-token-tables")]
-    pub(super) advertised_tokens: PersistentMap<String, PersistentSet<String>>,
+    pub(super) advertised_tokens: Arc<KeyexprIndex<Region>>,
     /// FUTURE-mode subscriber-interest store (R311y146) — which CLIENT faces
     /// declared a FUTURE (`f()`) subscriber `Interest`, and which
     /// `DeclareSubscriber`s wz has pushed back to them (zenoh's per-`FaceState`

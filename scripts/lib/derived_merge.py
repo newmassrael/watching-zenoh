@@ -131,8 +131,14 @@ the queue's timeout ends one, unwinds and takes its own away (`_exit_on_signals`
 SIGKILL cannot, and the next run takes away the directories of every run that no longer lives
 (`sweep_scratch`).
 
-When there is no one commit merged (a pick, a rebase, an octopus merge) or the merge leaves a path
-the derivation reads unmerged, there is no merged tree to derive from: a lock is merged by stage 1
+Where a history has two merge bases, git first merges those into the ancestor, by the same driver and
+under the same `GITHEAD_<commit>`, and asks that inner merge for markers longer than the outer one's
+(%L). What the merged tree derives is not an ancestor of its sides: given as one, it made git take
+their lock whole wherever ours was already the merge, and a dependency our side added left with no
+word (2026-12-24). So the inner merge has no one commit merged either.
+
+When there is no one commit merged (a pick, a rebase, an octopus merge, the merge of two merge
+bases) or the merge leaves a path the derivation reads unmerged, there is no merged tree to derive from: a lock is merged by stage 1
 alone and a generated file by git's text merge (our copy where the landing derives it, above), and
 the reason is printed. Nothing is derived from inputs no one has merged yet. A path the derivation
 reads is one of the generator action's inputs (`generation`) for a generated file, and one cargo
@@ -828,7 +834,8 @@ def merge_path(path: str, base: str, ours: str, theirs: str, host) -> Outcome:
     tree = None
     try:
         if commit is None:
-            why = "no one commit is merged (a pick, a rebase or an octopus merge), so there is no merged tree"
+            why = ("no one commit is merged (a pick, a rebase, an octopus merge, or the merge of a history's two "
+                   "merge bases), so there is no merged tree")
         else:
             tree, unmerged = host.merged_tree(commit)
             read = unmerged if reads is None else [p for p in unmerged if _covered(list(reads), p)]
@@ -979,6 +986,11 @@ class GitHost:
             raise Refused(f"{BX_TOML} does not say what the landing generates: {err}") from None
 
     def theirs(self) -> str | None:
+        # git merges a history's two merge bases into the ancestor it hands the merge, with this driver
+        # and the merge's own GITHEAD, its markers longer than the outer merge's. What the merged tree
+        # derives is no ancestor: where our copy is that already, git finds ours unchanged and takes theirs.
+        if self.marker_size > MARKER_SIZE:
+            return None
         heads = sorted(k[len("GITHEAD_"):] for k in self.env if k.startswith("GITHEAD_"))
         heads = [h for h in heads if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", h)]
         if len(heads) != 1:
@@ -2114,6 +2126,48 @@ def _cargo_case(expect) -> bool:
         expect("a pinning workspace's lock resolves with wz laid out under its root in the merged tree",
                out.text is not None and 'name = "wzfx-left"' in out.text and 'name = "wzfx-right"' in out.text,
                out)
+
+        # Two sides that merged one another's first commit, so the merge has two bases; git merges those
+        # by the driver too. Our lock is already the merge, for their second commit moves no lock.
+        cross = top / "cross"
+        cross.mkdir()
+        run(cross, "git", "init", "-q")
+        run(cross, "git", "config", "merge.wz-derived.driver",
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(pathlib.Path(__file__).resolve()))} --merge "
+            "%O %A %B %P --marker-size=%L")
+
+        def cross_commit(texts: dict) -> str:
+            files(cross, texts)
+            run(cross / "ws", "cargo", "generate-lockfile", "--offline", home=author)
+            run(cross, "git", "add", "-A")
+            run(cross, "git", "commit", "-q", "-m", "fixture")
+            return run(cross, "git", "rev-parse", "HEAD").strip()
+
+        def needs(*names: str) -> str:
+            return "".join(f'{n} = {{ path = "../{n}" }}\n' for n in names)
+
+        root = cross_commit({".gitattributes": "ws/Cargo.lock merge=wz-derived\n",
+                             "ws/Cargo.toml": '[workspace]\nmembers = ["left", "right", "one", "two", "three"]\n'
+                                              'resolver = "2"\n',
+                             **{f"ws/{n}/{f}": (manifest(n) if f == "Cargo.toml" else "")
+                                for n in ("left", "right", "one", "two", "three")
+                                for f in ("Cargo.toml", "src/lib.rs")}})
+        first = cross_commit({"ws/left/Cargo.toml": manifest("left", deps=needs("one"))})
+        run(cross, "git", "checkout", "-q", root)
+        second = cross_commit({"ws/right/Cargo.toml": manifest("right", deps=needs("two"))})
+        run(cross, "git", "merge", "-q", "-m", "fixture", first, home=author)
+        yours = cross_commit({"ws/right/src/lib.rs": "// moved\n"})
+        run(cross, "git", "checkout", "-q", first)
+        run(cross, "git", "merge", "-q", "-m", "fixture", second, home=author)
+        cross_commit({"ws/left/Cargo.toml": manifest("left", deps=needs("one", "three"))})
+        mine = run(cross, "git", "show", "HEAD:ws/Cargo.lock")
+        run(cross, "git", "merge", "-q", "-m", "fixture", yours, home=author)
+        merged = run(cross, "git", "show", "HEAD:ws/Cargo.lock")
+        # Red if the driver gives the merge of the two bases the lock of the merge itself: git then finds
+        # our lock unchanged, takes theirs, and the dependency our side added is gone.
+        expect("a dependency our side added holds where the history has two merge bases",
+               ' "three",\n' in mine and merged == mine,
+               merged)
     return True
 
 
