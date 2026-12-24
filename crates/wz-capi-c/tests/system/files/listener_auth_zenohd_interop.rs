@@ -35,7 +35,7 @@ use wz_capi_c::zid::{
 use wz_host_test_support::dial_back::{spawn_up, UpChild};
 use wz_host_test_support::stall::until;
 
-use crate::handshake_relay::Relay;
+use crate::handshake_relay::HandshakeRelay;
 use crate::opened::Opened;
 use crate::session::{dialling, listening};
 use crate::zenohd::{zenohd, Written};
@@ -105,7 +105,7 @@ impl ZenohdListener {
 }
 
 /// A zenohd that dials `relay` and states `entries`.
-fn dials(relay: &Relay, entries: &Entries) -> UpChild {
+fn dials(relay: &HandshakeRelay, entries: &Entries) -> UpChild {
     let mut args = args("tcp/127.0.0.1:0", entries);
     args.extend(["-e".to_owned(), relay.locator().to_owned()]);
     spawn_up("the zenohd that dials", &mut zenohd(args).0)
@@ -114,7 +114,7 @@ fn dials(relay: &Relay, entries: &Entries) -> UpChild {
 /// Whether the listener at the socket `listener` admits a zenohd that states `entries`, the zenohd
 /// that asked besides, which still runs.
 fn admits(listener: &Path, what: &str, entries: &Entries) -> (bool, UpChild) {
-    let relay = Relay::to(listener);
+    let relay = HandshakeRelay::to(listener);
     let mut zenohd = dials(&relay, entries);
     (relay.admits(what, &mut zenohd), zenohd)
 }
@@ -122,7 +122,7 @@ fn admits(listener: &Path, what: &str, entries: &Entries) -> (bool, UpChild) {
 /// What the open of a client that dials the listener at the socket `listener` and states `entries`
 /// answers, and whether that listener admitted it.
 fn opens(listener: &Path, what: &str, entries: &Entries) -> (ZResult, bool, Opened) {
-    let relay = Relay::to(listener);
+    let relay = HandshakeRelay::to(listener);
     let (code, client) = dialling(relay.locator(), entries);
     (code, relay.admitted(what), client)
 }

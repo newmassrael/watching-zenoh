@@ -19,12 +19,12 @@ const OPEN: u8 = 0x02;
 const ANSWERS: u8 = 0x20;
 
 /// The relay, which stands until the test program ends.
-pub(crate) struct Relay {
+pub(crate) struct HandshakeRelay {
     locator: String,
     admitted: Receiver<bool>,
 }
 
-impl Relay {
+impl HandshakeRelay {
     /// A relay to the listener at the socket `listener`.
     pub(crate) fn to(listener: &Path) -> Self {
         let dialled = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback listener");
