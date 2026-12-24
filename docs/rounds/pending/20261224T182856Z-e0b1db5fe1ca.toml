@@ -1,0 +1,21 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The forms a landing asks for stopped at the edge of the changed crate's workspace: the zenoh programs on the cooperative engine (lane E19) build crates by their path from a workspace of their own, and no landing ever asked them to compile. They are asked now where they name a pub item the change took or moved. That compile is what of the lane is asked before a landing; its six legs run after it.
+'''
+changes = '''
+- leg_forms.py asks a package of another workspace that builds a changed one by its path, for its uses alone.
+- A form's unit names every manifest cargo opens to load its workspace: that of a path dependency the lock leaves out, and the commit of a submodule one lies in. bx had refused the verdicts of the two probes and of the slot node's form for them.
+- lane_digest.py reads the imports of its own code by line. In a checkout that had not kept its version yet it held a syntax tree of 12,000 lines, and leg_forms.py --selftest was stopped at its 144 MB.
+'''
+verification = '''
+- The selftests of leg_forms.py, lane_graph.py (187 cases), lane_digest.py (524 cases) and postsubmit_forms.py pass. Ten changes of the new lines, each made alone, are red; one is not, a test that spares time and changes no answer.
+- Read over three landings of 2026-12-24: 358, 45 and 22 forms before, 366, 45 and 22 after; the eight are the programs of the three differential workspaces, four fuzz packages and the slot node.
+- The manifests now named are in number those bx reported unread, 43 of the slot node's form and 16 of a probe's.
+- leg_forms.py --selftest in a fresh checkout: 143 MB before, 93 MB after.
+- Not run: any of these forms' compiles, and a turn against the fleet.
+'''
+carry = '''
+- On a landing of 366 forms the cooperative programs' compile ranks 227th, past the 30 asked before a landing, so it is then judged after it.
+- A pub name taken out of the tree and still used was counted over 40 landings as a sign that needs no compile: 0 uses of some 530 names. It would have caught nothing, so no check was made of it.
+- The kept analyses of lane_digest.py are made again once, since its code moved.
+'''
