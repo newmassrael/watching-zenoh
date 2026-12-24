@@ -1,0 +1,13 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The test records of hosted run 51136218795 are filed, read from the logs of its jobs by test_sets.py --harvest. The records say which tests each layer runs, so a layer that stops running one is seen. The block of layer C1cap lost a line in its job's log and is not filed; its record stays as it was.
+'''
+changes = '''
+- deploy/test-sets/pending: one record for each layer of the run whose block is whole
+'''
+verification = '''
+- test_sets.py --harvest 51136218795 on main 9abbb2846805: every layer read except C1cap, exit 2 for that one; the commit hook's check of the records passed
+'''
+carry = '''
+- C1cap's record is read from the next hosted run whose log holds its whole block.
+'''
