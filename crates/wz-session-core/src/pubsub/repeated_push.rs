@@ -143,7 +143,10 @@ impl RepeatedPush {
     pub fn note(&mut self, record: &InPlaceRecord<'_, '_>, sample: &SampleRef<'_>) -> bool {
         self.noted = false;
         // A Request's bytes are no Push's, whatever it publishes.
-        let Some(crate::network_message::Publication::Push(push)) = record.push_read() else {
+        let Some(push) = record
+            .push_read()
+            .and_then(crate::network_message::Publication::push)
+        else {
             return false;
         };
         let key = ViewedParts::of(&push.view.keyexpr.body);
