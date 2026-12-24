@@ -86,10 +86,9 @@ outrank `.gitattributes`, and gate 0d holds that clone to them.
   lists the forms a change reaches: the feature sets of the legs that build
   each line it changed, as `cargo clippy --all-targets -- -D warnings` of one
   package each, ranked by how many of the change's conditions each answers
-  (the plain build of each changed package first, then the forms a moved
-  predicate takes a line out of or puts it into). The integrator compiles
-  the first 30 (`leg_forms.LAND_FIRST`), and every form a moved predicate
-  asks past them, for each item in the fleet, as the
+  (the forms a moved predicate takes a line out of or puts it into first,
+  then the plain build of each changed package). The integrator compiles
+  the first 30 (`leg_forms.LAND_FIRST`) for each item in the fleet, as the
   units of `[checks.land-forms]`, one package a unit, never two packages with
   `--all-features` in one command; a red returns the item with the form, its
   command and the compiler's first error. The forms past 30 compile right

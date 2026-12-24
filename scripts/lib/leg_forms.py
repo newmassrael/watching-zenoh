@@ -74,13 +74,12 @@ taken. Whether a form compiles is the compiler's to say.
 
 ## Ranked, and cut where a landing is judged
 
-The forms are printed in one order across every workspace the change reaches (`ranked`): the plain
-build of each changed package first, then the forms of the places whose predicates the change moved,
-then the others, each by how many conditions it was the first to answer, most first. The moved places
-come before the rest because their author built the form he wrote them for. A cut after the first n forms therefore keeps the most conditions any n of
-them can, as far as the cover's order can tell. No cut falls before the last form of a moved place: the
-plain builds of a landing of many packages alone can reach it. `--first N` prints the forms up to the cut and
-`--after N` those past it; `--units` prints them as the units of bx.toml's `[checks.land-forms]`,
+The forms are printed in one order across every workspace the change reaches (`ranked`): the forms
+of the places whose predicates the change moved, by how many conditions each was the first to answer,
+most first; the plain build of each changed package; then the others, by the same count. The moved
+places come first because their author built the form he wrote them for, and because the plain builds
+of a landing of many packages reach a cut alone. `--first N` prints the forms up to the cut, with the
+name of each form of a moved place past it, and `--after N` those past it; `--units` prints them as the units of bx.toml's `[checks.land-forms]`,
 one JSON line a form, each run by `shape_runner.py` (the runner of `[checks.preflight]`).
 
 The landing queue's integrator compiles the first `LAND_FIRST` forms of each candidate before it
@@ -880,12 +879,16 @@ def cover(asked: set[Condition], answers: dict[Form, set[Condition]], first: Ite
 
 def ranked(taken: list[tuple[Form, int]], first: set[Form], early: set[Form] = frozenset()  # type: ignore[assignment]
            ) -> list[tuple[Form, int]]:
-    """The forms of every workspace in one order: those of `first` (the plain builds of the changed
-    packages) as they stand, then those of `early` (taken for the places whose predicates moved), then
-    the rest, each by how many conditions it was the first to answer, most first; among equal counts
-    the order they were taken in."""
-    rest = [t for t in taken if t[0] not in first]
-    return [t for t in taken if t[0] in first] + sorted(rest, key=lambda t: (t[0] not in early, -t[1]))
+    """The forms of every workspace in one order: those of `early` (taken for the places whose
+    predicates moved), then those of `first` (the plain builds of the changed packages) as they stand,
+    then the rest, by how many conditions each was the first to answer, most first; among equal
+    counts the order they were taken in."""
+    def most(part: list[tuple[Form, int]]) -> list[tuple[Form, int]]:
+        return sorted(part, key=lambda t: -t[1])
+
+    late = [t for t in taken if t[0] not in early]
+    return (most([t for t in taken if t[0] in early]) + [t for t in late if t[0] in first]
+            + most([t for t in late if t[0] not in first]))
 
 
 @dataclass
@@ -900,29 +903,31 @@ class Report:
     tried: int
     #: a changed package no form of the host compiles, by its directory, and the target of its image
     boards: dict[str, str] = field(default_factory=dict)
-    #: how many of the forms, by rank, reach the last one taken for a place whose predicates moved
+    #: how many of the forms, the first by rank, were taken for a place whose predicates moved
     apart: int = 0
 
     def part(self, first: int | None = None, after: int | None = None) -> list[tuple[int, Form, int]]:
         """The forms up to the cut `first`, or past the cut `after` (neither: every form), each with
-        its rank (from 1) and the conditions it was the first to answer. A cut before the last form of
-        a place whose predicates moved falls after it (`apart`)."""
+        its rank (from 1) and the conditions it was the first to answer."""
         numbered = [(i + 1, form, count) for i, (form, count) in enumerate(self.forms)]
         if first is not None:
-            return numbered[:max(first, self.apart)]
+            return numbered[:first]
         if after is not None:
-            return numbered[max(after, self.apart):]
+            return numbered[after:]
         return numbered
 
     def lines(self, first: int | None = None, after: int | None = None) -> list[str]:
         shown = self.part(first, after)
         out = [f"# {len(self.asked)} condition(s) of the change, {len(self.names)} name(s) it redefines; "
                f"{len(self.forms)} of {self.tried} form(s)"
-               + (f", up to rank {self.apart} for the places whose predicates moved" if self.apart else "")
+               + (f", the first {self.apart} for the places whose predicates moved" if self.apart else "")
                + (f", ranks {shown[0][0]} to {shown[-1][0]} shown" if shown and len(shown) < len(self.forms)
                   else ", none past the cut" if not shown and self.forms else "")]
         for rank, form, count in shown:
             out += [f"# {rank}. {held_by(form)}: {count} condition(s)", form.command()]
+        if first is not None:
+            out += [f"# CUT {rank}. {form.unit_id()}, for a place whose predicates moved: {form.command()}"
+                    for rank, form, _ in self.part(after=first) if rank <= self.apart]
         for asked, place, unknown in self.open:
             said = " and ".join(sorted(map(surface.render, asked.trees))) or "no predicate"
             out.append(f"# {'UNKNOWN' if unknown else 'NO FORM'} {place}: {said}")
@@ -1128,7 +1133,10 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
                     unknown |= unsure
             firsts |= {plain[k] for k in keys}
             taken = cover(set(asked), answers, [plain[k] for k in sorted(keys)], apart)
-            early |= {form for form, _ in taken if answers[form] & apart}
+            for form, _ in taken:
+                if answers.get(form, set()) & apart:
+                    early.add(form)
+                    apart = apart - answers[form]
             report.forms += taken
             answered = set().union(*answers.values()) if answers else set()
             report.open += [(c, asked[c], c in unknown) for c in sorted(set(asked) - answered, key=lambda c: asked[c])]
@@ -1137,7 +1145,7 @@ def forms(tip, base, changed: dict[str, Change], legs_text: str) -> Report:
     report.unplaced = sorted(p for p in touched if p not in reached
                              and not any(p.startswith(f"{d}/") for d in report.boards))
     report.forms = ranked(report.forms, firsts, early)
-    report.apart = max((i + 1 for i, (form, _) in enumerate(report.forms) if form in early), default=0)
+    report.apart = len(early)
     return report
 
 
@@ -1491,13 +1499,19 @@ def selftest() -> None:
 
     under = '#[cfg(feature = "std")]\n'
     report = step_of(use + reads, under + use + reads, Change(frozenset(), frozenset({1})))
-    assert taken(report) == [("engine", ()), bare] and not report.open, report.lines()
+    assert taken(report) == [bare, ("engine", ())] and not report.open, report.lines()
     # The line of the attribute itself stands under nothing.
     assert trees_of(report) == {frozenset(), frozenset({std}), frozenset({free})}, report.lines()
-    assert report.apart == 2 and ", up to rank 2 for the places whose predicates moved" in report.lines()[0], report.lines()
+    assert report.apart == 1 and ", the first 1 for the places whose predicates moved" in report.lines()[0], report.lines()
+    # A form taken for another line stands behind the plain build, though it leaves the feature out too.
+    # Red if every form that answers a moved place ranks with the one taken for it.
+    two = row_table.legs_text(["engine|hook|-default,spare||", "engine|hook|-default,lone||"])
+    more = "".join(f'\n#[cfg(feature = "{name}")]\nfn {name}() {{}}\n' for name in ("lone", "spare"))
+    report = step_of(use + reads, under + use + reads + more, Change(frozenset(), frozenset({1, *range(5, 11)})), None, two)
+    assert report.apart == 1 and len(report.forms) == 3 and taken(report)[1] == ("engine", ()), report.lines()
     # A predicate taken off puts the line into the forms that did not hold it.
     report = step_of(under + use + reads, use + reads, Change(frozenset({1}), frozenset(), frozenset({0, 1})))
-    assert taken(report) == [("engine", ()), bare] and frozenset({free}) in trees_of(report), report.lines()
+    assert taken(report) == [bare, ("engine", ())] and frozenset({free}) in trees_of(report), report.lines()
     # One changed for another asks for both sides, and the side no leg builds is said.
     spare = ("kv", "feature", "spare")
     report = step_of(under + use, under.replace("std", "spare") + use, Change(frozenset({1}), frozenset({1})))
@@ -1665,17 +1679,25 @@ def selftest() -> None:
     p1, p2 = Form("w", "k", "a", ()), Form("v", "k", "b", ())
     x1, x2, y1 = Form("w", "k", "a", ("x",)), Form("w", "k", "a", ("x2",)), Form("v", "k", "b", ("y",))
     assert ranked([(p1, 0), (x1, 4), (x2, 1), (p2, 2), (y1, 3)], {p1, p2}) == [(p1, 0), (p2, 2), (x1, 4), (y1, 3), (x2, 1)]
-    # The forms of the moved places come before one that answers more, so a cut keeps them; and the
-    # cover takes them first. Red if either order is by the counts alone.
-    assert ranked([(p1, 0), (x1, 4), (x2, 1), (p2, 2), (y1, 3)], {p1, p2}, {x2}) == [(p1, 0), (p2, 2), (x2, 1), (x1, 4), (y1, 3)]
+    # The forms of the moved places come before the plain builds and before one that answers more, and
+    # the cover takes them before the rest. Red if either order is by the counts alone, or if the
+    # plain builds of many packages push such a form past a cut.
+    assert ranked([(p1, 0), (x1, 4), (x2, 1), (p2, 2), (y1, 3)], {p1, p2}, {x2}) == [(x2, 1), (p1, 0), (p2, 2), (x1, 4), (y1, 3)]
+    crowd = [(Form("w", str(n), f"p{n}", ()), 9) for n in range(LAND_FIRST)]
+    full = Report(ranked([*crowd, (x2, 1)], {form for form, _ in crowd}, {x2}), {}, set(), [], {}, [], 9, apart=1)
+    assert x2 in [form for _, form, _ in full.part(first=LAND_FIRST)] and len(full.part(first=LAND_FIRST)) == LAND_FIRST
     many = {Condition("w", False, frozenset({("id", str(n))})) for n in range(3)}
     one = Condition("w", False, frozenset({("id", "one")}))
     assert cover(many | {one}, {x1: many, x2: {one}}, [], {one}) == [(x2, 1), (x1, 3)]
     cut = Report([(p1, 0), (x1, 4), (y1, 3)], {}, set(), [], {}, [], 9)
     assert [r for r, _, _ in cut.part(first=2)] == [1, 2] and [r for r, _, _ in cut.part(after=2)] == [3]
-    # Red if a cut leaves out a form of a moved place, or if the two sides of one cut are not the whole.
-    kept = Report([(p1, 0), (x1, 4), (y1, 3)], {}, set(), [], {}, [], 9, apart=2)
-    assert [r for r, _, _ in kept.part(first=1)] == [1, 2] and [r for r, _, _ in kept.part(after=1)] == [3]
+    # A cut holds whatever stands past it, and names the forms of moved places it leaves out. Red if
+    # the cut moves for them, if one goes unsaid, or if a form of the rest is said for one.
+    short = Report([(x1, 4), (y1, 3), (p1, 0)], {}, set(), [], {}, [], 9, apart=2)
+    assert [r for r, _, _ in short.part(first=1)] == [1] and [r for r, _, _ in short.part(after=1)] == [2, 3]
+    assert [x for x in short.lines(first=1) if x.startswith("# CUT ")] \
+        == [f"# CUT 2. {y1.unit_id()}, for a place whose predicates moved: {y1.command()}"], short.lines(first=1)
+    assert not any("# CUT " in x for x in short.lines(first=2) + short.lines()), short.lines(first=2)
     assert cut.part(after=3) == [] and cut.lines(after=3)[0].endswith(", none past the cut"), cut.lines(after=3)
     assert cut.lines(first=2)[0].endswith(", ranks 1 to 2 shown") and cut.lines()[0].endswith("3 of 9 form(s)")
     # A form's unit: its id is a row's unit of deploy/red-lanes.json, its argv the runner's around the
