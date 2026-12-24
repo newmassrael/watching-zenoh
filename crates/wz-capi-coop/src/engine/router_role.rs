@@ -231,18 +231,18 @@ pub(super) enum HostAs {
     },
 }
 
-/// Each key the session's faces told the liveliness subscriber `id` alive, by the id of the first
-/// token it was told under on it, read as its history reads them (`registry::next_history_token`):
-/// what it heard before the router was made.
+/// Each key the session's faces told a liveliness subscriber alive, by the id of the first token it
+/// was told under on it, read as its history reads them (`registry::next_known_token`): what it
+/// heard before the router was made.
 #[cfg(feature = "liveliness")]
 fn heard_before<Abi: EngineCallbacks>(
     app: &registry::App<Abi>,
     faces: &impl registry::FaceSets,
-    id: u64,
+    known: registry::KnownTokens<'_>,
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();
     let mut cursor = HistoryCursor::default();
-    while let Some((next, token, key)) = registry::next_history_token(app, faces, id, cursor) {
+    while let Some((next, token, key)) = registry::next_known_token(app, faces, known, cursor) {
         heard.hear(key, token);
         cursor = next;
     }
@@ -1724,7 +1724,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 declared,
                 row.key().as_str(),
                 live.history(),
-                heard_before(app, faces, u64::from(live.id())),
+                heard_before(
+                    app,
+                    faces,
+                    registry::KnownTokens::of_faces(row.key().as_str(), row.links()),
+                ),
             );
         }
     }

@@ -10645,6 +10645,33 @@ impl GetSend<'_> {
     }
 }
 
+/// Of `given_back`, the legs a snapshot's issue takes back once its write noted `notes`, those the
+/// session's own tables answer (`Session::hand_known_tokens`), as upstream's answer a snapshot its
+/// links are not asked for (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `hats[region].send_current_tokens(`): each face passed over, whose peer the link carries no
+/// Interest to among them, as a client held south, and the session's own leg. None of a face whose
+/// link refused the snapshot; and none at all where a refusal is what the call answers, of one of
+/// `given_back` or of a face its hold owed nothing (`unsent`), no leg having gone out and the
+/// session answering nothing itself, so a refused snapshot is handed no token.
+#[cfg(feature = "liveliness-get")]
+fn answered_by_tables(
+    notes: &registry::LinkNotes,
+    given_back: &registry::LinkLegs,
+    unsent: bool,
+) -> registry::LinkLegs {
+    use wz_session_core::get_legs::LegColumn;
+    let refused = given_back.less(&notes.passed());
+    let known = given_back.less(&refused);
+    let answers = !notes.took().is_empty() || (refused.is_empty() && !unsent);
+    #[cfg(wz_own_snapshot)]
+    let answers = answers || known.owes(registry::LOCAL_PLACE);
+    if answers {
+        known
+    } else {
+        registry::LinkLegs::NONE
+    }
+}
+
 #[cfg(all(test, feature = "query", feature = "std"))]
 fn snapshot_of_test(wire: &WireKey) -> wz_capi_port::GetOrder<'_> {
     wz_capi_port::GetOrder::plain(
@@ -10684,6 +10711,74 @@ impl<'a> GetSend<'a> {
             report: None,
         }
     }
+}
+
+/// The session's own tables answer a snapshot for the legs it asked no link for: a face its message
+/// passed over and the session's own leg, never a face whose link took it or refused it; and for
+/// none where a refusal is all the call has to answer. The CONTROL is the same refusal beside a leg
+/// that went out. Turned red by a refused leg read as one passed over, which would hand its tokens
+/// and answer nothing of the refusal, or by a refused snapshot handed what the others hold.
+#[cfg(all(test, feature = "liveliness-get", feature = "std"))]
+#[test]
+fn a_snapshots_unasked_legs_are_answered_by_the_tables_unless_it_is_refused() {
+    use wz_session_core::get_legs::{LegColumn, LegOwes};
+    // A form whose column has fewer places than the four legs judged has no such issue.
+    if registry::LEG_FACES < 4 {
+        return;
+    }
+    let of = |places: &[usize]| {
+        let mut legs = registry::LinkLegs::NONE;
+        for &at in places {
+            assert!(legs.owe(at, LegOwes::Final).is_some(), "a place of its own");
+        }
+        legs
+    };
+    let judged_beside = |unsent: bool, took: &[usize], gone: &[usize], planned: &[usize]| {
+        let mut notes = registry::LinkNotes::NONE;
+        took.iter().for_each(|&at| notes.note(LegNote::Took, at));
+        gone.iter().for_each(|&at| notes.note(LegNote::Gone, at));
+        answered_by_tables(&notes, &notes.given_back(&of(planned)), unsent)
+    };
+    let judged = |took: &[usize], gone: &[usize], planned: &[usize]| {
+        judged_beside(false, took, gone, planned)
+    };
+    assert_eq!(judged(&[0], &[1], &[0, 1]), of(&[1]), "one passed over");
+    assert_eq!(judged(&[0], &[], &[0]), of(&[]), "every face asked");
+    assert_eq!(
+        judged(&[], &[1], &[1]),
+        of(&[1]),
+        "nothing but one passed over"
+    );
+    assert_eq!(
+        judged(&[0], &[1], &[0, 1, 2]),
+        of(&[1]),
+        "CONTROL: a refusal beside a leg that went out"
+    );
+    assert_eq!(
+        judged(&[], &[1], &[1, 2]),
+        of(&[]),
+        "refused, and no leg out"
+    );
+    assert_eq!(
+        judged_beside(true, &[], &[1], &[1]),
+        of(&[]),
+        "refused under the hold, which owed the leg to no face"
+    );
+    assert_eq!(
+        judged_beside(true, &[0], &[1], &[0, 1]),
+        of(&[1]),
+        "CONTROL: the same beside a leg that went out"
+    );
+    #[cfg(wz_own_snapshot)]
+    assert_eq!(
+        judged(
+            &[],
+            &[1, registry::LOCAL_PLACE],
+            &[1, 0, registry::LOCAL_PLACE]
+        ),
+        of(&[1, registry::LOCAL_PLACE]),
+        "refused, and answered by the session itself"
+    );
 }
 
 /// Each face a get's message was told of is settled in the caller's report as its link made of it:
@@ -20628,7 +20723,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // query one to the session's own queryables, when it admits the session, the build has
             // them and the session's `local-queryable` policy is on (zenoh-pico's default build asks
             // none, `Z_FEATURE_LOCAL_QUERYABLE` 0), and one to each group that asks queries. A snapshot asks
-            // every face whose link is up and nothing else. A get that reaches nobody, because its
+            // every face whose link carries it, and the session's tables for the others. A get that reaches nobody, because its
             // destination admits neither or because no link is up, is over at once. Each leg is issued
             // under the session's lock and no lock is held between two of them.
             //
@@ -20671,10 +20766,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // `_Z_CLEAN_RETURN_IF_ERR(ret, _z_unregister_pending_query(zn, qid));`).
             #[cfg(feature = "local-queryable")]
             let mut own: Option<query::OwnFinalHold<'_, Abi>> = None;
-            // A snapshot's leg on the session's own tokens, held first where the ABI answers its own
-            // gets (`CoopConfig::liveliness_to_self`), its tokens handed once the links were asked.
-            #[cfg(wz_own_snapshot)]
-            let mut own_tokens: Option<PendingGetHandle> = None;
             // What every link is asked by a query, read off it once: the sink of each leg
             // consolidates as the Request states. A snapshot states none: its tokens are handed as they
             // come, under the key gate of the session's dialect alone
@@ -21017,23 +21108,29 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             if !send.legs.get().ended(at) {
                                 unsent =
                                     Some(unsent_refusal(took.and_then(|_| send.refused.get())));
+                            } else if cfg!(feature = "liveliness-get") && query.is_none() {
+                                // A snapshot is owed that face's tokens by the session's tables
+                                // (`answered_by_tables`), its leg standing until they are handed.
+                                let _ = owing.owe(at, leg);
                             }
                         }
                     }
                 }
-                // The links' legs alone, before the session's own places are owed beside them.
+                // A snapshot of a session that answers itself owes a leg on the session's own tokens,
+                // noted passed over: its tables answer it, as they do for a face it does not ask.
+                #[cfg(wz_own_snapshot)]
+                if query.is_none() && core.engine.config.liveliness_to_self.is_some() {
+                    let _ = owing.owe(registry::LOCAL_PLACE, leg);
+                    let mut legs = send.legs.get();
+                    legs.note(LegNote::Gone, registry::LOCAL_PLACE);
+                    send.legs.set(legs);
+                }
+                // The legs the write and the session's tables settle, before the others the session
+                // itself answers are owed beside them.
                 planned = owing;
                 #[cfg(feature = "local-queryable")]
                 if asks_own {
                     let _ = owing.owe(registry::LOCAL_PLACE, leg);
-                }
-                // A snapshot of a session that answers itself owes its leg on the session's own tokens, as
-                // a query owes its leg on the session's own queryables: it keeps the get standing until
-                // its tokens were handed.
-                #[cfg(wz_own_snapshot)]
-                if query.is_none() && core.engine.config.liveliness_to_self.is_some() {
-                    let _ = owing.owe(registry::LOCAL_PLACE, leg);
-                    own_tokens = Some(get);
                 }
                 #[cfg(feature = "router")]
                 if remote && self.router().is_some() {
@@ -21116,12 +21213,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let apart = false;
             #[cfg(feature = "local-queryable")]
             let apart = apart || own.is_some();
-            #[cfg(wz_own_snapshot)]
-            let apart = apart || own_tokens.is_some();
             #[cfg(feature = "router")]
             let apart = apart || routed.get().is_some();
             // The legs the get's row gives back: each no link took, and each its link's gate answered.
             let mut given_back = notes.given_back(&planned);
+            // What a snapshot asks no link for, the session's own tables answer
+            // (`answered_by_tables`), once the links were asked.
+            #[cfg(feature = "liveliness-get")]
+            if query.is_none() {
+                let known = answered_by_tables(&notes, &given_back, unsent.is_some());
+                if !known.is_empty() {
+                    #[cfg(wz_own_snapshot)]
+                    if known.owes(registry::LOCAL_PLACE) {
+                        issued = issued.saturating_add(1);
+                    }
+                    self.hand_known_tokens(get, u64::from(send.rid.get()), keyexpr, &known, ended);
+                    given_back = given_back.less(&known);
+                }
+            }
             let unsettled = (planned.is_empty() && !apart) || !given_back.is_empty();
             #[cfg(feature = "group")]
             let unsettled = unsettled || asks_groups;
@@ -21343,16 +21452,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     break 'legs issued_so_far(issued);
                 };
                 issued = issued.saturating_add(usize::from(asked));
-            }
-            // And the session's own tokens, which a snapshot alone asks, their leg held under the first
-            // hold: handed once the legs to the peers were asked, as upstream's tables route the
-            // snapshot's Interest to the peers before they answer it from the session's own tokens
-            // (`zenoh/src/net/routing/dispatcher/interests.rs` @
-            // `hats[region].send_current_tokens(`).
-            #[cfg(wz_own_snapshot)]
-            if let Some(get) = own_tokens {
-                issued = issued.saturating_add(1);
-                self.hand_own_tokens(get, u64::from(send.rid.get()), keyexpr, ended);
             }
             get_outcome(issued, unsent)
         };
@@ -22148,37 +22247,53 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         changed
     }
 
-    /// Hand the snapshot `get` names each of the session's own tokens its key `keyexpr` meets, on
-    /// this thread, then end its leg on the session itself, the last leg ending the get, which
-    /// `ended` notes for the issue to hand out. Each token is handed as a history's is
-    /// ([`Self::tell_history`]): under the session's lock its key is copied into a buffer on this
-    /// stack and admitted to the snapshot's row, the lock is let go of, and the call is made. The
-    /// next is looked for above the id of the last, so a token declared or retracted meanwhile is
-    /// handed or passed over in its turn; a snapshot that ended meanwhile admits none, and a
-    /// session closed meanwhile hands no more, its close ending the get. Each token answers the
-    /// snapshot's Interest id, `interest_id`, as a peer's does.
-    #[cfg(wz_own_snapshot)]
-    fn hand_own_tokens(
+    /// Hand the snapshot `get` names each token the session knows on its key `keyexpr` that no link
+    /// was asked for, on this thread: those the peers of the faces at `places` declared, and the
+    /// session's own where `places` holds the session itself (`registry::LOCAL_PLACE`). Then end its
+    /// legs there, the last leg ending the get, which `ended` notes for the issue to hand out. Each
+    /// token is read as a history's is (`registry::next_known_token`): under the session's lock its
+    /// key is copied into a buffer on this stack and admitted to the snapshot's row, the lock is let
+    /// go of, and the call is made. The next is looked for past the last, so a token declared or
+    /// retracted meanwhile is handed or passed over in its turn; a snapshot that ended meanwhile
+    /// admits none, and a session closed meanwhile hands no more, its close ending the get. Each
+    /// token answers the snapshot's Interest id, `interest_id`, as a peer's does. Out of line, so
+    /// the buffer lies in no frame of a get that is handed none.
+    #[cfg(feature = "liveliness-get")]
+    #[inline(never)]
+    fn hand_known_tokens(
         &self,
         get: PendingGetHandle,
         interest_id: u64,
         keyexpr: &str,
+        places: &registry::LinkLegs,
         ended: &core::cell::Cell<Option<EndedGets>>,
     ) {
+        #[cfg(wz_own_snapshot)]
+        use wz_session_core::get_legs::LegColumn;
+        let known = registry::KnownTokens {
+            places: Some(places),
+            #[cfg(wz_own_snapshot)]
+            own: places.owes(registry::LOCAL_PLACE),
+            ..registry::KnownTokens::of_faces(keyexpr, RowLinks::ANY)
+        };
         // Written only as far as each key's bytes, as a history's buffer is.
         let mut key = wz_session_core::bounded::PlacedText::<{ caps::MAX_KEYEXPR_BYTES }>::new();
-        let mut after = None;
+        let mut cursor = HistoryCursor::default();
         loop {
             let Some(mut held) = self.live() else {
                 return;
             };
-            let Some((id, text)) = registry::next_own_token(tables(&held.0.app), keyexpr, after)
-            else {
-                held.0.hand().end_own_tokens(get);
-                self.note_ended_gets(&mut held.0, ended);
+            let core = &mut held.0;
+            let next = registry::next_known_token(&core.app, &core.faces, known, cursor);
+            let Some((at, _, text)) = next else {
+                let _ = self.settle_issue(core, get, places, 0, ended, false);
                 return;
             };
-            after = Some(id);
+            cursor = at;
+            #[cfg(wz_own_snapshot)]
+            if known.own && !registry::first_on_its_key(&core.app, &core.faces, known, at, text) {
+                continue;
+            }
             key.clear();
             // A token's key is held to the same bound as the buffer: one past it is no token.
             if key.push_str(text).is_err() {
@@ -22186,7 +22301,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let reply =
                 wz_session_core::declare::liveliness_get::token_reply(interest_id, key.as_str());
-            let call = held.0.hand().admit_own_token(get, &reply);
+            let call = core.hand().admit_known_token(get, at, &reply);
             drop(held);
             if let Some(call) = call {
                 self.call_get(pinned::GetHand::Reply(&reply, call));
