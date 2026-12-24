@@ -466,9 +466,7 @@ fn encoding_behind<'w>(
         return None;
     }
     let mut cursor = SceCursor::new(wire.get(front.len()..)?);
-    let said: EncodingView<'_> = cursor
-        .read_frame(|reader| EncodingView::read(reader))
-        .ok()?;
+    let said: EncodingView<'_> = cursor.read_frame(EncodingView::read).ok()?;
     let (packed_id, schema) = encoding_of(&said);
     let with_it = wire.get(..wire.len().checked_sub(cursor.remaining())?)?;
     let ends = usize::from(front_at).checked_add(with_it.len())?;
