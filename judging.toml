@@ -1,0 +1,22 @@
+value = "d930f3885dd0b869eb8ef55d951a58d242cad9f4"
+at = 1798146530
+
+[[prefixes]]
+items = [3933, 3939, 3941, 3942, 3944, 3945, 3948, 3950, 3951, 3952]
+verdict = "fail"
+said = "[gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "pre-push"
+state = "fail"
+tail = ["nondefault_legs.py: holds 512 MB with its forks, over the 512 MB it holds itself to (tool_budgets.toml); stopped with what it runs (tool-memory-budgets.md)", "pre-push: [gate 1l] a form the landing reaches does not compile, or the forms were", "not all compiled (above: the form, its command and the compiler's first", "error, or what was not measured). A form's red is fixed on the item.", "pre-push: 1 gate(s) above refused this push; each printed its own", "[gate N] reason before it was recorded."]
+
+[[prefixes]]
+items = [3933, 3939, 3941, 3942, 3944, 3945, 3948, 3950, 3951, 3952, 3953, 3954, 3955, 3956, 3957, 3960, 3961, 3963, 3965]
+verdict = "fail"
+said = "[gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "pre-push"
+state = "fail"
+tail = ["nondefault_legs.py: holds 512 MB with its forks, over the 512 MB it holds itself to (tool_budgets.toml); stopped with what it runs (tool-memory-budgets.md)", "pre-push: [gate 1l] a form the landing reaches does not compile, or the forms were", "not all compiled (above: the form, its command and the compiler's first", "error, or what was not measured). A form's red is fixed on the item.", "pre-push: 1 gate(s) above refused this push; each printed its own", "[gate N] reason before it was recorded."]
