@@ -39,7 +39,9 @@ before submission: nothing of them has to wait for the integrator.
      the round of an item that was returned or never submitted; a new round beside it would file the
      same work twice, so `land.sh` takes those `--ahead` names (`rounds_left`) out in the commit
      of its own round. A branch submitted again while its item is open carries
-     that item's round, which is no refusal (docs/design/land-submit-side.md, 7);
+     that item's round, which is no refusal (docs/design/land-submit-side.md, 7). A file of inventory
+     edits beside them (`inventory_edits.py`) is a lane's own change and no round: it stays, unless
+     main has held its path, so that the filing applied it already;
   4. what is the item's own: the paths its merge changes of the tip, round descriptors aside, on
      main and then on the tip of 2. An item that changes nothing main and the items ahead do not
      make already would land a round that tells another item's work (the folder was not on the
@@ -50,14 +52,15 @@ before submission: nothing of them has to wait for the integrator.
      merges of its range, the merge drivers of this clone, its Rust sources' format, a module it removes, the fleet's plan it moves,
      the layer of its test modules, the pinning lock's features, the capability macros its profiles turn on
      with no pending record, which is waited for to its end, the feature-gate tables' decision of each
-     non-default feature): a candidate's refusal holds every
+     non-default feature, the waits of its host tests): a candidate's refusal holds every
      item behind it, and these are the gates whose refusal the folder that submits can read now
      (`TIP_GATES`); and, beside them and no gate of the hook, the arms of the gate modules of
      scripts/lib the item changes or that declare they read a path it changes, each an arm that
      builds nothing (`changed_gate_selftests.py --range`, gate `arms`), so a table one commit
      changes meets the module that reads it before the landing and not in a lane after it; whether each
      tool of scripts/lib the item changes has its memory budget and holds itself to it
-     (`tool_memory_gate.py --range`, gate `tools`); whether
+     (`tool_memory_gate.py --range`, gate `tools`); whether each test it adds behind a feature has a
+     leg that builds it, and each leg it adds a test (`leg_filter_gate.py --range`, gate `legs`); whether
      the lanes declare what the item's workspaces hold, where it moves a manifest, a lock, the
      declaration or the dispatch table (`lanes_gate.py`, gate `lanes`); whether the landing
      can write the feature models its crates' manifests give (`sce_feature_model.py --owed`, gate `model`,
@@ -65,10 +68,12 @@ before submission: nothing of them has to wait for the integrator.
      the item adds to the findings of the C ABIs' pending records (`abi_register.py --added`, gate
      `abi`), whose words the landing files into rows that never change; the lines it adds to the
      list of pico functions not compared with zenoh-pico for a function the item's drawing of
-     zenoh-pico did not gain (`capi_pico_differential.py --added`, gate `pico-diff`); the size
+     zenoh-pico did not gain, and the comments it adds to a crate that judge zenoh-pico and name no
+     cell (`capi_pico_differential.py --added`, gate `pico-diff`); the size
      steps whose change the item carries and files nowhere (`size_register_gate.py --unfiled`, gate
      `size`); whether a script of the item writes an object no ref names outside a scope of its
-     own (`git_tree.py --check`, gate `scopes`); and what the item puts into the tree that the gates
+     own (`git_tree.py --check`, gate `scopes`); whether each recorded test it takes away has the row that
+     says why (`test_sets.py --check --range`, gate `drops`); and what the item puts into the tree that the gates
      the commit hook asks refuse (`wz-verify change`, gate `change`), where a binary of them is kept;
   6. where the item changes bx.toml: what the integrator's own reader (`bx-fleet decl validate`, the
      installed release's) says of the bx.toml main would hold after the item. The integrator reads
@@ -178,6 +183,7 @@ from merge_keeps_parents_gate import (  # noqa: E402
     run_within,
 )
 import hosted_artifacts  # noqa: E402
+import inventory_edits  # noqa: E402
 import opcount_lowered  # noqa: E402
 import opcount_ratchet  # noqa: E402
 from wz_config import read_decl_toml  # noqa: E402
@@ -297,9 +303,8 @@ TIP_GATES = (
     TipGate("1f", "scripts/lib/runci_plan.py",
             ("python3", "-I", "-B", "scripts/lib/runci_plan.py", "--check", "--tree", "{range}")),
     TipGate("1g", WZ_VERIFY,
-            ("bash", WZ_VERIFY, "deterministic_test_layer_gate", "--check"),
-            clean=("crates", "docs/deterministic-tests"),
-            reads=("crates", "docs/deterministic-tests", "tools/wz-verify"), binary=True),
+            ("bash", WZ_VERIFY, "deterministic_test_layer_gate", "--check", "--base", "{start}"),
+            clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True, waited=True),
     TipGate("1h", "scripts/lib/capi_library_build.py",
             ("python3", "-I", "-B", "scripts/lib/capi_library_build.py", "--check", "{head}:")),
     TipGate("1j", "scripts/lib/capi_abi_baseline_gate.py",
@@ -309,6 +314,18 @@ TIP_GATES = (
             clean=("crates", "scripts/lib"), reads=("crates", "scripts/lib/feature_gate_diagnostic.py")),
     TipGate("1m", "scripts/lib/neutral_basis_gate.py",
             ("python3", "-I", "-B", "scripts/lib/neutral_basis_gate.py", "--range", "{range}")),
+    # 1g and 1n read two whole trees, past what the others are given, and no lane counts against a base:
+    # what one did not end here only the queue would say, so both are waited for.
+    TipGate("1n", WZ_VERIFY,
+            ("bash", WZ_VERIFY, "host_test_rule_gate", "--check", "--base", "{start}"),
+            clean=("crates",), reads=("crates", "tools/wz-verify"), binary=True, waited=True),
+    # No gate of the hook: a test the item adds behind a feature no leg builds, and a leg of its own that
+    # selects none (leg_filter_gate.py, "Who answers for one"). What two items make together is no item's,
+    # so the landing writes it down and refuses nothing. A leg that selects none judges nothing on main
+    # until Layer C0s says so, and the reading is past what the others are given, so it is waited for.
+    TipGate("legs", "scripts/lib/leg_filter_gate.py",
+            ("python3", "-I", "-B", "scripts/lib/leg_filter_gate.py", "--range", "{range}"),
+            judge="the landing files the test as owed a leg", waited=True),
     # No gate of the hook: what the lanes declare held to the workspaces and the dispatch table. An item
     # that moved a workspace left every package 42 lanes declared naming none, each of them then keyed by
     # the whole tree, and the leg of Layer C0 that says so runs after the landing.
@@ -344,14 +361,14 @@ TIP_GATES = (
             ("python3", "-I", "-B", "scripts/lib/abi_register.py", "--added", "{range}"),
             judge="its filing and the lanes judge it"),
     # No gate of the hook: a line the item adds to the list of the pico functions not compared with
-    # zenoh-pico for a function the item's drawing of zenoh-pico did not gain
-    # (capi_pico_differential.py --added). Layer C0's --check reads one tree and cannot tell why a
-    # line is there, so nothing after the landing judges it, and an item that does not move the list
-    # cannot add one.
+    # zenoh-pico for a function the item's drawing of zenoh-pico did not gain, and a comment it adds to
+    # a crate that judges zenoh-pico and names no cell (capi_pico_differential.py --added). Layer C0's
+    # --check reads one tree and cannot tell what an item added, so nothing after the landing judges
+    # either, and an item that moves neither the list nor a crate can add none.
     TipGate("pico-diff", "scripts/lib/capi_pico_differential.py",
             ("python3", "-I", "-B", "scripts/lib/capi_pico_differential.py", "--added", "{range}"),
-            reads=("deploy/capi-pico-differential/not-compared.toml",),
-            judge="no lane reads the base, so the line stands unjudged"),
+            reads=("deploy/capi-pico-differential/not-compared.toml", "crates"),
+            judge="no lane reads the base, so the line or the comment stands unjudged"),
     # No gate of the hook: a size step whose change the item carries and no record of it files
     # (size_register_gate.py, "Landing"). Landed so, the register says of a body main holds that it
     # waits on a branch, and whoever reads it plans the step again.
@@ -362,6 +379,12 @@ TIP_GATES = (
     # (git_tree.py's scope rule), where it stays a loose object of the shared clone until gc.
     TipGate("scopes", "scripts/lib/git_tree.py", ("python3", "-I", "-B", "scripts/lib/git_tree.py", "--check", "{head}"),
             reads=("scripts", ".githooks"), judge="no lane runs it, so what the item adds stands unjudged"),
+    # No gate of the pre-push hook: a recorded test whose fn the item takes away with no row that says why
+    # (test_sets.py, "drops"). The commit hook asks each commit, and is not asked of a merge or of a commit
+    # made where no hook runs; the lane that ran the test is red after the landing.
+    TipGate("drops", "scripts/lib/test_sets.py",
+            ("python3", "-I", "-B", "scripts/lib/test_sets.py", "--check", "--range", "{range}"),
+            reads=("crates",), judge="the lane that ran the test judges it after the landing"),
     # No gate of the pre-push hook: what the commit hook asks of each commit (change-gates.sh), asked of the
     # whole item. A commit made where no binary of the gates was kept went past the hook unasked. What
     # the commit the item left main at already has is main's.
@@ -619,10 +642,19 @@ def _touched(root: Path, base: str, commit: str) -> set[str]:
 
 
 def _changed(root: Path, before: str, after: str) -> list[str]:
-    """The paths whose entries differ between two trees, round descriptors aside, sorted."""
+    """The paths whose entries differ between a commit and a tree made on it, sorted, the round descriptors
+    aside and the inventory edits the commit's history applied (`_applied`)."""
     out = _text(root, "diff-tree", "-r", "-z", "--no-renames", "--name-only", f"{before}^{{tree}}",
                 f"{after}^{{tree}}")
-    return sorted(p for p in out.split("\0") if p and not p.startswith(ROUNDS_PENDING))
+    return sorted(p for p in out.split("\0") if p and not (
+        p.startswith(ROUNDS_PENDING) and (not inventory_edits.is_edits(p) or _applied(root, before, p))))
+
+
+def _applied(root: Path, base: str, path: str) -> bool:
+    """Whether a file of inventory edits landed with `base`: its history held the path, and the filing
+    deletes the file it applies. The whole history is read: a merge that takes the file out of the side
+    that brought it is otherwise read by its other side alone."""
+    return bool(_text(root, "log", "--max-count=1", "--full-history", "--format=%h", base, "--", path).strip())
 
 
 def _commits_on(root: Path, path: str, side: str, *lacking: str) -> list[str]:
@@ -887,13 +919,15 @@ def _blob(root: Path, rev: str, path: str) -> str | None:
 
 def added_rounds(root: Path, base: str, head: str) -> list[str]:
     """The round descriptors `head` adds to `base`: those of its tree that their merge base lacks. One
-    the merge base holds came to main with the item that carried it, and the filing took it out."""
+    the merge base holds came to main with the item that carried it, and the filing took it out. A file
+    of inventory edits is among them only where `base` applied it (`_applied`)."""
     def held(rev: str) -> list[str]:
         listed = _text(root, "ls-tree", "-r", "--name-only", rev, "--", ROUNDS_PENDING)
         return [p for p in listed.splitlines() if p.endswith(".toml")]
 
     before = set(held(_text(root, "merge-base", base, head).strip()))
-    return [p for p in held(head) if p not in before]
+    return [p for p in held(head) if p not in before
+            and (not inventory_edits.is_edits(p) or _applied(root, base, p))]
 
 
 def uncarried_rounds(root: Path, base: str, head: str, queue: list[Queued] | None) -> list[str]:
@@ -1393,8 +1427,11 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             '[ "$*" = --check ] || exit 2\nfor f in docs/rounds/pending/*.toml; do\n    [ -f "$f" ] || continue\n'
             '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
             encoding="utf-8")
-        # The compile of the queue's tip outlives the call and asks the fleet (queue_forms.py's own arms): here
-        # it says how it was called, and a wait is told of a red where the file `red` is.
+        # The compiles of the queue's tip and of main outlive the call and ask the fleet (the own arms of
+        # queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red where the file `red` is.
+        (root / "scripts/lib/postsubmit_forms.py").write_text(
+            "import pathlib, sys\nwith open(pathlib.Path('.git/fx-bin') / 'main-forms', 'a') as f:\n"
+            "    print(*sys.argv[1:], file=f)\n", encoding="utf-8")
         (root / "scripts/lib/queue_forms.py").write_text(
             "import pathlib, sys, time\nat = pathlib.Path('.git/fx-bin')\n"
             "with open(at / 'forms', 'a') as f:\n    print(*sys.argv[1:], file=f)\n"
@@ -1455,12 +1492,15 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a round alone is refused", rc == 1 and took == [] and after == start, (rc, said))
 
         # Red when a call that submitted nothing has the queue's tip compiled.
-        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists())
+        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists() and not (tools / "main-forms").exists())
         rc, said, took, after = land(own, "--commit", own)
         expect("land.sh: the commit named, with a change of its own, is submitted",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines(), (rc, said))
         expect("land.sh: a submission starts the compile of the queue's tip once",
                (tools / "forms").read_text(encoding="utf-8").splitlines() == ["--start"])
+        # Red when a submission says nothing of main's forms, or starts none.
+        expect("land.sh: a submission says what is known of main's forms and starts their compile",
+               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
         # A wait ends with the item, and before it where a form of the queue's tip does not compile with it.
         # Red when the red waits for the item's end, or an end is read as the watcher's.
         waits = {}
@@ -1543,6 +1583,14 @@ def land_script_arms(expect: Callable[..., None]) -> None:
                rc == 0 and took == [after] and len(rounds_of(after)) == 1 and old not in rounds_of(after)
                and _text(root, "rev-parse", f"{after}^").strip() == carried and f"land: {old} is no open item's round" in said
                and f"asked of {old}" not in said and not _text(root, "status", "--porcelain", "--", "docs").strip(), (rc, said))
+        lanes = f"docs/rounds/pending/lane{inventory_edits.SUFFIX}"
+        both = fx.commit({lanes: "shaped\n"})
+        rc, said, took, after = land(both, "--commit", both, *told)
+        # Red when the landing's own round takes a lane's edits out of the branch, or the filing is not asked of them.
+        expect("land.sh: a lane's inventory edits stay beside the new round, and are asked",
+               rc == 0 and took == [after] and old not in rounds_of(after) and lanes in rounds_of(after)
+               and f"asked of {lanes}" in said and f"land: {lanes}" not in said, (rc, said))
+        git(root, "reset", "-q", "--hard", carried)
         rc, said, took, after = land(carried, "--commit", carried, "--ledger-only", *told)
         expect("land.sh: nor does a refused item lose it",
                rc == 1 and took == [] and after == carried and f"land: {old} is no open item's round" in said
@@ -2046,8 +2094,9 @@ def selftest() -> int:
         # Red when a gate that is waited for is given up like another, and its refusal reads as a pass.
         expect("a gate that is waited for refuses past the time of the others",
                [(g.name, text) for g, text in got] == [("1j", "undeclared")] and said == [], (got, said))
-        expect("the merges, the capability macros, the feature models and the arms are waited for",
-               [g.name for g in TIP_GATES if g.waited] == ["0m", "1j", "model", "arms"],
+        expect("the merges, the test modules' layer, the capability macros, the host tests' count, the legs' tests, "
+               "the feature models and the arms are waited for",
+               [g.name for g in TIP_GATES if g.waited] == ["0m", "1g", "1j", "1n", "legs", "model", "arms"],
                [g.name for g in TIP_GATES if g.waited])
         expect("and the arms refuse an item they did not judge", [g.name for g in TIP_GATES if g.must] == ["arms"],
                [g.name for g in TIP_GATES if g.must])
@@ -2215,6 +2264,30 @@ def selftest() -> int:
         given = fx.commit({"scripts/lib/tool_budgets.toml": row % "new.py" + "\n" + row % "old.py"})
         got, said = tip_gates(root, with_tool, given, tools_gate, 600.0)
         expect("CONTROL: the same tool with its budget passes", got == [] and said == [], (got, said))
+        # Gate `drops` on a recorded test taken away: the real check, over the fixture's own tree.
+        import row_table
+        import test_sets
+
+        of_drops = ("import sys\nfrom pathlib import Path\n"
+                    f"sys.path.insert(0, {str(REPO_ROOT / 'scripts/lib')!r})\nimport test_sets\n"
+                    "assert sys.argv[1:3] == ['--check', '--range']\n"
+                    "sys.exit(test_sets.check_range(Path.cwd(), *sys.argv[3].split('..')))\n")
+        kept_test, gone_test = "#[test]\nfn kept() {}\n", "#[test]\nfn gone() {}\n"
+        at(judged)
+        with_tests = fx.commit({"scripts/lib/test_sets.py": of_drops, "Cargo.toml": '[workspace]\nmembers = [\n    "crates/app",\n]\n',
+                                "crates/app/Cargo.toml": '[package]\nname = "app"\n', "crates/app/src/lib.rs": kept_test + gone_test,
+                                "deploy/test-sets/C1x.txt": test_sets.render_record({f"leg :: app|src/lib.rs|{n}" for n in ("gone", "kept")})})
+        drops_gate = tuple(g for g in TIP_GATES if g.name == "drops")
+        dropping = fx.commit({"crates/app/src/lib.rs": kept_test})
+        got, said = tip_gates(root, with_tests, dropping, drops_gate, 600.0)
+        # Red when an item may take a recorded test away in silence, or the gate is not among TIP_GATES.
+        expect("an item that takes a recorded test away with no row is refused, for that test alone",
+               [g.name for g, _ in got] == ["drops"] and "takes its fn away" in got[0][1] and "|gone" in got[0][1]
+               and "|kept" not in got[0][1] and said == [], (got, said))
+        reasoned = fx.commit({test_sets.REMOVED_FILE: row_table.render(row_table.Table(
+            test_sets.REMOVED_HEADER, (row_table.Row("C1x :: app|src/lib.rs|gone", "it went"),)))})
+        got, said = tip_gates(root, with_tests, reasoned, drops_gate, 600.0)
+        expect("CONTROL: the same item with the reason passes", got == [] and said == [], (got, said))
         at(judged)
         (root / "b.txt").write_text("not the commit's\n", encoding="utf-8")
         got, said = tip_gates(root, start, judged, (gate("here", "exit 1", "b.txt"),
@@ -2491,6 +2564,22 @@ def selftest() -> int:
         expect("a change main already made in another commit is refused, and main named",
                r.refused() and any(f"{main} already holds every change of it" in ln for ln in r.lines()),
                r.lines())
+        at(main)
+        edits = f"{ROUNDS_PENDING}lane{inventory_edits.SUFFIX}"
+        lane = fx.commit({edits: "a lane's\n"})
+        r = preflight(root, main, lane, [], {}, new_round=True)
+        # Red when a lane's edits are taken for a returned item's round, or for nothing of its own.
+        expect("a lane's inventory edits are its own change, and no round",
+               not r.refused() and r.left == [edits] and rounds_left(root, main, lane, []) == ([], ""), r.lines())
+        # As the landing makes it where the merge itself holds what the filing left.
+        applied = git(root, "commit-tree", f"{main}^{{tree}}", "-p", main, "-p", lane, "-m", "landed",
+                      env=FIXTURE_COMMIT_ENV).decode("ascii").strip()
+        at(main)
+        stale = fx.commit({edits: "a lane's\n", "d.txt": "since\n"})
+        # Red when edits main applied are filed again by the branch's next landing.
+        expect("edits main applied are left out, and are nothing of its own",
+               rounds_left(root, applied, stale, []) == ([edits], "")
+               and preflight(root, applied, stale, [], {}).left == ["d.txt"], rounds_left(root, applied, stale, []))
         at(main)
         alone = fx.commit({f"{ROUNDS_PENDING}alone.toml": "a round\n"})
         expect("a round with no change beside it is refused", preflight(root, main, alone, [], {}).refused())

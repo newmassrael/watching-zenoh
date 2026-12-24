@@ -12,7 +12,8 @@
 
 use core::cell::Cell;
 use core::ffi::c_void;
-use core::ptr::NonNull;
+use core::mem::MaybeUninit;
+use core::ptr::{addr_of_mut, NonNull};
 
 use crate::wire_id::RequestId;
 
@@ -82,8 +83,10 @@ pub struct AnswerWaits {
     last: *const AfterAnswer,
     /// The places of the table a query is waited for in.
     used: u32,
-    generations: [u64; MOST_QUERIES],
-    rids: [RequestId; MOST_QUERIES],
+    /// The query of each place, written as the place is given one ([`Self::place_for`]) and read
+    /// while `used` holds it, so a table no node waited in writes none.
+    generations: [MaybeUninit<u64>; MOST_QUERIES],
+    rids: [MaybeUninit<RequestId>; MOST_QUERIES],
     /// The session closed: a node kept from here would wait for good.
     closed: bool,
 }
@@ -100,13 +103,24 @@ impl Default for AnswerWaits {
 
 impl AnswerWaits {
     /// No node waits.
-    pub const fn new() -> Self {
-        Self {
-            last: core::ptr::null(),
-            used: 0,
-            generations: [0; MOST_QUERIES],
-            rids: [0; MOST_QUERIES],
-            closed: false,
+    pub fn new() -> Self {
+        let mut place = MaybeUninit::uninit();
+        Self::init(&mut place);
+        // SAFETY: made just above.
+        unsafe { place.assume_init() }
+    }
+
+    /// Make a table no node waits in at `place`: its own words are written and no query's place
+    /// is, so the memory a session keeps the table in is written no further.
+    pub fn init(place: &mut MaybeUninit<Self>) -> &mut Self {
+        let at = place.as_mut_ptr();
+        // SAFETY: `place` is valid for writes of a table. Each field is written once but the
+        // queries, which are left unwritten, a value of theirs.
+        unsafe {
+            addr_of_mut!((*at).last).write(core::ptr::null());
+            addr_of_mut!((*at).used).write(0);
+            addr_of_mut!((*at).closed).write(false);
+            place.assume_init_mut()
         }
     }
 
@@ -121,7 +135,10 @@ impl AnswerWaits {
         if self.used & mask == 0 {
             return None;
         }
-        Some((*self.generations.get(at)?, *self.rids.get(at)?))
+        let (generation, rid) = (self.generations.get(at)?, self.rids.get(at)?);
+        // SAFETY: `used` holds the place, which `Self::keep` marks there once `Self::place_for`
+        // wrote both.
+        Some(unsafe { (generation.assume_init(), rid.assume_init()) })
     }
 
     /// The place of `query`: the one it is waited for in already, else the first free.
@@ -132,8 +149,8 @@ impl AnswerWaits {
         }
         let mask = places().find(|mask| self.used & mask == 0)?;
         let at = mask.trailing_zeros() as usize;
-        *self.generations.get_mut(at)? = query.0;
-        *self.rids.get_mut(at)? = query.1;
+        self.generations.get_mut(at)?.write(query.0);
+        self.rids.get_mut(at)?.write(query.1);
         Some(mask)
     }
 
@@ -253,6 +270,34 @@ mod tests {
         while let Some(run) = waits.take_over(over) {
             run.run();
         }
+    }
+
+    /// A table made over other bytes writes its own words and no query's place, reads none of those
+    /// bytes as a query, and writes the one place it gives a query. Turned red by a word `init`
+    /// leaves as it was, by a query read from a place never given one, or by a making that writes
+    /// the places.
+    #[test]
+    fn a_table_made_over_other_bytes_writes_no_querys_place() {
+        const OTHER: u8 = 0xa5;
+        let ran = Cell::new(0);
+        let node = node(&ran);
+        let mut place = MaybeUninit::<AnswerWaits>::uninit();
+        // SAFETY: the place is valid for writes of its size.
+        unsafe { place.as_mut_ptr().write_bytes(OTHER, 1) };
+        let waits = AnswerWaits::init(&mut place);
+        // SAFETY: every byte of the places was written above.
+        let rids = |waits: &AnswerWaits| waits.rids.map(|rid| unsafe { rid.assume_init() });
+        let other = RequestId::from_ne_bytes([OTHER; 4]);
+        assert!(waits.is_empty() && waits.last.is_null() && !waits.closed);
+        assert_eq!(rids(waits), [other; MOST_QUERIES], "the making wrote one");
+        assert!(waits.take_over(&|_, _| true).is_none());
+        assert_eq!(keep(waits, &node, (1, 7)), Ok(()));
+        let mut one_given = [other; MOST_QUERIES];
+        one_given[0] = 7;
+        assert_eq!(rids(waits), one_given);
+        run_over(waits, &|generation, rid| (generation, rid) == (1, 7));
+        assert_eq!(ran.get(), 1);
+        assert!(waits.is_empty());
     }
 
     /// Every node that waits for one query runs once it is over, and one node that waits for two runs

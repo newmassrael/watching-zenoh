@@ -342,6 +342,10 @@ mod joined_names;
 // sees. Unconditional, no_std and no_alloc, like `policy`. Documented from inside.
 pub mod policy_binding;
 
+// The order a table's ids are found by, made when the build is compiled, and the walk that halves
+// it. Unconditional, no_std and no_alloc, like `policy_binding`.
+mod id_order;
+
 // The value of a limit (a quota, or a parameter's integer), the values of it a build allows, and
 // the types that carry it to the stage that selects it. Unconditional, no_std and no_alloc, like
 // `policy_binding`. Documented from inside.
@@ -2100,6 +2104,11 @@ mod unit_skeleton;
 // reads every message it sees and encodes none.
 #[cfg(feature = "dissect")]
 pub mod dissect;
+
+// The same messages read from their first bytes, for a reader that shows the
+// start of a large payload and must not pay for its end.
+#[cfg(feature = "dissect")]
+pub mod unit_front;
 
 // The field tree as a selector's path sees it, and the declared shape of every
 // tree [`dissect`] can produce.

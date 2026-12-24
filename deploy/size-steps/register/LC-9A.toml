@@ -1,0 +1,24 @@
+title = "one take of the conduit for a send, and a leg's failure handed back in one register"
+design = "docs/design/put-link-choice.md"
+section = "12.6"
+status = "branch"
+branch = "lc9-o0-main-1224"
+change = "Ifa6a0af97354e96a9ad5c6bc3ecc811c9619e349"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "lc8-n-r-1223"
+# Step O-0 of LC-9. A send takes its conduit in one place, whose wait is an argument
+# (Runtime::take_mutex_mut), and calls its write there alone; a leg's failure goes up to the put's
+# door as Option<FanoutError>, of which the door makes the publish's Result.
+# SIMULATED by site, 11e22c8a976 against 8aaf09df93f, which is this branch before the step over an
+# earlier main: TxRoute::push keeps no closure's symbol, 18 stores and its closure's 37 became 40;
+# legs_unheld 57 to 48; a put's 965 to 943 and its instructions 5,629 to 5,532, the same at 64 B.
+# The sending session's stack 9,144 B to 9,032.
+# MEASURED, bbebe22c290 against 8552e3b4e5c, the branch before the step, on the measuring machine: a
+# put's stores -22.0, its cycles -35, throughput +5.4 per cent at 8 B and +3.6 at 64 B.
+# IMAGES of 7f5ffabe977 against main fdd336817a9, LC-8's 7c-8 with it, flash: pico-client-coop-nostd
+# +160, pico-default +512, pico-api-coop-nostd +496, the DLL +376; RAM +0 in each. The DLL's by symbol:
+# publish_kept +347, the kept put's writer +240, TxRoute::push +168, and 415 less in the bodies they
+# took. It is paid when the one body takes TxRoute::push and the dispatch.
+deletes = ["TxRoute::push's write called from two places", "a leg's Result lent as &mut"]
+after = ["LC-7", "LC-8", "LC-8P"]

@@ -510,7 +510,7 @@ mod tests {
     ///
     /// A subscriber that gives spans ids is installed for the process, because the future runs on
     /// a thread the test does not own; a span with no subscriber has no id to compare.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn the_feature_decides_whether_a_spawned_future_runs_in_its_callers_span() {
         let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
         let caller = tracing::info_span!("caller");

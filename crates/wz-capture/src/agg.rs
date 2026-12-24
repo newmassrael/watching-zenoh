@@ -1818,8 +1818,8 @@ impl ThroughputTable {
         // R311y641 (§1.1n) — paired with the bytes each record came from, so
         // this plane can say WHERE a record was and not only that it was.
         let envelope = crate::field_path::envelope_for(filter, frame, ctx);
-        for (message, span) in batch.records() {
-            let at = crate::field_path::RecordAt::new(span, envelope.as_ref());
+        for (record, (message, span)) in batch.records().enumerate() {
+            let at = crate::field_path::RecordAt::new(frame, record, span, envelope.as_ref());
             self.observe_message(spaces, frame, message, at, filter, ctx);
         }
     }
@@ -1877,7 +1877,7 @@ impl ThroughputTable {
             return;
         }
 
-        let Some((keyexpr_body, counts, kind)) = classify(message) else {
+        let Some((keyexpr_body, counts, kind)) = classify(message, at.unread) else {
             // R311y622 (§1.4h) — the SECOND DENOMINATOR. `classify` answers
             // `None` for every record that is not traffic under a keyexpr — a
             // `ResponseFinal` closing a query, an `Oam`, an `Interest`, and
@@ -1929,7 +1929,7 @@ impl ThroughputTable {
             keyexpr: resolved.as_ref().ok().map(|k| k.as_str()),
             kind: crate::filter::Record::Is(kind),
             payload_bytes: sized_payload(&counts),
-            value: payload_content(frame, message),
+            value: payload_content(frame, message, at.unread),
             unit_offset: record_unit_offset(frame, span),
             source_delay_ms: delay,
             // R2757 (open debt 790) — the node plane's answer for THIS
@@ -2442,11 +2442,11 @@ pub(crate) fn put_payload_is_elsewhere(put: &wz_session_core::wire::parts::MsgPu
 /// What one `Put`'s payload slot is worth to the totals: the inline bytes
 /// measured, or the shared-memory answer ([`PayloadSize::Elsewhere`]).
 #[cfg(feature = "network-codecs")]
-fn measured_put(put: &wz_session_core::wire::parts::MsgPutOwned) -> PayloadSize {
+fn measured_put(put: &wz_session_core::wire::parts::MsgPutOwned, unread: usize) -> PayloadSize {
     if put_payload_is_elsewhere(put) {
         PayloadSize::Elsewhere
     } else {
-        PayloadSize::Measured(put_bytes(put).len() as u64)
+        PayloadSize::Measured((put_bytes(put).len() + unread) as u64)
     }
 }
 
@@ -2458,6 +2458,7 @@ fn measured_put(put: &wz_session_core::wire::parts::MsgPutOwned) -> PayloadSize 
 #[cfg(feature = "network-codecs")]
 fn measured_payload(
     payload: &[u8],
+    unread: usize,
     extensions: Option<&[wz_session_core::wire::parts::ExtEntryOwned]>,
 ) -> PayloadSize {
     if carries_shm_marker(extensions) {
@@ -2467,7 +2468,7 @@ fn measured_payload(
         // ceiling would be the R311y639 defect in a politer form.
         PayloadSize::Elsewhere
     } else {
-        PayloadSize::Measured(payload.len() as u64)
+        PayloadSize::Measured((payload.len() + unread) as u64)
     }
 }
 
@@ -2541,13 +2542,18 @@ fn query_value_payload(payload: &[u8]) -> Result<&[u8], PayloadSize> {
 /// keyexpr has none to speak of.
 ///
 /// `frame` is the row `message` was read from: a payload it let go of is
-/// [`Content::Retired`], whose size `bytes` still knows.
+/// [`Content::Retired`], whose size `bytes` still knows. One the row was read
+/// without the last `unread` bytes of is no content to judge: a walk whose
+/// selector reads content reads every payload whole
+/// ([`crate::filter::Filter::reads_content`]).
 #[cfg(feature = "network-codecs")]
 pub(crate) fn payload_content<'m>(
     frame: &wz_session_core::passive::PassiveFrame,
     message: &'m NetworkMessage,
+    unread: usize,
 ) -> Content<'m> {
     match carried_content(message) {
+        Content::Whole(_) if unread > 0 => Content::Unavailable,
         Content::Whole(bytes) if frame.payload_let_go(bytes.len()) => Content::Retired,
         content => content,
     }
@@ -2605,6 +2611,7 @@ fn carried_content(message: &NetworkMessage) -> Content<'_> {
 pub(crate) fn payload_content<'m>(
     _frame: &wz_session_core::passive::PassiveFrame,
     _message: &'m NetworkMessage,
+    _unread: usize,
 ) -> Content<'m> {
     Content::Unavailable
 }
@@ -2693,8 +2700,11 @@ pub(crate) fn source_timestamp(
     }
 }
 
+/// `unread` is how many bytes of the record's payload its row was read without
+/// ([`crate::field_path::RecordAt::unread`]), which its size counts.
 pub(crate) fn classify(
     message: &NetworkMessage,
+    unread: usize,
 ) -> Option<(&WireKeyexpr, KeyexprCounts, RecordKind)> {
     // With `network-codecs` off there is no arm left that can name a record, and
     // the function correctly answers `None` for every one: a decoder that cannot
@@ -2702,7 +2712,7 @@ pub(crate) fn classify(
     // a wrong one.
     #[cfg(feature = "network-codecs")]
     {
-        let read = read_record(message)?;
+        let read = read_record(message, unread)?;
         let mut counts = KeyexprCounts::default();
         match read.kind {
             RecordKind::Put => counts.puts = 1,
@@ -2718,7 +2728,7 @@ pub(crate) fn classify(
     }
     #[cfg(not(feature = "network-codecs"))]
     {
-        let _ = message;
+        let _ = (message, unread);
         None
     }
 }
@@ -2747,14 +2757,14 @@ struct ReadRecord<'a> {
 ///
 /// Gated with the field document, which is its one reader.
 #[cfg(all(feature = "network-codecs", feature = "dissect"))]
-pub(crate) fn payload_size(message: &NetworkMessage) -> Option<PayloadSize> {
-    read_record(message)?.payload
+pub(crate) fn payload_size(message: &NetworkMessage, unread: usize) -> Option<PayloadSize> {
+    read_record(message, unread)?.payload
 }
 
 /// The one match over the record carriers, which [`classify`] counts and
 /// [`payload_size`] reports.
 #[cfg(feature = "network-codecs")]
-fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
+fn read_record(message: &NetworkMessage, unread: usize) -> Option<ReadRecord<'_>> {
     use wz_codecs::push::PushOwnedVariant;
     use wz_codecs::request::RequestOwnedVariant;
     use wz_codecs::response::ResponseOwnedVariant;
@@ -2764,7 +2774,7 @@ fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
             let (kind, payload) = match &p.body {
                 PushOwnedVariant::CodecZenohMsgPut(put)
                 | PushOwnedVariant::Default { body: put, .. } => {
-                    (RecordKind::Put, Some(measured_put(put)))
+                    (RecordKind::Put, Some(measured_put(put, unread)))
                 }
                 PushOwnedVariant::CodecZenohMsgDel(_) => (RecordKind::Del, None),
             };
@@ -2777,7 +2787,7 @@ fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
         NetworkMessage::Request(r) => {
             let (kind, payload) = match &r.body {
                 RequestOwnedVariant::CodecZenohMsgPut(put) => {
-                    (RecordKind::Put, Some(measured_put(put)))
+                    (RecordKind::Put, Some(measured_put(put, unread)))
                 }
                 RequestOwnedVariant::CodecZenohMsgDel(_) => (RecordKind::Del, None),
                 // R311y637 (§1.1w) — a query's VALUE is not a field of the
@@ -2829,7 +2839,7 @@ fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
                     // ask is the one this arm already holds.
                     ReplyOwnedVariant::CodecZenohMsgPut(put)
                     | ReplyOwnedVariant::Default { body: put, .. } => {
-                        (RecordKind::Reply, Some(measured_put(put)))
+                        (RecordKind::Reply, Some(measured_put(put, unread)))
                     }
                     ReplyOwnedVariant::CodecZenohMsgDel(_) => (RecordKind::Reply, None),
                 },
@@ -2840,6 +2850,7 @@ fn read_record(message: &NetworkMessage) -> Option<ReadRecord<'_>> {
                     RecordKind::Err,
                     Some(measured_payload(
                         err.payload.as_slice(),
+                        unread,
                         err.extensions.entries(),
                     )),
                 ),
@@ -2991,6 +3002,11 @@ impl crate::ordered_fold::OrderedFold for AggFold {
         self.filter.reads_tree()
     }
 
+    /// A payload's length is counted, and its bytes are the selector's to read.
+    fn payload_bytes_read(&self) -> usize {
+        self.filter.payload_bytes_read()
+    }
+
     fn relist(&mut self, moves: &ListMoves) {
         let Self {
             table,
@@ -3135,6 +3151,8 @@ pub(crate) mod tests {
     use crate::Dissection;
 
     use wz_codecs::lent::{Wireexpr, WireexprNonlocal, WireexprVariant};
+
+    mod benches;
 
     /// The two endpoints. `.1` sorts below `.2`, so `.1 -> .2` is
     /// [`Direction::A`] — asserted rather than assumed by
@@ -5878,131 +5896,6 @@ pub(crate) mod tests {
         assert!(
             (9_998..=10_000).contains(&sum),
             "the topics are the whole capture, less truncation: {shares:?}"
-        );
-    }
-
-    /// R311y720 (§D M4) — THE COST OF THE THREE WALKS, MEASURED.
-    ///
-    /// # Why this exists and why it is `#[ignore]`d
-    ///
-    /// The register has carried M4 since R311y660 in this shape: "three planes
-    /// walk the same frames three times -- cost UNMEASURED, so whether it is
-    /// debt at all has to be measured first". Four rounds restated it and none
-    /// measured it, because the harness was the missing piece: the planes are
-    /// cheap per frame, so the answer only appears at a capture size no unit
-    /// fixture has.
-    ///
-    /// So this is the harness. It builds a capture of `MESSAGES` records,
-    /// times the dissection that reads it, then times each plane over the
-    /// result, and prints the numbers. A wall-clock assertion would be flaky on
-    /// a shared runner and would gate the wrong thing -- what the round needs is
-    /// a NUMBER for the ledger, not a threshold. Run it with
-    /// `cargo test -p wz-capture -- --ignored --nocapture m4_`.
-    ///
-    /// What the number decides: if the four plane walks together cost a small
-    /// fraction of the parse that produced the frames, fusing them into one
-    /// walk buys nothing and M4 is not debt. If they dominate, it is.
-    #[test]
-    #[ignore = "a measurement harness, not a gate: run with --ignored --nocapture"]
-    fn m4_the_cost_of_walking_the_same_frames_four_times() {
-        use std::time::Instant;
-
-        const MESSAGES: usize = 20_000;
-        // Enough distinct keyexprs that the plane's tables do real work rather
-        // than folding everything onto one row -- a single-key capture would
-        // measure a hash lookup, not the plane.
-        const KEYS: [&str; 8] = [
-            "home/temp",
-            "home/light",
-            "home/door",
-            "car/speed",
-            "car/rpm",
-            "plant/line/1",
-            "plant/line/2",
-            "plant/line/3",
-        ];
-
-        let packets: alloc::vec::Vec<alloc::vec::Vec<u8>> = (0..MESSAGES)
-            .map(|i| {
-                let record = push(sender_space(0, Some(KEYS[i % KEYS.len()])), &[0u8; 32]);
-                let wire = crate::datagram_tests::frame_carrying(&record);
-                if i % 2 == 0 {
-                    udp_packet(LOW, 43210, HIGH, 7447, &wire)
-                } else {
-                    udp_packet(HIGH, 7447, LOW, 43210, &wire)
-                }
-            })
-            .collect();
-
-        let start = Instant::now();
-        let mut d = Dissection::new();
-        for (i, pkt) in packets.iter().enumerate() {
-            d.push_packet(LINKTYPE_ETHERNET, i, pkt);
-        }
-        let parse = start.elapsed();
-        let decoded = d.decoded_messages();
-        assert!(
-            decoded >= MESSAGES,
-            "the fixture must actually decode, or this measures nothing: {decoded}"
-        );
-
-        let start = Instant::now();
-        let throughput = aggregate(&d);
-        let t_throughput = start.elapsed();
-
-        let start = Instant::now();
-        let exchanges = crate::exchange::exchanges(&d);
-        let t_exchanges = start.elapsed();
-
-        let start = Instant::now();
-        let payloads = crate::payload::payloads(&d);
-        let t_payloads = start.elapsed();
-
-        let start = Instant::now();
-        let nodes = crate::node::nodes(&d);
-        let t_nodes = start.elapsed();
-
-        // THE NUMBER THE DECISION ACTUALLY TURNS ON, and it is measured rather
-        // than argued: fusing four walks into one removes the ITERATION, never
-        // the per-record work each plane does inside it. So iteration is timed
-        // on its own -- a traversal of every frame list that touches each frame
-        // and computes nothing.
-        let start = Instant::now();
-        let mut seen = 0usize;
-        for _ in 0..4 {
-            for flow in d.datagram_flows() {
-                for frames in flow.frame_lists() {
-                    for frame in frames {
-                        seen += frame.stream_offset & 1;
-                    }
-                }
-            }
-        }
-        let t_iteration = start.elapsed();
-        core::hint::black_box(seen);
-
-        let planes = t_throughput + t_exchanges + t_payloads + t_nodes;
-        std::println!(
-            "M4 over {decoded} decoded message(s):\n  \
-             parse      {parse:?}\n  \
-             throughput {t_throughput:?}  ({} row(s))\n  \
-             exchanges  {t_exchanges:?}  ({} row(s))\n  \
-             payloads   {t_payloads:?}\n  \
-             nodes      {t_nodes:?}  ({} node(s))\n  \
-             ---------- planes {planes:?} = {:.1}% of parse\n  \
-             4x bare iteration {t_iteration:?} = {:.1}% of the plane time \
-             (this is ALL that fusing the walks could save)",
-            throughput.rows().len(),
-            exchanges.rows().len(),
-            nodes.nodes().len(),
-            planes.as_secs_f64() / parse.as_secs_f64() * 100.0,
-            t_iteration.as_secs_f64() / planes.as_secs_f64() * 100.0,
-        );
-        // The only ASSERTION is the one that keeps the print honest: a plane
-        // that produced nothing measured nothing.
-        assert!(
-            !throughput.rows().is_empty() && payloads.payloads() > 0,
-            "a plane with no rows measured an empty walk"
         );
     }
 

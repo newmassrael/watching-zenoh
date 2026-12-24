@@ -264,7 +264,7 @@ pub(super) type DialEngine = Session<DialLinks, SetClock>;
 pub(super) struct SetClock(pub(super) Arc<AtomicU64>);
 
 impl SetClock {
-    fn advance_ms(&self, ms: u64) {
+    pub(super) fn advance_ms(&self, ms: u64) {
         self.advance_us(ms.saturating_mul(1000));
     }
 
@@ -411,6 +411,9 @@ struct NetState {
     ends: BTreeMap<usize, SocketAddr>,
     /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
     members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
+    /// The hosts the resolver of the world answers, each with its addresses in the order it answers
+    /// them (`Sim::name_host`).
+    named: BTreeMap<String, Vec<IpAddr>>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
     /// How often the network has moved: a datagram sent or taken, a connection made, taken or
@@ -2496,18 +2499,24 @@ impl SessionLinks<crate::LinkCount> for DialLinks {
 /// (`IpLinks`) are made over, as the host's links are made over the host's. A bind reaches the
 /// network of the simulation on its thread, as a bind on a host reaches the host's stack, and a
 /// wait on it is the world's (`SimWaits`), which takes no time and turns the world.
-pub(super) struct SimUdpSocket {
+///
+/// A socket of a platform with a resolver (`RESOLVES`) answers the hosts the test named in the
+/// world (`Sim::name_host`), as a host's stack answers its own.
+pub(super) struct WorldSocket<const RESOLVES: bool> {
     net: Net,
     local: SocketAddr,
     id: usize,
 }
+
+/// A socket of a platform without a resolver, whose dials and ports name addresses alone.
+pub(super) type SimUdpSocket = WorldSocket<false>;
 
 /// Why a socket of the world's network was not bound: another end holds its address, or the
 /// dynamic range of its host is full.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AddressHeld;
 
-impl SimUdpSocket {
+impl<const RESOLVES: bool> WorldSocket<RESOLVES> {
     /// A socket of the world's network bound to `at`. Port 0 is given a port of the dynamic range
     /// nobody holds, as a host's stack gives one.
     pub(super) fn bind(at: SocketAddr) -> Result<Self, AddressHeld> {
@@ -2540,7 +2549,7 @@ impl SimUdpSocket {
     }
 }
 
-impl DatagramSocket for SimUdpSocket {
+impl<const RESOLVES: bool> DatagramSocket for WorldSocket<RESOLVES> {
     type Error = AddressHeld;
     type Carried = wz_runtime_coop::erased_socket::Present;
 
@@ -2579,6 +2588,24 @@ impl DatagramSocket for SimUdpSocket {
         *error == AddressHeld
     }
 
+    const RESOLVES: bool = RESOLVES;
+
+    fn resolve(
+        name: &wz_runtime_coop::locator_text::NamedHost<'_>,
+        found: &mut [SocketAddr],
+    ) -> usize {
+        uncounted(|| {
+            let net = WORLD.with(World::net);
+            let state = net.state();
+            let said = state.named.get(name.host()).map_or(&[][..], Vec::as_slice);
+            found
+                .iter_mut()
+                .zip(said)
+                .map(|(place, host)| *place = SocketAddr::new(*host, name.port()))
+                .count()
+        })
+    }
+
     #[cfg(feature = "fragment-pacing")]
     const HOLDS: bool = true;
 
@@ -2599,7 +2626,7 @@ impl DatagramSocket for SimUdpSocket {
     }
 }
 
-impl Drop for SimUdpSocket {
+impl<const RESOLVES: bool> Drop for WorldSocket<RESOLVES> {
     fn drop(&mut self) {
         self.net.state().release(self.id, self.local);
     }
@@ -2807,6 +2834,16 @@ pub(super) type SimIpLinks<E = SeededEntropy> = <<IpLinks<
     NoGroups,
     crate::LinkCount,
 > as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<E>;
+
+/// [`SimIpLinks`] of a platform with a resolver, which answers the hosts of `Sim::name_host`.
+#[cfg(feature = "listen-host-names")]
+pub(super) type SimNamedLinks = <<IpLinks<
+    WorldSocket<true>,
+    SimTcpDial,
+    NoDial,
+    NoGroups,
+    crate::LinkCount,
+> as crate::ComposedLinks>::Closed as crate::ComposedLinks>::Drawing<SeededEntropy>;
 
 /// The engine a test opens over `SimIpLinks`.
 pub(super) type IpEngine = Session<SimIpLinks, SetClock>;
@@ -3700,6 +3737,25 @@ impl Sim {
             .waited_by_owner()
             .closed()
             .drawing()
+    }
+
+    /// [`Self::ip_links`] over a platform with a resolver.
+    #[cfg(feature = "listen-host-names")]
+    pub(super) fn named_links(&self, host: IpAddr) -> SimNamedLinks {
+        IpLinks::new(host, SimTcpDial::on(host))
+            .counted_by::<crate::LinkCount>()
+            .waited_by_owner()
+            .closed()
+            .drawing()
+    }
+
+    /// Have the world's resolver answer `name` with `hosts`, in that order.
+    #[cfg(feature = "listen-host-names")]
+    pub(super) fn name_host(&self, name: &str, hosts: &[IpAddr]) {
+        self.net
+            .state()
+            .named
+            .insert(name.to_owned(), hosts.to_vec());
     }
 
     /// What the open of `config` over the engine's own IP links on the session's host was
@@ -5507,12 +5563,12 @@ impl HandedSession {
     /// session's callbacks reach it through it.
     #[cfg(any(
         feature = "router",
+        all(feature = "listen", feature = "liveliness-get"),
         all(
             feature = "listen",
             feature = "query",
             feature = "queryable",
-            feature = "threads",
-            any(feature = "push", feature = "liveliness", feature = "shared-key-ids")
+            feature = "threads"
         ),
         all(
             feature = "gossip",
@@ -6675,19 +6731,23 @@ fn a_session_that_dials_behind_its_open_opens_with_no_link() {
 
 /// A dialled link whose peer answers nothing is given up at the bound its endpoint states for the
 /// exchange under way: the Init's where the InitSyn is not answered, the Open's, counted from the
-/// InitAck, where the OpenSyn is not; a read asked with no bound of its own wakes for it. The
-/// CONTROL is the same peer with no bound stated, given up at the whole open's timeout. Turned red
-/// by a bound that does not reach the link's timers (`TransportState::place_wire`).
+/// InitAck, where the OpenSyn is not; or at the one it states for the whole handshake; a read asked
+/// with no bound of its own wakes for it. The CONTROL is the same peer with no bound stated, given
+/// up at the whole open's timeout. Turned red by an exchange's bound that does not reach the link's
+/// timers (`TransportState::place_wire`), or by a whole one that does not reach the life of its
+/// face (`UnicastLink::bound_dial`).
 #[cfg(feature = "link-times")]
 #[test]
 fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
     use wz_session_core::link_settings::LinkSettings;
 
-    for (init_phase_ms, open_phase_ms, answers_init, ends_ms) in [
-        (Some(40), Some(90), false, 40),
-        (Some(40), Some(90), true, 90),
-        (None, None, false, 300),
-        (None, None, true, 300),
+    for (whole_ms, init_phase_ms, open_phase_ms, answers_init, ends_ms) in [
+        (None, Some(40), Some(90), false, 40),
+        (None, Some(40), Some(90), true, 90),
+        (Some(120), None, None, false, 120),
+        (Some(120), None, None, true, 120),
+        (None, None, None, false, 300),
+        (None, None, None, true, 300),
     ] {
         let sim = Sim::new(0x5eed_d1a6);
         let router = sim.stand_in(CatchAll::None);
@@ -6697,6 +6757,7 @@ fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
             router.freeze();
         }
         let stated = LinkSettings::default()
+            .with_handshake_ms(whole_ms)
             .with_init_phase_ms(init_phase_ms)
             .with_open_phase_ms(open_phase_ms)
             // The open returns with its dial begun, so the steps after it meet the bound.
@@ -6710,18 +6771,21 @@ fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
             assert_eq!(
                 stepped,
                 Ok(()),
-                "{init_phase_ms:?} {answers_init}: step {steps} at {} ms",
+                "{whole_ms:?} {init_phase_ms:?} {answers_init}: step {steps} at {} ms",
                 (sim.clock.now_us() - began) / 1_000
             );
             steps += 1;
-            assert!(steps < 1_000, "{init_phase_ms:?} {answers_init}: no end");
+            assert!(
+                steps < 1_000,
+                "{whole_ms:?} {init_phase_ms:?} {answers_init}: no end"
+            );
         }
         let took_ms = (sim.clock.now_us() - began) / 1_000;
         let retry_ms = u64::from(wz_session_core::link_life::RetryPace::FIRST_MS);
         let ended_ms = took_ms.saturating_sub(retry_ms);
         assert!(
             (ends_ms..=ends_ms + 3).contains(&ended_ms),
-            "{init_phase_ms:?} {answers_init}: {ended_ms}"
+            "{whole_ms:?} {init_phase_ms:?} {answers_init}: {ended_ms}"
         );
     }
 }

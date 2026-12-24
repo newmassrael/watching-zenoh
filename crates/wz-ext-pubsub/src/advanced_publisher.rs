@@ -1117,9 +1117,15 @@ impl PublisherBlock {
 /// clock's stamp refuses the sample ([`PublishError::ClockUntrusted`]): the wall clock in its place
 /// would be a time the policy says the node does not stamp data with.
 pub fn proposed_stamp(hlc: NodeHlcRef<'_>) -> Result<u64, PublishError> {
+    Ok(clock_proposal(hlc)?.unwrap_or_else(wall_clock_ntp64))
+}
+
+/// The node clock's own proposal of [`proposed_stamp`], for a session that orders a stamp of the
+/// clock otherwise than a time read elsewhere: `None` where the wall clock's time stands in.
+pub fn clock_proposal(hlc: NodeHlcRef<'_>) -> Result<Option<u64>, PublishError> {
     match hlc.data_stamp() {
-        DataStamp::Stamped(stamp) => Ok(stamp.time),
-        DataStamp::NoClock => Ok(wall_clock_ntp64()),
+        DataStamp::Stamped(stamp) => Ok(Some(stamp.time)),
+        DataStamp::NoClock => Ok(None),
         DataStamp::Withheld => Err(PublishError::ClockUntrusted),
     }
 }

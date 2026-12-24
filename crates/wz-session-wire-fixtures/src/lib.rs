@@ -33,6 +33,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 pub mod fixed;
+#[cfg(feature = "alloc")]
+pub mod opening;
 
 // ── Transport-header constants (zenoh-pico transport.h; mirror the private
 //    `wz_session_core` / session_glue `wire_const`). Public so a test that

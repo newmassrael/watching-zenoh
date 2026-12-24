@@ -298,8 +298,11 @@ impl ListenedAt {
     fn of(endpoint: &str) -> Option<Self> {
         match parse_listen_locator(endpoint) {
             Ok(locator) => locator.as_ip().map(|ip| Self::Address(ip.at)),
+            // Read as over a network that resolves: over one that does not, the listener refuses a
+            // host before it asks for its material.
             #[cfg(feature = "listen-host-names")]
-            Err(_) => wz_runtime_coop::locator_text::read_listen_host(endpoint)
+            Err(_) => wz_runtime_coop::locator_text::read_listen_target(endpoint, true)
+                .ok()
                 .map(|_| Self::Host(String::from(endpoint))),
             #[cfg(not(feature = "listen-host-names"))]
             Err(_) => None,
