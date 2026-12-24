@@ -1,0 +1,19 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
+
+"C1b wz-runtime-core alloc :: wz-runtime-core|doc|crates/wz-runtime-core/src/error.rs - error::RuntimeError::panic_payload (line 167)" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::a_stall_is_named_and_carries_no_payload" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::runtime_error_display_extracts_static_str_payload" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::runtime_error_display_extracts_string_payload" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::runtime_error_is_error_trait_compatible_boxable" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::runtime_error_panic_payload_accessor_returns_none_for_non_panic" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::runtime_error_panic_payload_downcast_static_str" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::runtime_error_panic_payload_downcast_string" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::runtime_error_source_chain_is_empty_for_flat_variants" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|eth_mac::tests::a_frame_is_a_header_and_an_mtu_and_the_trait_is_object_safe" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|eth_mac::tests::a_mac_that_does_not_lend_says_so_and_lends_nothing" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|eth_mac::tests::the_default_gather_joins_the_pieces_and_reports_a_copy" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|eth_mac::tests::the_default_gather_refuses_what_a_frame_cannot_be" = ""
