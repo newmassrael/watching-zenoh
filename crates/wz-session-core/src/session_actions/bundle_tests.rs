@@ -14564,8 +14564,9 @@ mod group_tx_tests {
     /// The frame a batch window held, given up at the flush for want of room, is each of its
     /// messages dropped once: their senders were answered as they wrote, so the place charges
     /// them, and the socket's refusal of the frame is not charged beside them. Turned red by the
-    /// frame charged as one drop or as none, or by its messages not counted lost on the link.
-    #[cfg(feature = "transport-batching")]
+    /// frame charged as one drop or as none, or by its messages not counted lost on the link. A
+    /// build that sends to no group gives no frame up (`RouteGroup`).
+    #[cfg(all(feature = "session-multicast", feature = "transport-batching"))]
     #[test]
     fn a_window_frame_given_up_for_room_at_its_flush_drops_each_message_once() {
         let (group, socket) = group();
@@ -14598,8 +14599,9 @@ mod group_tx_tests {
     /// A message that does not fit the frame a window holds sends that frame first. Given up there
     /// for want of room, the frame's one message is dropped once, charged by the place, and the
     /// message behind it, never written, is answered congested, its sender's to count. Turned red
-    /// by the frame sent ahead charged as nothing, or by the message behind it charged as well.
-    #[cfg(feature = "transport-batching")]
+    /// by the frame sent ahead charged as nothing, or by the message behind it charged as well. A
+    /// build that sends to no group gives no frame up (`RouteGroup`).
+    #[cfg(all(feature = "session-multicast", feature = "transport-batching"))]
     #[test]
     fn a_frame_sent_ahead_and_given_up_for_room_drops_its_message_once() {
         // Past what the open frame has left of its budget, within a frame of its own.

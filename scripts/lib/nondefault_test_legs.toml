@@ -9557,6 +9557,35 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 storage-profile" = ""
 
+# A group's transmit state where the build sends to no group: nothing of a give-up for room is in
+# such a build (`transport_tx::RouteGroup`), so a test of one names `session-multicast`, and a test
+# that does not name it is red here. The filter is the module of the group's transmit tests.
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258" = "wz-session-core|hook|session_actions::bundle_tests::group_tx_tests::|"
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 transport-qos" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 transport-stats" = ""
+
+# The same tests where the build sends to a group: a frame its socket had no room for, its messages
+# charged once each to the statistics and to the link (`link-loss-count`), which no other row counts
+# in one build with a group.
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e" = "wz-session-core|hook|session_actions::bundle_tests::group_tx_tests::|"
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e session-multicast" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e transport-qos" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e transport-stats" = ""
+
 # A link's keep-alive paced after its last send (`keep-alive-pace`'s `after-last-send`, which
 # `carries-keep-alive-after-send` puts in the domain): the judge that reads the last send and
 # the send that stamps it, and the tick's judge beside it in the same build.

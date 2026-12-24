@@ -915,6 +915,8 @@ wz-session-core:session_actions::bundle_tests::egress_gate::overwrite:::095eebaf
 wz-session-core:session_actions::bundle_tests::expiry_without_a_run:::c2f259c3 0  # wz-session-core --features <24> session_actions::bundle_tests::expiry_without_a_run::
 wz-session-core:session_actions::bundle_tests::facts_lock:::9102cf10 0  # wz-session-core --features <4> session_actions::bundle_tests::facts_lock::
 wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 0  # wz-session-core --features <9> session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told
+wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 0  # wz-session-core --features <9> session_actions::bundle_tests::group_tx_tests::
+wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e 0  # wz-session-core --features <10> session_actions::bundle_tests::group_tx_tests::
 wz-session-core:session_actions::bundle_tests::keep_alive_pace:::4baa2abb 0  # wz-session-core --features <3> session_actions::bundle_tests::keep_alive_pace::
 wz-session-core:session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability:dd89fd4a 0  # wz-session-core --features <2> session_actions::bundle_tests::keep_alive_pace::after_last_send_is_refused_without_the_capability
 wz-session-core:session_actions::bundle_tests::lease_expiry:::1315044a 0  # wz-session-core --features <2> session_actions::bundle_tests::lease_expiry::
