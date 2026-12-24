@@ -36,7 +36,7 @@
 //! a test that holds so reads the event that says so.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
@@ -168,7 +168,7 @@ struct Read {
     functions: Vec<Function>,
     calls: Vec<Call>,
     /// What the module's file names, by which a helper's type is known to it.
-    file: Rc<Names>,
+    file: Arc<Names>,
 }
 
 /// The path a `use` binds each name to, a file's scopes read as one.
@@ -1253,7 +1253,7 @@ fn read_file(
         .map_err(|e| format!("{path}: line {}: {e}", e.span().start().line))?;
     let mut names = Names::default();
     names.visit_file(&file);
-    let names = Rc::new(names);
+    let names = Arc::new(names);
     let mut found = Vec::new();
     let mut modules: Vec<(String, &[syn::Item])> = Vec::new();
     if whole {
@@ -1291,7 +1291,7 @@ fn read_file(
         read.sites.append(&mut reader.sites);
         read.functions.append(&mut reader.functions);
         read.calls.append(&mut reader.calls);
-        read.file = Rc::clone(&names);
+        read.file = Arc::clone(&names);
     }
     drop((file, found));
     proc_macro2::extra::invalidate_current_thread_spans();
