@@ -290,7 +290,7 @@ test module (a macro's arguments parsed too) and of the test-support crates. Its
 (a deadline or a bounded wait asserted or branched on), `clock`, `sleep`, `wait` (a bounded wait
 whose answer is not the verdict), `helper` (a call of a helper that keeps a deadline of its own),
 `log` (a process read as ready from its output), `port` (written down outside a network of the
-test's own), `free-port` (picked, let go, bound again), `order` (the order of two threads read as
+test's own; one a test looks for in a printed text opens nothing and is no site), `free-port` (picked, let go, bound again), `order` (the order of two threads read as
 the answer), `unmodeled` (a lock, a condition variable, a barrier or a channel of `std::sync` where
 the model checker searches). A bench's clock is its subject and no site.
 

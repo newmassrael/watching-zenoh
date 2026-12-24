@@ -114,6 +114,10 @@ pub const RULES: [(&str, &str); 10] = [
     ),
 ];
 
+/// The methods that look for a string in another: an address looked for in what a program printed is
+/// none the test opens or listens at.
+const SEARCHES: [&str; 5] = ["contains", "ends_with", "find", "matches", "starts_with"];
+
 /// The rules whose site makes the function that holds it a keeper of a deadline of its own.
 const TIMED: [&str; 4] = [VERDICT, CLOCK, SLEEP, WAIT];
 
@@ -755,6 +759,15 @@ fn is_wild(pat: &syn::Pat) -> bool {
     matches!(pat, syn::Pat::Wild(_))
 }
 
+/// Whether an argument is a string written there, borrowed or not.
+fn text(arg: &syn::Expr) -> bool {
+    match arg {
+        syn::Expr::Reference(e) => text(&e.expr),
+        syn::Expr::Lit(e) => matches!(e.lit, syn::Lit::Str(_)),
+        _ => false,
+    }
+}
+
 /// The port a number written as a literal is, where it is one a test wrote down.
 fn written_port(expr: &syn::Expr) -> bool {
     match expr {
@@ -980,7 +993,11 @@ impl<'ast> Visit<'ast> for Reader<'_> {
             }
             _ => {}
         }
-        visit::visit_expr_method_call(self, node);
+        self.visit_expr(&node.receiver);
+        let sought = SEARCHES.contains(&name.as_str());
+        for arg in node.args.iter().filter(|arg| !(sought && text(arg))) {
+            self.visit_expr(arg);
+        }
     }
 
     fn visit_expr_tuple(&mut self, node: &'ast syn::ExprTuple) {
@@ -2003,6 +2020,8 @@ fn ports() {
     let _ = "tcp/[::1]:7447"; // port
     let _ = format!("tcp/127.0.0.1:{}", 7447);
     let _ = "version 1.2.3.4, 7447";
+    assert!(printed.contains("10.0.0.1:1111 -> 10.0.0.2:7447"));
+    assert!(printed.contains(&dialled("127.0.0.1:7447"))); // port
 }
 
 #[test]
