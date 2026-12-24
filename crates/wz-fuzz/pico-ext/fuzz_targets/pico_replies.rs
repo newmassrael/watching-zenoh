@@ -61,9 +61,10 @@ use wz_capi_pico::{
     z_loaned_reply_t, z_owned_closure_reply_t, z_reply_is_ok, z_reply_ok, z_sample_payload,
     z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
 };
-use wz_fuzz_ingress_common::{units, FAR_ZID};
 use wz_fuzz_pico_ext::far_end::{far_zid, FarEnd};
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
+use wz_host_test_support::fed_input::units;
+use wz_session_wire_fixtures::FIXTURE_LISTENER_ZID;
 
 /// The keys a get is asked on.
 const KEYS: [&CStr; 3] = [c"demo/fuzz/**", c"demo/fuzz/one", c"**"];
@@ -464,7 +465,7 @@ unsafe extern "C" fn on_replayed(sample: *const Lent, context: *mut c_void) {
     if sample.from_replay {
         assert_eq!(
             &sample.zid[..len],
-            &FAR_ZID[..],
+            &FIXTURE_LISTENER_ZID[..],
             "a reply names a node other than the far end"
         );
     } else {

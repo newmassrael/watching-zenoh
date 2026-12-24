@@ -135,6 +135,18 @@ fn main() {
         println!("cargo:rustc-cfg=wz_held_answer");
     }
 
+    // Whether an acceptor answers a node by the statement made for it
+    // (`HandshakeFacts::answer_node`): a build of `link-settings` that records an InitSyn, or
+    // restores one from its cookie. The condition of the word a link keeps of that node's pace,
+    // stated once, so that a build that is never told a node's name keeps no word of it.
+    println!("cargo:rustc-check-cfg=cfg(wz_answers_node)");
+    let answers_node = on("CARGO_FEATURE_LINK_SETTINGS")
+        && on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT")
+        && (on("CARGO_FEATURE_CODEC_INIT_BODY") || on("CARGO_FEATURE_ACCEPT_COOKIE"));
+    if answers_node {
+        println!("cargo:rustc-cfg=wz_answers_node");
+    }
+
     // Whether a record lent where its frame lies (`driver_loop::InPlaceRecord`) holds a record and
     // answers its kind: a build that reads a Push, a Request or a Response off the wire, or a
     // control record. The condition of the record's field, stated once for the planes

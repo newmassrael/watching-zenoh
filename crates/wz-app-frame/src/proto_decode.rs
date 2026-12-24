@@ -73,6 +73,7 @@
 //! the sender's and a run of nested length prefixes would otherwise choose how
 //! deep this library's stack goes.
 
+use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -420,6 +421,61 @@ impl SchemaSet {
             enums: &self.enums,
         }
         .message_within(Owner::Message(message.0), bytes, limit)
+    }
+}
+
+/// The bytes of a message that may not stand together, for a reader that goes to
+/// few of them ([`SchemaSet::decode_run`]).
+pub trait WireRun {
+    /// The bytes from `at` on, as far as they stand together, which is at least
+    /// one before the end. `None` when they are not there to read.
+    fn from(&self, at: usize) -> Option<Cow<'_, [u8]>>;
+    /// The `len` bytes at `at` together, copied where they stand apart. `None`
+    /// when they are not there to read.
+    fn at(&self, at: usize, len: usize) -> Option<Cow<'_, [u8]>>;
+}
+
+/// Why a [`WireRun`] was not read as a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// The bytes are not one.
+    Wire(WireError),
+    /// Bytes the reader had to go to are not there to read.
+    NotThere,
+}
+
+impl From<WireError> for RunError {
+    fn from(e: WireError) -> Self {
+        Self::Wire(e)
+    }
+}
+
+impl SchemaSet {
+    /// [`Self::decode_within`] of the `len` bytes of `run`, going to no more of
+    /// a value longer than `limit` than is kept of it. A run that stands apart
+    /// says what the same bytes together say.
+    ///
+    /// # Errors
+    ///
+    /// [`Self::decode_within`]'s, and that a byte it goes to is not there.
+    pub fn decode_run(
+        &self,
+        message: SchemaMessage,
+        run: &dyn WireRun,
+        len: usize,
+        limit: usize,
+    ) -> Result<Vec<DecodedField>, RunError> {
+        let reader = Reader {
+            msgs: &self.msgs,
+            enums: &self.enums,
+        };
+        let mut listing = Listing {
+            reader: &reader,
+            limit: Some(limit),
+            open: alloc::vec![Vec::new()],
+        };
+        reader.walk_run(Owner::Message(message.0), run, (0, len), 0, &mut listing)?;
+        Ok(listing.open.pop().unwrap_or_default())
     }
 }
 
@@ -824,6 +880,126 @@ impl<'s> Reader<'s> {
         Ok(())
     }
 
+    /// [`Self::walk`] of a message that stands at `at` up to `end` of `run`, for a listing under a
+    /// limit: what stands together is walked as it is, and of a field that does not, only what the
+    /// listing keeps is gone to.
+    fn walk_run(
+        &self,
+        owner: Owner<'s>,
+        run: &dyn WireRun,
+        (mut at, end): (usize, usize),
+        depth: usize,
+        listing: &mut Listing<'_, 's>,
+    ) -> Result<(), RunError> {
+        /// A tag and what follows it up to a value's bytes, or the value itself where it is not
+        /// length-delimited: two varints of ten bytes at the most.
+        const HEAD: usize = 20;
+        while at < end {
+            let piece = run.from(at).ok_or(RunError::NotThere)?;
+            let piece = piece.get(..end - at).unwrap_or(&piece);
+            if piece.is_empty() {
+                return Err(RunError::NotThere);
+            }
+            if piece.len() == end - at {
+                return Ok(self.walk(owner, piece, at, depth, listing)?);
+            }
+            let from = at;
+            while at < from + piece.len() {
+                let here = &piece[at - from..];
+                let joined;
+                let head = if here.len() >= HEAD {
+                    here
+                } else {
+                    joined = run.at(at, HEAD.min(end - at)).ok_or(RunError::NotThere)?;
+                    &joined[..]
+                };
+                let mut read = 0usize;
+                let (number, wire) = proto_wire::tag(head, &mut read, at)?;
+                let spec = self.spec(owner, number);
+                if wire != WIRE_LEN {
+                    let raw = proto_wire::value(head, &mut read, wire, at)?;
+                    let span = (at, at + read);
+                    match &spec {
+                        Some(spec) => self.field(spec, number, raw, at, span, depth, listing)?,
+                        None => listing.unknown(number, raw, span),
+                    }
+                    at += read;
+                    continue;
+                }
+                let beyond = (end - at).saturating_sub(head.len());
+                let len = proto_wire::length(head, &mut read, at, beyond)?;
+                let body = at + read;
+                let span = (at, body + len);
+                let inner = spec
+                    .as_ref()
+                    .and_then(|spec| Some((spec, Self::inside(spec)?)));
+                if let Some(value) = here.get(read..read + len) {
+                    let raw = Raw::Len(read, value);
+                    match &spec {
+                        Some(spec) => self.field(spec, number, raw, at, span, depth, listing)?,
+                        None => listing.unknown(number, raw, span),
+                    }
+                } else if let Some((spec, owner)) = inner {
+                    listing.enter(number, spec);
+                    proto_wire::deeper(depth, body)
+                        .map_err(RunError::Wire)
+                        .and_then(|depth| self.walk_run(owner, run, (body, span.1), depth, listing))
+                        .map_err(|e| match e {
+                            RunError::Wire(e) => RunError::Wire(e.inside(|| spec.full_name())),
+                            RunError::NotThere => RunError::NotThere,
+                        })?;
+                    listing.leave(number, spec, span);
+                } else {
+                    // Every element of a packed run is listed; of any other value, what is kept,
+                    // and one byte more, which tells a value cut from one that ends there.
+                    let packed = spec.as_ref().is_some_and(|spec| match spec.holds {
+                        Holds::Scalar(kind) => spec.repeated && scalar_wire(kind) != WIRE_LEN,
+                        Holds::Enum(_) => spec.repeated,
+                        _ => false,
+                    });
+                    let wanted = match listing.limit {
+                        Some(limit) if !packed => len.min(limit.saturating_add(1)),
+                        _ => len,
+                    };
+                    let first = run.at(body, wanted).ok_or(RunError::NotThere)?;
+                    match &spec {
+                        Some(spec) if packed => {
+                            let raw = Raw::Len(read, &first);
+                            self.field(spec, number, raw, at, span, depth, listing)?;
+                        }
+                        Some(spec) if matches!(spec.holds, Holds::Scalar(ScalarKind::String)) => {
+                            listing
+                                .text_of(number, spec, (&first, len), body, span)
+                                .map_err(|e| e.inside(|| spec.full_name()))?;
+                        }
+                        Some(spec) if matches!(spec.holds, Holds::Scalar(ScalarKind::Bytes)) => {
+                            let kept = Item::Bytes(listing.kept(&first));
+                            listing.push_known(number, spec, kept, Some(len), span);
+                        }
+                        _ => listing.unknown_of(number, Raw::Len(read, &first), Some(len), span),
+                    }
+                }
+                at = span.1;
+            }
+        }
+        Ok(())
+    }
+
+    /// The message a field that holds one is read as: its type, or a map's entry, whose field is
+    /// declared in the message its prefix names.
+    fn inside(spec: &Spec<'s>) -> Option<Owner<'s>> {
+        match spec.holds {
+            Holds::Message(m) => Some(Owner::Message(m)),
+            Holds::Map { key, value } => Some(Owner::Entry {
+                key,
+                value,
+                holder: spec.prefix.0,
+                map: spec.name,
+            }),
+            _ => None,
+        }
+    }
+
     /// One level down, or the refusal that the bytes nest too deep.
     fn nested<'b>(
         &self,
@@ -901,6 +1077,43 @@ impl Listing<'_, '_> {
         self.push(field);
     }
 
+    /// The entry of a `string` of `whole` bytes that begins with `run`.
+    fn text_of(
+        &mut self,
+        number: u64,
+        spec: &Spec<'_>,
+        (run, whole): (&[u8], usize),
+        from: usize,
+        span: (usize, usize),
+    ) -> Result<(), WireError> {
+        let text = match self.limit {
+            Some(limit) => proto_wire::text_within(run, from, limit)?,
+            None => proto_wire::text(run, from)?,
+        };
+        self.push_known(number, spec, Item::Text(text), Some(whole), span);
+        Ok(())
+    }
+
+    /// The entry of a field the schema does not know, whose value is `whole` bytes long when it is
+    /// length-delimited and may be held by its first ones.
+    fn unknown_of(
+        &mut self,
+        number: u64,
+        raw: Raw<'_>,
+        whole: Option<usize>,
+        span: (usize, usize),
+    ) {
+        let raw = match raw {
+            Raw::Len(at, run) => Raw::Len(at, self.kept(run)),
+            raw => raw,
+        };
+        let field = DecodedField {
+            whole_bytes: self.limit.and(whole),
+            ..unknown(number, raw, span)
+        };
+        self.push(field);
+    }
+
     fn push(&mut self, field: DecodedField) {
         if let Some(listing) = self.open.last_mut() {
             listing.push(field);
@@ -925,24 +1138,15 @@ impl<'b> Visit<'b> for Listing<'_, '_> {
         from: usize,
         span: (usize, usize),
     ) -> Result<(), WireError> {
-        let text = match self.limit {
-            Some(limit) => proto_wire::text_within(run, from, limit)?,
-            None => proto_wire::text(run, from)?,
-        };
-        self.push_known(number, spec, Item::Text(text), Some(run.len()), span);
-        Ok(())
+        self.text_of(number, spec, (run, run.len()), from, span)
     }
 
     fn unknown(&mut self, number: u64, raw: Raw<'b>, span: (usize, usize)) {
-        let (raw, whole) = match raw {
-            Raw::Len(at, run) => (Raw::Len(at, self.kept(run)), Some(run.len())),
-            raw => (raw, None),
+        let whole = match raw {
+            Raw::Len(_, run) => Some(run.len()),
+            _ => None,
         };
-        let field = DecodedField {
-            whole_bytes: self.limit.and(whole),
-            ..unknown(number, raw, span)
-        };
-        self.push(field);
+        self.unknown_of(number, raw, whole, span);
     }
 
     fn enter(&mut self, _number: u64, _spec: &Spec<'_>) {
@@ -1374,6 +1578,202 @@ message Root {
             walked(&schema, &bytes("a tag that is no UTF-8"), &[2]),
             Seen::Refused,
             "a payload the listing refuses is refused whatever path is read"
+        );
+    }
+}
+
+// A message that stands in pieces against the same bytes together: every payload, whole and cut
+// short at every byte, says the same one way and the other. The schema and every byte are
+// synthetic, laid by hand.
+#[cfg(all(test, feature = "proto-text"))]
+mod run_tests {
+    use alloc::borrow::Cow;
+    use alloc::vec::Vec;
+    use core::cell::Cell;
+
+    use super::{RunError, SchemaSet, Value, WireRun};
+    use crate::proto_schema::ProtoFile;
+
+    const SCHEMA: &str = r#"
+syntax = "proto3";
+package syn.run;
+enum Kind { NONE = 0; SOME = 1; }
+message Part {
+  string note = 1;
+  bytes body = 2;
+  Part inner = 3;
+}
+message Root {
+  uint32 serial = 1;
+  Part part = 2;
+  map<string, Part> parts = 3;
+  repeated uint32 many = 4;
+  repeated Kind kinds = 5;
+  fixed64 stamp = 6;
+  uint32 last = 7;
+}
+"#;
+
+    fn schema() -> SchemaSet {
+        let files = [ProtoFile {
+            name: "syn/run.proto",
+            text: SCHEMA.as_bytes(),
+        }];
+        SchemaSet::read(&files).expect("the synthetic schema reads")
+    }
+
+    /// Bytes in pieces of `piece`, those from `gone` on not there, counting the bytes gone to
+    /// piece by piece.
+    struct Pieces<'a> {
+        bytes: &'a [u8],
+        piece: usize,
+        gone: usize,
+        joined: Cell<usize>,
+    }
+
+    impl WireRun for Pieces<'_> {
+        fn from(&self, at: usize) -> Option<Cow<'_, [u8]>> {
+            let end = ((at / self.piece + 1) * self.piece).min(self.bytes.len());
+            if end > self.gone {
+                return None;
+            }
+            self.bytes.get(at..end).map(Cow::Borrowed)
+        }
+
+        fn at(&self, at: usize, len: usize) -> Option<Cow<'_, [u8]>> {
+            if at + len > self.gone {
+                return None;
+            }
+            self.joined.set(self.joined.get() + len);
+            self.bytes.get(at..at + len).map(Cow::Borrowed)
+        }
+    }
+
+    fn pieces(bytes: &[u8], piece: usize) -> Pieces<'_> {
+        Pieces {
+            bytes,
+            piece,
+            gone: usize::MAX,
+            joined: Cell::new(0),
+        }
+    }
+
+    /// A length-delimited field: its number, below 16, and its bytes.
+    fn field(number: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = alloc::vec![number << 3 | 2];
+        let mut len = body.len();
+        while len > 0x7f {
+            out.push(len as u8 | 0x80);
+            len >>= 7;
+        }
+        out.push(len as u8);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn payloads() -> Vec<Vec<u8>> {
+        let inner = [
+            field(1, "caf\u{e9} au lait".as_bytes()),
+            field(2, &[0xEE; 40]),
+        ]
+        .concat();
+        let part = [field(3, &inner), field(1, b"outer"), field(9, &[1; 30])].concat();
+        alloc::vec![
+            [
+                alloc::vec![0x08, 0x96, 0x01],
+                field(2, &part),
+                field(3, &[field(1, b"key"), field(2, &part)].concat()),
+                field(4, &[1, 0x96, 0x01, 3]),
+                field(5, &[1, 0, 7]),
+                alloc::vec![0x31, 1, 2, 3, 4, 5, 6, 7, 8],
+                // A known number as a run of bytes, which its type is never written as.
+                field(7, &[5; 25]),
+                alloc::vec![0x38, 9],
+            ]
+            .concat(),
+            // A string that is no UTF-8 at its second byte, and a packed run that ends inside an
+            // element.
+            field(2, &field(1, b"a\xFFb and more than a piece")),
+            field(4, &[1, 2, 0x80]),
+            // Tags and lengths no message has.
+            alloc::vec![0x00, 0x01],
+            alloc::vec![0x0B, 0x01],
+            alloc::vec![0x12, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0],
+            // Deeper than a reader walks.
+            (0..70).fold(Vec::new(), |inside, _| field(3, &inside)),
+            field(2, &(0..70).fold(Vec::new(), |inside, _| field(3, &inside))),
+        ]
+    }
+
+    #[test]
+    fn a_message_in_pieces_says_what_it_says_together() {
+        let schema = schema();
+        let root = schema.message("syn.run.Root").expect("the root");
+        for payload in payloads() {
+            for end in 0..=payload.len() {
+                let bytes = &payload[..end];
+                for limit in [0, 1, 4, 5, 13, 40, 1_000] {
+                    let together = schema
+                        .decode_within(root, bytes, Some(limit))
+                        .map_err(RunError::Wire);
+                    for piece in [1, 2, 3, 7, 19, 21, 64, 10_000] {
+                        assert_eq!(
+                            schema.decode_run(root, &pieces(bytes, piece), end, limit),
+                            together,
+                            "{bytes:02x?} within {limit}, {piece} together"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A value longer than a piece is stepped over, and one behind it is read.
+    #[test]
+    fn a_large_value_costs_what_is_kept_of_it() {
+        let schema = schema();
+        let root = schema.message("syn.run.Root").expect("the root");
+        let mut joined = Vec::new();
+        for length in [10_000, 1_000_000] {
+            let bytes = [
+                field(2, &field(2, &alloc::vec![7; length])),
+                alloc::vec![0x38, 9],
+            ]
+            .concat();
+            let run = pieces(&bytes, 1_000);
+            let fields = schema
+                .decode_run(root, &run, bytes.len(), 16)
+                .expect("reads");
+            assert_eq!(fields.last().map(|f| &f.value), Some(&Value::Unsigned(9)));
+            let Value::Message(part) = &fields[0].value else {
+                panic!("a message: {fields:?}");
+            };
+            assert_eq!(part[0].value, Value::Bytes(alloc::vec![7; 16]));
+            assert_eq!(part[0].whole_bytes, Some(length));
+            joined.push(run.joined.get());
+        }
+        assert_eq!(joined[0], joined[1]);
+        assert!(joined[0] < 100, "{joined:?}");
+    }
+
+    /// Bytes that are gone are said to be where the reader goes to them, and are no matter where it
+    /// steps over them.
+    #[test]
+    fn bytes_that_are_not_there_are_told_apart_from_a_bad_message() {
+        let schema = schema();
+        let root = schema.message("syn.run.Root").expect("the root");
+        let bytes = field(2, &field(2, &[7; 500]));
+        let run = Pieces {
+            gone: 100,
+            ..pieces(&bytes, 10)
+        };
+        let read = |limit| schema.decode_run(root, &run, bytes.len(), limit);
+        assert!(read(16).is_ok());
+        assert_eq!(read(400), Err(RunError::NotThere));
+        let run = Pieces { gone: 0, ..run };
+        assert_eq!(
+            schema.decode_run(root, &run, bytes.len(), 16),
+            Err(RunError::NotThere)
         );
     }
 }

@@ -3,7 +3,7 @@
 # Filed by the landing queue's test-sets action; a name leaves only by a row of
 # removed.toml.
 
-"C1b wz-runtime-core alloc :: wz-runtime-core|doc|crates/wz-runtime-core/src/error.rs - error::RuntimeError::panic_payload (line 167)" = ""
+"C1b wz-runtime-core alloc :: wz-runtime-core|doc|crates/wz-runtime-core/src/error.rs - error::RuntimeError::panic_payload (doctest 1)" = ""
 "C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::a_stall_is_named_and_carries_no_payload" = ""
 "C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::runtime_error_display_extracts_static_str_payload" = ""
 "C1b wz-runtime-core alloc :: wz-runtime-core|src/lib.rs|error::alloc_error_tests::runtime_error_display_extracts_string_payload" = ""

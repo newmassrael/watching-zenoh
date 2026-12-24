@@ -35,8 +35,8 @@ use super::*;
 pub(super) const ROUTER: &str = "a1b2c3d4e5f60718";
 /// The client's id.
 pub(super) const CLIENT: &str = "f1e2d3c4b5a69788";
-/// The bytes a router answers, its locators and the crate's version named, and the two values a
-/// feature of the build decides left as `<shm>` and `<queryable rows>` for `expected` to state.
+/// The bytes a router answers, its locators and the crate's version named, and each value a
+/// feature of the build decides left as a name of [`decided`] for `expected` to state.
 const EXPECTED: &str = include_str!("admin_bytes.expected");
 /// The queryables a router of every build holds here: its runtime's admin space and the client's.
 const QUERYABLES: usize = 2;
@@ -50,19 +50,59 @@ const OWN_ADMIN_QUERYABLES: usize = if cfg!(all(feature = "unstable", feature = 
     0
 };
 
-/// The bytes this build's router answers: `EXPECTED` with the shared memory of the client's
-/// session, which both ends negotiate where the build carries `shared-memory`, and the router's
-/// queryable rows stated.
+/// The legs a build with `plugins` answers of the plugins started on the node, as its surface lists
+/// them: each plugin's row, the path it was started from and what it says of itself.
+const PLUGIN_LEGS: &str = concat!(
+    r#"{"key":"@/a1b2c3d4e5f60718/router/plugins/*","#,
+    r#""encoding":"application/json","cardinality":"per-item"},"#,
+    r#"{"key":"@/a1b2c3d4e5f60718/router/status/plugins/*/__path__","#,
+    r#""encoding":"text/plain","cardinality":"per-item"},"#,
+    r#"{"key":"@/a1b2c3d4e5f60718/router/status/plugins/*/**","#,
+    r#""encoding":"application/json","cardinality":"per-item"},"#,
+);
+
+/// Each name `EXPECTED` holds in place of a value a feature of the build decides, with the value of
+/// this build: the shared memory of the client's session, which both ends negotiate where the build
+/// carries `shared-memory`; the router's queryable rows; and what `plugins` decides, which is
+/// whether the root lists the plugins started (none is) or is silent of them and says so, whether
+/// the surface lists their legs, and whether a write of the configuration names a storage or a
+/// volume.
+fn decided() -> [(&'static str, String); 7] {
+    let with_plugins =
+        |on: &str, off: &str| String::from(if cfg!(feature = "plugins") { on } else { off });
+    [
+        ("<shm>", cfg!(feature = "shared-memory").to_string()),
+        (
+            "<queryable rows>",
+            (QUERYABLES + OWN_ADMIN_QUERYABLES).to_string(),
+        ),
+        ("<plugins>", with_plugins("{}", "null")),
+        ("<plugin legs>", with_plugins(PLUGIN_LEGS, "")),
+        ("<unspoken>", with_plugins("", r#""plugins""#)),
+        (
+            "<plugins null>",
+            with_plugins(
+                "",
+                r#"{"path":"plugins","null_is":"silence","reason":"feature_off"},"#,
+            ),
+        ),
+        (
+            "<storage actions>",
+            with_plugins(
+                r#""storage-add","storage-del","volume-add","volume-del","#,
+                "",
+            ),
+        ),
+    ]
+}
+
+/// The bytes this build's router answers: `EXPECTED` with each value of [`decided`] stated.
 pub(super) fn expected() -> String {
-    let shm = if cfg!(feature = "shared-memory") {
-        "true"
-    } else {
-        "false"
-    };
-    EXPECTED.replace("<shm>", shm).replace(
-        "<queryable rows>",
-        &(QUERYABLES + OWN_ADMIN_QUERYABLES).to_string(),
-    )
+    decided()
+        .iter()
+        .fold(String::from(EXPECTED), |text, (name, value)| {
+            text.replace(name, value)
+        })
 }
 /// The legs of the client's three declarations in the router's space.
 pub(super) const DECLARED: [&str; 3] = [
@@ -323,17 +363,32 @@ fn a_client_that_asks_a_routers_configuration_is_told_no_credential_of_it() {
     assert!(!answer.contains(PASSWORD), "{answer}");
 }
 
-/// The reference this build reads leaves no value a feature decides unstated, and states the
-/// shared memory the build negotiates. Turned red by a placeholder `expected` does not fill, or
-/// one it fills against the build's features.
+/// The reference holds each value a feature decides under its name, once, and what this build reads
+/// of it leaves none unstated: it states the shared memory the build negotiates, and of the plugins
+/// either the empty list and their legs or the silence, never both. Turned red by a name
+/// `expected` does not fill, or one it fills against the build's features.
 #[test]
 fn the_reference_states_each_value_a_feature_of_the_build_decides() {
     let expected = expected();
-    assert!(!expected.contains("<shm>"), "the shared memory is stated");
-    assert!(
-        !expected.contains("<queryable rows>"),
-        "the queryable rows are stated"
-    );
+    for (name, _) in decided() {
+        assert_eq!(EXPECTED.matches(name).count(), 1, "the reference: {name}");
+        assert!(!expected.contains(name), "{name} is stated");
+    }
+    for (said_by_plugins, text) in [
+        (true, r#""plugins":{},"sessions""#),
+        (true, r#"/router/status/plugins/*/**""#),
+        (true, r#""unspoken":[],"#),
+        (true, r#""storage-add""#),
+        (false, r#""plugins":null,"sessions""#),
+        (false, r#""unspoken":["plugins"],"#),
+        (false, r#""reason":"feature_off""#),
+    ] {
+        assert_eq!(
+            expected.contains(text),
+            said_by_plugins == cfg!(feature = "plugins"),
+            "{text}"
+        );
+    }
     let shm = format!("\"shm\":{}", cfg!(feature = "shared-memory"));
     assert!(expected.contains(&shm), "{shm}");
     let rows = format!(

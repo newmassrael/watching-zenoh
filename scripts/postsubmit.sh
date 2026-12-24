@@ -67,6 +67,12 @@
 # the tip's line against the main tip measured before it; a session measures its own tip with
 # `python3 scripts/lib/measure_tier.py run --verdict`, which writes the same receipts.
 #
+# ## The forms of main
+#
+# Every clone then compiles some of main's forms (`scripts/lib/postsubmit_forms.py`): the red, the ones a
+# landing asked for and the longest unanswered. scripts/land.sh starts the same turn after a submission.
+# The sheriff's clone keeps a row of each red form.
+#
 # ## Where it runs
 #
 # In a worktree of its own, with a detached HEAD: it checks out the commit it judges, because a
@@ -354,15 +360,17 @@ keep_ceilings() {
     esac
 }
 
-# keep_rows: the rows of deploy/red-lanes.json the tip's record asks for and the ceilings
-# keep_ceilings lowers, written, committed on the tip in one commit and landed, in the sheriff's
-# clone; nothing in any other (`postsubmit.py rows`, `ceilings`).
+# keep_rows: the rows of deploy/red-lanes.json the tip's record and main's forms ask for and the
+# ceilings keep_ceilings lowers, written, committed on the tip in one commit and landed, in the
+# sheriff's clone; nothing in any other (`postsubmit.py rows`, `ceilings`, `postsubmit_forms.py --rows`).
 keep_rows() {
     local rows_rc=0 file="deploy/red-lanes.json" ledger_file="deploy/size_ledger.json"
     local kept=()
     python3 -I "$tool" rows --head "$tip" --write "$file" || rows_rc=$?
     case "$rows_rc" in
-    0 | 7) ;;
+    0) ;;
+    # Another clone than the sheriff's writes no row.
+    7) return 0 ;;
     10)
         kept+=("$file")
         ;;
@@ -370,6 +378,17 @@ keep_rows() {
         echo "postsubmit: the red rows could not be read or written (exit $rows_rc)" >&2
         git checkout -q -- "$file"
         return 1
+        ;;
+    esac
+    local forms_rc=0
+    python3 -I scripts/lib/postsubmit_forms.py --rows "$file" || forms_rc=$?
+    case "$forms_rc" in
+    0) ;;
+    10)
+        [[ " ${kept[*]} " == *" $file "* ]] || kept+=("$file")
+        ;;
+    *)
+        echo "postsubmit: the rows of main's forms could not be read or written (exit $forms_rc)" >&2
         ;;
     esac
     if keep_ceilings; then
@@ -465,6 +484,7 @@ keep_judged() {
     [[ -z "$units_only" ]] || return 0
     keep_sizes || echo "postsubmit: the images of the landings up to ${tip:0:12} were not all read (above)" >&2
     keep_measures || echo "postsubmit: what the images of ${tip:0:12} measure was not all measured (above)" >&2
+    python3 -I scripts/lib/postsubmit_forms.py --ask || echo "postsubmit: main's forms got no answer (above)" >&2
     keep_rows || echo "postsubmit: the red rows of ${tip:0:12} did not land (above)" >&2
     keep_tests || echo "postsubmit: the test records of ${tip:0:12} did not land (above)" >&2
 }

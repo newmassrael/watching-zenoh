@@ -3539,11 +3539,11 @@ fn a_matching_listener_is_declared_by_where_it_listens() {
 
 /// A write filter declared to count no peer, an entity's that sends to its own session alone, is
 /// opened by nothing the peers declared and asks them nothing, on either plane, and its listener
-/// is told of none; the session's own entity opens it. In a build whose rows keep no column for it
-/// ([`WRITE_FILTERS_KEEP_PEERS`]) it counts the peers as every filter does. CONTROL: the filter
-/// beside it that counts the peers is opened by them. Turned red by a row that drops
-/// `count_peers` (`put_filter`), or an answer that reads the peers whatever the row says
-/// (`write_filter_row_open`).
+/// is told of none; the session's own entity opens it where the build delivers to the entities of
+/// its plane. In a build whose rows keep no column for it ([`WRITE_FILTERS_KEEP_PEERS`]) it counts
+/// the peers as every filter does. CONTROL: the filter beside it that counts the peers is opened by
+/// them. Turned red by a row that drops `count_peers` (`put_filter`), or an answer that reads the
+/// peers whatever the row says (`write_filter_row_open`).
 #[test]
 fn a_filter_that_counts_no_peer_is_opened_by_the_sessions_own_alone() {
     let planes = [
@@ -3610,9 +3610,14 @@ fn a_filter_that_counts_no_peer_is_opened_by_the_sessions_own_alone() {
                     .unwrap();
             }
         }
+        // The session's own entity counts where the build delivers to the entities of its plane.
+        let carried = match plane {
+            Plane::Subscribers => cfg!(feature = "carries-local-subscriber"),
+            Plane::Queryables { .. } => cfg!(feature = "carries-local-queryable"),
+        };
         assert_eq!(
             tables.write_filter_open(own, &peers),
-            Some(true),
+            Some(carried || !WRITE_FILTERS_KEEP_PEERS),
             "{plane:?}: the session's own entity opens it"
         );
     }

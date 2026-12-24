@@ -908,12 +908,27 @@ pub struct ValuesMemory {
     /// folds the messages that arrived into it and not every message again. It
     /// begins again at a front trim, as the fold does.
     nodes: crate::node::NodeMemory,
+    /// Where a payload that has to be read whole and came in pieces is put
+    /// together, between calls.
+    buffer: Vec<u8>,
 }
 
 impl ValuesMemory {
     /// A memory that has folded nothing.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Read the next call's payloads through `buffer`
+    /// ([`FormatMap::lend_buffer`]), for a caller that keeps one for more than
+    /// this door.
+    pub fn lend_buffer(&mut self, buffer: Vec<u8>) {
+        self.buffer = buffer;
+    }
+
+    /// The buffer back.
+    pub fn take_buffer(&mut self) -> Vec<u8> {
+        core::mem::take(&mut self.buffer)
     }
 
     /// The messages folded and the times the walk began again.
@@ -1107,7 +1122,10 @@ pub fn field_values_since(
         questions: &questions,
         lists: &lists,
     };
-    Ok(render(&reading, ids, &ask, &fold.held, &judged))
+    map.lend_buffer(core::mem::take(&mut memory.buffer));
+    let document = render(&reading, ids, &ask, &fold.held, &judged);
+    memory.buffer = map.take_buffer();
+    Ok(document)
 }
 
 /// The document: the held payloads in the window, read by `map`, in row order

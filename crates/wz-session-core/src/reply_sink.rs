@@ -469,15 +469,11 @@ impl ReplySink for NoReplies {
 ///   (`api/session.rs` `ConsolidationMode::None`; `query.c:179` fires whenever
 ///   the mode is not LATEST).
 /// - **Monotonic** — forward a reply only when it is at least as recent as the
-///   last one forwarded for its keyexpr; drop stale/out-of-order arrivals.
-///   **This is zenoh's semantic and it DIVERGES from pico**, which computes the
-///   same staleness check but then fires the callback regardless (`query.c:179`
-///   gates on `!= LATEST`, so `drop` suppresses only pico's cache, never its
-///   callback — pico's Monotonic is observably identical to None). wz honours
-///   the mode: a Monotonic that cannot suppress anything is a mode in name only.
-///   `wz-capi-pico` keeps the pico-faithful behaviour on the C ABI so a relinked
-///   pico app does not change behaviour; that mapping names the gap at its own
-///   seam.
+///   last one forwarded for its keyexpr, or carries no timestamp where the tie rule
+///   is `first` (`reply_hold::consolidate`); drop stale/out-of-order arrivals, as zenoh
+///   does (`zenoh/src/api/session.rs` @ `ConsolidationMode::Monotonic => {`), under
+///   every API wz has. zenoh-pico hands them on: the cell
+///   `Z_CONSOLIDATION_MODE_MONOTONIC 0 scene`.
 /// - **Latest** — forward NOTHING during the query; keep the most recent reply
 ///   per keyexpr and flush the whole cache on the terminal final. zenoh and pico
 ///   agree on the shape (`api/session.rs:3025-3029` flushes at `nb_final == 0`;
@@ -1155,10 +1151,9 @@ mod consolidating_sink_tests {
         );
     }
 
-    /// Monotonic = zenoh's semantic (R311y321 owner decision): forward as they
-    /// arrive, but SUPPRESS a stale one. NAMED DIVERGENCE from pico, whose
-    /// Monotonic fires every reply (`query.c:179`) and is thus identical to
-    /// None; `wz-capi-pico` keeps pico's behaviour on the C ABI.
+    /// Monotonic forwards a reply as it arrives and drops one older than the last of its key
+    /// (cell `Z_CONSOLIDATION_MODE_MONOTONIC 0 scene`). Turned red by a sink that forwards the
+    /// `ts=5` arrival, as it does under None.
     #[test]
     fn monotonic_forwards_immediately_and_suppresses_only_the_stale() {
         let mut rec = Recorder::default();
@@ -1431,8 +1426,8 @@ mod consolidating_sink_tests {
 
     /// The tie rule, which is where "no timestamps at all" lands: zenoh's `>=` keeps the LAST
     /// arrival, zenoh-pico's `<=`-drop keeps the FIRST, and the sink keeps the one its session's
-    /// `consolidation-tie` names, under `Latest` at the final and under `Monotonic` as it hands
-    /// replies on. Which values a session may select is the build's domain: a value outside it is
+    /// `consolidation-tie` names under `Latest` at the final; `Monotonic` hands both on, as neither
+    /// is late. Which values a session may select is the build's domain: a value outside it is
     /// refused and the session keeps the build's; the default build holds its own alone, and the
     /// leg that allows `last` runs both, where a session that selects `last` keeps the later.
     /// Turned red by a sink that reads the build's value in place of its session's.
@@ -1482,13 +1477,13 @@ mod consolidating_sink_tests {
                 sink.on_reply(&put("a/b", b"second", None).record());
                 sink.on_final(1);
             }
-            let mut handed = alloc::vec![("a/b".to_string(), b"first".to_vec())];
-            if !first {
-                handed.push(("a/b".to_string(), b"second".to_vec()));
-            }
             assert_eq!(
-                rec.delivered, handed,
-                "{value:?}: a monotonic get hands on the later of a tie only where it is kept"
+                rec.delivered,
+                alloc::vec![
+                    ("a/b".to_string(), b"first".to_vec()),
+                    ("a/b".to_string(), b"second".to_vec())
+                ],
+                "{value:?}: a monotonic get hands on both of two replies with no timestamp"
             );
         }
     }
