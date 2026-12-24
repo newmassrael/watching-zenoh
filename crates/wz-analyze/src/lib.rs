@@ -4861,6 +4861,8 @@ fn payload_block(
             type_hash,
             chosen_by,
             encoding_schema,
+            // The command line asks for whole values.
+            sized: _,
         } => {
             // R311y874 — the override is said on its OWN line, above the
             // fields. A reader whose rule was right and whose publisher is

@@ -1094,6 +1094,20 @@ pub const ONLY_CAPI: &[OneSided] = &[
     },
     OneSided {
         name: concat!(
+            "the typed values after a cursor asked for by questions that each name a key, ",
+            "with at most a given number of bytes of each",
+        ),
+        handle: "wz_dissect_live_field_values_asked",
+        reason: concat!(
+            "DELIBERATE, for the reasons the row above gives. A consumer that LINKS this ",
+            "library and draws one line of a value of two megabytes, or one path of each of ",
+            "several keys, asks for what it draws at every step. The command line narrows ",
+            "its one listing with a selector and prints a value once.",
+        ),
+        scope: &[],
+    },
+    OneSided {
+        name: concat!(
             "the rows AFTER a cursor without their field trees, as CBOR into a buffer the ",
             "caller owns",
         ),
@@ -1121,6 +1135,20 @@ pub const ONLY_CAPI: &[OneSided] = &[
             "from the step before, and most of them have not moved; the flag writes those as ",
             "their list id and their new rows. The command line prints a capture once and ",
             "holds no earlier head to leave one out against.",
+        ),
+        scope: &[],
+    },
+    OneSided {
+        name: concat!(
+            "the rows AFTER a cursor without their field trees, with at most a given number ",
+            "of bytes of each payload value",
+        ),
+        handle: "wz_dissect_live_row_facts_limited",
+        reason: concat!(
+            "DELIBERATE, for the reasons the rows above give. A list that shows one line of ",
+            "a payload does not need a value of two megabytes at every step, and the limit ",
+            "says of each value it cuts how long it is whole. The command line prints a ",
+            "capture once.",
         ),
         scope: &[],
     },

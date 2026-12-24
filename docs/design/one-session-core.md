@@ -1705,7 +1705,7 @@ the tokio read beside the walk goes:
   tests read, and `UnicastRx::dispatch_event`, which only they and `SessionDrive::read` called.
   The tests that read through them read through the drive loop, one turn a unit
   (`drive_session_until_terminal` with `max_iters`): `hand_responder` in the tokio test support
-  and `session_fsm_driver_loop.rs`'s `read_one_unit`. No closure is made a `RecordHand`: no
+  and the session core's `session_fsm_driver_loop.rs`. No closure is made a `RecordHand`: no
   caller hands one.
 - New test `a_links_opening_and_loss_reach_the_session_through_the_one_read` (`session_glue.rs`):
   `Ready` read by `read_event` is the machine's `LinkOpened` (CONTROL: the handshake's answers

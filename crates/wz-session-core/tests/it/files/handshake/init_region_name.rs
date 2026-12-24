@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-#![cfg(all(feature = "transport-unicast", feature = "codec-init-body"))]
 
 //! R2539 — the `0x8` REGION-NAME identity a wz node puts on the Init WIRE,
 //! and the peer's it reads back off one.
@@ -35,22 +34,20 @@
 
 use std::sync::Arc;
 
-use wz_codecs::wire_const::T_MID_CLOSE;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session_fsm_unicast::{
-    SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
-};
-use wz_runtime_tokio::session_glue::{
-    new_session_actions, new_session_engine, poll_and_dispatch_one, BoxedLinkDriver,
-};
-use wz_runtime_tokio::session_glue::{CloseReason, SessionInitParams};
-use wz_runtime_tokio::{LinkEvent, RxFrame};
-use wz_runtime_tokio_test_support::{
+use super::world::{
     close_the_peer_reads, fixture_params_of_each_establishment_failure,
-    fixture_session_init_params, LifecycleRecordingDriver, QueueDriver,
+    fixture_session_init_params, new_session_actions, new_session_engine, poll_and_dispatch_one,
+    LifecycleRecordingDriver, QueueDriver, SetClock,
 };
+use wz_codecs::wire_const::T_MID_CLOSE;
+use wz_session_core::close_reason::CloseReason;
 use wz_session_core::extregion::{peer_region, RegionName, MAX_REGION_NAME_LEN};
 use wz_session_core::inbound::{parse_inbound, InboundFrame};
+use wz_session_core::link::{BoxedLinkDriver, LinkEvent, RxFrame};
+use wz_session_core::session_fsm_unicast::{
+    SessionFsmUnicastEvent as E, SessionFsmUnicastState as S,
+};
+use wz_session_core::session_init_params::SessionInitParams;
 use wz_session_wire_fixtures::{
     craft_initsyn_wire, craft_initsyn_wire_with_region, craft_opensyn_wire,
 };
@@ -71,7 +68,7 @@ use wz_session_wire_fixtures::{
 /// and upstream surfaces it only at the end of the handshake. A read at the
 /// InitAck would now pin the old hold, which is the state this round
 /// removed.
-async fn acceptor_answers(
+fn acceptor_answers(
     mut params: SessionInitParams,
     local: Option<&str>,
     init_syn_wire: Vec<u8>,
@@ -80,13 +77,13 @@ async fn acceptor_answers(
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
     params.region = local.map(|local| RegionName::new(local).expect("a valid fixture name"));
     let actions =
-        new_session_actions(outbound, params, TokioTime::new()).expect("the heap has room");
+        new_session_actions(outbound, params, SetClock::new()).expect("the heap has room");
     let mut engine = new_session_engine(&actions);
     engine.initialize().unwrap_or_else(|never| match never {});
     engine.process_event(E::InboundStart);
 
     let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(init_syn_wire))]);
-    poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
+    poll_and_dispatch_one(&mut queue, &actions, &mut engine);
 
     // ⚠ Under `establishment-failure = close-with-reason` a REFUSED InitSyn is not a
     // silent one. The reject leaves through
@@ -121,7 +118,7 @@ async fn acceptor_answers(
         let mut queue = QueueDriver::with(vec![LinkEvent::Rx(RxFrame::new(craft_opensyn_wire(
             &cookie,
         )))]);
-        poll_and_dispatch_one(&mut queue, &actions, &mut engine).await;
+        poll_and_dispatch_one(&mut queue, &actions, &mut engine);
         assert_eq!(
             engine.get_current_state(),
             S::Established,
@@ -137,14 +134,13 @@ async fn acceptor_answers(
 /// `send_init_ack`
 /// (`io/zenoh-transport/src/unicast/establishment/ext/region_name.rs`
 /// @ `fn send_init_ack`).
-#[tokio::test]
-async fn a_node_with_a_region_announces_it_on_the_init_ack() {
+#[test]
+fn a_node_with_a_region_announces_it_on_the_init_ack() {
     let (announced, _peer, close) = acceptor_answers(
         fixture_session_init_params(),
         Some("north"),
         craft_initsyn_wire(),
-    )
-    .await;
+    );
     assert_eq!(
         announced.as_ref().map(RegionName::as_str),
         Some("north"),
@@ -156,10 +152,10 @@ async fn a_node_with_a_region_announces_it_on_the_init_ack() {
 /// THE ABSENCE, which is a separate claim: a node WITHOUT a region emits no
 /// entry at all. Upstream's `Option` is what says so — there is no empty
 /// region name, and `RegionName::validate` refuses one.
-#[tokio::test]
-async fn a_node_without_a_region_announces_nothing() {
+#[test]
+fn a_node_without_a_region_announces_nothing() {
     let (announced, _peer, close) =
-        acceptor_answers(fixture_session_init_params(), None, craft_initsyn_wire()).await;
+        acceptor_answers(fixture_session_init_params(), None, craft_initsyn_wire());
     assert_eq!(announced, None);
     assert_eq!(close, None, "announcing nothing is not a refusal");
 }
@@ -167,14 +163,13 @@ async fn a_node_without_a_region_announces_nothing() {
 /// THE READ: the peer's identity is taken off its InitSyn and surfaced.
 ///
 /// zenoh's `AcceptFsm::recv_init_syn` stores it as `other_region_name`.
-#[tokio::test]
-async fn the_peers_region_is_read_off_its_init_syn() {
+#[test]
+fn the_peers_region_is_read_off_its_init_syn() {
     let (_announced, peer, _close) = acceptor_answers(
         fixture_session_init_params(),
         None,
         craft_initsyn_wire_with_region(b"south-2"),
-    )
-    .await;
+    );
     assert_eq!(
         peer.as_ref().map(RegionName::as_str),
         Some("south-2"),
@@ -184,14 +179,13 @@ async fn the_peers_region_is_read_off_its_init_syn() {
 
 /// The two halves are INDEPENDENT: a node announces its OWN identity, it does
 /// not echo the peer's. This is the arm that would catch a reflection.
-#[tokio::test]
-async fn the_answer_is_this_nodes_identity_and_not_the_peers() {
+#[test]
+fn the_answer_is_this_nodes_identity_and_not_the_peers() {
     let (announced, peer, _close) = acceptor_answers(
         fixture_session_init_params(),
         Some("north"),
         craft_initsyn_wire_with_region(b"south-2"),
-    )
-    .await;
+    );
     assert_eq!(announced.as_ref().map(RegionName::as_str), Some("north"));
     assert_eq!(peer.as_ref().map(RegionName::as_str), Some("south-2"));
 }
@@ -200,11 +194,11 @@ async fn the_answer_is_this_nodes_identity_and_not_the_peers() {
 /// PRESENT and malformed fails the handshake. Upstream's receive arms are
 /// `ext.map(ext_to_name).transpose()?` on both roles, so an empty value
 /// propagates an error out of the FSM rather than reading as "no region".
-#[tokio::test]
-async fn an_empty_region_value_is_refused_rather_than_read_as_absent() {
+#[test]
+fn an_empty_region_value_is_refused_rather_than_read_as_absent() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (announced, peer, close) =
-            acceptor_answers(params, None, craft_initsyn_wire_with_region(b"")).await;
+            acceptor_answers(params, None, craft_initsyn_wire_with_region(b""));
         assert_eq!(
             peer, None,
             "a refused Init must not leave its value in the session",
@@ -225,12 +219,12 @@ async fn an_empty_region_value_is_refused_rather_than_read_as_absent() {
 /// The same refusal for a value over upstream's ceiling. Driven at
 /// `MAX + 1` and paired with the acceptance at `MAX` below, because a
 /// boundary graded from one side cannot tell "at the limit" from "over" it.
-#[tokio::test]
-async fn an_over_long_region_value_is_refused() {
+#[test]
+fn an_over_long_region_value_is_refused() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let over = vec![b'x'; MAX_REGION_NAME_LEN + 1];
         let (announced, peer, close) =
-            acceptor_answers(params, None, craft_initsyn_wire_with_region(&over)).await;
+            acceptor_answers(params, None, craft_initsyn_wire_with_region(&over));
         assert_eq!(peer, None);
         assert_eq!(announced, None);
         assert_eq!(
@@ -244,15 +238,14 @@ async fn an_over_long_region_value_is_refused() {
 /// The other side of that boundary: exactly `MAX_LEN` is ACCEPTED, because
 /// upstream's rule is `len() > MAX_LEN`. Without this arm the refusal above
 /// would also pass an implementation that refused every region name.
-#[tokio::test]
-async fn a_region_value_at_the_ceiling_is_accepted() {
+#[test]
+fn a_region_value_at_the_ceiling_is_accepted() {
     let at = vec![b'x'; MAX_REGION_NAME_LEN];
     let (_announced, peer, _close) = acceptor_answers(
         fixture_session_init_params(),
         None,
         craft_initsyn_wire_with_region(&at),
-    )
-    .await;
+    );
     assert_eq!(
         peer.as_ref().map(RegionName::as_str),
         Some(core::str::from_utf8(&at).expect("ascii")),
@@ -262,11 +255,11 @@ async fn a_region_value_at_the_ceiling_is_accepted() {
 
 /// A non-UTF-8 value is the third arm of upstream's `ext_to_name`, reached
 /// through `String::from_utf8`.
-#[tokio::test]
-async fn a_non_utf8_region_value_is_refused() {
+#[test]
+fn a_non_utf8_region_value_is_refused() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let (announced, peer, close) =
-            acceptor_answers(params, None, craft_initsyn_wire_with_region(&[0xff, 0xfe])).await;
+            acceptor_answers(params, None, craft_initsyn_wire_with_region(&[0xff, 0xfe]));
         assert_eq!(peer, None);
         assert_eq!(announced, None);
         assert_eq!(
@@ -280,14 +273,13 @@ async fn a_non_utf8_region_value_is_refused() {
 /// THE NARROWING CONTROL: an InitSyn carrying NO region ext is admitted and
 /// answered as usual. Without it every refusal above would also pass an
 /// acceptor that refused every InitSyn.
-#[tokio::test]
-async fn an_init_syn_with_no_region_ext_is_admitted_normally() {
+#[test]
+fn an_init_syn_with_no_region_ext_is_admitted_normally() {
     let (announced, peer, close) = acceptor_answers(
         fixture_session_init_params(),
         Some("north"),
         craft_initsyn_wire(),
-    )
-    .await;
+    );
     assert_eq!(peer, None, "the peer announced none");
     assert_eq!(close, None, "the narrowing control must NOT be refused");
     assert_eq!(

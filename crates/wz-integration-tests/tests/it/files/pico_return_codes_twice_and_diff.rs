@@ -354,6 +354,16 @@ fn assert_reference_reached(reference: &str, needles: &[&str]) {
     }
 }
 
+/// The lines of a driver's output that answer a write of an unnamed congestion control, and the
+/// output without them.
+fn apart_unnamed(out: &str) -> (Vec<String>, String) {
+    let (unnamed, rest): (Vec<_>, Vec<_>) = out
+        .lines()
+        .map(str::to_owned)
+        .partition(|line| line.contains("-unnamed-congestion "));
+    (unnamed, rest.join("\n"))
+}
+
 fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
     assert_eq!(
         wz, reference,
@@ -362,7 +372,10 @@ fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
 }
 
 /// A put, a delete, a publisher's declaration and its writes, a close and an undeclaration answer
-/// what zenoh-pico answers for an open session, a closed one and a loan of no session.
+/// what zenoh-pico answers for an open session, a closed one and a loan of no session. A put and a
+/// delete that state a congestion control its enum does not name are the exception, held on each
+/// arm to that library's own code: zenoh-pico sends each as DROP, and wz refuses it, `Z_EINVAL`,
+/// as every input it cannot use (`docs/capi-pico-differential.md`, 4.3).
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries and runs each against a wz-ap-demo \
@@ -395,6 +408,16 @@ fn a_closed_sessions_doors_answer_as_zenoh_pico_does() {
         &reference,
         &["open rc=0", "put-open rc=0", "close rc=0 closed=1", "DONE"],
     );
+    let (reference_unnamed, reference) = apart_unnamed(&reference);
+    let (wz_unnamed, wz) = apart_unnamed(&wz);
+    let each = |code: &str| -> Vec<String> {
+        (0..3)
+            .flat_map(|_| ["put", "delete"])
+            .map(|write| format!("{write}-unnamed-congestion rc={code}"))
+            .collect()
+    };
+    assert_eq!(reference_unnamed, each("0"), "CONTROL: zenoh-pico's");
+    assert_eq!(wz_unnamed, each("-75"), "wz's");
     assert_arms_agree(&wz, &reference, "a closed session's doors");
 }
 
