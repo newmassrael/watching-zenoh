@@ -52,6 +52,9 @@ owner = "ao-rx-look-1224"
 # third page by no chain; the Declare's alone is left, declare's lower end at 8,336 (144 B over, and
 # its callees). A handshake message's chain walked under read_control stood behind the placing, 16 B
 # over; the read writes into its caller's place since, read_control 720 to 624.
+# Images with that, against main 9abbb284680, the look's split among them: nostd -68, pdef +648,
+# api +568, RAM 0. The control read's own bodies are nostd -209, pdef +41 (admit_open_syn, 173, is
+# folded into its caller there). The row stands at -68, -312, -280 with the step before the split.
 # The row closes only when every chain is under.
 estimate = [-64, 64]
 deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire", "FaceRead::walk_beside's hand by value", "GroupPump::open_join's GroupRecords by value", "JoinFacts' MulticastParams made anew each join", "diag::__write's Record in each writer's frame", "Told's whole copy", "read_control's answer by value through the dispatch and the chain's judge"]
