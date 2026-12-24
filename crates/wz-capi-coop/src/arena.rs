@@ -498,6 +498,24 @@ impl<const ROWS: usize> ListedRows<ROWS> {
     }
 }
 
+/// Where a row of an arena lies, by who writes it first ([`ArenaPart::run`]): what an open writes
+/// whole lies in one piece at the arena's front, and what waits for its first user past it, so the
+/// pages of the second are none of a session's as its open returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ArenaRun {
+    /// The arena's head, which the open writes: the records, the small rows and the peers' directory.
+    Head,
+    /// The body's front, which the open writes too: rows as many as a limit counts, or at a place
+    /// the build fixes (`Session::ABI_PLACES_AT`), and so past the head.
+    Opened,
+    /// Rows for each face or link, of which an open writes the first one's front and leaves the rest
+    /// of that row and the rows after it to the face or the link that takes them
+    /// (`wz_session_core::peer_row::PeerRow::MADE_BYTES`).
+    Front,
+    /// Rows no open writes: their first user does.
+    Kept,
+}
+
 /// What a row of an arena holds: a byte for each row a plan lays out, so laying a plan out passes
 /// no text, and only what reports a row reads the names [`Self::part`] and [`Self::basis`] give,
 /// from the one table of them.
@@ -577,19 +595,38 @@ impl ArenaPart {
         text_of(self.names().1)
     }
 
-    /// Whether the part lies in the arena's body, past its head: what an open does not write, a
-    /// table's links and entries, the spans a row of them reaches past its entries' end, the rows
-    /// of the peers' pools and of the session's gossip and the program's queues, which lie at the
-    /// arena's end. The body starts with what the open does write of it, the ABI's places of the
-    /// session's own, the faces' claims, the links' admission rows and then the first face's row, so
-    /// those lie where the head ends. Every other part lies in the head,
-    /// which the open writes: the records, the small rows and the peers' directory.
-    pub(crate) const fn in_body(self) -> bool {
+    /// Where the part lies, by who writes it first: the one place that says it, for the plan that
+    /// lays a row out, the report and the tests. A new part answers it here, so no row lies among
+    /// those an open writes, or past them, for the order it happened to be laid out in.
+    pub(crate) const fn run(self) -> ArenaRun {
         match self {
-            Self::LinkReceiveBuffers
+            #[cfg(not(wz_on_use))]
+            Self::TableRecords | Self::AbiPlaceRecords | Self::EntropyCell | Self::ReadWaits => {
+                ArenaRun::Head
+            }
+            Self::EndpointTexts
+            | Self::GroupRows
+            | Self::PortRows
+            | Self::LinkRooms
+            | Self::PeerRowDirectory
+            | Self::RuntimeState
+            | Self::LinkAdmissionState => ArenaRun::Head,
+            #[cfg(all(feature = "app-transport", not(wz_on_use)))]
+            Self::LinksWake => ArenaRun::Head,
+            Self::LinkAdmissionRows | Self::FaceClaims => ArenaRun::Opened,
+            Self::AbiPlaces(per) => {
+                if per.with_the_open() {
+                    ArenaRun::Opened
+                } else {
+                    ArenaRun::Kept
+                }
+            }
+            Self::FaceRows
+            | Self::LinkReceiveBuffers
             | Self::LinkReceiveHeads
             | Self::LinkTransmitSlots
-            | Self::LinkGroupReceiveBuffers
+            | Self::LinkCells => ArenaRun::Front,
+            Self::LinkGroupReceiveBuffers
             | Self::LinkGroupTransmitSlots
             | Self::LinkPortDatagramSlots
             | Self::UdpPortPeers
@@ -601,22 +638,21 @@ impl ArenaPart {
             | Self::GossipNodes
             | Self::GossipFaces
             | Self::GossipOwed
-            | Self::LinkCells
-            | Self::AbiPlaces(_)
-            | Self::LinkAdmissionRows
-            | Self::FaceClaims
-            | Self::FaceRows
             | Self::PeerAliasPool
             | Self::PeerDeclarationPools
-            | Self::PeerInterestPool => true,
+            | Self::PeerInterestPool => ArenaRun::Kept,
             #[cfg(wz_links_lent)]
-            Self::LinkBufferRoom => true,
+            Self::LinkBufferRoom => ArenaRun::Kept,
             #[cfg(feature = "lookup-walk")]
-            Self::Lookup => true,
+            Self::Lookup => ArenaRun::Kept,
             #[cfg(all(feature = "app-transport", not(wz_on_use)))]
-            Self::ProgramLinkQueues => true,
-            _ => false,
+            Self::ProgramLinkQueues => ArenaRun::Kept,
         }
+    }
+
+    /// Whether the part lies in the arena's body, past its head ([`Self::run`]).
+    pub(crate) const fn in_body(self) -> bool {
+        !matches!(self.run(), ArenaRun::Head)
     }
 
     /// Whether the part is a table of cells' entries, which lie behind their links in the body
