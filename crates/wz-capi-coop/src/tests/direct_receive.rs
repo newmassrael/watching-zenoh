@@ -3168,6 +3168,117 @@ fn a_put_that_leaves_bytes_owed_ends_the_wait_beside_it() {
     });
 }
 
+/// What a peer sends while a send of the program is inside its write of the peer's link is handed
+/// on by the reads made meanwhile, at once each: the read leaves its own write to the send, which
+/// holds the face's place, and waits on the link's input. The write is the one a put makes, and
+/// the reads are made inside it, as another thread's are. CONTROL: a read found the send's hold,
+/// and a read made there with nothing to take waits out its bound, though the link has room: it
+/// does not turn on that room without end. Turned red by a wait that leaves out the input of a
+/// link whose reader waits for its place (`ReadFacts::waits_for_place` read as a wait for a
+/// buffer), which hands on the second message once a read's bound is spent. The dial role's face
+/// alone has no such read: its put writes under the session's lock, which the read waits for.
+#[cfg(all(
+    wz_place_waits,
+    not(wz_dial_alone),
+    wz_runtime_link_owes,
+    feature = "push"
+))]
+#[test]
+fn what_a_peer_sends_while_a_send_writes_its_link_is_read_at_once() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use wz_runtime_coop::time::ClockSource;
+
+    /// More reads than the world needs to carry one message across.
+    const READS: usize = 64;
+    /// The reads made with nothing to take.
+    const IDLE: usize = 4;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.tcp_stand_in(STAND_IN_AT, super::ROUTER_ZID, CatchAll::Held);
+        let engine = sim.open_ip(sim.config().dial(vec![format!("tcp/{STAND_IN_AT}")]));
+        let heard = Arc::new(AtomicUsize::new(0));
+        let hears = Arc::clone(&heard);
+        engine
+            .declare_entity_on_wire(
+                "demo/in",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Remote,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        hears.fetch_add(1, Ordering::SeqCst);
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        sim.rest(&engine);
+        sim.spend_idle_waits();
+        let taken = Rc::new(RefCell::new(Vec::new()));
+        let (held, idle_us) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(0)));
+        {
+            let (engine, clock) = (engine.clone(), sim.clock());
+            let (taken, held, idle_us) = (taken.clone(), held.clone(), idle_us.clone());
+            let mut router = Some(router);
+            sim.beside_stream_writes(move || {
+                let Some(router) = router.take() else {
+                    return;
+                };
+                let read = || {
+                    let _ = SessionDrive::read(&*engine, false);
+                };
+                for n in 1..=2 {
+                    router.send(Command::Push("demo/in", b"v"));
+                    super::sim::turn_beside();
+                    let sent_us = clock.now_us();
+                    let mut reads = 0;
+                    while heard.load(Ordering::SeqCst) < n && reads < READS {
+                        read();
+                        reads += 1;
+                    }
+                    taken
+                        .borrow_mut()
+                        .push((heard.load(Ordering::SeqCst), clock.now_us() - sent_us));
+                }
+                held.set(engine.dial_waits_for_place());
+                let quiet_us = clock.now_us();
+                for _ in 0..IDLE {
+                    read();
+                }
+                idle_us.set(clock.now_us() - quiet_us);
+            });
+        }
+        // Express, so the put is written by its own call.
+        engine
+            .publish_on_wire_all(
+                "demo/out",
+                &WireKey::literal(),
+                b"w",
+                &PublishOptions::put()
+                    .with_locality(Locality::Remote)
+                    .with_express(true),
+            )
+            .expect("the link takes the put");
+        sim.stop_beside_stream_writes();
+        assert!(
+            held.get(),
+            "CONTROL: seed {seed:#x}: a read found the send's hold"
+        );
+        assert_eq!(
+            *taken.borrow(),
+            [(1, 0), (2, 0)],
+            "seed {seed:#x}: what the session heard after each message, and how long after it \
+             left, in microseconds"
+        );
+        assert!(
+            idle_us.get() > 0,
+            "CONTROL: seed {seed:#x}: a read with nothing to take waits"
+        );
+    });
+}
+
 /// What a read waits for is never past the earliest due of the faces as their rows hold it: each
 /// due is an entry of the session's timers (`wz_session_core::session_timers::RowTimers`), written
 /// in its row by the holder of the face's slot, which a read's wait reads off the rows it walks,
