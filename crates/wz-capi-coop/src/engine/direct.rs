@@ -2365,6 +2365,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     fn declare(&mut self, mut held: LiveCore<'a, L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
         use super::registry::{TokenLent, TokenRoom};
         use wz_session_core::declare::remote::DeclKind;
+        #[cfg(any(feature = "liveliness-get", feature = "liveliness-to-self"))]
         let face = self.records.face;
         let mut room;
         let mut token = None;
