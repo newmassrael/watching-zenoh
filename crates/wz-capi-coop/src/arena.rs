@@ -4020,8 +4020,9 @@ fn handshake_of(config: &CoopConfig) -> usize {
 /// (`KEY_ARENA_BYTES`). The plan's walk judges the limit where it lays the plan out
 /// (`key_bytes_limit`), and the open takes them past its arena, no row of the plan
 /// (`registry::placed::AfterArena`); a report of a session whose tables take their memory on use
-/// reads the answer here (`crate::held_memory`), as the tests do.
-#[cfg(any(test, all(wz_on_use, feature = "memory-rows")))]
+/// reads the answer here (`crate::held_memory`), as the tests do, which a build without `std` has
+/// none of.
+#[cfg(any(all(test, feature = "std"), all(wz_on_use, feature = "memory-rows")))]
 pub(crate) const fn key_bytes(limits: &SessionLimits) -> Result<usize, ArenaRefused> {
     let (limit, value, ceiling) = key_bytes_limit(limits);
     lent_under(limit, value, ceiling)
