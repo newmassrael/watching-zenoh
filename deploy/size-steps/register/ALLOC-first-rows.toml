@@ -30,9 +30,11 @@ owner = "alloc-open-1223"
 # Private memory a session (unnamed pages and heap, five runs alike), KiB: bare 76 to 68, with one
 # subscriber 96 to 76, so a subscriber's share 20 to 8; the first session 136 to 128, 156 to 136.
 # The 36 KiB a dialler's open grows by after AO-link-page, in the design's table, is an estimate.
-# Images: not measured yet at this step's tip. The last read are of its earlier form:
-# images nostd, pdef, api, ship of a6e2a7ef28c against bd712704361, ALLOC-1 and AO-block-rows in it:
-# -7, -8,778, +105, +84, RAM 0 on each. The estimate is of what this step adds to that.
+# Images nostd, pdef, api, ship of bcce5a49ed3 against main 23e56125455, ALLOC-1 and AO-block-rows
+# in it: -48, -7,531, +760, +836, RAM 0 on each. In api the largest that grew are the session's
+# state +1,202, a second body of resolve_rows +578 and the peers' pools' laying +439. Of an earlier
+# form, a6e2a7ef28c against bd712704361: -7, -8,778, +105, +84. The estimate is of what this step
+# adds to that.
 estimate = [-200, 900]
 deletes = ["a lent table's column of marks apart from its rows", "a table's own page written by its first declaration"]
 after = ["ALLOC-1", "AO-block-rows"]
