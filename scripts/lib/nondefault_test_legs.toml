@@ -1123,17 +1123,6 @@
 "wz-capi-coop:_heap:::977d9828 publish-targets" = ""
 "wz-capi-coop:_heap:::977d9828 udp-listen" = ""
 
-# A peer's Interest met while a send holds the face's place, in the build of the dial role's face
-# alone: no leg else answers a link's Interest in it.
-"wz-capi-coop:a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of:1045350d" = "wz-capi-coop|hook|a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of|"
-"wz-capi-coop:a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of:1045350d -default" = ""
-"wz-capi-coop:a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of:1045350d interest-answer" = ""
-"wz-capi-coop:a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of:1045350d push" = ""
-"wz-capi-coop:a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of:1045350d query" = ""
-"wz-capi-coop:a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of:1045350d queryable" = ""
-"wz-capi-coop:a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of:1045350d std" = ""
-"wz-capi-coop:a_peers_interest_met_while_its_faces_send_place_is_held_is_answered_once_let_go_of:1045350d threads" = ""
-
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
 # open, and the space's key, graphs and session rows (`admin_space::tests`).
 "wz-capi-coop:admin_space:8f0f002b" = "wz-capi-coop|hook|admin_space|"
@@ -2744,6 +2733,17 @@
 # subscriber and the get. `query` is the get's.
 "wz-capi-coop:tests::in_place:::f39242fc" = "wz-capi-coop|hook|tests::in_place::|"
 "wz-capi-coop:tests::in_place:::f39242fc query" = ""
+
+# A peer's Interest met while a send holds the face's place, in the build of the dial role's face
+# alone: no leg else answers a link's Interest in it.
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d" = "wz-capi-coop|hook|tests::interest_past_a_held_place::|"
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d -default" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d interest-answer" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d push" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d query" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d queryable" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d std" = ""
+"wz-capi-coop:tests::interest_past_a_held_place:::1045350d threads" = ""
 
 # The closed key set a session asks its declarations of (`key-set-closed`,
 # `Session::hold_key_set`), whose module only that feature compiles (`tests::key_set::`).
