@@ -98,9 +98,14 @@ use wz_session_core::round::RowReleases;
 ))]
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::row_callback::{EntityCallback, Finish, Listener, RowCallback};
-// Asked by every put whether another thread may change what it is sent with
-// (`Session::rides_anew`), and by the forms whose legs wait on another thread's calls.
-#[cfg(feature = "push")]
+// Asked by every form but the send lock's and one thread's whether a put's leg's calls may run on
+// other threads, and by each but the last whether one may change what a put is sent with
+// (`Session::rides_anew`).
+#[cfg(all(
+    feature = "push",
+    not(wz_one_link),
+    any(test, feature = "filter-room", not(wz_send_lock))
+))]
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::SessionParts;
 use wz_session_core::session_tables::own_key::{
@@ -6597,7 +6602,7 @@ fn row_of<K>(id: impl Into<u64>) -> Option<Handle<K>> {
 /// A write filter's row, lent under one hold of its session to a change of what its entity sends
 /// with ([`Session::change_write_filter`]). Every read and write of it is made under that hold, so
 /// none of them takes the session again. A build that keeps nothing with the row changes no live
-/// entity's settings (`LIVE_SETTINGS`), and has none.
+/// entity's settings (`Session::rides_anew`), and has none.
 #[cfg(any(test, feature = "filter-room"))]
 pub struct HeldWriteFilter<
     'a,

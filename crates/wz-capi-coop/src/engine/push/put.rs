@@ -82,12 +82,6 @@ pub(in crate::engine) enum PutBy<'a> {
     Bare(&'a wz_session_core::session_tables::FilterFacts),
 }
 
-/// Whether the settings a bare put rides with may change while it is made: an ABI that changes them
-/// keeps what it changes with the entity's filter's row (`filter-room`,
-/// [`Session::change_write_filter`]). A put of any other build is judged once. This crate's tests
-/// change them in each of its forms.
-const LIVE_SETTINGS: bool = cfg!(any(test, feature = "filter-room"));
-
 impl PutBy<'_> {
     /// How the put rides, which decides whether it may be dropped on a link with no room
     /// (`Session::drops`): its reliability and its congestion control, judged before anything is
@@ -1341,10 +1335,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// now: another thread changed its entity's settings in between, so it would wait by the old
     /// ones and say the new. Its caller answers it not plain, and its door makes it again of the
     /// settings as they stand. A put that states how it rides never does.
+    ///
+    /// Asked, as [`Self::drops_as_kept`] judges again, in the builds whose ABI changes a live
+    /// entity's settings, which keep what it changes with the entity's filter's row
+    /// (`filter-room`, [`Session::change_write_filter`]), and in this crate's tests, which change
+    /// them in each of its forms. A put of any other build is judged once.
+    #[cfg(all(any(test, feature = "filter-room"), not(wz_one_link)))]
     #[inline(always)]
     fn rides_anew(&self, put: &PutOn<'_>, droppable: bool) -> bool {
-        LIVE_SETTINGS
-            && <CoopForm as ThreadForm>::OTHER_THREADS
+        <CoopForm as ThreadForm>::OTHER_THREADS
             && matches!(put.by, PutBy::Bare(_))
             && self.drops_put(&put.by) != droppable
     }
@@ -1355,7 +1354,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_face_places)]
     #[inline(always)]
     fn drops_as_kept(&self, put: &PutOn<'_>, droppable: bool) -> bool {
-        if LIVE_SETTINGS {
+        if cfg!(any(test, feature = "filter-room")) {
             self.drops_put(&put.by)
         } else {
             droppable
@@ -1908,9 +1907,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 return (self.closed_answer(put), Ok(0));
             };
             let (core, goes) = fresh.decide(|state| {
-                if self.rides_anew(put, droppable) {
-                    return PutGoes::Unsent(Answer::NotPlain);
-                }
                 Self::decide_put(
                     state,
                     put,
@@ -2175,6 +2171,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let first = asked.first();
         let (core, goes) = fresh.decide(|state| {
             // A leg after the first is of a put answered already, which no door makes again.
+            #[cfg(any(test, feature = "filter-room"))]
             if first && self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
             }
@@ -2499,6 +2496,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // take sends the put.
         let prepared = unsafe { self.prepared.read(filter) }?;
         // The levels stand while the put read does, forgotten under this lock before they change.
+        #[cfg(any(test, feature = "filter-room"))]
         if self.rides_anew(put, droppable) {
             return None;
         }
@@ -2716,6 +2714,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
         };
         let (core, goes) = fresh.decide(|state| {
+            #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
             }
@@ -2962,6 +2961,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return (None, Ok(0));
         };
         let (core, goes) = fresh.decide(|state| {
+            #[cfg(any(test, feature = "filter-room"))]
             if self.rides_anew(put, droppable) {
                 return PutGoes::Unsent(Answer::NotPlain);
             }
