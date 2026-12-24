@@ -256,11 +256,14 @@ impl<'a> ReplyParts<'a> {
     /// The Err that stands in the place of this reply where its own bytes cannot be written: of
     /// the same envelope (request, key, responder, QoS), its payload
     /// `Self::UNWRITABLE_PAYLOAD`, so the query's requester reads a failure rather than a reply
-    /// that never comes. `None` for an Err,
-    /// in whose place nothing stands, and in a build that writes no Err (`query-reply-err`).
-    pub fn err_in_place(self) -> Option<Self> {
+    /// that never comes. `None` where the session refuses such a reply to its replier instead
+    /// (`unwritable`, its `unwritable-reply`), for an Err, in whose place nothing stands, and in a
+    /// build that writes no Err (`query-reply-err`).
+    pub fn err_in_place(self, unwritable: crate::policy::UnwritableReply) -> Option<Self> {
         #[cfg(feature = "query-reply-err")]
-        if matches!(self.kind, PartsKind::Reply { .. }) {
+        if crate::policy_binding::in_build(unwritable) == crate::policy::UnwritableReply::AnswerErr
+            && matches!(self.kind, PartsKind::Reply { .. })
+        {
             return Some(Self {
                 kind: PartsKind::Err {
                     encoding: None,
@@ -270,7 +273,7 @@ impl<'a> ReplyParts<'a> {
             });
         }
         #[cfg(not(feature = "query-reply-err"))]
-        let _ = self;
+        let _ = (self, unwritable);
         None
     }
 
@@ -598,6 +601,7 @@ mod tests {
         let form = |qos| ErrForm {
             key: ReplyErrKey::QueryKey,
             qos,
+            ..ErrForm::default()
         };
         for qos in [ReplyErrQos::DataBlock, ReplyErrQos::Query] {
             let went = err.with_err_form(form(qos)).qos;

@@ -111,7 +111,7 @@ fn an_initiator_key_body() -> Vec<u8> {
 /// is not a key: the responder cannot read it, the dispatch names the decode
 /// failure, the acceptor does not answer, it records GENERIC, and the Close it
 /// sends, under an `establishment-failure` that sends one, says so.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_unreadable_multilink_key_closes_generic_on_the_wire() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let answer =
@@ -148,7 +148,7 @@ async fn an_unreadable_multilink_key_closes_generic_on_the_wire() {
 /// answered with an InitAck and closes nothing. Without it the refusal above
 /// would also pass an acceptor that refused every InitSyn carrying the
 /// extension.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_readable_multilink_key_is_answered() {
     let answer = multilink_acceptor_answers(
         fixture_session_init_params(),

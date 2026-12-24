@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -26,7 +26,7 @@ use zenoh::query::{Query, Queryable, Reply};
 use zenoh::sample::{Locality, SampleKind};
 use zenoh::{Session, Wait};
 
-use wz_host_sync::ThreadRole;
+use wz_host_sync::{Condvar, Mutex, ThreadRole};
 use wz_node_time::timestamp_source::wall_clock_ntp64;
 use wz_session_core::query_mode::ConsolidationMode;
 use wz_storage::replica_exchange::{
@@ -223,7 +223,7 @@ impl<T> Default for Pending<T> {
 impl<T> Pending<T> {
     /// Queue `item` for `peer`, in place of what waited for it.
     fn push(&self, peer: &str, item: T) {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.queue.lock();
         if queue.stopped {
             return;
         }
@@ -233,7 +233,7 @@ impl<T> Pending<T> {
 
     /// The next peer and its item, waiting for one; `None` once stopped.
     fn next(&self) -> Option<(String, T)> {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.queue.lock();
         loop {
             if queue.stopped {
                 return None;
@@ -241,25 +241,19 @@ impl<T> Pending<T> {
             if let Some(next) = queue.by_peer.pop_first() {
                 return Some(next);
             }
-            queue = self
-                .ready
-                .wait(queue)
-                .unwrap_or_else(PoisonError::into_inner);
+            queue = self.ready.wait(queue);
         }
     }
 
     fn stop(&self) {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.queue.lock();
         queue.stopped = true;
         queue.by_peer.clear();
         self.ready.notify_all();
     }
 
     fn stopped(&self) -> bool {
-        self.queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .stopped
+        self.queue.lock().stopped
     }
 }
 

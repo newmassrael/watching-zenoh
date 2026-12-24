@@ -697,7 +697,31 @@ is of 30 runs):
 The mapping lost 20 KiB in every role, the pools' five pages, and the same at a fault-around of
 4,096 B. The upper bounds of the ratios' intervals at `6a5fb28f9dd` and 65,536 B, 30 runs, are
 0.9363, 0.9708, 0.9553 and 0.9574, so the condition is met at that commit. It is read once more at
-the main that holds `AO-head` before this replacement is closed.
+a main that holds `AO-head` (`4b5e47a8740` is the first) before this replacement is closed.
+
+**What a further session of one process adds.** The condition above is of one session a process.
+`region_pages` (release, the twin's features and limits, one run) reads a second, dialling session
+at 19 pages, 76 KiB: 16 of its block (0-1, 8-13, 629-633, 642-643, 864) and 3 of its thread's
+stack, none of the process pools. zenoh-pico's round trip holds 28 KiB of heap and 8 of stack, 36
+(`docs/design/rss-parity.md` 1). No reading of several sessions of the two side by side exists, so
+the comparison is of two harnesses. The steps that take the difference, KiB, every figure below
+the first row an estimate:
+
+| cell | takes | owner |
+|------|------:|-------|
+| a further dialling session now (read) | 76 | |
+| the engine's fields the open leaves zero gathered at its end (pages 8-13, `AO-engine-tail`) | -12 to -16 | AO |
+| `AO-block-rows` (pages 629-631 and 864) | -8 | the open's lane |
+| `AO-link-page` (pages 642 and 643) | -4 | the open's lane |
+| `AO-rx-stack`, 3 pages to 2 | -4 | AO |
+| the written fields of the face's row gathered (`AO-face-front`) | -4 | the open's lane, built on its branch |
+| the state's written bytes and the engine's in one run (`AO-image-hot`, section 8.15) | -4 to -8 | AO |
+| left after them | 36 | |
+| zenoh-pico | 36 | |
+| candidate to go under it: the arena's rows an open writes ending the image's run, 5 pages to 4 (section 8.15) | -4 | AO, no step yet |
+
+A listener's private memory after its declarations is a cell of its own: d9 read 208 KiB at
+`a6e2a7ef28c`, where `8a91d32cad9` held 180. The rows a declaration writes make it, not the open.
 
 The rest of this section reasons from the first table's 4,096 B ratios, and holds as far as they
 do. By the estimate sub passes with `AO-pools` and `AO-head`, pong is under already, and pub and
@@ -833,3 +857,170 @@ other memory. d9's pages 11 to 36 lie among the head and the application rows. I
 and 645 to 646 were read before `AO-head`, which moves the arena's start, so they are placed in the
 arena only as an estimate. The table gives the parts and not the rows: which row wrote a page stays
 open.
+
+### 8.14 The receive thread's chains past two pages, read frame by frame (`AO-rx-stack`)
+
+The row was written from one chain, a link's placing, and asked 184 B of it beside the stack
+lane's parameters. Read again at `a8cac6893a1` (`region_pages`, release, the twin's features and
+limits, one run on one machine), the thread's third page is reached by six chains, not one. The
+figures are the return addresses the thread's stack held after the open and with ten faces up,
+each with the frame its function takes in the machine code; a depth is counted from the top of
+the stack's mapping, and 4,360 B of it lie above the thread's own entry (the C library's
+descriptor, the static thread-locals and its start). Two pages are 8,192 B.
+
+| chain, below the read's turn | frames, B | deepest | past two pages | owner |
+|---|---|---:|---:|---|
+| a link's placing | `place_link_session` 2,552 > `with_endpoint_config` 392 > its callees | 9,816 or less | 1,624 or less | `ST-8` |
+| a Declare taken | `walk_lent` 1,064 > `lend_view` 616 > `DirectSink::declare` 1,208 > `snapshot_get` 56 > 8 | 9,816 | 1,624 | the declaration receive lane |
+| a life's look | `look` 3,112 > `forget_told` 184 | 9,192 and its callee | 1,000 and its callee | `AO-rx-stack` |
+| the declaration watches told | `tell_decl_watches` 928 > the release of a lock | 8,200 and its callee | 8 and its callee | `AO-rx-stack` |
+| a send, its caller not read | `TxRoute::push` 144 > `send_batch` 96 > `offer_lent` 16 > `commit_record` 48 > `StreamFlow::hand_over` 128 > the socket's write 64 > the C library's | 8,760 and its callee | 568 and its callee | `AO-rx-stack` |
+| a control record that is no declaration | `read_control_in_place` 424 > `read_control` 712 | 8,344 and its callee | 152 and its callee | `AO-rx-stack` |
+
+The last column but one is each owner's target: that much off its chain, by deleting what puts
+a large value on the stack, not by a body moved out of line below it, which leaves the deepest
+path as it was. The row closes on the day all six are under.
+
+The send stood in the watches' row before: the words a stack keeps are of calls made at different
+times, and the frames above `TxRoute::push` were written over by the watches' and the control
+record's own. Who calls it is read by stopping the thread at its first write of the third page and
+walking its frames there, not by the words it leaves.
+
+Deleted since, each read in the listing by source line and none of them measured again yet:
+
+- The hand of a link's walk (`DirectSink`, 176 B) stood three times in `walk_read`'s frame: made,
+  handed back by `FaceRead::walk_beside` with what the walk came to, and unwrapped for its end. The
+  walk lets it go where it was made. 352 B off each chain a record is handed under (a Declare taken,
+  the watches told, a control record), with two copies of 168 B a walk.
+- The record the log facade reads (`diag::__write`, 96 B) was built in the frame of each function
+  that writes a diagnostic: `look`, `control_unit` and `read_control_in_place` here. One body
+  builds it now, off every path that writes none.
+- `look` made a group's join records of four 224 B constants, twice over, and the join's
+  parameters (`MulticastParams`) in its own frame, and copied both to the row. The row holds what
+  is written at its place; the parameters, one value for every join of a group, are written once.
+  The same constant stood in `place_link_session`'s frame, by the link's making of its records.
+- A watch's event was copied whole, key room and all, into a second `Told` of
+  `tell_decl_watches`' frame before it took the first's place. Its key's own bytes are copied.
+
+The page comes back only when all of them are under 8,192 B: a step on one of them takes no page, so
+the 4 KiB a session is the gain of all of them together. What the row names to delete, the stage
+handed back by value (136 B) and `WireBuilt` (224 B), lies in the first chain alone and does not
+bring that chain under either; `WireBuilt` with `WireMaking` and `PlacedWire` is also what the
+stack lane keeps for the rest of `ST-8e` (`open-in-place.md` 4.2). The largest slots of the first
+chain's frame are one of 784 B and four of 112 to 288 B, not yet named by the value each holds.
+
+### 8.15 The engine's fields the open writes, in two pages (`AO-engine-tail`)
+
+A design, of which nothing is built. The field sizes are those `print_the_parts_of_a_sessions_image`
+printed at `72ee3aa1be4`, with the twin's features and limits and the fields a test build alone has
+taken off. That build carries debug assertions: its fields sum to 26,832 B where the release engine
+is 26,536, and the 296 B between are not named. What the open writes was read off the code of each
+field's making; the pages and the bytes that are not zero were measured in the release build.
+
+**What a session's open writes of the engine.** It starts 3,432 B into page 8 of the block. A write
+of zeros over the zeros the block came with takes its page as any write does, and the bytes that are
+not zero do not show it, so the last column is of the code.
+
+| fields, in the order they lie | bytes | the open writes |
+|-------------------------------|------:|-----------------|
+| the state's clocks, its ledger, how it ended | 152 | all |
+| the config, the limits, the policy, the groups' redial | 1,344 | all |
+| the links, the endpoints, the entropy, the wakes, the lookup | 856 | all |
+| the periodic jobs (`tickers`) | 1,176 | a head of about 24; 16 rows, none of a job |
+| the rest of the state: the faces' table, the watchers, what it holds | 416 | all |
+| the read slots, the due, the reader's seat | 224 | all |
+| the plans (`plans`) | 6,512 | a head, and three fields of each of 4 slots 1,600 B apart |
+| the claims, the owners, the paths' tasks | 224 | all |
+| the answers owed (`answers_owed`) | 2,224 | a head, and the 8 heads of the replies held; not their bytes |
+| the requests kept, the node's clock, the read task, the deliveries | 472 | all |
+| the lists published (`published`) | 3,320 | **every byte, zeros** (`write_bytes`), then a head |
+| the planes' handles, the longest key | 64 | all |
+| the memory report's rows (`memory`) | 672 | all, a copy of the plan's list |
+| the filters' verdicts, then the lock, the flags and the zid | 704 | all |
+| the prepared puts (`prepared`) | 8,472 | the marks |
+
+So 1,293 B that are not zero take six pages: four tables of rows nobody has used yet stand among the
+fields, and three of them are written, with zeros or with an empty mark, where the block is zero.
+
+**The layout.** Each of the tables is parted into its head, which stays among the fields, and its
+rows, which the open does not write:
+
+1. The plans. `PlanRoom::take` clears a slot as an operation takes it, so the slots' making in
+   `init_at` is a second one. A slot is written by its taker alone (`MaybeUninit`), and the head
+   (the free slots, the waiters' lock and condition, two counts) stays.
+2. The lists published. All zero bytes are the empty lists, as the making's own comment says, so
+   `write_bytes` goes; the head (which list the readers are on, the gate, the counts) stays, each
+   list's length and count of readers with it.
+3. The answers owed. `count` says how many heads stand, so a head past it is never read and needs no
+   `None`; the heads lie by the replies' bytes, and the lock, the counts and the mark of the bytes
+   stay.
+4. The periodic jobs. They lie in the state, whose place is the engine's first, so their rows are not
+   moved to the engine's end: they are lent to the table from the rows past the arena, where the
+   application's lie, and the state's drop lets go of the jobs in them as now. The bytes are the same.
+   They are a span of their own, below the application's rows and no line of their description: on
+   the open's lane's branch those tables share one step, which a line more would widen, and their
+   end, where the keys start, is the page a first declaration writes. The span is counted where that
+   branch counts what lies past the arena (`past_arena`), has a row of its own in the report, and is
+   committed at the open where the memory commits in parts (`commit-rows`).
+5. The memory report. Its rows are the plan's list again, 672 B copied at every open for a report
+   most programs never ask. The report lays the plan again from the config's counts and the limits,
+   both held by the state, and the copy goes. Two things the plan alone does not say are counted
+   beside it: the keys' bytes, which that branch reads off the limit, and the queues a link over a
+   program's transport takes apart, with the table they leave shorter.
+
+The rows of 1 to 3 then end the engine, before the filters' verdicts, ways and prepared puts, which
+`f312be7f07c` (on the open's lane's branch) leaves as the block is taken. The first rows to be used
+stand together: the plans' slots from the last to the first, then the lists published, so the first
+declaration writes one run.
+
+**What it comes to.** The fields without the tables' rows are 5,756 B, less 1,152 of the jobs' rows
+and 672 of the report, and about 180 of heads stay from the three tables: about 4,110 B. From
+3,432 B into page 8 they end about 7,540 B in, inside page 9 with some 650 to spare. Without the
+report's rows gone they end past it, so all five are of one step. Estimates, not measured:
+
+| a session, its engine's pages | now | after | KiB |
+|-------------------------------|----:|------:|----:|
+| opened | 6 | 2 | -16 |
+| a declaration made: a plan's slot and the two lists | 6 | 3 to 4 | -8 to -12 |
+
+The row's own estimate is the open's, -12 to -16, as the release fields may fall otherwise. A read of
+a page never written maps the kernel's zero page and is in no resident figure. No table grows, no
+row is added and nothing is allocated, at the open or after it; an image in static storage holds the
+same bytes, but for what aligning a head apart from its rows takes, which each of the four images is
+to be read for.
+
+**What it deletes:** the four slots' making in `PlanRoom::init_at`; `write_bytes` in
+`PublishedRows::init_at`; the `None` heads of `OwedAnswers::init_at`; the jobs' rows inline in the
+state; `HeldMemory`'s rows and the copy in its `write_at`.
+
+**Its tests:** every table made over zeroed memory reads as empty, and one made over bytes that are
+not zero does too where its owner writes before it reads (the plans, the heads of the replies); a
+slot taken twice reads nothing of the first taker's; the image's layout holds the fields the open
+writes before the first table, and their end inside the engine's second page, in the build's own
+form; the report of a session states the rows it stated before; `region_pages` reads pages 8 and 9
+and not 10 to 13 at the open.
+
+**Two things to settle before it is built.** Laying the plan again for the report puts a plan in the
+asking thread's stack, whose bytes are not read here. And the file's order is the open's lane's:
+`AO-block-rows` and the first rows of the tables move the same fields, so the step starts once they
+have landed and lays its rows by that lane's one body, which that lane reads before it is submitted.
+
+**The 4 to 8 KiB no step took.** After every step above it, a further dialling session stands at 40
+KiB with the engine in two pages and at 44 with it in three. What is left of it over zenoh-pico's 36
+is the seam between two parts of the image. The state's region (36,104 B) writes nothing past byte
+6,670 of the block (pages 0 and 1) and the engine starts at byte 36,200, so the two runs the open
+writes, about 6,670 and 4,110 B, take four or five pages where one run of 10,780 B takes three.
+The step that joins them is `AO-image-hot`: the rows both keep inline for later, the engine's tables
+above and the arrays of the region, laid past the arena with the application's rows, whose place
+there the open's lane built (`AfterArena`, on its branch), and the engine right after the region's
+written fields. It takes 4 KiB after an engine of two pages and 8 after one of three: 36 either way,
+even with zenoh-pico and with no page to spare. The arena's rows an open writes would then follow
+that run on its third page, which has about 1,500 B left, so `AO-block-rows` may take a page more;
+that is not counted. The same seam is the candidate to go under zenoh-pico and not only even with
+it: the run's three pages and the two `AO-block-rows` leaves come to four where the rows an open
+writes are at most 5,604 B (16,384 less 10,780). They are 3,232 B for a dialler in pdef's form; the
+twin's are not read yet, and decide it.
+
+Which arrays of the region stand past byte 6,670 is not read yet, and is the step's first task. The head's length sets where in a page the arena starts, and so which pages a
+face's row and its link's buffers cross, which `AO-link-page` settles: this step is built after that
+one, and the pages of both are read again then.

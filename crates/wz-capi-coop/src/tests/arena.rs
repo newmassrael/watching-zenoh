@@ -235,7 +235,9 @@ pub(super) fn plan_into<
     let holds = crate::Session::<L, C>::open_holds();
     #[cfg(feature = "lookup-walk")]
     let holds = crate::engine::OpenHolds {
-        lookup: config.look_ask().map(|ask| ask.port.layout()),
+        lookup: config
+            .look_ask()
+            .map(|ask| crate::look_up::lookup_place(ask.port)),
         ..holds
     };
     crate::engine::lay_out_open(plan, &holds, config.shape(), &config.limits)
@@ -1114,7 +1116,8 @@ const PORT_PARTS: [&str; 3] = [
 /// much of that batch as one datagram holds, after the links' tables: the
 /// stack claims one of each when a group is joined. Turned red by a buffer for each group asked past
 /// the groups the plan counts (`GROUP_FACES`), one shorter than a burst of the largest group's
-/// batch, or a ring of another length (`arena::group_slot`).
+/// batch, a ring of another length (`arena::group_slot`), or, where the rings are the links'
+/// pipelines', frames whose length is read off the table of rings such a plan lays none of.
 #[cfg(all(feature = "group", not(wz_on_use)))]
 #[test]
 fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
@@ -1152,7 +1155,11 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let groups = plan.transport().groups_from(&laid);
     let (read, sent) = groups.expect("the tables of the groups");
     assert_eq!((read.capacity(), read.size()), (asked, bytes));
+    #[cfg(not(wz_link_pipeline))]
     assert_eq!((sent.capacity(), sent.size()), (rings, ring));
+    // With no table of rings the length of their frames is stated beside the buffers.
+    #[cfg(wz_link_pipeline)]
+    assert_eq!(sent, crate::arena::GROUP_DATAGRAM);
 
     let none = client_config()
         .plan(&SessionLimits::defaults())
@@ -1212,9 +1219,9 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         rows,
         [
+            ("group rows", 1, 11_224),
             ("link group receive buffers", 1, 2_048),
             ("link group transmit slots", 1, 1_450),
-            ("group rows", 1, 11_224),
         ],
         "the rows that hold the group"
     );
@@ -1239,7 +1246,8 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
             ("join", 8),
             ("session place", 136),
             ("join row", 1_016),
-            ("join facts", 936),
+            ("join parameters", 872),
+            ("join facts", 64),
             ("row cells", 80),
             ("member table", 9_600),
             ("member buffers", 48),

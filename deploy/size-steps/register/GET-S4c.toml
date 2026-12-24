@@ -11,12 +11,20 @@ after = ["GET-S4"]
 # Step S4c of GET: the payback of S4a's image. faces_reached grew by 751 (pdef), 727 (api) and 723
 # (ship) bytes, and it was one body already: it held three walks of the placed faces, the refill of
 # the kept set and the judging walk compiled once for each answer of its every-face test. One walk
-# is left, which fills the set and judges a reach that states one; a reach of every face reads the
-# kept set as before. A judged reach walks the placed faces, as it did before S4a, and not the kept
-# set. Its Ir is not told apart: S4a, S4b, S2 and S4c together take the asking side from 11,297.9 to
-# 11,106.9 (101af0bce23 against f296cfbac0f; get.md 10.8). Its images are not measured yet.
+# is left. Every reach reads the kept set; a reach that states a set, a filter, a node or a gate
+# judges the faces of it by that walk, which runs over the placed faces where the set is stale.
+# Its first form gave the kept set up for such a reach, and a get on a set of links paid 88 Ir for it
+# (faces_reached 158.0 to 246.0); the kept set came back in a commit of its own after it landed.
+# The first form's images against its merge base 8a91d32cad9: nostd -16, pdef -688, api -608, ship
+# -608, RAM 0; faces_reached itself pdef -623, api -605, ship -611. Its Ir against main bd712704361:
+# a get asks 11,117.6 to 11,103.6 (get.md 10.9). The second form,
+# 8973c7d13ee against main 4b5e47a8740: nostd +16, pdef +432, api +352, ship +320 B of flash, RAM 0, all
+# of it faces_reached; with the first form's the step stands at 0, -256, -256 and -288. Its Ir, asking
+# and answering: a get 11,124 to 11,128 and unchanged, one with extensions 13,283 to 13,291 and +4, one
+# with extensions on a set of links 13,789 to 13,741 and +4. Of the about 88 a set of links was to get
+# back it got 48. Whether the 352 B can be fewer is read at the next step of DEC.
 deletes = [
   "FacesUp::at and the walk that refilled the kept set in it",
-  "FaceWires::faces_up and FaceWires::reaches_face",
+  "FaceWires::faces_up",
   "the second compiled copy of faces_reached's judging walk",
 ]

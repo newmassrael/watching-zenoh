@@ -2771,7 +2771,8 @@ mod asked {
     use super::super::sim::{SetClock, Sim};
     use super::{
         each_seed, eventually, member_config, members_know_each_other, open_member,
-        two_world_members, until_members_know_each_other, Engine, Network, Turns, GROUP,
+        open_member_under, two_world_members, until_members_know_each_other, Engine, Network,
+        Turns, GROUP,
     };
     use crate::tests::AppLinks;
     use crate::{EngineHold, Session};
@@ -2953,22 +2954,40 @@ mod asked {
         SessionDrive::close(&*first);
     }
 
-    /// A member's reply whose schema is past the protocol's `u8` length reaches the get asked of the
-    /// group as the Err in its place, the member's Final after it, so the get ends inside its
-    /// timeout. The CONTROL is the same reply with a schema of that length, which comes whole.
-    /// Turned red by a reply the group's writer refused that is dropped with nothing in its place
-    /// (`GroupTx::reply`).
+    /// A member's reply whose schema is past the protocol's `u8` length is answered as the member's
+    /// `unwritable-reply` says, and the get asked of the group ends inside its timeout with the
+    /// member's Final. Under `answer-err` the reply is answered `Ok` and the get hears the Err in
+    /// its place; under `refuse` it is refused to its callback and the get hears nothing in its
+    /// place. The CONTROL is the same reply with a schema of that length, which comes whole.
+    /// Turned red by a reply the group's writer refused that is answered otherwise than the policy
+    /// says (`GroupTx::reply`).
     #[test]
-    fn a_members_reply_past_a_fields_bound_reaches_the_get_as_its_err() {
-        use wz_session_core::query_sink::AnswerParts;
+    fn a_members_reply_past_a_fields_bound_is_answered_as_its_policy_says() {
+        use wz_session_core::policy::UnwritableReply;
+        for value in [UnwritableReply::Refuse, UnwritableReply::AnswerErr] {
+            a_members_unwritable_reply_is_answered(value);
+        }
+    }
+
+    /// [`a_members_reply_past_a_fields_bound_is_answered_as_its_policy_says`] under `value`.
+    fn a_members_unwritable_reply_is_answered(value: wz_session_core::policy::UnwritableReply) {
+        use wz_session_core::policy::UnwritableReply;
+        use wz_session_core::query_sink::{AnswerParts, ReplyError};
         use wz_session_core::reply_stage::ReplyParts;
         let network = Arc::new(Network::default());
         let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
         SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-        let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
+        let config = member_config(2, GROUP);
+        let mut policy = crate::engine::resolve_policy(&config);
+        policy
+            .select_unwritable_reply(value)
+            .expect("policy-selection keeps every value in the test build's domain");
+        let second = open_member_under(&network, 2, config, policy).expect("the second joins");
+        let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
         for (keyexpr, schema) in [("demo/group/fits", 255), ("demo/group/past", 256)] {
             let schema = "s".repeat(schema);
+            let into = Arc::clone(&made);
             second
                 .declare_entity_on_wire(
                     keyexpr,
@@ -2979,13 +2998,13 @@ mod asked {
                         false,
                         false,
                         crate::tests::answering(&second, move |query, out| {
-                            out.send(AnswerParts::keyed_encoded_parts(
+                            let sent = out.send(AnswerParts::keyed_encoded_parts(
                                 query.keyexpr,
                                 b"answer",
                                 (5 << 1) | 1,
                                 Some(&schema),
-                            ))
-                            .expect("a reply on the query's own key");
+                            ));
+                            into.lock().unwrap().push(sent);
                         }),
                     ),
                 )
@@ -3007,11 +3026,25 @@ mod asked {
             [(ReplyKind::Put, b"answer".to_vec())],
             "CONTROL: a schema the wire carries"
         );
-        assert_eq!(
-            answer_to("demo/group/past"),
-            [(ReplyKind::Err, ReplyParts::UNWRITABLE_PAYLOAD.to_vec())],
-            "the Err in the reply's place"
-        );
+        let heard = answer_to("demo/group/past");
+        let made = made.lock().unwrap().clone();
+        assert_eq!(made.len(), 2, "one reply of each queryable");
+        assert_eq!(made[0], Ok(()), "CONTROL: a schema the wire carries");
+        if value == UnwritableReply::AnswerErr {
+            assert_eq!(made[1], Ok(()), "answered as sent");
+            assert_eq!(
+                heard,
+                [(ReplyKind::Err, ReplyParts::UNWRITABLE_PAYLOAD.to_vec())],
+                "the Err in the reply's place"
+            );
+        } else {
+            assert_eq!(
+                made[1],
+                Err(ReplyError::Unwritable),
+                "refused to its callback"
+            );
+            assert!(heard.is_empty(), "nothing in its place: {heard:?}");
+        }
         SessionDrive::close(&*second);
         SessionDrive::close(&*first);
     }
@@ -3452,8 +3485,10 @@ mod asked {
 
             let token = CancellationToken::new().expect("a token place is free");
             let cancels = token.clone();
-            *first.takes.mid_issue.lock().unwrap() =
-                Some(Box::new(move || cancels.cancel_without_waiting()));
+            first
+                .takes
+                .mid_issue
+                .set(Box::new(move || cancels.cancel_without_waiting()));
             let (issued, seen) = ask_under(
                 &first,
                 "demo/group/cancelled",
@@ -3549,7 +3584,7 @@ mod asked {
 
             let handed = Arc::new(AtomicUsize::new(0));
             let counts = Arc::clone(&handed);
-            *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+            first.takes.mid_issue.set(Box::new(move || {
                 counts.fetch_add(1, SeqCst);
             }));
             first.takes.hands_out_mid_issue.store(true, SeqCst);
@@ -3604,7 +3639,7 @@ mod asked {
 
         let left = Arc::new(AtomicBool::new(false));
         let (asker, tells) = (first.clone(), Arc::clone(&left));
-        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+        first.takes.mid_issue.set(Box::new(move || {
             SessionDrive::close(&*third);
             eventually("the asker to lose the third", || {
                 asker.group_member_zids() == [vec![2u8; 4]]
@@ -3715,7 +3750,7 @@ mod asked {
             Arc::clone(&joined),
         );
         let (hook_clock, entropy) = (sim.clock(), sim.entropy());
-        *first.takes.mid_issue.lock().unwrap() = Some(Box::new(move || {
+        first.takes.mid_issue.set(Box::new(move || {
             let third =
                 open_in_world(&stack, 3, hook_clock.clone(), entropy).expect("the third joins");
             third
@@ -6533,7 +6568,7 @@ mod woken {
         let (member, stack, _transport) = open_alone(host::Clock, 5_000);
         let base = stack.sent.lock().unwrap().len();
         let takes = member.takes.core.load(SeqCst);
-        member.takes.live_sites.lock().unwrap().clear();
+        member.takes.live_sites.lock().clear();
         member.takes.track_sites.store(true, SeqCst);
         assert!(
             wz_capi_port::SessionApi::has_transport(&*member),
@@ -6558,7 +6593,7 @@ mod woken {
         );
         let doors = if cfg!(wz_one_lock) { 4 } else { 0 };
         member.takes.track_sites.store(false, SeqCst);
-        let sites = std::mem::take(&mut *member.takes.live_sites.lock().unwrap());
+        let sites = std::mem::take(&mut *member.takes.live_sites.lock());
         assert_eq!(
             member.takes.core.load(SeqCst) - takes,
             1 + doors,

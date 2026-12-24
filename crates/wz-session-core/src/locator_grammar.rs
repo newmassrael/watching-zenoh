@@ -133,6 +133,12 @@ pub fn endpoint_config(endpoint: &str) -> &str {
     split_once_byte(endpoint, LOCATOR_CONFIG_SEPARATOR).map_or("", |(_, config)| config)
 }
 
+/// The locator of an endpoint: its text before its first `?` or `#`, as zenoh-pico's link names
+/// the locator it opens ([`crate::endpoint::EndpointView::locator`]), read without the parts after it.
+pub fn endpoint_locator(endpoint: &str) -> &str {
+    split_tail(endpoint).0
+}
+
 /// `text` before its first `?` or `#`, the metadata a `?` before every `#` opens up to the first
 /// `#`, the config after the first `#`, and whether either separator was met: the one cut of an
 /// endpoint's tail, for an endpoint's text ([`crate::endpoint::read_endpoint`]) and a locator's
@@ -660,16 +666,25 @@ impl NumberKey {
     }
 
     /// `value`, written for this key: a value that is no `u32` decimal, or one outside
-    /// `least..=most`, is refused with the key and the value. Out of line: one body for every row.
-    #[inline(never)]
+    /// `least..=most`, is refused with the key and the value.
+    #[inline]
     pub fn value(self, value: &str) -> Result<u32, BadStreamBuffer<'_>> {
-        match read_u32(value) {
-            Some(number) if self.least <= number && number <= self.most => Ok(number),
-            _ => Err(BadStreamBuffer {
-                key: self.key,
-                value,
-            }),
-        }
+        number_of(self.key, self.least, self.most, value)
+    }
+}
+
+/// [`NumberKey::value`] of the row's fields. Out of line: one body for every row, given each field
+/// apart, since a row handed whole is passed by the address of a constant that holds one.
+#[inline(never)]
+fn number_of<'a>(
+    key: &'static str,
+    least: u32,
+    most: u32,
+    value: &'a str,
+) -> Result<u32, BadStreamBuffer<'a>> {
+    match read_u32(value) {
+        Some(number) if least <= number && number <= most => Ok(number),
+        _ => Err(BadStreamBuffer { key, value }),
     }
 }
 
@@ -704,8 +719,8 @@ pub const BATCH_SIZE: NumberKey = NumberKey {
 pub struct WordKey {
     /// The key as written in the span.
     pub key: &'static str,
-    /// The words the key takes, each read as its place among them.
-    pub words: &'static [&'static str],
+    /// The words the key takes, each read as its place among them: one text, a space between two.
+    pub words: &'static str,
 }
 
 impl WordKey {
@@ -718,17 +733,24 @@ impl WordKey {
     }
 
     /// The place among [`Self::words`] of `value`, written for this key: a value that is none of
-    /// the words is refused with the key and the value. Out of line: one body for every row.
-    #[inline(never)]
+    /// the words is refused with the key and the value.
+    #[inline]
     pub fn word(self, value: &str) -> Result<usize, BadStreamBuffer<'_>> {
-        match self.words.iter().position(|word| *word == value) {
-            Some(at) => Ok(at),
-            None => Err(BadStreamBuffer {
-                key: self.key,
-                value,
-            }),
-        }
+        word_of(self.key, self.words, value)
     }
+}
+
+/// [`WordKey::word`] of the row's fields. Out of line and given each field apart, as
+/// [`number_of`] is.
+#[inline(never)]
+fn word_of<'a>(
+    key: &'static str,
+    words: &'static str,
+    value: &'a str,
+) -> Result<usize, BadStreamBuffer<'a>> {
+    split_byte(words, b' ')
+        .position(|word| word == value)
+        .ok_or(BadStreamBuffer { key, value })
 }
 
 /// The key of an endpoint's config that has its links write each message as a frame of its own,
@@ -738,7 +760,7 @@ pub const BATCHING_KEY: &str = "batching";
 /// [`BATCHING_KEY`]: `off` alone, the key absent being the session's batching.
 pub const BATCHING: WordKey = WordKey {
     key: BATCHING_KEY,
-    words: &["off"],
+    words: "off",
 };
 
 /// The key of an endpoint's config that states where a write filter sends a write on its links, in
@@ -749,7 +771,7 @@ pub const WRITE_FILTER_SCOPE_KEY: &str = "write_filter_scope";
 /// (`crate::policy::WriteFilterScope`).
 pub const WRITE_FILTER_SCOPE: WordKey = WordKey {
     key: WRITE_FILTER_SCOPE_KEY,
-    words: &["session", "link", "off"],
+    words: "session link off",
 };
 
 /// A key a link reads of its endpoint's `#config` span: a row of the one table of them, read by
@@ -1353,11 +1375,10 @@ impl crate::policy::EndpointPairRule {
 /// written, each at its row among the keys of the set ([`LinkKeys::rank`]); `N` is the count of
 /// the set. A reader that reads a key by rules of its own (a group's `join` list, its `bind`
 /// address) reads it from here. A reading of every key keeps the set of every key the build
-/// reads ([`LinkWords`]); a reader of a few keys keeps those alone ([`read_link_words`]), so its
+/// reads ([`LinkWords`]); a reader of a few keys keeps those alone ([`Self::read_in`]), so its
 /// frame holds room for those alone. The set is a constant of the type, so a key's row is one too
-/// where the key is: a read of a word is a load. Either is written by the one walk
-/// ([`walk_pairs`]) and its rows read by one body (`rows_of`), each given the set and the words
-/// as a run of any length.
+/// where the key is: a read of a word is a load. Either is written, and its rows read, by one body
+/// (`read_span`), given the set and the words as a run of any length.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PickedWords<'a, const KEYS: u64, const N: usize> {
     words: [Option<&'a str>; N],
@@ -1380,7 +1401,13 @@ impl<'a, const KEYS: u64, const N: usize> PickedWords<'a, KEYS, N> {
     /// No word yet of any key of the set.
     #[inline]
     pub const fn new() -> Self {
-        const { assert!(Self::KEPT.count() == N, "a row for each key kept") };
+        const {
+            assert!(Self::KEPT.count() == N, "a row for each key kept");
+            assert!(
+                KEYS & !LinkKeys::BUILT.bits() == 0,
+                "a walk counts the rows of the keys the build reads alone"
+            );
+        };
         Self { words: [None; N] }
     }
 
@@ -1394,12 +1421,18 @@ impl<'a, const KEYS: u64, const N: usize> PickedWords<'a, KEYS, N> {
         self.words.get(Self::KEPT.rank(key)).copied().flatten()
     }
 
-    /// The values of the keys kept that have a row ([`LinkConfigRead::row`]), and the first
-    /// value, in the table's order, that its row refuses ([`LinkConfigRead::bad`]), which states
-    /// nothing in the row.
-    #[inline]
-    pub fn rows(&self) -> (LinkConfigRow, Option<BadStreamBuffer<'a>>) {
-        rows_of(Self::KEPT, &self.words)
+    /// Take the word of each key of the set from `config`, as [`read_link_config`] takes it, into
+    /// these words, which hold none yet and stay where their reader keeps them. Hands back the
+    /// values of the keys that have a row ([`LinkConfigRead::row`]), and the first value, in the
+    /// table's order, that its row refuses ([`LinkConfigRead::bad`]), which states nothing in the
+    /// row.
+    pub fn read_in(
+        &mut self,
+        config: &'a str,
+        rule: PairRule,
+    ) -> (LinkConfigRow, Option<BadStreamBuffer<'a>>) {
+        let read = read_span(config, Self::KEPT, rule, self.at());
+        (read.row, read.bad)
     }
 
     /// Where a walk writes the words it takes of the kept keys.
@@ -1421,45 +1454,49 @@ const ROW_KEYS: [LinkKey; 4] = [
     LinkKey::Batching,
 ];
 
-/// [`PickedWords::rows`] of the words `words` of the keys `keys`, each at its row among them:
-/// one body for every set kept, which reads the keys that have a row alone.
-#[inline(never)]
-fn rows_of<'a>(
-    keys: LinkKeys,
-    words: &[Option<&'a str>],
-) -> (LinkConfigRow, Option<BadStreamBuffer<'a>>) {
-    let mut row = LinkConfigRow::default();
-    let mut bad = None;
-    for key in ROW_KEYS {
-        let word = if keys.has(key) {
-            words.get(keys.rank(key)).copied().flatten()
-        } else {
-            None
-        };
-        if let Some(Err(refused)) = word.and_then(|value| key.read_into(&mut row, value)) {
-            bad.get_or_insert(refused);
-        }
-    }
-    (row, bad)
+/// Whether the build reads any key that has a row: one that reads none holds no reading of rows.
+const READS_ROWS: bool = LinkKeys::of(&ROW_KEYS).bits() & LinkKeys::BUILT.bits() != 0;
+
+/// What a reading of a span tells of it beside the words it took.
+struct SpanRead<'a> {
+    extent: ConfigExtent,
+    row: LinkConfigRow,
+    bad: Option<BadStreamBuffer<'a>>,
 }
 
-/// The one walk of [`read_link_config`] over `config`, keeping the words of the set `KEYS` alone,
-/// each at its row among them, where `N` is their count: for a reader of a few keys of an
-/// endpoint (a link's statement of it), whose frame then holds those and not the reading of
-/// every key.
-#[inline]
-pub fn read_link_words<const KEYS: u64, const N: usize>(
-    config: &str,
+/// The reading of `config` by `rule`, for every set of words kept: the walk takes the value of
+/// each key of `keys` into `words`, and the words of the keys that have a row are read into it.
+fn read_span<'a>(
+    config: &'a str,
+    keys: LinkKeys,
     rule: PairRule,
-) -> PickedWords<'_, KEYS, N> {
-    let mut picked = PickedWords::new();
-    walk_pairs(
+    words: WordsAt<'_, 'a>,
+) -> SpanRead<'a> {
+    let WordsAt { keys: kept, words } = words;
+    let extent = walk_pairs(
         config,
-        PickedWords::<KEYS, N>::KEPT,
+        keys,
         rule,
-        Some(picked.at()),
+        Some(WordsAt {
+            keys: kept,
+            words: &mut *words,
+        }),
     );
-    picked
+    let mut row = LinkConfigRow::default();
+    let mut bad = None;
+    if READS_ROWS {
+        for key in ROW_KEYS {
+            let word = if kept.has(key) {
+                words.get(kept.rank(key)).copied().flatten()
+            } else {
+                None
+            };
+            if let Some(Err(refused)) = word.and_then(|value| key.read_into(&mut row, value)) {
+                bad.get_or_insert(refused);
+            }
+        }
+    }
+    SpanRead { extent, row, bad }
 }
 
 /// Where a walk writes the words it takes ([`walk_pairs`]): each kept key's at its row among
@@ -1519,11 +1556,12 @@ pub fn read_link_config_in<'a, 'p>(
 ) -> &'p mut LinkConfigRead<'a> {
     // A reading of every key: the walk keeps the words of every key the build reads.
     let read = place.write(LinkConfigRead::default());
-    let extent = walk_pairs(config, keys, rule, Some(read.words.at()));
-    read.left = extent.left;
-    read.malformed = extent.malformed;
-    read.taken = extent.taken;
-    (read.row, read.bad) = read.words.rows();
+    let span = read_span(config, keys, rule, read.words.at());
+    read.left = span.extent.left;
+    read.malformed = span.extent.malformed;
+    read.taken = span.extent.taken;
+    read.row = span.row;
+    read.bad = span.bad;
     read
 }
 
@@ -1558,6 +1596,7 @@ fn walk_pairs<'a>(
     mut words: Option<WordsAt<'_, 'a>>,
 ) -> ConfigExtent {
     let mut extent = ConfigExtent::default();
+    let kept = words.as_ref().map_or(LinkKeys::NONE, |words| words.keys);
     let stops = rule.unknown == UnknownKey::Stop;
     let mut rest = config;
     while !rest.is_empty() {
@@ -1582,16 +1621,20 @@ fn walk_pairs<'a>(
             (value, rest) = split_once_byte(value, PAIR_SEPARATOR).unwrap_or((value, ""));
         }
         // Each name is cut out of the one text where the one before it ended, the table walked in
-        // its order.
+        // its order. The kept keys passed on the way are the row of the one found among them
+        // (`LinkKeys::rank`), counted here as a core without a bit count has a body for one.
         let mut from: usize = 0;
-        let Some(at) = LinkKey::TABLE
+        let mut passed: usize = 0;
+        let Some((found, _)) = LinkKey::TABLE
             .iter()
             .zip(&KEY_NAME_ENDS)
-            .position(|(row, end)| {
-                let end = usize::from(*end);
+            .find(|(row, end)| {
+                let end = usize::from(**end);
                 let name = KEY_NAME_BYTES.get(from..end);
                 from = end.wrapping_add(1);
-                keys.has(*row) && name == Some(key.as_bytes())
+                let found = keys.has(**row) && name == Some(key.as_bytes());
+                passed = passed.wrapping_add(usize::from(!found && kept.has(**row)));
+                found
             })
         else {
             extent.left = true;
@@ -1600,12 +1643,10 @@ fn walk_pairs<'a>(
             }
             continue;
         };
-        let slot = match (words.as_mut(), LinkKey::TABLE.get(at)) {
-            (Some(kept), Some(key)) if kept.keys.has(*key) => {
-                kept.words.get_mut(kept.keys.rank(*key))
-            }
-            _ => None,
-        };
+        let slot = words
+            .as_mut()
+            .filter(|_| kept.has(*found))
+            .and_then(|words| words.words.get_mut(passed));
         if let Some(word) = slot.filter(|word| word.is_none() || rule.repeated == RepeatedKey::Last)
         {
             *word = Some(value);
@@ -1801,7 +1842,12 @@ mod tests {
         ] {
             assert_eq!(WRITE_FILTER_SCOPE.read(config), Ok(Some(read)), "{config}");
         }
-        assert!(WRITE_FILTER_SCOPE.read("write_filter_scope=peer").is_err());
+        // The words are one text: neither two of them, nor the space between them, nor nothing is a
+        // word.
+        for value in ["peer", "session link", " ", "", "lin", "link "] {
+            let config = alloc::format!("write_filter_scope={value}");
+            assert!(WRITE_FILTER_SCOPE.read(&config).is_err(), "{config}");
+        }
     }
 
     /// A byte split gives the pieces `str::split` gives at the same ASCII byte, an empty piece for
@@ -2450,9 +2496,18 @@ mod tests {
         }
     }
 
-    /// The reader takes the path, the first `file_mask` of the config span (never of the
-    /// metadata) and the metadata apart. Turned red by a reader that reads the mask out of the
-    /// metadata, takes the last of two, or keeps a separator in the path.
+    /// A build reads the rows where it reads a key that has one, and no build compiles the reading
+    /// without one. Turned red by a set of the build that leaves out a key of its table, or a row's
+    /// key left out of `ROW_KEYS`'s.
+    #[test]
+    fn a_build_reads_rows_where_it_reads_a_key_of_one() {
+        let reads = super::ROW_KEYS.iter().any(|key| key.read_by_the_build());
+        assert_eq!(super::READS_ROWS, reads);
+        let read =
+            super::read_link_config("batch_size=512", super::BATCH_KEYS, super::PairRule::ZENOH);
+        assert_eq!(read.row.batch.is_some(), cfg!(feature = "link-settings"));
+    }
+
     /// A reading of a few keys keeps the word of each at its row among them, as a reading of every
     /// key takes it (the last of a key given twice where the rule takes the last), none of a key
     /// it was not asked for, and reads their row alike. Turned red by a word written at its key's
@@ -2461,13 +2516,14 @@ mod tests {
     #[cfg(feature = "link-times")]
     #[test]
     fn a_reading_of_a_few_keys_keeps_their_words_alone() {
-        use super::{read_link_config, read_link_words, LinkKey, PairRule, BATCH_KEYS, RETRY_KEYS};
+        use super::{read_link_config, LinkKey, PairRule, PickedWords, BATCH_KEYS, RETRY_KEYS};
         const KEYS: u64 = BATCH_KEYS.and(RETRY_KEYS).bits();
         let keys = BATCH_KEYS.and(RETRY_KEYS);
         let config =
             "batch_size=512;retry_period_max_ms=9;retry_period_init_ms=5;batching=off;batch_size=1024";
         for rule in [PairRule::PICO, PairRule::ZENOH] {
-            let picked = read_link_words::<KEYS, 5>(config, rule);
+            let mut picked = PickedWords::<KEYS, 5>::new();
+            let rows = picked.read_in(config, rule);
             let whole = read_link_config(config, keys, rule);
             for key in [
                 LinkKey::BatchSize,
@@ -2479,9 +2535,20 @@ mod tests {
                 assert_eq!(picked.get(key), whole.words.get(key), "{key:?}");
             }
             assert_eq!(picked.get(LinkKey::SoSndbuf), None, "a key not asked for");
-            assert_eq!(picked.rows(), (whole.row, whole.bad));
+            assert_eq!(rows, (whole.row, whole.bad));
         }
-        let picked = read_link_words::<KEYS, 5>(config, PairRule::PICO);
+        // A value a row refuses is told as it is of a reading of every key, and states nothing.
+        let refused = "batching=on;batch_size=0;retry_period_init_ms=5";
+        let rows = PickedWords::<KEYS, 5>::new().read_in(refused, PairRule::ZENOH);
+        let whole = read_link_config(refused, keys, PairRule::ZENOH);
+        assert_eq!(rows, (whole.row, whole.bad));
+        assert_eq!(
+            rows.1.map(|bad| (bad.key, bad.value)),
+            Some((super::BATCH_SIZE_KEY, "0")),
+            "the first refused in the table's order, not the span's"
+        );
+        let mut picked = PickedWords::<KEYS, 5>::new();
+        picked.read_in(config, PairRule::PICO);
         assert_eq!(
             (
                 picked.get(LinkKey::BatchSize),
@@ -2492,6 +2559,9 @@ mod tests {
         );
     }
 
+    /// The reader takes the path, the first `file_mask` of the config span (never of the
+    /// metadata) and the metadata apart. Turned red by a reader that reads the mask out of the
+    /// metadata, takes the last of two, or keeps a separator in the path.
     #[test]
     fn the_unixpipe_reader_takes_the_path_mask_and_metadata_apart() {
         assert_eq!(

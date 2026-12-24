@@ -1,0 +1,19 @@
+title = "the names left as one text or a match, a key's row by its fields"
+design = "docs/size/steps/reloc-free.md"
+section = "3.4.2"
+status = "branch"
+branch = "rl5b-1223"
+change = "I2ff15ae0e615bbcc4fef5167f49088c738067ec6"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library of main 8a91d32cad: the runtime roles 120 B, three locator keys 72 B,
+# the path tasks' names 48 B, two lent texts 32 B of .data.rel.ro.
+estimate = [0, 272]
+deletes = [
+    "Role::ALL, the runtimes' names in a table",
+    "path_tasks' KINDS, the tasks' names in a table",
+    "NumberKey::value and WordKey::word taking the row by its address",
+    "WordKey::words, a table of texts",
+]
+after = ["RL-4", "RL-5"]

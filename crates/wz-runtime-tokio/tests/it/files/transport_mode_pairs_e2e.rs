@@ -107,7 +107,7 @@ fn publish_at_priority(
 /// the `ext_qos`-bearing Frame is INSIDE it — the upstream layering, where the
 /// per-priority queue and the batch compression sit at different levels
 /// (`common/pipeline.rs:719`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn compression_wraps_the_prioritized_frame_when_qos_is_also_negotiated() {
     let pair = establish_capability_pair(true, true, |a| {
         a.set_qos_offer(true);
@@ -164,7 +164,7 @@ async fn compression_wraps_the_prioritized_frame_when_qos_is_also_negotiated() {
 /// A2 — the option-atom TWIN: the SAME offers MINUS compression. The Frame and
 /// its `ext_qos` are unchanged and now lead the wire directly, so A1's header
 /// byte is attributable to compression rather than to qos having changed shape.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_prioritized_frame_leads_the_wire_when_compression_is_not_negotiated() {
     let pair = establish_capability_pair(true, true, |a| {
         a.set_qos_offer(true);
@@ -221,7 +221,7 @@ fn inner_z_flag(wire: &[u8]) -> u8 {
 /// (`unicast/lowlatency/tx.rs:30-51`), and wz's lean early-return in
 /// `dispatch_network_message` precedes the batching arm. Move that return below
 /// the batching arm and this leg reds.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_batching_window_accumulates_nothing_on_a_lean_session() {
     let pair = establish_capability_pair(true, true, |a| {
         a.set_lowlatency_offer(true);
@@ -276,7 +276,7 @@ async fn a_batching_window_accumulates_nothing_on_a_lean_session() {
 /// offer. Now the three Puts accumulate into ONE Frame that only the flush
 /// releases, which is what makes B1's three-datagram count attributable to
 /// lowlatency rather than to batching being broken outright.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_same_batching_window_accumulates_one_frame_without_lowlatency() {
     let pair = establish_capability_pair(true, true, |_a| {}).await;
 

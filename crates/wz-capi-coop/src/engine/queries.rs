@@ -430,6 +430,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 self.call_pinned(&mut calls, whole, walk, false);
                 // A callback may have closed the session, whose close then ends the get.
                 let _ = self.live_or_unreleased(end);
+                // What waits for this answer runs behind the end of the get, handed out here.
+                #[cfg(feature = "replay-cache")]
+                {
+                    self.end_gets(ended.take());
+                    self.run_answered(Some(wz_capi_port::QueryRow {
+                        generation: query::LOCAL_QUERY,
+                        rid,
+                    }));
+                }
             }
             _ => end(&mut held.0),
         }

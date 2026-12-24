@@ -219,38 +219,35 @@ impl<R, B> FaceRead<R, B> {
     /// `input` walked by the receive `rx` makes of the read's own, with the hand `hand` makes of
     /// what is owned beside the receive: an input of the face's as [`Self::walk`] walks it, or the
     /// face's own time served alone. A receive that judges its peer by what the face's row keeps
-    /// of it is made here of the read's receive and that, lent for the walk alone. `over` is
-    /// told the hand once the walk is over, for what its owner settles then, and the hand is let go
-    /// of here: it lies in one place from its making on, as every frame of the walk lies above it.
-    /// What the walk came to; `None`, with nothing walked and `over` not called, where no hand is
-    /// made.
+    /// of it is made here of the read's receive and that, lent for the walk alone. What the walk
+    /// came to, the hand let go of once it is over, after the receive; `None`, with nothing
+    /// walked, where `hand` makes none.
     pub fn walk_beside<'s, X: FaceRx, H: EventSink>(
         &'s mut self,
         input: ThroughInput,
         now_ms: u64,
         rx: impl FnOnce(&'s mut R) -> X,
         hand: impl FnOnce(&'s mut B) -> Option<H>,
-        over: impl FnOnce(&mut H),
     ) -> Option<Walked> {
         let Self {
             rx: own,
             beside,
             taken,
         } = self;
-        let mut made = hand(beside);
-        let hand = made.as_mut()?;
+        // Used and let go of where it is made: handed on by value, it lies once more in the frame
+        // every record of the walk is handed under.
+        let mut hand = hand(beside);
+        let hand = hand.as_mut()?;
         let mut rx = rx(own);
-        let walked = through_rx(&mut rx, taken, input, now_ms, hand);
-        over(hand);
-        Some(walked)
+        Some(through_rx(&mut rx, taken, input, now_ms, hand))
     }
 
     /// [`Self::walk_beside`] with the walk run by `through`, which is handed the hand made and the
     /// walk, to run with a hand of its own wrapped around that one: what an engine calls for a face
     /// whose records a router reads (the router's read of the face takes the session's hand and
     /// hands the walk its own). `None`, with nothing walked, where no hand is made or `through`
-    /// runs no walk; where it runs several, what the last came to, `over` told the hand once, after
-    /// the last.
+    /// runs no walk; where it runs several, what the last came to, the hand let go of as
+    /// [`Self::walk_beside`] lets go of it.
     pub fn walk_beside_through<'s, X: FaceRx, H: EventSink>(
         &'s mut self,
         input: ThroughInput,
@@ -258,24 +255,20 @@ impl<R, B> FaceRead<R, B> {
         rx: impl FnOnce(&'s mut R) -> X,
         hand: impl FnOnce(&'s mut B) -> Option<H>,
         through: impl FnOnce(&mut H, &mut dyn FnMut(&mut dyn EventSink)),
-        over: impl FnOnce(&mut H),
     ) -> Option<Walked> {
         let Self {
             rx: own,
             beside,
             taken,
         } = self;
-        let mut made = hand(beside);
-        let hand = made.as_mut()?;
+        let mut hand = hand(beside);
+        let hand = hand.as_mut()?;
         let mut rx = rx(own);
         let mut walked = None;
         through(hand, &mut |around| {
             let around = &mut Around(around);
             walked = Some(through_rx(&mut rx, &mut *taken, input, now_ms, around));
         });
-        if walked.is_some() {
-            over(hand);
-        }
         walked
     }
 }
@@ -1425,53 +1418,52 @@ mod tests {
         fn takes_units(&mut self, _begun: bool) {}
     }
 
-    /// The owner is told the hand the walk was made with once the walk is over, with what it was
-    /// handed, through another's hand as through none, and is told none where no walk was made.
-    /// Turned red by a walk that tells no hand, tells it before the walk (its count not 2), or
-    /// tells one where none was walked.
+    /// The hand a walk beside the receive made is let go of by the walk's return, with all it was
+    /// handed, through another's hand as through none. Turned red by a walk that keeps its hand
+    /// past its return or reads into another (the count told at its end not the units the link
+    /// held).
     #[test]
-    fn a_walk_beside_its_receive_tells_its_hand_when_it_is_over() {
-        let mut read = FaceRead::new(Rx::holding(2, true), Some(0_usize));
-        let mut told = None;
-        let walked = read.walk_beside(
-            ThroughInput::Walk(ReadInput::Resume),
-            0,
-            |rx| rx,
-            |count| count.as_mut().map(Tally),
-            |hand| told = Some(*hand.0),
+    fn a_walk_beside_its_receive_lets_its_hand_go_as_it_returns() {
+        /// A hand that tells what it was handed as it goes.
+        struct Ends<'a> {
+            count: usize,
+            told: &'a core::cell::Cell<Option<usize>>,
+        }
+
+        impl EventSink for Ends<'_> {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {
+                self.count += 1;
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.told.set(Some(self.count));
+            }
+        }
+
+        let told = core::cell::Cell::new(None);
+        let mut read = FaceRead::new(Rx::holding(2, true), ());
+        let resume = ThroughInput::Walk(ReadInput::Resume);
+        let hand = |_: &mut ()| {
+            Some(Ends {
+                count: 0,
+                told: &told,
+            })
+        };
+        assert_eq!(
+            read.walk_beside(resume, 0, |rx| rx, hand),
+            Some(Walked::Done)
         );
-        assert_eq!((walked, told), (Some(Walked::Done), Some(2)));
+        assert_eq!(told.take(), Some(2));
         read.rx_mut().held = 1;
-        let mut told = None;
-        let walked = read.walk_beside_through(
-            ThroughInput::Walk(ReadInput::Resume),
-            0,
-            |rx| rx,
-            |count| count.as_mut().map(Tally),
-            |hand, step| step(hand),
-            |hand| told = Some(*hand.0),
+        assert_eq!(
+            read.walk_beside_through(resume, 0, |rx| rx, hand, |hand, step| step(hand)),
+            Some(Walked::Done)
         );
-        assert_eq!((walked, told), (Some(Walked::Done), Some(3)));
-        let mut told = None;
-        let walked = read.walk_beside_through(
-            ThroughInput::Walk(ReadInput::Resume),
-            0,
-            |rx| rx,
-            |count| count.as_mut().map(Tally),
-            |_, _| {},
-            |hand| told = Some(*hand.0),
-        );
-        assert_eq!((walked, told), (None, None), "no walk run, none told");
-        *read.beside_mut() = None;
-        let mut told = None;
-        let walked = read.walk_beside(
-            ThroughInput::Walk(ReadInput::Resume),
-            0,
-            |rx| rx,
-            |count| count.as_mut().map(Tally),
-            |hand| told = Some(*hand.0),
-        );
-        assert_eq!((walked, told), (None, None), "no hand made, none told");
+        assert_eq!(told.take(), Some(1));
     }
 
     /// A read that owns its receive and makes each walk's hand of what it owns beside it walks
@@ -1485,8 +1477,7 @@ mod tests {
                 ThroughInput::Walk(ReadInput::Resume),
                 0,
                 |rx| rx,
-                |count| count.as_mut().map(Tally),
-                |_| (),
+                |count| count.as_mut().map(Tally)
             ),
             Some(Walked::Done)
         );
@@ -1499,8 +1490,7 @@ mod tests {
                 ThroughInput::Walk(ReadInput::Resume),
                 0,
                 |rx| rx,
-                |count| count.as_mut().map(Tally),
-                |_| (),
+                |count| count.as_mut().map(Tally)
             ),
             None,
             "no hand, no walk"
@@ -1514,8 +1504,7 @@ mod tests {
                 ThroughInput::Walk(ReadInput::Resume),
                 0,
                 |rx| rx,
-                |count| count.as_mut().map(Tally),
-                |_| (),
+                |count| count.as_mut().map(Tally)
             ),
             Some(Walked::Done)
         );
@@ -1573,8 +1562,7 @@ mod tests {
                 0,
                 |rx| rx,
                 |count| count.as_mut().map(Tally),
-                |_, _| {},
-                |_| ()
+                |_, _| {}
             ),
             None,
             "CONTROL: no walk run, none walked"

@@ -1778,9 +1778,8 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
 /// Every unit of the link is read on from, so the next one its link holds whole comes in the same
 /// take: one that called nothing of the program (the peer's declarations, its keep-alives) and one
 /// that handed something out (a sample, or the token a liveliness subscriber is told of) alike, with
-/// no clock read between. The CONTROL is that every declaration was read. Turned red by a sink that
-/// does not read on from a unit it called the program for (`DirectSink::reads_on`), or a receive
-/// that does not ask its link to (`LinkSession::take_input`).
+/// no clock read between. The CONTROL is that every declaration was read. Turned red by a receive that
+/// does not ask its link to read on from a unit (`LinkSession::take_input`).
 #[test]
 #[cfg(feature = "push")]
 fn every_unit_is_read_on_from_whatever_it_called() {
@@ -3240,6 +3239,63 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
     });
 }
 
+/// A peer's token alone is handed to its entry with room to be lent in, declared or undeclared, and
+/// reaches the liveliness subscriber; a subscriber's declaration and a key's are handed with none.
+/// The CONTROL is the count of the Declares handed. Turned red by a Declare of another kind given
+/// the room, or a token's record given none (`DirectSink::declare`), which tells no subscriber.
+#[cfg(all(feature = "liveliness", feature = "push"))]
+#[test]
+fn a_token_alone_is_handed_with_room_to_be_lent_in() {
+    use wz_capi_port::LivelinessSink;
+    use wz_session_core::declare::liveliness_sample::LivelinessSample;
+    use wz_session_core::driver_loop::RecordKind;
+
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let told = Arc::new(AtomicUsize::new(0));
+        let heard = told.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/t/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::liveliness_subscriber(
+                    false,
+                    LivelinessSink::shared(move |_: LivelinessSample<'_>| {
+                        heard.fetch_add(1, Ordering::Relaxed);
+                    }),
+                ),
+            )
+            .expect("the engine has liveliness in this build");
+        sim.reads_until(&engine, "the router to see the Interest", || {
+            router.seen(|s| s.interests >= 1)
+        });
+        sim.rest(&engine);
+        let declares =
+            || engine.takes.record_hands[RecordKind::Declare as usize].load(Ordering::SeqCst);
+        let rooms = || engine.takes.token_rooms.load(Ordering::SeqCst);
+        let (declares_before, rooms_before) = (declares(), rooms());
+        router.send(Command::DeclareSubscriber(1, "demo/s"));
+        router.send(Command::DeclareKeyexpr(8, "demo/k"));
+        sim.reads_until(&engine, "the subscriber and the key to be handed", || {
+            declares() - declares_before == 2
+        });
+        assert_eq!(rooms(), rooms_before, "neither names a token");
+        router.send(Command::DeclareToken(4, "demo/t/a"));
+        router.send(Command::UndeclareToken(4));
+        sim.reads_until(&engine, "the token's coming and going to be told", || {
+            told.load(Ordering::Relaxed) == 2
+        });
+        assert_eq!(
+            (declares() - declares_before, rooms() - rooms_before),
+            (4, 2),
+            "each of the token's two records has the room"
+        );
+    });
+}
+
 /// An Interest a link answers none of (a build without `interest-answer`, or the session's policy
 /// of that name off, the default) is dropped by the one dispatch with the session not taken, as a
 /// record no plane of the session reads is. The CONTROL is the count of the Interests handed.
@@ -3364,6 +3420,101 @@ fn a_requests_put_and_del_reach_the_subscriber_of_a_build_without_queryables() {
         assert!(
             router.seen(|s| s.answers.is_empty()),
             "no Final: a build that answers no query leaves the request id unanswered"
+        );
+    });
+}
+
+/// A put or a delete its link's codec cannot encode, stamped by an id that names no clock, is handed to none of
+/// the session's own subscribers and answered as an encoding that failed: zenoh-pico's write fails
+/// it in the encoding and delivers locally only after a send that succeeded
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (ret == _Z_RES_OK && _z_locality_allows_local(allowed_destination)) {`). The CONTROLs are a
+/// put under a named clock, which the router receives, and the unnamed put for the session alone,
+/// which no link encodes and its subscriber is handed. Turned red by a put handed to the session's
+/// own subscribers before its links took it (`Session::put_on_links`).
+#[cfg(all(feature = "push", feature = "local-subscriber"))]
+#[test]
+fn a_put_its_link_cannot_encode_reaches_no_subscriber_of_the_session() {
+    use wz_capi_port::FanoutError;
+    use wz_session_core::sample::TimestampHint;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let config = sim.config();
+        let policy = super::delivering_locally(&config);
+        let engine = sim.open_under(config, policy);
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        engine
+            .declare_entity_on_wire(
+                "demo/own",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(Locality::Any, {
+                    let heard = heard.clone();
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        heard.fetch_add(1, Ordering::SeqCst);
+                    })
+                }),
+            )
+            .expect("the session declares the subscriber");
+        let mut zid = [0_u8; 16];
+        zid[0] = 1;
+        let named = TimestampHint::new(7, &zid).expect("a sixteen-byte id");
+        let unnamed = TimestampHint::new(7, &[0_u8; 16]).expect("a sixteen-byte id");
+        let put = |stamp: &TimestampHint, to: Locality| {
+            engine.publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                b"v",
+                &PublishOptions::put()
+                    .with_timestamp(stamp.clone())
+                    .with_locality(to),
+            )
+        };
+        assert!(
+            put(&named, Locality::Remote).is_ok(),
+            "CONTROL: seed {seed:#x}: a put under a named clock"
+        );
+        sim.steps_until(&engine, 0, "the router to receive the named put", || {
+            router.seen(|s| s.samples.iter().any(|(key, _)| key == "demo/own"))
+        });
+        assert_eq!(
+            put(&unnamed, Locality::SessionLocal),
+            Ok(1),
+            "CONTROL: seed {seed:#x}: the unnamed put for the session alone"
+        );
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "CONTROL: handed to it");
+        assert_eq!(
+            put(&unnamed, Locality::Any),
+            Err(FanoutError::ExceedsCapacity),
+            "seed {seed:#x}: refused as an encoding that failed"
+        );
+        assert_eq!(
+            engine.publish_on_wire_all(
+                "demo/own",
+                &WireKey::literal(),
+                b"",
+                &PublishOptions::del()
+                    .with_timestamp(unnamed.clone())
+                    .with_locality(Locality::Any),
+            ),
+            Err(FanoutError::ExceedsCapacity),
+            "seed {seed:#x}: a delete as a put"
+        );
+        sim.rest(&engine);
+        assert_eq!(
+            heard.load(Ordering::SeqCst),
+            1,
+            "seed {seed:#x}: handed to no subscriber of the session"
+        );
+        assert_eq!(
+            router.seen(|s| s
+                .samples
+                .iter()
+                .filter(|(key, _)| key == "demo/own")
+                .count()),
+            1,
+            "seed {seed:#x}: only the named put reached the router"
         );
     });
 }

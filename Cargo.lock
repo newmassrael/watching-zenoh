@@ -4729,6 +4729,7 @@ dependencies = [
  "wz-heap",
  "wz-host-net",
  "wz-host-sync",
+ "wz-host-test-support",
  "wz-link-quic",
  "wz-node-time",
  "wz-open-plan",
@@ -5511,6 +5512,7 @@ version = "0.1.0"
 name = "wz-runtime-freertos"
 version = "0.1.0"
 dependencies = [
+ "critical-section",
  "freertos-sys",
  "wz-runtime-coop",
  "wz-session-core",

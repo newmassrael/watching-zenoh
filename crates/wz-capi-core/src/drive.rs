@@ -32,6 +32,7 @@ use tokio::sync::Notify;
 
 use wz_host_sync::ThreadRole;
 use wz_open_plan::configured_zid::ZID_LENGTH;
+use wz_open_plan::secret_text::EndpointTexts;
 use wz_runtime_tokio::accept_bounds::AcceptBounds;
 #[cfg(feature = "node-scouting")]
 use wz_runtime_tokio::accept_loop::DialIntent;
@@ -75,6 +76,7 @@ use crate::scouting_node::{ScoutLink, ScoutingPlan};
 #[cfg(feature = "peer")]
 use crate::scouting_responder::{bind_responder, Advertised, LateLocators, Responder};
 use wz_platform::caller_span::CallerSpan;
+use wz_session_core::endpoint::ShownEndpoint;
 
 // How an open's two phases treat an endpoint that fails is the document's, read by the open plan
 // (`wz-open-plan`); the phases are run here and by the runtime.
@@ -1999,7 +2001,10 @@ async fn drive_client(
         )
         .await
         .map_err(|e| {
-            log_open_failure(&format!("connect to {endpoints:?}"), &e);
+            log_open_failure(
+                &format!("connect to {:?}", EndpointTexts::from(endpoints.to_vec())),
+                &e,
+            );
             e.last.unwrap_or(OpenError::LinkFailed)
         }),
     };
@@ -3790,7 +3795,7 @@ async fn bind_listener(
     let listener = bind_endpoint_with_config(endpoint, &accept_cfg)
         .await
         .map_err(|e| {
-            log_open_failure(&format!("bind {endpoint}"), &e);
+            log_open_failure(&format!("bind {}", ShownEndpoint(endpoint)), &e);
             OpenError::of_endpoint(endpoint, &e)
         })?;
     // CALLER fail-fast (mesh accept loop): pico's z_open(listen) holds N
@@ -3821,7 +3826,10 @@ async fn bind_listener(
     // dials in: a `mode: router` session says Router, so the dialler lists it among its
     // routers (`z_info_routers_zid`) and not among its peers. It was always Peer here.
     let params = init_params(whatami, zid, link_conf).map_err(|e| {
-        log_open_failure(&format!("session parameters for {endpoint}"), &e);
+        log_open_failure(
+            &format!("session parameters for {}", ShownEndpoint(endpoint)),
+            &e,
+        );
         OpenError::DriveFailed
     })?;
     Ok(Listening {
@@ -4213,13 +4221,13 @@ impl ResolvedGroup {
             Ok(GroupLocator::RawEth(reth)) => Some(GroupLinkSpec::RawEth(Box::new(reth))),
             Ok(_) => {
                 log_open_failure(
-                    &format!("group {endpoint}"),
+                    &format!("group {}", ShownEndpoint(endpoint)),
                     &"a group of a kind this build does not join",
                 );
                 None
             }
             Err(e) => {
-                log_open_failure(&format!("group {endpoint}"), &e);
+                log_open_failure(&format!("group {}", ShownEndpoint(endpoint)), &e);
                 None
             }
         }
@@ -4483,7 +4491,7 @@ async fn serve_group<D, B, Fut>(
                         messages: &messages,
                     },
                 ),
-                Err(e) => log_open_failure(&format!("join {}", label.endpoint), e),
+                Err(e) => log_open_failure(&format!("join {}", ShownEndpoint(label.endpoint)), e),
             }
             let _ = up.send(joined.is_ok());
         },
@@ -7867,11 +7875,21 @@ mod multicast_face_tests {
             ResolvedGroup::link_of("udp/224.0.0.224:7447#join=ff02::1", &policy).is_none(),
             "a join of the other family"
         );
-        let mut long = String::from("udp/224.0.0.224:7447#x=");
-        while long.len() <= wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN {
-            long.push('e');
-        }
-        assert!(ResolvedGroup::link_of(&long, &policy).is_none());
+        // Padded with a key every rule reads: the bound holds the text the reading read, and
+        // zenoh-pico's rule stops at a key it does not know.
+        let bound = wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
+        let padded = |len: usize| {
+            let head = "udp/224.0.0.224:7447#ttl=3;tout=";
+            format!("{head}{}", "1".repeat(len - head.len()))
+        };
+        assert!(
+            ResolvedGroup::link_of(&padded(bound), &policy).is_some(),
+            "CONTROL: an endpoint of the bound"
+        );
+        assert!(
+            ResolvedGroup::link_of(&padded(bound + 1), &policy).is_none(),
+            "one byte past it"
+        );
     }
 
     /// A group of a session is resolved under the session's snapshot and not the build's: its

@@ -314,6 +314,11 @@ pub enum ReplyError {
     /// The query the reply names has no route to answer on: no callback of it runs on the calling
     /// thread and no program keeps it, or its row was let go of already.
     NoQuery,
+    /// The reply's own bytes cannot be written: a field past what the codec writes, a key that is
+    /// none, or a timestamp whose id names no clock, which zenoh-pico cannot write and a zenoh peer
+    /// cannot read. Nothing was sent, no Err in its place either (`unwritable-reply`), and the
+    /// query's Final still leaves. The same reply made again is refused the same.
+    Unwritable,
 }
 
 impl core::fmt::Display for ReplyError {
@@ -329,6 +334,7 @@ impl core::fmt::Display for ReplyError {
             Self::StagingFull => f.write_str("the writer of the reply has no room for it now"),
             Self::NoRoom => f.write_str("the query's link had no room for the reply"),
             Self::NoQuery => f.write_str("no callback answers the query and no program keeps it"),
+            Self::Unwritable => f.write_str("the reply could not be written"),
         }
     }
 }
