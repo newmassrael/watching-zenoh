@@ -1249,7 +1249,9 @@ impl LaidFrom {
     }
 
     /// Whether a session laid out from `asked` has the plan laid out from `self`: they are of one
-    /// shape, over links of one, with one place to look up in, both under the build's limits.
+    /// shape, over links of one, with one place to look up in, both under the build's limits. Asked
+    /// where an open names its region, and by the tests, which are a host's.
+    #[cfg(any(feature = "runtime-plan", all(test, feature = "std")))]
     pub(crate) fn is(&self, asked: &Self) -> bool {
         asked.of_build && self == asked
     }
@@ -4501,8 +4503,9 @@ impl LentCounts<'static> {
     };
 }
 
-/// The rows of the one table set of a session of `limits` ([`CountedRows::tables`]).
-#[cfg(test)]
+/// The rows of the one table set of a session of `limits` ([`CountedRows::tables`]), for the
+/// tests, which are a host's.
+#[cfg(all(test, feature = "std"))]
 pub(crate) fn table_rows(limits: &SessionLimits) -> Result<TableRows, ArenaRefused> {
     CountedRows::of(LaidLimits::of(limits)).map(|rows| rows.tables)
 }
