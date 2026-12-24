@@ -101,6 +101,30 @@ fn kept_by_declarations(count: u64, make: impl Fn(u64) -> NetworkMessage) -> (i6
     kept
 }
 
+/// A declaration and its withdrawal leave the tables what they were, whatever number of them came
+/// before: a node told 512 queryables, each declared under an id of its own and withdrawn, keeps
+/// what one told 64 keeps. Turned red by a log, a memo or a map that keeps an entry for each id it
+/// was told, by which one more declaration costs more for every one before it.
+#[test]
+fn a_declaration_withdrawn_leaves_nothing_on_the_heap() {
+    let kept_after = |queryables: u64| {
+        kept_by_declarations(2 * queryables, |n| {
+            let id = n / 2 + 1;
+            declared(if n % 2 == 0 {
+                LentDeclaration::Queryable {
+                    id,
+                    mapping_id: 0,
+                    suffix: Some("demo/beside/admin"),
+                    info: QueryableInfo::default(),
+                }
+            } else {
+                LentDeclaration::UndeclareQueryable { id, key: None }
+            })
+        })
+    };
+    assert_eq!(kept_after(512), kept_after(64));
+}
+
 /// The bytes of each record the tables keep, over the test's face. A face of an engine is a
 /// field of [`face_runtime::FaceRuntime`] alone, so an engine's record differs from this one by
 /// what its face takes beside [`TestFace`]'s bytes, printed with them.
