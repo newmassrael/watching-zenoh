@@ -6204,8 +6204,8 @@ layer_c0_test_discipline() {
     # are the steps in the store's key, and build-zenohd.sh holds no command that makes a product.
     _runci_leg zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --selftest
     _runci_leg zenohd_recipe.check --after zenohd_recipe.selftest -- python3 scripts/lib/zenohd_recipe.py --check
-    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py selftest
-    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py check
+    _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py --selftest
+    _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py --check
     # The test fixtures (scripts/lib/fixtures.py): the store, its keys and the networks on a tree the
     # selftest makes, then the declaration held to this tree, and every test's door to a network of
     # its own to naming its test, which is how the planner gives that test's lane the stack.

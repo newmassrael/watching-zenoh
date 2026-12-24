@@ -1219,6 +1219,10 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."oracle_store.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."out_source_hash_gate.py"]
 mem_mb = 512
 where = "local"

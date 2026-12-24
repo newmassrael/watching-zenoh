@@ -38,6 +38,12 @@ STEP_KEYED = ("run", "stdout", "files")
 RELEASES = pathlib.Path(__file__).resolve().parent / "upstream_releases.json"
 UPSTREAM = "eclipse-zenoh/zenoh"
 SCRIPT = oracle_pin_gate.BUILD_SCRIPT
+#: What each arm reads of the tree (changed_gate_selftests.py), so a landing that moves one of them
+#: runs it first.
+ARM_READS = {
+    "--selftest": ("scripts/build-zenohd.sh", "scripts/lib/zenohd_recipe.json"),
+    "--check": ("scripts/build-zenohd.sh", "scripts/lib/zenohd_recipe.json", "scripts/lib/upstream_releases.json"),
+}
 
 
 class Unbuilt(Exception):

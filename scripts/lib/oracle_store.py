@@ -96,6 +96,13 @@ try:
 except ImportError:  # Windows, whose lock is msvcrt's (`_msvcrt_lock`)
     fcntl = None  # type: ignore[assignment]
 
+#: What each arm that builds nothing reads of the tree (changed_gate_selftests.py), so a landing that
+#: moves one of them runs it first.
+ARM_READS = {
+    "--selftest": ("scripts/build-zenohd.sh", "scripts/lib/zenohd_recipe.json", "scripts/lib/upstream_releases.json"),
+    "--check": ("scripts/build-zenohd.sh", "scripts/lib/zenohd_recipe.json", "scripts/lib/upstream_releases.json"),
+}
+
 #: Written into every product and every materialized directory, last.
 KEY_FILE = ".oracle-key"
 #: The copy of the store's clone a hosted job caches (`materialize-source`).
@@ -755,9 +762,9 @@ def main() -> int:
         prog="oracle_store.py",
         description="The machine's store of built zenohd oracles (see the module docstring).",
     )
+    ap.add_argument("--selftest", action="store_true", help="drive the store against a temporary one")
+    ap.add_argument("--check", action="store_true", help="derive the layout of this tree and print it; reads no binary")
     sub = ap.add_subparsers(dest="command")
-    sub.add_parser("selftest", help="drive the store against a temporary one")
-    sub.add_parser("check", help="derive the layout of this tree and print it; reads no binary")
     p_paths = sub.add_parser("paths", help="shell assignments of one oracle's store paths")
     p_paths.add_argument("oracle")
     p_stage = sub.add_parser("stage", help="create and print a staging directory for one oracle")
@@ -782,7 +789,7 @@ def main() -> int:
     p_lock.add_argument("argv", nargs=argparse.REMAINDER, metavar="command")
     args = ap.parse_args()
 
-    if args.command == "selftest":
+    if args.selftest:
         return selftest()
 
     layout, oracles = layout_of_tree()
@@ -793,7 +800,7 @@ def main() -> int:
         return with_lock(layout.lock, args.argv, lambda line: print(line, file=sys.stderr, flush=True),
                          time.sleep, subprocess.run)
 
-    if args.command == "check":
+    if args.check:
         print(
             f"  oracle-store: pin {layout.version}, {len(oracles)} oracle(s); store {store_root()}"
         )
