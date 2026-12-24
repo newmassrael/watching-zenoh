@@ -19243,6 +19243,10 @@ mod ring_lend {
                 reserved: false,
                 #[cfg(not(feature = "transport-qos"))]
                 express: false,
+                #[cfg(feature = "link-loss-detail")]
+                control: false,
+                #[cfg(all(wz_key_beside, feature = "link-loss-count"))]
+                pair: false,
                 #[cfg(feature = "transport-lowlatency")]
                 lean: false,
             },
