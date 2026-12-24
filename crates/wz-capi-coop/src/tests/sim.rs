@@ -6437,7 +6437,7 @@ fn a_session_that_dials_behind_its_open_opens_with_no_link() {
 /// exchange under way: the Init's where the InitSyn is not answered, the Open's, counted from the
 /// InitAck, where the OpenSyn is not; a read asked with no bound of its own wakes for it. The
 /// CONTROL is the same peer with no bound stated, given up at the whole open's timeout. Turned red
-/// by a bound that does not reach the link's timers (`TransportState::build_wire`).
+/// by a bound that does not reach the link's timers (`TransportState::place_wire`).
 #[cfg(feature = "link-times")]
 #[test]
 fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {

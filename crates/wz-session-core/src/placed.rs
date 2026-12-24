@@ -245,6 +245,19 @@ impl<'r, D> ValuePlace<'r, D> {
     pub fn write(self, value: D) -> ValueWritten<'r, D> {
         ValueWritten(self.0.write(value))
     }
+
+    /// The value `write` writes at the place part by part (`write_fields!`), where a value of it
+    /// would lie in the frame of its making and be moved here from there.
+    ///
+    /// # Safety
+    /// `write` writes a whole valid `D` at the pointer it is given, which is aligned for `D` and
+    /// valid for writes of one.
+    #[inline(always)]
+    pub unsafe fn write_with(self, write: impl FnOnce(*mut D)) -> ValueWritten<'r, D> {
+        write(self.0.as_mut_ptr());
+        // SAFETY: the caller's contract: `write` wrote it whole.
+        ValueWritten(unsafe { self.0.assume_init_mut() })
+    }
 }
 
 /// A value written at its place ([`ValuePlace::write`]), owned by this one until the making it
@@ -554,5 +567,27 @@ mod tests {
         // SAFETY: the kept value is whole at the place, and this is its one drop.
         unsafe { place.assume_init_drop() };
         assert_eq!(dropped.get(), 2, "the owner's drop is the kept value's one");
+    }
+
+    /// A value written at its place part by part is owned there as one written whole is: read where
+    /// it lies, and dropped once with a refused making. Turned red by a value written in parts that
+    /// its owner does not drop, or one read from another place.
+    #[test]
+    fn a_value_written_in_parts_is_owned_at_its_place() {
+        let dropped = Cell::new(0);
+        let mut place = core::mem::MaybeUninit::uninit();
+        let lies_at = place.as_ptr();
+        // SAFETY: the closure writes both fields of the value at the pointer it is given.
+        let written = unsafe {
+            ValuePlace::new(&mut place).write_with(|at: *mut Counted<'_>| {
+                core::ptr::addr_of_mut!((*at).0).write(&dropped);
+                core::ptr::addr_of_mut!((*at).1).write(7);
+            })
+        };
+        assert_eq!(written.1, 7);
+        assert!(core::ptr::eq(written.lies_at().as_ptr(), lies_at));
+        assert_eq!(dropped.get(), 0, "CONTROL: held");
+        drop(written);
+        assert_eq!(dropped.get(), 1);
     }
 }
