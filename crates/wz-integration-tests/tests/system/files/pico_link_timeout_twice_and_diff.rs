@@ -93,7 +93,7 @@ fn compiled(dir: &Path, name: &str, arm: PicoHeaderArm, libdir: &Path, link: &st
 /// What `driver` says of a `tcp/` endpoint of this test's address and `#tout=<value>` as it does
 /// `what`.
 fn dialled(driver: &Path, value: &str, what: &str) -> String {
-    let (status, stdout) = run_dialling(|address| {
+    let (status, stdout, _) = run_dialling(|address| {
         let mut command = Command::new(driver);
         command.args([&format!("tcp/{address}#tout={value}"), what]);
         command

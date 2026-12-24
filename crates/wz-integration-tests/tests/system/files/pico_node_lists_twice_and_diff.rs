@@ -59,7 +59,7 @@ int main(int argc, char **argv) {
 
 /// What the program of the library in `libdir` lists of a session of `mode` with this test.
 fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
-    let (status, stdout) = run_dialling(|address| {
+    let (status, stdout, _) = run_dialling(|address| {
         let mut command = Command::new(probe);
         command
             .args([mode, &format!("tcp/{address}")])

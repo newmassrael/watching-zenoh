@@ -57,9 +57,10 @@ fn printed(program: &mut Child) -> String {
 }
 
 /// Run the program `dialling` makes of this test's address to its end, with this test as the peer it
-/// dials, which answers the handshake and says nothing more: its exit and what it printed. A
-/// program that ends without dialling fails here with what it said.
-pub fn run_dialling(dialling: impl FnOnce(&str) -> Command) -> (ExitStatus, String) {
+/// dials, which answers the handshake and says nothing more: its exit, what it printed, and what its
+/// session said to the peer once open. A program that ends without dialling fails here with what it
+/// said.
+pub fn run_dialling(dialling: impl FnOnce(&str) -> Command) -> (ExitStatus, String, Vec<u8>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
     let address = listener.local_addr().expect("the port the kernel chose");
     let mut command = dialling(&address.to_string());
@@ -88,13 +89,19 @@ pub fn run_dialling(dialling: impl FnOnce(&str) -> Command) -> (ExitStatus, Stri
     );
     answer(&mut link, &craft_openack_wire_with_lease(0, LEASE_MS));
     // The link is held to the program's end: one that closed first would leave the session no node.
+    // The end is asked for before the link is read, so the last read has all the program said.
+    link.set_nonblocking(true).expect("a link that is asked");
+    let mut said = Vec::new();
     let status = until("the program's end", || {
-        program
+        let ended = program
             .try_wait()
-            .expect("the program is this test's child")
+            .expect("the program is this test's child");
+        // A program that is done may reset the link: what it said before is all there is.
+        let _ = link.read_to_end(&mut said);
+        ended
     });
     drop(link);
-    (status, printed(&mut program))
+    (status, printed(&mut program), said)
 }
 
 /// A program that ends before it dials ends the wait for its dial and fails the run by name. Turned
