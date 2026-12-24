@@ -23126,7 +23126,7 @@ layer_msr_measurements() {
     _runci_leg admission-writes -- _runci_guarded_test "Msr admission-writes" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_writes_of_an_admission_measured_against_the_faces_already_up \
+        router_forward::table_sharing_tests::benches::the_writes_of_an_admission_measured_against_the_faces_already_up \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg puts-routed -- _runci_guarded_test "Msr puts-routed" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
@@ -23141,17 +23141,17 @@ layer_msr_measurements() {
     _runci_leg routes-index-scan -- _runci_guarded_test "Msr routes-index-scan" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan \
+        router_forward::table_sharing_tests::benches::the_routes_a_change_reaches_measured_found_by_the_index_and_by_a_scan \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg face-lookups -- _runci_guarded_test "Msr face-lookups" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_face_lookups_of_a_delivery_measured_against_the_faces_held \
+        router_forward::table_sharing_tests::benches::the_face_lookups_of_a_delivery_measured_against_the_faces_held \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg face-declarations -- _runci_guarded_test "Msr face-declarations" \
         cargo test --release -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive \
         --lib -- \
-        router_forward::table_sharing_tests::the_declarations_of_one_face_measured_against_their_count \
+        router_forward::table_sharing_tests::benches::the_declarations_of_one_face_measured_against_their_count \
         --exact --ignored --nocapture --test-threads=1
     _runci_leg client-declarations -- _runci_guarded_test "Msr client-declarations" \
         cargo test --release -p zenoh --lib -- \
