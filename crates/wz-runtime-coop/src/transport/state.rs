@@ -1040,16 +1040,28 @@ impl<T: TransportFaces> TransportState<T> {
     pub fn listen_row(&mut self, row: usize) -> Result<(), TransportRefusal> {
         let refused =
             |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
+        let text = self.endpoints.listen_text(row);
+        let links = self.links.links();
+        // The stack the endpoint states resolves its host, where the links hold more than one.
+        #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+        let carrier = self.carrier_of(text);
         // Asked of the links, so over a stack whose constant says it resolves no name the walk of a
         // host's addresses is no code.
-        let links = self.links.links();
+        #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+        let resolves = links.resolves_on(carrier);
+        #[cfg(not(all(feature = "link-settings", feature = "listen-host-names")))]
         let resolves = cfg!(feature = "listen-host-names") && links.resolves();
         let mut walk = HostWalk::NONE;
-        let mut next = match read_listen_target(self.endpoints.listen_text(row), resolves) {
+        let mut next = match read_listen_target(text, resolves) {
             Ok(DialTarget::At(at)) => Some(at),
-            Ok(DialTarget::Named(name)) => {
-                walk.begin(name.link(), |found| links.resolve(&name, found))
-            }
+            Ok(DialTarget::Named(name)) => walk.begin(name.link(), |found| {
+                #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+                {
+                    links.resolve_on(carrier, &name, found)
+                }
+                #[cfg(not(all(feature = "link-settings", feature = "listen-host-names")))]
+                links.resolve(&name, found)
+            }),
             Err(why) => return Err(refused(Refusal::Locator(why))),
         };
         let mut why = Refusal::Locator(DialRefused::BadAddress);
