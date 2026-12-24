@@ -1049,17 +1049,19 @@ answers one code for all of them. So the bound is a bare put's body and, for eac
 of a node and one entry noted.
 
 **The structure.** The write states its asks beside its levels and its body (`WriteOwn::asks`, one word,
-empty for a write that asks nothing). `put_prepared` reads them once the plan's faces are read: a face
-the list does not name is dropped from the send (`Session::narrow_kept`), and each face left has its
-entry noted before any is sent, so the report's order is the general way's. A leg settles its entry as
-the general way's does, by the same two bodies (`ReportedLegs`). The plan is kept for every face the
-publisher reaches, never for the faces of the list that made it. A set sent to all of its nodes or none
-is judged before anything is sent and goes the general way, as does a write of an entity declared for
+empty for a write that asks nothing). `put_prepared` reads them once, after the plan is read and before
+the kept put is made: a face the list does not name is dropped from the send (`Session::narrow_kept`),
+and each face left has its entry noted before any is sent, so the report's order is the general way's. A leg settles its entry as
+the general way's does, by the same two bodies (`ReportedLegs`), and reads the report off the kept put
+itself (`KeptPut::beside`), so a leg is handed down as two words whatever is asked. The plan is kept
+for every face the publisher reaches, never for the faces of the list that made it. A set sent to all of
+its nodes or none is judged before anything is sent and goes the general way, as does a write of an entity declared for
 one node.
 
 **What it deletes.** Little, and said so: the options made of a publisher's put for these two asks at the
 pico door, and `WriteStatements::states_levels_alone`, whose question `goes_by_plan` asks. The general way
 stays for a session's own puts, a set, a group and an attachment stated beside the write.
 
-**What it costs a put that asks nothing.** One word read. **RAM:** one byte a face for its link's slot,
-in room the row's alignment leaves, in a build with `link-sets` alone.
+**What it costs a put that asks nothing.** The word of its asks read once, the place of a report written
+once and read after each send (LC-K2; the first step carried the report in each leg by value). **RAM:**
+one byte a face for its link's slot, in room the row's alignment leaves, in a build with `link-sets` alone.

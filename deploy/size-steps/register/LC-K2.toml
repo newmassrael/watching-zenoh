@@ -1,0 +1,14 @@
+title = "a kept put carries its caller's report, and its faces are narrowed before it is made"
+design = "docs/design/put-link-choice.md"
+section = "12.7"
+status = "branch"
+branch = "rxs-asks-1225"
+change = "I4a8fe12cab8112c7dfb55ee8e1aec7c61865c0fd"
+families = ["publish-tx"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on the instructions of a bare put with threads, which LC-K raised by 24, of one that states its
+# levels or a report, by 49, and of one with an encoding and an attachment, by 93; and on a delete with a
+# report, 57,545 over the reference's 57,547 for sixteen. Not measured yet.
+deletes = ["Session::lend_kept", "the report handed by value with each leg of a kept put"]
+after = ["LC-K"]

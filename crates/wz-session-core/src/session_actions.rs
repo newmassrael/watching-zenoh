@@ -2979,7 +2979,9 @@ impl PushWire<'_> {
 /// message its link's dispatch reads, made once of the head the take kept and the payload the put
 /// brings ([`Self::lend`]) and handed down by address, so no leg writes a fact of it again.
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-pub struct KeptPut<'a> {
+pub struct KeptPut<'a, B = ()> {
+    /// What its sender reads beside it at each leg, and no link does.
+    pub beside: B,
     message: crate::transport_tx::OutboundMessage<'a>,
     /// Sent at once, past the batching window.
     express: bool,
@@ -3056,9 +3058,9 @@ impl<'a> KeptParts<'a> {
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
-impl KeptPut<'_> {
+impl<B> KeptPut<'_, B> {
     /// Lend `f` the Put of `value` on `key` from the head [`PushParts::kept_head`] kept, or the
-    /// write `body` says where there is one, sent as `send` says.
+    /// write `body` says where there is one, sent as `send` says, with `beside` kept beside it.
     ///
     /// Which of the two writers lays it out is chosen here, where a caller whose puts bring no body
     /// says so as a constant and keeps nothing of the other.
@@ -3069,7 +3071,8 @@ impl KeptPut<'_> {
         value: crate::byte_run::RunRef<'_>,
         body: Option<&crate::publish_options::WriteBody<'_>>,
         send: SendAs,
-        f: impl FnOnce(&KeptPut<'_>) -> R,
+        beside: B,
+        f: impl FnOnce(&KeptPut<'_, B>) -> R,
     ) -> R {
         let crate::lent_push::KeptHead(head) = head;
         let put = HeadPut { head, value };
@@ -3086,6 +3089,7 @@ impl KeptPut<'_> {
         #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
         let _ = key;
         f(&KeptPut {
+            beside,
             message: crate::transport_tx::OutboundMessage::publication(
                 send.priority,
                 send.reliable,
@@ -15117,9 +15121,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// give it another QoS, the Put is handed to [`Self::send_put`] whole, the gate's to judge.
     #[cfg(all(feature = "codec-push", feature = "alloc"))]
     #[inline(always)]
-    pub fn send_kept(
+    pub fn send_kept<B>(
         &self,
-        put: &KeptPut<'_>,
+        put: &KeptPut<'_, B>,
         how: PushAsk,
     ) -> Option<Result<Probed, SendWireError>> {
         #[cfg(wz_egress_gate)]
