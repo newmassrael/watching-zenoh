@@ -70,7 +70,7 @@
 //!
 //! Bug #2 produces a wrong output (wire-interop divergence);
 //! bug #3 ABORTS the process (denial-of-service risk if a wz peer
-//! sends such a keyexpr to a pico client). All three are surfaced
+//! sends such a keyexpr to a pico client). Both are surfaced
 //! here for production wire-interop visibility; the fix decision
 //! (track pico's buggy output in wz, add an inbound normalization
 //! shim, or upstream a patch to zenoh-pico) is deferred to a future

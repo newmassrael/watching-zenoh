@@ -9,13 +9,16 @@
 //! and it hands every reply of a MONOTONIC get to the program, the dropped ones too, since only
 //! LATEST waits for the final
 //! (`vendor/zenoh-pico/src/session/query.c` @ `if (pen_qry->_consolidation != Z_CONSOLIDATION_MODE_LATEST) {`).
-//! wz's core states that as the `reply-consolidation-order` policy, `time` by
-//! default, so a program on wz's pico ABI is answered as one on zenoh-pico is.
+//! wz's core keeps the first of a tie by the time alone as the `consolidation-tie` policy's
+//! `first`, its default, so a NONE and a LATEST get on wz's pico ABI are answered as on
+//! zenoh-pico. A MONOTONIC get is not: wz drops a stale reply of one, as zenoh does
+//! (`crates/wz-capi-pico/src/get.rs`, the module's CONSOLIDATION section), so what each library
+//! hands there is stated of each.
 //!
 //! The probe makes that observable by replying to one get several times on ONE key with
 //! timestamps it chooses (older, then equal, then newer), under each consolidation mode, and
-//! prints what the get delivers in the order it arrives. Nothing here states the answer: the
-//! same probe is linked against both libraries and the two stdouts are held equal line by line.
+//! prints what the get delivers in the order it arrives. The same probe is linked against both
+//! libraries, and the two stdouts but the MONOTONIC deliveries are held equal line by line.
 //!
 //! A last get is answered once more, by a reply stamped with an id of no set byte, which names no
 //! clock: zenoh-pico cannot write such a timestamp
@@ -283,9 +286,20 @@ fn assert_anchored(arm: &str, stdout: &str) {
     );
 }
 
-/// THE ADJUDICATOR: the replies a NONE, a MONOTONIC and a LATEST get deliver, given an older,
-/// an equal and a newer timestamp on one key, are the same on wz's pico ABI and on the real
-/// `libzenohpico.so`.
+/// What a MONOTONIC get delivers, in the order it arrives, as `stdout` prints it.
+fn monotonic_deliveries(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|line| line.starts_with("monotonic.delivered["))
+        .filter_map(|line| line.split_once('=').map(|(_, body)| body))
+        .collect()
+}
+
+/// THE ADJUDICATOR: the replies a NONE and a LATEST get deliver, given an older, an equal and a
+/// newer timestamp on one key, and what a reply stamped by no clock is answered, are the same on
+/// wz's pico ABI and on the real `libzenohpico.so`. A MONOTONIC get is handed every reply by
+/// zenoh-pico and by wz those later than the one before, each stated here as it is: turned red by
+/// either library handing it another set, or by any other line that differs.
 #[test]
 #[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
             whose ignored-test sweep carries no --skip token this file matches"]
@@ -296,8 +310,20 @@ fn reply_consolidation_delivers_identically_on_wz_and_libzenohpico() {
     assert_anchored("REFERENCE", &ref_stdout);
     assert_anchored("wz", &wz_stdout);
 
-    let wz: Vec<&str> = wz_stdout.lines().collect();
-    let reference: Vec<&str> = ref_stdout.lines().collect();
+    assert_eq!(
+        monotonic_deliveries(&ref_stdout),
+        ["first", "older", "same-time", "newer"],
+        "zenoh-pico hands a MONOTONIC get every reply"
+    );
+    assert_eq!(
+        monotonic_deliveries(&wz_stdout),
+        ["first", "newer"],
+        "wz drops a MONOTONIC get's stale replies"
+    );
+
+    let compared = |line: &&str| !line.starts_with("monotonic.delivered");
+    let wz: Vec<&str> = wz_stdout.lines().filter(compared).collect();
+    let reference: Vec<&str> = ref_stdout.lines().filter(compared).collect();
     let mut differing: Vec<String> = Vec::new();
     for (i, expected) in reference.iter().enumerate() {
         match wz.get(i) {
