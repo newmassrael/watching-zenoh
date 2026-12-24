@@ -3402,11 +3402,16 @@ impl<'a> LentWalk<'a> {
 
     /// Whether a Push lies in front of the records left, in a build that reads one.
     fn at_push(&self) -> bool {
-        cfg!(all(feature = "codec-push", feature = "rx-push"))
-            && self
-                .payload
+        #[cfg(all(feature = "codec-push", feature = "rx-push"))]
+        {
+            self.payload
                 .first()
                 .is_some_and(|header| header & 0x1F == wz_codecs::wire_const::N_MID_PUSH)
+        }
+        #[cfg(not(all(feature = "codec-push", feature = "rx-push")))]
+        {
+            false
+        }
     }
 
     /// This walk with each record's member alias read in `aliases`, the sending member's table.
