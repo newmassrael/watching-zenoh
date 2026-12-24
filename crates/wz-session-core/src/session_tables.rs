@@ -6163,16 +6163,21 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         form: KeyForm,
     ) -> Result<AdmittedRow<'_, P::Key>, RegisterError> {
         let filter = quota.is_filter();
+        // Whether the table is full is read apart from the take of a slot only where a slot may be
+        // kept past its row, which the refusal names; the take refuses a full one either way.
         let (table, taken, full) = match filter {
-            // Tables that keep no write filter have no room for one.
-            true => match self.write_filters_table() {
-                Some(filters) => (ToldTable::Filters, filters.len(), filters.is_full()),
-                None => (ToldTable::Filters, 0, true),
-            },
+            true => {
+                let filters = self.write_filters_table();
+                (
+                    ToldTable::Filters,
+                    filters.map_or(0, |filters| filters.len()),
+                    Self::TOLD_KEPT && filters.is_some_and(|filters| filters.is_full()),
+                )
+            }
             false => (
                 ToldTable::Entities,
                 self.subscribers.len(),
-                self.subscribers.is_full(),
+                Self::TOLD_KEPT && self.subscribers.is_full(),
             ),
         };
         match quota {
