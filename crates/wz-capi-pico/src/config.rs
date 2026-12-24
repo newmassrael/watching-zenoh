@@ -1278,6 +1278,19 @@ impl ConfigState {
         self.entries.insert_each(values)
     }
 
+    /// A config that holds no key, in a slot of its own ([`Self::place`]), made of a null one or not
+    /// ([`Self::made_of_null`]); null when the pool of configs has no free slot.
+    // One body for the two doors that make a config of no key.
+    #[inline(never)]
+    fn made(made_of_null: bool) -> *mut ConfigState {
+        let Some(state) = Self::place(None) else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: `place` wrote a config there, which nothing else reaches yet.
+        unsafe { (*state).made_of_null = made_of_null };
+        state
+    }
+
     /// A config in a slot of its own, empty or a copy of `from`, written in place; `None` when the
     /// pool of configs has no free slot. Released by [`free_config`].
     fn place(from: Option<&ConfigState>) -> Option<*mut ConfigState> {
@@ -1413,14 +1426,14 @@ pub unsafe extern "C" fn z_config_default(config: *mut z_owned_config_t) -> ZRes
         if config.is_null() {
             return Z_ERR_NULL;
         }
-        *config = z_owned_config_t::null_value();
-        let Some(state) = ConfigState::place(None) else {
-            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-        };
+        let state = ConfigState::made(false);
         *config = z_owned_config_t {
             handle: state as *mut c_void,
             _pad: [core::ptr::null_mut(); 3],
         };
+        if state.is_null() {
+            return Z_ERR_SYSTEM_OUT_OF_MEMORY;
+        }
         Z_OK
     })
 }
@@ -1450,11 +1463,10 @@ pub unsafe extern "C" fn zp_config_insert(
         let mut state = (*config).handle as *mut ConfigState;
         let null = state.is_null();
         if null {
-            let Some(made) = ConfigState::place(None) else {
+            state = ConfigState::made(true);
+            if state.is_null() {
                 return Z_ERR_SYSTEM_OUT_OF_MEMORY;
-            };
-            (*made).made_of_null = true;
-            state = made;
+            }
         }
         let code = (*state).insert(key, val);
         if null {
