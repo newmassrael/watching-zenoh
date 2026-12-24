@@ -69,6 +69,9 @@
 #   C0ld   the digest's own fixtures and the lane declaration held to the dispatch table and the
 #          jobs run in C0 (gate-provenance); a lane of the tree with no digest, or one a change
 #          moves that it does not read, waits for the change run (lane-digests).
+#   C0wv   each gate's selftest and check run in C0 and C0s; the unit tests of the gates' workspace,
+#          and a gate that reads what it does not declare, wait for the postsubmit tier, which runs
+#          the lane after each landing, and for the change run (gate-tests).
 #   C1det  the world's tests run under the fixed seeds in their crate's lanes (C1 and the
 #          feature lanes); a verdict that moves between two runs of one seed, or a red only
 #          seeds drawn from the crate's sources find, waits for the night (world-seeds).
@@ -158,7 +161,7 @@ jobs:
     outputs:
       # A plan step that wrote no outputs (a planner that did not plan) runs every job and every
       # row of each matrix; a plan job that did not pass runs every job by each job's guard.
-      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","lane-digests","measurements","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-opcount","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
+      jobs: ${{ steps.plan.outputs.jobs || '["capi-c-arms","dissect","e2e-demo","e2e-demo-pico","e2e-router-scale","each-feature","formal-models","gate-tests","lane-digests","measurements","model-checks","nondefault","nondefault-builds","nondefault-census-join","nondefault-legs","offline-build","pico-opcount","pico-upstream-linux","pico-windows-release","pinned-library","portability","preflight-lints","python-determinism","reduced-docs","reduced-docs-settle","verdict-legs","verify-asan","verify-coverage","verify-miri","verify-tsan","world-seeds","z8-examples","z8-upstream","z8c-upstream"]' }}
       reuse: ${{ steps.plan.outputs.reuse || '[]' }}
       matrices: ${{ steps.plan.outputs.matrices || '{}' }}
       # The census's shards, read from the commit this run judges by a step of its own before the
@@ -3149,6 +3152,60 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
+
+      - name: Keep the run-ci logs of a failed lane
+        if: failure()
+        uses: ./.github/actions/keep-run-ci-logs
+        with:
+          name: run-ci-logs-${{ github.job }}-${{ strategy.job-index }}
+
+  # Layer C0wv, the tests of tools/wz-verify and each gate held to the reads it declares, on what
+  # `gate-provenance` (ci.yml) gives the gates: the history without the past's blobs, the
+  # submodules, the pinned toolchain and the gates binary, which a gate may call. The lane makes
+  # the rest itself.
+  #
+  # NO BUDGET GATE YET: a margin gate's floor and alarm are derived from measured runs, and this job
+  # has none. The first hosted run is the measurement.
+  gate-tests:
+    name: the gates' tests, and each gate held to its reads (Layer C0wv)
+    needs: plan
+    if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'gate-tests')) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Give the tools' pools the runner's CPUs
+        shell: bash
+        run: echo "WZ_JOBS=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >> "$GITHUB_ENV"
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          submodules: recursive
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Build the gates binary (tools/wz-verify)
+        uses: ./.github/actions/wz-verify
+        with: {save: "${{ !inputs.sha }}"}
+
+      - name: Prerequisites ready
+        id: ready
+        run: echo "every prerequisite of this job's lanes passed"
+
+      - name: No verdict, a prerequisite failed
+        if: ${{ !cancelled() && steps.ready.outcome != 'success' }}
+        run: |
+          echo "::error::no verdict: a prerequisite of this job failed, so none of its lanes ran"
+          exit 1
+
+      - name: Layer C0wv — the gates' tests, and each gate held to its reads
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !contains(fromJSON(needs.plan.result == 'success' && needs.plan.outputs.reuse || '[]'), 'gate-tests/C0wv') }}
+        env:
+          WZ_KCONFIG_REQUIRE: "1"
+        run: bash scripts/run-ci.sh --layer C0wv
 
       - name: Keep the run-ci logs of a failed lane
         if: failure()

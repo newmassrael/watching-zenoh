@@ -200,6 +200,9 @@ Layer E19 is the third: its legs are the differential tests of the top crate on 
 engine, one test program each, and none leans on another, so a red one says which exchange broke
 and leaves the others their verdicts.
 
+Layer C0wv has two parts, the tests of the gates' workspace and each gate held to the reads it
+declares, neither leaning on the other.
+
 Layer Z8 is the fourth. Run whole it read 3,675 s on the fleet and about 2,550 s of rows on a
 hosted runner (run 47129797247). Its parts are shards of the rows of `docs/z8-expected.tsv`
 dealt by their measured seconds (`z8_upstream_suite.py parts`, `shard-K-of-N`), and one part
@@ -535,6 +538,7 @@ PARTED_LANES: dict[str, tuple[str, list[str]]] = {
     "Cmut": ("WZ_CMUT_PART", ["python3", "scripts/lib/runci_plan.py", "--scope-parts", "deploy/mutation_ratchet.json"]),
     "C1cs": ("WZ_C1CS_PART", ["python3", "scripts/lib/capability_cost_gate.py", "--parts"]),
     "C0": ("WZ_C0_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0"]),
+    "C0wv": ("WZ_C0WV_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C0wv"]),
     "C1ay": ("WZ_C1AY_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1ay"]),
     "C1mc": ("WZ_C1MC_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "C1mc"]),
     "E19": ("WZ_E19_PART", ["python3", "scripts/lib/runci_plan.py", "--leg-parts", "E19"]),
@@ -568,7 +572,7 @@ def scope_parts(text: str) -> list[str]:
 
 #: The parted lanes whose parts are the components of their leg ledger (see "A lane in parts"): a
 #: part runs its legs alone and its digest reads them alone (`leg_slice`).
-LEG_PARTED = ("C0", "C1ay", "C1mc", "E19")
+LEG_PARTED = ("C0", "C0wv", "C1ay", "C1mc", "E19")
 #: The parted lanes whose part reads less of the tree than the lane run whole: a part of one is a
 #: crate and a feature (`<crate>.<feature>`), and its digest reads the crate's closure and, of the
 #: crate's own sources, those `doc_part_sources.py` selects for the feature (`lane_digest._narrow`).

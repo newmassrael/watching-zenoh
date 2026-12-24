@@ -6692,6 +6692,35 @@ layer_c0ld_lane_digests() {
     _runci_legs_close
 }
 
+# ─── Layer C0wv — the tests of the gates, and what each gate reads ──
+#
+# tools/wz-verify is a workspace of its own, which no lane of crates/ builds. Two legs, each a part
+# of its own (`runci_plan.LEG_PARTED`):
+#
+#   tests  what its crates' tests hold: each gate's rules over fixtures, the planner, the corpus.
+#   holds  each gate over this repository, held to what its port declares it reads
+#          (`gate::hold_over_this_repository`). A gate's verdict is kept and reused by that
+#          declaration, so a read outside it keeps a pass over a tree that moved. What the gate
+#          itself finds is Layer C0's to say, and is no finding here.
+_runci_c0wv_holds() {
+    # What the gates find beside the tree, made here: a leg's tests run with no network.
+    bash scripts/provision-kconfiglib.sh || return 1
+    bash scripts/provision-zig.sh >/dev/null || return 1
+    _runci_fixture zenoh-c || return 1
+    _runci_fixture zenoh-c-opaque-tables || return 1
+    _runci_guarded_test "Layer C0wv (each gate held to what it declares it reads)" \
+        cargo test --locked --manifest-path ../tools/wz-verify/Cargo.toml -p wz-verify \
+        over_this_repository:: -- --ignored
+}
+
+layer_c0wv_gate_tests() {
+    _runci_legs_open C0wv "${WZ_C0WV_PART:-}" "${WZ_C0WV_PART_LEGS:-}" || return 1
+    _runci_leg tests -- _runci_guarded_test "Layer C0wv (the gates' own tests)" \
+        cargo test --locked --manifest-path ../tools/wz-verify/Cargo.toml --workspace
+    _runci_leg holds -- _runci_c0wv_holds
+    _runci_legs_close
+}
+
 # ─── Layer C1det — the simulated world under its seeds, twice, and under more ─────────
 #
 # docs/design/flake-zero.md, 5.2. A test of the simulated world is a function of its seed
@@ -31488,6 +31517,7 @@ run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
 run_layer C0ld layer_c0ld_lane_digests || overall=1
+run_layer C0wv layer_c0wv_gate_tests || overall=1
 run_layer C1det layer_c1det_simulated_world_seeds || overall=1
 run_layer C1mq layer_c1mq_model_checked_doors || overall=1
 run_layer C1mc layer_c1mc_model_checked_sessions || overall=1

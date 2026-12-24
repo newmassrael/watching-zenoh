@@ -44,7 +44,7 @@ is confirmed once and its landing searched for, and the outcomes come back here 
 again only when what it reads moves, once, and keeps the landing it was charged to (`postsubmit.py`, "Flakes"). A lane
 is one of them when a landing can break it and nothing else on the way of that landing runs it: zenoh on the cooperative
 engine (E19), and the static gates (C0, a verdict a gate with what follows it, and C0s), which the hosted run judges at
-the commits it is not cancelled at.
+the commits it is not cancelled at, and the tests of those gates with what each reads (C0wv).
 
 ## The plan of a turn bx takes
 
@@ -115,7 +115,7 @@ HOME = ("postsubmit", "forms")
 KNOWN, LOG = "known.json", "log"
 MAIN_REF = "refs/wz/postsubmit-forms/main"
 #: The lanes each turn judges beside the forms ("The lanes of a turn").
-LANES = ("E19", "C0", "C0s")
+LANES = ("E19", "C0", "C0s", "C0wv")
 #: The lanes a unit of which is a leg of a table, by the table: a landing asks for the legs of the forms it asks for.
 LEG_LANES = {"C1bnl": row_table.LEGS_TABLE}
 #: The lanes whose parts, `<package>.<feature>`, no landing asks for: each is judged when it has waited longest.
