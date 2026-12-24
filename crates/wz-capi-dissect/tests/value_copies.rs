@@ -92,7 +92,7 @@ struct Case {
     payload: fn(usize) -> Vec<u8>,
 }
 
-const CASES: [Case; 2] = [
+const CASES: [Case; 5] = [
     Case {
         declarations: c"large/**=text",
         path: c"$",
@@ -105,6 +105,30 @@ const CASES: [Case; 2] = [
         payload: |length| {
             let pixels = [vec![0x08, 0x03], field_of(2, &vec![7; length])].concat();
             [vec![0x08, 0x01], field_of(2, &pixels), vec![0x18, 0x09]].concat()
+        },
+    },
+    // Each below holds the large value between two numbers too.
+    Case {
+        declarations: c"#@syn_msgs/msg/Image.msg=\"uint32 id\\nuint8[] data\\nuint32 after\"\nlarge/**=cdr@syn_msgs/msg/Image",
+        path: c"$.data",
+        payload: |length| {
+            let length = length / 4 * 4;
+            let count = u32::try_from(length).expect("a short payload").to_le_bytes();
+            [&[0, 1, 0, 0, 1, 0, 0, 0], &count[..], &vec![7; length], &[9, 0, 0, 0]].concat()
+        },
+    },
+    Case {
+        declarations: c"#record=id:u32le,data:rest\nlarge/**=record",
+        path: c"data",
+        payload: |length| [vec![1, 0, 0, 0], vec![7; length]].concat(),
+    },
+    Case {
+        declarations: c"large/**=cbor",
+        path: c"$.data",
+        payload: |length| {
+            let count = u32::try_from(length).expect("a short payload").to_be_bytes();
+            [&b"\xa3\x62id\x01\x64data\x5a"[..], &count, &vec![7; length], b"\x65after\x09"]
+                .concat()
         },
     },
 ];
