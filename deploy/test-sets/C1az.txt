@@ -1,0 +1,22 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|bridge::tests::an_error_reply_is_shown_under_error" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|bridge::tests::html_escape_neutralises_injection" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|bridge::tests::path_to_keyexpr_resolves_local_alias" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|bridge::tests::path_to_keyexpr_strips_and_canonicalises" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|bridge::tests::split_target_splits_on_question" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|bridge::tests::wants_html_reads_the_first_accepted_media_type" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|json::tests::base64_matches_known_vectors" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|json::tests::compact_json_bounds_nesting" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|json::tests::compact_json_strips_whitespace_and_rejects_malformed" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|json::tests::payload_to_json_matches_the_measured_zenoh_branches" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|json::tests::sample_object_shape" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|json::tests::timestamp_json_renders_zenoh_display" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|sse::tests::format_event_delete_empty_payload_is_null" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|sse::tests::format_event_embeds_json_and_stamps" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|src/lib.rs|sse::tests::format_event_shape" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|tests/rest_bridge_wire_e2e.rs|rest_bridge_put_get_delete_traverse_the_wire" = ""
+"C1az test-rest.rest-sse-subscribe :: wz-rest|tests/rest_sse_wire_e2e.rs|rest_sse_streams_a_remote_publish_as_an_event" = ""

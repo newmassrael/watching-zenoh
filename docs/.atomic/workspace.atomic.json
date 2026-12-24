@@ -13110,6 +13110,201 @@
       "carry_forward_bullets": [
         "The open call's saving, 3,600 instructions of session 2 by estimate, is still to be read. RL-10 is not complete: steps F, A1, A2, A3 and B are items of their own, and the plan's arithmetic and three pieces of the document's reading stand open after them. The write filters' verdicts are still published at a let-go that finds no filter, as the same body clears the words of filters that went."
       ]
+    },
+    "Round 6959": {
+      "decision_summary": "A policy a document states is found by one search of the build's table. The reader asked for it by name five times on its way to the set, and copied and checked a name with no escape before it compared it. It is step A2 of RL-10's open call, one change of a replacement that is not finished.",
+      "changes_bullets": [
+        "wz-session-core policy_document.rs: a set takes a statement once and answers a second value of the same policy; the place found is kept",
+        "wz-session-core policy_binding.rs: two names of other lengths are told apart by the length alone",
+        "wz-session-core json5_lex.rs: a text to match takes room only where it holds an escape",
+        "wz-capi-pico config_members.rs and config_policy.rs: the document's readers use both",
+        "deleted: PolicySet::holds, and the pico reader's KnownText",
+        "deploy/size-steps RL-10a2: the step's estimate and its images"
+      ],
+      "verification_bullets": [
+        "at b36fc72ab81, the code of this change, on step A1's: the commits after it add rows of the register alone",
+        "cargo test -p wz-session-core --all-features, the lexer's and the policies' tests by name: exit 0, 129 passed, 0 failed",
+        "cargo test -p wz-capi-pico, the tests of config_ by name: in its default form exit 0, 4 passed; with config-e2e, gossip and listen-set exit 0, 96 passed",
+        "clippy with warnings denied, all targets: wz-session-core in its default form and with all features, wz-capi-pico in its default form and with the three features, exit 0",
+        "size against main 4b5e47a8740: nostd, pdef and api +0 of flash and of RAM; no image holds a document's reader",
+        "static gates: eighteen exit 0; fact_owner_gate --entities exit 1, not compared with main",
+        "not run: the ship image, held back while the landing queue waits for machines; the measuring session's reading of the open call and of the stack; Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "RL-10 is not complete. The open call's instructions and the one-session stack of this step are still to be read by the measuring session: 5,300 instructions less is an estimate, and its row says so."
+      ]
+    },
+    "Round 6960": {
+      "decision_summary": "A config is composed by what its layers state. Each composition of a snapshot walked every policy and every limit of the build to find the few a layer states; it now walks the stated ones. Both compositions stay, the one that judges the document and the open's, so each refusal keeps its door and its order. It is steps B and A3 of RL-10's open call, one change of a replacement that is not finished.",
+      "changes_bullets": [
+        "wz-session-core policy_document.rs: a walk of a policy set passes over what it does not state a word at a time, and a walk of a limit set takes its stated bits; the readers of both, whole and by places, use them",
+        "the order of the walk is the build's table's: a test states several refused policies and limits together, in both layers, and finds the table's first answered, the document's before the caller's and a policy's before a limit's",
+        "what no layer states keeps the value of the snapshot the creator starts from, as before",
+        "deploy/size-steps RL-10b: the step's estimate and its images"
+      ],
+      "verification_bullets": [
+        "at 0d04ae76be1, the code of this change, on steps A1's and A2's: the commits after it add rows of the register alone",
+        "cargo test -p wz-session-core --all-features, the policies' tests by name: exit 0, 71 passed, 0 failed, the three new ones among them",
+        "cargo test -p wz-capi-pico with config-e2e, gossip and listen-set, the tests of config_ by name: exit 0, 96 passed",
+        "clippy with warnings denied, all targets: wz-session-core in its default form and with all features, exit 0",
+        "no red proof was run: the new tests' words say what turns them red, and that was not seen",
+        "size against main 4b5e47a8740: nostd, pdef and api +0 of flash and of RAM",
+        "static gates: eighteen exit 0; fact_owner_gate --entities exit 1, not compared with main",
+        "not run: the ship image, held back while the landing queue waits for machines; the measuring session's reading of the open call and of the stack; Windows"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "RL-10 is not complete. The open call's instructions and the one-session stack of this step are still to be read by the measuring session: 4,410 instructions less is an estimate, and its row says so. The copy of the candidate a door judges stays, about 300 instructions by estimate."
+      ]
+    },
+    "Round 6961": {
+      "decision_summary": "A count of holders is given back by one fetch_sub again, and one given back below zero ends the program. The types of step OK-1 leave no holder that can be given back twice, so the compare-and-swap loop that refused it guarded nothing a safe program reaches. What is left is a broken invariant, and a broken invariant ends the program by one faulting instruction, not by a panic. This is step OK-2 of the replacement own-kernel, which is not finished, so its bytes are recorded here and judged when it is.",
+      "changes_bullets": [
+        "crates/wz-own/src/count.rs: DynCount::release is one fetch_sub, whose count of zero before it calls fatal::trap",
+        "crates/wz-own/src/fatal.rs: trap, one faulting instruction for each architecture and the fast fail on Windows; an architecture it names none for does not build",
+        "crates/wz-own/src/sync.rs and crates/wz-own/src/lib.rs: the module and the words the count takes",
+        "deleted: the release's compare-and-swap loop and its debug assertion",
+        "tests: a_release_at_no_holder_ends_the_program, the_trap_ends_its_process_by_a_fault_not_a_panic, each run again as a child process and read by how it ended",
+        "docs/design/own-kernel.md, the census rows of the file, and deploy/size-steps OK-2"
+      ],
+      "verification_bullets": [
+        "the code is ad74d646c1a over main 399f0a003b8; every line below was read at 52153a19b11, and what follows it touches the register row alone",
+        "cargo test of crates/wz-own by the names count::, fatal:: and sync::, exit 0, 5 passed, the two trap tests among them",
+        "clippy with warnings denied, all targets, exit 0: crates/wz-own in its default form and with all features",
+        "eighteen static gates: exit 0",
+        "size against the merge base 399f0a003b8: nostd, pdef and api +0 of flash, ship +28 (text +16, rodata +12), RAM +0 in all four; DynCount::release is the one symbol that grew, by 13",
+        "not run: the trap on Windows and on any target but the Linux host's, loom, Miri, the instructions of a release"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The ship image pays 28 bytes for the trap, over the step's estimate of 0 to 16; they are paid back when the own-kernel replacement is complete. Its later steps, OK-3 on, are not begun here."
+      ]
+    },
+    "Round 6962": {
+      "decision_summary": "A payload that no deleter releases is made by one short body. zenoh-pico's z_bytes_from_static_buf writes such a payload's words and nothing more; here the same call went through the one body of every constructor, which reads its mode, builds a release and can refuse for want of a block, none of which such a payload has. The export now writes the four words itself in three stores, and the general body calls it for a payload a null deleter or a static text makes, so there is one making of such a payload and not two. This is step P of the replacement LC-8, over its steps N and R. The images grow by it, and that is paid when the one send body, LC-9, is complete.",
+      "changes_bullets": [
+        "crates/wz-capi-pico/src/bytes.rs: bytes_from_static_buf writes the owned payload's words itself; slice_from calls it for a payload whose release owes nothing; SliceMode::BYTES_STATIC and slice_from's own making of such a payload are deleted",
+        "A refused payload is null in every word, and one of no bytes made from a null buffer is still an empty payload, as before",
+        "deploy/size-steps/register: LC-8P filed with its stores and images; LC-9 and LC-10 filed as the steps after it; docs/size/README.md rendered with them"
+      ],
+      "verification_bullets": [
+        "At c0511c2e86b, whose code the tip 13f68b4a64a has (it adds a register row's words and the rendered page): clippy of wz-capi-pico with tls-mbedtls and link-dtls, all targets, warnings denied, exit 0",
+        "At b202525972f, before main was merged: 51 named tests of wz-capi-pico under bytes::, 51 passed; not run again on the merge, which had no conflict",
+        "Turned red on c0511c2e86b, 4 named tests run each time: the tag word left uncleared, 1 failed; a refusal that leaves the words as they were, 1 failed; slice_from making such a payload another way, 2 failed. a_standing_payload_is_a_whole_value_whichever_door_makes_it fails in all three",
+        "The assembly of pico-api-coop-nostd: bytes_from_static_buf makes 3 stores and no frame, 14 instructions with the export's jump",
+        "A message of 8 bytes sent on end makes 10 stores fewer on the measuring machine, read before main was merged",
+        "Size of c0511c2e86b against main 399f0a003b8, steps N and R with it, flash: pico-client-coop-nostd -72, pico-default -72, pico-api-coop-nostd -72, the DLL +12 (text -32, rodata +44); RAM +0 in each; the size verdict exits 1 for the DLL",
+        "18 of the static gates an agent runs exit 0 at c4b7b7d919e, the commit before the tip; the entity-holders verdict of fact_owner_gate exits 1, as it did on main when last compared",
+        "Not run: clippy in the other feature forms on the merge, and the whole suites"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "The DLL is 12 bytes over main with steps N, R and P. P's own part, read as the difference from N and R's images against an earlier main, is about +56 on pico-client-coop-nostd, +56 on pico-default, +24 on pico-api-coop-nostd and +28 on the DLL. It is to be paid back when LC-9 is complete",
+        "The stores of a sent message are still over the target; LC-9 and LC-10 are both conditions of that, as estimated in their rows"
+      ]
+    },
+    "Round 6963": {
+      "decision_summary": "The gate that asks whether each field of a zenoh-pico options struct is read now also reads the facts an entity's declare door is handed by its row, where a querier's options name their encoding. Without it the next steps of the replacement RL, which put those facts in the row, are refused for a field the code reads as before.",
+      "changes_bullets": [
+        "scripts/lib/pico_option_field_reader_gate.py: a static of type DeclareRow is a facts table, as one of a Facts type is; two cases in its selftest"
+      ],
+      "verification_bullets": [
+        "at d869d564894, on main 23e56125455: the gate's selftest exits 0; its check exits 1 for twelve findings main has without this item, and this item adds none",
+        "merged with b160cb58643, which is in the queue and answers the twelve: check exits 0",
+        "merged with either RL tip in the queue: the same twelve, and no finding of theirs"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6964": {
+      "decision_summary": "The hosted test job was red by one fixed cause in six tests of wz-host-net and wz-runtime-posix: a lane runs them in an isolated network that holds only the loopback, where a group join on no interface answers ENODEV for want of a multicast route. The tests now enter the loopback network that has one.",
+      "changes_bullets": [
+        "crates/wz-host-net/src/multicast/tests.rs, crates/wz-runtime-posix/src/multicast.rs: eight group tests enter the multicast-loopback network themselves",
+        "crates/wz-host-net/src/multicast/tests.rs: the test of a chosen interface no longer returns early where it found none",
+        "crates/wz-host-net/Cargo.toml, Cargo.lock: the test dependency that enters the network"
+      ],
+      "verification_bullets": [
+        "at 7d720b1183a, on main 23e56125455: wz-host-net 17 tests passed; the wz-runtime-posix test passed with the host-multicast feature",
+        "clippy of wz-host-net with all features, and of wz-runtime-posix by default and with host-multicast: exit 0",
+        "the eighteen static gates: exit 0; fact_owner_gate --entities exits 1 for names it already listed, none of this change",
+        "not run: the hosted job itself, Windows, image sizes (no product code changed)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "the same hosted job has other failures (wz-capi-coop, wz-capi-core, zenoh, wz-session-core) this item does not repair"
+      ]
+    },
+    "Round 6965": {
+      "decision_summary": "Two allocation-count tests of the lwIP link and session showed that a count is attributed to its own thread by starting a second thread. They now show the same on one thread, so neither reaches the host and both rows of the exception table go.",
+      "changes_bullets": [
+        "crates/wz-link-lwip and crates/wz-session-lwip tests: the control of the count is a read with no owner, not a second thread",
+        "docs/deterministic-tests/system-layer.tsv: the rows of the two files are deleted"
+      ],
+      "verification_bullets": [
+        "at 341d334f5cb, on main 399f0a003b8: wz-link-lwip 2 tests passed in each of its two forms, wz-session-lwip 1 in each of its two",
+        "clippy of each crate in one form: exit 0",
+        "the eighteen static gates: exit 0; fact_owner_gate --entities exits 1 for names it already listed, none of this change",
+        "not run: the hosted job, Windows, image sizes (no product code changed)"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 6966": {
+      "decision_summary": "A turn of twenty-five items ended in its derive because one item's changes text held a hard-wrapped bullet: append-round refuses that shape, and only the integrator's file-round asked it. land.sh now asks a round what its filing will ask before it submits, by the script that files it: file-round.sh --check, which runs append-round.sh over the round being submitted and over every descriptor the commit already carries. The check had left land.sh when it compiled the gates on the session's machine; bx makes that binary now, and one refused round costs every item of a turn.",
+      "changes_bullets": [
+        "scripts/land.sh: a step named round runs file-round.sh --check after the descriptor is written and before anything is committed; a refusal submits nothing and leaves no descriptor",
+        "scripts/lib/land_flow_stats.py: the step is in the order of a submission's steps",
+        "scripts/run-ci.sh: Layer C0i holds that file-round.sh --check refuses a descriptor whose bullet is wrapped, by its shape",
+        "docs/design/land-submit-side.md: section 3 says why the step is back"
+      ],
+      "verification_bullets": [
+        "land_preflight --selftest passes with land.sh run in its fixture: a round the filing refuses is not submitted and leaves no descriptor, and a refused round the commit carries is asked too",
+        "land_flow_stats --selftest: 53 arms pass",
+        "the new arm of Layer C0i and the check's own seconds were not run by the author; the lane and the first landing run them"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "a section or a cited line main removed after the author's base is still refused only where the round is filed"
+      ]
+    },
+    "Round 6967": {
+      "decision_summary": "The step test of wz-capi-coop imports Ordering in every form. The import stood under time-base while a helper with no condition, and two tests of forms without time-base, read it, so the crate's tests did not compile in a form that leaves time-base out.",
+      "changes_bullets": [
+        "crates/wz-capi-coop/src/tests/app_step.rs: the import of Ordering carries no condition"
+      ],
+      "verification_bullets": [
+        "The landing judgment of an item over main 9abbb2846805 refused the form advanced,app-transport,group,listen,liveliness,local-queryable,local-subscriber,model,query,queryable,replay-cache,ticker with three E0433 on Ordering in this file",
+        "Read in the file: step_counts holds no condition and reads Ordering, so the import is used in every form that builds the module",
+        "Not run before the landing: clippy of that form with the fix; the landing's form check judges it"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "3422f3e1fcf put the condition on the import; why the presubmit forms of its own landing did not hold this form is to be found",
+        "Every item that touches wz-capi-coop is judged red until this lands"
+      ]
     }
   },
   "inventory_entries": {
