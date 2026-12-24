@@ -332,11 +332,13 @@ impl FrameRepeat<'_> {
     }
 }
 
-/// The bytes whose length is at the front of `after`, and the bytes after them.
+/// The bytes whose length is at the front of `after`, and the bytes after them. A length of one
+/// byte or of two, below 16,384, is read here, and a longer one by the reader of any.
 #[inline(always)]
 fn payload_at(after: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (len, width) = match *after.first()? {
-        short if short < 0x80 => (usize::from(short), 1),
+    let (len, width) = match *after {
+        [short, ..] if short < 0x80 => (usize::from(short), 1),
+        [low, high, ..] if high < 0x80 => (usize::from(low & 0x7F) | (usize::from(high) << 7), 2),
         _ => {
             let (len, width) = crate::vle::read_vle_u64(after)?;
             (usize::try_from(len).ok()?, width)
@@ -982,6 +984,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A length read in place is the one the reader of any length reads, and no byte more or less is
+    /// taken for it: every two bytes a length may begin with, one not written shortest among them,
+    /// one of three bytes, and each cut short. Red on a bit of the second byte lost, on a length of
+    /// three bytes read as one of two, and on a cut one read.
+    #[test]
+    fn a_length_of_two_bytes_is_read_as_any_length_is() {
+        let mut room = alloc::vec![7u8; 16_384 + 3];
+        for low in 0..=u8::MAX {
+            for high in 0..=u8::MAX {
+                room[..3].copy_from_slice(&[low, high, 0x01]);
+                for held in [0, 1, 2, 3, 200, room.len()] {
+                    let wire = &room[..held];
+                    let read = crate::vle::read_vle_u64(wire).and_then(|(len, width)| {
+                        wire.get(width..)?
+                            .split_at_checked(usize::try_from(len).ok()?)
+                    });
+                    let ends = |read: Option<(&[u8], &[u8])>| {
+                        read.map(|(said, behind)| (said.len(), behind.len()))
+                    };
+                    assert_eq!(
+                        ends(payload_at(wire)),
+                        ends(read),
+                        "{low:#x} {high:#x} of {held}"
+                    );
+                }
+            }
+        }
+        let long = [&[0xFF, 0x7F][..], &[7; 16_383], b"next"].concat();
+        let (payload, behind) = payload_at(&long).expect("the longest of two bytes");
+        assert_eq!((payload.len(), behind), (16_383, &b"next"[..]));
     }
 
     /// Neither set of rules a session may judge its chains by refuses an attachment for its bytes, so
