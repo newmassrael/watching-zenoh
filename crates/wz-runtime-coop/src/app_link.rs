@@ -1453,6 +1453,17 @@ impl LinkWaits for AppWaits {
         }
     }
 
+    fn mark_of(&self, on: WaitOn) -> Option<u32> {
+        match on {
+            WaitOn::AppLink(handle) => Some(self.transport.mark_of(handle)),
+            WaitOn::Wake(_) | WaitOn::Socket(_) | WaitOn::Event(_) => None,
+        }
+    }
+
+    fn marks(&self) -> u32 {
+        self.transport.marks()
+    }
+
     // The transport's one wake, which a wait beside it takes when it finds it woken. An image
     // has no thread to park, and no wake to give.
     fn wake(&self) -> Option<StackWake> {

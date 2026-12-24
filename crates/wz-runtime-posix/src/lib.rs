@@ -110,25 +110,27 @@ wz_runtime_coop::with_heap_link_seams! {
 
     /// Move the entries of `on` that `ready` answers for to its front, and answer how many they
     /// are: what a host's wait does with what its poll found
-    /// (`LinkWaits::wait_ready`). `ready` is asked of each entry once, front to back, so a poll's
-    /// entries, filled in that order, are read in it.
+    /// (`LinkWaits::wait_ready`). `ready` is asked of each entry once by its place, front to back,
+    /// until `most` were found, which are all a poll that counts what it found leaves to find.
     pub(crate) fn front_the_ready(
         on: &mut [wz_runtime_coop::session_drive::LinkWait],
-        mut ready: impl FnMut(&wz_runtime_coop::session_drive::LinkWait) -> bool,
+        most: usize,
+        mut ready: impl FnMut(usize, &wz_runtime_coop::session_drive::LinkWait) -> bool,
     ) -> usize {
         let mut front = 0;
         for at in 0..on.len() {
-            let Some(wait) = on.get(at) else {
+            if front == most {
                 break;
-            };
-            if ready(wait) {
-                // `front` never passes `at`, so the window holds both, and a window of one entry
-                // is that entry left where it stands.
-                if let Some([first, .., last]) = on.get_mut(front..=at) {
-                    core::mem::swap(first, last);
-                }
-                front += 1;
             }
+            if !on.get(at).is_some_and(|wait| ready(at, wait)) {
+                continue;
+            }
+            // `front` never passes `at`, so the window holds both, and a window of one entry
+            // is that entry left where it stands.
+            if let Some([first, .., last]) = on.get_mut(front..=at) {
+                core::mem::swap(first, last);
+            }
+            front += 1;
         }
         front
     }
@@ -150,7 +152,7 @@ wz_runtime_coop::with_heap_link_seams! {
             let mut set = [wait(0), wait(1), wait(2), wait(3)];
             let mut asked = [0u64; 4];
             let mut times = 0;
-            let found = super::front_the_ready(&mut set, |entry| {
+            let found = super::front_the_ready(&mut set, 4, |_, entry| {
                 let WaitOn::AppLink(handle) = entry.on else {
                     return false;
                 };
@@ -165,19 +167,34 @@ wz_runtime_coop::with_heap_link_seams! {
             assert_eq!((times, asked), (4, [0, 1, 2, 3]));
         }
 
+        /// The entries are asked by their places until as many as the poll counted are found, and
+        /// none where it counted none. Turned red by a walk that goes on past the last one found.
+        #[test]
+        fn no_entry_is_asked_past_the_last_the_poll_counted() {
+            let mut set = [wait(0), wait(1), wait(2), wait(3)];
+            let mut asked = 0;
+            let found = super::front_the_ready(&mut set, 1, |at, _| {
+                asked += 1;
+                at == 1
+            });
+            assert_eq!((found, asked), (1, 2));
+            assert_eq!(set, [wait(1), wait(0), wait(2), wait(3)]);
+            assert_eq!(super::front_the_ready(&mut set, 0, |_, _| true), 0);
+        }
+
         /// A set found all ready stays as it stood, and one found none ready answers none and
         /// stays too; an empty set answers none. CONTROL for the swap above: an entry swapped
         /// with itself is left in place.
         #[test]
         fn all_ready_or_none_ready_leaves_the_set_as_it_stood() {
             let mut all = [wait(5), wait(6), wait(7)];
-            assert_eq!(super::front_the_ready(&mut all, |_| true), 3);
+            assert_eq!(super::front_the_ready(&mut all, 3, |_, _| true), 3);
             assert_eq!(all, [wait(5), wait(6), wait(7)]);
             let mut none = [wait(5), wait(6)];
-            assert_eq!(super::front_the_ready(&mut none, |_| false), 0);
+            assert_eq!(super::front_the_ready(&mut none, 2, |_, _| false), 0);
             assert_eq!(none, [wait(5), wait(6)]);
             let mut empty: [LinkWait; 0] = [];
-            assert_eq!(super::front_the_ready(&mut empty, |_| true), 0);
+            assert_eq!(super::front_the_ready(&mut empty, 1, |_, _| true), 0);
         }
     }
 }

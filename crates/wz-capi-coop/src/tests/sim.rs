@@ -4317,12 +4317,22 @@ impl Sim {
 
     /// From now on hold in flight what the peer sends to the stream end bound at `at`, as a
     /// network whose path to that end is slower than the others: its reader finds neither bytes
-    /// nor the end of the stream for the rest of the test, so what the peer sends over its other
-    /// links reaches the session first. Writes from the end are carried as before.
-    #[cfg(all(
-        wz_face_joins,
-        feature = "connectivity",
-        not(feature = "close-scope-link")
+    /// nor the end of the stream until the network carries them ([`Self::carry_input_at`]), so
+    /// what the peer sends over its other links reaches the session first. Writes from the end
+    /// are carried as before.
+    #[cfg(any(
+        all(
+            wz_face_joins,
+            feature = "connectivity",
+            not(feature = "close-scope-link")
+        ),
+        all(
+            feature = "link-admission",
+            feature = "query",
+            feature = "queryable",
+            feature = "threads",
+            feature = "push"
+        )
     ))]
     pub(super) fn hold_input_at(&self, at: SocketAddr) {
         let mut net = self.net.state();
@@ -4333,6 +4343,27 @@ impl Sim {
             .map(|(&id, _)| id);
         if let Some(id) = held {
             net.in_flight.insert(id);
+        }
+    }
+
+    /// Carry again what the peer sends to the stream end bound at `at`
+    /// ([`Self::hold_input_at`]), first what was held in flight, in the order it was sent.
+    #[cfg(all(
+        feature = "link-admission",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "push"
+    ))]
+    pub(super) fn carry_input_at(&self, at: SocketAddr) {
+        let mut net = self.net.state();
+        let held = net
+            .streams
+            .iter()
+            .find(|(_, end)| end.local == at)
+            .map(|(&id, _)| id);
+        if held.is_some_and(|id| net.in_flight.remove(&id)) {
+            net.moves += 1;
         }
     }
 
@@ -5035,6 +5066,24 @@ impl Sim {
     ))]
     pub(super) fn stream_reads(&self) -> usize {
         self.net.state().stream_reads
+    }
+
+    /// Whether a driver told to wait on `waits` would turn again now: one of them is ready
+    /// (`NetState::drive_ready`).
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        feature = "open-plan",
+        feature = "push",
+        feature = "query",
+        feature = "queryable",
+        feature = "scout-autoconnect",
+        feature = "std"
+    ))]
+    pub(super) fn ends_a_drivers_wait(&self, waits: &[DriveHandle]) -> bool {
+        let state = self.net.state();
+        waits.iter().any(|&wait| state.drive_ready(wait))
     }
 
     /// What waits at the session's host, read by none of its steps yet (`Net::waiting_on`).
@@ -6652,7 +6701,7 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
 /// is the one dial. Turned red by a wait that leaves the dial's answer out
 /// (`LinkSupervisor::put_session_waits`), whose reads find the answer only at the dial's paced look, a
 /// look of the clock later; on a clock the program moves, which need not move meanwhile, never. So
-/// does a wait that keeps the last one's entries (`ReaderOwn::kept_ms`) while the dial is under way:
+/// does a wait that keeps the last one's entries (`SessionWaits::KEPT`) while the dial is under way:
 /// the dial's answer is put anew at each.
 #[test]
 fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
@@ -6776,7 +6825,9 @@ fn a_face_dialled_beside_after_the_open_comes_up_on_its_dials_answer() {
 }
 
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.
-fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<AtomicUsize> {
+pub(super) fn counting_subscriber<L: CoopLinks + 'static>(
+    engine: &Session<L, SetClock>,
+) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     engine

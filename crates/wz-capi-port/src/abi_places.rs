@@ -102,6 +102,9 @@ impl PlaceRow {
         rows: &KindRows,
     ) -> LentByteCells<F> {
         let (bytes, count) = (self.bytes(rows), self.count(rows));
+        if count == 0 {
+            return LentByteCells::none();
+        }
         let table = laid.byte_cells_of::<F>(*at, bytes, count);
         *at = at.past(bytes, count);
         table

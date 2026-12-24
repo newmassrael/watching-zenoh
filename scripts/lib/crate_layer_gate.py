@@ -38,12 +38,15 @@ workspace is held by a table of its own (a pinning repository's included).
     manifest = "Cargo.toml"                 the workspace, from the root
     root = ".."                             the root, from the table's directory
     runtimes = ["tokio", ...]               crates that are an async runtime
+    shipped = ["x.toml", ...]               the files that list what is built to ship, from the
+                                            table's directory
 
     [[layer]]                               bottom first
     name, about, members = [...]
     runtime_free = true                     reaches no runtime, directly or through a crate
     chooses = true                          a program's last crate: may fill a hook
     build_only = true                       named only as a build-dependency
+    tests = true                            test programs and their support
 
     [[peer]]  crate, on = [...]             an edge inside one layer, declared
     [[hook]]  name, about, symbols = [...], counted = true|false
@@ -76,7 +79,10 @@ itself: a missing or second `#[global_allocator]` is refused by rustc, a missing
                   dependency's own feature list, or in its default features (a feature of its own
                   that forwards one is the choice of whoever turns it on); or whose own code
                   fills a hook outside a macro its program expands
-    TEST-ONLY     a test-only provider turned on by anything but a dev-dependency, or in a form
+    TEST-ONLY     a test-only provider turned on by anything but a dev-dependency, or in a form; and
+                  a crate's `test-support` feature turned on outside a tests layer by anything but a
+                  dev-dependency (a dependency's own feature list, any other feature of any crate),
+                  in a form with no crate of a tests layer, or by name in a `shipped` file
     UNFILLED      a form that needs a counted hook and fills it nowhere
     FILLED-TWICE  a form that fills a counted hook more than once
     EXCLUSIVE     a library guard (`compile_error!`) that refuses the union of two selections
@@ -110,7 +116,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rust_comments import strip_comments  # noqa: E402
 from verify_plan import LANE_ENV, parse_tree  # noqa: E402
-from wz_config import read_decl_toml  # noqa: E402
+from wz_config import TEST_SUPPORT_FEATURE, read_decl_toml  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TABLE = ROOT / "deploy" / "crate_layers.toml"
@@ -141,6 +147,7 @@ class Layer:
     runtime_free: bool = False
     chooses: bool = False
     build_only: bool = False
+    tests: bool = False
 
 
 @dataclass(frozen=True)
@@ -199,6 +206,7 @@ class Table:
     provides: list[Provide]
     forms: list[Form]
     accepted: list[Accepted]
+    shipped: tuple[Path, ...] = ()
 
     def layer_of(self, crate: str) -> Layer | None:
         for layer in self.layers:
@@ -240,7 +248,7 @@ def read_table(text: str, base: Path) -> Table:
         doc = read_decl_toml(text)
     except ValueError as e:
         raise Malformed(f"the table does not read: {e}") from None
-    _known(doc, {"schema", "manifest", "root", "runtimes", "layer", "peer", "hook", "need",
+    _known(doc, {"schema", "manifest", "root", "runtimes", "shipped", "layer", "peer", "hook", "need",
                  "provide", "form", "accepted"}, "the table")
     if doc.get("schema") != SCHEMA:
         raise Malformed(f"the table's schema is {doc.get('schema')!r}, not {SCHEMA!r}")
@@ -249,7 +257,8 @@ def read_table(text: str, base: Path) -> Table:
     layers: list[Layer] = []
     for rank, row in enumerate(doc.get("layer", [])):
         where = f"layer {rank + 1}"
-        _known(row, {"name", "about", "members", "runtime_free", "chooses", "build_only"}, where)
+        _known(row, {"name", "about", "members", "runtime_free", "chooses", "build_only", "tests"},
+               where)
         name = _str(row, "name", where)
         if any(layer.name == name for layer in layers):
             raise Malformed(f"{where}: layer {name} is named twice")
@@ -257,7 +266,7 @@ def read_table(text: str, base: Path) -> Table:
         _str(row, "about", where)
         layers.append(Layer(name, rank, _strs(row, "members", where),
                             _bool(row, "runtime_free", where), _bool(row, "chooses", where),
-                            _bool(row, "build_only", where)))
+                            _bool(row, "build_only", where), _bool(row, "tests", where)))
     if not layers:
         raise Malformed("the table has no layer")
     peers: dict[str, frozenset[str]] = {}
@@ -322,7 +331,8 @@ def read_table(text: str, base: Path) -> Table:
                                  _str(row, "subject", "an accepted row"),
                                  _str(row, "why", "an accepted row")))
     return Table(manifest, root, frozenset(_strs(doc, "runtimes", "the table")), layers, peers,
-                 hooks, needs, provides, forms, accepted)
+                 hooks, needs, provides, forms, accepted,
+                 tuple(base / name for name in _strs(doc, "shipped", "the table")))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -678,6 +688,8 @@ class Workspace:
     trees: dict[str, object]
     library_sources: Callable[[str], list[SourceFile]]
     program_sources: Callable[[Form, Atom], list[list[SourceFile]]]
+    #: Each `shipped` file of the table, read, by its name.
+    shipped: Mapping[str, object] = field(default_factory=dict)
 
     def members(self) -> dict[str, dict]:
         ids = set(self.metadata["workspace_members"])
@@ -744,7 +756,13 @@ def read_workspace(table: Table) -> Workspace:
         return [module_files(Path(t["src_path"]), atom) for t in (pkg or {}).get("targets", [])
                 if PROGRAM_KINDS & set(t["kind"])]
 
-    return Workspace(metadata, resolve, trees, library_sources, program_sources)
+    shipped: dict[str, object] = {}
+    for path in table.shipped:
+        try:
+            shipped[_rel(path, root)] = read_decl_toml(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise Malformed(f"the shipped file {path} does not read: {e}") from None
+    return Workspace(metadata, resolve, trees, library_sources, program_sources, shipped)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -918,6 +936,11 @@ def choice_findings(table: Table, ws: Workspace) -> list[Finding]:
             for feature in dep.get("features", []):
                 key = (dep["name"], feature)
                 subject = f"{name} -> {dep['name']}/{feature}"
+                if feature == TEST_SUPPORT_FEATURE:
+                    if dep.get("kind") != "dev" and not layer.tests:
+                        out.append(Finding("TEST-ONLY", subject, "turns on what tests alone have "
+                                           "for every program with it"))
+                    continue
                 provider = providers.get(key)
                 if provider is not None and provider.test_only:
                     if dep.get("kind") != "dev":
@@ -946,6 +969,10 @@ def choice_findings(table: Table, ws: Workspace) -> list[Finding]:
                 hit = _feature_targets(name, pkg, item)
                 if hit is None or hit[2] == "dev":
                     continue
+                if hit[1] == TEST_SUPPORT_FEATURE and own != hit[1] and not layer.tests:
+                    out.append(Finding("TEST-ONLY", f"{name}/{own} -> {hit[0]}/{hit[1]}",
+                                       "a feature a program may ask for turns on what tests "
+                                       "alone have"))
                 provider = providers.get((hit[0], hit[1]))
                 if provider is not None and provider.test_only and hit[0] != name:
                     out.append(Finding("TEST-ONLY", f"{name} -> {hit[0]}/{hit[1]}",
@@ -982,6 +1009,14 @@ def form_findings(table: Table, ws: Workspace) -> list[Finding]:
             if p.test_only and p.crate in tree and p.feature in tree[p.crate]:
                 out.append(Finding("TEST-ONLY", f"form {form.name}",
                                    f"has the test-only provider {p.crate}/{p.feature}"))
+        # A form with a crate of a tests layer in it is a test program, whatever it is named.
+        layers = [table.layer_of(crate) for crate in tree]
+        if not any(layer is not None and layer.tests for layer in layers):
+            for crate, on in sorted(tree.items()):
+                if TEST_SUPPORT_FEATURE in on:
+                    out.append(Finding("TEST-ONLY", f"form {form.name}: {crate}",
+                                       f"is built with {crate}/{TEST_SUPPORT_FEATURE}, which "
+                                       "tests alone turn on"))
         own = set(tree.get(form.package, []))
         triple = target_atom(form.target)
 
@@ -1016,6 +1051,27 @@ def form_findings(table: Table, ws: Workspace) -> list[Finding]:
     return out
 
 
+def _strings(value: object) -> Iterable[str]:
+    """Every string of a parsed file that is a value, however deep."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for held in value.values():
+            yield from _strings(held)
+    elif isinstance(value, list):
+        for held in value:
+            yield from _strings(held)
+
+
+def shipped_findings(ws: Workspace) -> list[Finding]:
+    """TEST-ONLY of the files that list what is built to ship: one that names the feature itself,
+    its crate before it or not. One that names a feature that turns it on is `choice_findings`'."""
+    return [Finding("TEST-ONLY", f"{path}: {word}", "a list of what ships names what tests alone "
+                    "turn on")
+            for path, doc in sorted(ws.shipped.items()) for word in sorted(set(_strings(doc)))
+            if word.rsplit("/", 1)[-1] == TEST_SUPPORT_FEATURE]
+
+
 def exclusive_findings(table: Table, ws: Workspace) -> list[Finding]:
     out: list[Finding] = []
     for layer in table.layers:
@@ -1033,7 +1089,7 @@ def judge(table: Table, ws: Workspace) -> tuple[list[Finding], list[tuple[Findin
                                                  list[Accepted]]:
     """The findings no row holds, the findings an accepted row holds, and the rows that hold none."""
     found = (layer_findings(table, ws) + runtime_findings(table, ws) + choice_findings(table, ws)
-             + form_findings(table, ws) + exclusive_findings(table, ws))
+             + form_findings(table, ws) + shipped_findings(ws) + exclusive_findings(table, ws))
     unique: dict[tuple[str, str], Finding] = {}
     for f in found:
         unique.setdefault((f.rule, f.subject), f)
@@ -1356,6 +1412,54 @@ def selftest() -> int:
            ("TEST-ONLY", "image -> port/stand-in") in got, got)
     expect("a form holding a test-only provider is TEST-ONLY", ("TEST-ONLY", "form image") in got,
            got)
+
+    # `test-support`: `port` has it, `probe` is a crate of a tests layer.
+    tested = read_table(SELF_TABLE + '\n[[layer]]\nname = "test"\nabout = "tests"\n'
+                        'members = ["probe"]\ntests = true\n', Path("/"))
+
+    def supported(*more: dict) -> list[dict]:
+        packages = _packages() + [_pkg("probe", [_dep("port", features=("test-support",))]), *more]
+        packages[3]["features"]["test-support"] = []
+        packages[4]["dependencies"].append(_dep("port", "dev", ("test-support",)))
+        return packages
+
+    got = rules(supported(), tab=tested)
+    expect("test-support of a dev-dependency or of a test crate is no finding", got == set(), got)
+    bad = supported()
+    bad[4]["dependencies"].append(_dep("port", features=("test-support",)))
+    got = rules(bad, tab=tested)
+    expect("a dependency that turns test-support on is TEST-ONLY",
+           got == {("TEST-ONLY", "lib -> port/test-support")}, got)
+    for own, item, told in (("default", "test-support", "port/default -> port/test-support"),
+                            ("sim", "port?/test-support", "lib/sim -> port/test-support")):
+        bad = supported()
+        bad[3 if own == "default" else 4]["features"][own] = [item]
+        if own == "sim":
+            bad[4]["dependencies"].append(_dep("port"))
+        got = rules(bad, tab=tested)
+        expect(f"a feature {own} that turns test-support on is TEST-ONLY",
+               got == {("TEST-ONLY", told)}, got)
+    chained = supported()
+    chained[4]["features"]["test-support"] = ["port/test-support"]
+    chained[4]["dependencies"].append(_dep("port"))
+    got = rules(chained, tab=tested)
+    expect("test-support that turns on that of a crate below is no finding", got == set(), got)
+    trees = _trees()
+    trees["lib"]["port"] = ["test-support"]
+    got = rules(supported(), trees, tab=tested)
+    expect("a form built with test-support is TEST-ONLY", got == {("TEST-ONLY", "form lib: port")},
+           got)
+    trees["lib"]["probe"] = []
+    got = rules(supported(), trees, tab=tested)
+    expect("a form with a test crate in it may be built with test-support", got == set(), got)
+    listing = _ws(_packages(), _trees(), {}, {"image": IMAGE})
+    listing.shipped = {"forms.toml": {"form": [{"features": ["host", "port/test-support"]},
+                                               {"features": ["test-support"], "about": "tests"}]},
+                       "clean.toml": {"form": [{"name": "no-test-support", "features": ["host"]}]}}
+    got = {(f.rule, f.subject) for f in judge(table, listing)[0]}
+    expect("a list of what ships that names test-support is TEST-ONLY",
+           got == {("TEST-ONLY", "forms.toml: port/test-support"),
+                   ("TEST-ONLY", "forms.toml: test-support")}, got)
 
     trees = _trees()
     trees["lib"]["rt"] = []

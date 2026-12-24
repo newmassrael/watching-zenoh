@@ -1266,7 +1266,7 @@ impl DocumentRows {
                     let rows = runtime.as_deref_mut().ok_or(Refused)?;
                     let entry = RUNTIME_LIMITS
                         .iter()
-                        .find(|entry| limit == entry.id())
+                        .find(|entry| entry.is_named(limit))
                         .ok_or(Refused)?;
                     rows.state(entry.id(), value)?;
                 }

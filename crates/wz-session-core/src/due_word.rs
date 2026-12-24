@@ -69,13 +69,28 @@ pub fn wait_due_ms<W: WordCell>(word: &W) -> u64 {
     wait_value(word.load(Ordering::Acquire))
 }
 
+/// Whether the due `word` holds came by `now`, on the clock and in the unit of the word's writer and
+/// below every value that is no due: the instant a wait over the word ends at ([`wait_due_ms`]),
+/// read with no value of the word told apart, since one to be read anew is the least of them and
+/// none, or one being read, is past any reading of a clock.
+#[inline(always)]
+pub fn is_due<W: WordCell>(word: &W, now: u64) -> bool {
+    now >= word.load(Ordering::Acquire) & VALUE
+}
+
 /// [`wait_due_ms`] of a word read as `seen`, its mark left out.
 #[inline(always)]
 const fn wait_value(seen: u64) -> u64 {
-    match seen & VALUE {
-        DUE_READ_ANEW => 0,
-        DUE_READING | NONE => NO_DUE,
-        due => due,
+    // One to be read anew is the least value and reads as it lies; one being read and none are the
+    // two greatest.
+    const {
+        assert!(DUE_READ_ANEW == 0 && DUE_READING + 1 == NONE && NONE == VALUE);
+    }
+    let due = seen & VALUE;
+    if due >= DUE_READING {
+        NO_DUE
+    } else {
+        due
     }
 }
 
@@ -552,6 +567,32 @@ mod tests {
         assert_eq!(wait_due_ms(&word), NO_DUE, "no due");
         hold_own(&word, VALUE + 5);
         assert_eq!(wait_due_ms(&word), NO_DUE, "past the word's bits is none");
+    }
+
+    /// A word is due by a clock's reading exactly where a wait over it ends by that reading, under
+    /// any lend's mark: at once to be read anew, at the due held and past it, and never with none or
+    /// one being read. CONTROL: an instant before the due held is not due. Turned red by a compare
+    /// that keeps the mark's bits, or one that takes the due's own instant as not yet come.
+    #[test]
+    fn a_word_is_due_as_a_wait_over_it_ends() {
+        let row = AtomicU64::new(NO_DUE);
+        assert!(!is_due(&row, 1 << 40), "a word made holding no due");
+        // SAFETY: `row` outlives `link`, which alone writes it while lent.
+        let link = DueWord::of(Some(unsafe { DueLend::new(NonNull::from(&row)) }));
+        assert!(is_due(&row, 0), "never read");
+        link.begin_read();
+        assert!(!is_due(&row, 1 << 40), "being read");
+        link.hold(1_500);
+        for (now, due) in [(0, false), (1_499, false), (1_500, true), (1 << 40, true)] {
+            assert_eq!(is_due(&row, now), due, "at {now}");
+            assert_eq!(
+                now >= wait_due_ms(&row),
+                due,
+                "CONTROL: the wait's end at {now}"
+            );
+        }
+        end_lend(&row);
+        assert!(!is_due(&row, 1 << 40), "a word let go of holds none");
     }
 
     /// A lowering brings a held due down to an earlier instant and no further: a later instant
