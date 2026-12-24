@@ -58,10 +58,11 @@ const WAITING: usize = 3;
 const REDIAL_MS: u64 = 50;
 
 /// A link lost, a send taking the dial role's place between the read's step of the loss and its
-/// look at it (`hold_the_ended_look`): the look lets the lost link go, whose parts the send holds, and the dial that would write the next link in the row finds
-/// them held, so it is not begun: the life owes it. That read and every one after it return while the send holds the
-/// place, the send takes the session's lock meanwhile, and nothing is dialled. Once the send lets
-/// go, the reads begin the owed dial once, and its link comes up.
+/// look at it (`hold_the_ended_look`): the look lets the lost link go, whose parts the send holds,
+/// and the dial that would write the next link in the row finds them held, so it is not begun: the
+/// life owes it. That read and every one after it return while the send holds the place, the send
+/// takes the session's lock meanwhile, and nothing is dialled. Once the send lets go, the reads
+/// begin the owed dial once, and its link comes up.
 ///
 /// # Control
 ///
