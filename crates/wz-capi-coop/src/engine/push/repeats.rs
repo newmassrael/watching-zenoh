@@ -41,7 +41,7 @@ use core::sync::atomic::Ordering;
 use super::*;
 use wz_capi_port::EngineCallbacks;
 use wz_session_core::driver_loop::InPlaceRecord;
-use wz_session_core::pubsub::{FrameRepeat, RepeatedPush};
+use wz_session_core::pubsub::RepeatedPush;
 use wz_session_core::qos::Priority;
 use wz_session_core::row_callback::{Listener, RowCall};
 
@@ -183,36 +183,16 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
 
     /// The Push kept that the record at the front of `rest` repeats on a frame of `reliable` and
     /// `priority`.
-    #[inline]
-    fn find<'f>(
-        &self,
-        rest: &'f [u8],
-        reliable: bool,
-        priority: Priority,
-    ) -> Option<Found<'_, 'f, Abi>> {
-        self.kept.iter().find_map(|kept| {
-            let frame = kept.push.on_frame(reliable, priority)?;
-            let (payload, after) = frame.read(rest)?;
-            Some(Found {
-                kept,
-                frame,
-                payload,
-                after,
-            })
+    // Out of line: inlined, the search is a body for each place, and the addresses all of them use
+    // are made before the first is compared.
+    #[inline(never)]
+    fn find(&self, rest: &[u8], reliable: bool, priority: Priority) -> Option<&Kept<Abi>> {
+        self.kept.iter().find(|kept| {
+            kept.push
+                .on_frame(reliable, priority)
+                .is_some_and(|frame| frame.begins(rest))
         })
     }
-}
-
-/// A record a Push kept repeats ([`PushRepeats::find`]).
-struct Found<'k, 'f, Abi: EngineCallbacks> {
-    /// The Push it repeats, with its row.
-    kept: &'k Kept<Abi>,
-    /// How the frame's records are known as repeats of that Push.
-    frame: FrameRepeat<'k>,
-    /// The record's payload.
-    payload: &'f [u8],
-    /// The bytes after the record.
-    after: &'f [u8],
 }
 
 /// The call the Pushes of a run are handed by, begun on one subscriber's row, while there is one:
@@ -393,12 +373,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let front = *left;
-        let Found {
-            kept,
-            frame,
-            payload,
-            mut after,
-        } = repeats.find(front, reliable, priority)?;
+        let kept = repeats.find(front, reliable, priority)?;
+        let frame = kept.push.on_frame(reliable, priority)?;
+        let (payload, mut after) = frame.behind(front)?;
         let call = run.on(kept.row?, reached_at)?;
         // SAFETY: the call was begun on its row (`Self::begin_repeat`) and does not end before this
         // returns; nothing writes a row's record after it is declared.

@@ -243,6 +243,15 @@ pub(super) struct OwedTurn {
     pub(super) whole_refused: bool,
 }
 
+#[cfg(not(wz_told_at_once))]
+impl OwedTurn {
+    /// A write of nothing.
+    const NONE: Self = Self {
+        end: TurnEnd::Kept,
+        whole_refused: false,
+    };
+}
+
 /// What a declaration sends a link, handed to the walks of the faces by reference: whether the link
 /// took it. A trait of one method, so a value handed as `&dyn` has its body made once, where a
 /// `dyn Fn`'s table holds `call` and `call_once` apart, each a copy of a small body.
@@ -982,6 +991,16 @@ pub(super) trait Replays<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: 
         whole: Option<DeclaredRow>,
     ) -> OwedTurn;
 
+    /// [`Self::tell_owed`] of a face found owed something ([`Self::owes_changes`]).
+    #[cfg(not(wz_told_at_once))]
+    fn tell_owing(
+        &mut self,
+        at: usize,
+        now_ms: Option<u64>,
+        reach: &Reach<'_, C, L>,
+        whole: Option<DeclaredRow>,
+    ) -> OwedTurn;
+
     /// [`Self::tell_owed`] of every face, through `legs`: whether a link refused the declaration the
     /// operation fails whole. A face the operation's own message was held back from (`Legs::own`)
     /// is written what it is owed waiting for its link's room, as the message waits, then the
@@ -1390,10 +1409,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    // Out of line: the one body of every write of what a face is owed, an operation's, a turn's
-    // and the reader's alike.
     #[cfg(not(wz_told_at_once))]
-    #[inline(never)]
+    #[inline]
     fn tell_owed(
         &mut self,
         at: usize,
@@ -1401,15 +1418,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         reach: &Reach<'_, C, L>,
         whole: Option<DeclaredRow>,
     ) -> OwedTurn {
-        let mut out = OwedTurn {
-            end: TurnEnd::Kept,
-            whole_refused: false,
-        };
         // A face owed nothing is not reached to change it, which the bookkeeping would count as
         // a move of the faces (`Seen`).
         if !self.owes_changes(at) {
-            return out;
+            return OwedTurn::NONE;
         }
+        self.tell_owing(at, now_ms, reach, whole)
+    }
+
+    // Out of line: the one body of every write of what a face is owed, an operation's, a turn's
+    // and the reader's alike.
+    #[cfg(not(wz_told_at_once))]
+    #[inline(never)]
+    fn tell_owing(
+        &mut self,
+        at: usize,
+        now_ms: Option<u64>,
+        reach: &Reach<'_, C, L>,
+        whole: Option<DeclaredRow>,
+    ) -> OwedTurn {
+        let mut out = OwedTurn::NONE;
         let pacing = self.replay_pacing;
         #[cfg(feature = "interest-answer")]
         let asks = self.engine.asks_faces();
@@ -1591,14 +1619,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let mut refused = false;
         // The faces owed something are found once: a face's write changes what its own place
         // owes and nothing of another's, so a face found owing nothing here is written nothing.
-        let mut faces = self.owing_changes();
+        let owing = self.owing_changes();
+        let mut faces = owing;
         faces.join(&held);
         for at in faces.places() {
-            let reach = Reach::Held {
-                tx: legs.tx,
-                waits: held.has(at),
-            };
-            refused |= self.tell_owed(at, now_ms, &reach, whole).whole_refused;
+            if owing.has(at) {
+                let reach = Reach::Held {
+                    tx: legs.tx,
+                    waits: held.has(at),
+                };
+                refused |= self.tell_owing(at, now_ms, &reach, whole).whole_refused;
+            }
             if !held.has(at) {
                 continue;
             }

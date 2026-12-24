@@ -47,7 +47,7 @@ pub fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 
 /// The name of the next member of an open object, past its `:`, or `None` past the object's `}`.
 pub fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused> {
-    lex.skip_trivia()?;
+    lex.next_token()?;
     match lex.peek() {
         Some(b'}') => {
             lex.bump();
@@ -57,9 +57,8 @@ pub fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refu
         _ => {}
     }
     let name = lex.member_name()?;
-    lex.skip_trivia()?;
-    lex.consume(b':', ": after a member name")?;
-    lex.skip_trivia()?;
+    lex.consume_next(b':', ": after a member name")?;
+    lex.next_token()?;
     Ok(Some(name))
 }
 
@@ -79,7 +78,7 @@ pub fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
 
 /// Whether an open list has another element, `false` past its `]`.
 pub fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
-    lex.skip_trivia()?;
+    lex.next_token()?;
     match lex.peek() {
         Some(b']') => {
             lex.bump();
@@ -96,7 +95,7 @@ pub fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 }
 
 fn after(lex: &mut Lexer<'_>, close: u8) -> Result<(), Refused> {
-    lex.skip_trivia()?;
+    lex.next_token()?;
     match lex.peek() {
         Some(b',') => {
             lex.bump();
@@ -325,6 +324,54 @@ mod tests {
         );
         assert_eq!(rest, " rest");
         assert_eq!(rows("[]", 1), Ok((Vec::new(), "")));
+    }
+
+    /// The members of an object are walked alike whether its tokens touch or lie apart by any of
+    /// the whitespace and both comments, and the reader is left past the object. Turned red by a
+    /// walk that steps over trivia in one of the gaps alone, or that takes one of the bytes that
+    /// begin some for a token's.
+    #[test]
+    fn a_member_is_walked_whatever_lies_between_its_tokens() {
+        for gap in [
+            "",
+            " ",
+            "\t",
+            "\r",
+            "\n",
+            "// x\n",
+            "/* x */",
+            " /*,*/ //:\n\t",
+        ] {
+            for comma in ["", ","] {
+                let text = ["{", "a", ":", "1", ",", "'b'", ":", "2", comma, "}", "rest"].join(gap);
+                let mut lex = Lexer::new(&text);
+                open_object(&mut lex).expect("the object");
+                for (named, value) in [("a", 1), ("b", 2)] {
+                    let name = next_member(&mut lex).expect(&text).expect("a member");
+                    assert!(name.eq_str(named), "{text}");
+                    assert_eq!(read_whole(&mut lex), Ok(value), "{text}");
+                    after_member(&mut lex).expect(&text);
+                }
+                assert_eq!(next_member(&mut lex), Ok(None), "{text}");
+                lex.skip_trivia().expect(&text);
+                assert_eq!(text.get(lex.pos()..), Some("rest"), "{text}");
+            }
+        }
+        for fault in [
+            "{a 1}",
+            "{a /: 1}",
+            "{a: 1 2}",
+            "{a: 1 / }",
+            "{a /* : 1}",
+            "{a",
+        ] {
+            let mut lex = Lexer::new(fault);
+            open_object(&mut lex).expect("the object");
+            let walked = next_member(&mut lex)
+                .and_then(|_| read_whole(&mut lex))
+                .and_then(|_| after_member(&mut lex));
+            assert_eq!(walked, Err(Refused), "{fault}");
+        }
     }
 
     /// Each fault of a list of rows is refused. The CONTROL is the same row without it. Turned

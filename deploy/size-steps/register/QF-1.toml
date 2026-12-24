@@ -1,0 +1,21 @@
+title = "a reply's parts lent from the queryable to the link's writer, and the Err in its place read off them"
+design = "docs/size/steps/fixed-answer-stack.md"
+section = "3"
+status = "branch"
+branch = "zstack-answer"
+change = "I0ddd85b0ff292f06d410c859c15fd5c26bcd5a6f"
+families = ["query"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "zstack-1224"
+# Step 1 of 4 of QF: the stack of a reply on the client without a heap, 4,112 B by the gate at
+# 05cd8a1ac35 against a limit of 2,928 B; this step -288 B of it, estimated from the frames.
+# Read with QF-2 in one verdict at bd7116ca3f2 against main 9abbb2846805: nostd 0, pdef +256, api +224
+# and ship +260 B of flash, static RAM 0 in each. Of pdef's: a face's dispatch of a Request +736 with
+# lent_projection's -393 inlined there, which are QF-2's; the engine's reply to an own get +135, the
+# reply's dispatch -186 and a group's stage -51, which are this step's.
+estimate = [-300, 150]
+deletes = [
+    "send_err_in_place, the second send of a reply under the first",
+    "the copy of ReplyParts in stage_reply, send_reply_parts, ReplyPass and ResponseWriter",
+]
+adds = []

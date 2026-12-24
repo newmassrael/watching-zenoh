@@ -233,6 +233,20 @@ pub unsafe trait ToldState<K>: ZeroEmpty + Default {
     /// The face at `at` is owed nothing.
     fn settled(&mut self, at: usize);
 
+    /// Whether a retraction may be owed to a face: a row that went keeps its slot for one, or an
+    /// entity was withdrawn ([`Self::withdrew`]). What a write of what a face is owed asks before it
+    /// walks for one.
+    fn retracts(&self) -> bool;
+
+    /// A row that stands was withdrawn from the peers: its retraction may be owed to a face until
+    /// no face may be owed anything.
+    #[cfg(feature = "entity-change")]
+    fn withdrew(&mut self);
+
+    /// Whether the retraction of a row that stands may be owed to a face ([`Self::withdrew`]).
+    #[cfg(feature = "entity-change")]
+    fn withdrawn(&self) -> bool;
+
     /// The rows whose told set names a face: the only ones a forget of a face changes.
     fn named(&self) -> &RowPlaces;
 
@@ -363,6 +377,18 @@ unsafe impl<K> ToldState<K> for Untold<K> {
     }
 
     fn settled(&mut self, _: usize) {}
+
+    fn retracts(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "entity-change")]
+    fn withdrew(&mut self) {}
+
+    #[cfg(feature = "entity-change")]
+    fn withdrawn(&self) -> bool {
+        false
+    }
 
     fn named(&self) -> &RowPlaces {
         &RowPlaces([0; PLACE_WORDS])
@@ -533,9 +559,10 @@ impl Default for RowPlaces {
 }
 
 impl RowPlaces {
-    /// Whether the set names no row.
+    /// Whether the set names no row. Its words joined, not each asked for alone: the set is empty
+    /// at most of the asks, which read every word either way.
     fn is_empty(&self) -> bool {
-        self.0.iter().all(|word| *word == 0)
+        self.0.iter().fold(0, |named, word| named | word) == 0
     }
 
     /// The words of `table`'s places.
@@ -615,6 +642,10 @@ pub struct ToldRows<K, const WORDS: usize> {
     up: FaceBits<WORDS>,
     /// The count the last row that went was given.
     went: u32,
+    /// Whether an entity whose row stands was withdrawn from the peers since a face was last owed
+    /// nothing with every other: what a write of what a face is owed walks the entities told for.
+    #[cfg(feature = "entity-change")]
+    withdrew: bool,
 }
 
 impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
@@ -632,13 +663,15 @@ impl<K, const WORDS: usize> Default for ToldRows<K, WORDS> {
             owes: FaceBits::NONE,
             up: FaceBits::NONE,
             went: 0,
+            #[cfg(feature = "entity-change")]
+            withdrew: false,
         }
     }
 }
 
 // SAFETY: at all zero bytes every told set is of generation 0, names no face, is marked as of a
 // row that stands and counts under the table's rows alone (`Quota::Table`, `0`), so no entity's
-// retraction is written; no face is owed.
+// retraction is written; no face is owed, and no entity was withdrawn (`false`, `0`).
 unsafe impl<K, const WORDS: usize> ZeroEmpty for ToldRows<K, WORDS> {}
 
 impl<K, const WORDS: usize> Drop for ToldRows<K, WORDS> {
@@ -725,7 +758,8 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
     }
 
     /// A change of the declarations ends a spell in which no face may be owed anything: every row
-    /// is told to every face, so the span of the rows marked is let go of. Here and not as the last
+    /// is told to every face, so the span of the rows marked is let go of, and the mark of an
+    /// entity withdrawn. Here and not as the last
     /// face is settled: once per quiet spell, as it ends, and not on every write that finds a face
     /// owed nothing.
     fn end_quiet(&mut self) {
@@ -735,6 +769,10 @@ impl<K, const WORDS: usize> ToldRows<K, WORDS> {
                 start: usize::MAX,
                 end: 0,
             };
+            #[cfg(feature = "entity-change")]
+            {
+                self.withdrew = false;
+            }
         }
     }
 
@@ -825,6 +863,24 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
 
     fn settled(&mut self, at: usize) {
         self.owes.clear(at);
+    }
+
+    fn retracts(&self) -> bool {
+        #[cfg(feature = "entity-change")]
+        if self.withdrew {
+            return true;
+        }
+        !self.gone.is_empty()
+    }
+
+    #[cfg(feature = "entity-change")]
+    fn withdrew(&mut self) {
+        self.withdrew = true;
+    }
+
+    #[cfg(feature = "entity-change")]
+    fn withdrawn(&self) -> bool {
+        self.withdrew
     }
 
     fn named(&self) -> &RowPlaces {
@@ -954,11 +1010,6 @@ unsafe impl<K, const WORDS: usize> ToldState<K> for ToldRows<K, WORDS> {
     }
 
     fn first_gone(&self, at: usize) -> Option<(ToldTable, usize, u16)> {
-        // Every write of what a face is owed asks first, and mostly of tables that owe no
-        // retraction: an empty set is read off its words, with no walk of its places.
-        if self.gone.is_empty() {
-            return None;
-        }
         // The row that went first is the one whose count lies furthest behind the last given.
         let mut first: Option<(u32, ToldTable, usize, u16)> = None;
         for (table, place) in self.gone.places() {
@@ -1195,6 +1246,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// while a write tells a face what it took, so what the write passed is not owed again. Each
     /// step starts at the next place marked owed: a row a face was not told is marked from its
     /// declaration, or its face's forget, until no face may be owed anything.
+    // The marks are read where the write stands: a write of a face that is owed no more, and one of
+    // tables that owe no retraction, call no walk for it.
+    #[inline]
     pub fn next_owed<'t, X: OwedAs<'t>>(
         &'t self,
         at: usize,
@@ -1203,31 +1257,62 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         from: &mut usize,
         said: &mut Option<X>,
     ) -> Option<Owed> {
-        type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
-        let has = |faces: &FacesOf<F, P>| <T<F, P> as ToldState<P::Key>>::has(faces, at);
         *said = None;
         if !Self::TOLD_KEPT {
             return None;
         }
-        if *from == 0 {
-            if let Some((table, place, generation)) = self.told.first_gone(at) {
-                let gone = self.told.gone(table, place, generation)?;
-                let row = DeclaredRow {
-                    table: gone.table,
-                    row: RawHandle::at(place, generation)?.to_bits(),
-                };
-                *said = Self::gone_as(gone);
+        if *from == 0 && self.told.retracts() {
+            if let Some(row) = self.first_retraction(at, said) {
                 return Some(Owed::Retraction(row));
             }
-            #[cfg(feature = "entity-change")]
-            if let Some(withdrawn) = self.first_withdrawn(at, said) {
-                return Some(withdrawn);
-            }
         }
+        *from = self.told.owed_from(*from)?;
+        self.next_untold(at, link, telling, from, said)
+            .map(Owed::Declared)
+    }
+
+    /// The retraction the face at `at` is owed first ([`Self::next_owed`]), what it says written
+    /// into `said`: of the row that went first, then of an entity withdrawn while its row stands.
+    // Out of line: the walk's frame has returned before the change it found is sent.
+    #[inline(never)]
+    fn first_retraction<'t, X: OwedAs<'t>>(
+        &'t self,
+        at: usize,
+        said: &mut Option<X>,
+    ) -> Option<DeclaredRow> {
+        if let Some((table, place, generation)) = self.told.first_gone(at) {
+            let gone = self.told.gone(table, place, generation)?;
+            let row = DeclaredRow {
+                table: gone.table,
+                row: RawHandle::at(place, generation)?.to_bits(),
+            };
+            *said = Self::gone_as(gone);
+            return Some(row);
+        }
+        #[cfg(feature = "entity-change")]
+        if self.told.withdrawn() {
+            return self.first_withdrawn(at, said);
+        }
+        None
+    }
+
+    /// The first row at or after `from` the face at `at` is owed the declaration of
+    /// ([`Self::next_owed`]), what it tells written into `said`, `from` moved past it.
+    // Out of line, as `first_retraction` is.
+    #[inline(never)]
+    fn next_untold<'t, X: OwedAs<'t>>(
+        &'t self,
+        at: usize,
+        link: FaceLink,
+        telling: Telling,
+        from: &mut usize,
+        said: &mut Option<X>,
+    ) -> Option<DeclaredRow> {
+        type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
+        let has = |faces: &FacesOf<F, P>| <T<F, P> as ToldState<P::Key>>::has(faces, at);
         let told = |table: ToldTable, handle: RawHandle| {
             has(&self.told.told(table, handle.place(), handle.generation()))
         };
-        *from = self.told.owed_from(*from)?;
         self.next_declared(
             from,
             |links| links.admits(link),
@@ -1235,7 +1320,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             |table, handle| !told(table, handle),
             said,
         )
-        .map(Owed::Declared)
     }
 
     /// The place of the row `row` names in the order a face is told the rows that stand
@@ -1416,7 +1500,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &'t self,
         at: usize,
         said: &mut Option<X>,
-    ) -> Option<Owed> {
+    ) -> Option<DeclaredRow> {
         type T<F, P> = <F as RowCallbacks>::Told<<P as Storage>::Key>;
         let named = self.told.named();
         for place in named.places_of(ToldTable::Entities) {
@@ -1449,7 +1533,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 row: handle.to_bits(),
             };
             *said = self.withdrawn_as(table, row);
-            return Some(Owed::Retraction(named));
+            return Some(named);
         }
         None
     }
@@ -1493,7 +1577,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     #[cfg(feature = "entity-change")]
     pub fn owe_withdrawals(&mut self) {
         if Self::TOLD_KEPT {
+            // The faces first: a mark made in a quiet spell would be let go of with it.
             self.told.owe_every();
+            self.told.withdrew();
         }
     }
 

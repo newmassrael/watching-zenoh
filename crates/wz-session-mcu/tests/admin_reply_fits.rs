@@ -140,7 +140,7 @@ impl Written {
         }
     }
 
-    fn keep(&mut self, parts: ReplyParts<'_>) {
+    fn keep(&mut self, parts: &ReplyParts<'_>) {
         let (body, err) = match parts.kind {
             PartsKind::Reply {
                 body: PartsBody::Put(payload),
@@ -224,7 +224,7 @@ fn the_whole_admin_surface_is_served_by_one_get_with_zero_allocations() {
     let bounds = peers.reply_bounds();
     let (refusals, allocations) = allocations_during(|| {
         let peers = peers.views_mut();
-        let mut pass = ReplyPass::new(bounds, |parts: ReplyParts<'_>| written.keep(parts));
+        let mut pass = ReplyPass::new(bounds, |parts: &ReplyParts<'_>| written.keep(parts));
         QueryPeer::default().dispatch_messages(
             &mut registry,
             &messages,
@@ -305,7 +305,7 @@ fn a_leg_past_the_reply_buffer_is_refused_counted_and_typed_while_the_others_are
             &mut registry,
             &wildcard,
             a_views.subscribers.shared().mapping_spaces(),
-            &mut ReplyPass::new(a_bounds, |parts: ReplyParts<'_>| a_written.keep(parts)),
+            &mut ReplyPass::new(a_bounds, |parts: &ReplyParts<'_>| a_written.keep(parts)),
             &mut a_views.finals.of_link(PEER_LINK, 0),
         );
         // A second session asks the leg that fits, after the first was refused.
@@ -314,7 +314,7 @@ fn a_leg_past_the_reply_buffer_is_refused_counted_and_typed_while_the_others_are
             &mut registry,
             &config_only,
             b_views.subscribers.shared().mapping_spaces(),
-            &mut ReplyPass::new(b_bounds, |parts: ReplyParts<'_>| b_written.keep(parts)),
+            &mut ReplyPass::new(b_bounds, |parts: &ReplyParts<'_>| b_written.keep(parts)),
             &mut b_views.finals.of_link(PEER_LINK, 0),
         );
     });
