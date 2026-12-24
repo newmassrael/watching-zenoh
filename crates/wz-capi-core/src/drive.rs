@@ -76,6 +76,7 @@ use crate::scouting_node::{ScoutLink, ScoutingPlan};
 #[cfg(feature = "peer")]
 use crate::scouting_responder::{bind_responder, Advertised, LateLocators, Responder};
 use wz_platform::caller_span::CallerSpan;
+#[cfg(feature = "peer")]
 use wz_session_core::endpoint::ShownEndpoint;
 
 // How an open's two phases treat an endpoint that fails is the document's, read by the open plan
