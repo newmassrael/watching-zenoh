@@ -1,0 +1,26 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The preflight a landing is judged by was the folder's own copy. The repair that asks every gate of the merge a landing would make, against main's tip, was on main, and an item whose branch left main before it was still judged by the copy without it: the copy took the range from one merge base of the item and main, read what main had changed since as the item's, ran sixteen selftests of modules the item never touched, and the submission took 928 seconds.
+
+land.sh now takes scripts/ out of the tip of main it fetched, into a directory of its git directory that goes with the call, and runs the preflight there, both for the check and for what the queue's open items hold. The judge is main's; what it judges is the merge, whose own scripts are the gates. An item that changes the preflight or a module of it is judged by that module's selftest on the merge. A preflight that cannot be taken out of main's tip, or that does not answer its usage when called with nothing, ends the call with nothing submitted, and the folder's copy never stands in for it.
+'''
+changes = '''
+- scripts/land.sh: a step door takes scripts/ out of the fetched tip and proves the preflight runs; --ahead and --check run it.
+- scripts/lib/land_preflight.py: the fixture's main holds the preflight; four arms hold whose program answers and what a main without one does.
+- scripts/lib/land_flow_stats.py: the step door is listed after fetch.
+- docs/design/land-submit-side.md section 8 says whose preflight is asked and why.
+'''
+verification = '''
+- land_preflight.py --selftest: 245 arms pass, the four new ones among them.
+- land_flow_stats.py --selftest: 53 of 53 arms pass.
+- land_preflight.py --check of the commit against main: exit 0, 102.3 s, 98.0 of them the arms of the modules it changes.
+- The eighteen static gates a lane runs before it reports: each exit 0.
+- The step door takes 0.9 to 1.1 s in the selftest's fixture; its time on the whole repository was not measured.
+- Not run: a submission to the real queue through the new land.sh.
+'''
+carry = '''
+- land.sh itself is still the folder's: a branch without this change goes on running its own preflight until it takes main in.
+- An item that changes how a gate of TIP_GATES is called has to keep the old call for one landing, since main's list calls the merge's script.
+- An item that gives land.sh a new option of the preflight lands the preflight first.
+- Numbers a hand lowers in the commit that earns it, so that two items that each repay one meet and one is returned: fact_owner_gate REPAY_CEILING; the budgets and residue rows of upstream_citation_anchor_gate and of store_reason_citation_gate; config_key_fixture_gate UNPROVEN_BUDGET; miri_inventory UNREAD_CEILING; reason_citation_gate AMBIGUOUS_BASELINE; binary_freshness_lint's four counts. The first two refuse at the landing; the others turn a lane red after it.
+'''
