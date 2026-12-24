@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A policy or a limit is found by its id in one search a table kind, where eight readers each wrote it out. A session's limits are searched by an order of their ids that the compiler makes and proves, a byte a limit, halved at each step: at most seven rows are read where up to seventy-seven were. The runtime's few limits and the policies, whose search is handed tables that are not the build's, are read in their order.
+'''
+changes = '''
+- PolicyEntry::place_in and LimitEntry::place_in replace the search written out in row_of, PolicySet::value_of, LimitSet::state, LimitSet::value_of, Provenance::origin, select_policy, FoundLimit::find and the runtime limits' lookup of a config
+- order_by_id makes the order of a table's ids in a constant; a table that bears one id twice, or holds more rows than a byte names, fails to compile
+- LimitEntry::place_by finds a session's limit by that order and stops at the row it matches
+'''
+verification = '''
+- of the 9,511 instructions of a document in the open call of session 2, 8,189 are left at d52f9fdf917 as counted; with RL-22 about 6,500 and with this tip about 5,400 are estimates, not counted
+- rows read for a session's limit, reckoned over the 77 ids of a build with every capability: 39 on the mean and 77 at most before, 5.4 and 7 now
+- wz-session-core with all features, the filter policy_: 172 and 26 tests passed
+- wz-capi-pico config_policy: 65 tests passed in the host form, 60 in the form of config-document, config-e2e, entity-link-table, gossip, key-wire-forms and session-groups
+- clippy exit 0: wz-session-core all features, wz-capi-pico host form and default, wz-capi-coop default
+- images against main 404df62b5f2, with RL-10q3 and RL-22 below: nostd, pdef and api as they were, RAM as it was; no symbol moved, so these images hold no search by an id and do not weigh it
+- static gates of the lane's list exit 0; fact_owner_gate --entities exits 1 and names no holder of this change
+- not run: the ship image, the size of the library that holds the search, the whole test suites, the counted scene
+'''
+carry = '''
+- the count of this tip in the open call, beside that of RL-22's
+- the overhead of Lexer::member_name outside its loop, next_member and read_members, the bodies left in the document's reading
+'''
