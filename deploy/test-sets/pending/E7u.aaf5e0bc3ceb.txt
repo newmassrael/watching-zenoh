@@ -1,8 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
-
-"E7U router_hat_no_zid :: wz-ap-demo|src/main.rs|runner::router_hat_failfast_tests::run_router_hat_without_zid_on_a_unixpipe_listen_serves" = ""
-"E7u router hat unixpipe forward :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_unixpipe_forward::wz_router_hat_forwards_a_put_between_two_unixpipe_clients" = ""

@@ -1,7 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
-
-"C1bh storage_host_volume :: wz-ap-demo|src/main.rs|runner::storage_host_volume_tests::dir_places_on_fs_when_feature_on_else_memory" = ""

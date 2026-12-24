@@ -1,8 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
-
-"Layer E15 (apfull_reconcile_federation_carries_data_between_two_real_picos) :: wz-integration-tests|tests/it/main.rs|files::apfull_router_reconcile_pico_interop::apfull_reconcile_federation_carries_data_between_two_real_picos" = ""
-"Layer E15 (apfull_without_the_reconcile_the_two_picos_cannot_reach_each_other) :: wz-integration-tests|tests/it/main.rs|files::apfull_router_reconcile_pico_interop::apfull_without_the_reconcile_the_two_picos_cannot_reach_each_other" = ""

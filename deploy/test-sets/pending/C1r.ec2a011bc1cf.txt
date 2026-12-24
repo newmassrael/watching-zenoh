@@ -1,9 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
-
-"C1r :: wz-mcu-multicast-e2e|tests/host_multicast_e2e.rs|multicast_profile_admits_peer_and_reassembles_fragmented_put_over_lwip" = ""
-"C1r fixed-memory e2e :: wz-mcu-multicast-e2e|tests/host_multicast_fixed_e2e.rs|the_fixed_multicast_profile_round_trips_with_no_shell_crate_asking_the_heap" = ""
-"C1r test-mcu-multicast-e2e :: wz-mcu-multicast-e2e|tests/host_multicast_e2e.rs|multicast_profile_admits_peer_and_reassembles_fragmented_put_over_lwip" = ""

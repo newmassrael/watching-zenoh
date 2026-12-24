@@ -1,8 +1,0 @@
-# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
-# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
-# Filed by the landing queue's test-sets action; a name leaves only by a row of
-# removed.toml.
-# Carried from main's hosted runs (scripts/lib/test_sets.py --carry).
-
-"C1bm quic_listen_cert under transport-link-quic :: wz-capi-pico|tests/it/main.rs|files::quic_listen_cert::z_open_listen_quic_with_cert_config_binds" = ""
-"C1bm unixpipe_listen_multiclient under transport-link-unixpipe :: wz-capi-pico|tests/it/main.rs|files::unixpipe_listen_multiclient::multiclient::pico_z_open_accepts_a_unixpipe_listen_at_bind" = ""
