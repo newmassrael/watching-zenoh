@@ -19,10 +19,10 @@ DLL's global read past its end passed first. It compiles `HARNESS` with MSVC's
 `/fsanitize=address /fsanitize=fuzzer` against that DLL and zenoh-pico's headers carrying the config.h of that
 build, seeds the corpus with the seeds the Rust target of the same input reads
 (`fuzz_seeds.py pico_transport`), and fuzzes for N seconds. The run passes when the fuzzer ended 0,
-ran inputs, and loaded the coverage of two modules at least, the program's and the DLL's, which the
-harness hands over by the bounds the DLL exports (`BOUNDS`): a DLL whose counters never reached the
-fuzzer was fuzzed blind. It writes `DIR/record.json`, the digest of
-the build it fuzzed (`pico_windows_package.build_digest`) and the instrumentation beside it, and
+ran inputs, and loaded the DLL's coverage, its counters and their addresses, which the harness hands
+over by the bounds the DLL exports (`BOUNDS`) and has none of its own beside: a DLL whose counters
+never reached the fuzzer was fuzzed blind. It writes `DIR/record.json`, the digest of the build it
+fuzzed (`pico_windows_package.build_digest`) and the instrumentation beside it, and
 `DIR/fuzz.log`; a crash is written under `DIR/crashes/`.
 
 `--adopt` writes a passing run's record into `deploy/release_proof_builds.json` under the run's lane
@@ -92,6 +92,11 @@ INSTRUMENT = Instrumentation.under_sanitizer(SANITIZER, COVERAGE + BOUND_EXPORTS
 # sanitizer's: cl 14.52 takes one name a `/fsanitize`, and ignores a comma list as an unknown
 # option (D9002), so the link finds no entry (LNK1561).
 HARNESS_FUZZER = "/fsanitize=fuzzer"
+# What that option adds to the harness's own code and the harness does without: cl writes counters of
+# its edges and no table of their addresses (`/fsanitize-coverage` names none), and libFuzzer ends at
+# its start where one module's counters have their addresses and another's do not. The DLL is what is
+# fuzzed, and its coverage has both.
+HARNESS_UNCOUNTED = ("/fno-sanitize-coverage=inline-8bit-counters", "/fno-sanitize-coverage=edge")
 # The longest input, scripts/fuzz.sh's `max_len` (a capture seed of 64 KiB and its arguments).
 MAX_LEN = 64 * 1024 + 64
 # The seconds one input may take before libFuzzer reports it as a hang.
@@ -99,7 +104,8 @@ INPUT_SECONDS = 60
 # Past the fuzzing time, what replaying the corpus and ending may take; `-max_total_time` bounds
 # the mutation loop alone.
 SLACK_S = 1800
-LOADED = re.compile(r"INFO: Loaded (\d+) modules?\s+\((\d+) inline 8-bit counters\)")
+# The addresses of the counters loaded, which the DLL's coverage alone brings.
+LOADED = re.compile(r"INFO: Loaded (\d+) PC tables?\s+\((\d+) PCs\)")
 DONE = re.compile(r"Done (\d+) runs")
 
 
@@ -137,9 +143,10 @@ def eval_product(term: str) -> int:
 def harness_args(includes: list[pathlib.Path], link: list[str], exe: pathlib.Path, work: pathlib.Path) -> str:
     """The `cl` arguments that build `HARNESS` into `exe` against the import library `link`: under
     the sanitizer and libFuzzer with its debug information, the C runtime the DLL takes (`/MD`),
-    the headers of `includes` and wz's own (`pwp.EXT_HEADER`), and no incremental linking."""
-    words = [pwp.sanitized_cl(SANITIZER, work / f"{TARGET}-cl.pdb"), HARNESS_FUZZER, "/MD", "/utf-8",
-             "/experimental:c11atomics"]
+    the headers of `includes` and wz's own (`pwp.EXT_HEADER`), its own edges uncounted, and no
+    incremental linking."""
+    words = [pwp.sanitized_cl(SANITIZER, work / f"{TARGET}-cl.pdb"), HARNESS_FUZZER, *HARNESS_UNCOUNTED, "/MD",
+             "/utf-8", "/experimental:c11atomics"]
     words += [f'/I"{d}"' for d in [*includes, pwp.EXT_HEADER.parent]]
     words += [f'"{HARNESS}"'] + [f'"{x}"' for x in link] + [f'/Fe:"{exe}"', pwp.SANITIZED_LINK]
     return " ".join(words)
@@ -153,15 +160,14 @@ def fuzz_command(exe: pathlib.Path, corpus: pathlib.Path, crashes: pathlib.Path,
 
 def run_findings(code: int, text: str) -> tuple[list[str], int]:
     """What the fuzzer's exit code and output show wrong, and the inputs it ran: a crash or any
-    other end but 0, no input run, or the coverage of fewer than two modules."""
+    other end but 0, no input run, or no coverage of the DLL's."""
     findings = []
     if code != 0:
         report = pup.SANITIZER_REPORT.search(text)
         findings.append(f"the fuzzer ended {code}" + (f": {report.group(0).strip()}" if report else ""))
-    modules = sum(int(m.group(1)) for m in LOADED.finditer(text))
-    if modules < 2:
-        findings.append(f"the fuzzer loaded the coverage of {modules} module(s), and the DLL's is not among "
-                        "them: the library was fuzzed blind")
+    if not any(int(m.group(1)) and int(m.group(2)) for m in LOADED.finditer(text)):
+        findings.append("the fuzzer loaded no table of addresses, which the DLL's coverage brings: the library was "
+                        "fuzzed blind")
     runs = max((int(m.group(1)) for m in DONE.finditer(text)), default=0)
     if runs == 0:
         findings.append("the fuzzer ran no input")
@@ -317,10 +323,12 @@ def selftest() -> int:
            INSTRUMENT.rustflags(pwp.ARCHES["x64"][0]))
     work = pathlib.Path("w")
     args = harness_args([pathlib.Path("inc")], ["lib.lib"], work / "t.exe", work)
-    expect("the harness compiles under the sanitizer and libFuzzer, against the DLL's import library and wz's "
-           "headers, and links with no incremental linking",
+    expect("the harness compiles under the sanitizer and libFuzzer, its own edges uncounted, against the DLL's "
+           "import library and wz's headers, and links with no incremental linking",
            args.startswith(pwp.sanitized_cl("address", work / f"{TARGET}-cl.pdb") + " /fsanitize=fuzzer ")
            and "," not in args.split()[0]
+           and args.index("/fsanitize=fuzzer ") < args.index("/fno-sanitize-coverage=inline-8bit-counters ")
+           and "/fno-sanitize-coverage=edge" in args.split()
            and f'/I"{pwp.EXT_HEADER.parent}"' in args and '"lib.lib"' in args and "/MD" in args.split()
            and args.endswith(pwp.SANITIZED_LINK), args)
     command = fuzz_command(pathlib.Path("t.exe"), pathlib.Path("c"), pathlib.Path("x"), 30)
@@ -333,12 +341,13 @@ def selftest() -> int:
            paths == tuple(pathlib.Path.cwd().resolve() / p for p in ("o", "o/crashes", "c"))
            and run_paths(pathlib.Path("o"), None)[2] == paths[0] / "corpus", paths)
 
-    loaded = ("INFO: Loaded 1 modules   (412 inline 8-bit counters): 412 [0x1, 0x2),\n"
-              "INFO: Loaded 1 modules   (90311 inline 8-bit counters): 90311 [0x3, 0x4),\n")
-    expect("a run that loaded the program's and the DLL's coverage, ran inputs and ended 0 passes",
+    loaded = ("INFO: Loaded 1 modules   (90311 inline 8-bit counters): 90311 [0x3, 0x4),\n"
+              "INFO: Loaded 1 PC tables (90311 PCs): 90311 [0x5,0x6),\n")
+    expect("a run that loaded the DLL's coverage, ran inputs and ended 0 passes",
            run_findings(0, loaded + "Done 5120 runs in 30 second(s)\n") == ([], 5120))
     found, _ = run_findings(0, loaded.splitlines()[0] + "\nDone 5120 runs in 30 second(s)\n")
-    expect("a run with the coverage of one module fuzzed blind", len(found) == 1 and "blind" in found[0], found)
+    expect("a run with counters and no addresses, as cl instruments a program, fuzzed blind",
+           len(found) == 1 and "blind" in found[0], found)
     found, _ = run_findings(1, loaded + "==7==ERROR: AddressSanitizer: heap-buffer-overflow on address\n")
     expect("a crash fails with the sanitizer's report, and a run that ran nothing fails",
            len(found) == 2 and "heap-buffer-overflow" in found[0] and "no input" in found[1], found)
