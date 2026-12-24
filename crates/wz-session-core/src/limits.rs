@@ -1596,19 +1596,19 @@ mod enforcement {
                 let mut written = 0usize;
                 let refusals = {
                     let mut pass =
-                        ReplyPass::new(observer.reply_bounds(), |_parts: ReplyParts<'_>| {
+                        ReplyPass::new(observer.reply_bounds(), |_parts: &ReplyParts<'_>| {
                             written += 1;
                         });
                     assert_eq!(
-                        pass.stage_reply(reply_carrying(b"abc", None)),
+                        pass.stage_reply(&reply_carrying(b"abc", None)),
                         Err(ReplyError::PayloadTooLarge)
                     );
                     assert_eq!(
-                        pass.stage_reply(reply_carrying(b"a", Some(&b"abc"[..]))),
+                        pass.stage_reply(&reply_carrying(b"a", Some(&b"abc"[..]))),
                         Err(ReplyError::PayloadTooLarge)
                     );
                     assert_eq!(
-                        pass.stage_reply(reply_carrying(b"ab", Some(&b"ab"[..]))),
+                        pass.stage_reply(&reply_carrying(b"ab", Some(&b"ab"[..]))),
                         Ok(())
                     );
                     pass.refusals()

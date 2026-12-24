@@ -19,10 +19,11 @@
 
 use core::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 
 use wz_capi_port::column::{Column, ColumnHold, ColumnLife, Entry, Finisher};
 use wz_capi_port::{EngineDeliveries, EntityRow};
+use wz_host_sync::{Mutex, MutexGuard};
 use wz_platform::os;
 
 use crate::deliveries::Deliveries;
@@ -73,7 +74,7 @@ impl Held {
     fn walk(&self, entry: Entry<'_>, now_ms: impl FnOnce() -> u64, stands: impl FnOnce() -> bool) {
         let me = os::current_word();
         let _turn = (self.holder.load(Ordering::Acquire) != me).then(|| {
-            let guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let guard = self.lock.lock();
             self.holder.store(me, Ordering::Release);
             Turn {
                 holder: &self.holder,
@@ -123,12 +124,12 @@ static GOING: Mutex<Vec<(usize, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
 
 /// The list, held.
 fn going() -> MutexGuard<'static, Vec<(usize, Arc<AtomicBool>)>> {
-    GOING.lock().unwrap_or_else(PoisonError::into_inner)
+    GOING.lock()
 }
 
 /// The table, held.
 fn columns() -> MutexGuard<'static, Vec<Named>> {
-    COLUMNS.lock().unwrap_or_else(PoisonError::into_inner)
+    COLUMNS.lock()
 }
 
 /// Hold `column` as the machine of the subscriber `row` of the engine at `engine`, whose
@@ -306,7 +307,7 @@ pub fn join_detached(engine: *const (), session: &(impl EngineDeliveries + ?Size
         if !standing || !waits {
             return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        wz_host_sync::sleep_ms(1);
     }
 }
 
@@ -373,7 +374,7 @@ mod tests {
     /// A keep into `release`, as a row whose callback stands keeps the column.
     fn keep_in(release: &Release) -> impl FnOnce(Arc<dyn Send + Sync>) -> bool + '_ {
         move |held| {
-            *release.lock().unwrap() = Some(held);
+            *release.lock() = Some(held);
             true
         }
     }
@@ -412,8 +413,8 @@ mod tests {
             }
             _ => return,
         };
-        let first_tick = out == "tick" && !machine.handed.lock().unwrap().contains(&out);
-        machine.handed.lock().unwrap().push(out);
+        let first_tick = out == "tick" && !machine.handed.lock().contains(&out);
+        machine.handed.lock().push(out);
         if first_tick {
             walk(
                 engine_at(machine.engine),
@@ -480,7 +481,7 @@ mod tests {
             || 30,
         );
         assert_eq!(
-            *machine.handed.lock().unwrap(),
+            *machine.handed.lock(),
             ["tick", "end", "1"],
             "CONTROL: another engine's row of the same word walked nothing"
         );
@@ -492,7 +493,7 @@ mod tests {
             || 40,
         );
         assert_eq!(
-            machine.handed.lock().unwrap().len(),
+            machine.handed.lock().len(),
             3,
             "a column let go of is walked no more"
         );
@@ -547,7 +548,7 @@ mod tests {
             0,
             "a refusal runs nothing"
         );
-        assert!(other.lock().unwrap().is_none(), "and keeps nothing");
+        assert!(other.lock().is_none(), "and keeps nothing");
 
         detach(engine_at(engine), row);
         assert_eq!(
@@ -555,7 +556,7 @@ mod tests {
             0,
             "the row's callback still holds the column"
         );
-        drop(release.lock().unwrap().take());
+        drop(release.lock().take());
         assert_eq!(
             runs.load(Ordering::SeqCst),
             1,
@@ -588,7 +589,7 @@ mod tests {
             || 50,
         );
         assert!(
-            machine.handed.lock().unwrap().is_empty(),
+            machine.handed.lock().is_empty(),
             "a refused column is walked by no one"
         );
         assert_eq!(
@@ -659,7 +660,7 @@ mod tests {
         }));
         let sample = Sample::new_put("demo/side/h", b"h".to_vec());
         side.call(&sample.record());
-        assert_eq!(*machine.handed.lock().unwrap(), ["heartbeat"]);
+        assert_eq!(*machine.handed.lock(), ["heartbeat"]);
         assert_eq!(
             machine.walked_ms.load(Ordering::Relaxed),
             70,
@@ -671,11 +672,7 @@ mod tests {
             1,
             "CONTROL: a sink with no route is the program's"
         );
-        assert_eq!(
-            machine.handed.lock().unwrap().len(),
-            1,
-            "and walks no column"
-        );
+        assert_eq!(machine.handed.lock().len(), 1, "and walks no column");
         #[cfg(feature = "liveliness")]
         {
             let token = router.liveliness_sink(wz_capi_port::LivelinessSink::column(row));
@@ -686,12 +683,12 @@ mod tests {
                     token_id: 3,
                 },
             );
-            assert_eq!(*machine.handed.lock().unwrap(), ["heartbeat", "token"]);
+            assert_eq!(*machine.handed.lock(), ["heartbeat", "token"]);
         }
-        let handed = machine.handed.lock().unwrap().len();
+        let handed = machine.handed.lock().len();
 
         detach(engine_at(engine), row);
-        drop(release.lock().unwrap().take());
+        drop(release.lock().take());
         assert_eq!(
             runs.load(Ordering::SeqCst),
             1,
@@ -699,55 +696,51 @@ mod tests {
         );
         side.call(&sample.record());
         assert_eq!(
-            machine.handed.lock().unwrap().len(),
+            machine.handed.lock().len(),
             handed,
             "a route whose row went walks nothing"
         );
     }
 
-    /// The place's let-go runs once, by whichever of the engine's holds goes last, however many
-    /// threads let theirs go at once. Turned red by a release that reads the count without the
-    /// fence its last one needs, or one that runs the finisher at a count other than the last.
+    /// The place's let-go runs once, by whichever of the engine's holds goes last, in every order
+    /// of the threads that let theirs go. Turned red by a finisher run at a count other than the
+    /// last, or at each.
     #[test]
     fn the_place_is_let_go_of_once_by_the_last_of_concurrent_releases() {
-        let engine = 0x40usize;
-        let row = EntityRow::by_id(8);
-        let column = leaked_column(engine, row);
-        let (life, runs) = counted_life();
-        let release = Release::default();
-        // SAFETY: the machine and the life are leaked.
-        assert!(unsafe {
-            attach(
-                engine_at(engine),
-                Deliveries::new(),
-                row,
-                column,
-                life,
-                keep_in(&release),
-            )
+        wz_host_sync::model::check(|| {
+            let engine = 0x40usize;
+            let row = EntityRow::by_id(8);
+            let column = leaked_column(engine, row);
+            let (life, runs) = counted_life();
+            let release = Release::default();
+            // SAFETY: the machine and the life are leaked.
+            assert!(unsafe {
+                attach(
+                    engine_at(engine),
+                    Deliveries::new(),
+                    row,
+                    column,
+                    life,
+                    keep_in(&release),
+                )
+            });
+            let holds: [_; 3] = std::array::from_fn(|_| {
+                held_by(column.at()).expect("the column stands at its place")
+            });
+            detach(engine_at(engine), row);
+            drop(release.lock().take());
+            assert_eq!(runs.load(Ordering::SeqCst), 0, "three holds stand");
+            wz_host_sync::model::scope(|threads| {
+                for hold in holds {
+                    threads.spawn(move || {
+                        // Another thread may let its hold go before this one does.
+                        wz_host_sync::model::switch_point();
+                        drop(hold);
+                    });
+                }
+            });
+            assert_eq!(runs.load(Ordering::SeqCst), 1, "let go of once");
         });
-        let threads = 8;
-        let holds: Vec<_> = (0..threads)
-            .map(|_| held_by(column.at()).expect("the column stands at its place"))
-            .collect();
-        detach(engine_at(engine), row);
-        drop(release.lock().unwrap().take());
-        assert_eq!(runs.load(Ordering::SeqCst), 0, "eight holds stand");
-        let start = Arc::new(std::sync::Barrier::new(threads));
-        let joins: Vec<_> = holds
-            .into_iter()
-            .map(|hold| {
-                let start = Arc::clone(&start);
-                std::thread::spawn(move || {
-                    start.wait();
-                    drop(hold);
-                })
-            })
-            .collect();
-        for join in joins {
-            join.join().expect("a releasing thread");
-        }
-        assert_eq!(runs.load(Ordering::SeqCst), 1, "let go of once");
     }
 
     /// The column of `row` of the engine at `engine`, whose deliveries `deliveries` are, retracted
@@ -774,7 +767,7 @@ mod tests {
         });
         let hold = held_by(column.at()).expect("the column stands at its place");
         detach(engine_at(engine), row);
-        drop(release.lock().unwrap().take());
+        drop(release.lock().take());
         assert_eq!(
             runs.load(Ordering::SeqCst),
             0,
@@ -784,60 +777,44 @@ mod tests {
     }
 
     /// A join of an engine's retracted columns made inside a delivery of another engine waits for
-    /// the place a reach of the first still holds, and returns once it was let go of: a thread
-    /// delivering for one engine is no delivery of another. Turned red by a join that skips its
-    /// wait inside any engine's delivery or hand-out (one mark for the thread, not the engine's).
+    /// the place a reach of the first still holds, and returns once it was let go of, in every
+    /// order of the join and the let-go: a thread delivering for one engine is no delivery of
+    /// another. Turned red by a join that skips its wait inside any engine's delivery or hand-out
+    /// (one mark for the thread, not the engine's).
     #[test]
     fn a_join_inside_another_engines_delivery_waits_for_a_held_place() {
-        use std::sync::mpsc::{channel, RecvTimeoutError};
-        use std::time::Duration;
-
-        let (mine, other) = (Deliveries::new(), Deliveries::new());
-        let engine = 0x7a0usize;
-        let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(11));
-        let (joined, returned) = channel::<()>();
-        let joining = std::thread::spawn(move || {
-            other.within(|| join_detached(engine_at(engine), &mine));
-            let _ = joined.send(());
+        wz_host_sync::model::check(|| {
+            let (mine, other) = (Deliveries::new(), Deliveries::new());
+            let engine = 0x7a0usize;
+            let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(11));
+            wz_host_sync::model::scope(|threads| {
+                threads.spawn(move || {
+                    other.within(|| join_detached(engine_at(engine), &mine));
+                    assert_eq!(
+                        runs.load(Ordering::SeqCst),
+                        1,
+                        "the place was let go of, once, before the join returned"
+                    );
+                });
+                drop(hold);
+            });
         });
-        assert_eq!(
-            returned.recv_timeout(Duration::from_millis(100)),
-            Err(RecvTimeoutError::Timeout),
-            "the join waits while the place is held"
-        );
-        drop(hold);
-        returned
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the join returns once the place was let go of");
-        joining.join().expect("the joining thread");
-        assert_eq!(
-            runs.load(Ordering::SeqCst),
-            1,
-            "let go of once, before the join returned"
-        );
     }
 
     /// A join of an engine's columns made inside another engine's delivery, itself inside one of
-    /// the first engine's, is still inside the first's and returns at once: the inner delivery
-    /// hides nothing of the outer. Turned red by a mark that reads the innermost delivery alone.
+    /// the first engine's, is still inside the first's and returns at once, the place still held:
+    /// the inner delivery hides nothing of the outer. On the model's clock, whose run ends a join
+    /// that would wait for good. Turned red by a mark that reads the innermost delivery alone.
     #[test]
     fn a_join_nested_in_another_engines_delivery_is_still_inside_its_own() {
-        use std::sync::mpsc::channel;
-        use std::time::Duration;
-
-        let (mine, other) = (Deliveries::new(), Deliveries::new());
-        let engine = 0x7c0usize;
-        let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(13));
-        let (joined, returned) = channel::<()>();
-        std::thread::spawn(move || {
+        wz_host_sync::model::simulate(|| {
+            let (mine, other) = (Deliveries::new(), Deliveries::new());
+            let engine = 0x7c0usize;
+            let (hold, runs) = detached_and_held(engine, mine, EntityRow::by_id(13));
             mine.within(|| other.within(|| join_detached(engine_at(engine), &mine)));
-            let _ = joined.send(());
+            assert_eq!(runs.load(Ordering::SeqCst), 0, "the place is still held");
+            drop(hold);
+            assert_eq!(runs.load(Ordering::SeqCst), 1, "let go of by its last hold");
         });
-        returned
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the join returns without waiting for the place");
-        assert_eq!(runs.load(Ordering::SeqCst), 0, "the place is still held");
-        drop(hold);
-        assert_eq!(runs.load(Ordering::SeqCst), 1, "let go of by its last hold");
     }
 }

@@ -60,9 +60,10 @@
 #      which the integrator files as the new rows (`scripts/lib/opcount_lowered.py --pend`: the
 #      receipts of the hosted runs, asked of GitHub in a bounded time), and the tests those runs
 #      ran that main's records lack (`scripts/lib/test_sets.py --carry`), which it files into them,
-#      less what an open item of the queue carries (`land_preflight.py --ahead`).
+#      less what an open item of the queue carries (`land_preflight.py --ahead`), and a mark of up to when
+#      those runs were read (`scripts/lib/hosted_artifacts.py`).
 #      A landing with no round and one of the ledger alone carry none; what cannot be read is said
-#      and holds nothing back;
+#      and holds nothing back, and what can be read no more is named, and the item not submitted;
 #   4. submits that commit (or the descriptor's on it) with `bx --land --submit` (never before the items `--land-after` names),
 #      prints `LAND_ITEM=<id>` and ends: it does not wait.
 #
@@ -447,6 +448,12 @@ if [[ $step_rc -ne 0 ]]; then
 fi
 if [[ ${#ledger_args[@]} -gt 0 ]]; then
     if [[ $ledger_only -eq 0 ]]; then
+        # No later landing carries what can be read no more, so the item is not submitted (hosted_artifacts.py, "LOST").
+        read_no_more() {
+            steps_took
+            echo "land: not submitted: some of what main's runs kept can be read no more (the lines above say which runs, and what the item takes with it to repair that)" >&2
+            exit 1
+        }
         # What an open item carries of main's runs lands before this one, so it is not carried again.
         step_rc=0
         step_begin
@@ -461,12 +468,14 @@ if [[ ${#ledger_args[@]} -gt 0 ]]; then
         said="$(python3 -I scripts/lib/opcount_lowered.py --pend --base "$main_tip" ${ahead[@]+"${ahead[@]}"})" || step_rc=$?
         step_end readings "$step_rc"
         [[ -z "$said" ]] || mapfile -t readings <<<"$said"
+        [[ $step_rc -ne 3 ]] || read_no_more
         [[ $step_rc -eq 0 ]] || echo "land: the lower instruction counts of main's lanes were not all read (above); a later landing carries them" >&2
         step_rc=0
         step_begin
         said="$(python3 -I scripts/lib/test_sets.py --carry --base "$main_tip" ${ahead[@]+"${ahead[@]}"})" || step_rc=$?
         step_end tests "$step_rc"
         [[ -z "$said" ]] || mapfile -t -O "${#readings[@]}" readings <<<"$said"
+        [[ $step_rc -ne 3 ]] || read_no_more
         [[ $step_rc -eq 0 ]] || echo "land: the tests main's runs ran were not all read (above); a later landing carries them" >&2
     fi
     validated_index="$(mktemp "$(git rev-parse --absolute-git-dir)/wz-land-index.XXXXXX")"

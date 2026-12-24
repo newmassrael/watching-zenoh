@@ -1507,13 +1507,14 @@ async fn a_mixed_reliability_pair_puts_best_effort_frames_on_datagrams() {
 
 /// Two ends with `multistream=0` and `mixed_rel=1` negotiate `zenoh-mr`: one
 /// stream and the datagram companion. The accepting end's read driver hands up
-/// what arrives on either, the reliable frame off the stream and the
-/// best-effort one off a datagram.
+/// what arrives on either, the reliable frame off the stream from the start and
+/// the best-effort one off a datagram once the session's shape says it is
+/// established, whichever was sent first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mixed_reliability_link_without_multistream_reads_both_halves() {
     use wz_runtime_tokio::quic_pipeline::wire_quic_stream;
     use wz_runtime_tokio::Reliability;
-    use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome};
+    use wz_session_core::link::{BoxedLinkDriver, LinkSendOutcome, TxPipeline, TxQueueShape};
     use wz_session_core::locator::{QuicStreamChoice, QuicStreams};
     use wz_session_core::qos::Priority;
 
@@ -1528,6 +1529,10 @@ async fn a_mixed_reliability_link_without_multistream_reads_both_halves() {
     let (_client_in, client_out, _client_writer) = wire_quic_stream(client, 64 * 1024);
 
     assert!(matches!(
+        client_out.send_prioritized(b"best-effort", Reliability::BestEffort, Priority::DEFAULT),
+        LinkSendOutcome::Sent
+    ));
+    assert!(matches!(
         client_out.send_prioritized(b"reliable", Reliability::Reliable, Priority::DEFAULT),
         LinkSendOutcome::Sent
     ));
@@ -1537,12 +1542,15 @@ async fn a_mixed_reliability_link_without_multistream_reads_both_halves() {
         "the acceptor has the companion too"
     );
     assert!(server.priority_send.is_none(), "and no priority stream");
-    let (mut server_in, _server_out, _server_writer) = wire_quic_stream(server, 64 * 1024);
+    let (mut server_in, server_out, _server_writer) = wire_quic_stream(server, 64 * 1024);
     assert_eq!(next_frame(&mut server_in).await, b"reliable");
 
-    assert!(matches!(
-        client_out.send_prioritized(b"best-effort", Reliability::BestEffort, Priority::DEFAULT),
-        LinkSendOutcome::Sent
-    ));
+    server_out.shape_tx_queue(TxQueueShape {
+        sizes: [TxQueueShape::DEFAULT_SIZE; Priority::NUM],
+        qos: true,
+        batch_bytes: u16::MAX as usize,
+        queue_unit_bytes: u16::MAX as usize,
+        pipeline: TxPipeline::DEFAULT,
+    });
     assert_eq!(next_frame(&mut server_in).await, b"best-effort");
 }

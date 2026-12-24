@@ -31,7 +31,7 @@ pub struct ReplyPass<F> {
     pass: F,
 }
 
-impl<F: FnMut(ReplyParts<'_>)> ReplyPass<F> {
+impl<F: FnMut(&ReplyParts<'_>)> ReplyPass<F> {
     /// A pass that hands each reply within `bounds` to `pass`.
     pub fn new(bounds: ReplyBounds, pass: F) -> Self {
         Self {
@@ -48,11 +48,11 @@ impl<F: FnMut(ReplyParts<'_>)> ReplyPass<F> {
     }
 }
 
-impl<F: FnMut(ReplyParts<'_>)> StagesReplies for ReplyPass<F> {
-    fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
+impl<F: FnMut(&ReplyParts<'_>)> StagesReplies for ReplyPass<F> {
+    fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         // Held as this build's profile holds a reply, so a reply is refused by its length alike
         // on every runtime of the build.
-        if let Err(refused) = self.bounds.admit::<Profile>(&parts) {
+        if let Err(refused) = self.bounds.admit::<Profile>(parts) {
             self.refusals.payload_too_large = self.refusals.payload_too_large.saturating_add(1);
             return Err(refused);
         }
@@ -122,7 +122,7 @@ impl<S: ResponseSink + ?Sized> Drop for FinalsAtOnce<'_, S> {
 pub struct NoReplyUnderLock;
 
 impl StagesReplies for NoReplyUnderLock {
-    fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
+    fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
         let _ = parts;
         Err(ReplyError::NoQuery)
     }
@@ -203,12 +203,12 @@ impl IntoIterator for KeptReplies {
 
 #[cfg(test)]
 impl StagesReplies for KeptReplies {
-    fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
-        ReplyBounds::BUILD.admit::<Profile>(&parts)?;
+    fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+        ReplyBounds::BUILD.admit::<Profile>(parts)?;
         self.count += 1;
         #[cfg(feature = "alloc")]
         self.replies
-            .push(crate::query::QueryReply::from_parts(&parts));
+            .push(crate::query::QueryReply::from_parts(parts));
         Ok(())
     }
 }
@@ -248,7 +248,7 @@ mod tests {
         let mut handed = 0usize;
         // The pass borrows the count for as long as it stands, so it stands in this block alone.
         let refusals = {
-            let mut pass = ReplyPass::new(bounds, |parts: ReplyParts<'_>| {
+            let mut pass = ReplyPass::new(bounds, |parts: &ReplyParts<'_>| {
                 assert_eq!(
                     parts.rid as usize, handed,
                     "handed on in the order they were made"
@@ -256,7 +256,7 @@ mod tests {
                 handed += 1;
             });
             for rid in 0..many as RequestId {
-                assert_eq!(pass.stage_reply(put(rid, b"x")), Ok(()));
+                assert_eq!(pass.stage_reply(&put(rid, b"x")), Ok(()));
             }
             pass.refusals()
         };
@@ -279,14 +279,14 @@ mod tests {
         let mut handed = 0usize;
         // The pass borrows the count for as long as it stands, so it stands in this block alone.
         let refusals = {
-            let mut pass = ReplyPass::new(ReplyBounds::of(&limits), |_parts: ReplyParts<'_>| {
+            let mut pass = ReplyPass::new(ReplyBounds::of(&limits), |_parts: &ReplyParts<'_>| {
                 handed += 1;
             });
             assert_eq!(
-                pass.stage_reply(put(1, b"abc")),
+                pass.stage_reply(&put(1, b"abc")),
                 Err(ReplyError::PayloadTooLarge)
             );
-            assert_eq!(pass.stage_reply(put(2, b"ab")), Ok(()));
+            assert_eq!(pass.stage_reply(&put(2, b"ab")), Ok(()));
             pass.refusals()
         };
         assert_eq!(
@@ -305,11 +305,11 @@ mod tests {
     fn a_reply_made_under_the_lock_has_no_route() {
         let mut under_lock = NoReplyUnderLock;
         assert_eq!(
-            under_lock.stage_reply(put(1, b"")),
+            under_lock.stage_reply(&put(1, b"")),
             Err(ReplyError::NoQuery)
         );
         assert_eq!(
-            under_lock.stage_reply(put(2, b"a full reply")),
+            under_lock.stage_reply(&put(2, b"a full reply")),
             Err(ReplyError::NoQuery)
         );
     }

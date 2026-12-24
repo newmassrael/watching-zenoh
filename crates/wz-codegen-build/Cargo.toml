@@ -27,10 +27,17 @@ name = "wz_codegen_build"
 path = "src/lib.rs"
 
 [dev-dependencies]
-# tests/provenance.rs builds a real git repository per fixture: the token is
+# tests/system/files/provenance.rs builds a real git repository per fixture: the token is
 # defined by what git says about a checkout, so a hand-rolled fake would be a
 # second implementation of the thing under test.
 tempfile = "3"
+
+# The tests whose subject is the host itself, a program run as a process of its own, as one
+# executable named after the crate: a run of several packages prints a test by its executable's name
+# alone (`scripts/lib/test_sets.py`).
+[[test]]
+name = "wz_codegen_build_system"
+path = "tests/system/main.rs"
 
 [lints]
 workspace = true
