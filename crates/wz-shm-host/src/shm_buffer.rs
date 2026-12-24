@@ -1440,7 +1440,7 @@ mod reactor_searches {
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use wz_host_sync::{model, monotonic_ns, sleep_ms, switch_point, Mutex};
+    use wz_host_sync::{model, monotonic_ns, sleep_ms, Mutex};
 
     use super::{Reactor, ReactorHold, REACTOR_INTERVAL};
 
@@ -1501,7 +1501,7 @@ mod reactor_searches {
         fn tick() {
             // Where the holder may run between the thread's reading that it is not ended and what
             // its tick does.
-            switch_point();
+            model::switch_point();
             TICKS.fetch_add(1, Ordering::SeqCst);
         }
         static REACTOR: Reactor = Reactor::new(tick);
