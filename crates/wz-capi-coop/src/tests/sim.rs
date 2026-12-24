@@ -458,6 +458,10 @@ struct NetState {
     /// those (`Sim::rewrite_next`).
     #[cfg(feature = "query")]
     rewrites: Vec<(Vec<u8>, Vec<u8>)>,
+    /// What is to befall one `Fragment` a datagram end sends (`Sim::fault_fragment`); `None`
+    /// once it befell.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    fragment_fault: Option<FaultedFragment>,
     /// How often a link waited on its own stream for its peer's input, which an engine's waits,
     /// made by its owner over every link, never do (`Sim::waits_on_one_stream`).
     stream_waits: usize,
@@ -530,6 +534,30 @@ struct NetState {
         feature = "connectivity"
     ))]
     tapped: Option<StreamTap>,
+}
+
+/// What befalls one datagram on its way, as UDP may deliver it (`Sim::fault_fragment`).
+#[cfg(all(feature = "push", feature = "listen"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FragmentFault {
+    /// It reaches nothing.
+    Lost,
+    /// It arrives twice, the second right after the first.
+    Twice,
+    /// It arrives right after the next datagram to the same end.
+    AfterTheNext,
+}
+
+/// The `Fragment` a fault is to befall (`Sim::fault_fragment`).
+#[cfg(all(feature = "push", feature = "listen"))]
+struct FaultedFragment {
+    /// The address of the end that sends it.
+    from: SocketAddr,
+    /// How many `Fragment`s that end sends before it.
+    before: usize,
+    fault: FragmentFault,
+    /// It, once sent, while it waits for the datagram it arrives after.
+    held: Option<Vec<u8>>,
 }
 
 /// What the streams of one stream address carried since the test tapped it ([`Sim::tap_streams_at`]):
@@ -842,6 +870,66 @@ impl NetState {
         Some(bytes)
     }
 
+    /// Queue `bytes` from `from` at the end bound at `to`, ahead of at most `ahead` datagrams
+    /// queued there. A datagram for an end nobody bound is lost.
+    fn arrive(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8], ahead: u64) {
+        if let Some(queue) = self.queues.get_mut(&to) {
+            let at = queue
+                .len()
+                .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
+            queue.insert(
+                at,
+                Datagram {
+                    from,
+                    bytes: bytes.to_vec(),
+                },
+            );
+        }
+    }
+
+    /// Deliver `bytes` as the fault set for its sender's fragments has it (`Sim::fault_fragment`):
+    /// whether the fault took it, which is then not delivered otherwise.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    fn faulted(&mut self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) -> bool {
+        use wz_session_core::wire_const::T_MID_FRAGMENT;
+        let Some(faulted) = self
+            .fragment_fault
+            .as_mut()
+            .filter(|faulted| faulted.from == from)
+        else {
+            return false;
+        };
+        if let Some(held) = faulted.held.take() {
+            self.fragment_fault = None;
+            self.arrive(from, to, bytes, 0);
+            self.arrive(from, to, &held, 0);
+            return true;
+        }
+        if bytes
+            .first()
+            .is_none_or(|head| head & 0x1f != T_MID_FRAGMENT)
+        {
+            return false;
+        }
+        if faulted.before > 0 {
+            faulted.before -= 1;
+            return false;
+        }
+        match faulted.fault {
+            FragmentFault::AfterTheNext => {
+                faulted.held = Some(bytes.to_vec());
+                return true;
+            }
+            FragmentFault::Lost => {}
+            FragmentFault::Twice => {
+                self.arrive(from, to, bytes, 0);
+                self.arrive(from, to, bytes, 0);
+            }
+        }
+        self.fragment_fault = None;
+        true
+    }
+
     /// The connection first in line at the listener `listener`: its end's handle and its two
     /// addresses. `None` when none waits.
     fn accept(&mut self, listener: usize) -> Option<(usize, SocketAddr, SocketAddr)> {
@@ -1119,18 +1207,11 @@ impl Net {
         let rewritten = state.rewritten(bytes);
         #[cfg(feature = "query")]
         let bytes = rewritten.as_deref().unwrap_or(bytes);
-        if let Some(queue) = state.queues.get_mut(&to) {
-            let at = queue
-                .len()
-                .saturating_sub(usize::try_from(ahead).unwrap_or(usize::MAX));
-            queue.insert(
-                at,
-                Datagram {
-                    from,
-                    bytes: bytes.to_vec(),
-                },
-            );
+        #[cfg(all(feature = "push", feature = "listen"))]
+        if state.faulted(from, to, bytes) {
+            return;
         }
+        state.arrive(from, to, bytes, ahead);
     }
 
     /// The datagram first in line at `at`, written into the front of `buf` (cut to it, as a
@@ -2655,6 +2736,27 @@ struct World {
     /// What the test runs after each write a stream of the world takes bytes of
     /// (`Sim::beside_stream_writes`).
     beside_writes: RefCell<Option<Box<dyn FnMut()>>>,
+    /// Whether the seat of a team the world drives is in a turn (`Sim::hand_team`).
+    #[cfg(all(
+        wz_owners,
+        feature = "driven-reader",
+        feature = "listen",
+        any(
+            all(
+                wz_face_joins,
+                feature = "connectivity",
+                not(feature = "close-scope-link"),
+                any(all(feature = "query", feature = "queryable"), feature = "push")
+            ),
+            all(
+                feature = "query",
+                feature = "queryable",
+                feature = "push",
+                feature = "std"
+            )
+        )
+    ))]
+    seat_turns: Cell<bool>,
     /// The engines handed to the world (`Sim::beside`).
     engines: RefCell<Vec<Handed>>,
     /// The host each engine the simulation opened is on, by where the engine lies
@@ -3165,9 +3267,34 @@ impl Sim {
     /// [`Self::open`] taken only as far as its first dial (`OpenUntil::DialBegun`): nothing is
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.begun_over(self.links(), config, policy)
+    }
+
+    /// [`Self::open_begun`] on links bound to the session's host, under
+    /// `tests::delivering_locally`: a session its program drives whose own get reaches its own
+    /// queryables.
+    #[cfg(feature = "local-queryable")]
+    pub(super) fn open_delivering_begun(
+        &self,
+        config: crate::tests::Stated,
+    ) -> EngineHold<IpEngine> {
+        let policy = super::delivering_locally(&config);
+        self.begun_over(self.ip_links(SESSION_HOST), config, policy)
+    }
+
+    /// The session [`Self::open_begun`] opens, over `links` and under `policy`.
+    fn begun_over<L>(
+        &self,
+        links: L,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<Session<L, SetClock>>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         use crate::open_source::OpenSource;
-        let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
@@ -3175,7 +3302,7 @@ impl Sim {
         let engine = config
             .open_with(|input| {
                 Session::assemble(
-                    self.links(),
+                    links,
                     self.clock(),
                     self.entropy(),
                     input,
@@ -3598,12 +3725,14 @@ impl Sim {
                     waits.iter().any(|&wait| state.drive_ready(wait))
                 };
                 if ends {
+                    WORLD.with(|world| world.seat_turns.set(true));
                     *due_us = match held.driven_turn(run, u32::MAX, waits) {
                         DrivenTurn::Wait { ms } => clock
                             .now_us()
                             .saturating_add(u64::from(ms).saturating_mul(1_000)),
                         DrivenTurn::Stopped => 0,
                     };
+                    WORLD.with(|world| world.seat_turns.set(false));
                 }
             }
             turn_owners(&turned, pool, &clock, &net);
@@ -4281,6 +4410,24 @@ impl Sim {
         self.net.state().rewrites.push((of.to_vec(), into.to_vec()));
     }
 
+    /// Have `fault` befall one `Fragment` the datagram end at `from` sends: the one it sends after
+    /// `before` others from now on.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn fault_fragment(&self, from: SocketAddr, before: usize, fault: FragmentFault) {
+        self.net.state().fragment_fault = Some(FaultedFragment {
+            from,
+            before,
+            fault,
+            held: None,
+        });
+    }
+
+    /// Whether the fault of [`Self::fault_fragment`] befell its fragment.
+    #[cfg(all(feature = "push", feature = "listen"))]
+    pub(super) fn fragment_faulted(&self) -> bool {
+        self.net.state().fragment_fault.is_none()
+    }
+
     /// From now on every write of a datagram end to `peer` is dropped as one whose writer is gone
     /// (`LinkDropCause::WriterGone`) and reaches nothing, as a host's socket whose sends fail for
     /// good: a session learns of it only from the drop of its first write after, which closes its
@@ -4319,20 +4466,42 @@ impl Sim {
     /// Run `beside` on this thread after each write a stream of the world takes bytes of, until
     /// [`Self::stop_beside_stream_writes`]: what a test reads at the moment a frame is on its way
     /// to the peer, before the call that sent it returns.
-    #[cfg(all(
-        feature = "transport-shm",
-        feature = "listen",
-        feature = "connectivity"
+    #[cfg(any(
+        all(
+            feature = "transport-shm",
+            feature = "listen",
+            feature = "connectivity"
+        ),
+        all(
+            wz_owners,
+            wz_face_places,
+            wz_runtime_link_owes,
+            feature = "driven-reader",
+            feature = "model",
+            feature = "listen",
+            feature = "push"
+        )
     ))]
     pub(super) fn beside_stream_writes(&self, beside: impl FnMut() + 'static) {
         WORLD.with(|world| *world.beside_writes.borrow_mut() = Some(Box::new(beside)));
     }
 
     /// Run nothing more beside the world's stream writes ([`Self::beside_stream_writes`]).
-    #[cfg(all(
-        feature = "transport-shm",
-        feature = "listen",
-        feature = "connectivity"
+    #[cfg(any(
+        all(
+            feature = "transport-shm",
+            feature = "listen",
+            feature = "connectivity"
+        ),
+        all(
+            wz_owners,
+            wz_face_places,
+            wz_runtime_link_owes,
+            feature = "driven-reader",
+            feature = "model",
+            feature = "listen",
+            feature = "push"
+        )
     ))]
     pub(super) fn stop_beside_stream_writes(&self) {
         WORLD.with(|world| world.beside_writes.borrow_mut().take());
@@ -4559,7 +4728,7 @@ impl Sim {
     }
 
     /// Move the clock on by `us`: for a bound finer than a millisecond.
-    #[cfg(any(feature = "lease-beside-read", feature = "query"))]
+    #[cfg(any(feature = "lease-beside-read", feature = "query", feature = "ticker"))]
     pub(super) fn advance_us(&self, us: u64) {
         self.clock.advance_us(us);
         WORLD.with(World::moved);
@@ -5116,6 +5285,22 @@ impl Drop for HandedSession {
     }
 }
 
+/// Whether the call this is asked in is made in a turn of the seat of a team the world drives
+/// (`Sim::hand_team`), and not in one of an owner's.
+#[cfg(all(
+    wz_owners,
+    feature = "driven-reader",
+    feature = "listen",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "std"
+))]
+pub(super) fn seat_turns() -> bool {
+    WORLD.with(|world| world.seat_turns.get())
+}
+
 /// A session handed to the world with its read driven as a team (`Sim::hand_team`): each turn
 /// turns its driven read and the owners its pool made. Let go of, the world stops turning it,
 /// each owner gives its faces back to the session's seat as an owner whose executor went does, the
@@ -5169,18 +5354,8 @@ fn turn_owners(turned: &RefCell<Vec<TurnedOwner>>, pool: PoolKey, clock: &SetClo
     let now_us = clock.now_us();
     for at in owners.iter_mut().filter(|at| !at.ended) {
         let ends = at.set.is_none_or(|set| net.state().set_ready(set));
-        if !ends && now_us < at.due_us {
-            continue;
-        }
-        match at.owner.turn(&mut waits) {
-            DrivenTurn::Wait { ms } => {
-                at.set = waits.iter().find_map(|wait| match *wait {
-                    DriveHandle::Set { handle } => Some(handle),
-                    _ => None,
-                });
-                at.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
-            }
-            DrivenTurn::Stopped => at.ended = true,
+        if ends || now_us >= at.due_us {
+            at.turn(now_us, &mut waits);
         }
     }
 }
@@ -5188,12 +5363,30 @@ fn turn_owners(turned: &RefCell<Vec<TurnedOwner>>, pool: PoolKey, clock: &SetClo
 /// An owner of a team the world turns (`Sim::hand_team`): the set its last turn named and the
 /// clock's reading its wait is bounded at, and whether it ended.
 #[cfg(all(wz_owners, feature = "driven-reader"))]
-struct TurnedOwner {
+pub(super) struct TurnedOwner {
     owner: Box<dyn DrivenOwner>,
     /// `None` before its first turn, which is made at once.
     set: Option<usize>,
     due_us: u64,
     ended: bool,
+}
+
+#[cfg(all(wz_owners, feature = "driven-reader"))]
+impl TurnedOwner {
+    /// Turn the owner once, the clock reading `now_us`, and note what its next wait is on; the
+    /// handles are written into `waits`.
+    pub(super) fn turn(&mut self, now_us: u64, waits: &mut Vec<DriveHandle>) {
+        match self.owner.turn(waits) {
+            DrivenTurn::Wait { ms } => {
+                self.set = waits.iter().find_map(|wait| match *wait {
+                    DriveHandle::Set { handle } => Some(handle),
+                    _ => None,
+                });
+                self.due_us = now_us.saturating_add(u64::from(ms).saturating_mul(1_000));
+            }
+            DrivenTurn::Stopped => self.ended = true,
+        }
+    }
 }
 
 #[cfg(all(
@@ -5216,6 +5409,33 @@ struct TurnedOwner {
     )
 ))]
 impl TeamSession {
+    /// The one owner of the team, taken from the world for a thread of a search to turn
+    /// ([`TurnedOwner::turn`]): the world turns none until it is given back
+    /// ([`Self::give_owner_back`]).
+    #[cfg(all(
+        feature = "model",
+        feature = "push",
+        wz_face_places,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn take_owner(&self) -> TurnedOwner {
+        let mut owners = self.owners.borrow_mut();
+        assert_eq!(owners.len(), 1, "the team has one owner");
+        owners.remove(0)
+    }
+
+    /// Give the world back the owner [`Self::take_owner`] took, which it turns from here only
+    /// where the wait of its last turn would end.
+    #[cfg(all(
+        feature = "model",
+        feature = "push",
+        wz_face_places,
+        wz_runtime_link_owes
+    ))]
+    pub(super) fn give_owner_back(&self, owner: TurnedOwner) {
+        self.owners.borrow_mut().push(owner);
+    }
+
     /// How many owners its pool made.
     // Read by the tests of a joined link's owner alone (`tests::multilink_join`).
     #[cfg(all(

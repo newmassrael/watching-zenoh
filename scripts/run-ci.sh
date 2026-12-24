@@ -4259,10 +4259,8 @@ layer_c0_test_discipline() {
     _runci_leg lanes_gate.selftest --after lane_decl.selftest,lane_graph.selftest -- python3 scripts/lib/lanes_gate.py --selftest
     _runci_leg lanes_gate --after lanes_gate.selftest -- python3 scripts/lib/lanes_gate.py --check
     # D(L, t), the digest a lane's verdict is keyed by: its fixtures (each input kind moves it, a
-    # file outside its inputs does not), then every declared lane of this tree, with the opaque ones
-    # counted.
+    # file outside its inputs does not). Every declared lane of this tree read by it is Layer C0ld.
     _runci_leg lane_digest.selftest --after lanes_gate.selftest -- python3 scripts/lib/lane_digest.py --selftest
-    _runci_leg lane_digest --after lane_digest.selftest,lanes_gate -- python3 scripts/lib/lane_digest.py --check
     # The plan by which a hosted run reuses a unit's pass at the key it was judged at
     # (docs/design/hosted-verdict-flow.md, 2.7): its reading of the workflows and of the records,
     # on fixtures. It reads the lanes' keys, so it runs after their reader's own fixtures.
@@ -4377,6 +4375,7 @@ layer_c0_test_discipline() {
     _runci_leg wz_verify_store.selftest -- bash scripts/wz-verify.sh --selftest
     _runci_leg loop_milestone.selftest -- python3 scripts/lib/loop_milestone.py --selftest
     _runci_leg zephyr_cargo_lines.selftest -- python3 scripts/lib/zephyr_cargo_lines.py --selftest
+    _runci_leg zephyr_fault.selftest -- python3 scripts/lib/zephyr_fault.py --selftest
     _runci_leg capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --selftest
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
     # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
@@ -6602,8 +6601,11 @@ layer_c0hb_host_bench_gates() {
     # committed table with no figure raised unsaid. No run.
     _runci_leg opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --selftest
     _runci_leg opcount_ratchet --after opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --check
+    # What main's hosted runs kept for the tree, read by a landing in a bounded time
+    # (scripts/lib/hosted_artifacts.py): the listing, the archives and the clone's store, GitHub a literal.
+    _runci_leg hosted_artifacts.selftest -- python3 scripts/lib/hosted_artifacts.py --selftest
     # The road of a cell read below its row, from a lane's receipt to the landing that files it
-    # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees, the hosted runs a literal.
+    # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees.
     _runci_leg opcount_lowered.selftest -- python3 scripts/lib/opcount_lowered.py --selftest
     # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
     # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
@@ -6639,6 +6641,23 @@ layer_c0det_python_selftest_determinism() {
     # needs the pinned zig, as in Layer C0, and fails without it where the interpreter is required.
     _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
     _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest,zig -- bash scripts/wz-verify.sh python_selftest_determinism --check
+    _runci_legs_close
+}
+
+# ─── Layer C0ld — every declared lane's digest ──────────────────────
+#
+# Every lane scripts/lib/lanes.toml declares has a digest at this tree, no presubmit lane is
+# opaque, and three planned changes move the lanes they may move and no other
+# (scripts/lib/lane_digest.py, `check`).
+#
+# A lane of its own, judged by the change run (nightly.yml, `lane-digests`): as a leg of C0 it took
+# 1143 and 1291 s of the 1800 of `gate-provenance` (hosted runs 51349712913 and 51379115088), which
+# was cut there with C0's other legs unjudged. What a push still judges of the class: the
+# digest's own fixtures (`lane_digest.py --selftest`) and the declaration held to the dispatch
+# table and the jobs (`lanes_gate.py`), both in C0.
+layer_c0ld_lane_digests() {
+    _runci_legs_open C0ld || return 1
+    _runci_leg lane_digest -- python3 scripts/lib/lane_digest.py --check
     _runci_legs_close
 }
 
@@ -19576,7 +19595,7 @@ layer_c2_cargo_clippy() {
         # The manifest's word spells more than its first directory, which would otherwise be read as
         # the one it names: the lane's key would hold all of deploy/, the records a landing writes
         # there among it.
-        for image in app admin-loopback tls-loopback; do
+        for image in app admin-loopback tls-loopback pico-compare; do
             if ! env "${zephyr_values[@]}" cargo clippy --locked --quiet \
                 --manifest-path "deploy/zephyr-$image/rust/Cargo.toml" --target thumbv7m-none-eabi \
                 -- -D warnings; then
@@ -19604,6 +19623,13 @@ layer_c2_cargo_clippy() {
     _runci_leg clippy-session-core-token-group -- \
         _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --quiet -- -D warnings
     _runci_leg zephyr-images-clippy -- _c2_zephyr_images
+    # The fixed-memory node as a member of a group, a form no other lane builds.
+    _runci_leg host-slot-node-group-clippy -- cargo clippy --locked --quiet \
+        --manifest-path deploy/host-slot-node/Cargo.toml --features multicast -- -D warnings
+    # The Windows serial line and its tests, which no Linux build compiles. A lint links nothing, so
+    # it needs the target's standard library alone, which rust-toolchain.toml names.
+    _runci_leg windows-serial-clippy -- \
+        _c2_cargo clippy -p wz-runtime-posix --features serial --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
@@ -30580,6 +30606,17 @@ _qz_kconfig_equivalence() {
         WZ_ZEPHYR_BASE="$_QZ_BASE" python3 scripts/lib/wz_config.py --check-equivalence
 }
 
+# _qz_captured_output <label> <elf> <console log>
+#
+# What a boot that failed printed, and beside it what its fatal error was and in which function
+# (scripts/lib/zephyr_fault.py): the image goes with the verdict, so its addresses are named here
+# or never. The reading is evidence beside the red and decides nothing.
+_qz_captured_output() {
+    echo "  ── $1: captured qemu output ──"
+    sed 's/^/    | /' "$3"
+    python3 scripts/lib/zephyr_fault.py "$2" "$3" || true
+}
+
 # _qz_boot_sentinel <app dir> <build dir> <sentinel> <backstop s> <polls>
 #
 # Boots the image `_qz_west_build` left in <build dir> on mps2-an385 and reads its
@@ -30626,8 +30663,7 @@ _qz_boot_sentinel() {
         echo "  Qz run $app via mps2/an385 (mps2-an385) PASS"
     else
         echo "  Qz run $app FAIL (no '$sentinel PASS' console sentinel)" >&2
-        echo "  ── Qz: captured qemu output ──" >&2
-        sed 's/^/    | /' "$qlog" >&2
+        _qz_captured_output Qz "$build_dir/zephyr/zephyr.elf" "$qlog" >&2
         rc=1
     fi
     rm -f "$qlog"
@@ -30664,8 +30700,7 @@ _qz_admin_node_probe() {
         echo "  Qz run deploy/zephyr-admin-node (fixed-memory admin over sockets, secure channel) via mps2/an385 PASS"
     else
         echo "  Qz run deploy/zephyr-admin-node (fixed-memory admin over sockets, secure channel) FAIL (no READY line, or the probe's verdict above)" >&2
-        echo "  ── Qz: captured qemu output ──" >&2
-        sed 's/^/    | /' "$prod_log" >&2
+        _qz_captured_output Qz "$build_dir/zephyr/zephyr.elf" "$prod_log" >&2
         rc=1
     fi
     kill "$prod_pid" 2>/dev/null
@@ -30884,8 +30919,7 @@ layer_qzp_pico_abi_mcu_image() {
         echo "  Qzp run W-st via mps2/an385 (mps2-an385): a client session to zenohd and a subscriber PASS"
     else
         echo "  Qzp run W-st FAIL (no 'MCU-SPEED READY workload=sub' line after the arm-W boot line)" >&2
-        echo "  ── Qzp: captured qemu output ──" >&2
-        sed 's/^/    | /' "$qlog" >&2
+        _qz_captured_output Qzp "$images/W-st.elf" "$qlog" >&2
         echo "  ── Qzp: the router's last lines ──" >&2
         tail -n 20 "$router_log" | sed 's/^/    router| /' >&2
         fail=1
@@ -31387,6 +31421,7 @@ run_layer Bc layer_bc_c11_freestanding || overall=1
 run_layer FM layer_fm_formal_models || overall=1
 run_layer C0 layer_c0_test_discipline || overall=1
 run_layer C0det layer_c0det_python_selftest_determinism || overall=1
+run_layer C0ld layer_c0ld_lane_digests || overall=1
 run_layer C1det layer_c1det_simulated_world_seeds || overall=1
 run_layer C1mq layer_c1mq_model_checked_doors || overall=1
 run_layer C1mc layer_c1mc_model_checked_sessions || overall=1

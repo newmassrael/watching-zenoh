@@ -1,0 +1,15 @@
+title = "the fields a face's placing writes, gathered at the front of its row"
+design = "docs/size/steps/listener-face-at-open.md"
+section = "8.13"
+status = "not-started"
+families = ["open-close"]
+cases = ["*"]
+owner = "alloc-open-1223"
+# The owner built it on its branch (5b590bc2049, a face's row laid by when it is written), which
+# is not on main; its pages are not read in the twin's form yet.
+# The dial face's row writes pages 631 to 633 of a session's block (release, the twin's features
+# and limits), its written fields apart. Gathered at the row's front they share one page more with
+# the rows before them. Estimated, not measured: 1 page, 4 KiB a session.
+estimate = [-128, 128]
+deletes = ["the written fields of a face's row apart from each other"]
+after = ["AO-block-rows"]

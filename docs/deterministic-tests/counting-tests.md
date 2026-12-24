@@ -66,7 +66,7 @@ test first.
 | `tests/replay.rs` | 3 | 1 | 3 | pending |
 | `tests/router_group.rs` | 3 | 3 | 3 | none |
 | `tests/driven_host.rs` | 2 | 2 | 2 | system |
-| `tests/face_order.rs` | 2 | 2 | 0 | pending |
+| `tests/face_order.rs` | 2 | 2 | 0 | none |
 | `tests/group_congested.rs` | 2 | 2 | 2 | pending |
 | `tests/host_app.rs` | 2 | 2 | 2 | system |
 | `tests/joins_host.rs` | 2 | 2 | 1 | system |

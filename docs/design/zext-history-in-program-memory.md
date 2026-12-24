@@ -88,9 +88,10 @@ other member of the bundle must then be zero.
   refused before it takes a time or a sequence number, and nothing is sent
   (`_Z_ERR_SYSTEM_OUT_OF_MEMORY`, the code every full fixed room of this ABI answers). The cache counts
   what it admitted and has not kept yet, so two puts in flight cannot both take the last room; a put
-  refused after its admission (by the send, by the clock) gives its room back
-  (`SampleKeep::withdraw`). A cache that refuses lets nothing go, and a sample's chain is taken whole
-  when it is admitted, so the room is exact.
+  refused after its admission by the clock gives its room back (`SampleKeep::withdraw`), and one
+  whose send fails keeps its sample, which a subscriber recovers by the number it took. A cache that
+  refuses lets nothing go, and a sample's chain is taken whole when it is admitted, so the room is
+  exact.
 
 ### 4.3 The session's history clock
 
@@ -187,7 +188,7 @@ gone. One difference remains: how many sources one subscriber orders is the buil
 
 - `wz-ext-pubsub`: `advanced_cache::ring::tests::a_keep_within_a_bound_refuses_rather_than_let_a_kept_record_go`,
   `advanced_cache::tests::a_lent_cache_*`, `lent_bytes_too_short_or_misaligned_make_no_cache`,
-  `advanced_publisher::tests::a_lent_cache_that_refuses_new_refuses_past_its_depth_and_a_failed_put_gives_its_room_back`.
+  `advanced_publisher::tests::a_lent_cache_that_refuses_new_refuses_past_its_depth_and_an_unstamped_put_gives_its_room_back`.
 - `wz-capi-pico`, cooperative engine: `advanced::tests::a_publisher_over_lent_bytes_*`,
   `lent_bytes_a_declaration_refuses_are_released_before_it_answers`,
   `the_history_clock_door_stamps_the_sessions_publishers`; both engines:

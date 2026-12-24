@@ -250,8 +250,23 @@ to seed yet.
 
 ### 5.3 Repeats at one digest (F4)
 
-A lane runs the candidates of 1.1 several times at one digest and feeds the receipt store, so the
-flaky standing is measured rather than guessed; quarantine (`deploy/quarantine.json`) and its
+The candidates of 1.1 run again and again at one digest, so the flaky standing is measured rather
+than guessed. The hosted nights do it, since their record (`scripts/lib/lane_verdicts.py`, the
+manifest of verdicts by key) is the one every lane is judged into:
+
+- **Who.** A unit with a red on record at any key (`suspects`). One that passes at its key now was
+  repaired or fails now and then, and only more runs at one key tell which. The set is read from
+  the record, so no list of candidates is kept by hand; a unit leaves it when its last red ages out
+  (`KEEP_DAYS`).
+- **How often.** Every night, at a key it already passed at. A unit with no red on record is drawn on
+  a share of the nights, as the audit always drew it.
+- **What is kept.** How many runs passed and failed at each key (`runs`). A key that holds both is
+  flaky whichever came last, and is never reused as a pass; its plan says how many of its runs
+  failed.
+
+One night is one more run of each candidate, so a rare failure takes as many nights as its rate
+asks for, and a landing that moves the key starts the count again. A run that was cancelled at a
+key held as a pass drops that key and its count. Quarantine (`deploy/quarantine.json`) and its
 release (60 stress runs, two green promotions) stay as RFC 0001 defines them.
 
 ### 5.4 System-layer rules (F5)

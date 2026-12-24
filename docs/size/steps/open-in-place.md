@@ -480,7 +480,9 @@ frames of `place_session` and `assemble_unpublished` together, read off the code
 | pdef | 2,080 | 1,920 | -160 | -96 |
 | api | 2,032 | 1,984 | -48 | -16 |
 
-So ST-8d2 bought nostd no stack on this chain. What `read_open` out of line (ST-8b2) bought nostd
+The stage is not what nostd lost by: it took 32 B off `place_session`, and `assemble_unpublished` grew
+by 48, the three lists of `OpenEndpoints` copied out of the input it reads in place since. ST-8d4
+reads them where they lie, so one form serves every image: nostd -32 and api -96 **E**. What `read_open` out of line (ST-8b2) bought nostd
 is not known: no code of nostd before it was kept.
 
 The hand-over itself is small. In nostd `read_open` writes its answer where `place_session` keeps
@@ -496,12 +498,29 @@ stack of a build that lays its plan out at the open.
 |---|---|---|
 | ST-8d3 | the run-time bit count of a kept set | 78 B of nostd, pdef and api, 76 of ship **M** |
 | ST-8e2 | `KIND_PLACES`' look-up where nothing listens, its rows of 16 B elsewhere; `OpenBeside::NONE`'s template | `.rodata` 144 (nostd), 80 (pdef) and the code that read them **E** |
-| ST-8c | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables`, `EngineParts`, `LinkParts` | counted before it is built |
-| ST-8e, the rest | `WireMaking`, `WireBuilt`, `PlacedWire` | counted before it is built |
+| ST-8d4 | the assembly's copy of `OpenEndpoints` | 48 B of stack in nostd and api **E** |
+| ST-8b6 | `OpenReading` handed from one stage to the next: one stage reads and writes the input | 300 B of nostd at most |
+| ST-8b7 | `OpenEndpoints::judge`, `JudgedTexts` and `admit`'s weighing of it: a text is judged once | 180 B of nostd at most |
+| ST-8c | `Lent`, `LentBeside`, `OpenPlaces`, `TransportTables`, `EngineParts`, `LinkParts` | 154 B of nostd at most, 1,244 of pdef, 855 of api |
+| ST-8e, the rest | `WireMaking`, `WireBuilt`, `PlacedWire` | 316 B of nostd at most, 468 of pdef, 464 of api |
 | ST-8b3 | the readings inlined in the other ABIs' opens | none of the four |
 | ST-8a1, ST-8a2 | `laid_out`, `from_config`'s place, the lend's second judgement of rows | none of the four |
 | ST-8a3 | `HeldMemory`'s copy of the plan's rows | RAM of a reporting session |
 | ST-8b5, ST-8f | `read_open`'s place of a `LocatorTls`; what is left in `place_session` | s1, already won |
+
+The ceilings of ST-8c and ST-8e are the bytes of code that store a value in the frame and load it back,
+read off the machine code of 82ac9e00375 over straight runs of instructions, registers saved across a
+call among them. nostd owes 901 B before ST-8e2 and 700 to 757 after it **E**, against 950 at most; at
+half of the last two the sum is 715. So nostd is read again once ST-8b6 and ST-8b7 are measured, each
+ceiling left taken at half, before ST-8c is begun.
+
+ST-8b6 lands only where it is measured, in each of the four images, that the stage's own deepest chain
+stays under the assembly's, and that a session's peak does not grow. 
+ST-8b7 is counted over RL-10's `ReadEndpoints`, which reads each endpoint once and leaves the judgement
+of its length twice: `judge` 48 B, its walk's closure 34 and `admit` 161, less the count of the rows,
+which stays. The length of every endpoint is judged by `endpoint::checked`, a text of no scheme refused
+by its form as pico's reading refuses it, so the assembly's judgement finds nothing the open's reading
+left. `endpoint_refusal_order_tests` holds each refusal's code and their order.
 
 ## 5. What the replacement deletes
 

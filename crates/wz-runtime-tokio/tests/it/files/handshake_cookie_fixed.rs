@@ -122,7 +122,7 @@ async fn deliver(actions: &Arc<SessionLinkActions>, engine: &mut TestEngine, wir
 /// `fixed` with no configured cookie: the InitAck carries an empty cookie, an OpenSyn that
 /// echoes none opens the session, and the same OpenSyn again after it is not admitted (the
 /// pending accept was spent by the first).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn under_fixed_an_open_syn_with_an_empty_cookie_opens() {
     let Some((actions, mut engine, carried)) = accepting_under(HandshakeCookie::Fixed, &[]).await
     else {
@@ -145,7 +145,7 @@ async fn under_fixed_an_open_syn_with_an_empty_cookie_opens() {
 /// zenoh-pico acceptor sends, a peer that echoes the empty cookie it was given is admitted under
 /// `handshake-stray-message = fail`, so the Close a refused cookie draws never goes out and the
 /// session opens.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn under_fixed_an_echoed_empty_cookie_draws_no_close_under_fail() {
     let Some((driver, actions, mut engine, carried)) = accepting(
         HandshakeCookie::Fixed,
@@ -168,7 +168,7 @@ async fn under_fixed_an_echoed_empty_cookie_draws_no_close_under_fail() {
 /// another cookie ends the accept and records INVALID, no OpenAck goes out, and the peer reads
 /// the Close(INVALID) upstream's acceptor answers a cookie it did not issue with, or under
 /// `establishment-failure = fin` no Close.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn under_fixed_another_cookie_ends_the_accept_invalid_under_fail() {
     for (failure, params) in fixture_params_of_each_establishment_failure() {
         let Some((driver, actions, mut engine, _)) = accepting_of(
@@ -202,7 +202,7 @@ async fn under_fixed_another_cookie_ends_the_accept_invalid_under_fail() {
 /// `fixed` with a configured cookie, under `handshake-stray-message = ignore`: the InitAck
 /// carries that value, an OpenSyn with another cookie or none is dropped and the accept stays
 /// pending with what it negotiated, and the exact value then opens it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn under_fixed_only_the_configured_cookie_is_admitted() {
     const CONFIGURED: [u8; 3] = [0x5A, 0x5B, 0x5C];
     let Some((_, actions, mut engine, carried)) = accepting(
@@ -236,7 +236,7 @@ async fn under_fixed_only_the_configured_cookie_is_admitted() {
 /// (`handshake-stray-message = ignore`) and goes on waiting. The CONTROL is `fixed` with the
 /// same cookies. Turned red by an `unchecked` accept that compares the cookie
 /// (`fixed_cookie_echoed`).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn under_unchecked_any_cookie_opens_the_held_accept() {
     const CONFIGURED: [u8; 3] = [0x5A, 0x5B, 0x5C];
     for (value, opens) in [
@@ -270,7 +270,7 @@ async fn under_unchecked_any_cookie_opens_the_held_accept() {
 
 /// A held accept that times out is let go with its session: the machine closes, and an OpenSyn
 /// that arrives after it opens nothing.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn under_fixed_a_held_accept_is_let_go_when_it_times_out() {
     let Some((actions, mut engine, _)) = accepting_under(HandshakeCookie::Fixed, &[]).await else {
         return;
@@ -284,7 +284,7 @@ async fn under_fixed_a_held_accept_is_let_go_when_it_times_out() {
 /// `stateless`, upstream's: the InitAck carries no configured value but a minted cookie (or
 /// none, with no source to mint from), and an OpenSyn that echoes an empty cookie is refused:
 /// it opens nothing, whatever `handshake-stray-message` then does with the attempt.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn under_stateless_an_empty_cookie_is_refused() {
     let Some((actions, mut engine, _)) = accepting_under(HandshakeCookie::Stateless, &[]).await
     else {

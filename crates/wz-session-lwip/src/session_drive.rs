@@ -101,7 +101,7 @@ mod tests {
     use wz_link_lwip::LwipLink;
     use wz_runtime_coop::link_body::LinkBody;
     use wz_runtime_coop::session_drive::{Locator, SessionLinks};
-    use wz_runtime_coop::udp_link::DatagramSocket;
+    use wz_runtime_coop::udp_link::{DatagramSocket, OnDatagram};
     use wz_runtime_coop::CoopRuntime;
     use wz_session_core::link::LinkSendOutcome;
     use wz_session_core::reliability::Reliability;
@@ -133,10 +133,10 @@ mod tests {
         link.check_timeouts();
         let mut out = vec![];
         while socket
-            .lend_recv(&mut |bytes, _from| {
+            .lend_recv(OnDatagram::new(&mut |bytes: &[u8], _from: SocketAddr| {
                 out.push(bytes.to_vec());
                 true
-            })
+            }))
             .expect("a sound socket")
         {}
         out

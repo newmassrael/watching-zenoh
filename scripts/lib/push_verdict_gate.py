@@ -118,9 +118,9 @@ PASSED_VAR = "BX_LAND_PRE_PUSH_VERDICT"
 #: The hook's gates whose answer a push cannot take back.
 PUBLIC = frozenset({"wz_nda_scan", "wz_home_path_scan", "wz_home_path_range", "wz_ident_gate_range"})
 QUEUE_IDENT = "wz_queue_log_identity_gate"
-#: What the hook runs as it stands, and the long check whose passes are kept; every other script it
-#: names is one that says it ran.
-REAL = ("push-verdict.sh", "bash-floor.sh", "push-refs.sh", "validate_once.py", "tool_memory.py")
+#: What the hook runs as it stands, the long check whose passes are kept and the module it reads git
+#: through; every other script it names is one that says it ran.
+REAL = ("push-verdict.sh", "bash-floor.sh", "push-refs.sh", "validate_once.py", "git_tree.py", "tool_memory.py")
 LONG = "mnemosyne-cli"
 NAMED = re.compile(r"scripts/lib/([\w-]+\.(?:sh|py))")
 JUDGED = re.compile(r"_prepush_judged (?:python3 -I(?: -B)? scripts/lib/(\w+\.py)|bash scripts/wz-verify\.sh (\w+)"

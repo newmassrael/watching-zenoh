@@ -4103,6 +4103,50 @@ config WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_UNWRITABLE_REPLY
+	prompt "unwritable-reply"
+	default WZ_POLICY_UNWRITABLE_REPLY_REFUSE
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  What a session does with a reply whose own bytes its codec cannot write: a
+	  field past its protocol bound, or a timestamp whose id names no clock.
+	  `refuse`, as zenoh-pico does, sends nothing of it and refuses it to its
+	  replier, as a send that failed. `answer-err` sends the querier an Err of the
+	  same envelope in its place, so the query is answered rather than left waiting,
+	  and answers its replier with success. Either way the reply is counted as one
+	  the session could not write.
+	  A build without the zenoh-session-rules capability has only refuse.
+	  Upstream: Has no reply its codec cannot write: a timestamp's `uhlc::ID` is
+	  never zero and its fields hold what the wire carries, and the writer of a
+	  message it fragments unwraps its encoding
+	  (`io/zenoh-transport/src/common/pipeline.rs` @
+	  `codec.write(&mut writer, msg).unwrap();`).
+
+config WZ_POLICY_UNWRITABLE_REPLY_REFUSE
+	bool "refuse"
+
+config WZ_POLICY_UNWRITABLE_REPLY_ANSWER_ERR
+	bool "answer-err"
+
+endchoice
+
+config WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_REFUSE
+	bool "unwritable-reply allows refuse" if !WZ_POLICY_UNWRITABLE_REPLY_REFUSE
+	default y
+	help
+	  Whether `refuse` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_ANSWER_ERR
+	bool "unwritable-reply allows answer-err" if !WZ_POLICY_UNWRITABLE_REPLY_ANSWER_ERR
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `answer-err` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 choice WZ_POLICY_REQUEST_TARGET
 	prompt "request-target"
 	default WZ_POLICY_REQUEST_TARGET_OMIT

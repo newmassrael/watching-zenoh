@@ -312,8 +312,7 @@ impl<R: SessionRuntime> GroupTxCounts<R> {
 impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// The state of the group `params` describes, sending through `driver`, its batch written
     /// into `batch`: its conduits numbered from 0, its frames cut to the transport's `datagram` where it
-    /// carries less than the group's batch (`MulticastParams::frame_budget`) and numbered on its ring, no chain refused for its
-    /// length (a member's reassembly cap is its own), its replies held to the
+    /// carries less than the group's batch (`MulticastParams::frame_budget`) and numbered on its ring, its replies held to the
     /// `MAX_MULTICAST_REPLIES` of `limits`, and its JOIN stating `params`. A datagram the
     /// socket refuses is kept for the next write where `holds` and the build keeps one
     /// (`multicast-send-hold`), and waited on otherwise.
@@ -695,8 +694,8 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         self.params.policy.declare_qos_ext()
     }
 
-    /// The form the group's session writes an Err in: its params' `reply-err-key` and
-    /// `reply-err-qos`.
+    /// The form the group's session writes an Err in: its params' `reply-err-key`,
+    /// `reply-err-qos` and `unwritable-reply`.
     pub fn err_form(&self) -> wz_session_core::policy::ErrForm {
         wz_session_core::policy::ErrForm::of(&self.params.policy)
     }
