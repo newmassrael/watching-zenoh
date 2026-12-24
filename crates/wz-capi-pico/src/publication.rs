@@ -1880,18 +1880,8 @@ unsafe fn write_stated(
         #[cfg(feature = "advanced")]
         (Some(members), WriteSource::Advanced(_)) => retry_shaped(members.retry),
     };
-    // SAFETY: the caller's; a publisher's put is handed the options of one.
-    let code = unsafe {
-        match source {
-            WriteSource::Publisher(publisher)
-                if write.kind == wz_session_core::sample::SampleKind::Put
-                    && retry == DoorRetry::NONE =>
-            {
-                crate::pubsub::publisher_put(publisher, payload, write.options.cast(), Some(stated))
-            }
-            _ => crate::pubsub::write_family(source, payload, write, retry, Some(stated)),
-        }
-    };
+    // SAFETY: the caller's.
+    let code = unsafe { crate::pubsub::write_family(source, payload, write, retry, Some(stated)) };
     stated.finish(code)
 }
 

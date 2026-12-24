@@ -1286,18 +1286,18 @@ fn a_bare_put_on_a_group_session_is_sent_as_its_take_prepared_it() {
         let facts = crate::tests::bare_facts();
         let (taken, sent) = (takes(), frames());
         assert_eq!(
-            member.publish_kept(filter, &RunRef::EMPTY, facts, crate::tests::brings(&del)),
+            member.publish_kept_own(filter, &RunRef::EMPTY, facts, &crate::tests::brings(&del)),
             Some(Ok(0))
         );
         assert_eq!(frames(), sent + 1, "the delete leaves in a datagram");
         let rest = Rest::walked(&Piece);
         let two = RunRef::along(b"v", &rest).expect("a put's run lends its rest");
         assert_eq!(
-            member.publish_kept(
+            member.publish_kept_own(
                 filter,
                 &two,
                 facts,
-                wz_session_core::publish_options::WriteOwn::NONE
+                &wz_session_core::publish_options::WriteOwn::NONE
             ),
             None
         );

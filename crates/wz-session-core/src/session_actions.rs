@@ -2993,10 +2993,39 @@ pub struct KeptPut<'a> {
 #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
 struct KeptParts<'a> {
     key: crate::named_key::NamedKey<'a>,
-    #[cfg(wz_egress_gate)]
-    head: crate::lent_push::KeptHead,
-    value: crate::byte_run::RunRef<'a>,
+    /// The head and the payload.
+    put: &'a HeadPut<'a>,
     body: Option<&'a crate::publish_options::WriteBody<'a>>,
+}
+
+/// A Put of `value` after `head`, with nothing else in its body: what writes a bare kept Put.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+struct HeadPut<'a> {
+    head: crate::lent_push::PutHead,
+    value: crate::byte_run::RunRef<'a>,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl HeadPut<'_> {
+    fn write_wire(&self, out: &mut crate::tx_buf::Layout<'_>) -> Result<(), CodecError> {
+        self.head.write(out, &self.value)
+    }
+}
+
+/// The write `body` says of the head and the payload of `put`: what writes a kept write that
+/// brings more than its payload.
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+struct HeadWrite<'a> {
+    put: &'a HeadPut<'a>,
+    body: &'a crate::publish_options::WriteBody<'a>,
+}
+
+#[cfg(all(feature = "codec-push", feature = "alloc"))]
+impl HeadWrite<'_> {
+    fn write_wire(&self, out: &mut crate::tx_buf::Layout<'_>) -> Result<(), CodecError> {
+        let HeadPut { head, value } = self.put;
+        head.write_body(out, self.body.kind, value, &self.body.metadata(None))
+    }
 }
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
@@ -3022,20 +3051,11 @@ impl<'a> KeptParts<'a> {
 
 #[cfg(all(feature = "codec-push", feature = "alloc"))]
 impl KeptPut<'_> {
-    /// The write `body` says, of `value`, after the envelope `head` keeps.
-    // Out of line: its fields lie in no frame of a put that brings none.
-    #[inline(never)]
-    fn write_body(
-        head: &crate::lent_push::PutHead,
-        out: &mut crate::tx_buf::Layout<'_>,
-        value: &crate::byte_run::RunRef<'_>,
-        body: &crate::publish_options::WriteBody<'_>,
-    ) -> Result<(), CodecError> {
-        head.write_body(out, body.kind, value, &body.metadata(None))
-    }
-
     /// Lend `f` the Put of `value` on `key` from the head [`PushParts::kept_head`] kept, or the
     /// write `body` says where there is one, sent as `send` says.
+    ///
+    /// Which of the two writers lays it out is chosen here, where a caller whose puts bring no body
+    /// says so as a constant and keeps nothing of the other.
     #[inline(always)]
     pub fn lend<R>(
         key: crate::named_key::NamedKey<'_>,
@@ -3046,14 +3066,16 @@ impl KeptPut<'_> {
         f: impl FnOnce(&KeptPut<'_>) -> R,
     ) -> R {
         let crate::lent_push::KeptHead(head) = head;
-        let write = move |out: &mut crate::tx_buf::Layout<'_>| match body {
-            None => head.write(out, &value),
-            Some(body) => Self::write_body(&head, out, &value, body),
+        let put = HeadPut { head, value };
+        let whole = body.map(|body| HeadWrite { put: &put, body });
+        let encode = match &whole {
+            None => crate::tx_buf::WireWriter::of(&put, HeadPut::write_wire),
+            Some(whole) => crate::tx_buf::WireWriter::of(whole, HeadWrite::write_wire),
         };
         // The link lends a slot of this size, which the writer fills in its one pass.
         let size = crate::transport_tx::size_hint(|| match body {
             None => head.len_with(&value),
-            Some(_) => crate::tx_buf::encoded_len(crate::tx_buf::WireWriter::new(&write)),
+            Some(_) => crate::tx_buf::encoded_len(encode),
         });
         #[cfg(not(any(wz_egress_gate, feature = "transport-stats")))]
         let _ = key;
@@ -3065,15 +3087,13 @@ impl KeptPut<'_> {
                 size,
                 // Each link counts the Put by its own keys (`SessionLinkActions::send_kept`).
                 crate::stats::NetworkStatsClass::unread(),
-                crate::tx_buf::WireWriter::new(&write),
+                encode,
             ),
             express: send.express,
             #[cfg(any(wz_egress_gate, feature = "transport-stats"))]
             parts: KeptParts {
                 key,
-                #[cfg(wz_egress_gate)]
-                head: crate::lent_push::KeptHead(head),
-                value,
+                put: &put,
                 body,
             },
         })
@@ -15107,11 +15127,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Option<Result<Probed, SendWireError>> {
         #[cfg(wz_egress_gate)]
         {
-            let crate::lent_push::KeptHead(head) = put.parts.head;
+            let HeadPut { head, value } = *put.parts.put;
             let (kind, meta) = put.parts.read(Some(head.qos()));
             let parts = PushParts {
                 kind,
-                value: put.parts.value,
+                value,
                 meta: &meta,
                 head: Some(head),
             };
@@ -15126,7 +15146,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         #[cfg(all(not(wz_egress_gate), feature = "transport-stats"))]
         {
             let (kind, meta) = put.parts.read(None);
-            let class = self.push_class(put.parts.key, kind, put.parts.value.len(), &meta);
+            let class = self.push_class(put.parts.key, kind, put.parts.put.value.len(), &meta);
             let message = crate::transport_tx::OutboundMessage {
                 count: crate::transport_tx::TxCount::new(class),
                 ..put.message
