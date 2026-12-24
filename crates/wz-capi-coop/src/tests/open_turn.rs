@@ -6,12 +6,15 @@
 //! with why the session ended, and what the reads do meanwhile (a port's connection taken, a
 //! record handed) is what they do after the open. Each test judges what the open came to.
 
+use core::sync::atomic::Ordering;
+
 use wz_runtime_coop::ClockSource;
+use wz_session_core::transport_refusal::HandshakeLoss;
 
 use super::sim::{answer_told_dials, DialPlan, Dials};
 use super::sim::{each_seed, Sim};
 use super::CatchAll;
-use crate::{CoopConfig, EndpointAt, OpenError};
+use crate::{CoopConfig, EndpointAt, EndpointRefusal, OpenError, Refusal};
 
 /// An open over a stand-in that answers its handshake returns with its link up, and waits for
 /// nothing after the read that established it: with every wait at rest spending its bound of the
@@ -99,6 +102,52 @@ fn an_open_no_one_answers_ends_with_the_refusal_of_its_endpoint() {
                 Some(OpenError::Unreachable(refusal)) if refusal.endpoint == EndpointAt::Dial(0)
             ),
             "the open ends with its endpoint's refusal: {refused:?}"
+        );
+    });
+}
+
+/// An open whose handshake no one answers is told so however late the read that gives it up comes:
+/// the read's wait ends past every bound of the handshake at once, as a host's wait that ends a
+/// moment after the time it was asked for, and the open names the endpoint unanswered, not closed
+/// by its own end. CONTROL: the open came to its end after that wait. Turned red by a session machine
+/// that holds the dialled handshake's bound beside the life of its face
+/// (`TransportState::place_wire`): the link's step reads it before the life is looked at, and
+/// closes the link itself.
+#[test]
+fn an_open_given_up_late_is_told_no_one_answered() {
+    const PAST_EVERY_BOUND_US: u64 = 60_000_000;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        router.freeze();
+        sim.spend_idle_waits();
+        let clock = sim.clock();
+        sim.beside_idle_wait(
+            || true,
+            move || {
+                clock.0.fetch_add(PAST_EVERY_BOUND_US, Ordering::SeqCst);
+            },
+        );
+        let config = sim.config();
+        let policy = crate::engine::resolve_policy(&config);
+        let refused = crate::Session::<_, _>::open_stated_under(
+            sim.links(),
+            sim.clock(),
+            sim.entropy(),
+            config,
+            policy,
+        )
+        .err();
+        assert!(
+            sim.clock().now_us() >= PAST_EVERY_BOUND_US,
+            "CONTROL: the open's wait ended late"
+        );
+        assert_eq!(
+            refused,
+            Some(OpenError::Unreachable(EndpointRefusal::new(
+                EndpointAt::Dial(0),
+                Refusal::HandshakeEnded(HandshakeLoss::Unanswered),
+            )))
         );
     });
 }

@@ -617,6 +617,11 @@
 # doors.
 "off_axis wz-capi-pico app-transport" = ""
 
+# `app-transport-lend` gates `pub mod receive_place`, whose public items are wz's own doors
+# `zext_transport_receive_lend` and `zext_transport_receive_commit` and the place they write,
+# declared in `zext/transport.h`; off by default, as upstream has no such doors.
+"off_axis wz-capi-pico app-transport-lend" = ""
+
 # `callbacks-refused` gates wz's own door `zext_callbacks_get_refused`, declared in `zext.h`; off by
 # default, as upstream has no such door.
 "off_axis wz-capi-pico callbacks-refused" = ""

@@ -507,8 +507,17 @@ impl InboundFrame {
     /// [`Self::kind_code`] of a `KeepAlive`.
     pub const KIND_KEEPALIVE: u8 = 4;
 
+    /// [`Self::kind_code`] of a `Frame`.
+    pub const KIND_FRAME: u8 = 5;
+
+    /// [`Self::kind_code`] of a `Fragment`.
+    pub const KIND_FRAGMENT: u8 = 6;
+
     /// [`Self::kind_code`] of a `Join`.
     pub const KIND_JOIN: u8 = 7;
+
+    /// [`Self::kind_code`] of a `Network`.
+    pub const KIND_NETWORK: u8 = 9;
 
     /// R2102 (open-debt item 524) — the SAME fact as [`Self::kind_name`], as a
     /// number a fixed-layout record can carry.
@@ -552,9 +561,9 @@ impl InboundFrame {
             #[cfg(feature = "codec-keep-alive")]
             InboundFrame::KeepAlive { .. } => Self::KIND_KEEPALIVE,
             #[cfg(all(feature = "alloc", feature = "codec-frame"))]
-            InboundFrame::Frame { .. } => 5,
+            InboundFrame::Frame { .. } => Self::KIND_FRAME,
             #[cfg(all(feature = "alloc", feature = "reassembly"))]
-            InboundFrame::Fragment { .. } => 6,
+            InboundFrame::Fragment { .. } => Self::KIND_FRAGMENT,
             #[cfg(all(feature = "alloc", feature = "codec-join"))]
             InboundFrame::Join { .. } => Self::KIND_JOIN,
             #[cfg(feature = "alloc")]
@@ -564,7 +573,7 @@ impl InboundFrame {
             // leaving the low numbers contiguous is what lets a tenth arm be
             // added without a consumer's switch falling through to this one.
             #[cfg(all(feature = "alloc", feature = "codec-frame"))]
-            InboundFrame::Network { .. } => 9,
+            InboundFrame::Network { .. } => Self::KIND_NETWORK,
             // The kind of the message it is: a participant's read keeps less of it, and it is
             // the same JOIN or OAM.
             #[cfg(feature = "alloc")]
@@ -1704,6 +1713,25 @@ fn decode_fragment_head(
         chain,
     };
     Ok((head, unit.len().saturating_sub(cursor.remaining())))
+}
+
+/// The piece the `Fragment` at the front of `unit` carries, where it lies: the
+/// tail [`parse_inbound_observed`] copies into the `Fragment` it answers.
+/// `None` when no `Fragment` stands there.
+#[cfg(all(
+    feature = "reassembly",
+    feature = "alloc",
+    feature = "codec-init-body",
+    feature = "codec-open-body",
+    feature = "codec-close",
+    feature = "codec-frame"
+))]
+pub(crate) fn fragment_piece(unit: &[u8]) -> Option<&[u8]> {
+    if unit.first()? & 0x1F != wire_const::T_MID_FRAGMENT {
+        return None;
+    }
+    let (_, payload_at) = decode_fragment_head(unit).ok()?;
+    unit.get(payload_at..)
 }
 
 #[cfg(all(

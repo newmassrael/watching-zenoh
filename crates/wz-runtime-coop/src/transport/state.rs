@@ -431,7 +431,8 @@ pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
     pub entropy: &'a mut SessionEntropy<N>,
     /// The session's clock.
     pub clock: &'a CoopTime<C>,
-    /// The deadlines of the link's handshake, where the session's config keeps them.
+    /// The deadlines of the link's handshake, where the session's config keeps them; the whole
+    /// bound of a dialled one is the life's of its face, and none is read here.
     pub timeouts: &'a SessionTimeouts,
 }
 
@@ -1357,15 +1358,16 @@ impl<T: TransportFaces> TransportState<T> {
         // actions first, and both before the link's hold and what was written in the row.
         let made = calls.wire_parts(face, actions.clone(), records);
         let entropy = entropy.clone();
+        // The whole bound of a dialled handshake is the life's of its face alone
+        // (`LinkPhase::Handshaking`), stated for the endpoint or the session's: held here too
+        // it falls due within a millisecond of the life's, and a turn that comes later than both
+        // steps the link first, which then closes for a reason of this end's a handshake no one
+        // answered. A bound stated for the endpoint holds the handshake of a link taken on it too,
+        // and a bound of one of its exchanges ends it there.
         // Read last: a copy of the bounds made before a call would lie in this frame across it.
-        #[cfg(not(feature = "link-settings"))]
-        let timeouts = *timeouts;
-        // A handshake bound stated for the endpoint holds the link's handshake to it in either
-        // role, as the life of its face holds its dial and its handshake to it, and a bound of one
-        // of its exchanges ends it there.
-        #[cfg(feature = "link-settings")]
         let timeouts = SessionTimeouts {
-            opening_ms: stated.handshake(timeouts.opening_ms),
+            opening_ms: u64::MAX,
+            #[cfg(feature = "link-settings")]
             accepting_inactivity_ms: stated.handshake(timeouts.accepting_inactivity_ms),
             #[cfg(feature = "link-times")]
             phases: wz_session_core::session_timeouts::PhaseBounds {

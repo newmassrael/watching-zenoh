@@ -48,6 +48,9 @@ WHAT EACH ACTION WRITES, read here from the code that writes it and never typed 
   python3 -I scripts/lib/crossimpl_links.py --file
       the record of the foreign witnesses (crossimpl_links.RECORD), in place: it adds the rows the
       tests give and an item takes out those of a test it retires.
+  python3 -I scripts/lib/leg_filter_gate.py --file
+      the tests no leg runs (leg_filter_gate.OWED), in place: it adds and takes out rows, and keeps
+      what a row says that no landing wrote.
   bash scripts/regen-codegen.sh, which runs the xtask's `regen`
       the generated Rust, whole: every file under the directory the xtask writes under (its
       `OUT`).
@@ -105,6 +108,7 @@ import crossimpl_links  # noqa: E402
 import derived_merge  # noqa: E402
 import gate_provenance_lint  # noqa: E402
 import hosted_artifacts  # noqa: E402
+import leg_filter_gate  # noqa: E402
 import opcount_lowered  # noqa: E402
 import sce_feature_model  # noqa: E402
 import size_register_gate  # noqa: E402
@@ -128,6 +132,7 @@ SIZE_FILE_RUN = size_register_gate.FILE_LANDED_RUN
 CROSSIMPL_RUN = crossimpl_links.FILE_RUN
 OPCOUNT_FILE_RUN = opcount_lowered.FILE_RUN
 HOSTED_READ_RUN = hosted_artifacts.FILE_RUN
+LEGS_OWED_RUN = leg_filter_gate.FILE_RUN
 REGEN_RUN = "bash scripts/regen-codegen.sh"
 GENERATE_RUN = derived_merge.GENERATE_RUN
 TRANSPORT_MODELS = "scripts/formal/regen-transport-models.sh"
@@ -339,6 +344,8 @@ def writes_of(run: str, read: Read, generated: Generated | None = None) -> Write
                        (f"{size_register_gate.PENDING.as_posix()}/*.toml", CONSUMED)])
     if run.strip() == CROSSIMPL_RUN:
         return writes([(crossimpl_links.RECORD.as_posix(), IN_PLACE)])
+    if run.strip() == LEGS_OWED_RUN:
+        return writes([(leg_filter_gate.OWED, IN_PLACE)])
     if run.strip() == OPCOUNT_FILE_RUN:
         return writes([(opcount_lowered.LOWERED, WHOLE), (f"{opcount_lowered.PENDING}/*.json", CONSUMED)])
     if run.strip() == HOSTED_READ_RUN:
@@ -687,6 +694,10 @@ def selftest() -> int:
     # settled with main's side would put the row back.
     expect("the foreign witnesses' filing writes its record in place",
            links == {"docs/crossimpl/links.toml": IN_PLACE}, links)
+    owing = writes_of(LEGS_OWED_RUN, read)
+    # Red if the table is read as written whole: a conflict in it would be settled with main's side, and
+    # what the filing keeps of a row lost.
+    expect("the tests owed a leg are written in place", owing == {"docs/test-legs/owed.toml": IN_PLACE}, owing)
     lowering = writes_of(OPCOUNT_FILE_RUN, read)
     # Red if the table a person raises a row in is read as the filing's: a conflict there would be
     # settled with main's side and the raise put aside.
