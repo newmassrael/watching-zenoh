@@ -507,7 +507,7 @@ def selftest() -> int:
             ("forks.py", 64, "local"), ("forks.py --wide", 400, "local"), ("grows.py", 48, "local"), ("grows.py --selftest", 48, "local"), ("holds.py", 500, "local"),
             ("holds.py --big", 400, "local"), ("holds.py --selftest", 100, "local"),
             ("late.py", 100, "local"), ("lingers.py", 64, "local"), ("missing.py", 10, "local"), ("nester.py", 100, "local"), ("nohold.py", 100, "local"),
-            ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("quiet.py", 100, "local"), ("spawns.py", 400, "local"), ("stampede.py", 150, "local"), ("swallows.py", 48, "local"),
+            ("nohold.py --check", 10, "local"), ("orphans.py", 100, "local"), ("pathed.py", 100, "local"), ("quiet.py", 100, "local"), ("shares.py", 100, "local"), ("spawns.py", 400, "local"), ("stampede.py", 150, "local"), ("swallows.py", 48, "local"),
             ("terminated.py", 400, "local"), ("until.py", 100, "local"), ("waits.py", 64, "local")))
         # A tool that holds N MB of its own (--big: 72, else 8) until it ends (sys.kept), for S seconds
         # or until a file is there.
@@ -520,6 +520,16 @@ def selftest() -> int:
         (lib / "spawns.py").write_text(tool(
             "import pathlib, subprocess\nhere = pathlib.Path(__file__).parent\n"
             "subprocess.run([sys.executable, str(here / 'holds.py'), '96', str(here / 'read')], check=True)"))
+        # A tool of 64 MB, two children in its own memory (what a child is until it runs its program) that it
+        # ends once it has been read.
+        (lib / "shares.py").write_text(tool(
+            "import ctypes, os, pathlib, signal, time\nblock = bytearray(b'1') * (64 << 20)\nlibc = ctypes.CDLL(None)\n"
+            "stacks = [ctypes.create_string_buffer(1 << 16) for _ in range(2)]\n"
+            "tops = [ctypes.c_void_p((ctypes.addressof(s) + (1 << 16)) & ~15) for s in stacks]\n"
+            "CLONE_VM = 0x100\nkids = [libc.clone(libc.pause, top, CLONE_VM | signal.SIGCHLD, None) for top in tops]\n"
+            "time.sleep(20 * tool_memory.HOLD_SECONDS)\n"
+            "while not (pathlib.Path(__file__).parent / 'read').exists():\n    time.sleep(0.02)\n"
+            "for kid in kids:\n    os.kill(kid, signal.SIGKILL)\n    os.waitpid(kid, 0)"))
         # A tool that waits on a fork holding 96 MB until it is ended, its budget 64.
         (lib / "waits.py").write_text(tool(
             "import os, time\npid = os.fork()\nif pid == 0:\n    block = bytearray(b'1') * (96 << 20)\n"
@@ -705,6 +715,11 @@ def selftest() -> int:
         roomy_fork = read_at(60, True, "forks.py", ["--wide"], cap_mb=1024)
         expect("a tool's forks are what its budget judges", roomy_fork.rc == 0 and roomy_fork.forks_kb >= 60 << 10,
                roomy_fork)
+        # Red if a child in the tool's own memory were read as a fork that holds a copy: two would make 64 MB
+        # read 192, and end a tool of a 100 MB budget that only starts programs from its threads.
+        shared = read_at(60, True, "shares.py", [], cap_mb=1024)
+        expect("a child that runs in the tool's own memory holds none of its own",
+               shared.rc == 0 and 60 << 10 <= shared.forks_kb == shared.group_kb < 100 << 10, shared)
         # A child read before its own program is in its place shows this process's command line. Red if
         # that line were kept for the tool's: its forks would be no forks, and the run never read.
         early: list[str] = []

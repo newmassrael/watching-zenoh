@@ -916,44 +916,38 @@ mod tests {
         shared::<RouteCache<std::sync::Arc<[u64]>, ()>>();
     }
 
-    /// Eight threads asking for the same key at the same inputs, each handed the route and none a
-    /// different one: the memo keeps one entry for it, and every thread's answer is that route
-    /// (a miss races, so more than one may compute it, and never more than the threads that asked).
+    /// Two threads asking for one key at the same inputs, under every schedule of them: each is
+    /// handed the route, and the memo keeps one of what they computed. A miss races, so both may
+    /// compute it, each its own; what is kept is then one of the two, which every ask after is
+    /// served. Turned red by a memo that keeps nothing of a race, or that answers a route other than
+    /// one of them.
     #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the threads contend on parking_lot's lock, whose word lock keeps a queue \
-                  pointer in an integer, which strict provenance refuses"
-    )]
     fn threads_asking_for_one_key_at_one_input_all_get_its_route_and_it_is_kept_once() {
-        const THREADS: usize = 8;
-        let cache: Arc<RouteCache<Arc<[Zid]>>> = at(AT);
-        let workers: Vec<_> = (0..THREADS)
-            .map(|_| {
-                let cache = Arc::clone(&cache);
-                std::thread::spawn(move || {
-                    for _ in 0..1_000 {
-                        let route = cache.get_or_compute(
-                            AT,
-                            &zid(1),
-                            "demo/a",
-                            || true,
-                            || Arc::from([zid(9)]),
-                        );
-                        assert_eq!(&*route, &[zid(9)]);
-                    }
-                })
-            })
-            .collect();
-        for worker in workers {
-            worker.join().expect("a routing thread ends");
-        }
-        assert_eq!(cache.len(), 1);
-        assert!(
-            (1..=THREADS).contains(&cache.computes()),
-            "computed {} times by {THREADS} threads",
-            cache.computes()
-        );
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let cache: Arc<RouteCache<Arc<[Zid]>>> = at(AT);
+            let ask = |computed| {
+                cache.get_or_compute(
+                    AT,
+                    &zid(1),
+                    "demo/a",
+                    || true,
+                    || Arc::from([zid(computed)]),
+                )
+            };
+            let (other, this) = scope(|threads| {
+                let other = threads.spawn(|| ask(8));
+                let this = ask(9);
+                (other.join(), this)
+            });
+            for route in [&other, &this] {
+                assert!([[zid(8)], [zid(9)]].iter().any(|made| **route == *made));
+            }
+            assert_eq!(cache.len(), 1);
+            assert!((1..=2).contains(&cache.computes()));
+            let kept = cache.get_or_compute(AT, &zid(1), "demo/a", || true, || unreachable!());
+            assert!(Arc::ptr_eq(&kept, &other) || Arc::ptr_eq(&kept, &this));
+        });
     }
 
     #[test]
