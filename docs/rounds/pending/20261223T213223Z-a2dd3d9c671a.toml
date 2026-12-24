@@ -1,23 +1,24 @@
 impact = ["watching-zenoh/build-and-verify"]
 decision = '''
-S2Q-3 of the replacement S2 lands. The chain of a query answered in its callback held values that belong to other paths: the reply as the session's own get is handed it, a second record of the query made to name the asker's link, the walk's hand moved out beside what the walk came to, and a get's call in the body that calls pinned rows. Each now lies where it is used, and the old form is deleted. Session 2's stack is 7,864 B, under the target of 8,900. The four images are not measured yet: a step of a replacement lands as it is ready, and is judged at the replacement's completion.
+S2Q-3 of the replacement S2 lands. The chain of a query answered in its callback held values that belong to other paths: the reply as the session's own get is handed it, a second record of the query made to name the asker's link, and a get's call in the body that calls pinned rows. Each now lies where it is used, and the old form is deleted. The step's fourth commit, which kept the hand of a face's walk where it is made, changes nothing here: main has the same work from commit 89977fa7f96, whose form stands. Session 2's stack read 7,864 B, under the target of 8,900, at c3009ee8b0d, which holds all four commits of the step; it was not read again at the merged tip. The four images are not measured yet: a step of a replacement lands as it is ready, and is judged at the replacement's completion.
 '''
 changes = '''
 - wz-capi-coop: a get's row is called by a body of its own, call_get, and Walk names pinned rows alone
 - wz-capi-coop: the session's own get is answered in a body of its own, answer_own_get
 - wz-capi-coop: run_peer_queryable writes the asker's link into its one record of the query
-- wz-session-core: walk_beside and walk_beside_through keep the hand where it is made and tell it to its owner once the walk is over, in place of handing it back by value
 - size steps: the row S2Q-3 with its readings, and the design note's section 9.1
 '''
 verification = '''
+- at 4d70dec9c70, the merge with main fbd8ca1c57c, which changes no file of wz-session-core over it: wz-capi-coop in the router and advanced form with group join retry, by name group, queries, local, router, walk, hand and pinned ran 253, 0 failed; clippy of it in that form, all targets, warnings denied, rc 0
 - at a2dd3d9c671, over S2Q-4 as the queue has it: wz-capi-coop with query, queryable and liveliness, tests by name dial, recover, look, redial, sim, query, reply and get ran 224, 0 failed; wz-capi-coop in the router and advanced form with group join retry, by name query, reply, get, group, kept, read, walk and push ran 497, 0 failed; wz-session-core in one form, tx-lend-only without session-slot, by name face_read, bundle_tests, lending_walk_tests, kept_request_tests and driver_loop ran 220, 0 failed; clippy of wz-capi-coop in the router and advanced form, all targets, warnings denied, rc 0
 - at c3009ee8b0d, whose wz-session-core is the same: wz-session-core with all features, the name face_read ran 25, 0 failed; clippy there, all targets, rc 0
 - at 52ac09e6ddb, before the hand of the walk: cargo check of wz-capi-coop in its default form, with query alone and with queryable alone, rc 0 in each; not run again after it
 - the whole test suites of the two crates, and any test of wz-runtime-coop, were not run
 - the static gates and the added lines' vocabulary scan at a2dd3d9c671: rc 0 but fact_owner_gate --entities, rc 1, as at the step before; size_register_gate was not run
-- the measuring session read c3009ee8b0d against main 4b5e47a8740, with S2Q-1g, S2Q-4, one-read-4a and rxs-W3 in it: session 2's stack 9176 to 7864, session 1's 6440 unchanged; a send -238 instructions, a query 35425 to 34499, a declaration 46247 to 45837, a receive +29 at each of three sizes, the opening call unchanged
+- the measuring session read c3009ee8b0d, which holds all four commits of this step, the walk's hand among them, against main 4b5e47a8740, with S2Q-1g, S2Q-4, one-read-4a and rxs-W3 in it: session 2's stack 9176 to 7864, session 1's 6440 unchanged; a send -238 instructions, a query 35425 to 34499, a declaration 46247 to 45837, a receive +29 at each of three sizes, the opening call unchanged
+- it read a2dd3d9c671 against 8c2ca0422e8, the step before, which differ by those four commits alone: session 2's stack 9000 to 7864; a receive -77 instructions at each of three sizes, a query -209, a declaration -154, session 2's opening again -482; no case worse. The merged tip was not read
 - the four images of this step are not measured yet
 '''
 carry = '''
-The four images of this step are owed, and read once main has moved; the readings of S2Q-1f, S2Q-1g and S2Q-4 added leave nostd +192, pdef +64, api +256 and ship +284 B over S2's target of 0. The receive's +29 instructions are read with one-read-4a and rxs-W3 in the tree, whose own price at 8 bytes is 116, owed by IDLE-1; S2Q-3's own part, by the difference of readings made at other tips, is about 76 fewer, and no reading of S2Q-3 alone was made. S2Q-2b is decided with the four images: the stack's target is met without it.
+The four images of this step are owed, and read once main has moved; the readings of S2Q-1f, S2Q-1g and S2Q-4 added leave nostd +192, pdef +64, api +256 and ship +284 B over S2's target of 0. The receive's +29 instructions are read with one-read-4a and rxs-W3 in the tree, whose own price at 8 bytes is 116, owed by IDLE-1; the four commits of S2Q-3 alone read 77 fewer. S2Q-2b is decided with the four images: the stack's target is met without it.
 '''
