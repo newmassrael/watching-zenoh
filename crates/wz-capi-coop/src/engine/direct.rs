@@ -13664,6 +13664,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core,
             #[cfg(wz_place_waits)]
             &mut placing,
+            #[cfg(wz_joins_apart)]
+            &mut joined_to,
             input,
             now_us,
         );
@@ -13679,9 +13681,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // place again.
         #[cfg(wz_place_waits)]
         drop(placing);
+        #[cfg(wz_joins_apart)]
+        drop(joined_to);
         drop(held);
         #[cfg(all(feature = "group", wz_place_waits, wz_send_lock))]
         drop(send_held);
+        // After the session's lock, as a send lets them go; before the replay, whose turn takes it.
+        #[cfg(all(wz_joins_apart, wz_in_place))]
+        drop(parting_send);
         // A Final left in its row goes at the face's look too, so one whose link had no room is
         // sent again however quiet the faces' input is.
         #[cfg(wz_owes_answers)]
@@ -13765,6 +13772,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         slot: &mut RowRead<L, C, Abi>,
         core: &mut EngineState<L, C, Abi>,
         #[cfg(wz_place_waits)] placing: &mut Option<DirectPlacing<'p, L, C, Abi>>,
+        #[cfg(wz_joins_apart)] joined_to: &mut Option<JoinedHold<'p, L, C, Abi>>,
         input: LinkInput,
         now_us: u64,
     ) -> LifeLooked {
