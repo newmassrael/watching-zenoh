@@ -1832,10 +1832,38 @@ fn a_stated_get_is_refused_by_name_and_asks_no_link() {
                 Err(Refusal::NotHonoured(named))
             );
         }
+        // The same set stated by the order rather than by the query's own options.
+        let every = QueryOptions::default();
+        let wire = WireKey::literal();
+        let order = wz_capi_port::GetOrder {
+            links: one_link(),
+            ..wz_capi_port::GetOrder::plain(
+                "demo/links/q",
+                &wire,
+                wz_capi_port::GetOf::Query(every.ask()),
+            )
+        };
+        let into = std::sync::Arc::clone(&called);
+        assert_eq!(
+            engine.issue_get(
+                &order,
+                None,
+                ReplyCallback::shared(move |_: &ReplyRef<'_>| {
+                    into.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+                })
+            ),
+            Err(Refusal::NotHonoured(StatementNotHonoured::Links)),
+            "the order's own set"
+        );
         assert_eq!(
             called.load(core::sync::atomic::Ordering::SeqCst),
             0,
             "no reply reached a get that states something"
+        );
+        assert_eq!(
+            std::sync::Arc::strong_count(&called),
+            1,
+            "each refused get let its callback go in the call"
         );
     });
 }
