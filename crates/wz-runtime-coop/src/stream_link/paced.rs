@@ -95,7 +95,7 @@ impl Paced {
         self.holds.set(holds);
     }
 
-    /// Whether the link keeps a frame its socket has no room for now.
+    /// Whether the link keeps a frame its socket had no room for.
     #[cfg(feature = "multicast-send-hold")]
     pub(super) fn refused(&self) -> bool {
         self.refused.get()

@@ -212,11 +212,11 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
         Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch) => Z_ERR_KEYEXPR_NOT_MATCH,
         // A reply the thread that reads the links made with no room on the query's link, which it
         // may not wait for, past the replies the session holds for that link: told as pico's put
-        // tells a send its held transmit lock dropped. One whose timestamp names no clock fails
-        // pico's send in its encoding.
+        // tells a send its held transmit lock dropped. One whose own bytes cannot be written
+        // fails pico's send in its encoding.
         Err(
             wz_session_core::query_sink::ReplyError::NoRoom
-            | wz_session_core::query_sink::ReplyError::UnnamedClock,
+            | wz_session_core::query_sink::ReplyError::Unwritable,
         ) => Z_ERR_TRANSPORT_TX_FAILED,
         // No call of the query runs on this thread and no keep of it is held: a loaned query
         // answered from another thread, or after its callback returned.
@@ -1769,12 +1769,12 @@ pub(crate) mod tests {
     use wz_session_core::query_sink::ReplyOut;
 
     /// A reply the thread that reads the links made with no room on the query's link, or one whose
-    /// timestamp names no clock, answers pico's transmit failure, and one keyed outside the query
+    /// own bytes cannot be written, answers pico's transmit failure, and one keyed outside the query
     /// its key refusal. Turned red by a reply with no room answered `Z_OK`, which tells the program of a reply nobody receives.
     #[test]
     fn a_reply_with_no_room_answers_the_transmit_failure() {
         use wz_session_core::query_sink::ReplyError;
-        for failed in [ReplyError::NoRoom, ReplyError::UnnamedClock] {
+        for failed in [ReplyError::NoRoom, ReplyError::Unwritable] {
             assert_eq!(reply_code(Err(failed)), Z_ERR_TRANSPORT_TX_FAILED);
         }
         assert_eq!(

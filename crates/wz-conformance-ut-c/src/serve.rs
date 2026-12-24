@@ -244,9 +244,9 @@ mod tests {
     enum Step {
         /// Sends these bytes.
         Bytes(Vec<u8>),
-        /// Sends nothing for now, and a callback observes this meanwhile.
+        /// Sends nothing at this read, and a callback observes this meanwhile.
         Observe(Observation<u64>),
-        /// Sends nothing for now, and a callback's observation is lost meanwhile.
+        /// Sends nothing at this read, and a callback's observation is lost meanwhile.
         Lose,
     }
 

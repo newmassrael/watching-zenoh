@@ -71,6 +71,12 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 - the key is the content of the inputs as the checkout holds them, staged into a scratch index, so
   a checkout with changes of its own has a key too and is built once for that content, not once per
   call; the machine's C library is a part of the key;
+- what is keyed is what is built: a call takes the inputs out of the checkout once, and the key and the
+  build are of that copy (bx is given a commit of it), wherever the checkout moves while the build
+  waits. On 2026-12-24 a checkout that lands one item after another left a binary of the next item under
+  the key of the one before, and every tip of those sources was judged by it;
+- a binary says the digest of the sources it was built from, and one that does not say the key's is
+  neither kept nor run;
 - one key is made once at a time: a lock of the key, and a second caller waits for the first. An
   entry is written under a name of its writer's own and renamed in, so no caller reads half of one;
 - the slots of a build machine share the store (`[view] shared` in bx.toml), so a run in a fresh
@@ -80,9 +86,8 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 
 Making a missing entry is a placement, so it is bx's (owner rule: heavy builds go to bx):
 `[actions.wz-verify]` in bx.toml is a product action (bx RFC 0105), keyed by the same inputs, whose
-product is the binary at `products/wz-verify` (ignored by git); `bx --action wz-verify` makes it
-once in the fleet and places it in the checkout, and `wz-verify.sh` keeps it in the store under
-its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
+product is the binary at `products/wz-verify`; `bx --product wz-verify --at <commit>` makes it
+once in the fleet, and `wz-verify.sh` keeps it in the store under its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
 where bx is on the machine and the call is not inside a run bx placed (`BX_RUN_SLICE`) or the
 action itself (`BX_ACTION`), else `local` (a hosted runner, a fleet run, the action). A product
 that does not run here (another C library) is refused by name, never run. The declaration needs

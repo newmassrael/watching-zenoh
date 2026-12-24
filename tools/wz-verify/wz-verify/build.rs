@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// The words of the command line a gate's name would shadow.
-const COMMANDS: [&str; 4] = ["list", "run", "parity", "trace"];
+const COMMANDS: [&str; 6] = ["list", "run", "parity", "trace", "change", "sources"];
 
 fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
