@@ -3352,7 +3352,15 @@ mod tests {
             let mut table = GossipTable::new(store, &zid(9), WhatAmI::Peer).expect("a zid");
             table.face_up(1, hub_seen(&zid(1)));
             take_lists(&mut table);
+            // Node 3 says where it is, so the hub is owed it.
+            let mut third =
+                GossipTable::new(GrowingGossipStore::new(), &zid(3), WhatAmI::Peer).expect("a zid");
+            third.set_self_locators([locator(3).as_str()]);
+            third.face_up(0, identity(9, WIRE_PEER, None).seen());
             table.face_up(3, identity(3, WIRE_PEER, None).seen());
+            for (_, list) in take_lists(&mut third) {
+                table.received(3, &view(&list), &mut Owed::growing(&mut Vec::new()));
+            }
             assert!(table.owes_list(1), "CONTROL: the hub is owed node 3");
             let row = table.row_of(&Zid::from_slice(&zid(3)));
             table.face_down(3);
