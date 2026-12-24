@@ -14,7 +14,7 @@ owner = "one-owner"
 # ST-8j5 and ST-8j6 take those. The two images that hold a lookup pay 80 for a body of its own.
 # Measured is this step against its parent, both read against main 0d401aa54ed.
 estimate = [0, 100]
-measured = ["nostd=0", "api=+80", "pdef=+80"]
+measured = ["nostd=+0", "api=+80", "pdef=+80"]
 deletes = [
     "the lookup's ask inlined into state_input, the place its group's locator is read into with it",
     "the row a made text is judged in, held for every endpoint judged",
