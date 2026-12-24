@@ -383,7 +383,7 @@ pub(in crate::engine) fn lend_session<
         #[cfg(wz_leaders)]
         claim_room,
         #[cfg(wz_engine_tables)]
-        engine_rows: table_rows::EngineRows::inline(),
+        engine_rows: table_rows::EngineTableRows::inline(),
         room,
         wait_rows,
         #[cfg(feature = "connectivity")]

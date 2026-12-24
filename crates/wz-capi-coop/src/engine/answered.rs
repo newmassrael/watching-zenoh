@@ -17,10 +17,10 @@ use wz_capi_port::{AfterAnswer, AfterRefused, EngineCallbacks, QueryRow};
 use wz_platform::os::{self, Mutex};
 use wz_session_core::after_answer::AnswerWaits;
 
-use super::table_rows::{RowsHeld, TableRows};
+use super::table_rows::{RowsHeld, UnmadeRows};
 
 /// The rows of the queries waited for, which the engine's open hands the table's maker.
-pub(super) type WaitedRows = TableRows<
+pub(super) type WaitedRows = UnmadeRows<
     wz_session_core::after_answer::WaitedQuery,
     { wz_session_core::after_answer::MOST_QUERIES },
 >;
@@ -136,7 +136,7 @@ mod tests {
         let place = place.cast::<Answered<PortCallbacks>>();
         // SAFETY: the box's memory is a table's, and stays where it is until the box is dropped.
         let table = unsafe {
-            Answered::init_at(NonNull::new_unchecked(place), TableRows::for_a_test(0xa5));
+            Answered::init_at(NonNull::new_unchecked(place), UnmadeRows::for_a_test(0xa5));
             Box::from_raw(place)
         };
         let keep = |rid, answers| {

@@ -328,9 +328,9 @@ pub(in crate::engine) fn lend_session<
     // The rows of the engine's own tables, where the plan laid them out (`lay_engine_rows`), or in
     // each table where the image is not the system's pages.
     #[cfg(wz_rows_apart)]
-    let engine_rows = table_rows::EngineRows::laid(&laid, plan.places().engine_rows_at());
+    let engine_rows = table_rows::EngineTableRows::laid(&laid, plan.places().engine_rows_at());
     #[cfg(all(wz_engine_tables, not(wz_rows_apart)))]
-    let engine_rows = table_rows::EngineRows::inline();
+    let engine_rows = table_rows::EngineTableRows::inline();
     // The application's rows, and the keys' blocks from where they end.
     // SAFETY: the image was taken with the rows' bytes and the keys' after its arena, on a span's
     // alignment, so both lie in the block.
