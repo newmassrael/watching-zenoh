@@ -368,6 +368,23 @@ Against main `1c4cd2d0555` **M**: nostd -16, api -368, pdef -320, static RAM 0. 
 program's transport is in none of these images, so session 2's two paths are read apart
 (`session2-stack.md`, 9.3).
 
+### 8.2 OE-2b2: the name of a dial, once
+
+What a dial names of its endpoint beside its life's row, the text of one named apart and the node it
+is for, was moved as the dial was settled: out of the dial, into the link held for its handshake, and
+out of that into the frame that begins the handshake. `settle_dial` made two of the three, 128
+instructions **M** (30dba92ff3e), of a dial that names nothing apart too. The name now stays in the
+row's dial until a link is put in the face, which lets go of it as it did, and each reader takes it
+there: the handshake's settings and the stack a link rides are read of the endpoint's text, lent to
+the transport as a text (`Session::made_on`). A made link carries where it came from, a word.
+
+| frame, with its pushed registers and its return address | api | pdef | nostd |
+|---|---:|---:|---:|
+| `settle_dial` | 368 to 48 | 48 | 48 as before |
+
+By image, the step alone **E** (its branch's measure less the two steps under it): nostd +32,
+api -688, pdef -688; static RAM 0.
+
 ## 9. Completion
 
 The default call no dearer than before OE-1; no image larger than before the redial's dial (OE-2b);

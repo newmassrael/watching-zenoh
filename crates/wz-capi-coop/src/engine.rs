@@ -11901,7 +11901,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
     }
 
     /// The node the dial role's lookup found last, whose zid each link dialled to the endpoints it
-    /// wrote must carry (`dialled_for`); `None` for a session that dials the endpoints its config
+    /// wrote must carry (`DialNamed::dialled_for`); `None` for a session that dials the endpoints its config
     /// lists.
     fn found_node(&self) -> Option<[u8; 16]> {
         #[cfg(feature = "lookup-walk")]
