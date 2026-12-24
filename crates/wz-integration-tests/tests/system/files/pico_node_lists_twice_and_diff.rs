@@ -15,7 +15,9 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
+use wz_integration_tests::bounded::{accept_before, BoundedOutput as _, CHILD_RUN_BOUND};
 use wz_integration_tests::common::{
     compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
     zenoh_pico_shared_library,
@@ -77,7 +79,8 @@ fn answer(link: &mut TcpStream, reply: &[u8]) {
 /// The peer of one dial: it answers the InitSyn and the OpenSyn, and reads what follows to the end
 /// of the link.
 fn peer(listener: &TcpListener) {
-    let (mut link, _) = listener.accept().expect("the program dials");
+    let mut link =
+        accept_before(listener, Instant::now() + CHILD_RUN_BOUND).expect("the program dials");
     answer(
         &mut link,
         &craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES, BATCH),
@@ -95,7 +98,7 @@ fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
     let out = Command::new(probe)
         .args([mode, &format!("tcp/{address}")])
         .env("LD_LIBRARY_PATH", libdir)
-        .output()
+        .output_bounded()
         .unwrap_or_else(|why| panic!("{} did not run: {why}", probe.display()));
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(
