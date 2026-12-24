@@ -17478,6 +17478,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         wz_one_lock,
+        wz_held_waits,
+        not(wz_in_place),
         feature = "push",
         any(feature = "listen", feature = "group")
     ))]
