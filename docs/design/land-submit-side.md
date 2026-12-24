@@ -127,8 +127,8 @@ cargo configuration, the flags cargo reads and the C library it links, so it is 
 Making a missing entry is a placement, so it is bx's (owner rule: heavy builds go to bx):
 `[actions.wz-verify]` in bx.toml is a product action (bx RFC 0105), keyed by the same inputs, whose
 product is the binary at `products/wz-verify`; `bx --product wz-verify --at <commit>` makes it
-once in the fleet, and `wz-verify.sh` keeps it in the store under its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`; unset, it is `bx`
-where bx is on the machine and the call is not inside a run bx placed (`BX_RUN_SLICE`) or the
+once in the fleet, and `wz-verify.sh` keeps it in the store under its key. `WZ_TOOL_BUILD` says how a missing entry is made: `bx` or `local`, or `none`, by which
+nothing is made and the call ends in 2 (not judged); unset, it is `bx` where bx is on the machine and the call is not inside a run bx placed (`BX_RUN_SLICE`) or the
 action itself (`BX_ACTION`), else `local` (a hosted runner, a fleet run, the action). A product
 that does not run here (another C library) is refused by name, never run. The declaration needs
 `critical = ["actions.*.products"]` (RFC 0105, 4.15), so its commit lands only once every machine
@@ -302,6 +302,14 @@ git call for each of its rows (`size_register_gate.Git.history` reads the histor
 kept is made, and its gates wait for it: bx is asked from the submitting clone (`WZ_VERIFY_ASK_IN`), which is given
 the merge's commit for it. The wait has an end, `ENDS_SECS`, which nothing reaches where the machine and the
 fleet answer; past it bx goes on, and the next submission finds the binary.
+
+**One tip is asked alone before it is given to anyone** (`land_preflight.py --tip`). An item its author hands to
+another session to land was told what a gate says of it only at that session's submission. `--tip` is `--check`
+with nothing around the commit: git's merge onto main as the clone holds it, the hook's gates and `TIP_GATES` on
+that merge, the size register there. The list of gates is `--check`'s own, so a gate added to either is in both. It
+asks neither the queue nor the remote nor the fleet, builds nothing (`WZ_TOOL_BUILD=none`: a gate whose binary is
+not kept is not judged, and the end is 2), and writes a temporary directory and the machine's caches, never a ref,
+the index or a file of the checkout. What an item ahead makes of it is left to the submission.
 
 Only an item ahead that changes a path the item changes is merged: one
 that changes none of them decides neither a conflict nor what is left. What paths do not show, a
