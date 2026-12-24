@@ -56,9 +56,9 @@ int main(int argc, char **argv) {
         zp_config_insert(z_loan_mut(config), Z_CONFIG_MULTICAST_LOCATOR_KEY, argv[3]);
         z_owned_closure_hello_t callback;
         z_closure_hello(&callback, no_hello, NULL, NULL);
-        z_scout_options_t options;
-        z_scout_options_default(&options);
-        options.timeout_ms = 100;
+        /* Each field written here: the real library's header declares z_scout_options_default
+           and no source of it defines one, so a program that calls it does not link. */
+        z_scout_options_t options = {.timeout_ms = 100, .what = Z_WHAT_ROUTER_PEER};
         z_result_t rc = z_scout(z_move(config), z_move(callback), &options);
         printf("rc=%d\n", (int)rc);
         return 0;
