@@ -13,7 +13,7 @@
 //! and pico refuses (`vendor/zenoh-pico/src/api/api.c` @
 //! `_Z_ERROR_RETURN(_Z_ERR_TIMESTAMP_GENERATION_FAILED);`).
 //!
-//! Every time the session gives passes through this one value ([`SessionTime`]), whichever clock
+//! Every time the session gives passes through one order ([`SessionTime`]), whichever clock
 //! it was read from and whoever asked: a program (`z_timestamp_new`) and the session's advanced
 //! publisher alike, as pico's advanced publisher stamps each sample with `z_timestamp_new`
 //! (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
@@ -21,17 +21,20 @@
 //! A program may register a clock and remove it again on a live session, and the session's stamps
 //! go forward across that as they do across a clock that steps.
 //!
-//! pico has no node clock beside it; wz's session has one (the HLC its advanced publisher
-//! proposes stamps from, and a registered clock is read through), so the session's node clock
-//! learns every time given that it is not past already, and its own next reading is past it: the
-//! two are one order, and the last time given has to step in only where the clock could not learn.
-//! What a give learns is judged at the reading the time was made of, so a stamp reads its clock
-//! once.
-//! The clock is not held here: each give that it learns is lent it by its caller, which reaches the
-//! session's engine (`crate::session_ext::NodeClockHold`).
+//! pico has no node clock beside it; a wz session may have one (the HLC its advanced publisher
+//! proposes stamps from, and a registered clock is read through). The last time given is then the
+//! last stamp of that clock, one word for both: a stamp of the clock is given as it was made, a
+//! time read elsewhere is given by the clock (`NodeHlcRef::give_word`), and each time given is past
+//! what other nodes' times the clock absorbed. The clock is not held here: each give is lent it by
+//! its caller, which reaches the session's engine (`crate::session_ext::NodeClockHold`). A session
+//! whose node holds no clock keeps the word here ([`LastTimestamp`]).
 //!
-//! The lock is the port's short one ([`Lock`]) rather than the kernel's mutex: the work under it is
-//! one comparison and one store, and an MCU image then needs no kernel object per session for it.
+//! A session whose program set it a history clock keeps the word here too, from that call on: a
+//! history clock may run on a time of its own (a recording's, a simulation's), which the node's
+//! clock and the times it absorbs are not to pull forward, nor be pulled by.
+//!
+//! The word is advanced by one compare-and-swap, for what pico holds its mutex for is one
+//! comparison and one store. A library entered by one thread (`single-thread`) loads and stores it.
 //!
 //! A session holds its time once. Where an entity stamps from it apart from the session's handle
 //! (the advanced publisher, a publisher that timestamps its writes) it lies in the value the
@@ -39,12 +42,41 @@
 //! any other build keeps it in the session's own state. Neither takes memory of the heap.
 
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
-use wz_node_time::node_clock::{ClockReading, NodeHlcRef};
+use wz_node_time::node_clock::NodeHlcRef;
+#[cfg(feature = "advanced")]
 use wz_platform::sync::Lock;
+
+#[cfg(all(feature = "advanced", not(all(feature = "model", feature = "os-host"))))]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::Ordering;
+#[cfg(all(feature = "advanced", feature = "model", feature = "os-host"))]
+use wz_host_sync::atomic::AtomicBool;
+#[cfg(all(feature = "model", feature = "os-host"))]
+use wz_host_sync::atomic::AtomicU64;
+#[cfg(not(all(feature = "model", feature = "os-host")))]
+use wz_session_core::atomic64::AtomicU64;
+
+/// The time a session is to give the next of, by whose order it stands in already.
+#[cfg(any(feature = "advanced", feature = "clock-source"))]
+#[derive(Clone, Copy)]
+pub(crate) enum Reading {
+    /// A stamp the session's node clock just made, past every one before it.
+    Stamped(u64),
+    /// What a clock that keeps no order reads.
+    Read(u64),
+}
 
 /// Every time one session gives; see the module doc.
 pub(crate) struct SessionTime {
+    /// The last time given, of a session whose node holds no clock or that is apart from it.
     last: LastTimestamp,
+    /// Whether the node's clock gave one of the session's times.
+    #[cfg(feature = "advanced")]
+    gave: AtomicBool,
+    /// Whether the session's times are ordered apart from its node's clock: from the first history
+    /// clock set on it, for good. Written under `history_clock`.
+    #[cfg(feature = "advanced")]
+    apart: AtomicBool,
     /// The clock the session's history stamps are read from, when the program set one.
     #[cfg(feature = "advanced")]
     history_clock: Lock<Option<HistoryClock>>,
@@ -56,43 +88,87 @@ impl SessionTime {
         Self {
             last: LastTimestamp::new(),
             #[cfg(feature = "advanced")]
+            gave: AtomicBool::new(false),
+            #[cfg(feature = "advanced")]
+            apart: AtomicBool::new(false),
+            #[cfg(feature = "advanced")]
             history_clock: Lock::new(None),
         }
     }
 
-    /// The time to give for a clock that reads `reading` ([`LastTimestamp::give`]), learned by no
-    /// clock. `None` when the session has no greater time to give.
+    /// The time to give for a clock that reads `reading` ([`LastTimestamp::give`]), on a session
+    /// whose node holds no clock. `None` when the session has no greater time to give.
+    #[cfg(any(test, not(any(feature = "advanced", feature = "clock-source"))))]
     pub(crate) fn give(&self, reading: u64) -> Option<u64> {
         self.last.give(reading)
     }
 
-    /// [`Self::give`] of the stamp `reading` made, which `clock`, the session's node clock, then
-    /// learns at the reading's own instant: no clock is read here.
+    /// The next time of the session for `reading`, after every time it gave, with `clock` the
+    /// session's node clock. `None` when the session has no greater time to give.
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
-    pub(crate) fn give_learned(&self, reading: ClockReading, clock: NodeHlcRef<'_>) -> Option<u64> {
-        let given = self.give(reading.stamp)?;
-        // The clock's own stamp, given as it was made, is behind the clock's next one already.
-        if !clock.is_past(given) {
-            // A time further ahead of the reading than the clock accepts leaves the clock as it
-            // was; the last time given still orders the next stamp, whichever clock reads it.
-            let _ = clock.absorb_word_at(given, reading.now);
+    pub(crate) fn give_by(&self, reading: Reading, clock: NodeHlcRef<'_>) -> Option<u64> {
+        let stamp = match reading {
+            // The greatest word is the one stamp the clock makes again.
+            Reading::Stamped(u64::MAX) => return None,
+            Reading::Stamped(stamp) => stamp,
+            Reading::Read(read) if !clock.is_stamping() => return self.last.give(read),
+            Reading::Read(read) => clock.give_word(read)?,
+        };
+        #[cfg(feature = "advanced")]
+        {
+            // The stamp is made, then `gave` is said, then `apart` is read; `set_history_clock`
+            // says `apart`, then reads `gave` and the clock's last stamp. In the one order of the
+            // four, either this reads `apart` or the other's reading holds this stamp.
+            if !self.gave.load(Ordering::SeqCst) {
+                self.gave.store(true, Ordering::SeqCst);
+            }
+            if self.apart.load(Ordering::SeqCst) {
+                return self.give_apart(stamp, clock);
+            }
+        }
+        Some(stamp)
+    }
+
+    /// The next time of a session ordered apart from its node's clock, for a clock that reads
+    /// `reading`, which the node's clock then learns.
+    #[cfg(feature = "advanced")]
+    fn give_apart(&self, reading: u64, clock: NodeHlcRef<'_>) -> Option<u64> {
+        // Under the lock, so not before `set_history_clock` has carried over what the node's clock
+        // gave: a time stepped to from the last one here could be one of those.
+        let given = self.history_clock.with(|_| self.last.give(reading))?;
+        if clock.last_word().is_none_or(|last| last < given) {
+            // A time further ahead of the clock's own reading than the clock accepts leaves the
+            // clock as it was; the last time given still orders the next stamp.
+            let _ = clock.absorb_word(given);
         }
         Some(given)
     }
 
     /// Set the clock the session's advanced publishers stamp their samples with, in place of the
-    /// node clock's proposal; `None` gives the stamps back to the node clock. Every reader of the
-    /// session's time reads the one setting.
+    /// proposal of `node`, the session's node clock; `None` gives the stamps back to the node
+    /// clock. Every reader of the session's time reads the one setting.
     #[cfg(feature = "advanced")]
-    pub(crate) fn set_history_clock(&self, clock: Option<HistoryClock>) {
-        self.history_clock.with(|set| *set = clock);
+    pub(crate) fn set_history_clock(&self, clock: Option<HistoryClock>, node: NodeHlcRef<'_>) {
+        self.history_clock.with(|set| {
+            if clock.is_some() && !self.apart.load(Ordering::SeqCst) {
+                self.apart.store(true, Ordering::SeqCst);
+                // Only where the session gave one: a time the node's clock absorbed from another
+                // node is not the session's, and does not pull a history clock behind it forward.
+                if self.gave.load(Ordering::SeqCst) {
+                    if let Some(last) = node.last_word() {
+                        let _ = self.last.give(last);
+                    }
+                }
+            }
+            *set = clock;
+        });
     }
 
     /// The time word the next sample of one of the session's advanced publishers carries: the
     /// session's history clock's reading when one is set, else what `clock`, the session's node
-    /// clock lent for the stamp, proposes, ordered after every time the session gave and learned by
-    /// the node clock ([`Self::order_data_stamp`]). A history clock that cannot say
-    /// the time refuses the sample (`PublishError::ClockUntrusted`), as the node clock's policy
+    /// clock lent for the stamp, proposes, given after every time the session gave
+    /// ([`Self::give_by`]). A session with no greater time left refuses the sample, as pico refuses
+    /// the put whose `z_timestamp_new` failed. A history clock that cannot say the time refuses the sample (`PublishError::ClockUntrusted`), as the node clock's policy
     /// refuses one it withholds: a sample is not stamped from a clock the program did not choose.
     /// The program's clock is its own choice, so the node clock's `trusted-only` standing does
     /// not hold it back.
@@ -103,34 +179,22 @@ impl SessionTime {
     ) -> Result<u64, wz_session_core::publish_options::PublishError> {
         // Copied out, so the program's clock is called with no lock held.
         let set = self.history_clock.with(|set| *set);
-        let proposed = match set {
-            Some(history) => history
-                .read_ntp64()
-                .ok_or(wz_session_core::publish_options::PublishError::ClockUntrusted)?,
-            None => wz_ext_pubsub::advanced_publisher::proposed_stamp(clock)?,
+        let given = match set {
+            Some(history) => {
+                let read = history
+                    .read_ntp64()
+                    .ok_or(wz_session_core::publish_options::PublishError::ClockUntrusted)?;
+                self.give_apart(read, clock)
+            }
+            None => {
+                let reading = match wz_ext_pubsub::advanced_publisher::clock_proposal(clock)? {
+                    Some(stamp) => Reading::Stamped(stamp),
+                    None => Reading::Read(wz_node_time::timestamp_source::wall_clock_ntp64()),
+                };
+                self.give_by(reading, clock)
+            }
         };
-        self.order_data_stamp(proposed, clock)
-    }
-
-    /// The time word a sample of the session's advanced publisher carries, for the word its node
-    /// clock `clock` proposes: the next time the session gives, which the clock learns, as pico's
-    /// sample takes the session's `z_timestamp_new`. A session with no greater time left refuses
-    /// the sample, as pico refuses the put.
-    #[cfg(feature = "advanced")]
-    pub(crate) fn order_data_stamp(
-        &self,
-        proposed: u64,
-        clock: NodeHlcRef<'_>,
-    ) -> Result<u64, wz_session_core::publish_options::PublishError> {
-        let given = self
-            .give(proposed)
-            .ok_or(wz_session_core::publish_options::PublishError::TimestampExhausted)?;
-        // Read here, and only for a time the clock did not propose itself: the proposal may be a
-        // history clock's, whose reading is not one to judge the node clock's bound by.
-        if !clock.is_past(given) {
-            let _ = clock.absorb_word(given);
-        }
-        Ok(given)
+        given.ok_or(wz_session_core::publish_options::PublishError::TimestampExhausted)
     }
 }
 
@@ -184,29 +248,49 @@ impl HistoryClock {
 }
 
 /// The last time a session gave; see the module doc.
-pub(crate) struct LastTimestamp(Lock<u64>);
+pub(crate) struct LastTimestamp(AtomicU64);
 
 impl LastTimestamp {
     /// A session that has given no time yet. pico starts its session at 0
     /// (`vendor/zenoh-pico/src/session/utils.c` @ `zn->_last_timestamp = 0;`), so the first time
     /// given is at least 1.
     pub(crate) const fn new() -> Self {
-        Self(Lock::new(0))
+        Self(AtomicU64::new(0))
     }
 
     /// The time to give for a clock that reads `reading`, now the last one given: `reading` when
     /// it is later than the last, the last plus one otherwise. `None` when the last one given is
     /// `u64::MAX`, which leaves the last one as it was.
     pub(crate) fn give(&self, reading: u64) -> Option<u64> {
-        self.0.with(|last| {
-            let given = if reading > *last {
+        // Relaxed: the word publishes nothing but itself, and the order of the times given is the
+        // one order its writes have.
+        let mut last = self.0.load(Ordering::Relaxed);
+        loop {
+            let given = if reading > last {
                 reading
             } else {
                 last.checked_add(1)?
             };
-            *last = given;
-            Some(given)
-        })
+            match self.replace(last, given) {
+                Ok(()) => return Some(given),
+                Err(seen) => last = seen,
+            }
+        }
+    }
+
+    /// Make `given` the last time given where that is `last` still; else the one that is.
+    #[cfg(not(feature = "single-thread"))]
+    fn replace(&self, last: u64, given: u64) -> Result<(), u64> {
+        self.0
+            .compare_exchange_weak(last, given, Ordering::Relaxed, Ordering::Relaxed)
+            .map(drop)
+    }
+
+    /// As the other build's: no other thread gives a time between the load and this.
+    #[cfg(feature = "single-thread")]
+    fn replace(&self, _last: u64, given: u64) -> Result<(), u64> {
+        self.0.store(given, Ordering::Relaxed);
+        Ok(())
     }
 }
 
@@ -259,7 +343,7 @@ mod tests {
         let other = SessionTime::new();
         // SAFETY: the reads touch no context and may be called from any thread.
         let clock = |read| unsafe { HistoryClock::new(read, core::ptr::null_mut()) };
-        program.set_history_clock(Some(clock(at_ten)));
+        program.set_history_clock(Some(clock(at_ten)), hlc.view());
         let ten = Ntp64::from_unix(10, 500_000_000).as_word();
         assert_eq!(publisher.history_stamp(hlc.view()), Ok(ten));
         assert_eq!(
@@ -271,17 +355,17 @@ mod tests {
             other.history_stamp(hlc.view()).expect("the wall clock") > ten + 1,
             "another session stamps from its node clock"
         );
-        program.set_history_clock(Some(clock(unset)));
+        program.set_history_clock(Some(clock(unset)), hlc.view());
         assert_eq!(
             publisher.history_stamp(hlc.view()),
             Err(PublishError::ClockUntrusted)
         );
-        program.set_history_clock(Some(clock(past_the_second)));
+        program.set_history_clock(Some(clock(past_the_second)), hlc.view());
         assert_eq!(
             publisher.history_stamp(hlc.view()),
             Err(PublishError::ClockUntrusted)
         );
-        program.set_history_clock(None);
+        program.set_history_clock(None, hlc.view());
         assert!(
             publisher.history_stamp(hlc.view()).expect("the wall clock") > ten + 1,
             "unset, the node clock proposes again"
@@ -346,7 +430,7 @@ mod tests {
     /// thread's own stamps go forward, in every schedule of them within the model checker's bound:
     /// the times given are exactly the run that starts at the reading, which a lost update would
     /// leave a duplicate in and a gap at the top of. The search must reach more than one schedule,
-    /// or the lock under the time was not one the model switches at.
+    /// or the word under the time was not one the model switches at.
     #[cfg(feature = "model")]
     #[test]
     fn threads_reading_one_instant_together_are_given_distinct_increasing_times() {

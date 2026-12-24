@@ -8411,6 +8411,11 @@
 "wz-session-core:held_tick::tests:::dc630f1e" = "wz-session-core|hook|held_tick::tests::|"
 "wz-session-core:held_tick::tests:::dc630f1e held-tick" = ""
 
+# The hybrid clock's one word stamped by threads and absorbing a remote time, under the model
+# checker's every schedule (`model`), which makes the word the checker's.
+"wz-session-core:hlc::tests::threads_stamping:e3927ecf" = "wz-session-core|hook|hlc::tests::threads_stamping|"
+"wz-session-core:hlc::tests::threads_stamping:e3927ecf model" = ""
+
 # The handshake's region extensions left out (`handshake-regions`, a default of the crate, and
 # `south-subregions`, which needs it), every other default spelled out, so one behaviour is
 # what the two rows differ by from the lend-only rows above. The first is the accepting

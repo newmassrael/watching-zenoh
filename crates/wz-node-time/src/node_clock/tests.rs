@@ -618,44 +618,25 @@ fn a_node_stamps_by_the_snapshot_it_is_handed() {
     assert!(built >= 1, "the build's domain holds at least its default");
 }
 
-/// A reading carries the time read beside the stamp made of it, a word absorbed at that reading is
-/// judged by it whatever the source says by then, and the clock knows which words its next stamp
-/// is above. Turned red by a bound judged against another reading than the one handed in, or an
-/// `is_past` that answers for a word the next stamp may equal.
+/// A time given to the clock is one of its stamps: past the ones before it, and the clock's own
+/// next is past it, with the last of them read back. Turned red by a word given apart from the
+/// clock's stamps.
 #[cfg(feature = "time-hlc")]
 #[test]
-fn a_word_is_absorbed_at_the_reading_the_caller_took() {
+fn a_word_given_to_the_clock_is_one_of_its_stamps() {
     let node = frozen_node(&[0x01]);
     let clock = node.view();
-    assert!(!clock.is_past(1), "no stamp was given yet");
-    let read = clock.read_stamp().expect("the node holds a clock");
-    assert_eq!(read, ClockReading::plain(read.now), "the first stamp");
-    let again = clock.read_stamp().expect("and gives another");
-    assert_eq!((again.now, again.stamp), (read.now, read.stamp + 1));
-    assert!(clock.is_past(again.stamp));
-    assert!(!clock.is_past(again.stamp + 1));
-
-    let bound = clock.max_delta_word().expect("a clock has a bound");
-    let ahead = read.now + 2 * bound;
-    assert_eq!(
-        clock.absorb_word(ahead),
-        Some(false),
-        "past the clock's now"
-    );
-    assert_eq!(clock.absorb_word_at(ahead, read.now), Some(false));
-    assert!(!clock.is_past(ahead));
-    assert_eq!(
-        clock.absorb_word_at(ahead, read.now + 2 * bound),
-        Some(true)
-    );
-    assert!(clock.is_past(ahead));
-    let next = clock.read_stamp().expect("the clock goes on").stamp;
-    assert!(next > ahead, "{next} after {ahead}");
+    assert_eq!(clock.last_word(), None, "no stamp was given yet");
+    let stamp = clock.clock_stamp().expect("the node holds a clock").time;
+    assert_eq!(clock.last_word(), Some(stamp));
+    assert_eq!(clock.give_word(stamp + 7), Some(stamp + 7));
+    assert_eq!(clock.give_word(stamp), Some(stamp + 8), "behind the last");
+    let next = clock.clock_stamp().expect("and gives another").time;
+    assert_eq!(next, stamp + 9);
 
     let none = NodeHlc::disabled();
-    assert_eq!(none.view().read_stamp(), None);
-    assert_eq!(none.view().absorb_word_at(1, 1), None);
-    assert!(!none.view().is_past(0));
+    assert_eq!(none.view().give_word(1), None);
+    assert_eq!(none.view().last_word(), None);
 }
 
 #[cfg(feature = "time-hlc")]

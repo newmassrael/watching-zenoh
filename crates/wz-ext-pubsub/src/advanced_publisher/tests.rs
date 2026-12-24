@@ -1063,6 +1063,11 @@ fn a_node_without_a_clock_proposes_the_wall_clocks_time() {
         "the wall clock's seconds: {}",
         proposed >> 32
     );
+    assert_eq!(
+        clock_proposal(NodeHlc::disabled().view()),
+        Ok(None),
+        "which is no proposal of a clock"
+    );
 }
 
 /// The five publisher knobs reach the publish options, and a

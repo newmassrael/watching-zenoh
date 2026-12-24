@@ -6800,7 +6800,7 @@ layer_c1mc_model_checked_sessions() {
     _runci_leg channel-waits -- _runci_guarded_test "C1mc channel-waits" \
         cargo test -p wz-capi-pico --features "$features" --lib -- placed_channel::tests::replies::a_receive_waits_until_its_deadline placed_channel::tests::replies::a_waiting_receive_takes_what_another_thread_puts placed_channel::tests::replies::a_receive_with_no_deadline_wakes_at_the_close --exact --test-threads=1
     _runci_leg session-time -- _runci_guarded_test "C1mc session-time" \
-        cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times --exact --test-threads=1
+        cargo test -p wz-capi-pico --features "$features,advanced-node-clock" --lib -- last_timestamp::tests::threads_reading_one_instant_together_are_given_distinct_increasing_times pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times pubsub::one_session_time_tests::a_history_clock_set_beside_a_stamping_program_keeps_one_order --exact --test-threads=1
     _runci_leg supervision-doors -- _runci_guarded_test "C1mc supervision-doors" \
         cargo test -p wz-capi-pico --features "$features,supervision" --test supervision_doors -- --test-threads=1
     _runci_leg snapshot-doors -- _runci_guarded_test "C1mc snapshot-doors" \

@@ -40,9 +40,12 @@ use crate::ntp64::Ntp64;
 
 // The same split `session_actions` uses: the host profile has the native 64-bit atomic, the
 // `no_std` profile the word of `atomic64`, one critical section an access on a core with none.
-#[cfg(feature = "no_std")]
+// Under the model checker, the word it searches the accesses of.
+#[cfg(feature = "model")]
+use crate::atomic::AtomicU64;
+#[cfg(all(feature = "no_std", not(feature = "model")))]
 use crate::atomic64::AtomicU64;
-#[cfg(not(feature = "no_std"))]
+#[cfg(not(any(feature = "no_std", feature = "model")))]
 use core::sync::atomic::AtomicU64;
 use core::sync::atomic::Ordering;
 
@@ -89,11 +92,36 @@ impl HlcCore {
             } else {
                 last.saturating_add(1)
             };
+            // The strongest order, as `give`'s: a holder that keeps a flag beside the clock reads
+            // the flag after its stamp, and the flag's writer reads the stamp after the flag.
             match self
                 .last
-                .compare_exchange_weak(last, next, Ordering::AcqRel, Ordering::Acquire)
+                .compare_exchange_weak(last, next, Ordering::SeqCst, Ordering::Acquire)
             {
                 Ok(_) => return Ntp64::from_word(next),
+                Err(seen) => last = seen,
+            }
+        }
+    }
+
+    /// Give `word` as this clock's stamp, whole: `word` when it is above every earlier stamp, else
+    /// the last one plus one. `None`, and the clock unchanged, when the last one is the greatest
+    /// word there is. What [`Self::new_timestamp`] is for a time read elsewhere, whose low bits are
+    /// time and not this clock's counter.
+    pub fn give(&self, word: Ntp64) -> Option<Ntp64> {
+        let word = word.as_word();
+        let mut last = self.last.load(Ordering::Acquire);
+        loop {
+            let next = if word > last {
+                word
+            } else {
+                last.checked_add(1)?
+            };
+            match self
+                .last
+                .compare_exchange_weak(last, next, Ordering::SeqCst, Ordering::Acquire)
+            {
+                Ok(_) => return Some(Ntp64::from_word(next)),
                 Err(seen) => last = seen,
             }
         }
@@ -138,7 +166,7 @@ impl HlcCore {
     /// The last stamp, or `None` before the first. For observation and tests; a reader that acts
     /// on it races the next stamp.
     pub fn last(&self) -> Option<Ntp64> {
-        match self.last.load(Ordering::Acquire) {
+        match self.last.load(Ordering::SeqCst) {
             0 => None,
             word => Some(Ntp64::from_word(word)),
         }
@@ -166,17 +194,10 @@ impl<S: EpochSource> Hlc<S> {
         }
     }
 
-    /// One reading of the source, or [`EpochUnavailable`] when it cannot say what time it is. A
-    /// caller that takes a stamp and judges a word against the same instant hands this one reading
-    /// to [`Self::core`] for both.
-    pub fn read(&self) -> Result<Ntp64, EpochUnavailable> {
-        self.source.try_now_ntp64()
-    }
-
     /// The next stamp, or [`EpochUnavailable`] when the source cannot say what time it is: no
     /// stamp is made from a clock that does not know the date.
     pub fn new_timestamp(&self) -> Result<Ntp64, EpochUnavailable> {
-        Ok(self.core.new_timestamp(self.read()?))
+        Ok(self.core.new_timestamp(self.source.try_now_ntp64()?))
     }
 
     /// Absorb a remote timestamp. `Ok(Err(..))` is a refusal for being too far ahead;
@@ -185,7 +206,7 @@ impl<S: EpochSource> Hlc<S> {
         &self,
         remote: Ntp64,
     ) -> Result<Result<(), ForwardStepRefused>, EpochUnavailable> {
-        let now = self.read()?;
+        let now = self.source.try_now_ntp64()?;
         Ok(self.core.update_with_timestamp(now, remote, self.max_delta))
     }
 
@@ -233,6 +254,28 @@ mod tests {
         }
     }
 
+    /// A word given is the stamp whole, its low bits too, where it is above the last one; the last
+    /// one plus one where it is not, a stamp made or a remote time absorbed alike; and nothing past
+    /// the greatest word. Turned red by a word masked as a reading, or one given twice.
+    #[test]
+    fn a_word_is_given_whole_and_past_every_stamp_and_absorbed_time() {
+        let hlc = HlcCore::new();
+        let given = |word| hlc.give(Ntp64::from_word(word)).map(Ntp64::as_word);
+        assert_eq!(given(0x1007), Some(0x1007));
+        assert_eq!(given(0x1007), Some(0x1008));
+        let stamp = hlc.new_timestamp(Ntp64::from_word(0x100f)).as_word();
+        assert_eq!(stamp, 0x1009, "a reading of the same instant goes on");
+        assert_eq!(given(0x12), Some(0x100a));
+        let bound = Ntp64::from_word(0x1000);
+        let absorbed =
+            hlc.update_with_timestamp(Ntp64::from_word(0x1000), Ntp64::from_word(0x1100), bound);
+        assert_eq!(absorbed, Ok(()));
+        assert!(given(0x1050) > Some(0x1100));
+        assert_eq!(given(u64::MAX), Some(u64::MAX));
+        assert_eq!(given(u64::MAX), None, "no greater word");
+        assert_eq!(hlc.last().map(Ntp64::as_word), Some(u64::MAX));
+    }
+
     #[test]
     fn a_reading_that_steps_back_never_lowers_a_stamp() {
         let hlc = HlcCore::new();
@@ -271,6 +314,37 @@ mod tests {
             last: AtomicU64::new(u64::MAX),
         };
         assert_eq!(hlc.new_timestamp(word(1, 0)).as_word(), u64::MAX);
+    }
+
+    /// Two threads stamping over one frozen reading while a third absorbs a remote time ahead of it:
+    /// in every schedule within the model checker's bound the stamps are distinct, each thread's go
+    /// forward, and one taken once the remote time is absorbed is above it. Turned red by a word
+    /// loaded and stored in place of the compare-and-swap.
+    #[cfg(feature = "model")]
+    #[test]
+    fn threads_stamping_beside_an_absorbed_time_are_given_one_order() {
+        use wz_host_sync::model::{check, scope};
+        check(|| {
+            let hlc = HlcCore::new();
+            let now = word(1_000, 0);
+            let remote = Ntp64::from_word(now.as_word() + 100);
+            let mut first = [now; 2];
+            let second = scope(|threads| {
+                threads.spawn(|| {
+                    first = [hlc.new_timestamp(now), hlc.give(now).expect("room above")];
+                });
+                threads.spawn(|| {
+                    let absorbed =
+                        hlc.update_with_timestamp(now, remote, Ntp64::from_word(1 << 30));
+                    assert_eq!(absorbed, Ok(()));
+                });
+                hlc.new_timestamp(now)
+            });
+            assert!(first[0] < first[1], "one thread's stamps go forward");
+            assert!(!first.contains(&second), "no stamp is given twice");
+            let after = hlc.new_timestamp(now);
+            assert!(after > remote && after > first[1] && after > second);
+        });
     }
 
     struct Steppable(Cell<Option<SinceEpoch>>);
