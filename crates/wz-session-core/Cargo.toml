@@ -1365,6 +1365,11 @@ transfer-endpoint = ["dep:sce-rust-runtime"]
 # table is held under the platform's lock (`wz-platform`), whichever ABI makes the transport.
 app-link = ["alloc", "dep:sce-rust-runtime", "dep:wz-platform"]
 
+# app-link-lend (a stream's bytes received where the session reads them) — the storage of a stream
+# link is two places instead of a queue: one is lent to the program's stack to receive into while
+# the session parses the other where it lies.
+app-link-lend = ["app-link"]
+
 # resource-snapshot (the observation plane's sampled record of a node's resources) — the session
 # counts the spacing of the transport messages it receives (`SessionCore::rx_intervals`,
 # `message_reading`), fed at the receive path's one counting seam on the session's microsecond
