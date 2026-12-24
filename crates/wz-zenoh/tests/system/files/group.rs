@@ -23,9 +23,9 @@
 //! The host's multicast is the subject. On the loopback the datagrams stay on the host, where a firewall
 //! that drops inbound multicast on a NIC never sees them.
 
-use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::net::Ipv4Addr;
 
-use wz_host_test_support::stall::until;
+use wz_host_test_support::{loopback_group::loopback_group, stall::until};
 use zenoh::{qos::CongestionControl, Session, Wait};
 
 use super::{opened, peer};
@@ -55,29 +55,10 @@ fn member(port: u16) -> Session {
     opened(config)
 }
 
-/// Two members of a group of its own that hold each other as a multicast transport each, once the host
-/// is seen to deliver a datagram sent to the group on its loopback to a socket joined to it there, by the
-/// standard library's sockets alone: the CONTROL that tells a host that carries no multicast on its
-/// loopback, which says so by the wait it ends in, from a session that joins nothing.
+/// Two members of a group of its own that hold each other as a multicast transport each, on a host seen
+/// to carry one on its loopback (`loopback_group`, the CONTROL).
 fn two_members() -> [Session; 2] {
-    let joined = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("a socket");
-    joined
-        .join_multicast_v4(&GROUP, &Ipv4Addr::LOCALHOST)
-        .expect("the host joins a group on its loopback");
-    joined.set_nonblocking(true).expect("a read that returns");
-    let port = joined.local_addr().expect("its address").port();
-    // Bound to the loopback's address, the datagram to the group leaves by the loopback.
-    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
-    sender
-        .send_to(b"control", SocketAddrV4::new(GROUP, port))
-        .expect("the host sends to the group");
-    let mut read = [0u8; 16];
-    let length = until(
-        "CONTROL: the host delivering a datagram to its group",
-        || joined.recv_from(&mut read).ok().map(|(length, _)| length),
-    );
-    assert_eq!(&read[..length], b"control");
-
+    let _carried = loopback_group(GROUP);
     let first = member(0);
     let locators = first.info().locators().wait();
     let given = locators

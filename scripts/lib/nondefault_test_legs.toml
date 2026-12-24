@@ -11005,18 +11005,6 @@
 "zenoh:api::plugins:::93a970d0 plugins" = ""
 "zenoh:api::plugins:::93a970d0 unstable" = ""
 
-# The scouting tests on the cooperative engine, in the build of the session's tests on it
-# (`api::session::tests:::393d45d5`): who answers a scout and where it listens, its windows,
-# its end, which the default build runs on the tokio engine. 7 tests, 3 s.
-"zenoh:api::scouting::tests:::393d45d5" = "zenoh|hook|api::scouting::tests::|"
-"zenoh:api::scouting::tests:::393d45d5 -default" = ""
-"zenoh:api::scouting::tests:::393d45d5 engine-coop" = ""
-"zenoh:api::scouting::tests:::393d45d5 internal" = ""
-"zenoh:api::scouting::tests:::393d45d5 shared-key-ids" = ""
-"zenoh:api::scouting::tests:::393d45d5 transport_tcp" = ""
-"zenoh:api::scouting::tests:::393d45d5 transport_udp" = ""
-"zenoh:api::scouting::tests:::393d45d5 unstable" = ""
-
 # What a session lends `zenoh-ext` (`advanced-host`, wz's own addition, which `WZ_EXTENSION` in
 # `feature_public_surface_census.py` holds to this table): a closed session refused, a peer and
 # a node lending their engine, the clock stamping as the configuration says, and the readings of
@@ -11076,45 +11064,6 @@
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0 -default" = ""
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0 engine-coop" = ""
 "zenoh:api::session::coop_engine::group::tests:::9aa07ca0 transport_tcp" = ""
-
-# The cooperative engine's tls/ and quic/ links made of the document's certificate material
-# (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
-# refuses the open. Its own leg, so the module's wide legs do not build rustls and quinn. Built
-# with `unstable`, so the engine's type the doors of that feature name is checked against these
-# links too. MEASURED: 18 passed, two of them the refusals of `links::family_tests`; the
-# secure listener's tests went with its material to `wz-capi-coop`'s `secure_material`.
-"zenoh:api::session::coop_engine::links:::17453042" = "zenoh|hook|api::session::coop_engine::links::|"
-"zenoh:api::session::coop_engine::links:::17453042 -default" = ""
-"zenoh:api::session::coop_engine::links:::17453042 engine-coop" = ""
-"zenoh:api::session::coop_engine::links:::17453042 transport_quic" = ""
-"zenoh:api::session::coop_engine::links:::17453042 transport_tcp" = ""
-"zenoh:api::session::coop_engine::links:::17453042 transport_tls" = ""
-"zenoh:api::session::coop_engine::links:::17453042 transport_udp" = ""
-"zenoh:api::session::coop_engine::links:::17453042 unstable" = ""
-
-# The cooperative engine's ws/, serial/ and unixpipe/ links beside the host's sockets
-# (`coop_engine::links`): a put crosses each after the same put over tcp/. The legs without
-# them run the module's refusals of their endpoints instead, and a unixpipe listener's FIFO is
-# made with the document's mode. MEASURED: 6 passed, two of them the refusals of
-# `links::family_tests`.
-"zenoh:api::session::coop_engine::links:::323764d9" = "zenoh|hook|api::session::coop_engine::links::|"
-"zenoh:api::session::coop_engine::links:::323764d9 -default" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 engine-coop" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_serial" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_tcp" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_udp" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_unixpipe" = ""
-"zenoh:api::session::coop_engine::links:::323764d9 transport_ws" = ""
-
-# The cooperative engine's `unixsock-stream/` links (`transport_unixsock-stream`): a put crosses
-# one each way between a peer and a client; the same module's refusal of a `vsock/` endpoint
-# runs here too on Linux. The `vsock/` link needs the kernel's loopback transport and runs in
-# `bx vsock-loopback`. MEASURED: 2 passed.
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f" = "zenoh|hook|api::session::coop_engine::links::family_tests::|"
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f -default" = ""
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f engine-coop" = ""
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_tcp" = ""
-"zenoh:api::session::coop_engine::links::family_tests:::c507bb3f transport_unixsock-stream" = ""
 
 # A document's plugin section passed over by the cooperative engine's open, in the build of the row
 # of `api::plugins::`.
@@ -11180,29 +11129,6 @@
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 time-base" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 unstable" = ""
-
-# The span witness on the tokio engine with `tracing-instrument` on. The default build runs the
-# tokio engine's control. The faces' test of the same form is the leg of its name.
-"zenoh:api::session::span_witness:::95a1ff24" = "zenoh|hook|api::session::span_witness::|"
-"zenoh:api::session::span_witness:::95a1ff24 tracing-instrument" = ""
-
-# The span an open and a close are called in, carried onto the engine's threads and the
-# facade's close exactly when `tracing-instrument` is on (`span_witness::`): on the cooperative
-# engine without the feature, the control, in the build of the `a_face_` and `a_port_` legs, and
-# with it in the leg beside this one.
-"zenoh:api::session::span_witness:::be04c196" = "zenoh|hook|api::session::span_witness::|"
-"zenoh:api::session::span_witness:::be04c196 -default" = ""
-"zenoh:api::session::span_witness:::be04c196 engine-coop" = ""
-"zenoh:api::session::span_witness:::be04c196 transport_tcp" = ""
-"zenoh:api::session::span_witness:::be04c196 unstable" = ""
-
-# The span witness on the cooperative engine with `tracing-instrument` on.
-"zenoh:api::session::span_witness:::e90a09c9" = "zenoh|hook|api::session::span_witness::|"
-"zenoh:api::session::span_witness:::e90a09c9 -default" = ""
-"zenoh:api::session::span_witness:::e90a09c9 engine-coop" = ""
-"zenoh:api::session::span_witness:::e90a09c9 tracing-instrument" = ""
-"zenoh:api::session::span_witness:::e90a09c9 transport_tcp" = ""
-"zenoh:api::session::span_witness:::e90a09c9 unstable" = ""
 
 # The session's tests module on the cooperative engine (`engine-coop`), which a build that also
 # names `engine-tokio` does not run, so the leg builds without the default features; the tokens
@@ -11287,10 +11213,18 @@
 "zenoh:api::time_base::tests:::0a17fd74" = "zenoh|hook|api::time_base::tests::|"
 "zenoh:api::time_base::tests:::0a17fd74 time-base" = ""
 
+# The sessions of the tokio engine whose subject is the host itself (`tests/system/`): a scout on
+# its multicast, the time it gives what crosses a link, and the control of the span witness, whose
+# feature the leg `zenoh:files::spans:::04183806` has on.
+"zenoh:files:::3f76efba" = "zenoh|hook|files::|"
+"zenoh:files:::3f76efba unstable" = ""
+
 # The sessions of the cooperative engine whose subject is the host itself (`tests/system/`): the
-# receive runtime's threads, the ports, buffers and NICs of its sockets, a multicast group and a
-# driver on the program's thread, in the build a program takes, which turns no policy feature on.
-# The filter is the module every file of the target is in, and no other target has one of the name.
+# receive runtime's threads, the ports, buffers and NICs of its sockets, a multicast group, a scout
+# and a driver on the program's thread, a link of its TCP stack and the refusal of each link the
+# build does not carry, and the control of the span witness, in the build a program takes, which
+# turns no policy feature on. The filter is the module every file of the target is in, and no other
+# target has one of the name.
 "zenoh:files:::9c18b97a" = "zenoh|hook|files::|"
 "zenoh:files:::9c18b97a -default" = ""
 "zenoh:files:::9c18b97a engine-coop" = ""
@@ -11299,9 +11233,52 @@
 "zenoh:files:::9c18b97a transport_udp" = ""
 "zenoh:files:::9c18b97a unstable" = ""
 
+# The span an open and a close are called in, carried onto the engine's threads and the facade's
+# close where `tracing-instrument` is on (`files::spans`), on the tokio engine. The faces' test of
+# the same form is the leg of its name.
+"zenoh:files::spans:::04183806" = "zenoh|hook|files::spans::|"
+"zenoh:files::spans:::04183806 tracing-instrument" = ""
+"zenoh:files::spans:::04183806 unstable" = ""
+
+# The same on the cooperative engine.
+"zenoh:files::spans:::e90a09c9" = "zenoh|hook|files::spans::|"
+"zenoh:files::spans:::e90a09c9 -default" = ""
+"zenoh:files::spans:::e90a09c9 engine-coop" = ""
+"zenoh:files::spans:::e90a09c9 tracing-instrument" = ""
+"zenoh:files::spans:::e90a09c9 transport_tcp" = ""
+"zenoh:files::spans:::e90a09c9 unstable" = ""
+
 # The simulated world as a crate above this one has it, through `zenoh::test_support` alone: the
 # feature names what the world needs, so no other door is named beside it.
 "zenoh:from_outside:::298af32d" = "zenoh|hook|from_outside::|"
 "zenoh:from_outside:::298af32d -default" = ""
 "zenoh:from_outside:::298af32d test-support" = ""
 "zenoh:from_outside:::298af32d transport_tcp" = ""
+
+# The cooperative engine's tls/ and quic/ links made of the document's certificate material
+# (`files::secure_links`): two sessions meet over each, and material that cannot make a channel
+# refuses the open; with them the words of a PEM error and the place each link's sockets have
+# (`coop_engine::links`). Its own leg, so the module's wide legs do not build rustls and quinn.
+"zenoh:links:::17453042" = "zenoh|hook|links::|"
+"zenoh:links:::17453042 -default" = ""
+"zenoh:links:::17453042 engine-coop" = ""
+"zenoh:links:::17453042 transport_quic" = ""
+"zenoh:links:::17453042 transport_tcp" = ""
+"zenoh:links:::17453042 transport_tls" = ""
+"zenoh:links:::17453042 transport_udp" = ""
+"zenoh:links:::17453042 unstable" = ""
+
+# The cooperative engine's ws/, serial/, unixpipe/ and unixsock-stream/ links beside the host's IP
+# sockets (`files::links`): a put crosses each both ways, and a unixpipe listener's FIFO is made
+# with the document's mode. The legs without them run the refusals of their endpoints instead. The
+# `vsock/` link needs the kernel's loopback transport and runs in `bx vsock-loopback`.
+"zenoh:links:::85e92d7d" = "zenoh|hook|links::|"
+"zenoh:links:::85e92d7d -default" = ""
+"zenoh:links:::85e92d7d engine-coop" = ""
+"zenoh:links:::85e92d7d transport_serial" = ""
+"zenoh:links:::85e92d7d transport_tcp" = ""
+"zenoh:links:::85e92d7d transport_udp" = ""
+"zenoh:links:::85e92d7d transport_unixpipe" = ""
+"zenoh:links:::85e92d7d transport_unixsock-stream" = ""
+"zenoh:links:::85e92d7d transport_ws" = ""
+"zenoh:links:::85e92d7d unstable" = ""

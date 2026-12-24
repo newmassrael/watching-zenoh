@@ -1027,21 +1027,14 @@ zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 0
 zenoh:api::loader:::8fa37c02 1  # zenoh --features <3> api::loader::
 zenoh:api::plugins:::5b69e0e8 0  # zenoh --features <6> api::plugins::
 zenoh:api::plugins:::93a970d0 0  # zenoh --features <4> api::plugins::
-zenoh:api::scouting::tests:::393d45d5 4  # zenoh --features <7> api::scouting::tests::
 zenoh:api::session::advanced_host:::949961f5 1  # zenoh --features <1> api::session::advanced_host::
 zenoh:api::session::coop_engine:::72f83dc3 9  # zenoh --features <11> api::session::coop_engine::
 zenoh:api::session::coop_engine:::c7d90385 7  # WZ_POLICY_ENTITY_LINK_RESTRICTION=on WZ_POLICY_MULTI_ROUTE_ATOMIC_TX=on WZ_POLICY_PUBLISHER_ADMISSION_RETRY=on WZ_POLICY_TARGETED_QUERY=on zenoh --features <12> api::session::coop_engine::
 zenoh:api::session::coop_engine::group::tests:::9aa07ca0 0  # zenoh --features <3> api::session::coop_engine::group::tests::
-zenoh:api::session::coop_engine::links:::17453042 6  # zenoh --features <7> api::session::coop_engine::links::
-zenoh:api::session::coop_engine::links:::323764d9 0  # zenoh --features <7> api::session::coop_engine::links::
-zenoh:api::session::coop_engine::links::family_tests:::c507bb3f 0  # zenoh --features <4> api::session::coop_engine::links::family_tests::
 zenoh:api::session::coop_engine::tests::gossip:::3057e504 0  # zenoh --features <6> api::session::coop_engine::tests::gossip::
 zenoh:api::session::coop_engine::tests::handshake:::908a7560 0  # zenoh --features <8> api::session::coop_engine::tests::handshake::
 zenoh:api::session::coop_engine::tests::plugins:::9739ad13 0  # zenoh --features <9> api::session::coop_engine::tests::plugins::
 zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 0  # zenoh --features <5> api::session::coop_engine::tests::shared_memory::
-zenoh:api::session::span_witness:::95a1ff24 0  # zenoh --features <1> api::session::span_witness::
-zenoh:api::session::span_witness:::be04c196 0  # zenoh --features <4> api::session::span_witness::
-zenoh:api::session::span_witness:::e90a09c9 0  # zenoh --features <5> api::session::span_witness::
 zenoh:api::session::tests:::393d45d5 10  # zenoh --features <8> api::session::tests::
 zenoh:api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open:8fa37c02 0  # zenoh --features <3> api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open
 zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e 0  # zenoh --features <1> api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine
@@ -1051,4 +1044,9 @@ zenoh:api::session::tests::the_members_:821ad718 0  # zenoh --features <1> api::
 zenoh:api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries:8fa37c02 0  # zenoh --features <3> api::session::tests::the_search_dirs_are_acted_on_where_the_build_loads_libraries
 zenoh:api::sim_world:::3057e504 1  # zenoh --features <6> api::sim_world::
 zenoh:api::time_base::tests:::0a17fd74 0  # zenoh --features <1> api::time_base::tests::
+zenoh:files:::3f76efba 4  # carried from zenoh:api::scouting::tests:::393d45d5 (the leg before it was renamed)
 zenoh:files:::9c18b97a 5  # zenoh --features <6> files::
+zenoh:files::spans:::04183806 0  # carried from zenoh:api::session::span_witness:::95a1ff24 (the leg before it was renamed)
+zenoh:files::spans:::e90a09c9 0  # carried from zenoh:api::session::span_witness:::e90a09c9 (the leg before it was renamed)
+zenoh:links:::17453042 6  # carried from zenoh:api::session::coop_engine::links:::17453042 (the leg before it was renamed)
+zenoh:links:::85e92d7d 0  # carried from zenoh:api::session::coop_engine::links:::323764d9 (the leg before it was renamed)

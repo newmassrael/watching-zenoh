@@ -597,8 +597,8 @@ wz-admin = { path = "../wz-admin", default-features = false, features = ["metric
 # The certificates the cooperative engine's `tls/` and `quic/` tests issue for the loopback.
 rcgen = "0.13"
 tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
-# The numbers the scouting tests give to sockets of their own (a group's port, a TCP listener's):
-# a number the kernel never autoselects, taken without a socket bound for the moment of the pick.
+# The seeds the simulated worlds run under, and, for the tests whose subject is the host, the one wait
+# for what the code tells and a multicast group of a test's own on the loopback.
 wz-host-test-support = { path = "../wz-host-test-support" }
 # The watchdog of the segments, which counts on the host's clock, watches no buffer of a world.
 zenoh-shm = { path = "../wz-zenoh-shm", features = ["test-support"] }

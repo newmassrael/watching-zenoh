@@ -27,6 +27,9 @@ pub mod fed_input;
 // The tasks of a test, polled where it says or turned to their ends in the order of a seed.
 pub mod turns;
 
+// A multicast group of a test's own on the host's loopback.
+pub mod loopback_group;
+
 // The kernel buffers of this process's own sockets, found by their port.
 #[cfg(unix)]
 pub mod socket_buffers;

@@ -1791,6 +1791,12 @@ mod tests {
         feature = "program-driver",
         feature = "time-base"
     ))]
+    mod stamps;
+    #[cfg(all(
+        feature = "app-transport",
+        feature = "program-driver",
+        feature = "time-base"
+    ))]
     mod two_peers;
 
     /// A peer that states `stated`, looks for nobody, and listens and dials nowhere, so its open
