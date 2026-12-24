@@ -9,12 +9,11 @@ owner = "s2stack-1222"
 # 11,720 B (401462115c3) against zenoh-pico's 8,960 B and the compared library's 9,776 B, both of two
 # threads. Target at most 8,900 B. Takes over ST-8g and ST-8h as S2Q-2 and S2Q-3; ST-8i withdrawn.
 # S2Q-0 withdrawn: every build of the engine has an allocator, so the walk's place is read in every
-# build. S2Q-1, S2Q-1b, S2Q-1c, S2Q-1d, S2Q-2a and S2Q-5 are rows of their own; this row holds
-# S2Q-2b to S2Q-4. S2 is complete only where none of the four images is larger than at its start.
+# build. S2Q-1, S2Q-1b to S2Q-1g, S2Q-2a, S2Q-4 and S2Q-5 are rows of their own; this row holds
+# S2Q-2b and S2Q-3. S2 is complete only where none of the four images is larger than at its start.
 estimate = [-100, 100]
 deletes = [
     "the key's KeyexprBuf room in DirectSink::request",
     "the kinds' arms inlined in call_pinned, and run_peer_queryable's QueryRef copy",
-    "the effects of the engine's I/O inlined in SessionState::look's carry",
 ]
 after = ["S2Q-1"]

@@ -1017,3 +1017,141 @@ fn a_new_peer_is_pushed_the_declarations_one_kind_after_another_as_zenoh_pico_pu
         );
     });
 }
+
+/// What the checker searches of a listener's read that comes to its client's Interest while a send
+/// of another thread holds the place of the client's face (`wz_host_sync::model`).
+#[cfg(all(
+    feature = "interest-answer",
+    feature = "push",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads",
+    feature = "model",
+    debug_assertions,
+    wz_face_places
+))]
+mod searches {
+    use super::super::sim::every_schedule;
+    use super::*;
+    use wz_host_sync::{model::scope, Parker};
+    use wz_runtime_coop::ClockSource;
+    use wz_session_core::driver_loop::RecordKind;
+
+    /// The read takes the Interest, waits on nothing for the place, and is woken to answer by the
+    /// let go of the thread that holds it, whenever that comes: before the read looks at the face,
+    /// between its step and its wait's look, or while it sleeps in the wait. The world's clock
+    /// stands from the ask to the client's `DeclareFinal`: a let go that woke no read would leave
+    /// the wait to spend the listener's bound of 10 s before the read steps the face again.
+    /// CONTROL: a schedule in which the read came to rest with the Interest taken and unanswered,
+    /// and one in which the place was let go of before it. Turned red by a let go that wakes no
+    /// read (`FaceSite::tell_reader_or_next` not left by `DirectSink::answer_under_place`, or not
+    /// carried out by the holder), by a wake lost where it comes before the wait looks, or, as a
+    /// deadlock, by a read that waits for the place.
+    #[test]
+    fn a_place_let_go_of_wakes_the_read_that_owes_its_client_an_answer() {
+        const READS: usize = 256;
+        let (slept, met_free) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (seen_slept, seen_free) = (slept.clone(), met_free.clone());
+        every_schedule(move |sim| {
+            let listener = sim
+                .open_ip_keyed(
+                    SESSION_HOST,
+                    client_config()
+                        .with(|config| CoopConfig {
+                            whatami: WhatAmI::Peer,
+                            zid: config_zid(0xa1),
+                            initial_final: crate::InitialFinal::EVERY_PEER_LINK,
+                            idle_wait_ms: 10_000,
+                            lease_ms: 60_000,
+                            ..config
+                        })
+                        .listen(vec![format!("tcp/{LISTENER_AT}")]),
+                    answering(),
+                    crate::OpenKeyIds::none(),
+                )
+                .expect("the listener opens");
+            let client = {
+                let turned = sim.beside(&listener);
+                let client =
+                    sim.tcp_stand_in_dialling(CLIENT_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
+                sim.turns_until("the listener to hold the client's face", || {
+                    listener.faces_up() == 1
+                });
+                sim.turns_to_rest();
+                drop(turned);
+                client
+            };
+            let answered = || client.seen(|s| s.interest_finals.contains(&FILTER_INTEREST));
+            sim.spend_idle_waits();
+            let (held, let_go, gone) = (Parker::new(), Parker::new(), Arc::new(Parker::new()));
+            let rested = Arc::new(AtomicUsize::new(0));
+            let engine: &crate::tests::sim::IpEngine = &listener;
+            scope(|threads| {
+                let holding = threads.spawn(|| {
+                    engine
+                        .holding_the_send_place_of(1, || {
+                            held.unpark();
+                            let_go.park();
+                        })
+                        .expect(
+                            "the client's face holds its link at the first place past the dial \
+                             role's",
+                        );
+                    gone.unpark();
+                });
+                held.park();
+                the_client_asks(
+                    sim,
+                    &client,
+                    FILTER_KEY,
+                    FILTER_INTEREST,
+                    InterestKinds::SUBSCRIBERS,
+                );
+                let asked_us = sim.clock().now_us();
+                // The holder lets go at any point of the reads from here, and by the read's first
+                // wait at rest with the Interest taken, which waits for it.
+                let counted = listener.clone();
+                let taken = move || {
+                    counted.takes.record_entries[RecordKind::Interest as usize]
+                        .load(Ordering::SeqCst)
+                };
+                let before = taken();
+                let (came, resting) = (gone.clone(), rested.clone());
+                sim.beside_idle_wait(
+                    move || taken() > before,
+                    move || {
+                        resting.fetch_add(1, Ordering::SeqCst);
+                        came.park();
+                    },
+                );
+                let_go.unpark();
+                let mut reads = 0;
+                while !answered() {
+                    assert!(reads < READS, "the answer heard by the client");
+                    let _ = wz_capi_port::SessionDrive::read(engine, false);
+                    reads += 1;
+                }
+                assert_eq!(
+                    sim.clock().now_us(),
+                    asked_us,
+                    "the read answered with no wait's bound spent"
+                );
+                holding.join();
+            });
+            let met = if rested.load(Ordering::SeqCst) > 0 {
+                &seen_slept
+            } else {
+                &seen_free
+            };
+            met.fetch_add(1, Ordering::SeqCst);
+        });
+        assert!(
+            slept.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the read slept behind the held place"
+        );
+        assert!(
+            met_free.load(Ordering::SeqCst) > 0,
+            "CONTROL: a schedule in which the place was let go of before the read slept"
+        );
+    }
+}

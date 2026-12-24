@@ -141,8 +141,8 @@ pub const ALLOWED: &[Site] = &[
         "the limit of a build without the capability that reads it (`instance-key`): no runtime row exists then, so the build's INSTANCES_PER_MESSAGE is the bound every reader of the row takes",
     ),
     Site::new(
-        "crates/wz-capi-coop/src/open_source.rs",
-        "admit_text",
+        "crates/wz-runtime-coop/src/faces.rs",
+        "write",
         "the refusal of an endpoint's text longer than the row it is written into, a row being storage the constant sizes (MAX_LOCATOR_LEN); an open judges the text before any session holds a snapshot",
     ),
     Site::new(

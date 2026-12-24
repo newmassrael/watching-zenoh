@@ -141,8 +141,11 @@ pub struct Admitted<'s, 'w> {
 pub struct Receiver {
     /// The number it is known by.
     pub number: u64,
-    /// The node its messages are put to, on a channel that is sent to one.
-    pub node: Node,
+    /// The node its messages are put to, on a channel that is sent to one. `None` for one the
+    /// caller does not know: the first node that answers the offer under its number is it, until
+    /// the message is over, whatever it answers. What another node says under that number after is
+    /// not taken, and counted ([`Endpoint::other_answers`]).
+    pub node: Option<Node>,
 }
 
 /// Why a message is not sent.
@@ -162,6 +165,9 @@ pub enum SendRefused {
     Unwritable,
     /// It names a key and the protocol's messages have no place for one, or the other way.
     Key,
+    /// A receiver's node is not known, and the protocol has no answer to an offer put to the key,
+    /// which would say it before anything is put to one node.
+    Node,
 }
 
 /// A sample to put.
@@ -431,6 +437,8 @@ pub struct Endpoint<'s, 'w> {
     count: u64,
     handle: u32,
     quiet: Quiet,
+    /// How many words of other nodes were not taken for a receiver whose node an answer said.
+    other_answers: u64,
 }
 
 /// Until when an endpoint puts nothing of the messages it sends: its quiet time, which keeps its
@@ -541,6 +549,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 count: _,
                 handle: _,
                 quiet: _,
+                other_answers: _,
             } = endpoint;
         };
         let at = place.as_mut_ptr();
@@ -571,6 +580,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
             addr_of_mut!((*at).count).write(options.first);
             addr_of_mut!((*at).handle).write(0);
             addr_of_mut!((*at).quiet).write(quiet);
+            addr_of_mut!((*at).other_answers).write(0);
             place.assume_init_mut()
         }
     }
@@ -583,6 +593,12 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     /// How many bytes a sample it puts has at most.
     pub fn sample_bytes(&self) -> usize {
         self.sample_bytes
+    }
+
+    /// How many answers, words on an end and aborts were not taken since the endpoint was made, as
+    /// another node had answered under their receiver's number first ([`Receiver::node`]).
+    pub fn other_answers(&self) -> u64 {
+        self.other_answers
     }
 
     /// Take `payload`, a sample of the key of the channel at `channel`, which `from` put when the
@@ -789,7 +805,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 let receiver = self.receivers.held(of)?;
                 let message = self.messages.held_mut(receiver.message())?;
                 let node = message.say(receiver, class);
-                (class, Some(node), message.numbers())
+                (class, node, message.numbers())
             }
             Owed::Piece(at, to) => {
                 let message = self.messages.held_mut(at)?;
@@ -797,7 +813,7 @@ impl<'s, 'w> Endpoint<'s, 'w> {
                 chunk = message.say_piece(receiver)?;
                 (
                     Class::Piece,
-                    receiver.map(ReceiverSlot::node),
+                    receiver.and_then(ReceiverSlot::node),
                     message.numbers(),
                 )
             }
@@ -809,7 +825,8 @@ impl<'s, 'w> Endpoint<'s, 'w> {
     }
 
     /// Let `owed` go, which cannot be written.
-    // Out of line: what is owed can be written but for a number that outgrew its place.
+    // Out of line: what is owed can be written but for a number that outgrew its place, or a word
+    // for one node of a receiver whose node is not known yet.
     #[inline(never)]
     fn give_up_on(&mut self, owed: Owed) {
         match owed {

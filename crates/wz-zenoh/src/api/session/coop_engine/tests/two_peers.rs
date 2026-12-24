@@ -34,8 +34,106 @@ use super::heard;
 use crate::api::sim_world::{Node, World};
 
 /// Everything `received` was told since it was last asked, in order.
-fn told<T>(received: &Receiver<T>) -> Vec<T> {
+pub(super) fn told<T>(received: &Receiver<T>) -> Vec<T> {
     received.try_iter().collect()
+}
+
+/// Two sessions, one that listens and one that dials it, each see the other alone by the id it
+/// opened with, and once one closes the other sees none. Turned red by a peer list read off anything
+/// but the engine's faces, or a close its peer is not told of.
+#[test]
+fn two_sessions_see_each_other_until_one_closes() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let [listener, dialler] = world.two_peers(["", ""]);
+        let peers = |session: &Node| session.info().peers_zid().wait().collect::<Vec<_>>();
+        assert_ne!(listener.zid(), dialler.zid());
+        assert_eq!(peers(&dialler), [listener.zid()]);
+        assert_eq!(peers(&listener), [dialler.zid()]);
+        drop(dialler);
+        world.turns_to_rest();
+        assert_eq!(peers(&listener), []);
+    });
+}
+
+/// A put a client sends just before it closes reaches the subscriber of the peer it dialled: the
+/// peer hands on what it read ahead of the client's `Close`, as upstream's receive task does. The
+/// world is not turned between the put and the close, so the peer reads both together. CONTROL: the
+/// client matches the subscriber before it puts, so the put is sent. Turned red by a face that drops
+/// what it read but has not delivered once the `Close` behind it is read, or by a close that does
+/// not send what was put before it.
+#[test]
+fn a_put_a_client_sends_just_before_it_closes_reaches_its_peer() {
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let at = World::locator(0);
+        let listener = world.opened(
+            &format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }} }}"#),
+            "the listening peer opens",
+        );
+        let client = world.opened(
+            &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{at}"] }} }}"#),
+            "the client opens",
+        );
+        let (hears, received) = heard();
+        let _subscriber = listener
+            .declare_subscriber("lab/coop/last")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        let publisher = client
+            .declare_publisher("lab/coop/last")
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        let status = publisher.matching_status().wait();
+        assert!(
+            status.expect("a matching status").matching(),
+            "CONTROL: the client matches the peer's subscriber"
+        );
+        publisher.put("last").wait().expect("puts");
+        drop(publisher);
+        drop(client);
+        world.turns_to_rest();
+        assert_eq!(told(&received), ["lab/coop/last Put last"]);
+    });
+}
+
+/// A dialler whose dictionary covers two of three keys names those two by their ids where the
+/// endpoint's link states `shared`, which a listener with no dictionary cannot read, and the third
+/// by its text: the listener hears that one alone. CONTROL: under `literal` every key goes as its
+/// text and the listener hears all three. Turned red by an open that does not hand the engine the
+/// document's key ids, whose links then name every key by its declaration.
+#[cfg(feature = "shared-key-ids")]
+#[test]
+fn a_put_names_a_covered_key_by_its_id_on_a_shared_link_alone() {
+    const KEYS: [&str; 3] = ["lab/rig/alpha", "lab/rig/gamma", "lab/mark"];
+    each_seed(|seed| {
+        for (form, hears) in [("shared", &KEYS[2..]), ("literal", &KEYS[..])] {
+            let world = World::seeded(seed);
+            let at = World::locator(0);
+            let key_ids = format!(
+                r#"zext: {{ "key-ids": {{
+                     dictionary: [ {{ id: 40, key: "lab/rig" }}, {{ id: 41, key: "lab/rig/alpha" }} ],
+                     links: [ {{ locator: "{at}", form: "{form}" }} ] }} }}"#
+            );
+            let [listener, dialler] = world.two_peers(["", &key_ids]);
+            let (callback, received) = heard();
+            let _subscriber = listener
+                .declare_subscriber("lab/**")
+                .callback(callback)
+                .wait()
+                .expect("declares");
+            world.turns_to_rest();
+            for key in KEYS {
+                dialler.put(key, "x").wait().expect("puts");
+            }
+            world.turns_to_rest();
+            let expected: Vec<String> = hears.iter().map(|key| format!("{key} Put x")).collect();
+            assert_eq!(told(&received), expected, "under {form}");
+        }
+    });
 }
 
 /// A put of either session reaches the other's subscriber once, and a delete after it; once the

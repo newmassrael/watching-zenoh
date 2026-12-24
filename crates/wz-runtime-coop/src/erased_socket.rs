@@ -61,7 +61,7 @@ use crate::session_drive::WaitOn;
 use crate::stream_link::{NoStream, StreamEnds, StreamSocket};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::udp_link::datagram_fits;
-use crate::udp_link::{DatagramSocket, NoDatagram, Received};
+use crate::udp_link::{DatagramSocket, NoDatagram, OnDatagram, Received};
 
 /// The memory an [`ErasedSocket`] holds its socket in, as its table's calls name it: the bytes of
 /// its place, of no stated length, written through a shared reference as a socket's own cells are.
@@ -584,8 +584,7 @@ pub struct SocketOps {
 
 /// A datagram socket's lend of the datagram at the head of its queue to a reader, where the socket
 /// queued it (`DatagramSocket::lend_recv`): whether one was lent, the reader's answer passed on.
-type LendRecv =
-    unsafe fn(&SocketPlace, &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, SocketFault>;
+type LendRecv = unsafe fn(&SocketPlace, OnDatagram<'_>) -> Result<bool, SocketFault>;
 
 /// A stream socket's answer of the NICs that hold an address, handed to the visitor one name at a
 /// time (`StreamSocket::interfaces_of`): whether its stack could answer.
@@ -1656,10 +1655,7 @@ impl<P: PlacedSockets, F: CellFlag, W: Side> ErasedSocket<P, F, W> {
 
     /// Lend the oldest queued datagram to `f` where the socket holds it
     /// (`DatagramSocket::lend_recv`).
-    pub fn lend_recv(
-        &self,
-        f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
-    ) -> Result<bool, SocketFault> {
+    pub fn lend_recv(&self, f: OnDatagram<'_>) -> Result<bool, SocketFault> {
         // SAFETY: as in `Self::wait_readable`.
         self.with_table(|table| unsafe { (table.lend_recv)(self.place(), f) })
     }
@@ -2179,7 +2175,7 @@ unsafe fn datagram_wake_on_input<S: DatagramSocket>(
 
 unsafe fn datagram_lend_recv<S: DatagramSocket>(
     place: &SocketPlace,
-    f: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
+    f: OnDatagram<'_>,
 ) -> Result<bool, SocketFault> {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }
@@ -2331,10 +2327,7 @@ unsafe fn no_recv(_: &SocketPlace, _: &mut [u8]) -> Result<Option<Received>, Soc
     Err(SocketFault::WRONG_FLOW)
 }
 
-unsafe fn no_lend(
-    _: &SocketPlace,
-    _: &mut dyn FnMut(&[u8], SocketAddr) -> bool,
-) -> Result<bool, SocketFault> {
+unsafe fn no_lend(_: &SocketPlace, _: OnDatagram<'_>) -> Result<bool, SocketFault> {
     Err(SocketFault::WRONG_FLOW)
 }
 

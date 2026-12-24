@@ -857,7 +857,8 @@ impl RecordQueue {
         most >= bytes
     }
 
-    /// Give back the block [`Self::admit`] took for a put that failed after it and keeps nothing.
+    /// Give back the block [`Self::admit`] took for a put refused its time after it, which keeps
+    /// nothing.
     pub(crate) fn withdraw(&self, table: &mut CacheTable, reserved: Reserved) {
         self.settle(table);
         // SAFETY: the block was taken for this put alone and never linked into a queue; its shape
@@ -865,7 +866,7 @@ impl RecordQueue {
         unsafe { give(table, reserved.record) };
     }
 
-    /// Keep the sample `body` its put sent with `source_info` and `timestamp`, in the block it was
+    /// Keep the sample `body` its put sends with `source_info` and `timestamp`, in the block it was
     /// admitted to, as the queue's newest, letting its own oldest go past its depth. One longer
     /// than it was admitted as is not kept.
     pub(crate) fn keep(

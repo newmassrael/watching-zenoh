@@ -358,8 +358,8 @@ pub fn read_suite(
             .collect();
         let tests = file_tests(stem, &recorded(&layers)?);
         if tests == 0 {
-            // A record is written only from what a verification run printed, and
-            // `gate_ledger.py` plans a lane whose legs no record holds, so the remedy is that run.
+            // A record is written only from what a run of the layer that passed printed: main's
+            // hosted runs keep theirs and a landing carries them, so the remedy is a run that passes.
             let (named, remedy) = if layers.is_empty() {
                 (
                     "no layer".to_string(),
@@ -368,7 +368,8 @@ pub fn read_suite(
             } else {
                 let named = layers.join(", ");
                 let remedy = format!(
-                    "`bash scripts/verify-once.sh` runs {named} until a run of it leaves the record"
+                    "the next landing carries what a hosted run of main in which {named} passed \
+                     ran (scripts/land.sh), so while none has passed its red is what to repay"
                 );
                 (named, remedy)
             };

@@ -592,9 +592,8 @@ impl SessionHandle {
         self.drive.zid()
     }
 
-    /// The most bytes of one message the session sends: none is refused for its size. The engine
-    /// declares no bound to its links' senders (`SessionLinkActions::set_max_reassembly_bytes`),
-    /// whose bound is then none, as upstream's sender refuses none.
+    /// The most bytes of one message the session sends: none is refused for its size, as
+    /// upstream's sender refuses none.
     pub(crate) fn max_message_bytes(&self) -> usize {
         usize::MAX
     }
@@ -1610,8 +1609,14 @@ fn open_planned(
     #[cfg(not(feature = "config-drive"))]
     let until = wz_capi_coop::OpenUntil::LinkUp;
     // The open reads the endpoints' texts as views of the plan's, which outlive it.
-    let dial_views: Vec<&str> = dial_texts.iter().map(String::as_str).collect();
-    let listen_views: Vec<&str> = listen_texts.iter().map(String::as_str).collect();
+    let dial_views: Vec<_> = dial_texts
+        .iter()
+        .map(|text| wz_capi_coop::open_source::RowText::of(text))
+        .collect();
+    let listen_views: Vec<_> = listen_texts
+        .iter()
+        .map(|text| wz_capi_coop::open_source::RowText::of(text))
+        .collect();
     let group_views: Vec<_> = groups
         .iter()
         .map(|join| join.with_endpoint(String::as_str))

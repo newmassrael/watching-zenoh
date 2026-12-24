@@ -495,6 +495,41 @@ impl Default for zext_transfer_endpoint_event_t {
     }
 }
 
+/// What an endpoint counted since it was made, written by `zext_transfer_endpoint_get_counts`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct zext_transfer_endpoint_counts_t {
+    /// The bytes of the struct the program was compiled with.
+    pub struct_size: usize,
+    /// Zero: what `struct_size` leaves of its eight bytes.
+    pub reserved_size: [u8; 8 - core::mem::size_of::<usize>()],
+    /// The answers, words on an end and aborts not taken, as another node had answered first under
+    /// the number of a receiver whose node the program did not say.
+    pub other_answers: u64,
+}
+
+// The C header's layout, with no padding, on every target.
+const _: () = {
+    use core::mem::{offset_of, size_of};
+    assert!(offset_of!(zext_transfer_endpoint_counts_t, other_answers) == 8);
+    assert!(size_of::<zext_transfer_endpoint_counts_t>() == 16);
+};
+
+impl Default for zext_transfer_endpoint_counts_t {
+    fn default() -> Self {
+        Self {
+            struct_size: core::mem::size_of::<Self>(),
+            reserved_size: [0; 8 - core::mem::size_of::<usize>()],
+            other_answers: 0,
+        }
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first.
+unsafe impl SizedOut for zext_transfer_endpoint_counts_t {
+    const BASE: usize = core::mem::size_of::<Self>();
+}
+
 // SAFETY: `#[repr(C)]`, `struct_size` first.
 unsafe impl SizedOut for zext_transfer_endpoint_event_t {
     const BASE: usize = core::mem::offset_of!(Self, key);
@@ -627,6 +662,9 @@ fn refused_send(why: SendRefused) -> &'static str {
         SendRefused::Unwritable => "a number of the message does not fit its place in the protocol",
         SendRefused::Key => {
             "a key is named and the protocol has no place for one, or the other way"
+        }
+        SendRefused::Node => {
+            "a receiver's node is not given, and the protocol has no answer to an offer on a key to learn it from"
         }
     }
 }
@@ -1095,7 +1133,8 @@ pub(super) unsafe fn send_message(
         to.clear();
         to.extend(named.iter().map(|one| Receiver {
             number: one.number,
-            node: node_of(&one.node),
+            // No zenoh id is zero.
+            node: Some(node_of(&one.node)).filter(|node| *node != 0),
         }));
         // The caller's: the bytes stay as they are until the message is over, which the endpoint
         // reads them until.
@@ -1275,6 +1314,31 @@ pub(super) unsafe fn settle(
             return INVALID;
         }
         state.endpoint.settle(outcome, now_ms);
+        OK
+    })
+}
+
+/// The body of the door that writes what the endpoint counted.
+///
+/// # Safety
+/// As the door's: `this_` is null or an endpoint's handle word, and each pointer is as the door
+/// states it.
+pub(super) unsafe fn get_counts(
+    this_: *const *mut c_void,
+    out: *mut zext_transfer_endpoint_counts_t,
+) -> ZResult {
+    guarded(|| {
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        let Some(state) = state_of(this_) else {
+            return NULL;
+        };
+        out.put(&zext_transfer_endpoint_counts_t {
+            other_answers: state.endpoint.other_answers(),
+            ..zext_transfer_endpoint_counts_t::default()
+        });
         OK
     })
 }

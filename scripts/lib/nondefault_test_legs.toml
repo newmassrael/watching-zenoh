@@ -1149,6 +1149,11 @@
 "wz-capi-coop:clock_moves_tests:::0a17fd74" = "wz-capi-coop|hook|clock_moves_tests::|"
 "wz-capi-coop:clock_moves_tests:::0a17fd74 time-base" = ""
 
+# What the program runs after an answer is over (`replay-cache`): the table a session keeps it
+# in, looked through while a node waits, and none kept once over or closed.
+"wz-capi-coop:engine::answered:::09c7a5f1" = "wz-capi-coop|hook|engine::answered::|"
+"wz-capi-coop:engine::answered:::09c7a5f1 replay-cache" = ""
+
 # A publish to all of its faces or none (`atomic-tx`) on a build that listens: the passes of its
 # two phases.
 # A publish to all of its faces or none (`atomic-tx`), carried out on a build that listens: the
@@ -1379,6 +1384,11 @@
 "wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6 multicast-declarations" = ""
 "wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6 query" = ""
 "wz-capi-coop:engine::registry::tests::a_groups_face_holds_its_members_aliases_and_the_next_face_one_peers:b68839c6 queryable" = ""
+
+# One declaration told ahead of the turns of a link's replay (`replay-cache`): the place that
+# holds it while the link has not taken it.
+"wz-capi-coop:engine::replay::tests:::09c7a5f1" = "wz-capi-coop|hook|engine::replay::tests::|"
+"wz-capi-coop:engine::replay::tests:::09c7a5f1 replay-cache" = ""
 
 # Where a liveliness token stands with its peers under link sets (`engine::replay::tests::`,
 # whose told-places test needs `link-sets` and `liveliness`). The filter is the module path.
@@ -1989,6 +1999,11 @@
 "wz-capi-coop:tests::decl_watch:::6863d900 declarations-synced-event" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 liveliness" = ""
 "wz-capi-coop:tests::decl_watch:::6863d900 remote-declaration-watch" = ""
+
+# One declaration told a paced link ahead of its turn (`replay-cache`): at once and alone, the
+# rest in their turns, and none for an entity that went.
+"wz-capi-coop:tests::declaration_pace:::09c7a5f1" = "wz-capi-coop|hook|tests::declaration_pace::|"
+"wz-capi-coop:tests::declaration_pace:::09c7a5f1 replay-cache" = ""
 
 # A listening peer under the `south-on-interest` value of `key-declaration-demand` (the
 # `keyexpr-declare-on-interest` capability) against a client and a router that dialled it: which
@@ -2756,6 +2771,22 @@
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 link-facts" = ""
 "wz-capi-coop:tests::link_facts_host:::dd3f2373 listen" = ""
 
+# What the checker searches of a listener read as a team (`tests::listen::searches`) and of a
+# read that answers its client's Interest while another thread's send holds the face's place
+# (`tests::link_interest::searches`), both over links that keep what their stream did not take
+# (`reader-never-waits`): the searches the leg of the modules named `searches` above builds none
+# of. Two rows over one build, so a run of either names its module; scope `lane`, the
+# listener's 95 s on one core.
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f" = "wz-capi-coop|lane|tests::link_interest::searches::|"
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f driven-reader" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f interest-answer" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f listen" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f model" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f query" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f queryable" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f read-team" = ""
+"wz-capi-coop:tests::link_interest::searches:::ce660b0f reader-never-waits" = ""
+
 # Each message names its link's peer (`link-peer`), in the listener's simulated world
 # (`tests::link_peer::`, with `local-queryable` as above).
 "wz-capi-coop:tests::link_peer:::0a35d6ac" = "wz-capi-coop|hook|tests::link_peer::|"
@@ -2781,6 +2812,15 @@
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 read-team" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 transport-multilink" = ""
 "wz-capi-coop:tests::listen::a_udp_listeners_team_hears_each_client_at_once_and_not_at_its_wait_bound:3ce6b673 udp-listen" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f" = "wz-capi-coop|lane|tests::listen::searches::|"
+"wz-capi-coop:tests::listen::searches:::ce660b0f driven-reader" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f interest-answer" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f listen" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f model" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f query" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f queryable" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f read-team" = ""
+"wz-capi-coop:tests::listen::searches:::ce660b0f reader-never-waits" = ""
 
 # The handshakes of a listener entry counted against its own budget or the session's, its
 # ports held apart while it is full or, under `accept-pending-close`, a link past it closed
@@ -2891,6 +2931,12 @@
 "wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2" = "wz-capi-coop|hook|tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer|"
 "wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 local-queryable" = ""
 "wz-capi-coop:tests::local_query::a_get_whose_value_is_a_buffer_hands_the_sessions_own_queryable_the_buffer:b3ceb5d2 transport-shm" = ""
+
+# What the program runs after an answer (`replay-cache`) to the session's own get
+# (`local-queryable`) runs inside that get, once the Final ended it.
+"wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c" = "wz-capi-coop|hook|tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get|"
+"wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c local-queryable" = ""
+"wz-capi-coop:tests::local_query::what_runs_after_an_answer_runs_inside_the_sessions_own_get:ab9d3d4c replay-cache" = ""
 
 # The same in a build whose reads are a team's (`read-team`): what a link's read kept of the
 # peer's naming is forgotten once a second link joined the face, though it went again.
@@ -3083,6 +3129,19 @@
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde shared-key-ids" = ""
 "wz-capi-coop:tests::one_thread::shared_key_ids:::fe268dde std" = ""
 
+# What the seat of a read team leaves to the pool's owners, and what each end of an owned face
+# makes them do, the team turned by the simulated world (`tests::owned_faces`), in the team's
+# form whose owners a driver turns (`driven-reader`), with the periodic jobs one of them runs
+# (`ticker`).
+"wz-capi-coop:tests::owned_faces:::1e8d5006" = "wz-capi-coop|hook|tests::owned_faces::|"
+"wz-capi-coop:tests::owned_faces:::1e8d5006 driven-reader" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 listen" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 query" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 queryable" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 read-team" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 ticker" = ""
+"wz-capi-coop:tests::owned_faces:::1e8d5006 wz-session-core/limits-zenoh" = ""
+
 # A path's lease task (`tests::path_lease::`): its turn sends the keep-alives of its path's link
 # alone, in the form whose threads own faces and in `link-tasks` alone, whose do not.
 "wz-capi-coop:tests::path_lease:::269711be" = "wz-capi-coop|hook|tests::path_lease::|"
@@ -3260,6 +3319,7 @@
 "wz-capi-coop:tests::queryable:::e71b3f34 push" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 query" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 queryable" = ""
+"wz-capi-coop:tests::queryable:::e71b3f34 replay-cache" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 std" = ""
 "wz-capi-coop:tests::queryable:::e71b3f34 threads" = ""
 
@@ -3339,6 +3399,7 @@
 "wz-capi-coop:tests::router_role:::240be29a pubsub-ts-stack" = ""
 "wz-capi-coop:tests::router_role:::240be29a query" = ""
 "wz-capi-coop:tests::router_role:::240be29a queryable" = ""
+"wz-capi-coop:tests::router_role:::240be29a replay-cache" = ""
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 "wz-capi-coop:tests::router_role:::240be29a routing-namespace" = ""
 
@@ -9170,6 +9231,9 @@
 
 # The same build's lent frame a link refuses (`session_actions::bundle_tests::lent_frame_refusal::`,
 # built with `tx-lend-only` and `codec-push`): no SN is taken for a frame whose slot is not lent.
+# `transport-batching` and `pubsub-qos` build the module's tests of a put written from its head
+# into a batch and under another QoS; the same module without the two is in the unfiltered
+# `wz-session-core:*:742376dd`.
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491" = "wz-session-core|hook|session_actions::bundle_tests::lent_frame_refusal::|"
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-close" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-frame" = ""
@@ -9178,9 +9242,11 @@
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-open-body" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 pubsub-put" = ""
+"wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 pubsub-qos" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 session-fixed-storage" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 session-unicast-open" = ""
+"wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 transport-batching" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::lent_frame_refusal:::41cdb491 tx-lend-only" = ""
 "wz-session-core:session_actions::bundle_tests::lent_handshake:::41cdb491" = "wz-session-core|hook|session_actions::bundle_tests::lent_handshake::|"
@@ -10212,9 +10278,11 @@
 # The drivers of a storage hosted on a session of the Rust API (`wz-storage-host`): the sweep of
 # its wildcard updates, the digest it publishes and reads, and the alignment it answers and pulls,
 # each behind the wz-storage feature of its name, which this crate forwards, and the storage
-# manager as a plugin of the node (`plugins`). No filter, so the crate's default tests run beside
-# them and a test added later is claimed without touching the row.
+# manager as a plugin of the node (`plugins`), with the model checker the drivers' threads are
+# searched under (`model`). No filter, so the crate's default tests run beside them and a test
+# added later is claimed without touching the row.
 "wz-storage-host:*:8338adeb" = "wz-storage-host|hook||"
+"wz-storage-host:*:8338adeb model" = ""
 "wz-storage-host:*:8338adeb plugins" = ""
 "wz-storage-host:*:8338adeb storage-aligner" = ""
 "wz-storage-host:*:8338adeb storage-backend-filesystem" = ""
@@ -10252,8 +10320,8 @@
 
 # The same tests with the host's RSA beside the P-256 (`rsa`, step T4 of L6): a host's chain is
 # RSA, and the configuration that carries it adds signature algorithms to every handshake, so
-# the channel against rustls over P-256 is run again with it on. MEASURED: 33 passed, the 32
-# of the row above (`tests/arena_exhaustion.rs` among them: a handshake the arena has no room
+# the channel against rustls over P-256 is run again with it on: the
+# tests of the row above (`tests/arena_exhaustion.rs` among them: a handshake the arena has no room
 # for is counted and names the channel's out-of-memory) and
 # `tests/rsa_key_forms.rs` (an RSA key in PKCS#1 and in PKCS#8 opens an
 # identity of the same zid), which only this row compiles. The row above is the build the
@@ -10517,15 +10585,16 @@
 # entities the engine carries, the refusals of what it does not, a blocking wait inside its
 # callback, the four wz-only doors it carries, and the sessions it opens for a driver of the
 # program's (`program-driver`), turned by its own driver, those of the simulated world among them
-# (`app-transport`, `time-base`). Without the default features no other leg
-# and no `--all-features` build compiles the module, so the census never counts it; the filter
-# is the module, so a test added there is run.
+# (`app-transport`, `time-base`) and those of the `unstable` and `internal` surfaces. Without the
+# default features no other leg and no `--all-features` build compiles the module, so the census
+# never counts it; the filter is the module, so a test added there is run.
 "zenoh:api::session::coop_engine:::72f83dc3" = "zenoh|hook|api::session::coop_engine::|"
 "zenoh:api::session::coop_engine:::72f83dc3 -default" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 admission-retry" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 app-transport" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 atomic-publish" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 engine-coop" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 internal" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 link-restriction" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 open-policies" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 program-driver" = ""
@@ -10534,6 +10603,7 @@
 "zenoh:api::session::coop_engine:::72f83dc3 time-base" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 transport_tcp" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 transport_udp" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 unstable" = ""
 
 # The cooperative engine's sessions where the build's defaults turn on the four policies its
 # wz-only doors state, so a statement each refuses without them is taken, and carried to the
@@ -10675,8 +10745,8 @@
 "zenoh:api::session::coop_engine::tests::gossip:::3057e504 transport_tcp" = ""
 
 # The levels a dialler's handshake offers and the axes both ends settle (`internal`), on the
-# cooperative engine in the simulated world (`app-transport`, `program-driver`). The filter is the
-# module.
+# cooperative engine in the simulated world (`app-transport`, `program-driver`). No other leg builds
+# this form, so its one test stays beside the wide leg's run of it. The filter is the module.
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560" = "zenoh|hook|api::session::coop_engine::tests::handshake::|"
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 -default" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 app-transport" = ""
@@ -10687,17 +10757,6 @@
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::handshake:::908a7560 unstable" = ""
 
-# One transport to a node on the cooperative engine, its links listed (`unstable`), in the
-# simulated world (`app-transport`, `program-driver`). The filter is the module.
-"zenoh:api::session::coop_engine::tests::links:::5da6be58" = "zenoh|hook|api::session::coop_engine::tests::links::|"
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 -default" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 app-transport" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 program-driver" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 time-base" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::links:::5da6be58 unstable" = ""
-
 # The NICs the host's stack names for a link of the cooperative engine over the host's loopback
 # (`unstable`). The filter is the module.
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196" = "zenoh|hook|api::session::coop_engine::tests::links_host::|"
@@ -10705,17 +10764,6 @@
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196 engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::links_host:::be04c196 unstable" = ""
-
-# More than one link to a peer on the cooperative engine (`unstable`), in the simulated world
-# (`app-transport`, `program-driver`). The filter is the module.
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58" = "zenoh|hook|api::session::coop_engine::tests::multilink::|"
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 -default" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 app-transport" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 program-driver" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 time-base" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::multilink:::5da6be58 unstable" = ""
 
 # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
 # names `engine-tokio` does not compile, so the leg builds without the default features: a
@@ -10792,8 +10840,8 @@
 "zenoh:api::session::tests::a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine:e012083e program-driver" = ""
 
 # The admin space a router of the cooperative engine answers, judged against the fixed bytes in
-# the simulated world (`app-transport`, `program-driver`); the tokio engine's half runs in the
-# default build. The filter is the module.
+# the simulated world (`app-transport`, `program-driver`), its own admin queryables (`unstable`)
+# among what it holds; the tokio engine's half runs in the default build. The filter is the module.
 "zenoh:api::session::tests::admin_bytes:::3057e504" = "zenoh|hook|api::session::tests::admin_bytes::|"
 "zenoh:api::session::tests::admin_bytes:::3057e504 -default" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 app-transport" = ""
@@ -10801,6 +10849,7 @@
 "zenoh:api::session::tests::admin_bytes:::3057e504 program-driver" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 time-base" = ""
 "zenoh:api::session::tests::admin_bytes:::3057e504 transport_tcp" = ""
+"zenoh:api::session::tests::admin_bytes:::3057e504 unstable" = ""
 
 # The faces of a session opened in a span run in it on the tokio engine with `tracing-instrument`
 # on, beside the span witness's leg.

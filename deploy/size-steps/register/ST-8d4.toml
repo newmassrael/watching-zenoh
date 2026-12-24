@@ -1,0 +1,16 @@
+title = "an open's endpoints read where its input lies"
+design = "docs/size/steps/open-in-place.md"
+section = "4.2"
+status = "branch"
+branch = "st-8e2"
+change = "Ic1cd8e53ce9d2f22d548f7bfe9c0e2f8becfc7f4"
+families = ["open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "stack-paths-1221"
+# ST-8d2 made the input in a stage of its own and handed the assembly its place, out of which the
+# assembly copied OpenEndpoints whole, three lists of 16 B each, for the reader of the listens, the
+# zid and the rows. The input outlives each of them, so they read it there. Bought for stack: 48 B of
+# the assembly's frame, which ST-8d2 had added.
+estimate = [-60, 0]
+deletes = ["assemble_unpublished's copy of OpenEndpoints"]
+after = ["ST-8e2"]
