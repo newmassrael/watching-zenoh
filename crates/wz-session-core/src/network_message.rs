@@ -2311,7 +2311,7 @@ pub(crate) fn walk_each_record<'f>(
 /// [`walk_each_record`] of the one Request at the front of `payload`, which a walk of its frame
 /// stopped before (`crate::driver_loop::lend_request`): counted as `counted`
 /// counts a record the walk lends, offered to `ingress`, and handed to `each` by the one read of
-/// a Request (`pull::lend_request`). How many bytes it was.
+/// a Request (`pull::lend_request`). What of `payload` follows it.
 #[cfg(all(
     any(
         all(
@@ -2345,7 +2345,7 @@ pub(crate) fn lend_one_request<'f>(
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))] ingress: Option<
         &mut dyn crate::lent_ingress::LentIngress,
     >,
-) -> Result<usize, crate::parse_error::InboundParseError> {
+) -> Result<&'f [u8], crate::parse_error::InboundParseError> {
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     {
         let mut admitting = Admitting {

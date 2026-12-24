@@ -416,7 +416,7 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
     fn lend_request(
         &mut self,
         walk: &mut crate::driver_loop::LentWalk<'_>,
-    ) -> Result<usize, crate::parse_error::InboundParseError> {
+    ) -> Result<(), crate::parse_error::InboundParseError> {
         self.0.lend_request(walk)
     }
 }

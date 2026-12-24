@@ -1930,8 +1930,9 @@ pub trait EventSink {
 
     /// Lend the Request at the front of `walk`'s payload into this sink as its walk lends a record
     /// (`driver_loop::lend_request`): the one read of a Request, which a walk of this sink stopped
-    /// before. How many bytes of the payload it was. A sink whose walk is another sink's lends into
-    /// that one too.
+    /// before. The payload is left at what follows the Request, which takes its header at the least,
+    /// and as it was where the read fails. A sink whose walk is another sink's lends into that one
+    /// too.
     #[cfg(all(
         any(
             all(
@@ -1960,7 +1961,7 @@ pub trait EventSink {
     fn lend_request(
         &mut self,
         walk: &mut LentWalk<'_>,
-    ) -> Result<usize, crate::parse_error::InboundParseError> {
+    ) -> Result<(), crate::parse_error::InboundParseError> {
         lend_request(walk, self)
     }
 }
@@ -2034,8 +2035,9 @@ impl EventSink for Unread {
     fn lend_request(
         &mut self,
         walk: &mut LentWalk<'_>,
-    ) -> Result<usize, crate::parse_error::InboundParseError> {
-        Ok(walk.payload.len())
+    ) -> Result<(), crate::parse_error::InboundParseError> {
+        walk.payload = &[];
+        Ok(())
     }
 
     fn takes_units(&mut self, _begun: bool) {}
@@ -3215,8 +3217,9 @@ fn walk_behind_front<F: RepeatSink>(
 /// a record: read and judged by the one read of a Request, counted, offered to the session's
 /// namespace, and handed; or, for a walk that lends nothing, read to be stepped over. Every walk of
 /// a sink stops before each Request unread, and the Request is lent by this, through the sink's own
-/// [`EventSink::lend_request`], once the walk has returned ([`walk_lending_requests`]). How many
-/// bytes of the payload the Request was; an error where it does not decode, as the walk's own.
+/// [`EventSink::lend_request`], once the walk has returned ([`walk_lending_requests`]). The
+/// payload is left at what follows the Request; an error where it does not decode, as the walk's
+/// own, leaves it as it was.
 #[cfg(all(
     any(
         all(
@@ -3243,7 +3246,7 @@ fn walk_behind_front<F: RepeatSink>(
 pub(crate) fn lend_request<F: EventSink + ?Sized>(
     walk: &mut LentWalk<'_>,
     on_event: &mut F,
-) -> Result<usize, crate::parse_error::InboundParseError> {
+) -> Result<(), crate::parse_error::InboundParseError> {
     #[cfg(all(feature = "transport-stats", feature = "alloc"))]
     let mut uncounted = |_: &crate::network_message::RecordClass<'_>| {};
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -3274,7 +3277,7 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
             Some(counted) => counted,
             None => &mut uncounted,
         };
-    let read = crate::network_message::lend_one_request(
+    let left = crate::network_message::lend_one_request(
         walk.rules,
         walk.payload,
         &mut records,
@@ -3299,7 +3302,8 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
             on_event.hold();
         }
     }
-    Ok(read)
+    walk.payload = left;
+    Ok(())
 }
 
 /// Walk `walk`'s records into `sink`, each Request among them lent by the one read of a Request
@@ -3344,36 +3348,36 @@ pub fn walk_lending_requests<F: EventSink + ?Sized>(
     #[cfg(all(feature = "codec-request", feature = "rx-request"))]
     {
         let whole = walk.payload.len();
-        loop {
+        let stopped = loop {
             if !walk.at_request() {
                 let (read, stopped) = sink.walk_lent(walk)?;
                 walk.step_over(read);
                 if !stopped || !walk.at_request() {
-                    return Ok((whole.saturating_sub(walk.payload.len()), stopped));
+                    break stopped;
                 }
             }
             let left = walk.may_stop && (!sink.takes_another() || sink.leaves_request());
-            let lent = if left { Ok(0) } else { sink.lend_request(walk) };
+            let lent = if left {
+                Ok(())
+            } else {
+                sink.lend_request(walk)
+            };
             if walk.lends {
                 sink.end_records();
             }
-            let lent = lent?;
-            if left {
-                return Ok((whole.saturating_sub(walk.payload.len()), true));
-            }
-            walk.step_over(lent);
+            lent?;
             // The records end at the payload's end or at a transport message of the same batch, and
             // a walk entered there would tell of an empty frame.
-            let follows = lent != 0
-                && walk
-                    .payload
-                    .first()
-                    .is_some_and(|header| !crate::network_message::is_transport_mid(header & 0x1F));
-            let stopped = follows && walk.may_stop && !sink.takes_another();
+            let follows = walk
+                .payload
+                .first()
+                .is_some_and(|header| !crate::network_message::is_transport_mid(header & 0x1F));
+            let stopped = left || (follows && walk.may_stop && !sink.takes_another());
             if !follows || stopped {
-                return Ok((whole.saturating_sub(walk.payload.len()), stopped));
+                break stopped;
             }
-        }
+        };
+        Ok((whole.saturating_sub(walk.payload.len()), stopped))
     }
     #[cfg(not(all(feature = "codec-request", feature = "rx-request")))]
     sink.walk_lent(walk)
@@ -5412,9 +5416,11 @@ mod kept_request_tests {
                 ));
             }
         };
+        let mut walk = LentWalk::kept(wire, key, false, Priority::DataHigh);
         let read = host
-            .lend_request(&mut LentWalk::kept(wire, key, false, Priority::DataHigh))
-            .ok();
+            .lend_request(&mut walk)
+            .ok()
+            .map(|()| wire.len() - walk.payload.len());
         (handed, read)
     }
 
@@ -5572,8 +5578,8 @@ mod kept_request_tests {
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             &mut uncounted,
         );
-        let read = host.lend_request(&mut walk).expect("the Request is read");
-        assert_eq!(read, wire.len());
+        host.lend_request(&mut walk).expect("the Request is read");
+        assert!(walk.payload.is_empty(), "read to its end");
         host.handed
     }
 
@@ -5661,10 +5667,8 @@ mod kept_request_tests {
             #[cfg(all(feature = "transport-stats", feature = "alloc"))]
             &mut uncounted,
         );
-        assert_eq!(
-            host.lend_request(&mut walk).expect("the query is read"),
-            query.len()
-        );
+        host.lend_request(&mut walk).expect("the query is read");
+        assert!(walk.payload.is_empty(), "read to its end");
         assert_eq!(
             (host.0.kept.as_slice(), host.0.read.as_slice()),
             (&[][..], &[RecordKind::Request][..])
