@@ -37,6 +37,21 @@
 # run as zenoh-pico's default build, which no subset here is about.
 "base tokio-unicast" = "transport-unicast,transport-link-tcp,session-unicast-open,session-unicast-accept,codec-frame,codec-keep-alive,codec-init-body,codec-open-body,codec-close,keyexpr-canon,local-subscriber,local-queryable,interest-future,interest-answer,zenoh-session-rules"
 
+# What `zenoh`'s tokio engine turned on in the other members of Layer C1's selection while `zenoh` and
+# `zenoh-ext` were in it. Layers C1 and C2 leave both out and ask these by name, so every other member
+# is tested and linted with the features it had. Smallest such list: without any one of them a member
+# resolves to fewer. `cargo tree --workspace --edges normal,build,dev --format '{p}|{f}'` says so.
+"forms c1-kept" = "what zenoh's tokio engine turned on in the other members of Layer C1's selection"
+"forms c1-kept workspace" = "wz-capi-core/session-extshm,wz-capi-core/transport-link-serial,wz-capi-core/transport-qos,wz-runtime-tokio/adminspace-introspection-handlers,wz-runtime-tokio/adminspace-read,wz-runtime-tokio/adminspace-router-linkstate,wz-runtime-tokio/metrics-gzip,wz-runtime-tokio/pubsub-ts-stack,wz-runtime-tokio/session-extqos,wz-runtime-tokio/tracing-spans,wz-runtime-tokio/transport-lowlatency"
+
+# `zenoh` and `zenoh-ext` as Layer C1's selection built them, which their shard tests (C1zen) and Layer
+# C2 lints: the default set, whose engine is the tokio one, and what the crates above `zenoh` turn on,
+# the cooperative engine among it. What a session answers when a build carries both engines
+# (`Engine::add_pubkey`) is compiled, and tested, in no build of one.
+"forms c1-zenoh" = "zenoh and zenoh-ext under the features Layer C1's selection gave them"
+"forms c1-zenoh zenoh" = "engine-coop,internal,shared-memory,transport_serial,unstable"
+"forms c1-zenoh zenoh-ext" = "zenoh/engine-coop,zenoh/internal,zenoh/shared-memory,zenoh/transport_serial,zenoh/unstable"
+
 # wz-capture as Layer C1's selection resolves it, which its shard tests (C1cap).
 "forms c1cap-capture" = "wz-capture under Layer C1's selection"
 "forms c1cap-capture wz-capture" = "compression,default,dissect,filter-regex,filter-wildcards,fixtures,keyexpr-relation,network-codecs,reassembly"

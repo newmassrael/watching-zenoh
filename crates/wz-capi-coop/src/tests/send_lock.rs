@@ -105,6 +105,65 @@ fn an_operation_waits_for_the_send_lock_and_the_session_lock_stays_free() {
     SessionDrive::close(&*engine);
 }
 
+/// A close made on another thread while a read's step holds the session's send lock, as the read
+/// holds it for its KeepAlive where every send ends in its call, waits for the lock before it writes
+/// a link's Close: the close and the read's own writes share that lock, and no Close is written
+/// beside the read's. The test sees the closing thread stand behind the lock (`is_awaited`) and
+/// finds the close not ended; once the lock is let go the close ends, the CONTROL that the waiting
+/// thread was the close's. No read task runs: the close would wait for it to stop instead. Turned
+/// red by a close that does not take the send lock before the session's (`Session::close`): no
+/// thread stands behind the lock, and the wait for one stalls.
+#[cfg(all(
+    wz_in_place,
+    feature = "push",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_close_on_another_thread_waits_for_the_send_lock_a_reads_step_holds() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let session = &*engine;
+    let closed = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let closing = session.holding_the_send_lock_awaited(|awaited| {
+            let closing = scope.spawn(|| {
+                SessionDrive::close(session);
+                closed.store(true, Ordering::SeqCst);
+            });
+            super::host_guard::until("the close to wait for the send lock", awaited);
+            assert!(
+                !closed.load(Ordering::SeqCst),
+                "the close waits for the send lock a read's step holds"
+            );
+            closing
+        });
+        closing.join().expect("the closing thread ends");
+    });
+    assert!(
+        closed.load(Ordering::SeqCst),
+        "CONTROL: the close ends once the send lock is let go"
+    );
+}
+
+/// The session's send lock comes before every face's place (`HoldRank::SendLock`): the send lock
+/// waited for under a hold of a place fails a debug build's check of the order at once, before
+/// the wait, as a send that held a place and waited for the send lock would wait for a holder of
+/// that lock that waits for the place. The CONTROL is the same wait under no place, which passes.
+/// Turned red by a send lock marked at the rank of the places or at none.
+#[cfg(all(debug_assertions, feature = "std"))]
+#[test]
+#[should_panic(expected = "a lock is waited on under a lock of a later rank")]
+fn the_send_lock_waited_for_under_a_faces_place_fails_the_order_check() {
+    use wz_runtime_coop::sync::{HoldRank, RankHeld};
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    engine.holding_the_send_lock(|| {});
+    let _place = RankHeld::waited(HoldRank::SendPlace);
+    engine.holding_the_send_lock(|| {});
+}
+
 /// How long a scenario of the send-lock form may run before the test calls it stalled: a guard
 /// against a send lock taken again on its own thread or never let go, never a verdict of speed.
 #[cfg(all(
@@ -770,9 +829,11 @@ mod read_beside_a_put {
     #[test]
     fn two_sessions_whose_puts_fill_each_others_stream_both_go_on_reading_past_a_due_keep_alive() {
         use super::super::sim::IpEngine;
-        use super::super::sim::{beside_the_next_withheld_room, unbound_streams, Sim};
-        use std::cell::Cell;
+        use super::super::sim::{
+            beside_the_next_withheld_room, unbound_streams, Sim, WorldOnThread,
+        };
         use std::net::{IpAddr, Ipv4Addr};
+        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
         use std::time::{Duration, Instant};
         use wz_capi_port::{FilterPlane, SubscriberSink, WireKey};
@@ -896,46 +957,57 @@ mod read_beside_a_put {
             };
             let written = written_beside();
 
-            let stalled = Rc::new(Cell::new(None));
-            let others = Rc::new(Cell::new(None));
-            let (begun, sent) = (Rc::clone(&stalled), Rc::clone(&others));
+            let stalled = Arc::new(Mutex::new(None));
+            let others = Arc::new(AtomicBool::new(false));
+            let (begun, sent) = (Arc::clone(&stalled), Arc::clone(&others));
             let (read_a, read_b) = (a.clone(), b.clone());
+            // On a thread of its own, joined before a's wait goes on, as a program's second thread
+            // puts: b's put waits for its send lock under none of the locks a's put holds.
+            let world = sim.world_net();
             sim.beside_withheld_room(move || {
-                let putting = read_b.clone();
-                beside_the_next_withheld_room(move || {
-                    let reads = [read_a, read_b].map(|session| {
-                        std::thread::spawn(move || {
-                            for _ in 0..STEPS {
-                                SessionDrive::step_once(&*session, 0).expect("the session stands");
-                            }
-                        })
+                let second = std::thread::spawn(move || {
+                    let _world = WorldOnThread::enter(world);
+                    let putting = read_b.clone();
+                    beside_the_next_withheld_room(move || {
+                        let reads = [read_a, read_b].map(|session| {
+                            std::thread::spawn(move || {
+                                for _ in 0..STEPS {
+                                    SessionDrive::step_once(&*session, 0)
+                                        .expect("the session stands");
+                                }
+                            })
+                        });
+                        let deadline = Instant::now() + STALL;
+                        while Instant::now() < deadline
+                            && reads.iter().any(|read| !read.is_finished())
+                        {
+                            std::thread::yield_now();
+                        }
+                        let stood = reads.iter().filter(|read| !read.is_finished()).count();
+                        // The stand-ins are sent the puts too and read nothing while a put
+                        // waits: their streams take the rest once the two reads are judged.
+                        if stood == 0 {
+                            unbound_streams();
+                        }
+                        *begun.lock().unwrap() = Some(stood);
                     });
-                    let deadline = Instant::now() + STALL;
-                    while Instant::now() < deadline && reads.iter().any(|read| !read.is_finished())
-                    {
-                        std::thread::yield_now();
-                    }
-                    let stood = reads.iter().filter(|read| !read.is_finished()).count();
-                    // The stand-ins are sent the puts too and read nothing while a put waits: their
-                    // streams take the rest once the two reads are judged.
-                    if stood == 0 {
-                        unbound_streams();
-                    }
-                    begun.set(Some(stood));
+                    sent.store(put(&putting).is_ok(), Ordering::SeqCst);
                 });
-                sent.set(put(&putting).ok());
+                if let Err(panic) = second.join() {
+                    std::panic::resume_unwind(panic);
+                }
             });
             let from = sim.clock().now_us();
             let made = put(&a);
             let waited_us = sim.clock().now_us() - from;
             assert_eq!(
-            (stalled.get(), waited_us),
+            (*stalled.lock().unwrap(), waited_us),
             (Some(0), 0),
             "the reads that stood behind their session's put, and what the puts waited of their \
              bound (seed {seed:#x})"
         );
             assert!(
-                others.get().is_some() && made.is_ok(),
+                others.load(Ordering::SeqCst) && made.is_ok(),
                 "each put is sent (seed {seed:#x})"
             );
             for _ in 0..STEPS {

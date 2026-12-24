@@ -79,6 +79,10 @@ fn read_envelope_extensions(
 pub fn request_final(
     record: &InPlaceRecord<'_, '_>,
 ) -> Option<(crate::wire_id::RequestId, crate::sample::QosLevel)> {
+    #[cfg(wz_asked_requests)]
+    if let Some(ask) = record.asked() {
+        return Some((ask.rid, ask.qos));
+    }
     let read = record.request_read()?;
     let (_, carried) = read_envelope_extensions(&read.view);
     Some((read.view.rid, record.effective_qos().unwrap_or(carried)))
@@ -189,7 +193,10 @@ fn lent_projection<'f>(query: &QueryView<'f>) -> QueryProjection<'f> {
 /// not the view. The key is held as the parts its wireexpr carries, an id and a suffix, and read
 /// through the peer's and our own spaces where the Request is dispatched, so nothing here borrows a
 /// table that a declaration may write in between.
-struct RequestAsk<'f> {
+pub(crate) struct RequestAsk<'f> {
+    /// The bytes the Request occupies in its frame, which it is read from again for its owned
+    /// projection ([`Self::read_again`]) and kept from.
+    wire: &'f [u8],
     rid: crate::wire_id::RequestId,
     /// The QoS its replies and its Final carry: the one the host's ingress gave the record, or else
     /// the one the Request's chain carries.
@@ -216,13 +223,101 @@ struct AskedQuery<'f> {
     ts_stack: Option<crate::ts_stack::TsStack>,
 }
 
+impl core::fmt::Debug for RequestAsk<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RequestAsk")
+            .field("rid", &self.rid)
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "request-query")]
+impl AskedQuery<'_> {
+    /// What a queryable is shown of the Query, for one dispatch.
+    fn shown(&self) -> QueryProjection<'_> {
+        QueryProjection {
+            parameters: self.shown.parameters,
+            attachment: self.shown.attachment,
+            source_info: self.shown.source_info.clone(),
+            #[cfg(feature = "alloc")]
+            plain_value: self.shown.plain_value,
+            #[cfg(feature = "alloc")]
+            shared_value: None,
+            #[cfg(feature = "alloc")]
+            attachment_shared: None,
+            #[cfg(feature = "pubsub-ts-stack")]
+            ts_stack: self.ts_stack.as_ref(),
+        }
+    }
+}
+
 impl<'f> RequestAsk<'f> {
-    /// What `request` asks, under `effective_qos` where the host's ingress gave the record one.
-    fn of(request: &RequestView<'f>, effective_qos: Option<crate::sample::QosLevel>) -> Self {
+    /// What the Query of `read` asks, for a host it is handed to once its view is let go of:
+    /// `None` for a Request that carries none, whose body its reader reads off the view, and for
+    /// one the lent form does not represent, which its view alone says.
+    #[cfg(wz_asked_requests)]
+    #[inline(always)]
+    pub(crate) fn of_query(
+        read: &RequestRead<'f>,
+        effective_qos: Option<crate::sample::QosLevel>,
+    ) -> Option<Self> {
+        match &read.view.body {
+            RequestViewVariant::CodecZenohQuery(query) if !has_sliced_value(query) => {
+                Some(Self::of(read, effective_qos))
+            }
+            _ => None,
+        }
+    }
+
+    /// The QoS its replies and its Final carry.
+    #[cfg(all(wz_asked_requests, feature = "alloc"))]
+    pub(crate) fn qos(&self) -> crate::sample::QosLevel {
+        self.qos
+    }
+
+    /// The Request's id and its key, as the parts it carries.
+    #[cfg(wz_asked_requests)]
+    pub(crate) fn key(&self) -> (crate::wire_id::RequestId, ViewedParts<'f>) {
+        (self.rid, self.key)
+    }
+
+    /// The bytes it was read from.
+    #[cfg(wz_asked_requests)]
+    pub(crate) fn wire(&self) -> &'f [u8] {
+        self.wire
+    }
+
+    /// The Request read again from its bytes, named by the key it was handed with: for the owned
+    /// projection of one the lent form does not represent, which is rare enough to read it twice.
+    /// `None` for bytes the codec no longer reads, which no bytes it read once are.
+    #[cfg(feature = "alloc")]
+    #[cfg(any(wz_asked_requests, not(feature = "rx-lent-only")))]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn read_again(&self) -> Option<alloc::boxed::Box<RequestRead<'f>>> {
+        let mut cursor = sce_forge_runtime::codec::SceCursor::new(self.wire);
+        let view = RequestView::decode(&mut cursor).ok()?;
+        #[cfg_attr(not(wz_asked_requests), allow(unused_mut))]
+        let mut read = alloc::boxed::Box::new(RequestRead {
+            view,
+            wire: self.wire,
+        });
+        #[cfg(wz_asked_requests)]
+        if !read.set_key(self.key.id, self.key.suffix) {
+            return None;
+        }
+        Some(read)
+    }
+
+    /// What `read` asks, under `effective_qos` where the host's ingress gave the record one.
+    fn of(read: &RequestRead<'f>, effective_qos: Option<crate::sample::QosLevel>) -> Self {
+        let request = &read.view;
         let (target, carried) = read_envelope_extensions(request);
         #[cfg(not(feature = "request-query"))]
         let _ = target;
         Self {
+            wire: read.wire,
             rid: request.rid,
             qos: effective_qos.unwrap_or(carried),
             key: ViewedParts::of(&request.keyexpr.body),
@@ -323,12 +418,49 @@ impl QueryPeer {
         let effective_qos = lent.effective_qos;
         #[cfg(not(feature = "alloc"))]
         let effective_qos = None;
+        self.dispatch_asked(
+            queryables,
+            cx,
+            &RequestAsk::of(lent.read, effective_qos),
+            #[cfg(all(feature = "rx-shared-bytes", feature = "request-query"))]
+            lent.frame,
+            spaces,
+            pending_replies,
+            pending_final_rids,
+        );
+    }
+
+    /// Dispatch what a Request read in place asks (`Self::dispatch_ask`), or its owned projection
+    /// where the lent form does not represent it.
+    // Inlined: each caller holds the ask or a reference to it, and nothing else, under the hand.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub(super) fn dispatch_asked<
+        L: LocalQueryables,
+        X,
+        F: RequestFinals,
+        PS: crate::bounded::Storage,
+        OS: crate::bounded::Storage,
+    >(
+        &mut self,
+        queryables: &mut L,
+        cx: &mut X,
+        ask: &RequestAsk<'_>,
+        #[cfg(all(feature = "rx-shared-bytes", feature = "request-query"))] frame: Option<
+            &crate::link::RxBytes,
+        >,
+        spaces: MappingSpaces<'_, PS, OS>,
+        pending_replies: &mut dyn StagesReplies,
+        pending_final_rids: &mut F,
+    ) where
+        L::Sink: QueryDelivered<X, L::RowId>,
+    {
         let dispatched = self.dispatch_ask(
             queryables,
             cx,
-            RequestAsk::of(&lent.read.view, effective_qos),
+            ask,
             #[cfg(all(feature = "rx-shared-bytes", feature = "request-query"))]
-            lent.frame,
+            frame,
             spaces,
             pending_replies,
             pending_final_rids,
@@ -343,7 +475,7 @@ impl QueryPeer {
             self.dispatch_owned_projection(
                 queryables,
                 cx,
-                lent,
+                ask,
                 spaces,
                 pending_replies,
                 pending_final_rids,
@@ -366,7 +498,7 @@ impl QueryPeer {
         &mut self,
         queryables: &mut L,
         cx: &mut X,
-        ask: RequestAsk<'_>,
+        ask: &RequestAsk<'_>,
         #[cfg(all(feature = "rx-shared-bytes", feature = "request-query"))] frame: Option<
             &crate::link::RxBytes,
         >,
@@ -409,24 +541,17 @@ impl QueryPeer {
             Err(KeyexprPastBound) => None,
         };
         #[cfg(feature = "request-query")]
-        if let Some(query) = ask.query {
+        if let Some(query) = &ask.query {
             let Some(keyexpr) = keyexpr else {
                 return lent_form_refused(ask.qos, arrival);
             };
-            #[cfg(feature = "pubsub-ts-stack")]
-            let ts_stack = query.ts_stack;
             // In a frame the link lent, the value and the attachment are handed on as the ranges of
             // it they are, as the owned projection of the same Request hands them
             // (`project_owned_query`).
             #[cfg(feature = "rx-shared-bytes")]
-            let shown = in_frame(query.shown, frame);
+            let shown = in_frame(query.shown(), frame);
             #[cfg(not(feature = "rx-shared-bytes"))]
-            let shown = query.shown;
-            #[cfg(feature = "pubsub-ts-stack")]
-            let shown = QueryProjection {
-                ts_stack: ts_stack.as_ref(),
-                ..shown
-            };
+            let shown = query.shown();
             let envelope = QueryEnvelope {
                 rid: ask.rid,
                 target: ask.target,
@@ -469,10 +594,21 @@ impl QueryPeer {
         OS: crate::bounded::Storage,
         S: RequestFinals,
     {
-        let Some(read) = record.request_read() else {
-            return Ok(None);
+        let read;
+        #[cfg(wz_asked_requests)]
+        let asked = record.asked();
+        #[cfg(not(wz_asked_requests))]
+        let asked = None;
+        let ask = match asked {
+            Some(ask) => ask,
+            None => {
+                let Some(request) = record.request_read() else {
+                    return Ok(None);
+                };
+                read = RequestAsk::of(request, record.effective_qos());
+                &read
+            }
         };
-        let ask = RequestAsk::of(&read.view, record.effective_qos());
         // A Query and a publication arrive owing a Final, by one arrival and one reading of the
         // key; any other body owes nothing and is pinned to none.
         if !ask.owes {
@@ -495,7 +631,7 @@ impl QueryPeer {
         }
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
         let resolved = ask.key.resolve(spaces, room.into());
-        let (query, keyexpr) = match (ask.query, resolved) {
+        let (query, keyexpr) = match (&ask.query, resolved) {
             (_, Ok(None)) => {
                 if DispatchOutcome::UNRESOLVED.owes_final(self.owes_unresolved_final(&spaces)) {
                     arrival.owe_final(qos);
@@ -517,7 +653,7 @@ impl QueryPeer {
             }
         };
         // A pinned query is handed its value and attachment borrowed, never as ranges.
-        let projection = query.shown;
+        let projection = &query.shown;
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if super::request_past_bounds(
             projection.parameters,
@@ -551,7 +687,7 @@ impl QueryPeer {
             facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
             parameters: projection.parameters,
             attachment: projection.attachment,
-            source_info: projection.source_info,
+            source_info: projection.source_info.clone(),
             #[cfg(feature = "alloc")]
             payload,
             encoding,
@@ -560,7 +696,7 @@ impl QueryPeer {
             #[cfg(feature = "alloc")]
             attachment_shared: None,
             #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
-            ts_stack: query.ts_stack,
+            ts_stack: query.ts_stack.clone(),
             face: self.face,
             #[cfg(feature = "carries-local-queryable")]
             own: false,
@@ -583,7 +719,7 @@ impl QueryPeer {
         &mut self,
         queryables: &mut L,
         cx: &mut X,
-        lent: LentRequest<'_, '_>,
+        ask: &RequestAsk<'_>,
         spaces: MappingSpaces<'_, PS, OS>,
         pending_replies: &mut dyn StagesReplies,
         pending_final_rids: &mut F,
@@ -594,17 +730,19 @@ impl QueryPeer {
         // ranges), so this projection cannot refuse a decoded Request.
         // A projection refused, or one whose QoS cannot be set, drops the Request whole: it owes
         // no Final, as one whose value cannot be read owes none.
-        let rid = lent.read.view.rid;
-        let Some(mut owned) = project_request(&lent.read.view) else {
+        let rid = ask.rid;
+        let read = ask.read_again();
+        let owned = read.as_ref().and_then(|read| project_request(&read.view));
+        let (Some(read), Some(mut owned)) = (read, owned) else {
             pending_final_rids.close(rid);
             return;
         };
         // The projection is dispatched with the QoS the host's ingress gave the record.
-        if let Some(qos) = lent.effective_qos {
-            if crate::declare_ext_qos::set_request_qos(&mut owned, qos).is_err() {
-                pending_final_rids.close(rid);
-                return;
-            }
+        if read_envelope_extensions(&read.view).1 != ask.qos
+            && crate::declare_ext_qos::set_request_qos(&mut owned, ask.qos).is_err()
+        {
+            pending_final_rids.close(rid);
+            return;
         }
         self.dispatch_messages_with(
             queryables,
@@ -776,8 +914,35 @@ mod tests {
         peer
     }
 
+    /// What the Query of `wire` leaves behind handed as what it asks, the view it was read by let
+    /// go of: `None` for a Request a host is handed the view of (`RequestAsk::of_query`).
+    #[cfg(wz_asked_requests)]
+    fn asked_alone(wire: &[u8], peer: &HashMap<u64, String>) -> Option<Left> {
+        let ask = RequestAsk::of_query(&read_of(wire), None)?;
+        let (mut registry, log) = recording();
+        let (mut replies, mut finals) = (
+            KeptReplies::new(),
+            crate::query_rows::FinalHolds::<crate::bounded::Static>::new_static(),
+        );
+        QueryPeer::default().dispatch_record(
+            &mut registry,
+            &mut (),
+            &InPlaceRecord::of_frame(
+                crate::driver_loop::RecordView::Asked(&ask),
+                true,
+                0,
+                crate::qos::Priority::DEFAULT,
+            ),
+            peer,
+            &mut replies,
+            &mut finals.of_link(1, 0),
+        );
+        let seen = log.lock().expect("not poisoned").clone();
+        Some((seen, replies.drain().collect(), owed(&mut finals)))
+    }
+
     /// What the owned path and the lent path leave behind for the same wire
-    /// record.
+    /// record, a Query of it left the same handed as what it asks alone.
     fn both(request: &crate::wire::RequestOwned) -> (Left, Left) {
         let wire = request
             .try_as_borrowed()
@@ -819,17 +984,22 @@ mod tests {
         );
         let owned_seen = owned_log.lock().expect("not poisoned").clone();
         let lent_seen = lent_log.lock().expect("not poisoned").clone();
+        let lent: Left = (
+            lent_seen,
+            lent_replies.drain().collect(),
+            owed(&mut lent_finals),
+        );
+        #[cfg(wz_asked_requests)]
+        if let Some(asked) = asked_alone(&wire, &peer) {
+            assert_eq!(asked, lent, "handed as what it asks, it leaves the same");
+        }
         (
             (
                 owned_seen,
                 owned_replies.drain().collect(),
                 owed(&mut owned_finals),
             ),
-            (
-                lent_seen,
-                lent_replies.drain().collect(),
-                owed(&mut lent_finals),
-            ),
+            lent,
         )
     }
 
@@ -1348,7 +1518,7 @@ mod tests {
 
         let ask = {
             let decoded = read_of(&wire);
-            RequestAsk::of(&decoded.view, None)
+            RequestAsk::of(&decoded, None)
         };
         let (mut registry, log) = recording();
         let (mut asked_replies, mut asked_finals) = (
@@ -1358,7 +1528,7 @@ mod tests {
         let dispatched = QueryPeer::default().dispatch_ask(
             &mut registry,
             &mut (),
-            ask,
+            &ask,
             #[cfg(feature = "rx-shared-bytes")]
             None,
             MappingSpaces::from(&peer),

@@ -1,0 +1,25 @@
+title = "a Query is handed to a queryable once the read of its Request has returned"
+design = "docs/size/steps/session2-stack.md"
+section = "9.3"
+status = "branch"
+branch = "s2-a3b-s2q6-1224"
+change = "I05e01d3fc47620cefa1364e9caca4a0e6caacfe4"
+families = ["query", "inbound"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# The step called A3b in the design of the answer. The frames it moves, read of the one-thread form on
+# main cbb475cae40, a query answered in its callback, whose peak is 7,320 B: lend_view 816 to 0, off the
+# chain; what is asked, 256 B, lies in walk_lending_requests, 176 to 432 as nostd reads it.
+# Read at ba48229aba9 with S2Q-6b, against main cbb475cae40, which holds S2Q-3 and S2Q-6: nostd +1040,
+# pdef +1648, api +1648, ship +1616, static RAM 0 in each.
+# By the symbols: in nostd RequestAsk::of lies in lend_view, +800; in the others it is a body of 986 (1029
+# in the ship), with walk_lending_requests +689 (737). What it reads twice is taken back before S2 is whole.
+# The stack is not read yet.
+estimate = [900, 1650]
+deletes = [
+    "the view of a Request under its queryable's callback, in every sink that dispatches one by what it asks: the C libraries' and the slot profile's",
+]
+adds = [
+    "RequestAsk::wire and its second read, where a host with a heap keeps a query as its own",
+]
+after = ["S2Q-6"]

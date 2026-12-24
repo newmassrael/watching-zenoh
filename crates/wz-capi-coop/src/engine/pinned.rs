@@ -174,7 +174,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// handed the next token and not this one. A closed session pins no row, unless `past_close`:
     /// the retractions of a link whose loss ended the session. A row that hears the key alive
     /// through one of `holders` is passed over (`EngineState::key_holders`).
+    // Out of line: the caller that reads a token (`DirectSink::declare_token`) dispatches it before
+    // it is handed, and that chain of calls is not to carry the places of this one.
     #[cfg(feature = "liveliness")]
+    #[inline(never)]
     pub(super) fn hand_peer_token(
         &self,
         news: &TokenNews,

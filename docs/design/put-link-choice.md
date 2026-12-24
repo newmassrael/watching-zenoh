@@ -267,7 +267,7 @@ reading again in `push`. Estimate -35 to -50 Ir a put (the 54 of the call, the c
 lock.
 
 **LC-5b, the threads form with `reader-never-waits`: the conduit a value of the face's send
-place.** Today the conduit keeps a lock of its own (`tx-conduit-lock`) because two takers share
+place.** (Done by LC-7 7c-6, step 3b, which deleted `tx-conduit-lock`.) The conduit kept a lock of its own because two takers shared
 no lock: a publish's leg holds the face's send place, the read's own send (`judge_keepalive` ->
 `flush_open_batch` -> `drain_conduits`) holds the reader's seat and the face's read slot
 (`docs/design/one-lock.md` 4.3.2, the one value the check failed). zenoh-pico has one transmit
@@ -829,16 +829,30 @@ to `PlaceSn`'s. `MulticastTxConduits` stays what a JOIN is encoded from, filled 
 | a group's, no priorities | 12 / 24 (`TxSn`: a mask and two numbers) | 12 / 24 |
 | a group's, priorities | 96 / 192 (eight `TxSn`, a mask each) | 68 / 136 |
 
-**7c-6, one lock a send (design; the audit below is the step's first deliverable).** A put in the
+**7c-3/4 as landed: the body compiled for its one place.** No measured image builds two places: the
+four images and the twin library send to a group through the session's link actions
+(`wz-capi-coop` `engine/group.rs` `GroupTx`'s `actions`), so each instantiates one place,
+`SendPlace<RingLend, 1>` over `LinkWire`; the group's own place (`GroupTxCore`, `OwnBatch`) is
+instantiated by the MCU shells alone (`wz-session-lwip`, `wz-mcu-multicast-e2e`) and by the coop
+engine's tests, as the crates' sources read (d9's symbol list of the measured image is the check). The `dyn` one-body form was built for the pico DLL by its feature set alone
+(`wz_place_one_body`), not by a second place in it. Deleted: `PushIo`, `PlaceIo`, `Io` and their
+impls, `as_body` (both forms), the `wz_place_one_body` cfg and its five
+`cfg_attr(.., inline(never))`; the body takes its place's lender and wire as one plain pair
+(`IoOf { lend, wire }`), so each call it makes of them is the place's own and inlines where it is
+made. Kept: `LinkLend::count` out of line, as each batch the body opens counts and the count
+inlined at each was larger than the call. Left, and named as this replacement's residue: the
+group's place of the MCU shells, a second instantiation of the same body (7c-3's one lender
+moves it onto a ring record, after which `OwnBatch` and `BatchLend`'s wire parameter go).
+ the audit below is the step's first deliverable).** A put in the
 pico DLL takes two locks: its face's send place (`FaceSite::hold_send`, a `RawLock` in place) and
 the conduit the push writes (`TxRoute::push` -> `take_conduit`). The DLL builds
-`wz-session-core` without `tx-conduit-lock` (`cargo tree -e features`), so the conduit is
+`wz-session-core` without `tx-conduit-lock` (`cargo tree -e features`, before 7c-6 step 3b deleted it), so the conduit is
 `R::Mutex<BatchTx>` (`transport_tx.rs` `type HeldConduit<R>`), which the cooperative runtime
 makes `LockKind::Mutex`, on a host `wz_host_sync::in_place::Mutex`: a second `RawLock` with its
 own lock and unlock, two of the eleven locked operations a put pays. The build's own words say why it
 need not be one: without `tx-conduit-lock` "the session makes every send, its read's own among them,
 under one transmit lock, as zenoh-pico does, and the conduit is a value of that lock's"
-(`wz-session-core/Cargo.toml` @ `tx-conduit-lock = []`), as zenoh-pico's one transmit mutex
+(the feature's note in `wz-session-core/Cargo.toml` then), as zenoh-pico's one transmit mutex
 (`vendor/zenoh-pico/src/transport/common/tx.c` @ `ret = _z_transport_tx_mutex_lock(ztc,`). In the
 DLL that one transmit lock is the conduit's `R::Mutex`, and the face's place is a second lock above
 it. The place does not exclude every other holder of the conduit: a send of a program reaches the
@@ -849,20 +863,102 @@ the conduit without the place: the batch window's flushes and the dispatch's dra
 `try_flush_open_batch`), the session's periodic jobs, the link's end. The conduit's lock is what keeps
 those apart from a put on another thread.
 
-The structure: the face's place is the session's one transmit lock, as zenoh-pico's tx mutex is: in a
-build whose every send is made in its call (no `reader-never-waits`, no group, not the tokio
-engine), every write of the read's step that reaches a conduit takes its face's place for that write
-alone (not across a record's callback, whose send takes the place itself and would find it held), and
-the conduit is then a value of the place's (`LockKind::Mutex<T>` of such a session's kind: a cell
-the place's hold makes exclusive, no atomic of its own, a debug build checking the hold). A put then
-takes one lock; the read pays a take of the place on the writes it makes, which zenoh-pico's read
-task pays on its tx mutex for the same writes. The step is landable only on the audit, its first
-deliverable, of every reach of a session's `R::Mutex` values in such a build with the hold it runs
-under: the conduit's 21 takers (`transport_tx.rs` 18, `session_actions.rs` 3), each asked of its
-coop caller (a program's send under the place; the read's step, its jobs, the open and the link's end
-without it), and every other `R::Mutex` of the session's. A reach that cannot take the place for its
-write refuses the step. Deleted: the conduit's `RawLock` lock and unlock a put (2 locked
-operations, the out-of-line `RawLock::lock` d9 measured).
+The structure: the face's place is the face's one transmit lock, as zenoh-pico's tx mutex is: every
+write of the read's step that reaches a conduit takes its face's place for that write alone (not
+across a record's callback, whose send takes the place itself and would find it held), and the
+conduit is then a value of the place's (a cell the place's hold makes exclusive, no atomic of its
+own, a debug build checking the hold). A put then takes one lock; the read pays a take of the place
+on the writes it makes, which zenoh-pico's read task pays on its tx mutex for the same writes.
+
+**The forms it is judged in.** The losing cells were measured (d9: the 8 B rate, ipc-8b, lc7c-run)
+on the package's release recipe, the twin static library, whose recipe names `face-send-places`,
+`reader-never-waits` and `prepared-group-puts`: there the conduit kept a lock of its own
+(`tx-conduit-lock`, named by `reader-never-waits` until 7c-6 step 3b), each face keeps its own send place (`wz_face_places`), and the prepared
+puts have a lock of their own (`Session::prepared_lock`). The completion is judged in that form.
+The pico DLL (`wz-capi-pico-lib`) names none of the three: its form is the send lock's
+(`wz_send_lock`, `wz_one_send_place` in `wz-capi-coop/build.rs`), the conduit has no lock of
+its own (`R::Mutex<BatchTx>`), the prepared puts are read under the send lock and there is no
+`prepared_lock`. The DLL is judged by the cells against zenoh-pico; each step of this replacement
+records beside d9's run of the measured form that the DLL's did not grow.
+
+`reader-never-waits` says the read waits for no link's ROOM, not that it takes no lock: a send in
+this engine waits for room with nothing of the session or of any face held (`room_wait.rs`
+`until_room`: "a wait under a face's place or the session's lock would hold up the read that
+steps the link"), so a face's place is held for one pass's in-call write and no longer, as zenoh-pico's
+tx mutex is. A read that waits for the place waits for one such write, never for room; the
+conduit's own lock is there today only because the read reaches the conduit with nothing held, not
+because a holder of the place waits on it. The read's step already names each write it makes that may
+wait behind a send: `EventSink::sends(waits, step)` (`driver_loop.rs`), which the send-lock form
+answers with the send lock (`direct.rs` `DirectSink::sends`) and the face form leaves at its default,
+which runs the step with nothing taken. The step makes the face form answer it with the face's place,
+waited for where `waits` and tried otherwise, the session's lock let go of first as the send-lock
+form does (the place is taken before the session's lock).
+
+**The audit** (the conduit's takers, `transport_tx.rs` and `session_actions.rs`, by their callers in
+the coop engine; "place" is the face's send place, "send lock" the session's):
+
+| # | taker (what reaches the conduit) | caller in the coop engine | held today, face form | held today, DLL form | after the step, face form |
+|---|---|---|---|---|---|
+| 1 | `TxRoute::push` (`take_conduit`), from `dispatch_network_message_in` | a program's send: a put's leg (`FaceLeg::send` under `FaceSite::hold_send`), an operation's write under its face's place (`wz_plans`), a callback's send (`lend_actions`) | place, then the conduit's lock | send lock, face tried, conduit's lock | place alone |
+| 2 | the same, from the read's own sends: the answer of an Interest, what a face is owed (`Session::write_owed`, `write_told_of`) | the read's step | place (tried, reader-stops-for-room.md 6) | send lock | place alone |
+| 3 | `drain_conduits` from `flush_express`, `flush_open_batch`, `try_flush_open_batch` and the dispatch's own drains | the program's send that ends a window or an express message (1); the batch window's steps (`batch_link`, under the session's walk of the faces) | place, or the session's lock and a try of the place | send lock | place alone; a window's step takes each face's place for its flush |
+| 4 | `drain_conduits` and the KeepAlive (`send_owed_keep_alive`, `transport_timers`) | the read's step, through `EventSink::sends(false, ..)` | nothing; the conduit tried | send lock within the socket's timeout | place tried; one found held stays owed, as `SendWireError::HeldConduit` says today |
+| 5 | `offer_kept` (`offer_kept_under`, `carry_link_intents`, `step_session`, `answer_peer_close`, `pace_link`) | the read's step, through `EventSink::sends(true, ..)` | nothing; the conduit waited for | send lock | place waited for, one in-call write at most |
+| 6 | `offer_kept`, `write_owed_now`, `close_turn`, `end` (`FaceWire`, `faces.rs`) | a holder of the place carrying out what was left to it | place | send lock | place alone |
+| 7 | `keeps_chain_for`, `kept_chain_sent`, `room_is_owed` (`promise_frames`) | a put's passes (`passes_over`), the wait's answers (`engine.rs` `answered`), `try_session` | place (or a try of it) | send lock | place alone |
+| 8 | `start_at` (`reseed_tx_sn`), `abort_lent_batches` and `reset` (`reset_for_reopen`), `move_lent_batches_off` (`vacate_link`) | the open and the placing of a link: the place is taken before the session's lock as a placing takes it (`direct.rs` 8) | the placing's hold | the placing's hold | place alone |
+| 9 | `send_close_with_reason` from `refuse_link` (`drive.rs` admission) | the read's step, outside `EventSink::sends` | nothing | nothing | to be moved under `EventSink::sends(true, ..)`, as `answer_peer_close` is; until it is, the step is refused |
+| 10 | `advertise` (`send_join`), `end_behind`, `send_message` (group) | a group's row, under the group row's place | group's place | send lock | unchanged: a group's place is the group's conduit's one holder |
+| 11 | `next_outbound_frame_sn` (`mint`), `batch_staged_messages` | no caller in the coop engine | - | - | - |
+
+**The order of the locks** is a rule of the hierarchy, not of each caller: the reader's seat, a face's
+read slot, a face's send place, the session's lock, in that order (`HoldRank`, `wz-runtime-coop`
+`sync.rs`): no lock of an earlier rank is waited for under one of a later rank. A debug build on
+`std` keeps each thread's holds by rank (`RankHeld`) and fails at once on a wait for an earlier rank
+made under a later one; the step's take of the place in `DirectSink::sends` is marked at its rank
+as the send-lock form's `send_held` is, after the session's lock is let go of, so a reach left under
+the session's lock fails every debug test that walks it.
+
+The read of the read's own writes, made: the session core's step names every write it may make
+behind a send through `EventSink::sends` (`drive.rs` `step_session` and its KeepAlive and pacing,
+`transport_timers.rs`, `offer_kept_under`, `answer_peer_close`), and `refuse_link` alone writes
+outside it (row 9). The KeepAlives and declarations the engine's own turns send
+(`keep_alive_judge.rs` `OnLease`, `replay.rs` `ControlMsg`, `batch_link`) are `SendTo`s sent through
+each face's place (`engine.rs` `send_through`: the held place, or a try of it), so their
+`driver_loop::Unread` sink is right: their caller holds what their sends are made under. A peer's
+Interest is answered under its face's place, tried, taken before the session's lock
+(`direct.rs` `answer_link_interest`), and its burst's drain (`end_burst`) runs under that hold. A
+reach found later outside `EventSink::sends` and outside a hold of the place is moved under one, or the
+step is folded.
+
+Invariant line at the conduit: "the conduit is written by a holder of its face's place alone", with
+a debug assert of the hold (`FaceSite` already knows its holder). Deleted: the conduit's lock and
+unlock a put (2 locked operations) and `tx-conduit-lock`'s `OwnLock<BatchTx>`; RAM: the conduit's
+`RawLock` (8 B a conduit) goes and nothing is added (the place's hold is the proof). The step's first
+commit moves `refuse_link`'s Close under `EventSink::sends(true, ..)`, with a test that the refusal's
+Close and another thread's put on the same face do not interleave on the wire.
+
+In the DLL form the same step is "the conduit as a value of the send lock": rows 1 to 8 already run
+under it, row 9 is the one reach to move, and the conduit's `R::Mutex` is the redundant pair.
+
+**7c-8, the prepared puts read with no lock.** `prepared_lock` (`engine.rs`, an `in_place::Mutex<()>`,
+8 B) guards the slots of `HeldPuts` (`filter_verdicts/held.rs`): a take keeps a put under the
+session's lock and this one (`keep`, `keep_group`), a bare put reads its slot under this one alone
+and copies its leg and its faces out (`put_prepared`), letting it go before any face's place is
+taken; `forget_all` clears the marks under the session's lock alone. It is not needed while a place
+is held, and zenoh-pico reads a publisher's facts under no lock. The structure: one sequence word for
+the whole table (writes are rare and the session's lock already orders them, so one word suffices and
+a read retried for another slot's write does not happen in the measured scene). Reader: an
+`Acquire` load of the word, odd answers `None`; the slot copied as words with relaxed atomic loads;
+an `Acquire` fence and the word loaded again, a change answers `None`; `None` sends the put by a
+take, as a slot not marked does. Writer (under the session's lock): the odd value stored, a
+`Release` fence, the slot written as words with relaxed atomic stores, the even value stored with
+`Release`. The slot is held as words, its fields put in and read out by name, so no padding byte is
+read as a word (`FaceSlots`' unwritten words are not copied: only `used` of them). The model
+checker's `at_slots` assertion goes with the lock. Test: a deterministic step test whose read lands
+between the writer's odd store and its even store answers `None`, and after it the kept put. RAM: the
+8 B lock goes, the word (4 B) comes: no growth. Deleted: `prepared_lock` and its 2 locked operations a
+put.
 
 **Completion.** 7c is complete when a put's send is one body over one place type as above, every
 body named deleted is gone, RAM does not grow, and a stream of 8 B puts goes at least as fast as the
@@ -894,11 +990,20 @@ at every step beside the Ir:
 |---|---|---|---|---|
 | 1, 2 | `DynCount::retain_live`, `DynCount::release` (wz-own count.rs) | the engine held for the put's length (`EngineHold::hold_at`, engine/hold.rs), so a close on another thread cannot free it under the put | pico's session count, the same two | kept |
 | 3, 4 | `FaceSite::hold_send`, `SiteSend::drop` (wz-runtime-coop faces.rs, `RawLock`) | the face's send place: the one transmit lock of the face | pico's transmit mutex, the same two | kept |
-| 5, 6 | `TxRoute::push` (the conduit's take), `RawLock::unlock` | the conduit's lock, taken under the face's place | none | 7c-4: where every taker of the conduit holds the face's place, the conduit takes no lock of its own; the takers that hold no place (the engine turn's flush, the keep-alive) are read first |
-| 7, 8 | `RawLock::lock`, `RawLock::unlock` | a third lock of the path: its caller to be named by d9 (call edge of the out-of-line `RawLock::lock`) | none | named once the caller is known |
+| 5, 6 | `TxRoute::push` (the conduit's take), `RawLock::unlock` | the conduit's lock, taken under the face's place | none | 7c-6: the conduit a value of the face's place, the read's writes under the place (the audit above) |
+| 7, 8 | `RawLock::lock`, `RawLock::unlock` | `Session::prepared_lock`, around the copy of a kept put's leg (`put_prepared`); in the DLL form the session's send lock (`send_held`) in its place | none for the copy; the DLL's send lock is zenoh-pico's tx mutex | 7c-8: the kept puts read under a sequence word; the DLL's send lock kept |
 | 9 | `TxHalf::try_hold` (stream_link.rs, `fetch_or`) | the link's send half, held to write the record the push filled | none (pico's write is under its transmit mutex) | 7c-5: the half's hold folded into the place's, one hold a send |
 | 10 | `StreamFlow::owes_held` (`xchg`) | what the ring owes its stream, read and cleared at the hand-over | none | 7c-5, with 9 |
 | 11 | `Session::chain_sender` (`lock xadd`, room_wait.rs) | a name for the put's sender, minted for every put so a chain its link cut is gone on with by the same sender | none | a name minted when a chain is cut, not for every put: an 8 B put cuts none |
+
+Completion count of the locked read-modify-writes, the measured form (face places, `reader-never-waits`):
+d9's 9.03 a message, less the conduit's pair (7c-6, 2), `prepared_lock`'s pair (7c-8, 2) and the
+sender's name minted for every put (7c-7, 1), leaves about 4 against the 6 the condition allows:
+`DynCount`'s pair and the face's place's pair, which zenoh-pico pays as its session count and its tx
+mutex. The table's rows add to 11 against the 9.03 d9 counted, so which of rows 9 and 10 a message
+still pays is read from d9's count of each locked instruction at every step. In the DLL form the third pair is the
+session's send lock, zenoh-pico's tx mutex, and stays; the DLL is judged by the cells against
+zenoh-pico, each step recording that it did not grow.
 
 The IPC each step wins is measured with its Ir: d9 reads stores, locked operations and cycles a
 message on the publishing thread beside callgrind's Ir.
