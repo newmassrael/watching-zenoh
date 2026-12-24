@@ -1726,7 +1726,7 @@ impl PlaceState {
             let given_up = self.send_batch(io, may_wait, false);
             #[cfg(wz_bands_share_ring)]
             if ride.in_window {
-                io.filled(lane.priority);
+                io.wire.filled(lane.priority);
             }
             // The message goes no further than the batch its link failed, whose loss is its answer:
             // written all the same, it would be answered as failed and reach the peer
