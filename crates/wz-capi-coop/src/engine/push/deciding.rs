@@ -188,13 +188,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // by: one reading of the entity's facts, which nothing judges twice. One that
                 // states levels of its own is plain where the entity's is, and rides by those.
                 PutBy::Bare(_, own) => {
-                    match way.and_then(|way| {
-                        own.get()
-                            .map_or(Some(way), wz_session_core::qos::QosLevels::plain_params)
-                    }) {
-                        Some(params) => params,
-                        None => return PutGoes::Unsent(Answer::NotPlain),
+                    let Some(mut rides) = way else {
+                        return PutGoes::Unsent(Answer::NotPlain);
+                    };
+                    if let Some(levels) = own.get() {
+                        let Some(own) = levels.plain_params() else {
+                            return PutGoes::Unsent(Answer::NotPlain);
+                        };
+                        rides = own;
                     }
+                    rides
                 }
             };
             if !params.destination.allows_remote() {

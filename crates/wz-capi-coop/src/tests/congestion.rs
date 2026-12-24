@@ -2595,7 +2595,7 @@ mod stalled_link {
     /// the deadline that closes the session, though its door read levels that drop. One that states
     /// levels of its own waits by those, whatever it was kept with. Turned red by a kept put judged
     /// by what its door read (`Session::put_prepared`), or one of its own levels by what the plan
-    /// keeps (`Session::kept_rides`).
+    /// keeps (`Session::kept_drops`).
     #[cfg(wz_face_places)]
     #[test]
     fn a_kept_put_waits_for_room_as_the_put_kept_says() {

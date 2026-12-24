@@ -73,18 +73,6 @@ pub(in crate::engine) enum PutBy<'a> {
     ),
 }
 
-/// How a bare put sent as a take kept it rides (`Session::kept_rides`).
-#[cfg(wz_prepared_puts)]
-struct KeptRides {
-    send: wz_session_core::session_actions::SendAs,
-    /// The QoS byte of a put that states levels of its own, `None` in it for levels that state
-    /// none on the wire; `None` for a put that rides as it was kept, whose byte its head carries.
-    own: Option<Option<QosLevel>>,
-    /// What it does on a link with no room for it, read beside `send`'s reliability.
-    #[cfg(any(wz_face_places, test, feature = "filter-room"))]
-    congestion: wz_session_core::qos::CongestionControl,
-}
-
 impl PutBy<'_> {
     /// How the put rides, which decides whether it may be dropped on a link with no room
     /// (`Session::drops`): its reliability and its congestion control, judged before anything is
@@ -1342,7 +1330,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// with the entity's filter's row (`filter-room`, [`Session::change_write_filter`]), and in
     /// this crate's tests, which change them in each of its forms. A put of any other build is
     /// judged once, as a kept put of every build is where each face has a place of its own
-    /// ([`Self::kept_rides`]).
+    /// ([`Self::kept_drops`]).
     #[cfg(all(any(test, feature = "filter-room"), not(wz_one_link)))]
     #[inline(always)]
     fn rides_anew(&self, put: &PutOn<'_>, droppable: bool) -> bool {
@@ -1357,34 +1345,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// How `put`, a bare put sent as `kept` keeps it, rides: what the link sends it as, the QoS
-    /// byte it states and whether it may be dropped on a link with no room for it
-    /// ([`Self::drops`]). By what it was kept with, which is what is sent, so a change of its
-    /// entity's settings since is of the put after it; a put that states levels of its own by
-    /// those, on the plan its entity's levels made.
-    // By value, and the kept put lent to nothing out of line: a put with no levels of its own
-    // reads its plan in registers.
+    /// The way `put`, a bare put sent as a take kept it, rides by where it states levels of its own,
+    /// on the plan its entity's levels made; `None` in it for one that rides as it was kept, so a
+    /// change of its entity's settings since is of the put after it. `None` for a put that is not
+    /// bare, or whose own levels are not a plain put's.
     #[cfg(wz_prepared_puts)]
     #[inline(always)]
-    fn kept_rides(put: &PutOn<'_>, kept: &Kept) -> Option<KeptRides> {
+    fn own_way(put: &PutOn<'_>) -> Option<Option<PlainPutParams>> {
         let PutBy::Bare(_, own) = put.by else {
             return None;
         };
-        let Some(own) = own.get() else {
-            return Some(KeptRides {
-                send: kept.send(),
-                own: None,
-                #[cfg(any(wz_face_places, test, feature = "filter-room"))]
-                congestion: kept.rides().1,
-            });
+        match own.get() {
+            Some(levels) => levels.plain_params().map(Some),
+            None => Some(None),
+        }
+    }
+
+    /// Whether a put sent as `kept` keeps it, riding by its `own` way where it states one
+    /// (`Self::own_way`), may be dropped on a link with no room for it (`Self::drops`): judged by
+    /// what is sent.
+    #[cfg(all(wz_prepared_puts, any(wz_face_places, test, feature = "filter-room")))]
+    #[inline(always)]
+    fn kept_drops(&self, kept: &Kept, own: Option<PlainPutParams>) -> bool {
+        let (reliable, congestion) = match own {
+            Some(way) => PutBy::plain_rides(&way),
+            None => kept.rides(),
         };
-        let params = own.plain_params()?;
-        Some(KeptRides {
-            send: params.send(),
-            own: Some(params.qos),
-            #[cfg(any(wz_face_places, test, feature = "filter-room"))]
-            congestion: PutBy::plain_rides(&params).1,
-        })
+        self.drops(reliable, congestion)
     }
 
     /// Count `put`, which its write filter held back, and answer it so. Nothing else says that a
@@ -2363,9 +2350,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Lend `send` the leg each face `put` goes to is sent, as `kept` keeps it: the head its take
-    /// kept, on the key that head names, and riding as `rides` says (`Self::kept_rides`), on the
-    /// payload the put brings. `None`, with nothing sent, for a put of the groups, which keeps no
-    /// head.
+    /// kept, on the key that head names, and riding by its `own` way where the put states one
+    /// (`Self::own_way`), on the payload the put brings. `None`, with nothing sent, for a put of
+    /// the groups, which keeps no head.
     ///
     /// # Safety
     /// As for `Kept::named`: the filter stands across its entity's put.
@@ -2374,7 +2361,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     unsafe fn lend_kept<R>(
         put: &PutOn<'_>,
         kept: Kept,
-        rides: &KeptRides,
+        own: Option<PlainPutParams>,
         send: impl FnOnce(Leg<'_, '_>) -> R,
     ) -> Option<R> {
         // A put whose payload lies in a buffer is decided by its own options, never kept.
@@ -2382,15 +2369,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         debug_assert!(put.shm.is_none(), "a kept put is one of bytes");
         // SAFETY: the caller's contract.
         let named = unsafe { kept.named() }?;
-        let head = match rides.own {
-            None => kept.head()?,
-            Some(qos) => kept.head()?.riding(qos)?,
+        let head = kept.head()?;
+        let (head, rides) = match own {
+            None => (head, kept.send()),
+            Some(way) => (head.riding(way.qos)?, way.send()),
         };
         Some(KeptPut::lend(
             named,
             head,
             wz_session_core::byte_run::RunRef::of(put.payload),
-            rides.send,
+            rides,
             |put| send(Leg::Kept(put)),
         ))
     }
@@ -2435,12 +2423,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let kept = self.prepared.read(filter)?;
         let reached = *kept.reached();
-        let rides = Self::kept_rides(put, &kept)?;
-        let droppable = self.drops(rides.send.reliable, rides.congestion);
+        let own = Self::own_way(put)?;
+        let droppable = self.kept_drops(&kept, own);
         // SAFETY: the filter stands across its entity's put, as a take's read of its key relies on
         // (`Self::row_key`): its owner, the one that lets it go, cannot while the put runs.
         let sent = unsafe {
-            Self::lend_kept(put, kept, &rides, |leg| {
+            Self::lend_kept(put, kept, own, |leg| {
                 self.send_prepared(leg, &reached, droppable)
             })
         }?;
@@ -2526,14 +2514,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reached = *kept.reached();
         // Kept since the lock was waited for or tried, by a put of other levels: a take sends this
         // one, by the levels it reads.
-        let rides = Self::kept_rides(put, &kept)?;
+        let own = Self::own_way(put)?;
         #[cfg(any(test, feature = "filter-room"))]
-        if self.drops(rides.send.reliable, rides.congestion) != droppable {
+        if self.kept_drops(&kept, own) != droppable {
             return None;
         }
         // SAFETY: the filter stands across its entity's put (`Self::row_key`).
         let sent = unsafe {
-            Self::lend_kept(put, kept, &rides, |leg| {
+            Self::lend_kept(put, kept, own, |leg| {
                 self.put_by_passes(leg, &reached, &wait, send)
             })
         }?;
@@ -2573,9 +2561,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         let kept = self.prepared.read(filter)?;
         let (mapping_id, qos) = kept.of_groups()?;
-        let rides = Self::kept_rides(put, &kept)?;
-        let qos = rides.own.unwrap_or(qos);
-        let send = rides.send;
+        let own = Self::own_way(put)?;
+        let (qos, send) = match own {
+            Some(way) => (way.qos, way.send()),
+            None => (qos, kept.send()),
+        };
         // SAFETY: as in `Self::put_prepared`: the filter stands across its entity's put.
         let keyexpr = unsafe { kept.text() };
         #[cfg(test)]
@@ -2604,7 +2594,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_face_places)]
         let sent = {
-            let droppable = self.drops(rides.send.reliable, rides.congestion);
+            let droppable = self.kept_drops(&kept, own);
             self.put_on_group_rows(group_put, droppable, None).answer()
         };
         #[cfg(wz_send_lock)]
@@ -4606,17 +4596,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             {
                 return;
             }
+            // The row's head states its entity's QoS, so it is judged by the entity's metadata.
             let entitys;
-            let (meta, send) = match Self::entity_way(put) {
-                Some(way) => {
-                    entitys = PushMetadata {
-                        qos: way.qos,
-                        ..PushMetadata::default()
-                    };
-                    (&entitys, way.send())
-                }
-                None => (&record.body.meta, record.body.send),
-            };
+            let mut meta = &record.body.meta;
+            let mut send = record.body.send;
+            if let Some(way) = Self::entity_way(put) {
+                entitys = PushMetadata {
+                    qos: way.qos,
+                    ..PushMetadata::default()
+                };
+                meta = &entitys;
+                send = way.send();
+            }
             let parts = wz_session_core::session_actions::PushParts {
                 kind: record.body.kind,
                 value: wz_session_core::byte_run::RunRef::of(record.body.payload),

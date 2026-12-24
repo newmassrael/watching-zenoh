@@ -1957,13 +1957,11 @@ impl z_publisher_put_options_t {
     /// move in taken.
     fn carry(&self) -> bool {
         #[cfg(feature = "unstable-api")]
-        let sourced = !self.source_info.is_null();
+        let sourced = self.source_info as usize;
         #[cfg(not(feature = "unstable-api"))]
-        let sourced = false;
-        !self.encoding.is_null()
-            || !self.timestamp.is_null()
-            || !self.attachment.is_null()
-            || sourced
+        let sourced = 0;
+        // One word tested where every put of a publisher passes: null is the address nought.
+        (self.encoding as usize | self.timestamp as usize | self.attachment as usize | sourced) != 0
     }
 }
 

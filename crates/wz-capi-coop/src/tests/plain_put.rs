@@ -892,7 +892,7 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
 /// from it with nothing taken where one is kept, on the wire with its own QoS and on its own
 /// channel, the plan left as it was, so the bare put after it rides by the publisher's. The first
 /// put of a way plans it for the publisher too, whatever levels that put states. Turned red by a
-/// put that rides by its plan's levels (`Session::kept_rides`), or a plan kept by the levels of the
+/// put that rides by its plan's levels (`Session::own_way`), or a plan kept by the levels of the
 /// put that made it (`Session::entity_way`).
 #[test]
 fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
