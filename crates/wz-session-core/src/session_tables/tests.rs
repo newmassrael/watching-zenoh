@@ -11382,7 +11382,7 @@ fn a_pin_out_of_room_leaves_the_walk_at_the_row_it_had_no_room_for() {
 /// zenoh-pico's delivery calls the subscriptions it listed under its lock once (lines 230 to 259 of
 /// `vendor/zenoh-pico/src/session/subscription.c` @ `static z_result_t _z_subscription_get_infos(_z_session_t *zn, _z_subscriber_kind_t kind,`, and `_z_trigger_subscriptions_impl` below it). Turned red by a later pin that reaches a
 /// row past the walk's fence (`row.id > fence` in `SessionTables::pin`), or a fence set at a
-/// later pin than the first stop (`PinReach::fence_at`).
+/// later pin than the first stop (`PinPlace::stop_at`).
 #[test]
 fn a_walk_past_its_room_reaches_the_rows_its_first_pin_saw() {
     let mut tables = latched_tables();
@@ -11434,7 +11434,7 @@ fn a_walk_past_its_room_reaches_the_rows_its_first_pin_saw() {
 /// A walk over more rows than the room of a pin holds reaches each once and in the table's order,
 /// one room after another, whatever the count of rows: the room of every delivery is a chunk
 /// (`PIN_CHUNK`), not the most rows of a kind. Turned red by a pin that loses or repeats a row
-/// where a room ends (`PinReach::resume_at`), or a room sized by the rows again.
+/// where a room ends (`PinPlace::stop_at`), or a room sized by the rows again.
 #[test]
 fn a_walk_over_more_rows_than_its_room_reaches_each_once_in_order() {
     const { assert!(PINNED_ROWS <= PIN_CHUNK, "a pin's room is a chunk") };
@@ -11598,7 +11598,7 @@ fn a_pin_of_the_rows_told_out_of_room_leaves_the_walk_at_the_row_it_had_no_room_
 /// A pin over the rows told that stops at a full room fences the walk at the rows told, so the pin
 /// of the tables that goes on from it passes a row declared since, as a pin of the tables that
 /// stops does. Turned red by a pin over the rows told that leaves its walk unfenced
-/// (`fence_at` in `PinnedFanOut::pin_published`).
+/// (`PinPlace::stop_at` in `PinnedFanOut::pin_published`).
 #[test]
 fn a_pin_of_the_rows_told_out_of_room_fences_the_walk_at_the_rows_told() {
     let board = Board::<LatchedRow>::new();
