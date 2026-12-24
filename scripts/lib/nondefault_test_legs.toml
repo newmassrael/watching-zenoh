@@ -2976,6 +2976,13 @@
 "wz-capi-coop:tests::listen_locators:::7142bed0" = "wz-capi-coop|hook|tests::listen_locators::|"
 "wz-capi-coop:tests::listen_locators:::7142bed0 host-locators" = ""
 
+# A port or an endpoint to dial whose host the network names (`listen-host-names`), over the
+# simulated world's resolver: bound at the first address that takes it, asked for again under the
+# open's retry, and behind the open (`listen-in-background`) (`tests::listen_names::`).
+"wz-capi-coop:tests::listen_names:::7b827df2" = "wz-capi-coop|hook|tests::listen_names::|"
+"wz-capi-coop:tests::listen_names:::7b827df2 listen-host-names" = ""
+"wz-capi-coop:tests::listen_names:::7b827df2 listen-in-background" = ""
+
 # A session's own delivery on a build of one thread and no key-matching listener (`-default`,
 # `local-subscriber`, `std`): the tests of the session's own subscribers, and the whole crate's
 # tests compiled in that form, whose imports no default feature then keeps in use.
@@ -7133,10 +7140,12 @@
 "wz-runtime-coop:dtls_link:::1b1236a8 udp-listen" = ""
 
 # Either stack and both at once (`link-settings`: the program's transport beside the system's
-# sockets), each link opened over the stack its endpoint states (`either_links::`).
+# sockets), each link opened over the stack its endpoint states, which resolves the host of a port
+# it listens on too (`listen-host-names`) (`either_links::`).
 "wz-runtime-coop:either_links:::f463bb56" = "wz-runtime-coop|hook|either_links::|"
 "wz-runtime-coop:either_links:::f463bb56 alloc" = ""
 "wz-runtime-coop:either_links:::f463bb56 link-settings" = ""
+"wz-runtime-coop:either_links:::f463bb56 listen-host-names" = ""
 "wz-runtime-coop:either_links:::f463bb56 session-unicast" = ""
 
 # The same build, where a dial over one of two stacks is planned by the chosen stack's network:
