@@ -208,11 +208,28 @@ The ring stays for datagrams. A build without the capability is unchanged.
 
 ## 7. Targets
 
-| cell | now (M) | target (E) |
+Receive, Ir a message, at 377c806f10f. What this step takes is the two copies of section 1 and the
+part of `AppStreamSocket::try_read` around them: 142 a message and the bytes are M there, on an older
+main, and 216 in all is E. The targets are by this step alone.
+
+| build | payload | now (M) | target (E) |
+|---|---:|---:|---:|
+| threads | 8 B | 3,465 | 3,250 |
+| threads | 64 B | 3,487 | 3,270 |
+| threads | 1,024 B | 3,747 | 3,290 |
+| threads | 1,024 B less 64 B | 260 | at most 20 |
+| one thread | 8 B | 4,851 | 4,635 |
+| one thread | 64 B | 4,873 | 4,655 |
+| one thread | 1,024 B | 5,089 | 4,675 |
+
+The comparison build, whose figures are kept with its runs, wins one of the three with threads, 1,024 B,
+which this step is to turn. It wins all three with one thread, and this step alone turns none of those
+(E): what is left there is the wait's (T) and the front's (F).
+
+Two more, read on an older main and not again since:
+
+| cell | then (M) | target (E) |
 |---|---:|---:|
-| receive 1,024 B, Ir | 3,946 | at most 3,600, with the wait's step (T) |
-| receive 1,024 B less 64 B, Ir | 258 | at most 20 |
-| receive 8 B, Ir, by this step alone | 3,666 | 3,450 |
 | undeclare against a publisher, session 2, Ir | 3,955 | 3,480, with T |
 | warm, session 2, last level | 615 | 582 by this step alone |
 
@@ -222,6 +239,40 @@ The ring stays for datagrams. A build without the capability is unchanged.
 | the DLL with the capability | to be measured; the replacement is judged with its deletions | 0 |
 | an MCU image, capability off | 0 | 0 |
 | an MCU image, capability on | to be measured | today's: the queue is the places |
+
+### How the finished step is measured
+
+Both figures are of one commit, with the capability alone between the builds, over the two profiles of
+the package as they are, one with threads and one of one thread. Each bounds a link's queue at 65,537 B.
+
+**Ir, x64.** Two sessions in one process and one link between them. The program drives the session
+itself (`ZEXT_DRIVE_APPLICATION`, `zext_session_step`), so the library has no thread. One message a
+receive of the stack. Counted, of the session that receives alone, is what runs from each entry into the
+library until it is left: the call that hands the bytes in, the steps after it and the delivery. The
+stack's own receive, its clock and the body of the program's callback are left out, so the write into a
+lent place is the stack's, as the write into its own buffer is.
+
+| arm | capability | the stack calls | read for |
+|---|---|---|---|
+| A | off | `zext_transport_received` | what stands |
+| B1 | on | `zext_transport_received` | a stack that does not move pays no more than A |
+| B2 | on | `lend` once outside the count, one `commit` a message | the step: B2 less A |
+
+**B1 is held on a datagram link as on a stream.** A stack that receives for several links on one socket
+learns whose a datagram is once it has received it, so it can ask for no place ahead and calls
+`zext_transport_received` for good. A stream's B1 loses a copy and says nothing of it. So the table
+keeps the two apart: a stream's bytes leave for `Link::push_placed` at the test of the kind that
+`received_meta` makes in every build, and a datagram is taken, stored, read and its mark lowered by the
+bodies of a build without the capability. Left on a datagram's way are one test where a wait finds its
+link empty, and the tests of `in_place` in `StreamFlow::receive`, a flag of that body which the
+compiler may fold or not: the arm says how much they are.
+
+**Flash, x64 and x86.** The library of each profile built with the capability and without it
+(`scripts/lib/ship_image.py build --profile-file` builds the x64 one): the difference of the sums of
+their sections.
+
+A stream whose link ends before its receive does, where the stack gives the place back, is run beside
+the arms and counted in none.
 
 ## 8. Order
 
