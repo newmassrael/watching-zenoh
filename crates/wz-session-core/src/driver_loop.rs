@@ -2293,32 +2293,35 @@ impl AskPlace {
     fn leave<'a, 'f>(
         &mut self,
         read: &'a crate::network_message::RequestRead<'f>,
-        mut record: InPlaceRecord<'a, 'f>,
+        record: InPlaceRecord<'a, 'f>,
         kept: bool,
         leaves: bool,
     ) -> bool {
         #[cfg(not(feature = "session-unicast"))]
         let _ = kept;
-        let ask = crate::query::RequestAsk::of(read, record.effective_qos());
-        let under_read = !leaves || (cfg!(wz_request_publication) && !ask.carries_query());
-        #[cfg(feature = "multicast-declarations")]
-        let under_read = under_read || record.literal_key().is_some();
-        if !under_read {
-            record.record = RecordView::Left;
-        }
-        let left = LeftAsk {
-            ask,
-            record,
-            #[cfg(feature = "session-unicast")]
-            kept,
-        };
         // SAFETY: the lifetimes alone are changed. What is handed under its read is handed before
         // this lend of it ends; what is not lends no view, and is handed before the datagram it
         // borrows is written again or let go of, by the walk that left it or by the face's read
         // (`Self::under_walk`, `Self::after_take`).
-        self.left = Some(unsafe {
-            core::mem::transmute::<LeftAsk<'_, '_>, LeftAsk<'static, 'static>>(left)
+        let place = unsafe {
+            core::mem::transmute::<
+                &mut Option<LeftAsk<'static, 'static>>,
+                &mut Option<LeftAsk<'a, 'f>>,
+            >(&mut self.left)
+        };
+        let left = place.insert(LeftAsk {
+            ask: crate::query::RequestAsk::envelope(read, record.effective_qos()),
+            record,
+            #[cfg(feature = "session-unicast")]
+            kept,
         });
+        left.ask.read_query(read);
+        let under_read = !leaves || (cfg!(wz_request_publication) && !left.ask.carries_query());
+        #[cfg(feature = "multicast-declarations")]
+        let under_read = under_read || left.record.literal_key().is_some();
+        if !under_read {
+            left.record.record = RecordView::Left;
+        }
         under_read
     }
 
@@ -3369,16 +3372,6 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     }
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
     let reaches = walk.reaches();
-    // A Query waits for its link's take to return only off a datagram the link keeps where it lies,
-    // which the walks that may stop read, and in no frame lent as shareable storage, which is the
-    // lend's.
-    #[cfg(wz_asked_requests)]
-    let waits = {
-        let waits = walk.may_stop && on_event.ask_place().is_some_and(|place| place.waits);
-        #[cfg(feature = "rx-shared-bytes")]
-        let waits = waits && walk.place.frame.is_none();
-        waits
-    };
     let mut records = LentRecords::<F, KnowsNone> {
         on_event: &mut *on_event,
         place: &walk.place,
@@ -3413,14 +3406,24 @@ pub(crate) fn lend_request<F: EventSink + ?Sized>(
     // Handed here, before the walk goes on, or once the link's take has returned, before its next:
     // no record of the frame is read between a Query and its hand, so the aliases and the
     // declarations it is dispatched against are those it was sent under. One left is handed
-    // whatever its read came to, for the place holds nothing past this lend but what waits.
+    // whatever its read came to, for the place holds nothing past this lend but what waits: a Query
+    // of a datagram the link keeps where it lies, which the walks that may stop read, in no frame
+    // lent as shareable storage, which is the lend's.
     #[cfg(wz_asked_requests)]
-    if !waits && left_ask(on_event) {
-        on_event.hand_asked();
-        // As after a record (`LentRecords::take_record`).
-        #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
-        if reaches {
-            on_event.hold();
+    {
+        let stays = walk.may_stop;
+        #[cfg(feature = "rx-shared-bytes")]
+        let stays = stays && walk.place.frame.is_none();
+        if on_event
+            .ask_place()
+            .is_some_and(|place| place.holds() && !(stays && place.waits))
+        {
+            on_event.hand_asked();
+            // As after a record (`LentRecords::take_record`).
+            #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
+            if reaches {
+                on_event.hold();
+            }
         }
     }
     walk.payload = read?;

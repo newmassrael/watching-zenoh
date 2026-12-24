@@ -294,6 +294,17 @@ impl<'f> RequestAsk<'f> {
         read: &RequestRead<'f>,
         effective_qos: Option<crate::sample::QosLevel>,
     ) -> Self {
+        let mut ask = Self::envelope(read, effective_qos);
+        ask.read_query(read);
+        ask
+    }
+
+    /// What the envelope of `read` asks ([`Self::of`]), its body's Query not read yet
+    /// ([`Self::read_query`]).
+    pub(crate) fn envelope(
+        read: &RequestRead<'f>,
+        effective_qos: Option<crate::sample::QosLevel>,
+    ) -> Self {
         let request = &read.view;
         let (target, carried) = read_envelope_extensions(request);
         #[cfg(not(feature = "request-query"))]
@@ -307,11 +318,20 @@ impl<'f> RequestAsk<'f> {
             #[cfg(feature = "request-query")]
             target,
             #[cfg(feature = "request-query")]
-            query: match &request.body {
-                RequestViewVariant::CodecZenohQuery(query) => Some(AskedQuery::of(query, request)),
-                _ => None,
-            },
+            query: None,
         }
+    }
+
+    /// Read what the Query of `read` asks beside its envelope, where its body is one: written where
+    /// the envelope lies, so a reader that keeps the ask somewhere holds no second one of it.
+    #[inline(always)]
+    pub(crate) fn read_query(&mut self, read: &RequestRead<'f>) {
+        #[cfg(feature = "request-query")]
+        if let RequestViewVariant::CodecZenohQuery(query) = &read.view.body {
+            self.query = Some(AskedQuery::of(query, &read.view));
+        }
+        #[cfg(not(feature = "request-query"))]
+        let _ = read;
     }
 }
 
