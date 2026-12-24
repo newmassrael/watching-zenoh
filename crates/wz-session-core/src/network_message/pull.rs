@@ -441,25 +441,7 @@ impl<'f> LentView<'f> for super::RequestRead<'f> {
         feature = "session-unicast"
     ))]
     fn name(&mut self, key: &'f str) -> bool {
-        use sce_forge_runtime::codec::{Maybe, Text};
-        use wz_codecs::wireexpr::WireexprViewVariant;
-        let Ok(text) = Text::try_from(key) else {
-            return false;
-        };
-        let len = Maybe::some(key.len() as u64);
-        match &mut self.view.keyexpr.body {
-            WireexprViewVariant::WireexprLocal(arm) => {
-                arm.id = 0;
-                arm.suffix = Maybe::some(text);
-                arm.suffix_len = len;
-            }
-            WireexprViewVariant::WireexprNonlocal(arm) => {
-                arm.id = 0;
-                arm.suffix = Maybe::some(text);
-                arm.suffix_len = len;
-            }
-        }
-        true
+        self.set_key(0, Some(key))
     }
 
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]

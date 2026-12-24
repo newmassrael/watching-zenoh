@@ -330,6 +330,10 @@ impl<S: EventSink + ?Sized> EventSink for Around<'_, S> {
         self.0.record(record);
     }
 
+    fn takes_asks(&self) -> bool {
+        self.0.takes_asks()
+    }
+
     fn fragment(&mut self, fragment: crate::driver_loop::InPlaceFragment<'_>) {
         self.0.fragment(fragment);
     }

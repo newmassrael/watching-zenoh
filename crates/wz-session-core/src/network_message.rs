@@ -1941,6 +1941,49 @@ pub struct RequestRead<'f> {
     pub(crate) wire: &'f [u8],
 }
 
+#[cfg(all(
+    feature = "codec-request",
+    any(
+        wz_asked_requests,
+        all(
+            feature = "codec-frame",
+            feature = "rx-request",
+            feature = "session-unicast"
+        )
+    )
+))]
+impl<'f> RequestRead<'f> {
+    /// Name the Request by `id` and `suffix`, of the space it was sent naming. Whether it was: a
+    /// suffix the codec holds no text of is not.
+    #[inline(always)]
+    pub(crate) fn set_key(&mut self, id: crate::wire_id::ExprId, suffix: Option<&'f str>) -> bool {
+        use sce_forge_runtime::codec::{Maybe, Text};
+        use wz_codecs::wireexpr::WireexprViewVariant;
+        let (text, len) = match suffix {
+            Some(suffix) => {
+                let Ok(text) = Text::try_from(suffix) else {
+                    return false;
+                };
+                (Maybe::some(text), Maybe::some(suffix.len() as u64))
+            }
+            None => (Maybe::none(), Maybe::none()),
+        };
+        match &mut self.view.keyexpr.body {
+            WireexprViewVariant::WireexprLocal(arm) => {
+                arm.id = id;
+                arm.suffix = text;
+                arm.suffix_len = len;
+            }
+            WireexprViewVariant::WireexprNonlocal(arm) => {
+                arm.id = id;
+                arm.suffix = text;
+                arm.suffix_len = len;
+            }
+        }
+        true
+    }
+}
+
 /// The last attachment entry (of the body's own identity) and the last source-info entry of the
 /// chain of the Put or the Del a Response's Reply carries, found by walks of the chain; none for
 /// any other body. The entries other than a Put's shared-memory marker are walked, as the read
@@ -4481,7 +4524,8 @@ impl<'k> RecordClass<'k> {
         }
     }
 
-    /// The class of a record the walk lent, `None` for one it hands owned.
+    /// The class of a record the walk lent, `None` for one it hands owned and for a Query handed as
+    /// what it asks.
     pub(crate) fn of_lent(one: &WalkedRecord<'_, 'k>) -> Option<Self> {
         match one {
             WalkedRecord::Never(never, _) => match *never {},
@@ -4501,6 +4545,9 @@ impl<'k> RecordClass<'k> {
             WalkedRecord::Lent(crate::driver_loop::RecordView::Request(request)) => {
                 Some(lent_request_class(&request.view))
             }
+            // No walk lends one: the Request it is of was counted as the walk read it.
+            #[cfg(wz_asked_requests)]
+            WalkedRecord::Lent(crate::driver_loop::RecordView::Asked(_)) => None,
             // No walk lends one; the Request it is the publication of is counted as its kind.
             #[cfg(wz_request_publication)]
             WalkedRecord::Lent(crate::driver_loop::RecordView::Publication(request)) => {
