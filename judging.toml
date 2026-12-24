@@ -1,0 +1,24 @@
+value = "a3c5f5a8c1ca67b6b5eee3aa30508582ef45504b"
+at = 1798124499
+
+[[prefixes]]
+items = [3857]
+verdict = "fail"
+said = "form:wz-capi-coop.707011bb: [gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "form:wz-capi-coop.707011bb"
+state = "fail"
+exit = 1
+tail = ["15471 | face,", "| ^^^^ not found in this scope", "For more information about this error, try `rustc --explain E0425`.", "error: could not compile `wz-capi-coop` (lib) due to 1 previous error", "warning: build failed, waiting for other jobs to finish...", "error: could not compile `wz-capi-coop` (lib test) due to 1 previous error"]
+
+[[prefixes]]
+items = [3857, 3848]
+verdict = "fail"
+said = "form:wz-capi-coop.707011bb: [gate N] reason before it was recorded."
+
+[[prefixes.units]]
+name = "form:wz-capi-coop.707011bb"
+state = "fail"
+exit = 1
+tail = ["15471 | face,", "| ^^^^ not found in this scope", "For more information about this error, try `rustc --explain E0425`.", "error: could not compile `wz-capi-coop` (lib) due to 1 previous error", "warning: build failed, waiting for other jobs to finish...", "error: could not compile `wz-capi-coop` (lib test) due to 1 previous error"]
