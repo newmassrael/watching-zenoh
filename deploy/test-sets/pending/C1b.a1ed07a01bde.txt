@@ -1,0 +1,6 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1b wz-runtime-core alloc :: wz-runtime-core|doc|crates/wz-runtime-core/src/error.rs - error::RuntimeError::panic_payload (line 167)" = ""
