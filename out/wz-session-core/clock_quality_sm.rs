@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: b27be414deb5e319b2d1f1f8e4a3f9d8f834fd0f8063e7b7be9068176b95b838
+// source-hash: 418c20186027ccf90f00bd32fa3de9918e4961475dab97335f69ed4d369e2930
 // source: clock_quality.scxml
 
 
@@ -1293,6 +1293,8 @@ compile_error!("feature `link-settings` requires `codec-open-body`, which this b
 compile_error!("feature `link-times` requires `link-settings`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "listener-sets", not(feature = "alloc")))]
 compile_error!("feature `listener-sets` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "liveliness-by-key", not(feature = "liveliness-subscriber")))]
+compile_error!("feature `liveliness-by-key` requires `liveliness-subscriber`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
 compile_error!("feature `liveliness-get` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "rx-control")))]
@@ -1427,6 +1429,8 @@ compile_error!("feature `session-slot` requires `session-fixed-storage`, which t
 compile_error!("feature `session-slot` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-slot", not(feature = "tx-lend-only")))]
 compile_error!("feature `session-slot` requires `tx-lend-only`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "session-unicast", not(feature = "codec-keep-alive")))]
+compile_error!("feature `session-unicast` requires `codec-keep-alive`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast", not(feature = "link-dial-walk")))]
 compile_error!("feature `session-unicast` requires `link-dial-walk`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "session-unicast-accept", not(feature = "rx-control")))]
@@ -1475,6 +1479,8 @@ compile_error!("feature `transport-compression` requires `alloc`, which this bui
 compile_error!("feature `transport-fragmentation` requires `codec-fragment`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-fragmentation", not(feature = "reassembly")))]
 compile_error!("feature `transport-fragmentation` requires `reassembly`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-keepalive", not(feature = "codec-keep-alive")))]
+compile_error!("feature `transport-keepalive` requires `codec-keep-alive`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-link-serial", not(feature = "alloc")))]
 compile_error!("feature `transport-link-serial` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-lowlatency", not(feature = "alloc")))]

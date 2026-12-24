@@ -9021,6 +9021,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         self.filter_moves
     }
 
+    /// Whether no write filter stands, read off the table's count: a row let go of that still
+    /// holds its slot counts as one that stands.
+    pub fn keeps_no_write_filter(&self) -> bool {
+        self.write_filters_table()
+            .is_none_or(|filters| filters.is_empty())
+    }
+
     /// Every write filter, in the table's order, each step one call: none where the tables keep
     /// no write filter.
     pub fn kept_write_filter_rows(
@@ -9774,7 +9781,12 @@ enum FanReach {
     Samples { remote: bool, facts: KeyFacts },
     /// A peer token, `historical` when it answers a CURRENT interest, which reaches only the rows
     /// that asked for history.
-    Tokens { historical: bool },
+    Tokens {
+        historical: bool,
+        /// The other holders of the token's key ([`PinnedFanOut::beside`]).
+        #[cfg(feature = "liveliness-by-key")]
+        beside: crate::link_restriction::KeyHolders,
+    },
 }
 
 impl FanReach {
@@ -9796,7 +9808,15 @@ impl FanReach {
                         HeardFrom::remote_through(remote, face),
                     )
             }
-            Self::Tokens { historical } => {
+            Self::Tokens {
+                historical,
+                #[cfg(feature = "liveliness-by-key")]
+                beside,
+            } => {
+                #[cfg(feature = "liveliness-by-key")]
+                if beside.reach(row.links) {
+                    return false;
+                }
                 handed(row, KindRecord::Token)
                     && row.links.admits(face)
                     && (!historical || row.stated.history)
@@ -9947,7 +9967,11 @@ impl<'k> PinnedFanOut<'k> {
         Self {
             key,
             planned: None,
-            reach: FanReach::Tokens { historical },
+            reach: FanReach::Tokens {
+                historical,
+                #[cfg(feature = "liveliness-by-key")]
+                beside: crate::link_restriction::KeyHolders::default(),
+            },
             class: None,
             ungated: false,
             reaches_none: false,
@@ -9964,6 +9988,16 @@ impl<'k> PinnedFanOut<'k> {
             planned,
             ..Self::new(key, class)
         }
+    }
+
+    /// This walk, of a token whose key `holders` hold beside it: a row one of them reaches hears
+    /// the key alive before the token comes and after it goes, and is told neither.
+    #[cfg(feature = "liveliness-by-key")]
+    pub fn beside(mut self, holders: crate::link_restriction::KeyHolders) -> Self {
+        if let FanReach::Tokens { beside, .. } = &mut self.reach {
+            *beside = holders;
+        }
+        self
     }
 
     /// This walk, of a message or a token that came over the face of `face`: a row whose links

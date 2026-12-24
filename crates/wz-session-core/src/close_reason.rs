@@ -132,6 +132,11 @@ impl CloseReason {
 /// features do not say how this one was built.
 pub const LEASE_EXPIRY_CLOSES: bool = cfg!(feature = "lease-expiry-close");
 
+/// Whether every Close a session of this build writes names its link alone (`close-scope-link`,
+/// zenoh's behaviour), or the Close of an established session's only link names the session, as
+/// zenoh-pico's does. For a caller outside the crate, as [`LEASE_EXPIRY_CLOSES`] is.
+pub const CLOSES_NAME_THE_LINK: bool = cfg!(feature = "close-scope-link");
+
 #[cfg(test)]
 mod tests {
     use super::CloseReason;

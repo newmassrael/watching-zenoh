@@ -147,6 +147,8 @@ pub trait FaceNumbers: Default {
     fn set(&mut self, psid: u64, zid: Zid) -> bool;
     /// The zid `psid` stands for.
     fn get(&self, psid: u64) -> Option<Zid>;
+    /// Whether any number stands for a zid.
+    fn any(&self) -> bool;
 }
 
 /// A node the table holds: its identity and role, the sequence numbers that last set it and its
@@ -424,6 +426,10 @@ impl<const N: usize> FaceNumbers for FixedNumbers<N> {
         }
     }
 
+    fn any(&self) -> bool {
+        self.len != 0
+    }
+
     fn get(&self, psid: u64) -> Option<Zid> {
         let known = self.psids.get(..self.len)?;
         let at = known.iter().position(|&held| held == psid)?;
@@ -638,6 +644,10 @@ impl FaceNumbers for GrownNumbers {
             None => self.known.push((psid, zid)),
         }
         true
+    }
+
+    fn any(&self) -> bool {
+        !self.known.is_empty()
     }
 
     fn get(&self, psid: u64) -> Option<Zid> {
@@ -1572,6 +1582,14 @@ impl<S: GossipStore> GossipTable<S> {
         if let LinkstateOamIn::List(list) = read_linkstate_oam(oam) {
             self.received(face, &list, owed);
         }
+    }
+
+    /// Whether the far end of `face` told this node a list since the face came up: the first one a
+    /// node sends on a link numbers itself.
+    pub fn told_by(&self, face: u64) -> bool {
+        self.face_at(face)
+            .and_then(|at| self.face_row(at))
+            .is_some_and(|row| row.numbers.any())
     }
 
     /// `list` arrived on `face`: what it tells is taken in, what that changed is passed on, and
@@ -2646,6 +2664,7 @@ mod tests {
         let mut bytes = Vec::new();
         table.face_up(5, hub_seen(&hub), &mut Owed::growing(&mut bytes));
         bytes.clear();
+        assert!(!table.told_by(5), "the face came up and told nothing yet");
         let mut oam =
             wz_session_core::linkstate_oam::linkstate_oam_owned_of(&list).expect("an OAM");
         let wire = oam.encode_to_vec();
@@ -2657,6 +2676,8 @@ mod tests {
             "the list is taken in and node 2 named to dial"
         );
         assert_eq!(table.node_count(), 3, "CONTROL: this node, the hub and 2");
+        assert!(table.told_by(5), "the hub told its list");
+        assert!(!table.told_by(6), "a face the table does not hold");
 
         oam.id += 1;
         let wire = oam.encode_to_vec();
@@ -2669,6 +2690,7 @@ mod tests {
         fresh.inbound(5, &other, &mut Owed::growing(&mut bytes));
         assert!(bytes.is_empty(), "an OAM of another id is not gossip's");
         assert_eq!(fresh.node_count(), 2, "this node and the hub alone");
+        assert!(!fresh.told_by(5), "nor a list the hub told");
     }
 
     /// Owed bytes that grow hold every record however long, after the records they already held,

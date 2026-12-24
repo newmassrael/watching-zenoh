@@ -247,16 +247,14 @@ impl SessionTls {
             .map_or(&self.session, |own| &own.tls)
     }
 
-    /// The same material, whose dials refuse roots that hold no certificate where `refuse` says
-    /// so ([`CapiTlsConfig::refuse_empty_roots`]): the session's policy, stated over the session's
+    /// State whether the dials of this material refuse roots that hold no certificate
+    /// ([`CapiTlsConfig::refuse_empty_roots`]): the session's policy, stated over the session's
     /// material and each endpoint's alike.
-    #[must_use]
-    pub fn refusing_empty_roots(mut self, refuse: bool) -> Self {
+    pub fn refuse_empty_roots(&mut self, refuse: bool) {
         self.session.refuse_empty_roots = refuse;
         for own in &mut self.endpoints {
             own.tls.refuse_empty_roots = refuse;
         }
-        self
     }
 }
 
@@ -378,10 +376,10 @@ mod tests {
 
     /// The session's refusal of roots that hold no certificate is stated over its own material
     /// and each endpoint's alike, and nothing else of them moves. Turned red by an endpoint's
-    /// material left out (`SessionTls::refusing_empty_roots`).
+    /// material left out (`SessionTls::refuse_empty_roots`).
     #[test]
     fn a_refusal_of_empty_roots_is_stated_over_every_link_of_the_session() {
-        let tls = SessionTls {
+        let mut tls = SessionTls {
             session: CapiTlsConfig::default(),
             endpoints: alloc::vec![EndpointTls {
                 endpoint: String::from("tls/127.0.0.1:7447"),
@@ -402,15 +400,13 @@ mod tests {
             ]
         };
         assert_eq!(refused(&tls), [false, false], "CONTROL");
-        let refusing = tls.refusing_empty_roots(true);
-        assert_eq!(refused(&refusing), [true, true]);
+        tls.refuse_empty_roots(true);
+        assert_eq!(refused(&tls), [true, true]);
         assert_eq!(
-            refusing.endpoints[0].tls.root_ca_pem.as_deref(),
+            tls.endpoints[0].tls.root_ca_pem.as_deref(),
             Some(&b"own"[..])
         );
-        assert_eq!(
-            refused(&refusing.refusing_empty_roots(false)),
-            [false, false]
-        );
+        tls.refuse_empty_roots(false);
+        assert_eq!(refused(&tls), [false, false]);
     }
 }

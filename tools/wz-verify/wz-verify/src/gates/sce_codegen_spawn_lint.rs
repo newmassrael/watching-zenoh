@@ -695,7 +695,10 @@ fn selftest() -> Report {
     }
     expect(
         &mut report,
-        is_door(concat!("crates/wz-codegen-build/tests/provenance.", "rs")),
+        is_door(concat!(
+            "crates/wz-codegen-build/tests/system/files/provenance.",
+            "rs"
+        )),
         "the door crate's tests".to_string(),
     );
     expect(

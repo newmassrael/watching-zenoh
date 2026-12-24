@@ -2013,7 +2013,7 @@ fn plan_links(engine: &IpEngine) -> usize {
 }
 
 /// The first bare put with no plan plans its publisher's way asking the links how they name its
-/// key only where a link may name a key its own way (`shared-key-ids`): there each link up is
+/// key only where a link may name a key its own way (`key-wire-forms`): there each link up is
 /// asked once; without them every link names every key as the session does, and none is asked.
 /// CONTROL: the put after it is written from the plan either way. Turned red by a plan that walks
 /// the links in a build whose links all name a key the session's way, or by one that asks none
@@ -2032,7 +2032,7 @@ fn a_plan_asks_the_links_only_where_they_name_keys_their_own_way() {
         }
         assert_eq!(
             plan_links(&engine) - asked,
-            usize::from(cfg!(feature = "shared-key-ids")),
+            usize::from(cfg!(feature = "key-wire-forms")),
             "the one link is asked only where it may name the key its own way"
         );
         assert_eq!(

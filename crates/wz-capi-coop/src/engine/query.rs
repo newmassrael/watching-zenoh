@@ -156,8 +156,8 @@ struct ReplyTo<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> StagesReplies
     for ReplyTo<'_, L, C, Abi>
 {
-    fn stage_reply(&mut self, parts: ReplyParts<'_>) -> Result<(), ReplyError> {
-        self.engine.send_reply(self.answer, &parts)
+    fn stage_reply(&mut self, parts: &ReplyParts<'_>) -> Result<(), ReplyError> {
+        self.engine.send_reply(self.answer, parts)
     }
 }
 

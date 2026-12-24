@@ -526,7 +526,8 @@ pub struct OpenExchange {
     /// The request's payload bytes, for a `value` term at close, and OWNED for
     /// the reason `zid` above is: the exchange outlives the message that
     /// carried them. `None` is `Content::Unavailable` -- the payload cannot be
-    /// told, or was not kept because no term of the selector reads it
+    /// told (its row had let go of it when the exchange was opened included), or
+    /// was not kept because no term of the selector reads it
     /// ([`Filter::reads_value`]), in which case nothing asks.
     value: Option<alloc::vec::Vec<u8>>,
     /// The request's dissection, for a path term at close, and OWNED for the
@@ -962,7 +963,7 @@ impl ExchangeTable {
                     receiver_zid: ctx.zid(direction.peer()).map(<[u8]>::to_vec),
                     kind,
                     payload_bytes,
-                    value: match crate::agg::payload_content(message) {
+                    value: match crate::agg::payload_content(frame, message) {
                         crate::filter::Content::Whole(bytes) if filter.reads_value() => {
                             Some(bytes.to_vec())
                         }

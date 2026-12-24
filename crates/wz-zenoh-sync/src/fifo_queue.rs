@@ -85,15 +85,23 @@ impl<T> FifoQueue<T> {
     }
 }
 
+// Every test runs on one thread: a call that waits is polled, or turned by a seed's order.
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{cell::RefCell, pin::pin, sync::Arc, task::Poll};
+
+    use wz_host_test_support::{
+        seeds::each_seed,
+        turns::{polled, turn_to_ends, Woken},
+    };
 
     use super::FifoQueue;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_full_queue_holds_the_push_until_a_pull_makes_room_and_keeps_the_order() {
-        let queue = Arc::new(FifoQueue::new(2));
+    /// Turned red by a push that drops a value or overfills the queue, by a pull that does not wake
+    /// the push that waits for its room, or by a queue out of order.
+    #[test]
+    fn a_full_queue_holds_the_push_until_a_pull_makes_room_and_keeps_the_order() {
+        let queue = FifoQueue::new(2);
         assert_eq!(queue.try_push(1), None);
         assert_eq!(queue.try_push(2), None);
         assert_eq!(
@@ -101,15 +109,57 @@ mod tests {
             Some(3),
             "a full queue gives the value back"
         );
-        let pusher = queue.clone();
-        let held = tokio::spawn(async move { pusher.push(3).await });
-        assert_eq!(queue.pull().await, 1);
-        tokio::time::timeout(Duration::from_secs(10), held)
-            .await
-            .expect("the push went through once there was room")
-            .expect("the push ran");
-        assert_eq!(queue.pull().await, 2);
-        assert_eq!(queue.pull().await, 3);
+        let woken = Arc::<Woken>::default();
+        let pull = || polled(pin!(queue.pull()), &Arc::default());
+        let mut held = pin!(queue.push(3));
+        assert!(polled(held.as_mut(), &woken).is_pending());
+        assert_eq!(pull(), Poll::Ready(1));
+        assert_eq!(woken.times(), 1);
+        assert!(polled(held, &woken).is_ready());
+        assert_eq!(pull(), Poll::Ready(2));
+        assert_eq!(pull(), Poll::Ready(3));
         assert_eq!(queue.try_pull(), None);
+    }
+
+    /// How many values each pusher pushes, and each puller pulls.
+    const EACH: usize = 16;
+
+    async fn pushes(queue: &FifoQueue<(usize, usize)>, pusher: usize) {
+        for nth in 0..EACH {
+            queue.push((pusher, nth)).await;
+        }
+    }
+
+    async fn pulls(queue: &FifoQueue<(usize, usize)>, pulled: &RefCell<Vec<(usize, usize)>>) {
+        for _ in 0..EACH {
+            let value = queue.pull().await;
+            pulled.borrow_mut().push(value);
+        }
+    }
+
+    /// Two pushers and two pullers all end, in whatever order they run, and every value is pulled
+    /// once, those of one pusher in their order. Turned red by a push or a pull that notifies
+    /// nobody.
+    #[test]
+    fn what_two_pushers_push_two_pullers_pull_once_and_in_order() {
+        each_seed(|seed| {
+            let queue = FifoQueue::new(2);
+            let pulled = RefCell::new(Vec::new());
+            turn_to_ends(
+                seed,
+                vec![
+                    Box::pin(pushes(&queue, 0)),
+                    Box::pin(pushes(&queue, 1)),
+                    Box::pin(pulls(&queue, &pulled)),
+                    Box::pin(pulls(&queue, &pulled)),
+                ],
+            );
+            let pulled = pulled.into_inner();
+            for pusher in 0..2 {
+                let of_it = pulled.iter().filter(|(by, _)| *by == pusher);
+                let nths: Vec<usize> = of_it.map(|(_, nth)| *nth).collect();
+                assert_eq!(nths, (0..EACH).collect::<Vec<_>>(), "pusher {pusher}");
+            }
+        });
     }
 }
