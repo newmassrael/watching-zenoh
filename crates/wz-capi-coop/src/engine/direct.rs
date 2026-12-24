@@ -2720,8 +2720,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if super::replay::ANSWER_ONCE_ALLOWED {
             self.answer_put_off();
         }
+        // A walk that left a Query ends at it, so what ended the run of Pushes before it is a
+        // record of their frame.
         #[cfg(all(test, feature = "std", feature = "queryable"))]
-        self.end_push_run(false);
+        {
+            let left = self.asked.as_ref().is_some_and(|place| place.holds());
+            self.end_push_run(left);
+        }
         #[cfg(wz_push_runs)]
         {
             self.run.end();

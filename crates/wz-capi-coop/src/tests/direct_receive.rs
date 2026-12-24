@@ -1306,6 +1306,42 @@ fn a_callback_that_closes_its_session_reads_its_key_until_it_returns() {
     });
 }
 
+/// A queryable's callback that closes its session reads its query until it returns: the key lies in
+/// the datagram its Request came in, which its link keeps past the receive that lent it, and the
+/// close lets no link go under a callback of its read. The CONTROL is the read's end, which holds
+/// none. Turned red by a close that lets the link go, its buffer with it, once the receive has
+/// returned and before the callback has.
+#[test]
+#[cfg(feature = "queryable")]
+fn a_queryables_callback_that_closes_its_session_reads_its_query_until_it_returns() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let read: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
+        let declares_before = router.seen(|s| s.declares);
+        let keys = read.clone();
+        super::queryable::declare(&engine, "demo/shut/**", move |engine, query, _| {
+            SessionDrive::close(&**engine);
+            keys.lock()
+                .unwrap()
+                .push((query.keyexpr.to_string(), engine.links_held()));
+        });
+        sim.reads_until(&engine, "the router to see the queryable", || {
+            router.seen(|s| s.declares) > declares_before
+        });
+        router.send(Command::Query(5, "demo/shut/a"));
+        sim.reads_until(&engine, "the query", || !read.lock().unwrap().is_empty());
+        let _ = SessionDrive::read(&*engine, false);
+        assert_eq!(
+            *read.lock().unwrap(),
+            [("demo/shut/a".to_string(), 1)],
+            "the key read after the close, and the links held then"
+        );
+        assert_eq!(engine.links_held(), 0, "CONTROL: let go by the read");
+    });
+}
+
 /// A read from a callback that the session's own put runs reads nothing and takes nothing of the
 /// session: a record it read would be handed to a callback inside another. The CONTROL is the
 /// put, which reaches the subscriber. Turned red by a read that steps the link from inside a
