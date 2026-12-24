@@ -8,6 +8,15 @@ families = ["declare"]
 cases = ["*"]
 owner = "one-owner"
 # This step alone does not win the entities' stack: 4,536 B against 3,224 in the single-threaded
-# package form at 10b58cbeeeb. Estimated 1,200 less. Measured: not yet.
+# package form at 10b58cbeeeb. Estimated 1,200 less. Measured at ceccfb2afee against 3d42cc1a496, in
+# that form: entities 4,536 -> 4,072 and close 3,320 -> 2,776 in the session that listens, whose deepest
+# chain is now what it hears. At b41e2d8ff96 against cbb475cae40, multi-threaded: the dialling session's
+# stack 8,056 -> 7,976; decl/sub 13,984 -> 13,797, decl/qbl 13,997 -> 13,909, undecl/sub 11,961 -> 11,720,
+# undecl/qbl 11,723 -> 11,581, all the declarations 41,614 -> 41,190 instructions. Single-threaded at that
+# tip: being measured. The listening session's decl/pub is 54 more, 13,913: the decision's own frame
+# (63) and the walk's (40), which a session that told no entity saves nothing against.
 # No body goes: the values move from the frames above a send into frames that return before it.
-deletes = ["the decision's values, the owed walk, a retraction's key and a due close held under every send"]
+deletes = [
+    "the decision's values, the owed walk, a retraction's key and a due close held under every send",
+    "the walk of every entity told at each write of what a face is owed, made where none was withdrawn",
+]

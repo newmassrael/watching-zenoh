@@ -229,7 +229,7 @@ single-threaded package form **M** (10b58cbeeeb), where the compared library's w
 | frame | B **M** | what the send stood on | where it goes |
 |---|---:|---|---|
 | `Session::declare_row` | 928 | the values the declaration was decided in | `decided_apart`, a frame that has returned before a face is told |
-| `write_face` | 736 | the walk of what the face is owed, inlined | `ToldRows::next_owed`, out of line, returned before the change is sent |
+| `write_face` | 736 | the walk of what the face is owed, inlined | `first_retraction` and `next_untold`, out of line, returned before the change is sent |
 | `send_change` | 464 | the buffer of a retraction's named key, about 264 | `write_retraction`, which alone writes it |
 | `AppTransport::send_once` | 240 | what an answer leaves due, the close's words among it | `perform`, entered on a failure alone |
 
@@ -237,8 +237,17 @@ The frames of the push under it (`push_within`, `TxRoute::push`, `dispatch_netwo
 640 B together) are LC-9's. Where a declaration is told as it is decided (`wz_told_at_once`) the
 telling stands inside the decision and nothing of the first row moves.
 
-The estimate is 1,200 B less, to about 3,300: this step alone does not bring the chain under the
-compared library's peak. The rest is LC-9's and `tell_owed`'s own frame, 432 B **M**.
+The estimate was 1,200 B less, to about 3,300: this step alone does not bring the chain under the
+compared library's peak. Measured, the entities' peak of the session that listens is 4,072 **M**
+(4,536), and the chain under it is no longer the telling but what the session hears, which is not
+this step's. The rest of the telling is LC-9's and `tell_owing`'s own frame, 432 B **M**.
+
+Frames of their own cost calls, and the first form of the step made a declaration dearer by 190
+instructions **M**. They were paid for with what the telling worked out twice. Every write of what a
+face is owed walked all the entities told, looking for one a change had withdrawn; a withdrawal is now
+marked where it is made, and the walk is made while the mark stands. A write that finds nothing more
+asked for a walk to learn so; it reads the marks first. A face found to owe was asked again before it
+was told. The register's row has what each cell reads.
 
 ## 5. Completion
 
