@@ -1727,9 +1727,12 @@ fn a_filter_is_changed_under_one_hold_of_the_session() {
         );
         // Lifted, the filter holds no write back, so a bare put goes as its row's way says.
         assert!(engine.lift_write_filter(filter), "lifted");
-        let bare = wz_capi_port::FilteredWrite::Bare(crate::tests::facts_of(
-            wz_session_core::publish_options::QosLevels::of_plain(&params),
-        ));
+        let bare = wz_capi_port::FilteredWrite::Bare(
+            crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+                &params,
+            )),
+            None,
+        );
         assert!(
             matches!(engine.put_as_door(filter, b"v", bare), FilteredPut::Sent(_)),
             "CONTROL: the plain way the row keeps"

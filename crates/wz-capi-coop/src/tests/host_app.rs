@@ -550,7 +550,7 @@ mod puts_beside_a_group {
         let facts = crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
             &params,
         ));
-        let bare = || FilteredWrite::Bare(facts);
+        let bare = || FilteredWrite::Bare(facts, None);
         assert_eq!(
             publisher.put_plain_filtered(filter, b"control", &params),
             FilteredPut::Sent(Ok(0)),

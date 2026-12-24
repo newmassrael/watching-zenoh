@@ -85,9 +85,12 @@ fn a_datagram_links_loss_is_what_its_receivers_socket_dropped() {
             engine.put_as_door(
                 filter,
                 b"v",
-                FilteredWrite::Bare(crate::tests::facts_of(
-                    wz_session_core::publish_options::QosLevels::of_plain(&params)
-                ))
+                FilteredWrite::Bare(
+                    crate::tests::facts_of(wz_session_core::publish_options::QosLevels::of_plain(
+                        &params
+                    )),
+                    None
+                )
             ),
             FilteredPut::Sent(Ok(0)),
             "a put is answered sent"

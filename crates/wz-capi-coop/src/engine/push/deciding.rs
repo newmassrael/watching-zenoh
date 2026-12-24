@@ -127,7 +127,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // whether it plans its way.
         let (facts, head, planned, plans) = 'found: {
             let plans = match (put.by, row) {
-                (PutBy::Bare(_), Some(row))
+                (PutBy::Bare(..), Some(row))
                     if row.plane() == Plane::Subscribers
                         && key.matching.is_none()
                         && link_sets::states_no_set(row.links())
@@ -142,8 +142,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     #[cfg(not(wz_prepared_puts))]
                     if groups_left {
                         if let Some(planned) = row.planned_put(key.keyexpr) {
+                            let own = match put.by {
+                                PutBy::Bare(_, Some(own)) => own.plain_params(),
+                                _ => None,
+                            };
                             break 'found (
-                                PutFacts::Plain(planned.params()),
+                                PutFacts::Plain(own.unwrap_or(planned.params())),
                                 Some(planned.head()),
                                 Some(planned),
                                 false,
@@ -179,11 +183,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 PutBy::Plain(params) => params,
                 // The way is read off the levels the row's facts word keeps, which the put rides
-                // by: one reading of the entity's facts, which nothing judges twice.
-                PutBy::Bare(_) => match way {
-                    Some(way) => way,
-                    None => return PutGoes::Unsent(Answer::NotPlain),
-                },
+                // by: one reading of the entity's facts, which nothing judges twice. One that
+                // states levels of its own is plain where the entity's is, and rides by those.
+                PutBy::Bare(_, own) => {
+                    match way.and_then(|way| {
+                        own.map_or(Some(way), wz_session_core::qos::QosLevels::plain_params)
+                    }) {
+                        Some(params) => params,
+                        None => return PutGoes::Unsent(Answer::NotPlain),
+                    }
+                }
             };
             if !params.destination.allows_remote() {
                 return PutGoes::Unsent(Answer::Through(key.keyexpr));

@@ -744,7 +744,7 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
         let wire = WireKey::aliased(crate::tests::held_mapping(&hold), None).at_row(hold.row());
         engine.keep_write_filter_plain(filter, Some((levels, wire.declared())));
         let put = || {
-            let bare = FilteredWrite::Bare(crate::tests::facts_of(levels));
+            let bare = FilteredWrite::Bare(crate::tests::facts_of(levels), None);
             engine.put_as_door(filter, b"v", bare)
         };
         assert!(engine
@@ -814,7 +814,11 @@ fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {
                 session
                     .change_write_filter(filter, |_| {
                         let putting = scope.spawn(|| {
-                            session.publish_filtered(filter, b"v", FilteredWrite::Bare(&facts))
+                            session.publish_filtered(
+                                filter,
+                                b"v",
+                                FilteredWrite::Bare(&facts, None),
+                            )
                         });
                         while session.takes.rides.load(Ordering::SeqCst) < judged {
                             std::thread::yield_now();
@@ -860,20 +864,94 @@ fn a_put_judged_by_other_levels_than_its_plans_is_left_to_a_take() {
             engine.keep_write_filter_plain(filter, Some((levels_under(kept), wire.declared())));
             let put = |congestion| {
                 let facts = crate::tests::facts_of(levels_under(congestion));
-                engine.publish_kept(filter, b"v", facts)
+                engine.publish_kept(filter, b"v", facts, None)
             };
             assert_eq!(put(kept), None, "no plan is kept yet");
             assert_eq!(
                 engine.publish_filtered(
                     filter,
                     b"v",
-                    wz_capi_port::FilteredWrite::Bare(crate::tests::facts_of(levels_under(kept)))
+                    wz_capi_port::FilteredWrite::Bare(
+                        crate::tests::facts_of(levels_under(kept)),
+                        None
+                    )
                 ),
                 FilteredPut::Sent(Ok(0)),
             );
             assert!(engine.prepared_stands(filter), "the put before is kept");
             assert_eq!(put(other), None, "kept by {kept:?}, judged by {other:?}");
             assert_eq!(put(kept), Some(Ok(0)), "CONTROL: kept by {kept:?}");
+        }
+    });
+}
+
+/// A put that states levels of its own rides by them on the plan its publisher's levels made: sent
+/// from it with nothing taken where one is kept, on the wire with its own QoS and on its own
+/// channel, the plan left as it was, so the bare put after it rides by the publisher's. The first
+/// put of a way plans it for the publisher too, whatever levels that put states. Turned red by a
+/// put that rides by its plan's levels (`Session::kept_rides`), or a plan kept by the levels of the
+/// put that made it (`Session::entity_way`).
+#[test]
+fn a_put_of_its_own_levels_is_sent_from_its_publishers_plan() {
+    use wz_capi_port::FilteredWrite;
+    use wz_session_core::publish_options::QosLevels;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::sample::QosLevel;
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::Held);
+        let engine = sim.open_ip(sim.config());
+        let of_way = levels_under(wz_session_core::qos::CongestionControl::Block);
+        let params = of_way.plain_params().expect("a plain way");
+        let own = QosLevels {
+            priority: Priority::from_wire(2),
+            is_express: true,
+            reliability: Reliability::BestEffort,
+            ..of_way
+        };
+        let own_qos = own.plain_params().expect("plain").qos.expect("a QoS byte");
+        let way_qos = params.qos.unwrap_or(QosLevel::DEFAULT);
+        assert_ne!(own_qos, way_qos, "the premise");
+        let facts = crate::tests::facts_of(of_way);
+        // The first put of the way states levels of its own, or none.
+        for (key, first) in [("demo/x", Some(own)), ("demo/y", None)] {
+            let (_hold, filter) = way_sent_by(&sim, &engine, &router, key, params);
+            let sent = router.seen(|s| s.push_qos.len());
+            #[cfg(wz_prepared_puts)]
+            let (taken, ready) = (takes(&engine), prepared(&engine));
+            for states in [first, None, Some(own), None] {
+                assert_eq!(
+                    engine.put_as_door(filter, b"v", FilteredWrite::Bare(facts, states)),
+                    FilteredPut::Sent(Ok(0)),
+                    "{key}: {states:?}"
+                );
+            }
+            #[cfg(wz_prepared_puts)]
+            assert_eq!(
+                (takes(&engine) - taken, prepared(&engine) - ready),
+                (1, 3),
+                "{key}: the first alone takes the session"
+            );
+            sim.reads_until(&engine, "the router to receive the puts", || {
+                router.seen(|s| s.samples.len()) == sent + 4
+            });
+            let first_qos = first.map_or(way_qos, |_| own_qos);
+            assert_eq!(
+                router.seen(|s| s.push_qos[sent..].to_vec()),
+                [first_qos, way_qos, own_qos, way_qos],
+                "{key}"
+            );
+            let first_rides = first.map_or(Reliability::Reliable, |_| Reliability::BestEffort);
+            assert_eq!(
+                router.seen(|s| s.reliabilities[sent..].to_vec()),
+                [
+                    first_rides,
+                    Reliability::Reliable,
+                    Reliability::BestEffort,
+                    Reliability::Reliable
+                ],
+                "{key}"
+            );
         }
     });
 }
@@ -1184,7 +1262,7 @@ fn a_plan_is_read_at_the_puts_door_alone() {
         let router = sim.stand_in(CatchAll::None);
         let engine = sim.open_ip(sim.config());
         let (_hold, filter) = way_on(&sim, &engine, &router, "demo/x");
-        let kept = || engine.publish_kept(filter, b"v", super::bare_facts());
+        let kept = || engine.publish_kept(filter, b"v", super::bare_facts(), None);
         let taken_bare = || engine.publish_filtered(filter, b"v", super::bare());
         let moved =
             |taken: usize, ready: usize| (takes(&engine) - taken, prepared(&engine) - ready);
@@ -2228,9 +2306,16 @@ fn a_bare_put_rides_as_its_way_says_named_or_planned() {
         assert!(!params.reliable, "the premise: a best-effort way");
         let (_hold, filter) = way_sent_by(&sim, &engine, &router, "demo/x", params);
 
+        // The facts a publisher's door hands are its row's own.
+        let levels = wz_session_core::publish_options::QosLevels::of_plain(&params);
+        let facts = crate::tests::facts_of(levels);
+        let bare = wz_capi_port::FilteredWrite::Bare(facts, None);
         let before = plans(&engine);
         for _ in 0..2 {
-            assert_eq!(engine.put_bare(filter, b"v"), FilteredPut::Sent(Ok(0)));
+            assert_eq!(
+                engine.put_as_door(filter, b"v", bare),
+                FilteredPut::Sent(Ok(0))
+            );
         }
         assert_eq!(
             plans(&engine) - before,
@@ -2737,7 +2822,11 @@ mod searches {
             let bare_put = || {
                 let facts = crate::tests::facts_of(levels);
                 assert_eq!(
-                    engine.put_as_door(filter, b"v", wz_capi_port::FilteredWrite::Bare(facts)),
+                    engine.put_as_door(
+                        filter,
+                        b"v",
+                        wz_capi_port::FilteredWrite::Bare(facts, None)
+                    ),
                     FilteredPut::Sent(Ok(0))
                 );
             };

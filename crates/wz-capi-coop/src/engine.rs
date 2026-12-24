@@ -26558,8 +26558,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         filter: FilterId,
         payload: &[u8],
         facts: &wz_session_core::session_tables::FilterFacts,
+        own: Option<wz_session_core::qos::QosLevels>,
     ) -> Option<Result<usize, wz_capi_port::FanoutError>> {
-        Session::publish_kept(self, filter, payload, facts)
+        Session::publish_kept(self, filter, payload, facts, own)
     }
 
     #[cfg(feature = "push")]

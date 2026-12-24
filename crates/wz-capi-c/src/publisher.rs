@@ -577,7 +577,7 @@ impl PublisherState {
         use wz_capi_port::{FilteredPut, FilteredWrite};
         match self
             .engine
-            .publish_filtered(self.filter, payload, FilteredWrite::Bare(facts))
+            .publish_filtered(self.filter, payload, FilteredWrite::Bare(facts, None))
         {
             FilteredPut::Sent(sent) => Some(sent),
             // A lifted filter holds nothing back: one that answers so went with its session.

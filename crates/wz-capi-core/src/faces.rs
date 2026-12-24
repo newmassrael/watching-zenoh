@@ -10780,6 +10780,15 @@ mod matching_aggregate_tests {
         assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
         shared.keep_write_filter_plain(filter, Some((params, mapping)));
         assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
+        // The row's way rides by the entity's levels: a write of its own is sent with options.
+        let facts = wz_session_core::session_tables::FilterFacts::zero();
+        let bare = |own| {
+            let write = wz_capi_port::FilteredWrite::Bare(&facts, own);
+            wz_capi_port::SessionApi::publish_filtered(&shared, filter, b"x", write)
+        };
+        let own = wz_session_core::qos::QosLevels::of_options(&options);
+        assert_eq!(bare(Some(own)), FilteredPut::NotPlain);
+        assert_eq!(bare(None), FilteredPut::Suppressed, "CONTROL");
         shared.undeclare_write_filter(filter);
         assert_eq!(shared.put_kept_plain(filter, b"x"), FilteredPut::Suppressed);
     }
