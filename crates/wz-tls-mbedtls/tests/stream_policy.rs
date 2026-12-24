@@ -2,11 +2,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The channel as the stream link's dial and listener, under both policies, against rustls 0.23
-//! on the other side of the socket (step T2 of L6 in `docs/capi-pico-on-coop-engine.md`).
+//! on the other side of the connection (step T2 of L6 in `docs/capi-pico-on-coop-engine.md`).
 //!
-//! The library keeps one arena with no lock, so two ends of the channel cannot run on two
-//! threads of one process: each role is proved against a rustls peer, which runs on a thread of
-//! its own, and the two ends of the channel meeting on one thread is the engine's test (T3).
+//! The connections are in memory and both ends run on the test's thread (`common/memory.rs`):
+//! each role is proved against a rustls peer, and the two ends of the channel meeting is the
+//! engine's test (T3).
 //!
 //! What is held here: a chain dial verifies the server and offers no credential zid, with the
 //! name checked only when asked, against the host name the endpoint writes or else the address
@@ -17,46 +17,38 @@
 #![cfg(feature = "vendored")]
 
 mod common;
+#[path = "common/memory.rs"]
+mod memory;
 
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use rcgen::ExtendedKeyUsagePurpose;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 
-use common::{
-    hello_reader, library, now_unix, rustls_client, serve, server_config, Authority, End,
-};
-use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
+use common::{client_config, library, peer_details, server_config, Authority, End, NOW_UNIX};
+use memory::{at, Dial, Network};
+use wz_runtime_coop::stream_link::{made_within, DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::ClockSource;
-use wz_runtime_posix::stream::PosixTcpDial;
 use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::{Identity, Trust};
 use wz_tls_mbedtls::stream::{AcceptBudget, ChainTrust, ClockedAccept, HandshakeBudget, TlsDial};
 
-const LOOPBACK: Ipv4Addr = Ipv4Addr::LOCALHOST;
-
-/// `port` on the IPv4 loopback.
-fn at(port: u16) -> SocketAddr {
-    SocketAddr::from((LOOPBACK, port))
-}
-
-fn clock_ms() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
+/// A clock that stands still: no handshake runs out of time on it.
+fn standing_ms() -> u64 {
+    0
 }
 
 const ACCEPT: AcceptBudget = AcceptBudget {
-    clock: clock_ms,
+    clock: standing_ms,
     timeout_ms: 5_000,
 };
+
+/// The bound a dial begun for its endpoint is waited for within: as long as `budget`'s.
+const DIAL_MS: u64 = 5_000;
 
 fn budget() -> HandshakeBudget {
     HandshakeBudget {
@@ -71,18 +63,19 @@ fn identity(end: &End) -> &'static Identity {
 
 fn roots(authority: &Authority) -> &'static Trust {
     Box::leak(Box::new(
-        Trust::roots(&authority.root_pem(), Some(now_unix())).expect("the roots"),
+        Trust::roots(&authority.root_pem(), Some(NOW_UNIX)).expect("the roots"),
     ))
 }
 
 /// The dial of a client that verifies the server by chain, as pico's `tls/` does by default.
 fn chain_dial(
+    network: &Network,
     authority: &Authority,
     verify_name: bool,
     mutual_as: Option<&End>,
-) -> TlsDial<PosixTcpDial> {
+) -> TlsDial<Dial> {
     TlsDial::chain(
-        PosixTcpDial::DEFAULT,
+        network.dial(),
         ChainTrust {
             identity: mutual_as.map(identity),
             roots: Some(roots(authority)),
@@ -95,9 +88,13 @@ fn chain_dial(
 
 /// The listener's dial: presents `server`, and under mutual TLS requires a chain `authority`
 /// vouches for.
-fn chain_listener(server: &End, mutual_roots: Option<&Authority>) -> TlsDial<PosixTcpDial> {
+fn chain_listener(
+    network: &Network,
+    server: &End,
+    mutual_roots: Option<&Authority>,
+) -> TlsDial<Dial> {
     TlsDial::chain(
-        PosixTcpDial::DEFAULT,
+        network.dial(),
         ChainTrust {
             identity: Some(identity(server)),
             roots: mutual_roots.map(roots),
@@ -126,19 +123,13 @@ fn echo_through<S: StreamSocket>(stream: &S) {
     assert_eq!(got, [4, 0, b'p', b'i', b'n', b'g']);
 }
 
-/// Poll the listener the way the node's loop does until it yields a stream, or `within` passes.
-fn accept_within<L: StreamListen>(listener: &L, within: Duration) -> Option<L::Stream> {
-    let until = Instant::now() + within;
-    while Instant::now() < until {
-        if let Some(stream) = listener.accepted().expect("the listener is sound") {
-            return Some(stream);
-        }
-        thread::sleep(Duration::from_millis(1));
-    }
-    None
+/// Step the listener the way the node's loop does until it yields a stream, or `None` once
+/// nothing its peers will ever send makes it one.
+fn accept_of<L: StreamListen>(network: &Network, listener: &L) -> Option<L::Stream> {
+    network.until(|| listener.accepted().expect("the listener is sound"))
 }
 
-/// What the rustls client of `rustls_client` does, from the listener's side: read four bytes,
+/// What the rustls client of `Network::ping` does, from the listener's side: read four bytes,
 /// echo them, and read to the end of the session.
 fn serve_echo<S: StreamSocket>(stream: &S) {
     let mut buf = [0u8; 16];
@@ -163,11 +154,13 @@ fn serve_echo<S: StreamSocket>(stream: &S) {
 #[test]
 fn a_chain_dial_verifies_the_server_and_offers_no_credential_zid() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
-    let (port, served) = serve(server_config(&server, None));
+    let served = network.serve(server_config(&server, None));
+    let port = served.port;
 
-    let stream = chain_dial(&authority, true, None)
+    let stream = chain_dial(&network, &authority, true, None)
         .dial(at(port))
         .expect("the chain verifies, and the address is in the certificate");
     assert_eq!(stream.peer_zid(), Some(server.zid()));
@@ -179,7 +172,7 @@ fn a_chain_dial_verifies_the_server_and_offers_no_credential_zid() {
     echo_through(&stream);
     stream.shutdown();
     assert_eq!(
-        served.join().expect("thread").expect("served"),
+        served.ended().expect("served"),
         None,
         "no client certificate was asked for"
     );
@@ -199,43 +192,49 @@ fn common_names<S: StreamSocket>(stream: &S) -> Vec<String> {
 #[test]
 fn each_end_names_its_peer_by_the_common_name_of_its_end_certificate() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let server = authority.issue_named(ExtendedKeyUsagePurpose::ServerAuth, "router.example");
-    let (port, served) = serve(server_config(&server, None));
-    let stream = chain_dial(&authority, true, None)
+    let served = network.serve(server_config(&server, None));
+    let port = served.port;
+    let stream = chain_dial(&network, &authority, true, None)
         .dial(at(port))
         .expect("the chain verifies");
     assert_eq!(common_names(&stream), ["router.example"]);
     echo_through(&stream);
     stream.shutdown();
-    served.join().expect("thread").expect("served");
+    served.ended().expect("served");
 
     let client = authority.issue_named(ExtendedKeyUsagePurpose::ClientAuth, "device-7");
-    let listener = chain_listener(&server, Some(&authority))
+    let listener = chain_listener(&network, &server, Some(&authority))
         .listen(at(0))
         .expect("the port opens");
-    let good = rustls_client(listener.local().port(), &authority, Some(&client));
-    let stream = accept_within(&listener, Duration::from_secs(10)).expect("the vouched client");
+    let good = network.ping(
+        listener.local().port(),
+        client_config(&authority, Some(&client)),
+    );
+    let stream = accept_of(&network, &listener).expect("the vouched client");
     assert_eq!(common_names(&stream), ["device-7"]);
     serve_echo(&stream);
-    good.join().expect("thread").expect("the client served");
+    good.ended().expect("the client served");
 
-    let open = chain_listener(&server, None)
+    let open = chain_listener(&network, &server, None)
         .listen(at(0))
         .expect("the port opens");
-    let bare = rustls_client(open.local().port(), &authority, None);
-    let stream = accept_within(&open, Duration::from_secs(10)).expect("a verified client");
+    let bare = network.ping(open.local().port(), client_config(&authority, None));
+    let stream = accept_of(&network, &open).expect("a verified client");
     assert!(
         common_names(&stream).is_empty(),
         "no client certificate was asked for"
     );
     serve_echo(&stream);
-    bare.join().expect("thread").expect("the client verified");
+    bare.ended().expect("the client verified");
 }
 
 #[test]
 fn a_chain_dial_checks_the_name_only_when_asked() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let named_otherwise = authority.issue_for(
         ExtendedKeyUsagePurpose::ServerAuth,
@@ -244,21 +243,22 @@ fn a_chain_dial_checks_the_name_only_when_asked() {
         None,
     );
 
-    let (port, served) = serve(server_config(&named_otherwise, None));
-    let refused = chain_dial(&authority, true, None).dial(at(port));
+    let served = network.serve(server_config(&named_otherwise, None));
+    let port = served.port;
+    let refused = chain_dial(&network, &authority, true, None).dial(at(port));
     assert!(
         matches!(refused, Err(LinkOpenError::Refused)),
         "a certificate that does not cover the address"
     );
-    let _ = served.join();
 
-    let (port, served) = serve(server_config(&named_otherwise, None));
-    let stream = chain_dial(&authority, false, None)
+    let served = network.serve(server_config(&named_otherwise, None));
+    let port = served.port;
+    let stream = chain_dial(&network, &authority, false, None)
         .dial(at(port))
         .expect("no name check, as pico's default");
     echo_through(&stream);
     stream.shutdown();
-    served.join().expect("thread").expect("served");
+    served.ended().expect("served");
 }
 
 /// A chain dial of an endpoint that writes a host name checks the server's certificate against
@@ -271,6 +271,7 @@ fn a_chain_dial_checks_the_name_only_when_asked() {
 #[test]
 fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let named = authority.issue_for(
         ExtendedKeyUsagePurpose::ServerAuth,
@@ -279,49 +280,49 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
         None,
     );
 
-    let (port, served) = serve(server_config(&named, None));
+    let served = network.serve(server_config(&named, None));
+    let port = served.port;
     let endpoint = format!("tls/router.invalid:{port}");
-    let stream = chain_dial(&authority, true, None)
-        .dial_for(at(port), DialPeer::of(&endpoint), Some(u64::MAX))
+    let stream = chain_dial(&network, &authority, true, None)
+        .dial_for(at(port), DialPeer::of(&endpoint))
+        .and_then(|begun| made_within(begun, DIAL_MS))
         .expect("the certificate covers the name the endpoint writes");
     echo_through(&stream);
     stream.shutdown();
-    served.join().expect("thread").expect("served");
+    served.ended().expect("served");
 
-    let (port, served) = serve(server_config(&named, None));
+    let served = network.serve(server_config(&named, None));
+    let port = served.port;
     let endpoint = format!("tls/elsewhere.invalid:{port}");
-    let refused = chain_dial(&authority, true, None).dial_for(
-        at(port),
-        DialPeer::of(&endpoint),
-        Some(u64::MAX),
-    );
+    let refused = chain_dial(&network, &authority, true, None)
+        .dial_for(at(port), DialPeer::of(&endpoint))
+        .and_then(|begun| made_within(begun, DIAL_MS));
     assert!(
         matches!(refused, Err(LinkOpenError::Refused)),
         "a certificate for another name"
     );
-    let _ = served.join();
 
-    let (port, served) = serve(server_config(&named, None));
+    let served = network.serve(server_config(&named, None));
+    let port = served.port;
     let endpoint = format!("tls/elsewhere.invalid:{port}");
-    let stream = chain_dial(&authority, false, None)
-        .dial_for(at(port), DialPeer::of(&endpoint), Some(u64::MAX))
+    let stream = chain_dial(&network, &authority, false, None)
+        .dial_for(at(port), DialPeer::of(&endpoint))
+        .and_then(|begun| made_within(begun, DIAL_MS))
         .expect("with the check off the name's mismatch alone is forgiven");
     echo_through(&stream);
     stream.shutdown();
-    served.join().expect("thread").expect("served");
+    served.ended().expect("served");
 
-    let (port, served) = serve(server_config(&named, None));
+    let served = network.serve(server_config(&named, None));
+    let port = served.port;
     let endpoint = format!("tls/127.0.0.1:{port}");
-    let refused = chain_dial(&authority, true, None).dial_for(
-        at(port),
-        DialPeer::of(&endpoint),
-        Some(u64::MAX),
-    );
+    let refused = chain_dial(&network, &authority, true, None)
+        .dial_for(at(port), DialPeer::of(&endpoint))
+        .and_then(|begun| made_within(begun, DIAL_MS));
     assert!(
         matches!(refused, Err(LinkOpenError::Refused)),
         "an endpoint that writes the address is checked against the address"
     );
-    let _ = served.join();
 }
 
 /// A chain dial sends the host name its endpoint writes whether or not it checks it, as
@@ -334,30 +335,29 @@ fn a_chain_dial_of_a_host_name_checks_the_certificate_against_that_name() {
 #[test]
 fn a_chain_dial_sends_its_host_name_checked_or_not_and_never_an_address() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     for verify_name in [true, false] {
-        let (port, hello) = hello_reader();
+        let hello = network.read_hello();
+        let port = hello.port;
         let endpoint = format!("tls/router.invalid:{port}");
-        let _ = chain_dial(&authority, verify_name, None).dial_for(
-            at(port),
-            DialPeer::of(&endpoint),
-            Some(u64::MAX),
-        );
+        let _ = chain_dial(&network, &authority, verify_name, None)
+            .dial_for(at(port), DialPeer::of(&endpoint))
+            .and_then(|begun| made_within(begun, DIAL_MS));
         assert_eq!(
-            hello.join().expect("thread").as_deref(),
+            hello.ended().expect("a ClientHello").as_deref(),
             Some("router.invalid"),
             "the host name is sent, checked: {verify_name}"
         );
 
-        let (port, hello) = hello_reader();
+        let hello = network.read_hello();
+        let port = hello.port;
         let endpoint = format!("tls/127.0.0.1:{port}");
-        let _ = chain_dial(&authority, verify_name, None).dial_for(
-            at(port),
-            DialPeer::of(&endpoint),
-            Some(u64::MAX),
-        );
+        let _ = chain_dial(&network, &authority, verify_name, None)
+            .dial_for(at(port), DialPeer::of(&endpoint))
+            .and_then(|begun| made_within(begun, DIAL_MS));
         assert_eq!(
-            hello.join().expect("thread"),
+            hello.ended().expect("a ClientHello"),
             None,
             "an address is sent as no name, checked: {verify_name}"
         );
@@ -367,38 +367,41 @@ fn a_chain_dial_sends_its_host_name_checked_or_not_and_never_an_address() {
 #[test]
 fn a_chain_dial_to_a_server_the_roots_do_not_vouch_for_is_refused() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let stranger = Authority::new();
     let server = stranger.issue(ExtendedKeyUsagePurpose::ServerAuth);
-    let (port, served) = serve(server_config(&server, None));
+    let served = network.serve(server_config(&server, None));
+    let port = served.port;
 
-    let refused = chain_dial(&authority, false, None).dial(at(port));
+    let refused = chain_dial(&network, &authority, false, None).dial(at(port));
     assert!(matches!(refused, Err(LinkOpenError::Refused)));
-    let _ = served.join();
 }
 
 #[test]
 fn a_mutual_dial_presents_its_chain_and_a_policy_missing_a_half_is_unsupported() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let client = authority.issue(ExtendedKeyUsagePurpose::ClientAuth);
 
-    let (port, served) = serve(server_config(&server, Some(&authority)));
-    let stream = chain_dial(&authority, true, Some(&client))
+    let served = network.serve(server_config(&server, Some(&authority)));
+    let port = served.port;
+    let stream = chain_dial(&network, &authority, true, Some(&client))
         .dial(at(port))
         .expect("a router that requires a client chain takes one");
     echo_through(&stream);
     stream.shutdown();
     assert_eq!(
-        served.join().expect("thread").expect("served").as_deref(),
+        served.ended().expect("served").as_deref(),
         Some(client.cert.der().as_ref())
     );
 
     // Mutual TLS with no chain of the end's own is a configuration error, not a plain dial: it
     // never connects (the port has no listener to take the connection, and none is asked).
     let half = TlsDial::chain(
-        PosixTcpDial::DEFAULT,
+        network.dial(),
         ChainTrust {
             identity: None,
             roots: Some(roots(&authority)),
@@ -412,15 +415,16 @@ fn a_mutual_dial_presents_its_chain_and_a_policy_missing_a_half_is_unsupported()
 #[test]
 fn a_chain_listener_presents_its_chain_and_a_rustls_client_verifies_it() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
-    let listener = chain_listener(&server, None)
+    let listener = chain_listener(&network, &server, None)
         .listen(at(0))
         .expect("the port opens");
     let port = listener.local().port();
-    let client = rustls_client(port, &authority, None);
+    let client = network.ping(port, client_config(&authority, None));
 
-    let stream = accept_within(&listener, Duration::from_secs(10)).expect("a verified client");
+    let stream = accept_of(&network, &listener).expect("a verified client");
     assert_eq!(
         stream.peer_zid(),
         None,
@@ -428,18 +432,19 @@ fn a_chain_listener_presents_its_chain_and_a_rustls_client_verifies_it() {
     );
     assert_eq!(stream.peer_credential_zid(), None);
     serve_echo(&stream);
-    client.join().expect("thread").expect("the client verified");
+    client.ended().expect("the client verified");
 }
 
 #[test]
 fn a_mutual_listener_requires_the_clients_chain_and_is_not_wedged_by_a_refused_one() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let stranger = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let client = authority.issue(ExtendedKeyUsagePurpose::ClientAuth);
     let strange = stranger.issue(ExtendedKeyUsagePurpose::ClientAuth);
-    let listener = chain_listener(&server, Some(&authority))
+    let listener = chain_listener(&network, &server, Some(&authority))
         .listen(at(0))
         .expect("the port opens");
     let port = listener.local().port();
@@ -447,71 +452,19 @@ fn a_mutual_listener_requires_the_clients_chain_and_is_not_wedged_by_a_refused_o
     // A client with no certificate and one the roots do not vouch for come first, and are not
     // handed on.
     for presented in [None, Some(&strange)] {
-        let refused = rustls_client(port, &authority, presented);
+        let refused = network.ping(port, client_config(&authority, presented));
         assert!(
-            accept_within(&listener, Duration::from_millis(1_500)).is_none(),
+            accept_of(&network, &listener).is_none(),
             "a client the roots do not vouch for was accepted"
         );
-        assert!(refused.join().expect("thread").is_err());
+        assert!(refused.ended().is_err());
     }
 
-    let good = rustls_client(port, &authority, Some(&client));
-    let stream = accept_within(&listener, Duration::from_secs(10)).expect("the vouched client");
+    let good = network.ping(port, client_config(&authority, Some(&client)));
+    let stream = accept_of(&network, &listener).expect("the vouched client");
     assert_eq!(stream.peer_zid(), Some(client.zid()));
     serve_echo(&stream);
-    good.join().expect("thread").expect("the client served");
-}
-
-#[test]
-fn a_peer_that_stalls_or_speaks_junk_is_dropped_and_the_next_is_served() {
-    let _library = library();
-    let authority = Authority::new();
-    let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
-    let quick = AcceptBudget {
-        clock: clock_ms,
-        timeout_ms: 300,
-    };
-    // The typed listener, not the boxed one a dial's `listen` returns, so its counters are read.
-    let inner = PosixTcpDial::DEFAULT.listen(at(0)).expect("the port opens");
-    let listener = chain_listener(&server, None)
-        .with_accept(quick)
-        .listener(inner)
-        .expect("a listener");
-    let port = listener.local().port();
-    assert_eq!(listener.dropped(), 0);
-    assert_eq!(listener.last_drop(), None);
-
-    // A connection that sends nothing: dropped when its handshake outlasts the budget, which the
-    // peer sees as the end of the stream. The drop is counted and has no channel error.
-    let mut stalled = TcpStream::connect((LOOPBACK, port)).expect("connects");
-    stalled
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("a timeout");
-    assert!(accept_within(&listener, Duration::from_millis(1_000)).is_none());
-    let mut byte = [0u8; 1];
-    assert!(
-        matches!(stalled.read(&mut byte), Ok(0) | Err(_)),
-        "the stalled connection was left open"
-    );
-    assert_eq!(listener.dropped(), 1, "the stalled connection is counted");
-    assert_eq!(listener.last_drop(), None, "a stall has no channel error");
-
-    // A client that is not speaking TLS: dropped as soon as the handshake fails, with its error.
-    let mut junk = TcpStream::connect((LOOPBACK, port)).expect("connects");
-    junk.write_all(&[b'G'; 200]).expect("junk leaves");
-    assert!(accept_within(&listener, Duration::from_millis(1_000)).is_none());
-    assert_eq!(listener.dropped(), 2, "the junk connection is counted");
-    assert!(
-        listener.last_drop().is_some(),
-        "a failed handshake names why"
-    );
-
-    // Neither wedged it, and a served client is not a drop.
-    let client = rustls_client(port, &authority, None);
-    let stream = accept_within(&listener, Duration::from_secs(10)).expect("a real client");
-    serve_echo(&stream);
-    client.join().expect("thread").expect("the client verified");
-    assert_eq!(listener.dropped(), 2, "a served client is not counted");
+    good.ended().expect("the client served");
 }
 
 /// A clock source the test moves by hand, as a program moves the time its session runs on.
@@ -524,14 +477,21 @@ impl ClockSource for HandClock {
     }
 }
 
+/// A connection that sends nothing is held for its whole budget on the session's clock and dropped
+/// one millisecond past it, one that speaks no TLS as soon as its handshake fails, and the client
+/// behind them is served. Turned red by a listener that drops before the budget is past or never
+/// (`TlsListener::accept` reading `waited > timeout_ms`), or one that keeps the dropped
+/// connection in the way of the next.
 #[test]
-fn a_stalled_handshake_is_timed_by_the_sessions_clock_and_not_by_the_wall() {
+fn a_peer_that_stalls_or_speaks_junk_is_dropped_and_the_next_is_served() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
     let now_us = Arc::new(AtomicU64::new(0));
-    let inner = PosixTcpDial::DEFAULT.listen(at(0)).expect("the port opens");
-    let listener = chain_listener(&server, None)
+    // The typed listener, not the boxed one a dial's `listen` returns, so its counters are read.
+    let inner = network.dial().listen(at(0)).expect("the port opens");
+    let listener = chain_listener(&network, &server, None)
         .with_accept(ClockedAccept {
             clock: HandClock(now_us.clone()),
             timeout_ms: 300,
@@ -539,45 +499,39 @@ fn a_stalled_handshake_is_timed_by_the_sessions_clock_and_not_by_the_wall() {
         .listener(inner)
         .expect("a listener");
     let port = listener.local().port();
+    assert_eq!(listener.dropped(), 0);
+    assert_eq!(listener.last_drop(), None);
 
-    // A connection that sends nothing, held for three times the budget on the wall while the
-    // session's clock stands still: its handshake is still waited for.
-    let mut stalled = TcpStream::connect((LOOPBACK, port)).expect("connects");
-    stalled
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("a timeout");
-    let until = Instant::now() + Duration::from_millis(900);
-    while Instant::now() < until {
-        assert!(listener
-            .accepted()
-            .expect("the listener is sound")
-            .is_none());
-        thread::sleep(Duration::from_millis(20));
+    // Within its budget to the last millisecond, the silent connection is still waited for.
+    let stalled = network.say(port, b"");
+    for now in [0, 300_999] {
+        now_us.store(now, Ordering::SeqCst);
+        assert!(accept_of(&network, &listener).is_none());
+        assert_eq!(listener.dropped(), 0, "dropped {now} us into its budget");
+        assert!(!stalled.ended());
     }
-    assert_eq!(
-        listener.dropped(),
-        0,
-        "the wall clock ended a handshake the session's clock had not timed out"
+    now_us.store(301_000, Ordering::SeqCst);
+    assert!(accept_of(&network, &listener).is_none());
+    assert!(stalled.ended(), "the stalled connection was left open");
+    assert_eq!(listener.dropped(), 1, "the stalled connection is counted");
+    assert_eq!(listener.last_drop(), None, "a stall has no channel error");
+
+    // A client that is not speaking TLS: dropped as soon as the handshake fails, with its error.
+    let junk = network.say(port, &[b'G'; 200]);
+    assert!(accept_of(&network, &listener).is_none());
+    assert!(junk.ended(), "the junk connection was left open");
+    assert_eq!(listener.dropped(), 2, "the junk connection is counted");
+    assert!(
+        listener.last_drop().is_some(),
+        "a failed handshake names why"
     );
 
-    // The session's clock passes the budget: the next accept drops the connection, which the
-    // peer sees as the end of the stream.
-    now_us.store(301_000, Ordering::SeqCst);
-    assert!(listener
-        .accepted()
-        .expect("the listener is sound")
-        .is_none());
-    assert_eq!(
-        listener.dropped(),
-        1,
-        "the stall past the session's budget is counted"
-    );
-    assert_eq!(listener.last_drop(), None, "a stall has no channel error");
-    let mut byte = [0u8; 1];
-    assert!(
-        matches!(stalled.read(&mut byte), Ok(0) | Err(_)),
-        "the stalled connection was left open"
-    );
+    // Neither wedged it, and a served client is not a drop.
+    let client = network.ping(port, client_config(&authority, None));
+    let stream = accept_of(&network, &listener).expect("a real client");
+    serve_echo(&stream);
+    client.ended().expect("the client verified");
+    assert_eq!(listener.dropped(), 2, "a served client is not counted");
 }
 
 /// A rustls client that accepts any server certificate and still checks the handshake signature
@@ -635,10 +589,11 @@ impl ServerCertVerifier for AcceptAnyCertificate {
 #[test]
 fn a_pinned_listener_names_the_client_by_the_zid_of_its_key() {
     let _library = library();
+    let network = Network::new();
     let device = Box::leak(Box::new(
         Identity::generate(c"CN=wz-listener").expect("the listener's identity"),
     ));
-    let listener = TlsDial::new(PosixTcpDial::DEFAULT, device)
+    let listener = TlsDial::new(network.dial(), device)
         .with_accept(ACCEPT)
         .listen(at(0))
         .expect("the port opens");
@@ -650,7 +605,10 @@ fn a_pinned_listener_names_the_client_by_the_zid_of_its_key() {
         .expect("parameters")
         .self_signed(&key)
         .expect("a self-signed certificate");
-    let config = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let (provider, time) = peer_details();
+    let config = ClientConfig::builder_with_details(provider, time)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnyCertificate))
         .with_client_auth_cert(
@@ -658,21 +616,9 @@ fn a_pinned_listener_names_the_client_by_the_zid_of_its_key() {
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
         )
         .expect("the client's configuration");
-    let client = thread::spawn(move || -> Result<(), std::io::Error> {
-        let tcp = TcpStream::connect((LOOPBACK, port))?;
-        let name = ServerName::try_from("wz.invalid").expect("a name");
-        let conn = ClientConnection::new(Arc::new(config), name).expect("a client session");
-        let mut tls = StreamOwned::new(conn, tcp);
-        tls.write_all(b"ping")?;
-        tls.flush()?;
-        let mut got = [0u8; 4];
-        tls.read_exact(&mut got)?;
-        tls.conn.send_close_notify();
-        tls.flush()?;
-        Ok(())
-    });
+    let client = network.ping(port, Arc::new(config));
 
-    let stream = accept_within(&listener, Duration::from_secs(10)).expect("a pinned client");
+    let stream = accept_of(&network, &listener).expect("a pinned client");
     let named = zid_from_spki_der(&key.public_key_der());
     assert_eq!(stream.peer_zid(), Some(named));
     assert_eq!(
@@ -681,16 +627,17 @@ fn a_pinned_listener_names_the_client_by_the_zid_of_its_key() {
         "a pinned stream's key is the peer's credential"
     );
     serve_echo(&stream);
-    client.join().expect("thread").expect("the client served");
+    client.ended().expect("the client served");
 }
 
 #[test]
 fn a_dial_that_cannot_accept_does_not_take_the_port() {
     let _library = library();
+    let network = Network::new();
     let device = Box::leak(Box::new(
         Identity::generate(c"CN=wz-dial-only").expect("an identity"),
     ));
-    let dial_only = TlsDial::new(PosixTcpDial::DEFAULT, device);
+    let dial_only = TlsDial::new(network.dial(), device);
     assert!(matches!(
         dial_only.listen(at(0)),
         Err(LinkOpenError::Unsupported)

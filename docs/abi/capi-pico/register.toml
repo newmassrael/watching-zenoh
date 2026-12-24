@@ -2443,6 +2443,45 @@ zext_transfer_endpoint_counts_t. A protocol that puts to a node before an answer
 could say which refuses such a receiver with Z_EINVAL.
 '''
 
+[[revision]]
+revision = 135
+major = 1
+records = ["replay-held-after-final", "replay-subscriber-told-first"]
+summary = '''
+Under replay-serve-holds-sends on, what a replay publisher held while it answered goes out behind
+the answer's final, where it went out before it, so what a peer reads behind the final is live. A
+library of the additional features built apart asks this of the core through
+zext_interface_after_answer, which zext_spi.h adds.
+
+A replay subscriber's declaration is told to each link before the query that asks a publisher for
+its history, whatever pace the session tells its declarations at, so what the publisher puts after
+its answer reaches the subscriber. A library of the additional features built apart asks this of
+the core through zext_interface_tell_subscriber_first, which zext_spi.h adds.
+'''
+
+[[revision]]
+revision = 136
+major = 1
+records = ["dial-in-flight-capability", "dial-in-flight-policy"]
+summary = '''
+Every build begins a stream link's connect without waiting and asks it at later steps, and passes a
+connect refused or left unanswered to its host's next address, so the capability
+`dial-in-flight`, which made that a choice of the session, is retired:
+`ZEXT_CAP_DIAL_IN_FLIGHT` and `ZEXT_FEATURE_DIAL_IN_FLIGHT` are gone, its id is never given again,
+and `zext_capability_present` answers false for it.
+A break, approved by the owner's delegate, 2026-12-23: Without it a step that dialled a lost link again waited in the connect for up to ten seconds,
+whatever bound its caller gave, and the thread's other sessions waited with it. A step is held to
+its bound in every build, so no build has a waiting dial to carry or leave out.
+
+The session policy `dial-in-flight` is retired with the capability it switched: every session's
+dial is begun and asked later, so there is nothing for the policy to turn on or off. A program that
+states it by name, through `zext_config_set_policy` or in a config document, is answered as for any
+policy the library does not know, `_Z_ERR_CONFIG_INVALID_VALUE`, for `on` and for `off`, and the
+config is left as it was. Its name is never given to another policy.
+A break, approved by the owner's delegate, 2026-12-23: Its `off` held the step that dialled again past the bound its caller gave, which no session does
+any more, and an `on` that answered `Z_OK` would choose nothing.
+'''
+
 [[correction]]
 revision = 16
 records = ["correct-rev-16-core-name"]
@@ -3620,6 +3659,7 @@ retired = 18
 [[capability]]
 id = 84
 name = "dial-in-flight"
+retired = 136
 
 [[capability]]
 id = 85

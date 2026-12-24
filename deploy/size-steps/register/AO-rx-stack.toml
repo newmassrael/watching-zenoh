@@ -4,7 +4,7 @@ section = "8.11"
 status = "not-started"
 families = ["read-turn"]
 cases = ["*"]
-owner = "ao-1222"
+owner = "ao-rx-look-1224"
 # AO's step 1 of 4 still to land. d9's release chain of the listener's receive thread, pico form
 # (opt-level 3; the 62,312 B read before was the opt-level 0 build's and is withdrawn):
 # - placing a taken link (begin_handshake 768 > place_link_session 1,824 > place_actions 1,216 >
@@ -21,6 +21,41 @@ owner = "ao-1222"
 # (WireBuilt, 224 B) build_wire hands back by value and place_wire copies into PlacedWire; both
 # written in the row's place where they are made. The wait's walk is at 2 pages already and is not
 # this step's.
+# Read again at a8cac6893a1 (section 8.14): six chains reach the third page, by 1,624 (a link's
+# placing and a Declare taken), 1,000 (a life's look), 568 (the declaration watches told) and 152 B
+# (a control record). This step's two deletes are 360 B of the first chain alone, so the step as
+# written takes no page; it takes one once the other four are under as well.
+# Owners and what each takes off its chain to stand under 8,192 B:
+# - a link's placing, up to 1,624 B: ST-8.
+# - a Declare taken, 1,624 B: the declaration receive lane (DirectSink::declare, walk_lent,
+#   lend_view).
+# - a life's look (SessionState::look 3,112), 1,000 B and its callee's: this row, first.
+# - the declaration watches told (tell_decl_watches 928), 8 B and its callee's: this row.
+# - a control record (read_control 720), 152 B and its callee's: this row.
+# - a send (TxRoute::push to the socket's write), 568 B and its callee's, its caller not read yet:
+#   this row.
+# Read by unwinding over main 399f0a003b8 (section 8.14): three chains touched the third page in a
+# run of a dial, a subscriber, a queryable and ten faces. A link's placing (ST-8), a Declare taken
+# (the declaration receive lane) and the send, which is a face told what it is owed: this row.
+# This row's own is off it since: Session::look 576 to 288 B, the row's step 352 B off the look's
+# calls, tell_owed 848 to 736. The placing's last 48 B and its callees are ST-8's, and the
+# Declare's 1,120 B and its callees the declaration receive lane's.
+# SessionState::look (3,112 above, 1,456 before 8f281aca55a, 672 after it, which took the group's join
+# out of it) is what the read thread's redial stands on, and no run here redialled: that chain is
+# not read yet. In the one-thread form d9 read it at 1,888 on 23e56125455, before that commit; it is
+# to be under there as well before this row closes.
+# Images against main fbd8ca1c57c: nostd +48, pdef +432, api +272, RAM 0. The step before this one
+# was nostd 0, pdef -960, api -848, so the row stands at +48, -528, -576. The growth is look_life's
+# and tell_group's own frames (pdef 377, api 163), the step's answer (108, 115) and say_declared
+# (34, 105), less transfer's body; the finished row pays it. The DLL's image is not measured.
+# Read merged with the declaration receive lane's b8bb984f012: the first face and ten faces touch the
+# third page by no chain; the Declare's alone is left, declare's lower end at 8,336 (144 B over, and
+# its callees). A handshake message's chain walked under read_control stood behind the placing, 16 B
+# over; the read writes into its caller's place since, read_control 720 to 624.
+# Images with that, against main 9abbb284680, the look's split among them: nostd -68, pdef +648,
+# api +568, RAM 0. The control read's own bodies are nostd -209, pdef +41 (admit_open_syn, 173, is
+# folded into its caller there). The row stands at -68, -312, -280 with the step before the split.
+# The row closes only when every chain is under.
 estimate = [-64, 64]
-deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire"]
+deletes = ["RxRead::placing's stage by value through PumpPlace", "build_wire's WireBuilt by value into PlacedWire", "FaceRead::walk_beside's hand by value", "GroupPump::open_join's GroupRecords by value", "JoinFacts' MulticastParams made anew each join", "diag::__write's Record in each writer's frame", "Told's whole copy", "read_control's answer by value through the dispatch and the chain's judge"]
 after = ["AO"]

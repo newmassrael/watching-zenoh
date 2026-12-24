@@ -4278,6 +4278,10 @@ layer_c0_test_discipline() {
     # crates and the libraries' features that reach them, read off the manifests, only falling.
     _runci_leg tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --selftest
     _runci_leg tokio_exit_ratchet --after tokio_exit_ratchet.selftest -- python3 scripts/lib/tokio_exit_ratchet.py --check
+    # Each value wz declares has a basis beside it or a row of the owed table, which only shrinks
+    # (docs/design/neutral-basis.md): the gate's own cases, then the tree.
+    _runci_leg neutral_basis_gate.selftest -- python3 scripts/lib/neutral_basis_gate.py --selftest
+    _runci_leg neutral_basis_gate --after neutral_basis_gate.selftest -- python3 scripts/lib/neutral_basis_gate.py --check
     # The crates' layers and their programs' hooks (docs/design/crate-layers-and-hooks.md): the gate's own
     # fixtures, then the workspace and the deploy images held to deploy/crate_layers.toml.
     _runci_leg crate_layer_gate.selftest -- python3 scripts/lib/crate_layer_gate.py --selftest
@@ -4365,6 +4369,7 @@ layer_c0_test_discipline() {
     _runci_leg wz_verify_store.selftest -- bash scripts/wz-verify.sh --selftest
     _runci_leg loop_milestone.selftest -- python3 scripts/lib/loop_milestone.py --selftest
     _runci_leg zephyr_cargo_lines.selftest -- python3 scripts/lib/zephyr_cargo_lines.py --selftest
+    _runci_leg zephyr_fault.selftest -- python3 scripts/lib/zephyr_fault.py --selftest
     _runci_leg capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --selftest
     _runci_leg capture_provenance_gate.selftest -- bash scripts/lib/capture_provenance_gate.sh --selftest
     # The grading Layer 0 and the commit hook share, over a fixture with an `include!` module.
@@ -4381,6 +4386,9 @@ layer_c0_test_discipline() {
     # What scripts/land.sh says before it submits: an item's conflict with main or with an item
     # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
     _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
+    # The compile of the queue's open items at its tip (scripts/lib/queue_forms.py): merges git makes and
+    # a compiler refuses, over a fleet that stands in for the machines.
+    _runci_leg queue_forms.selftest -- python3 scripts/lib/queue_forms.py --selftest
     _runci_leg message_catalog.selftest -- python3 scripts/lib/message_catalog.py --selftest
     _runci_leg message_catalog_map.selftest -- python3 scripts/lib/message_catalog_map.py --selftest
     # What the pre-push hook's opt-in sweep ran and no lane did, until the owner decision of
@@ -6590,8 +6598,11 @@ layer_c0hb_host_bench_gates() {
     # committed table with no figure raised unsaid. No run.
     _runci_leg opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --selftest
     _runci_leg opcount_ratchet --after opcount_ratchet.selftest -- python3 scripts/lib/opcount_ratchet.py --check
+    # What main's hosted runs kept for the tree, read by a landing in a bounded time
+    # (scripts/lib/hosted_artifacts.py): the listing, the archives and the clone's store, GitHub a literal.
+    _runci_leg hosted_artifacts.selftest -- python3 scripts/lib/hosted_artifacts.py --selftest
     # The road of a cell read below its row, from a lane's receipt to the landing that files it
-    # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees, the hosted runs a literal.
+    # (scripts/lib/opcount_lowered.py): the pending and the filing on fixture trees.
     _runci_leg opcount_lowered.selftest -- python3 scripts/lib/opcount_lowered.py --selftest
     # What main's landings owe in time and instructions, read after they landed (scripts/lib/perf_landings.py,
     # deploy/perf_landings.json): the comparison of two readings, the halving, the stack of what is owed and
@@ -7298,7 +7309,23 @@ layer_c0i_impact_ref_gate() {
         rm -f "$c0i_neg"
         return 1
     fi
-    rm -f "$c0i_neg"
+    # What scripts/land.sh asks before it submits: a descriptor whose bullets are wrapped is refused by
+    # the check the filing makes, by its shape.
+    local c0i_round
+    c0i_round="$(mktemp -d)"
+    printf 'A Layer C0i control: plain prose.\n' >"$c0i_round/plain"
+    printf 'The gate reads every line and\nrefuses the ones that continue a sentence.\n' >"$c0i_round/wrapped"
+    if ! python3 -I scripts/lib/round_descriptor.py write "$c0i_round/r.toml" --decision-file "$c0i_round/plain" \
+        --changes-file "$c0i_round/wrapped" --verification-file "$c0i_round/plain" --carry-file "$c0i_round/plain" \
+        --impact "$real" >"$c0i_neg" 2>&1 \
+        || bash scripts/file-round.sh --check "$c0i_round/r.toml" >>"$c0i_neg" 2>&1 \
+        || ! grep -q 'round-prose-shape: FAIL' "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a wrapped bullet by its shape" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -rf "$c0i_neg" "$c0i_round"
+        return 1
+    fi
+    rm -rf "$c0i_neg" "$c0i_round"
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
     # hook). The branch is graded by every gate, a queue's item and its log by the public
     # gates over what they add, and a ref whose kind is read wrong is graded as the wrong
@@ -19581,7 +19608,7 @@ layer_c2_cargo_clippy() {
         # The manifest's word spells more than its first directory, which would otherwise be read as
         # the one it names: the lane's key would hold all of deploy/, the records a landing writes
         # there among it.
-        for image in app admin-loopback tls-loopback; do
+        for image in app admin-loopback tls-loopback pico-compare; do
             if ! env "${zephyr_values[@]}" cargo clippy --locked --quiet \
                 --manifest-path "deploy/zephyr-$image/rust/Cargo.toml" --target thumbv7m-none-eabi \
                 -- -D warnings; then
@@ -19609,6 +19636,13 @@ layer_c2_cargo_clippy() {
     _runci_leg clippy-session-core-token-group -- \
         _c2_cargo clippy -p wz-session-core --all-targets --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --quiet -- -D warnings
     _runci_leg zephyr-images-clippy -- _c2_zephyr_images
+    # The fixed-memory node as a member of a group, a form no other lane builds.
+    _runci_leg host-slot-node-group-clippy -- cargo clippy --locked --quiet \
+        --manifest-path deploy/host-slot-node/Cargo.toml --features multicast -- -D warnings
+    # The Windows serial line and its tests, which no Linux build compiles. A lint links nothing, so
+    # it needs the target's standard library alone, which rust-toolchain.toml names.
+    _runci_leg windows-serial-clippy -- \
+        _c2_cargo clippy -p wz-runtime-posix --features serial --target x86_64-pc-windows-msvc --all-targets --quiet -- -D warnings
     _runci_leg fuzz-pico-ext-clippy -- cargo clippy --locked --quiet \
         --manifest-path crates/wz-fuzz/Cargo.toml -p wz-fuzz-pico-ext --all-targets --all-features \
         -- -D warnings
@@ -22954,9 +22988,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # closed after a call that returned) and prints its counts; a put is held to no allocation; a
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
-    # Run in two forms: the fewest capabilities the legs need, and the preset's default build,
-    # whose tables are taken at their first row (`tables-on-use`), so a link the heap has no room
-    # for meets the default's own allocations at the open. Both name the library's threads
+    # Run in two forms: the fewest capabilities the legs need, and the preset's default build, so a
+    # link the heap has no room for meets the default's own allocations at the open. Both name the library's threads
     # (`thread-names`): a sweep tells the allocations of a call apart by the thread that made each.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \
@@ -30585,6 +30618,17 @@ _qz_kconfig_equivalence() {
         WZ_ZEPHYR_BASE="$_QZ_BASE" python3 scripts/lib/wz_config.py --check-equivalence
 }
 
+# _qz_captured_output <label> <elf> <console log>
+#
+# What a boot that failed printed, and beside it what its fatal error was and in which function
+# (scripts/lib/zephyr_fault.py): the image goes with the verdict, so its addresses are named here
+# or never. The reading is evidence beside the red and decides nothing.
+_qz_captured_output() {
+    echo "  ── $1: captured qemu output ──"
+    sed 's/^/    | /' "$3"
+    python3 scripts/lib/zephyr_fault.py "$2" "$3" || true
+}
+
 # _qz_boot_sentinel <app dir> <build dir> <sentinel> <backstop s> <polls>
 #
 # Boots the image `_qz_west_build` left in <build dir> on mps2-an385 and reads its
@@ -30631,8 +30675,7 @@ _qz_boot_sentinel() {
         echo "  Qz run $app via mps2/an385 (mps2-an385) PASS"
     else
         echo "  Qz run $app FAIL (no '$sentinel PASS' console sentinel)" >&2
-        echo "  ── Qz: captured qemu output ──" >&2
-        sed 's/^/    | /' "$qlog" >&2
+        _qz_captured_output Qz "$build_dir/zephyr/zephyr.elf" "$qlog" >&2
         rc=1
     fi
     rm -f "$qlog"
@@ -30669,8 +30712,7 @@ _qz_admin_node_probe() {
         echo "  Qz run deploy/zephyr-admin-node (fixed-memory admin over sockets, secure channel) via mps2/an385 PASS"
     else
         echo "  Qz run deploy/zephyr-admin-node (fixed-memory admin over sockets, secure channel) FAIL (no READY line, or the probe's verdict above)" >&2
-        echo "  ── Qz: captured qemu output ──" >&2
-        sed 's/^/    | /' "$prod_log" >&2
+        _qz_captured_output Qz "$build_dir/zephyr/zephyr.elf" "$prod_log" >&2
         rc=1
     fi
     kill "$prod_pid" 2>/dev/null
@@ -30889,8 +30931,7 @@ layer_qzp_pico_abi_mcu_image() {
         echo "  Qzp run W-st via mps2/an385 (mps2-an385): a client session to zenohd and a subscriber PASS"
     else
         echo "  Qzp run W-st FAIL (no 'MCU-SPEED READY workload=sub' line after the arm-W boot line)" >&2
-        echo "  ── Qzp: captured qemu output ──" >&2
-        sed 's/^/    | /' "$qlog" >&2
+        _qz_captured_output Qzp "$images/W-st.elf" "$qlog" >&2
         echo "  ── Qzp: the router's last lines ──" >&2
         tail -n 20 "$router_log" | sed 's/^/    router| /' >&2
         fail=1

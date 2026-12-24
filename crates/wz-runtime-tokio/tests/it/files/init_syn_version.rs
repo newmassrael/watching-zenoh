@@ -106,7 +106,7 @@ async fn acceptor_answers(params: SessionInitParams, init_syn_wire: Vec<u8>) -> 
 /// THE REFUSAL: every version but the protocol's is closed INVALID and never
 /// answered. Zero is among them, so a run of zero bytes is not a handshake;
 /// 0x05 is the internal test profile this workspace used to announce.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_init_syn_of_another_version_is_closed_invalid_and_not_answered() {
     for (version, (failure, params)) in
         [0x00, 0x05, 0x08, 0x0a, 0xff]
@@ -146,7 +146,7 @@ async fn an_init_syn_of_another_version_is_closed_invalid_and_not_answered() {
 /// THE NARROWING CONTROL: the protocol's own version is answered, and the
 /// answer carries it. Without this arm the refusal above would also pass an
 /// acceptor that refused every InitSyn.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_init_syn_of_the_protocol_version_is_answered_in_it() {
     let answer = acceptor_answers(
         fixture_session_init_params(),
@@ -164,7 +164,7 @@ async fn an_init_syn_of_the_protocol_version_is_answered_in_it() {
 
 /// wz's own InitSyn announces the protocol's version: nothing a caller passes
 /// can move it, because nothing a caller passes holds it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn the_init_syn_wz_sends_announces_the_protocol_version() {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();
@@ -195,7 +195,7 @@ async fn the_init_syn_wz_sends_announces_the_protocol_version() {
 /// THE ASYMMETRY, which is upstream's: an initiator does not refuse an InitAck
 /// for its version. Neither reference reads that byte on the open side, so an
 /// InitAck of another version is taken as the answer it is.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn an_initiator_does_not_refuse_an_init_ack_for_its_version() {
     let driver = Arc::new(LifecycleRecordingDriver::default());
     let outbound: Arc<dyn BoxedLinkDriver + Send + Sync> = driver.clone();

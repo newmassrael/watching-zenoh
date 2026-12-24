@@ -62,6 +62,8 @@ use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::sample::Sample;
 use wz_session_core::session_tables::{PinnedFanOut, PinnedSubscribers};
 
+#[cfg(feature = "query")]
+use super::pinned::GetHand;
 use super::pinned::Walk;
 #[cfg(feature = "queryable")]
 use wz_router_core::local_face::{AnswerKeep, AnswerRelease, RoutedQuery, RoutedReply};
@@ -85,10 +87,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Hos
 {
     type Runtime = LinkRuntime<C, SinkOf<L>>;
     type OffloadRefused = std::io::Error;
-
-    // The ceiling of the message the engine's sessions rejoin from fragments, the one their chains
-    // are staged under (none where they grow); a session's own configuration may state less.
-    const REASSEMBLY_CHAIN_CAP: usize = wz_runtime_coop::reassembly_rx::SESSION_CHAIN_CAP;
 
     // A chain of fragments waits for room between its fragments: sent on a thread of its own,
     // so no read of the engine's faces waits behind a slow face, as the tokio engine sends it on
@@ -240,7 +238,7 @@ pub(super) enum HostAs {
 #[cfg(feature = "liveliness")]
 fn heard_before<Abi: EngineCallbacks>(
     app: &registry::App<Abi>,
-    faces: &dyn registry::FaceSets,
+    faces: &impl registry::FaceSets,
     id: u64,
 ) -> HeardTokens {
     let mut heard = HeardTokens::default();
@@ -1623,7 +1621,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         drop(receive);
         drop(held);
         if let Some(call) = call {
-            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
+            self.call_get(GetHand::Reply(&reply, call));
         }
         self.end_gets(ended);
     }
@@ -1684,12 +1682,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keyexpr: &keyexpr,
                 token_id,
             };
-            self.call_pinned(
-                Some(&mut calls),
-                true,
-                Walk::Token(sample, None, None),
-                false,
-            );
+            self.call_pinned(&mut calls, true, Walk::Token(sample, None, None), false);
         }
     }
 
@@ -1751,7 +1744,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let call = held.0.hand().admit_routed_token(get, &reply);
         drop(held);
         if let Some(call) = call {
-            self.call_pinned(None, true, Walk::Reply(&reply, call), false);
+            self.call_get(GetHand::Reply(&reply, call));
         }
     }
 
@@ -1859,6 +1852,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         staged
     }
 
+    /// Whether the query the router handed that `rid` names is being answered: its callback runs
+    /// or the program keeps it.
+    #[cfg(feature = "replay-cache")]
+    pub(super) fn answers_routed(&self, rid: wz_session_core::wire_id::RequestId) -> bool {
+        self.router
+            .get()
+            .is_some_and(|role| role.local.answers(rid))
+    }
+
     /// Let go of what `release` names of the query the router handed that `rid` names: its
     /// callback's hold as the call returns, or one keep of it as the program lets it go. The last
     /// let go of drops the router's hold, out of the list's lock, and the router sends the Final.
@@ -1959,12 +1961,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     }
                 }
             };
-            self.call_pinned(
-                Some(&mut calls),
-                true,
-                Walk::Sample(&record, &mut fan),
-                false,
-            );
+            self.call_pinned(&mut calls, true, Walk::Sample(&record, &mut fan), false);
             if whole {
                 return;
             }

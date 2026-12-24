@@ -613,163 +613,106 @@ pub unsafe extern "C" fn z_sleep_ms(time: usize) -> ZResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
+    use wz_host_sync::model;
 
-    /// The lock EXCLUDES: a second thread cannot enter until the first unlocks.
-    /// This is the property `z_ping.c` rests on, and the one a mutex whose
-    /// `lock` was a no-op would still pass every null-guard test with.
+    /// Take the mutex at `m`, be inside it for a step another thread may run at, and let it go.
+    ///
+    /// # Safety
+    /// `m` is the address of a live loaned mutex.
+    unsafe fn alone_inside(m: usize, inside: &AtomicBool) {
+        let m = m as *mut z_loaned_mutex_t;
+        // SAFETY: the caller's contract.
+        unsafe {
+            assert_eq!(z_mutex_lock(m), Z_OK);
+            assert!(
+                !inside.swap(true, Ordering::SeqCst),
+                "a held mutex let a second thread in"
+            );
+            model::switch_point();
+            inside.store(false, Ordering::SeqCst);
+            assert_eq!(z_mutex_unlock(m), Z_OK);
+        }
+    }
+
+    /// The lock EXCLUDES: no thread is inside it beside another, and one that waits for it gets in
+    /// once it is free, in every order of two threads. This is the property `z_ping.c` rests on.
+    /// Turned red by a lock that lets both in, or an unlock that wakes nobody.
     #[test]
     fn the_mutex_excludes_a_second_thread_until_unlock() {
         // SAFETY: live locals driven exactly as a C caller would.
-        unsafe {
+        model::check(|| unsafe {
             let mut owned = z_owned_mutex_t::null_value();
             assert_eq!(z_mutex_init(&mut owned), Z_OK);
             assert!(z_internal_mutex_check(&owned));
             let m = z_mutex_loan_mut(&mut owned) as usize;
-
-            assert_eq!(z_mutex_lock(m as *mut z_loaned_mutex_t), Z_OK);
-            let entered = Arc::new(AtomicBool::new(false));
-            let flag = entered.clone();
-            let t = std::thread::spawn(move || {
-                assert_eq!(z_mutex_lock(m as *mut z_loaned_mutex_t), Z_OK);
-                flag.store(true, Ordering::SeqCst);
-                assert_eq!(z_mutex_unlock(m as *mut z_loaned_mutex_t), Z_OK);
+            let inside = AtomicBool::new(false);
+            model::scope(|scope| {
+                scope.spawn(|| alone_inside(m, &inside));
+                alone_inside(m, &inside);
             });
-            // The contender must still be parked. A sleep is the only way to
-            // observe "has NOT happened yet"; it is short and its failure mode
-            // is a false GREEN, which the unlock half below then catches.
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            assert!(
-                !entered.load(Ordering::SeqCst),
-                "a held mutex let a second thread in"
-            );
-            assert_eq!(z_mutex_unlock(m as *mut z_loaned_mutex_t), Z_OK);
-            t.join()
-                .expect("the contender finishes once the lock frees");
-            assert!(entered.load(Ordering::SeqCst));
-
             let mut moved = z_moved_mutex_t { _this: owned };
             z_mutex_drop(&mut moved);
             assert!(!z_internal_mutex_check(&moved._this));
-        }
+        });
     }
 
-    /// A signal delivered BEFORE the waiter arrives is not lost, repeated
-    /// cycles complete, and the mutex is HELD again when a wait returns.
-    ///
-    /// ## The first assertion is the one that was a residual until R311y540
-    ///
-    /// This test previously said the lost-wakeup window could not be forced
-    /// through the public API, and it could not — while the implementation used
-    /// a generation counter, which reads the counter at wait time and therefore
-    /// treats an earlier signal as already accounted for. There was nothing to
-    /// assert because the property did not hold.
-    ///
-    /// The pending FLAG makes it hold, and holding makes it DETERMINISTIC to
-    /// test: signal with no waiter, then wait, and the wait must return. No
-    /// timing, no race, no sleep. Reinstating the generation counter hangs this
-    /// on its first line — which is the discrimination the two earlier drafts
-    /// could never get.
-    ///
-    /// The remaining two assertions cover the other gap and the mutex contract:
-    /// a lock/wait/signal/unlock loop deadlocks on round one if
-    /// `z_condvar_wait` fails to release the mutex, and the final block fails if
-    /// it returns without re-taking it.
+    /// A signal delivered BEFORE the wait is not lost, which is upstream `z_ping.c`'s ordering
+    /// (publish, the pong arrives and signals, only then wait); the wait that took it leaves none
+    /// to the next, which its own signaller has to wake; and the mutex is HELD again when a wait
+    /// returns: in every order of the waiter and a signaller that holds the mutex as it signals.
+    /// Turned red by a signal with nobody waiting that is forgotten, a flag no wait takes back, a
+    /// wait that keeps the mutex while it sleeps, or one that returns without it.
     #[test]
     fn a_signal_delivered_before_the_wait_is_not_lost_and_the_mutex_is_retaken() {
         // SAFETY: live locals driven exactly as a C caller would.
-        unsafe {
+        model::check(|| unsafe {
             let mut m_owned = z_owned_mutex_t::null_value();
             assert_eq!(z_mutex_init(&mut m_owned), Z_OK);
             let mut cv_owned = z_owned_condvar_t::null_value();
             z_condvar_init(&mut cv_owned);
             assert!(z_internal_condvar_check(&cv_owned));
-
             let m = z_mutex_loan_mut(&mut m_owned) as usize;
             let cv = z_condvar_loan(&cv_owned) as usize;
+            let wait =
+                || z_condvar_wait(cv as *const z_loaned_condvar_t, m as *mut z_loaned_mutex_t);
 
-            // THE WINDOW, hit with no timing at all: signal while nothing is
-            // waiting, then wait. Under pthread semantics (and under the
-            // generation counter this replaced) the signal is gone and this
-            // line never returns; with the pending flag the waiter consumes it.
-            // This is upstream `z_ping.c`'s exact ordering — publish, pong
-            // arrives and signals, only then wait.
             assert_eq!(z_mutex_lock(m as *mut z_loaned_mutex_t), Z_OK);
             assert_eq!(z_condvar_signal(cv as *const z_loaned_condvar_t), Z_OK);
-            assert_eq!(
-                z_condvar_wait(cv as *const z_loaned_condvar_t, m as *mut z_loaned_mutex_t),
-                Z_OK,
-                "a signal delivered before the wait was LOST"
-            );
-            assert_eq!(z_mutex_unlock(m as *mut z_loaned_mutex_t), Z_OK);
+            assert_eq!(wait(), Z_OK, "a signal delivered before the wait was LOST");
 
-            // A second wait must NOT be satisfied by the same signal: the flag
-            // was consumed above, so this one has to be woken by its own.
-            // Without the consume, a banked permit would let a later wait
-            // return for a signal that belonged to an earlier one.
-            //
-            // The signaller holds the associated mutex while signalling, which
-            // is the textbook condvar pattern.
-            const ROUNDS: usize = 200;
-            let start = Arc::new(std::sync::Barrier::new(2));
-            let signaller_start = start.clone();
-            let t = std::thread::spawn(move || {
-                for _ in 0..ROUNDS {
-                    signaller_start.wait();
+            let (inside, signalled) = (AtomicBool::new(false), AtomicBool::new(false));
+            model::scope(|scope| {
+                scope.spawn(|| {
                     assert_eq!(z_mutex_lock(m as *mut z_loaned_mutex_t), Z_OK);
+                    assert!(
+                        !inside.swap(true, Ordering::SeqCst),
+                        "z_condvar_wait returned WITHOUT re-taking the mutex"
+                    );
+                    signalled.store(true, Ordering::SeqCst);
                     assert_eq!(z_condvar_signal(cv as *const z_loaned_condvar_t), Z_OK);
+                    model::switch_point();
+                    inside.store(false, Ordering::SeqCst);
                     assert_eq!(z_mutex_unlock(m as *mut z_loaned_mutex_t), Z_OK);
-                }
-            });
-            for round in 0..ROUNDS {
-                assert_eq!(z_mutex_lock(m as *mut z_loaned_mutex_t), Z_OK);
-                start.wait();
-                assert_eq!(
-                    z_condvar_wait(cv as *const z_loaned_condvar_t, m as *mut z_loaned_mutex_t),
-                    Z_OK,
-                    "round {round} lost its wakeup"
+                });
+                assert_eq!(wait(), Z_OK);
+                assert!(
+                    !inside.swap(true, Ordering::SeqCst),
+                    "z_condvar_wait returned WITHOUT re-taking the mutex"
                 );
-                assert_eq!(z_mutex_unlock(m as *mut z_loaned_mutex_t), Z_OK);
-            }
-            t.join().expect("the signaller finishes");
-
-            // The SECOND half: after a wait returns, the mutex must be HELD
-            // again. Asserted on a fresh wait so the two properties fail
-            // separately — a lost wakeup reds the loop above, a wait that
-            // returned without re-taking the mutex reds only this.
-            assert_eq!(z_mutex_lock(m as *mut z_loaned_mutex_t), Z_OK);
-            let t = std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                assert_eq!(z_condvar_signal(cv as *const z_loaned_condvar_t), Z_OK);
-            });
-            assert_eq!(
-                z_condvar_wait(cv as *const z_loaned_condvar_t, m as *mut z_loaned_mutex_t),
-                Z_OK
-            );
-            t.join().expect("the signaller finishes");
-
-            // A second thread must not get the mutex until we unlock.
-            let got = Arc::new(AtomicBool::new(false));
-            let flag = got.clone();
-            let t2 = std::thread::spawn(move || {
-                assert_eq!(z_mutex_lock(m as *mut z_loaned_mutex_t), Z_OK);
-                flag.store(true, Ordering::SeqCst);
+                assert!(
+                    signalled.load(Ordering::SeqCst),
+                    "a wait returned on the signal an earlier wait had taken"
+                );
+                model::switch_point();
+                inside.store(false, Ordering::SeqCst);
                 assert_eq!(z_mutex_unlock(m as *mut z_loaned_mutex_t), Z_OK);
             });
-            std::thread::sleep(std::time::Duration::from_millis(50));
-            assert!(
-                !got.load(Ordering::SeqCst),
-                "z_condvar_wait returned WITHOUT re-taking the mutex"
-            );
-            assert_eq!(z_mutex_unlock(m as *mut z_loaned_mutex_t), Z_OK);
-            t2.join().expect("the contender finishes");
 
             let mut moved_cv = z_moved_condvar_t { _this: cv_owned };
             z_condvar_drop(&mut moved_cv);
             let mut moved_m = z_moved_mutex_t { _this: m_owned };
             z_mutex_drop(&mut moved_m);
-        }
+        });
     }
 
     /// A dropped condvar leaves the registry and the others stay: dropping the one

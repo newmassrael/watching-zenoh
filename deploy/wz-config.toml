@@ -1354,7 +1354,7 @@ upstream_off = ["zenoh-pico"]
 abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
-help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
+help = "The rules of a session that zenoh's transport and session follow and zenoh-pico's do not, each turned on by a policy of its own: join-sn-resolution, open-initial-sn, link-lease, droppable, fragment-first-after-gap, stale-sn-chain, reply-ext-chain, reply-err-qos, unwritable-reply, initial-push-remote, request-target, consolidation-numbering, liveliness-interest-qos and closed-entity-key. Off, each of those policies holds zenoh-pico's value alone."
 
 # A clock the application registers (the observation plane's time, a clock with a quality): a
 # hardware clock or a time
@@ -3376,21 +3376,6 @@ implies = []
 help = "A droppable message that finds its conduit or its session held by another send waits for room out of its own wait_before_drop, under zenoh's queue profile (wz-own). Off, it is dropped at once and its sender told under every profile, as zenoh-pico's dropping send is."
 
 [[capability]]
-id = "dial-in-flight"
-kconfig = "WZ_CAP_DIAL_IN_FLIGHT"
-default = "off"
-# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's open connects and
-# waits in one call, walking the resolver's addresses there, so a connect the other end is slow to
-# answer holds its caller and none is refused later. A behaviour of the cooperative engine's dial
-# (wz-runtime-coop's feature of the same name), not a door; the tokio engine's dials connect on its
-# own tasks whatever is named.
-os_needs = []
-upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
-implies = []
-help = "A dial that does not hold the session: a stream link's connect is begun without waiting and asked at each later step, and a connect refused once under way passes to the next address its host resolved to. Off, a dial connects and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open does, so a connect the other end does not answer holds the open or the redial for as long."
-
-[[capability]]
 id = "dial-address-reader"
 kconfig = "WZ_CAP_DIAL_ADDRESS_READER"
 default = "off"
@@ -3455,6 +3440,7 @@ kconfig = "WZ_CAP_LISTEN_SET"
 # `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`), and zenoh-c's
 # session is zenoh's. Input-gated: only a config document that states a second listen address
 # reaches it, so it implies the document's door (docs/design/session-listen-set.md).
+basis = "upstream: zenoh binds every endpoint of listen/endpoints (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn bind_listeners_impl(&self, listeners: &[EndPoint]) -> ZResult<()> {`)"
 default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
@@ -8643,8 +8629,10 @@ data carrying it is stamped afresh or dropped as the timestamping settings say.
 A host that sets the environment variable UHLC_MAX_DELTA_MS to a whole number of
 milliseconds overrides this at start, as it does zenoh's own bound. A value
 that is not a whole number of milliseconds, or one the build does not allow, is
-refused by name: the open fails with that reason, where zenoh panics. 0
-refuses any timestamp ahead of the clock.
+refused by name: the open fails with that reason, where zenoh panics. The
+zenoh-pico API reads no environment, as zenoh-pico reads none: its program
+states another bound with zext_runtime_limits_apply_document. 0 refuses any
+timestamp ahead of the clock.
 '''
 
 [limit.pico]
@@ -11465,32 +11453,6 @@ capability has only off.
 zenoh-pico = "off"
 
 [[policy]]
-id = "dial-in-flight"
-kind = "bool"
-kconfig = "WZ_POLICY_DIAL_IN_FLIGHT"
-default = "off"
-capability = "dial-in-flight"
-upstream = "zenoh-pico's open connects and waits in one call, walking the resolver's addresses there."
-scope = "link"
-binding = "open"
-mutability = "fixed"
-wire = "timing"
-since = 2
-help = '''
-Whether a stream link's dial holds the session while it connects. Off, as
-zenoh-pico's open, a dial connects and waits in the call that begins it, walking
-the host's addresses there, so a connect the other end does not answer holds the
-open or the redial for as long. On, the connect is begun without waiting and
-asked at each later step, and a connect refused once under way passes to the
-next address its host resolved to. A build without the dial-in-flight
-capability has only off.
-'''
-
-[policy.original_default]
-zenoh-pico = "off"
-
-
-[[policy]]
 id = "dial-address-reader"
 kind = "bool"
 kconfig = "WZ_POLICY_DIAL_ADDRESS_READER"
@@ -12468,6 +12430,11 @@ id = "congestion-control-check"
 kconfig = "WZ_POLICY_CONGESTION_CONTROL_CHECK"
 reason = "every door refuses an option value its enum does not name, in every build"
 
+[[retired_policy]]
+id = "dial-in-flight"
+kconfig = "WZ_POLICY_DIAL_IN_FLIGHT"
+reason = "every build begins a stream link's dial and asks it at later steps, which wait no longer than their caller allows"
+
 [[policy]]
 id = "keyexpr-canonical-only"
 kind = "bool"
@@ -12626,6 +12593,40 @@ A build without the zenoh-session-rules capability has only data-block.
 zenoh-pico = "data-block"
 zenoh-c = "query"
 zenoh = "query"
+
+[[policy]]
+id = "unwritable-reply"
+kind = "choice"
+kconfig = "WZ_POLICY_UNWRITABLE_REPLY"
+choices = ["refuse", "answer-err"]
+default = "refuse"
+capability = "zenoh-session-rules"
+upstream = "Has no reply its codec cannot write: a timestamp's `uhlc::ID` is never zero and its fields hold what the wire carries, and the writer of a message it fragments unwraps its encoding (`io/zenoh-transport/src/common/pipeline.rs` @ `codec.write(&mut writer, msg).unwrap();`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: the querier is sent an Err in the reply's place, or nothing.
+wire = "visible"
+since = 2
+help = '''
+What a session does with a reply whose own bytes its codec cannot write: a
+field past its protocol bound, or a timestamp whose id names no clock.
+`refuse`, as zenoh-pico does, sends nothing of it and refuses it to its
+replier, as a send that failed. `answer-err` sends the querier an Err of the
+same envelope in its place, so the query is answered rather than left waiting,
+and answers its replier with success. Either way the reply is counted as one
+the session could not write.
+A build without the zenoh-session-rules capability has only refuse.
+'''
+
+[policy.original_default]
+# zenoh-pico answers a reply its send fails, its encoding among the failures, with a failed send
+# and sends nothing in its place
+# (`vendor/zenoh-pico/src/net/primitives.c` @
+# `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`).
+zenoh-pico = "refuse"
+zenoh-c = "answer-err"
+zenoh = "answer-err"
 
 [[policy]]
 id = "request-target"
@@ -13484,7 +13485,6 @@ scout-rx-verdicts = "off"
 scouting-ext-read-past = "off"
 tx-fragment-credit = "off"
 tx-held-wait = "off"
-dial-in-flight = "off"
 dial-address-reader = "off"
 handshake-sieve = "off"
 interest-future = "off"
@@ -13516,6 +13516,7 @@ initial-push-interest-id = "zero"
 initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
+unwritable-reply = "refuse"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
@@ -13612,7 +13613,6 @@ scout-rx-verdicts = "on"
 scouting-ext-read-past = "on"
 tx-fragment-credit = "on"
 tx-held-wait = "on"
-dial-in-flight = "on"
 dial-address-reader = "on"
 handshake-sieve = "on"
 interest-future = "on"
@@ -13644,6 +13644,7 @@ initial-push-interest-id = "zero"
 initial-push-remote = "any-role"
 reply-err-key = "empty"
 reply-err-qos = "data-block"
+unwritable-reply = "refuse"
 request-target = "omit"
 consolidation-numbering = "none-at-zero"
 liveliness-interest-qos = "omit"
@@ -13796,15 +13797,14 @@ by default.
 # comes or goes with it, so it selects none and the option adds its cargo feature to the build the
 # configuration resolves to (`wz_config.py` `axis_option_features`), on the cooperative engine of
 # the pico ABI alone: the tokio engine's runtime and the other ABIs take their memory as their
-# tables grow whatever is named. Every original takes each object's memory when it first exists, so
-# the default is `on-use`, as every default of the Kconfig is the pico ABI's; a profile that keeps
-# the no-heap contract states `at-open` over its base (configs/profiles/host-peer-ext.conf,
-# host-peer.conf).
+# tables grow whatever is named. Every original takes each object's memory when it first exists;
+# wz's presets of them reserve a session's at its open (the owner's ruling,
+# docs/size/steps/tables-at-open.md), and what a program can tell apart is where a full heap refuses.
 [[axis]]
 id = "table-memory"
 kconfig = "WZ_TABLE_MEMORY"
 prompt = "When a session of the cooperative engine takes the memory of its tables"
-default = "on-use"
+default = "at-open"
 help = '''
 At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
 each table's first row, as the originals allocate. Either way a table holds the build's bound
@@ -13817,9 +13817,16 @@ id = "at-open"
 axis = "table-memory"
 kconfig = "WZ_TABLE_MEMORY_AT_OPEN"
 prompt = "At the open, from the session's limits, and nothing after (D12)"
+# Every original allocates each object as it comes to exist, zenoh-pico from the heap
+# (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`)
+# and a zenoh session, which zenoh-c's is, into maps that grow with each declaration
+# (`zenoh/src/api/session.rs` @ `pub(crate) subscribers: HashMap<Id, Arc<SubscriberState>>,`).
+# The preset of each states this option all the same: wz's memory for a session is the open's.
+upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
 help = '''
 The session's tables are laid out at its open (a region the build lays out, or lent from the
-arena the open reserves), and no allocation is made after it. The package form.
+arena the open reserves), and no allocation is made after it. The form of every preset and
+profile.
 '''
 
 [[axis_option]]
@@ -13827,13 +13834,8 @@ id = "on-use"
 axis = "table-memory"
 kconfig = "WZ_TABLE_MEMORY_ON_USE"
 prompt = "At each table's first row and each declaration's key, as the originals allocate"
-# zenoh-pico takes each object from the heap when it first exists
-# (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`),
-# and a zenoh session holds its entities in maps that grow with each declaration
-# (`zenoh/src/api/session.rs` @ `pub(crate) subscribers: HashMap<Id, Arc<SubscriberState>>,`),
-# which zenoh-c's session is.
-upstream_on = ["zenoh", "zenoh-c", "zenoh-pico"]
 features = ["tables-on-use"]
+basis = "upstream: zenoh-pico allocates each object from the heap as it comes to exist (`vendor/zenoh-pico/src/system/unix/system.c` @ `void *z_malloc(size_t size) { return malloc(size); }`)"
 help = '''
 `tables-on-use`: the open writes nothing for a table, and each table takes its rows from the
 allocator at its first row, up to the build's bound of its limit. A full heap refuses the

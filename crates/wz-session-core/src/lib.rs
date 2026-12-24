@@ -736,11 +736,8 @@ mod feature_bits_generated {
 
 // A struct written field by field where it is kept, so no frame holds a copy of the whole value:
 // the session's kernel and a transport table's rows are made so. Named by its textual scope
-// (`#[macro_use]`, declared before the modules that expand it), as the macro above is.
-#[cfg(any(
-    all(feature = "storage-profile", feature = "session-unicast"),
-    feature = "app-link"
-))]
+// (`#[macro_use]`, declared before the modules that expand it), as the macro above is, and by its
+// path where an engine makes a value in a place of this crate's (`placed::ValuePlace::write_with`).
 #[macro_use]
 mod write_fields;
 
@@ -1079,6 +1076,10 @@ pub mod query_plane;
 // engine names, so every engine holds its queries in the same rows. Gated as the stages are.
 #[cfg(feature = "storage-profile")]
 pub mod query_rows;
+
+// What a program runs once the answer to a query is over, in its own memory.
+#[cfg(feature = "replay-cache")]
+pub mod after_answer;
 
 // R3011 (open-debt item 850) — the receive-side storage profile: a decoded
 // message whose byte fields are ranges of the frame it was decoded from, built

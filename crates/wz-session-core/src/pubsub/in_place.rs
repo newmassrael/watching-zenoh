@@ -736,7 +736,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             &parts,
             naming.spaces(keys).from_sender(origin.sender),
             subs.own_space().as_ref(),
-            &mut *key,
+            (&mut *key).into(),
         ) {
             Ok(Some((KeyAt::Frame(text), plan))) => (text, plan),
             Ok(Some((KeyAt::Out, plan))) => {

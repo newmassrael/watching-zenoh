@@ -15,7 +15,7 @@
 //! |---|---|---|
 //! | `Idle` | `Open` | dial the first endpoint; none: the session ends |
 //! | `Dialing` | `DialPending` | the dial is given up `open_timeout_ms` from now |
-//! | `Dialing` | `DialMade` | begin the handshake, given up at the dial's deadline (`open_timeout_ms` from now for a dial answered at once) |
+//! | `Dialing` | `DialMade` | begin the handshake, given up `open_timeout_ms` from now |
 //! | `Dialing` | `HandshakeBegun` | `Handshaking` |
 //! | `Dialing` | `DialRefused`, `HandshakeRefused(Endpoint)`, or the deadline | dial the next endpoint; none left: back off or end |
 //! | `Dialing` | `HandshakeRefused(Task)` | no endpoint is dialled further: back off or end |
@@ -492,6 +492,11 @@ pub enum OpenRetry {
     },
     /// Again without end.
     Endless,
+    /// Again without end, behind an open that waits for none of them, as zenoh connects a peer's
+    /// endpoints that may fail (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `self.spawn_peer_connector(endpoint.clone()).await`).
+    #[cfg(feature = "link-times")]
+    Behind,
 }
 
 /// How an open whose endpoints state how long it waits for its first link goes about it
@@ -510,7 +515,8 @@ impl OpenRetry {
     /// what each endpoint it dials states of its wait for one
     /// ([`LinkSettings::first_open_ms`]): the longest of them, an endpoint that states none
     /// waiting the session's. An open whose every endpoint states 0 waits for none, and dials on
-    /// without end behind it.
+    /// without end behind it, and so does one of [`Self::Behind`] none of whose endpoints states a
+    /// wait.
     ///
     /// [`LinkSettings::first_open_ms`]: crate::link_settings::LinkSettings::first_open_ms
     #[cfg(feature = "link-times")]
@@ -518,7 +524,7 @@ impl OpenRetry {
         let session_ms = self.ms();
         let (mut longest, mut waits) = (None, false);
         for wait_ms in stated {
-            waits |= wait_ms != Some(0);
+            waits |= wait_ms.map_or(self != Self::Behind, |ms| ms != 0);
             longest = longest.max(Some(wait_ms.unwrap_or(session_ms)));
         }
         match longest {
@@ -539,7 +545,7 @@ impl OpenRetry {
         match self {
             Self::Once => 0,
             Self::For { ms } => ms,
-            Self::Endless => u64::MAX,
+            Self::Endless | Self::Behind => u64::MAX,
         }
     }
 
@@ -559,6 +565,8 @@ impl OpenRetry {
             Self::Once => 0,
             Self::For { ms } => ms.saturating_mul(1000),
             Self::Endless => u64::MAX,
+            #[cfg(feature = "link-times")]
+            Self::Behind => u64::MAX,
         }
     }
 }
@@ -1386,6 +1394,21 @@ impl UnicastLink {
         }
     }
 
+    /// When the dial under way is given up, for the owner of a dial that has another address to
+    /// pass to by then; `None` for a link with no dial under way.
+    pub fn dial_deadline(&self) -> Option<u64> {
+        self.dial_under_way().then_some(self.data.deadline_us)
+    }
+
+    /// The dial under way passed at `now_us` to another address of the host it dials, which is
+    /// given the open's timeout of its own, as the first was. Nothing for a link with no dial
+    /// under way.
+    pub fn dial_passed(&mut self, now_us: u64) {
+        if self.dial_under_way() {
+            self.data.deadline_us = self.data.deadline_from(now_us);
+        }
+    }
+
     /// Give the dial owed now, and the handshake after it, the bound `times` names from the dial's
     /// report in place of the open's timeout, or the open's timeout where it names none: the bound
     /// the endpoint dialled states apart from the session's (`link-settings`), as zenoh holds the
@@ -1755,11 +1778,9 @@ impl UnicastLink {
                 None
             }
             LinkInput::DialMade if stage != DialStage::Made => {
-                // A dial answered at once has its deadline from now; one answered later keeps
-                // the deadline it was given when it was begun.
-                if stage == DialStage::Owed {
-                    self.data.deadline_us = self.data.deadline_from(now_us);
-                }
+                // The handshake is given the open's timeout from the link: a connection slow to
+                // come leaves it no less, whether the dial was answered at once or later.
+                self.data.deadline_us = self.data.deadline_from(now_us);
                 self.data.stage = DialStage::Made;
                 Some(UnicastLinkEvent::DialMade)
             }
@@ -2134,6 +2155,16 @@ impl FaceLife {
     /// [`UnicastLink::hold_dial_until`].
     pub fn hold_dial_until(&mut self, deadline_us: u64) {
         self.0.hold_dial_until(deadline_us);
+    }
+
+    /// [`UnicastLink::dial_deadline`].
+    pub fn dial_deadline(&self) -> Option<u64> {
+        self.0.dial_deadline()
+    }
+
+    /// [`UnicastLink::dial_passed`].
+    pub fn dial_passed(&mut self, now_us: u64) {
+        self.0.dial_passed(now_us);
     }
 
     /// [`UnicastLink::end_retry`].
@@ -3294,11 +3325,11 @@ mod tests {
     }
 
     /// An open dials the first endpoint; a dial under way is looked at each `dial_look_ms` and
-    /// given up `open_timeout_ms` after it began; the handshake of the link it made keeps that
-    /// deadline, and a completed handshake brings the link up. Turned red by a handshake whose
-    /// deadline is counted again from the answer (`LinkInput::DialMade` in `dialing`).
+    /// given up `open_timeout_ms` after it began; the handshake of the link it made is given
+    /// `open_timeout_ms` from the link, and a completed handshake brings the link up. Turned red
+    /// by a handshake that keeps the dial's deadline (`LinkInput::DialMade` in `dialing`).
     #[test]
-    fn an_open_dials_the_first_endpoint_and_its_handshake_keeps_the_dials_deadline() {
+    fn an_open_dials_the_first_endpoint_and_its_handshake_is_timed_from_the_link() {
         let mut slot = MaybeUninit::uninit();
         let link = made(&mut slot, TIMES, 2);
         assert_eq!(link.phase(), LinkPhase::Idle);
@@ -3332,10 +3363,10 @@ mod tests {
             link.phase(),
             LinkPhase::Handshaking {
                 row: 0,
-                deadline_us: 10 + 1000 * MS,
+                deadline_us: 1500 * MS,
             }
         );
-        assert_eq!(link.wake_at(600 * MS), Some(10 + 1000 * MS));
+        assert_eq!(link.wake_at(600 * MS), Some(1500 * MS));
         assert!(link.input(LinkInput::Established, 600 * MS).bring_up());
         assert_eq!(link.phase(), LinkPhase::Up);
         assert_eq!(
@@ -3396,6 +3427,28 @@ mod tests {
                 deadline_us: u64::MAX,
             }
         );
+    }
+
+    /// A dial that passes to another address of its host is given `open_timeout_ms` for it, and
+    /// is given up at that later deadline and not the first; a link that holds no dial under way
+    /// names no deadline and is told nothing. Turned red by a pass that leaves the deadline as it
+    /// was (`UnicastLink::dial_passed`).
+    #[test]
+    fn a_dial_passed_to_another_address_is_timed_again() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 1);
+        link.input(LinkInput::Open, 0);
+        assert_eq!(link.dial_deadline(), None, "asked for, not under way yet");
+        link.input(LinkInput::DialPending, 0);
+        assert_eq!(link.dial_deadline(), Some(1000 * MS));
+        link.dial_passed(1000 * MS);
+        assert_eq!(link.dial_deadline(), Some(2000 * MS));
+        assert!(link.input(LinkInput::Tick, 1999 * MS).is_empty());
+        let late = link.input(LinkInput::Tick, 2000 * MS);
+        assert_eq!(late.gives_up_dial(), Some(0));
+        assert!(late.ends_session());
+        link.dial_passed(2000 * MS);
+        assert_eq!(link.dial_deadline(), None, "no dial is under way");
     }
 
     /// A dial answered at once gives its handshake `open_timeout_ms` from the time the answer
@@ -5113,9 +5166,9 @@ mod tests {
             open_retry: OpenRetry::Endless,
             ..TIMES
         };
-        let stated = LinkSettings::default()
-            .with_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=0")
-            .life_times();
+        let mut stated = LinkSettings::default();
+        stated.read_endpoint_config("tcp/192.0.2.7:7447#retry_period_init_ms=0");
+        let stated = stated.life_times();
         let refused = |link: &mut UnicastLink, now_us: u64| {
             link.bound_dial(stated);
             let refused = link.input(LinkInput::DialRefused, now_us);
@@ -5172,8 +5225,10 @@ mod tests {
 
     /// An open waits for its first link as long as the longest its endpoints state, the session's
     /// own wait standing for an endpoint that states none, and for none where each states 0.
+    /// A session that dials behind its open waits for none unless an endpoint states a wait.
     /// Turned red by the shortest or the last wait taken, by an endpoint that states none left
-    /// out, or by a 0 beside another endpoint's wait read as no wait at all.
+    /// out, by a 0 beside another endpoint's wait read as no wait at all, or by
+    /// `OpenRetry::Behind` read as a session's own endless wait.
     #[cfg(feature = "link-times")]
     #[test]
     fn an_open_waits_the_longest_its_endpoints_state_and_for_none_where_all_state_zero() {
@@ -5197,6 +5252,13 @@ mod tests {
             (of(70), [Some(90), None], waits(of(90))),
             (
                 OpenRetry::Endless,
+                [None, Some(90)],
+                waits(OpenRetry::Endless),
+            ),
+            (OpenRetry::Behind, [None, None], behind),
+            (OpenRetry::Behind, [Some(0), None], behind),
+            (
+                OpenRetry::Behind,
                 [None, Some(90)],
                 waits(OpenRetry::Endless),
             ),
@@ -5465,8 +5527,8 @@ mod tests {
         );
         assert_eq!(
             told(link, LinkInput::HandshakeBegun, 10),
-            Some(1000 * MS),
-            "the deadline the dial was given"
+            Some(10 + 1000 * MS),
+            "the open's timeout from the link"
         );
         assert_eq!(told(link, LinkInput::Established, 20), None, "up");
         #[cfg(feature = "face-departures")]

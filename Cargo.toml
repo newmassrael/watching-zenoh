@@ -545,6 +545,14 @@ warnings = "deny"
 [profile.dev]
 debug = "line-tables-only"
 
+# RocksDB's C++, compiled by this crate's build script (`crates/wz-storage-filesystem`): the `cc`
+# crate passes `-g` whenever the package's `debug` is not off, whatever it asks for, and appends
+# the objects to one archive a batch at a time, writing it again each time. One build from nothing
+# wrote 13.9 of its 25.3 GB there (2026-12-24). No test here is read by a frame of RocksDB's.
+# `oracles/Cargo.toml`, the other workspace that builds it, says the same.
+[profile.dev.package.librocksdb-sys]
+debug = false
+
 # The optimized build of the work in this tree (`cargo build --release`, the lanes and benches
 # that want optimized code), never the packaged build: `ship` below builds that. Thin LTO
 # links in a fraction of the time and keeps each crate's code apart, so a generic function

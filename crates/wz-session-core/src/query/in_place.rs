@@ -413,7 +413,7 @@ impl QueryPeer {
             _ => None,
         };
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
-        let resolved = resolve_wireexpr_viewed(&request.keyexpr.body, spaces, room);
+        let resolved = resolve_wireexpr_viewed(&request.keyexpr.body, spaces, room.into());
         let (query, keyexpr) = match (query, resolved) {
             (_, Ok(None)) => {
                 if DispatchOutcome::UNRESOLVED.owes_final(self.owes_unresolved_final(&spaces)) {
@@ -489,8 +489,7 @@ impl QueryPeer {
             face: self.face,
             #[cfg(feature = "carries-local-queryable")]
             own: false,
-            next: 0,
-            fence: crate::wire_id::EntityId::MAX,
+            place: crate::session_tables::PinPlace::START,
         }))
     }
 
@@ -540,7 +539,8 @@ impl QueryPeer {
                 _ => return Ok(DispatchOutcome::NOT_DISPATCHED),
             };
             let mut composed = KeyexprBuf::new();
-            let resolved = resolve_wireexpr_viewed(&request.keyexpr.body, spaces, &mut composed);
+            let resolved =
+                resolve_wireexpr_viewed(&request.keyexpr.body, spaces, (&mut composed).into());
             match (query, resolved) {
                 // The empty keyexpr, or an id the space does not hold: the query
                 // never reaches the table, as on the owned path.

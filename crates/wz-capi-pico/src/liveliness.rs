@@ -36,7 +36,7 @@ use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
 
 use crate::abi::z_loaned_keyexpr_t;
 use crate::ffi::guarded;
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::pubsub::{liveliness_sink, z_moved_closure_sample_t, z_owned_subscriber_t};
 use crate::refusal::Door;
 use crate::result::{ZResult, Z_ERR_NULL, Z_OK};
@@ -85,7 +85,7 @@ pub struct z_moved_liveliness_token_t {
 ///
 /// # Safety
 /// None of its own; a function of the facts' type, which every order is.
-unsafe fn token_order(
+pub(crate) unsafe fn token_order(
     _callback: *mut c_void,
     _options: *const c_void,
     _engine: &EngineHold,
@@ -103,13 +103,16 @@ unsafe fn token_order(
 /// Under upstream's `entity-key-declaration` the token declares nothing and is announced on the
 /// caller's key, on a session that opened at that value
 /// ([`crate::door::EntityFacts::key_rule`]).
-pub(crate) static TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+pub(crate) const TOKEN_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
     keyed: crate::door::KeyedKind::Token,
     retraction: crate::door::Retraction::NamingKey,
     lends_key: false,
     door: Door::Token,
-    ask: crate::door::AskOf::Listener(token_order),
+    encoding_at: None,
 };
+
+/// A token's order, handed by its doors beside their row.
+pub(crate) const TOKEN_MOVES: crate::door::Moves = crate::door::Moves::Listener(token_order);
 
 /// Declare a token on `keyexpr` of `session`, as its door does ([`TOKEN_FACTS`]), for a composite
 /// that keeps the token's row itself, on the links of `links` (the composite's set, `Any` for
@@ -140,7 +143,7 @@ pub(crate) fn declare_token(
 }
 
 /// The defaults [`z_liveliness_token_options_default`] writes: its one byte zero.
-static TOKEN_DEFAULTS: Defaults = Defaults::of::<z_liveliness_token_options_t>(&[]);
+const TOKEN_DEFAULTS: Defaults = defaults!(z_liveliness_token_options_t);
 
 /// Default token options (pico `z_liveliness_token_options_default`).
 #[no_mangle]
@@ -152,13 +155,13 @@ pub unsafe extern "C" fn z_liveliness_token_options_default(
             return Z_ERR_NULL;
         }
         // SAFETY: the caller's.
-        unsafe { write_defaults(options.cast(), &TOKEN_DEFAULTS) };
+        unsafe { write_defaults(options.cast(), TOKEN_DEFAULTS) };
         Z_OK
     })
 }
 
 /// The defaults [`z_liveliness_subscriber_options_default`] writes: no history.
-static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_liveliness_subscriber_options_t>(&[]);
+const SUBSCRIBER_DEFAULTS: Defaults = defaults!(z_liveliness_subscriber_options_t);
 
 /// Default liveliness-subscriber options (pico
 /// `z_liveliness_subscriber_options_default`). `history = false` — future
@@ -172,7 +175,7 @@ pub unsafe extern "C" fn z_liveliness_subscriber_options_default(
             return Z_ERR_NULL;
         }
         // SAFETY: the caller's.
-        unsafe { write_defaults(options.cast(), &SUBSCRIBER_DEFAULTS) };
+        unsafe { write_defaults(options.cast(), SUBSCRIBER_DEFAULTS) };
         Z_OK
     })
 }
@@ -193,20 +196,13 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
     #[cfg(feature = "switch-doors")]
     {
         // SAFETY: the caller's; null options state no set.
-        unsafe {
-            crate::link_sets::zext_liveliness_declare_token(
-                zs,
-                token,
-                keyexpr,
-                _options,
-                core::ptr::null(),
-            )
-        }
+        unsafe { crate::link_sets::token_on(zs, token, keyexpr, _options, core::ptr::null()) }
     }
     #[cfg(not(feature = "switch-doors"))]
     {
         crate::door::declare(
             &TOKEN,
+            TOKEN_MOVES,
             zs,
             token.cast(),
             keyexpr,
@@ -221,7 +217,7 @@ pub unsafe extern "C" fn z_liveliness_declare_token(
 pub(crate) static TOKEN: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: false,
     out_bytes: crate::door::out_bytes::<z_owned_liveliness_token_t>(),
-    declare: crate::door::Declare::Entity(&TOKEN_FACTS),
+    declare: crate::door::Declare::Entity(TOKEN_FACTS),
     background: false,
 };
 
@@ -321,7 +317,7 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
     {
         // SAFETY: the caller's; null options state no set.
         unsafe {
-            crate::link_sets::zext_liveliness_declare_subscriber(
+            crate::link_sets::liveliness_subscriber_on(
                 zs,
                 sub,
                 keyexpr,
@@ -335,6 +331,7 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
     {
         crate::door::declare(
             &LIVELINESS_SUBSCRIBER,
+            LIVELINESS_SUBSCRIBER_MOVES,
             zs,
             sub.cast(),
             keyexpr,
@@ -348,7 +345,7 @@ pub unsafe extern "C" fn z_liveliness_declare_subscriber(
 pub(crate) static LIVELINESS_SUBSCRIBER: crate::door::DeclareRow = crate::door::DeclareRow {
     takes_closure: true,
     out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-    declare: crate::door::Declare::Entity(&LIVELINESS_SUBSCRIBER_FACTS),
+    declare: crate::door::Declare::Entity(LIVELINESS_SUBSCRIBER_FACTS),
     background: false,
 };
 
@@ -358,7 +355,7 @@ pub(crate) static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow =
     crate::door::DeclareRow {
         takes_closure: true,
         out_bytes: crate::door::out_bytes::<z_owned_subscriber_t>(),
-        declare: crate::door::Declare::Entity(&LIVELINESS_SUBSCRIBER_FACTS),
+        declare: crate::door::Declare::Entity(LIVELINESS_SUBSCRIBER_FACTS),
         background: true,
     };
 
@@ -369,7 +366,7 @@ pub(crate) static BACKGROUND_LIVELINESS_SUBSCRIBER: crate::door::DeclareRow =
 ///
 /// # Safety
 /// `callback` is a valid moved sample closure; `options` null or liveliness subscriber options.
-unsafe fn liveliness_subscriber_order(
+pub(crate) unsafe fn liveliness_subscriber_order(
     callback: *mut c_void,
     options: *const c_void,
     _engine: &EngineHold,
@@ -395,14 +392,17 @@ unsafe fn liveliness_subscriber_order(
 /// Under upstream's `entity-key-declaration` it declares nothing and its Interest names the
 /// caller's key, on a session that opened at that value
 /// ([`crate::door::EntityFacts::key_rule`]).
-pub(crate) static LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts =
-    crate::door::EntityFacts {
-        keyed: crate::door::KeyedKind::LivelinessSubscriber,
-        retraction: crate::door::Retraction::ById,
-        lends_key: true,
-        door: Door::Entity,
-        ask: crate::door::AskOf::Listener(liveliness_subscriber_order),
-    };
+pub(crate) const LIVELINESS_SUBSCRIBER_FACTS: crate::door::EntityFacts = crate::door::EntityFacts {
+    keyed: crate::door::KeyedKind::LivelinessSubscriber,
+    retraction: crate::door::Retraction::ById,
+    lends_key: true,
+    door: Door::Entity,
+    encoding_at: None,
+};
+
+/// A liveliness subscriber's order, handed by its doors beside their rows.
+pub(crate) const LIVELINESS_SUBSCRIBER_MOVES: crate::door::Moves =
+    crate::door::Moves::Listener(liveliness_subscriber_order);
 
 /// Declare a liveliness subscriber of `engine` on `keyexpr` as its door does
 /// ([`LIVELINESS_SUBSCRIBER_FACTS`]), its row holding `closure`, with `session`, the hold a
@@ -530,8 +530,7 @@ const _: () = assert!(core::mem::size_of::<z_liveliness_get_options_t>() == 8);
 /// The defaults [`z_liveliness_get_options_default`] writes: a zero timeout and, with
 /// `unstable-api`, no token.
 #[cfg(feature = "liveliness-get")]
-pub(crate) static LIVELINESS_GET_DEFAULTS: Defaults =
-    Defaults::of::<z_liveliness_get_options_t>(&[]);
+pub(crate) const LIVELINESS_GET_DEFAULTS: Defaults = defaults!(z_liveliness_get_options_t);
 
 /// Fill default liveliness-get options (pico `z_liveliness_get_options_default`,
 /// `src/api/liveliness.c:111`).
@@ -547,7 +546,7 @@ pub unsafe extern "C" fn z_liveliness_get_options_default(
         // The whole struct, its token among it with `unstable-api` (upstream writes it too,
         // `src/api/liveliness.c:114`): a caller's struct keeps nothing its stack held.
         // SAFETY: the caller's.
-        unsafe { write_defaults(options.cast(), &LIVELINESS_GET_DEFAULTS) };
+        unsafe { write_defaults(options.cast(), LIVELINESS_GET_DEFAULTS) };
         Z_OK
     })
 }
@@ -628,6 +627,7 @@ pub unsafe extern "C" fn z_liveliness_declare_background_subscriber(
 ) -> ZResult {
     crate::door::declare(
         &BACKGROUND_LIVELINESS_SUBSCRIBER,
+        LIVELINESS_SUBSCRIBER_MOVES,
         zs,
         core::ptr::null_mut(),
         keyexpr,
@@ -651,11 +651,11 @@ mod tests {
         use crate::option_defaults::defaulted;
         // SAFETY: each door fills a struct of its own type, or refuses NULL.
         unsafe {
-            let token = defaulted(&TOKEN_DEFAULTS, |at| {
+            let token = defaulted(TOKEN_DEFAULTS, |at| {
                 assert_eq!(z_liveliness_token_options_default(at.cast()), Z_OK);
             });
             assert!(token.iter().all(|byte| *byte == 0), "the token's byte zero");
-            let subscriber = defaulted(&SUBSCRIBER_DEFAULTS, |at| {
+            let subscriber = defaulted(SUBSCRIBER_DEFAULTS, |at| {
                 assert_eq!(z_liveliness_subscriber_options_default(at.cast()), Z_OK);
             });
             assert!(subscriber.iter().all(|byte| *byte == 0), "no history");

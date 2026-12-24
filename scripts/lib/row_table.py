@@ -70,8 +70,28 @@ refuses the argument with status 2 and writes nothing: the second half then give
 text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator installs the driver from
 `[land.merge.row-table]` of bx.toml.
 
+## Tables of one line a row
+
+A table of `LINE_TABLES` is a tab-separated file: comment lines, a line that names the columns, and
+one line a row, whose first cell is its key. Its readers are its own; what is here is its merge, by
+the same driver. `merge_lines` takes each row from the side that added, changed or removed it: rows
+that stand side by side are no conflict. A row both sides changed differently, one that one side
+changed and the other removed, and a head both changed differently are refused. Where every copy
+holds its rows in key order so does the merge; elsewhere a row the other side added goes after the
+row before it on its side. A person decides what a refused row says: a digest of retired-scripts.tsv
+says its port was read against that text, and no program writes it. `doc_rows.py` merges the rows
+of the notes' Markdown tables with `merge_lines` too.
+
+A pending file of test names (`PENDING_ROWS`) is named by its rows, so the copies two items carry
+under one name hold the same rows: `merge_pending` compares them without the comment lines, which
+once named the run each came from, and keeps the copy that says less.
+
 ## Interface
 
+    LINE_TABLES                          the tables of one line a row
+    line_table(text) -> (head, rows)     a table of LINE_TABLES: its lines above the rows, and the rows
+    merge_lines(base, ours, theirs, key) the lines of three copies merged by the keys key(line) gives;
+                                         `Refused` when they do not
     TABLES, LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED, FORMS_TABLES
                                          the row tables of this tree, from the root
     Malformed                            a ValueError: a text that is no row table, or a table
@@ -136,7 +156,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from typing import Sequence
+from typing import Callable, Sequence
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -152,6 +172,16 @@ LANE_FORMS = "scripts/lib/lane_forms.toml"
 LANE_FORMS_DERIVED = "scripts/lib/lane_forms_derived.toml"
 FORMS_TABLES = (LANE_FORMS, LANE_FORMS_DERIVED)
 TABLES = (LEGS_TABLE, SURFACE_TABLE, LANE_FORMS, LANE_FORMS_DERIVED)
+#: The tables of one line a row, keyed by the first cell, which hand-written rows of many lanes meet in.
+LINE_TABLES = (
+    "docs/deterministic-tests/python-nondeterministic.tsv",
+    "docs/deterministic-tests/python-system-layer.tsv",
+    "docs/deterministic-tests/system-layer.tsv",
+    "docs/deterministic-tests/wall-clock-lines.tsv",
+    "tools/wz-verify/retired-scripts.tsv",
+)
+#: Where the files of rows a landing is owed lie, each named by its rows (test_sets.py, `pending_name`).
+PENDING_ROWS = "deploy/test-sets/pending/"
 #: The header line of a table no person writes: a row of it is set right where it is derived from.
 GENERATED_MARK = "GENERATED"
 # A feature of the package, or of a dependency through it (`<dependency>/<feature>`).
@@ -634,8 +664,111 @@ def _read_as(table: Table, path: str | None) -> None:
         _lane_forms(table)
 
 
+def merge_lines(base: list[str], ours: list[str], theirs: list[str], key: Callable[[str], str]) -> list[str]:
+    """The lines of three copies merged by their keys (the module's docstring); `Refused`. `key` raises
+    ValueError for a line that is no row."""
+    keyed: list[dict[str, str]] = []
+    for side, lines in (("the ancestor's", base), ("our", ours), ("their", theirs)):
+        rows: dict[str, str] = {}
+        for line in lines:
+            try:
+                name = key(line)
+            except ValueError as err:
+                raise Refused(f"{side} side holds {err}") from None
+            if name in rows:
+                raise Refused(f"{side} side holds the key {name!r} twice")
+            rows[name] = line
+        keyed.append(rows)
+    b, o, t = keyed
+
+    def merged(name: str) -> str | None:
+        lb, lo, lt = b.get(name), o.get(name), t.get(name)
+        if lo == lt:
+            return lo
+        if lb == lo:
+            return lt
+        if lb == lt:
+            return lo
+        what = ("added on both sides, differently" if lb is None
+                else "changed on one side and removed on the other" if lo is None or lt is None
+                else "changed on both sides, differently")
+        raise Refused(f"the row {name!r} was {what}")
+
+    out: list[tuple[str, str | None]] = [(name, merged(name)) for name in o]
+    order = list(t)
+    for i, name in enumerate(order):
+        if name in o:
+            continue
+        line = merged(name)
+        if line is None:
+            continue
+        keys = [k for k, _ in out]
+        at = 0
+        for before in reversed(order[:i]):
+            if before in keys:
+                at = keys.index(before) + 1
+                break
+        # Past the rows our side added there, so two sides' additions at one place keep ours first.
+        while at < len(out) and out[at][0] not in b and out[at][0] not in t:
+            at += 1
+        out.insert(at, (name, line))
+    if all(list(side) == sorted(side) for side in (b, o, t)):
+        return [line for _, line in sorted((k, line) for k, line in out if line is not None)]
+    return [line for _, line in out if line is not None]
+
+
+def line_table(text: str) -> tuple[tuple[str, ...], list[str]]:
+    """The head of a table of `LINE_TABLES` (its comment lines and the line that names its columns) and
+    its rows; `Malformed`."""
+    if not text.endswith("\n"):
+        raise Malformed("the last line has no end")
+    lines = text[:-1].split("\n")
+    at = sum(1 for _ in itertools.takewhile(lambda line: line.startswith("#"), lines))
+    if at == len(lines) or "\t" not in lines[at]:
+        raise Malformed("no line names the columns, tabs between them")
+    return tuple(lines[:at + 1]), lines[at + 1:]
+
+
+def line_key(line: str) -> str:
+    """The first cell of a row of a table of `LINE_TABLES`; `Malformed` for a line that is no row."""
+    name, tab, _ = line.partition("\t")
+    if not tab or not name or name != name.strip() or name.startswith("#"):
+        raise Malformed(f"a line that is no row: {line[:60]!r}")
+    return name
+
+
+def merge_line_tables(base_text: str, ours_text: str, theirs_text: str) -> str:
+    """The table of `LINE_TABLES` three copies merge to; `Refused` when they do not."""
+    sides = []
+    for which, text in (("the ancestor's", base_text), ("our", ours_text), ("their", theirs_text)):
+        if not text and which == "the ancestor's":
+            sides.append((None, []))
+            continue
+        try:
+            sides.append(line_table(text))
+        except Malformed as err:
+            raise Refused(f"{which} copy is no table: {err}") from None
+    # A file both sides added has no ancestor: git hands an empty one.
+    head = _pick("the head", *(side[0] for side in sides))
+    return "\n".join([*head, *merge_lines(*(side[1] for side in sides), line_key)]) + "\n"
+
+
+def merge_pending(ours_text: str, theirs_text: str) -> str:
+    """The pending file of one name two sides hold. Its name is made of its rows, so the rows are the
+    same and only what was said above them may differ: the side that says less is kept, whichever it
+    is. Rows that differ are `Refused`."""
+    rows = [[line for line in text.splitlines() if line and not line.startswith("#")] for text in (ours_text, theirs_text)]
+    if rows[0] != rows[1]:
+        raise Refused("the two sides hold other rows under one name, which is made of the rows")
+    return min(ours_text, theirs_text, key=lambda text: (len(text), text))
+
+
 def merge_tables(base_text: str, ours_text: str, theirs_text: str, path: str | None = None) -> str:
     """The table three copies merge to, in the form `render` writes; `Refused` when they do not."""
+    if path is not None and path.startswith(PENDING_ROWS):
+        return merge_pending(ours_text, theirs_text)
+    if path in LINE_TABLES:
+        return merge_line_tables(base_text, ours_text, theirs_text)
     sides = []
     for which, text in (("the ancestor's", base_text), ("our", ours_text), ("their", theirs_text)):
         try:
@@ -748,6 +881,12 @@ def check(root: pathlib.Path = ROOT, base: tuple[set[str] | None, str] = (None, 
                                     for line in new_leg_findings(base_names, listed, base_what))
             else:
                 _read_as(table, path)
+        except (OSError, ValueError) as err:
+            findings.append(f"{path}: {err}")
+    for path in LINE_TABLES:
+        try:
+            _, rows = line_table((root / path).read_text(encoding="utf-8"))
+            merge_lines(rows, rows, rows, line_key)
         except (OSError, ValueError) as err:
             findings.append(f"{path}: {err}")
     try:
@@ -983,6 +1122,41 @@ def selftest() -> int:
             got = sorted({len(run) for run in re.findall(r"^(<+|>+) ", x.read_text(encoding="utf-8"), re.M)})
             expect(f"a refused merge leaves markers of the {size} characters asked for",
                    status == 1 and got == [size], (status, got))
+    lines = LINE_TABLES[0]
+
+    def tsv(*rows: str, head: str = "# h") -> str:
+        return "\n".join([head, "path\twhy", *rows]) + "\n"
+
+    one, two, three, four = "a.rs\t1", "b.rs\t2", "c.rs\t3", "d.rs\t4"
+    # Red if two rows that stand side by side are a conflict, which is what the merge is for.
+    got = merge_tables(tsv(two, three), tsv("b.rs\t9", three), tsv(two, "c.rs\t8"), lines)
+    expect("two sides that change neighbouring rows merge", got == tsv("b.rs\t9", "c.rs\t8"), got)
+    got = merge_tables(tsv(two), tsv(one, two, four), tsv(three), lines)
+    expect("rows added and removed at one place merge in key order", got == tsv(one, three, four), got)
+    got = merge_tables(tsv(two, one), tsv(two, one, four), tsv(two, three, one), lines)
+    expect("a table not in key order keeps its order, a row after the one before it on its side",
+           got == tsv(two, three, one, four), got)
+    # Red if a table both sides added is a conflict, though its rows are not.
+    got = merge_tables("", tsv(one), tsv(two), lines)
+    expect("a table both sides added holds the rows of both", got == tsv(one, two), got)
+    refused_merge("a line both sides changed differently", "changed on both sides",
+                  tsv(one), tsv("a.rs\t5"), tsv("a.rs\t6"), path=lines)
+    refused_merge("a line one side changed and the other removed", "removed on the other",
+                  tsv(one, two), tsv("a.rs\t5", two), tsv(two), path=lines)
+    refused_merge("a line both sides added differently", "added on both sides",
+                  tsv(two), tsv(one, two), tsv("a.rs\t5", two), path=lines)
+    refused_merge("a head both sides changed differently", "the head",
+                  tsv(one), tsv(one, head="# x"), tsv(one, head="# y"), path=lines)
+    refused_merge("a line table with a key twice", "twice", tsv(one), tsv(one, "a.rs\t5"), tsv(one), path=lines)
+    refused_merge("a line that is no row", "no row", tsv(one), tsv(one, "# note"), tsv(one), path=lines)
+    refused_merge("a file with no columns", "no table", tsv(one), "# h\n", tsv(one), path=lines)
+    pend = f"{PENDING_ROWS}C1z.0123456789ab.txt"
+    # Red if a file two items carry under one name is a conflict for what was written above its rows, or
+    # the merge says other than that by which side it is asked from.
+    plain, noted = "# h\na :: p|t|x\n", "# h\n# Carried from a run\na :: p|t|x\n"
+    expect("one pending file of two items merges to the one that says its rows alone",
+           merge_tables("", plain, noted, pend) == plain and merge_tables("", noted, plain, pend) == plain)
+    refused_merge("a pending file of other rows under one name", "other rows", "", plain, plain + "b :: p|t|y\n", path=pend)
     lane = parse('# forms\n\n"base b" = "x,y"\n"forms s" = "a set"\n"forms s m" = "z"\n"forms s n" = ""\n')
     expect("a set's forms on a base are the base's features and each member's",
            forms(lane, "s", "b") == [("m", "x,y,z"), ("n", "x,y")], forms(lane, "s", "b"))
@@ -1120,7 +1294,7 @@ def main(argv: list[str]) -> int:
         print(f"row_table: FAIL {line}")
     if findings:
         return 1
-    print(f"row_table: PASS -- {len(TABLES)} tables in the form")
+    print(f"row_table: PASS -- {len(TABLES) + len(LINE_TABLES)} tables in the form")
     return 0
 
 

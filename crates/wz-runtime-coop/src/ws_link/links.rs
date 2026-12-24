@@ -32,8 +32,8 @@ use crate::ip_link::PlacesStream;
 use crate::link_cells::{CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxOf};
 use crate::session_drive::{
-    BodyPlace, DialBegun, LinkListener, ListenerBeside, Locator, PendingDial, SessionLinks, WaitOn,
-    WsLocator,
+    BodyPlace, DialBegun, LinkListener, LinkWait, ListenerBeside, Locator, PendingDial,
+    SessionLinks, WaitOn, WsLocator,
 };
 use crate::stream_link::{
     stream_ends_fit, StreamDial, StreamFlow, StreamFraming, StreamListen, StreamSocket, Taken,
@@ -291,7 +291,7 @@ where
         }
     }
 
-    fn answer_wait(&self) -> Option<WaitOn> {
+    fn answer_wait(&self) -> Option<LinkWait> {
         match self {
             Self::Links(dial) => dial.answer_wait(),
             Self::Ws(dial) => dial.answer_wait(),
@@ -678,16 +678,6 @@ where
 
     fn link_cells(&self) -> N::Cells {
         self.shape.place.cells
-    }
-
-    // A `ws/` dial is the stack's own; the IP links it wraps are told.
-    #[cfg(feature = "dial-in-flight")]
-    fn dial_in_flight(&mut self, in_flight: bool) {
-        self.links.dial_in_flight(in_flight);
-    }
-
-    fn hold_dials_to(&mut self, wait_ms: u64) {
-        self.links.hold_dials_to(wait_ms);
     }
 
     // The stack's own links and those of the stack it wraps are told alike.

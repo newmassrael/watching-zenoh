@@ -157,7 +157,11 @@ pub extern "C" fn wz_app_main() -> i32 {
         return 1;
     };
     // Built with NO peer, as an acceptor is: it learns it from the InitSyn.
-    let Some(driver) = CellRc::try_boxed(LinkBody::from(StreamFlow::acceptor(link))) else {
+    let Ok(flow) = StreamFlow::acceptor(link) else {
+        log(c"wz: FAIL - the session link holds no socket of this type");
+        return 1;
+    };
+    let Some(driver) = CellRc::try_boxed(LinkBody::from(flow)) else {
         log(c"wz: FAIL - the heap has no room for the session link's cell");
         return 1;
     };

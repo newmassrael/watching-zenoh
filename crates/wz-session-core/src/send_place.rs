@@ -127,6 +127,14 @@ pub trait PlaceWire {
     /// Whether the transport's session ended, after which nothing drains its link.
     fn ended(&self) -> bool;
 
+    /// A batch a window filled left on `priority`'s conduit, for a message that did not fit it: the
+    /// link may keep it behind a batch a less urgent conduit's window holds open, which the
+    /// transport then sends. Asked under the conduit's lock. The default has no other conduit.
+    #[cfg(wz_bands_share_ring)]
+    fn filled(&self, priority: Priority) {
+        let _ = priority;
+    }
+
     /// Whether the place tells its sender that the link failed a batch it handed it
     /// ([`PushOutcome::Lost`]). A wire whose sender counts what it handed its socket as sent (a
     /// group's) says no, and the place records no loss for it, which no one would read.
@@ -185,7 +193,7 @@ pub trait PlaceWire {
     /// Whether a chain on `priority`'s conduit, of which `before_last` bytes lie before its last
     /// fragment, may begin within `deadline`: asked once its first fragment is written and before
     /// that fragment is numbered. `None` where it may, and the push's answer where it may not. A
-    /// transport that bounds its chains no further than by the reassembly bound admits every one.
+    /// transport that bounds its chains no further admits every one.
     #[cfg(all(feature = "transport-fragmentation", wz_data_send))]
     fn admit_chain(
         &self,
@@ -928,6 +936,8 @@ trait PlaceIo {
 /// What the body of a push reaches besides: the lender's bytes and claims, and the wire's room.
 #[cfg(wz_data_send)]
 trait PushIo: PlaceIo {
+    #[cfg(wz_bands_share_ring)]
+    fn filled(&self, priority: Priority);
     fn capacity(&self) -> usize;
     fn bytes(&mut self) -> &mut [u8];
     // Told only to a lender that counts where it lent: a link's ring keeps no count.
@@ -1068,6 +1078,11 @@ impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PlaceIo for IoOf<'_, L, W> {
 
 #[cfg(wz_data_send)]
 impl<L: BatchLend<W>, W: PlaceWire + ?Sized> PushIo for IoOf<'_, L, W> {
+    #[cfg(wz_bands_share_ring)]
+    fn filled(&self, priority: Priority) {
+        self.wire.filled(priority);
+    }
+
     fn capacity(&self) -> usize {
         self.lend.capacity()
     }
@@ -1266,13 +1281,11 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
         &mut self.lend
     }
 
-    /// Frame by `frame_budget`, cut chains on the ring of `sn_mask` and refuse one past
-    /// `max_reassembly_bytes`: the limits of a transport whose sender states them with each
-    /// message, as a link's are its channel's.
-    pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn, max_reassembly_bytes: usize) {
+    /// Frame by `frame_budget` and cut chains on the ring of `sn_mask`: the limits of a
+    /// transport whose sender states them with each message, as a link's are its channel's.
+    pub fn frame_by(&mut self, frame_budget: usize, sn_mask: Sn) {
         self.state.limits.frame_budget = frame_budget;
         self.state.limits.sn_mask = sn_mask;
-        self.state.limits.max_reassembly_bytes = max_reassembly_bytes;
     }
 
     /// The channel and number of the frame open at the end of the batch, which a message of its
@@ -1729,7 +1742,8 @@ impl<L: BatchBytes, const C: usize> SendPlace<L, C> {
     ///
     /// # Errors
     ///
-    /// A chain longer than the group's reassembly bound, refused before a fragment of it leaves.
+    /// A chain its wire does not admit, refused before a fragment of it leaves, or one cut where
+    /// the budget of its fragments ran out (`tx-fragment-credit`).
     pub fn push<W: PlaceWire + ?Sized>(
         &mut self,
         wire: &W,
@@ -1943,6 +1957,10 @@ impl PlaceState {
             };
             #[cfg(not(any(wz_link_parks, test)))]
             let given_up = self.send_batch(io, may_wait, false);
+            #[cfg(wz_bands_share_ring)]
+            if ride.in_window {
+                io.filled(lane.priority);
+            }
             // The message goes no further than the batch its link failed, whose loss is its answer:
             // written all the same, it would be answered as failed and reach the peer
             // (`vendor/zenoh-pico/src/transport/common/tx.c` @
@@ -2013,7 +2031,12 @@ impl PlaceState {
                     self.release(io);
                     return io.fell_short();
                 }
-                self.chain::<KEEPS, _, _>(io, sns, lane, *deadline, body)
+                let chained = self.chain::<KEEPS, _, _>(io, sns, lane, *deadline, body);
+                #[cfg(wz_bands_share_ring)]
+                if ride.in_window {
+                    io.filled(lane.priority);
+                }
+                chained
             }
             Err(error) => {
                 self.release(io);
@@ -2398,8 +2421,8 @@ impl PlaceState {
     /// carries it (`tx-fragment-credit`), whatever the queue's policy, so its peer lets go of
     /// what it staged then and not at the next chain. A sender that may not wait and comes back
     /// for its message (`PushDeadline::keeps_chain`) has the chain kept there instead
-    /// (`Self::resume_chain`). The chain is measured by its first fragment and refused past the
-    /// group's reassembly bound before that fragment leaves.
+    /// (`Self::resume_chain`). The chain is measured by its first fragment, and admitted by the
+    /// link before that fragment leaves.
     #[cfg(all(
         feature = "transport-fragmentation",
         any(feature = "transport-tx-lend", feature = "alloc")
@@ -2601,10 +2624,6 @@ impl PlaceState {
             // fragment is written while the plan waits on one. Asked of the span, the test the
             // steps before the write already made would have the write compiled once for each.
             if plan.awaits_measure() {
-                if len > self.limits.max_reassembly_bytes {
-                    self.release(io);
-                    return Err(SendWireError::ExceedsReassemblyCap);
-                }
                 // Only a sender that does not wait, or a budget of fragments, refuses a chain.
                 if KEEPS || cfg!(feature = "tx-fragment-credit") {
                     let before_last = span.fragments_after(len).saturating_mul(self.batch(io));
@@ -3097,7 +3116,6 @@ mod tests {
         GroupTxLimits {
             frame_budget: batch,
             sn_mask: mask_from_res(0x02),
-            max_reassembly_bytes: usize::MAX,
             qos: false,
             compresses: false,
         }

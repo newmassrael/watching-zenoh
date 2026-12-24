@@ -40,7 +40,7 @@ what replaces it, and what is left. "rela" is 24 B a relocation.
 | `[&str]` arrays (30) | 960 | 60 | one text and offsets (3.4) | 0 | RL-4 |
 | `switch.table` (made of a `match` that answers a `&str`) | 656 | 82 | one text and offsets (3.4) | 0 | RL-4 |
 | scout port's call table | 96 | 7 | the port's calls by name (3.3) | 0 | RL-3 |
-| pico entity descriptors (`*_FACTS`, entity statics, `*_DEFAULTS`) | ~400 | ~40 | an index into one table of plain values; the order function a match (3.5) | 0 | RL-5 |
+| pico entity descriptors (`*_FACTS`, entity statics, `*_DEFAULTS`) | ~400 | ~40 | a row of plain values; the order function a match (3.5) | 0 | RL-5 |
 | codec `*_EXTENSIONS_ADMIT` (10 x 64 B, generated) | 640 | 20 | asked of the code generator (3.7) | 0 | RL-7 |
 | small fn-pointer structs, slice tables | 400 | ~30 | read with the step that owns each | 0 | RL-2, RL-5 |
 | panic `Location`s | 72 | 3 | kept: the compiler's | 72 | - |
@@ -168,6 +168,24 @@ the signature points to, `-` where the image has none.
   `end_answer`'s, `meet`'s and `vacant_slot`'s, `LocalMatch`'s every `&dyn Fn(&Criterion) -> bool`,
   `CloseDrain::sleep_us`'s), and `ffi::CallbackBody`, a second type of `thin_call::Step`'s signature.
 
+#### 3.2.3 The closures left (RL-9b, RL-9c)
+
+Read on the shared library of main `8a91d32cad`: 7 closure tables, 296 B of `.data.rel.ro`. Each
+becomes a thin callback by the rule of 3.2.2, its signature moved in every crate at once.
+
+| closure | B | thin type | step |
+|---|---:|---|---|
+| `Peers::declares_at` | 40 | `OnFace` | RL-9b |
+| `Dispatch::lend_push` | 40 | `OnFace`, `OnRetracting` | RL-9b |
+| `Dispatch::step_link_answer` | 40 | `OnLinkInterest`, `OnOwedInterest` | RL-9b |
+| `Session::reached` (2) | 48 + 48 | `HoldSession`, `MakeSet` | RL-9c |
+| `direct::refuse_with_reason` | 40 | `OnUnit` | RL-9c |
+| `StreamFlow::receive_lent` | 40 | `OnDatagram` | RL-9c |
+
+`receive_lent` is on the path of a message received over a socket that lends (lwIP's, a `dtls/`
+link's): the call stays one call by address, which was read out of the closure's table and is now
+handed. The other three are passed at a session's start, at its owners' and at a refused link.
+
 ### 3.3 The socket a place holds, matched (RL-3)
 
 `erased_socket`'s table is made only where a place holds two or more types of one flow
@@ -217,8 +235,18 @@ match hands, never laid. The scout port's call table is step 2.
 
 #### 3.3.2 The scout port, by its type (RL-3, step 2)
 
-The scout port's call table (96 B on the shared library), one implementor per build, called by its
-type as 3.3 states.
+The scout port's call table held seven call addresses and two layouts (96 B on the shared library).
+The ABI names the sockets' type, and the engine holds the look, so a call by the type would put a
+parameter on every session. A port is instead the one function of its type (`LookupPort`), handed by
+value, an address the code makes. The call it is asked (`PortCall`) is matched inside it, each arm the
+type's own method. The layout of a look's place is one of the calls,
+and a constant for a build's regions (`lookup_place_of`).
+
+What a look keeps lies first in its place and the sockets after it, at an offset that is the same for
+every type: a session with a look reads its deadline each turn, and asks the sockets nothing for it.
+No message passes through the port; a scout and an open's lookup do.
+
+Deleted: `LookupPort`'s table and its forwards, `PortPlace::beside`, the port as a `static`.
 
 #### 3.3.3 A place that states its types (RL-3, step 3)
 
@@ -261,12 +289,63 @@ written one, member by member.
 Deleted: the walk's `&'static [Member]` and `&'static Member`, and every `Member` and `&str` the
 image held for it.
 
+#### 3.4.2 The names left (RL-4b, RL-4c)
+
+Read on the shared library of main `8a91d32cad`, 272 B of `.data.rel.ro` in four places.
+
+- **The runtime roles** (120 B). The table of the names `ZENOH_RUNTIME` takes is a match on the word.
+- **The locator keys** (72 B). A `NumberKey` handed whole to its one reader is passed by the address
+  of a constant. The reader takes the row's fields. A `WordKey` is read the same way, and its words
+  are one text.
+- **The path tasks** (48 B). Each kind's name is handed where the tasks of that kind are made.
+- **The profiles** (416 B on `95561a512da`, RL-4c). `PROFILES` held each profile's id by its address beside its
+  values. A profile holds its place in the table and its values, and `Profile::id` reads the ids'
+  one text by that place.
+- **Two lent texts** (32 B). A `&str` constant lent to a log line is a constant holding an address:
+  one is formatted, the other copied to a local first.
+- **Deleted.** `Role::ALL`, the table `KINDS`, the readers that took a key's row by its address,
+  `WordKey::words` as a table.
+
 ### 3.5 Entity descriptors by index (RL-5)
 
-The pico doors' descriptors (`SUBSCRIBER`, `QUERYABLE`, `TOKEN`, the listeners, their `*_FACTS` and
-the option defaults) hold the address of a facts record and of an order function. The facts become
-one table of plain values indexed by the entity's kind, the order function a match on that kind,
-and the defaults' text an offset into one text (3.4).
+Read on the shared library of main `f296cfbac0f`: 18 records of the pico doors (24 B each, 432 B of
+`.data.rel.ro`) and 6 row shapes of the pools (32 B each, 192 B).
+
+- **The doors.** A door's row (`SUBSCRIBER`, `QUERYABLE`, `TOKEN`, the listeners) held the address of
+  its kind's `*_FACTS`, which held the address of the kind's order function. The row holds the facts
+  themselves, plain values, and the door hands its kind's function beside the row (`Moves`): an
+  address the code makes, in no table. A match over the kinds in the one body every door shares
+  would name every kind's function there, and a program linked with the static library, which
+  declares one kind, would keep them all.
+- **The pools.** A kind's `RowShape` held the address of its drop. The drop is `RowKind::DROP`,
+  handed by the typed table to the three operations that drop rows; the shape is plain values, and
+  still says in its layout word whether the item is dropped.
+- **The option defaults** (`*_DEFAULTS`) are read by RL-20 (3.5.1). They were taken to be in no
+  table of that library; a count by symbol and relocation finds 24 there.
+- **Deleted.** `AskOf` with its two function fields, the reference in `Declare::Entity`, the function in `Declare::Written`, `RowShape::drop` and `row_pool::drop_item`.
+
+#### 3.5.1 The option defaults (RL-20)
+
+Read on the shared library of `95561a512da` by symbol and relocation: 24 rows of 40 B in
+`.data.rel.ro`, 960 B, each with one relocation, 576 B of `.rela.dyn`. A row held the struct's size,
+its least size and a slice of its bytes, so the address of bytes that lay in `.rodata`.
+
+The three lengths are 16 bits each and the bytes follow them in the same constant (`Laid`). A door
+hands the writer the row's place, which the code makes, and the writer reads the length of the bytes
+from the row. The writer is one body still, and it is handed one word as before.
+
+| | `.data.rel.ro` | `.rela.dyn` | `.rodata` |
+|---|---:|---:|---:|
+| estimate | -960 | -576 | +144 |
+
+Eleven of the rows are in the cell both libraries are judged in, 440 B of it: read, not measured.
+
+RL-19, RL-4c and RL-20 together, 48a3e9f47b against main 9abbb284680: flash pdef -681, api -1,091,
+nostd -342, RAM the same; `.data.rel.ro` of them -360, -640 and -120. `ship` and the shared
+library's own sections are not measured.
+
+**Deleted.** `Defaults` with its slice, `Defaults::of`, `Defaults::sized` and the `image!` the doors
+wrapped their sets in: a row is made by `defaults!` alone.
 
 ### 3.6 Many-method traits (RL-8)
 
@@ -313,8 +392,9 @@ Taken, each trait deleted with its places:
 - `FaceRows`: named by a type parameter of the admin space's walk; its tests' rows are a slice, as
   no engine of theirs holds faces. As a thin callback it split the walk in two and grew the DLL.
 
-Not taken, by the rule of 3.6 (a step whose text grows past the table it removes is not taken),
-or because the table is the structure:
+Not taken by RL-8, by the rule of 3.6 (a step whose text grows past the table it removes is not
+taken), or because the table is the structure. The form of 3.6.2 needs neither a copy of the caller
+nor the implementor's type, so each is read again there:
 
 - `SendTo`: seven implementors and every closure of a link's send in one build; named by a type
   parameter, the plan's walk would be copied for each.
@@ -325,12 +405,111 @@ or because the table is the structure:
 - `GroupRowPlace`: a group's slot keeps a pointer to its row of the face table without the
   links' type, which only the erased pointer can name there.
 
+#### 3.6.2 Every trait table left (RL-8b, RL-8c)
+
+Read on the shared library of main `8a91d32cad`: 26 tables of wz's own traits, 1,408 B of
+`.data.rel.ro`; `PooledSession`'s 80 B is RL-3's, so 1,328 B are here. Two forms, neither copying
+the caller once per implementor:
+
+- where the implementors are a closed set the callee can name, an enum of them, matched;
+- else a thin callee (`thin_fn!`, `thin_fn_mut!`) made over the value (`over`): the value's address
+  and one function, which matches an enum of what is asked. It is two words, as the `&dyn` it
+  replaces is, so no field grows.
+
+| trait | implementors here | B | form | step |
+|---|---|---:|---|---|
+| `InterestAnswer` | `LinkAnswer`, `MemberAnswer` | 144 | thin callee; the reach an enum | RL-8b |
+| `KeyexprOut` | `ComposeHold`, `BoundedString` | 120 | enum | RL-8b |
+| `LinkReport` | `ReportOut` | 64 | thin callee (`ReportRef`) | RL-8b |
+| `ClockSources` | `ClockRegistry` | 48 | thin callee; the standing by its own address | RL-8b |
+| `StepClock` | `GroupClock` | 40 | thin callee | RL-8b |
+| `GroupRowPlace` | `PeerRow` | 40 | thin callee | RL-8b |
+| `LegsOf` | `PumpRows` | 32 | thin callee | RL-8b |
+| `SendClock` | `CoopTime` | 32 | thin callee | RL-8b |
+| `SendTo` | `OnLease`, `Answer` (2) | 192 | thin callee | RL-8d |
+| `FaceSets`, `FaceNodes` | `FaceTable` | 128 | the table named by a type parameter | RL-8c |
+| `ArenaMemory` | `RegionHead`, `HostPages` | 112 | read in the step | RL-8d |
+| `LinkAdmission` | `LinkRegistry` | 72 | thin callee (`PlacedAdmission`) | RL-8c |
+| `ReadySet` | `EpollSet` | 72 | the receive lane's step | RL-8d |
+| `HelloRecord` | `Marks` | 56 | `Marks` named | RL-8c |
+| `Transport` (TLS) | `Below` | 40 | read in the step | RL-8d |
+| `LinkQueueMemory` | `HostLinkPages` | 40 | read in the step | RL-8d |
+| `DrawsEntropy` | `DrawnShared` | 32 | read in the step | RL-8d |
+| `BodyPlace` | `MaybeUninit` | 32 | read in the step | RL-8d |
+| `OtherSets` | `BesideSets` | 32 | thin callee | RL-8c |
+
+RL-8b deletes the traits of its rows with their `dyn` places, `LinkReport` apart: it stays the
+interface a caller's report implements, and only its `&dyn` goes.
+
+RL-8c, what each is on the way of:
+
+- `FaceSets` is read by every Declare a peer sends and every get's leg. A build has one table of
+  faces, so naming its type (`ControlParts`, `Peers`) makes the call direct where it went through
+  the table, and copies no walk. `FaceNodes::names` is handed as a function by the one reader
+  that has nodes (`Peers::naming`).
+- `OtherSets` is asked where a matching verdict counts the other faces, of a declaration.
+- `LinkAdmission` is asked by a link's handshake and its end; `HelloRecord` by a scout and an open's
+  lookup. No message of an open session passes either.
+- Two tables beside the traits go with them: a thread's boxed body (`BoxedBody`, 64 B, at a
+  thread's start) and the `Display` of a dropped answer's log line (`Arguments`, 32 B).
+
+Deleted: every `&dyn FaceSets`, `&dyn FaceNodes`, `trait OtherSets` with `BesideSets` and
+`NoOtherSets`, `others_of`, the placed `&dyn LinkAdmission` with `as_link_admission`, every
+`&mut dyn HelloRecord`, `Box<dyn FnOnce() + Send>` of a thread's start.
+
+#### 3.6.3 A door's twin, by its inner function (RL-14)
+
+Read on the shared library at `12b609b2c825` (coordinator's reading): seven exported names are
+called from inside the library, each through its own cell of `.got` (56 B), since a call of an
+exported C name is one the linker does not turn into a direct call. Six are the declares that state a
+set of links, which their upstream twins ask for stating none; the seventh is the publisher's
+matching listener, which its background door asks for. Each body is an inner function that both
+doors enter.
+
+#### 3.6.4 The formatter's builders and the no-op waker (RL-15)
+
+Read on a disassembly of the shared library at `5ebc` and its `.data.rel.ro` at `12b609b2c825`.
+
+- **The builders** (48 B, `PadAdapter`). One body names them, the `Debug` of an optional slice,
+  and two log lines reach it: the Close a session sends and the one it receives, which name the
+  peer by `{:02x?}` of its id's bytes. The lines name it as zenoh prints an id (`diag::PeerId`),
+  through the one writer of hexadecimal digits, so the records of the two ends name a peer alike.
+- **The no-op waker** (32 B). The let-go of a session gave its watch of the time base a waker that
+  does nothing in place of its own. The watch is stopped (`TimeBaseWatch::stop`), which its drop is.
+- **Not taken.** The four wakers left (128 B): a `RawWakerVTable` is a static by its type. Two of
+  them, of one record (`READER_VTABLE`, `INPUT_VTABLE`), can be one with a mark in the pointer; that
+  is a branch at each wake, counted in instructions before it is taken. `NO_CELLS` (24 B) and
+  `DrawsEntropy` (32 B) cost RAM to remove.
+- **zenoh-pico.** A Close it receives is logged by its error code alone
+  (`src/transport/unicast/rx.c:312`).
+- **Deleted.** The `{:02x?}` of both lines, `Waker::noop` in the engine.
+
 ### 3.7 Generated tables (RL-7)
 
 `ChainAdmit` holds a slice of the identities a chain knows and a reference to its rules; the code
 generator writes it. The ask to the generator's owner: lay both inline in the admission (the
 identities are at most a few, the rules one per chain), so the generated static holds no address.
 No wz body changes for it here.
+
+#### 3.7.1 The site of a chain as a number
+
+A chain's site holds two names, its codec's and its field's, so its table holds their addresses:
+1,424 B of `.data.rel.ro` in 30 tables and their rules. The generator's next form holds a site as one
+32-bit digest of the two names and keeps the names in a text an image holds only where it asks
+for them (`site_names`). What changes here with the pin that carries it:
+
+| shape | places | what the place becomes |
+|---|---|---|
+| `ChainSite { codec, field }` written by hand | none; the 32 files that write one are generated | generated again |
+| `site.codec`, `site.field` read | `ext_admit/chain.rs` `carrier_of`, which matches `site.codec` against thirteen names | a match of `site` against the generated constant of each codec, `PUSH_EXTENSIONS_SITE` and so on, each arm under its codec's feature |
+| `ChainSiteRule::new(&site, ..)`, a `ChainTables` or a `SetBody` by hand | none | |
+| a site taken and passed on | `ext_admit/chain.rs` `show`, `refuses`, `take`, two `ChainHook::entry`; `wz-codecs` `Observer` | nothing: a site is taken by value already |
+
+Each of the thirteen codecs has one chain, `extensions`, so a match on the site says what the match
+on the codec's name says. No place writes a site's names for a reader, so no image asks for them and
+the text of the names is in none: `carrier_of` is in the packaged library (`ext-body-rules`), and it
+compares numbers. The views it is shown are read apart from one another, so the sites it tells apart
+are held apart beside it by `chains_apart`, over the `_CHAINS_MET` of each codec it names.
 
 ### 3.8 Process-wide state (RL-6)
 
@@ -533,6 +712,114 @@ process: the width's threads (two by default) stand from the first open of a poo
 close of the last, idle where no face is given, where they were made at the first face and ended a
 second after the last; each step's register row records the RSS of the listening host's test
 beside the images.
+
+### 3.9 The imports of the C in the library (RL-16)
+
+- **Read** (coordinator's reading at `12b609b2c825`): Mbed TLS and the channel's C call the host's
+  functions through stubs, each with a word of `.got.plt` beside the word of `.got` the Rust side
+  calls the same function through. Compiled with `-fno-plt` the library loses 64 B of the first and
+  gains 1,792 B of code.
+- **Form.** `crates/.cargo/capi-bind-now.toml` binds the shared library at load (`-z now`), and the C
+  follows that argument (`wz_cdylib_build::target_c_no_plt`), as it follows Control Flow Guard's. It
+  is a part of the package form (`RELEASE_FORM`), so the zenoh-pico reference is built with both.
+  x86-64 Linux alone: another linker leaves a call to the library's own function reading the table.
+- **The static library** the same command writes holds the same C, which any linker takes. A build
+  that does not name the file, an MCU image's among them, is as it was.
+
+### 3.10 The instructions the steps added (RL-17)
+
+- **A path's tasks.** With the table of their names gone, `PathTasks::of` calls one closure for each
+  kind of task, and each call walked the session's paths. An open whose paths ask no task calls it
+  no more.
+- **The verdicts of the write filters.** Nearly every turn finds them where they stand. The compare
+  is in line at the callers of `publish_verdicts_at`, and the body that writes them
+  (`write_verdicts_at`) is called where an input moved, so an idle turn pays no frame of it.
+- **A turn that reads no verdict.** With the faces' table a type, the compiler copied
+  `read_matching` into `serve_session`, `declare_row` and `undeclare_row_as`; in
+  `serve_session` its frame is 0x58 where it was 0x28 and two values are spilled on every turn. A
+  turn calls it out of line (`read_matching_in_turn`); the doors keep it inlined, where it saves
+  the call's 45 instructions for 21 to 28 of its own.
+- **The declaring doors owe nothing.** A subscriber's declaration is 12 instructions under
+  12b609b2c825's, which the counts by function here are read against.
+  `subscriber_on` (+38) and `subscriber_order` (+28) are `zext_declare_subscriber` (35) and
+  `order` (33) by another name, and `declare_row` (+21) is `read_matching` (45) inlined.
+- **Not of these steps.** `put` runs 75 more in an open than at 12b609b2c825: the row `lay_keys`
+  lays out since 1402835f16b, twice at about 37. Main at 4b5e47a87400 runs the same.
+- **Left.** An open's copy of its config, 101 instructions, which the input handed by its place
+  (below, replacement ST-8) takes off. The 87 of `PathTasks::of`'s closure are this step's.
+
+#### 3.10.1 What a take asks its sink (RL-18)
+
+Read at 3829e14bbf6 by functions, a message handed to a subscriber costs 114 instructions more
+than at 4b5e47a87400, whatever its length. None is a table's: they came with the two items this
+branch was joined with.
+
+| place | more | from | paid back |
+|---|---:|---|---|
+| `take_input`'s closure | 33 | ea8f31851c8, 501a896e1ca | this step |
+| `reads_stop_for_room`, called twice | 4 | ea8f31851c8 | this step |
+| `take_held` | 5 | 501a896e1ca | no: it answers how many units it took |
+| `seat_wait`, twice a message | 42 | the kept wait (rxs-W3) | the receive's lane, IDLE-1 |
+| `pump`, twice a message | 32 | the kept wait (rxs-W3) | the receive's lane, IDLE-1 |
+
+A take read on from a unit only where it had called nothing of the program, so one that handed a
+message out asked nothing further. Since ea8f31851c8 it reads on from every unit, and asked its
+sink after each whether it does (`EventSink::reads_on`): whether the link owes answers, whether
+its read stops for room, whether the session closed. Most takes find one unit, and for those the
+answer is thrown away, as the link has no more.
+
+So the take tells its link to read on while its bound allows, and asks the sink where a unit
+behind the first is lent. One the sink does not read on to is kept by the link
+(`SessionDatagramLink::keep`), as the link kept it unread before. Nothing runs between the two
+places the question was asked, so its answer is the same.
+
+Measured from 3829e14bbf6 to 68f59a231db: 19 instructions fewer a message, `take_input` 15 and
+`reads_stop_for_room` 4. The other 18 of `take_input`'s closure stay: the count of units and its bound.
+
+#### 3.10.2 An endpoint with no config (RL-19)
+
+The same measure has an open's call no shorter: session 2 +273 instructions, session 1 +10, the link
+of session 1 +479. By function, in session 2:
+
+| new | | gone | | together |
+|---|---:|---|---:|---:|
+| `read_span` | +803 | `rows_of` | -783 | +20 |
+| `write_verdicts_at` | +456 | `publish_verdicts_at` | -510 | -54 |
+| `state_input` | +448 | `place_session` | -500 | -52 |
+| `with_endpoint_config` | +404 | | | +404 |
+
+Read in the source, no pair is one work done twice: `rows_of` is deleted and its loop is in
+`read_span` (8dadd0b840c), the verdicts' compare is at its callers (RL-17), and the input's stage was
+cut out of `place_session` (f7e9f181187). What is left is `with_endpoint_config`. Read
+by RL-10's lane, whose body it is, most of the 404 is work counted under other names before, those of
+`read_link_words` and `rows_of`; an estimate, not a measure.
+
+Both readers run for an endpoint that states no config, which has nothing to read: `read_span`
+looked for the four keys that have a row among words that hold none. It ends at an empty span. Not
+measured yet.
+
+#### 3.10.3 The doors of an open that take a value
+
+The doors of an open that take or answer a large value by value. The doors are read in the source
+with the input handed by its place (`ValueWritten`, replacement ST-8); the bytes are the lengths
+of the copies in the machine code at 2420b5cb13e, before that form, but where the row says
+otherwise. A copy the compiler makes in registers has no length there, so a door with none may
+still move its value.
+
+| door | value | B | on an open of the pico ABI |
+|---|---|---:|---|
+| `Session::assemble` | `OpenInput`, its config 672 | 672 | no: that open calls `assemble_at`, which takes the input's place |
+| `Session::engine_of` | `EngineParts` | 216 (the table of `open-in-place.md`) | yes |
+| `assemble_at`, `assemble_unpublished` | `OpenKeyIds`, `OpenStorage` | 32 each (the same note) | yes, one frame: `assemble_at` is inlined |
+| `open_listener_on`, answered; `keep_listener`, taken | the stack's listener, into `PortRow` | 327, row 336 | yes, a listening session: five copies in `listen_row`'s body, three run |
+| the program's link row, made and put in its table (`open_row`) | the row | 344 | yes, a link of the program's transport |
+| `LinkStatements::of_node`, answered | `LinkSettings` | 176 | yes: 10 copies, 120 instructions |
+| `lend_session`, answered | `Lent` with `OpenPlaces` and `LentBeside` | not read | yes; no copy of 128 B or more in its caller but the config's |
+
+So past the config, no door takes a value of its size. The largest left are the listener and the
+program's link row, each made on the stack and moved into a row that is already there, and
+`of_node`, which every reading of a link's settings pays. `apply_document` copies the config's
+statements (624 B) and writes them back; that is the config's door, before the open.
 
 ## 4. What does not change
 
@@ -802,6 +1089,20 @@ goes past the configuration's reading, and is in the order its steps are made. "
 | 10 | J | `getenv` for the clock's delta at each open: read where the first stamp is made | 654 | 600 |
 | 11 | K | `tell_groups_declared`, 6 calls in a session that joins no group | 1,147 | 1,100 |
 | | | sum | | 30,810 |
+
+C and E are made in one change (RL-10ce): `ReadEndpoints` cuts and judges each endpoint once and
+every reader of the open takes its rows. Measured at 783cb3c1e25: the call of session 2 is 60,701
+and of session 1 59,549, so 7,316 and 9,091 less than RL-10's step 1, against the 7,300 estimated.
+The one-session stack grew by 392 B with them and is over the reference; that is paid back before F.
+
+D, H, I and K are made in one change (RL-10dhik), each work left out and none moved. A key's row is
+found by one search, which its read, its walk and its insert take, and the walk of a key the config
+does not hold ends there: that is D without a filled structure, as nine keys of an open are left
+once H is made. H asks once whether the config states any of the twelve TLS keys and reads none of
+them where it does not. The endpoints' kinds are not asked: a node learnt after the open can be
+dialled over `tls/` with the session's material, and a file the config names and the open cannot
+read refuses the open as before. I reads the id a byte at a time. K looks for a group before the
+declared row is read.
 
 The end is 38,500 (estimate), 5 % under the reference, which is less than these estimates can
 promise. So each step is measured at its tip, the call of both sessions and the images, and a step
@@ -1083,8 +1384,8 @@ What each holds:
   scan 96 B, two pools 64 B, a judged read 24 B); the jump tables of the generated selects and of
   the runtime's `get_current_state` are 1,216 B, and the machines' names 366 B. The three asks of
   7.7 take these.
-- Features the reference has not: `ZENOH_RUNTIME` and `UHLC_MAX_DELTA_MS` read from the
-  environment, the words of a runtime's parameters, `CLOCK_MAX_FORWARD_STEP_MS` and
+- Features the reference has not: `ZENOH_RUNTIME` and `UHLC_MAX_DELTA_MS` (which no open of
+  the pico ABI reads), the words of a runtime's parameters, `CLOCK_MAX_FORWARD_STEP_MS` and
   `clock-quality`, the `unixsock-stream`, `serial` and `ws` schemes, `multicast-peer`, and the
   default scouting locator: none is in the reference's .rodata.
 - The kinds the reference carries too, read on its library (`readelf -p .rodata`): the
@@ -1115,8 +1416,46 @@ more, which leaves 3,547. All of it is estimated.
 | sum | 3,547 | |
 
 So with every step above at its fullest (1,676, 366 and 421) the section is still 1,084 B over.
-No step covers that share: it needs a design of its own, of the jump tables first, the
-generated machines' 1,216 B and the 3,832 B of wz's own matches.
+At main 28cedd4587 it was 36,015 B; the pools' payback, landed since, was measured at 34,415 B,
+128 over the library this table stands on, so 1,212 B are left with no step. 7.11 covers them.
+
+### 7.11 The share no step covered: a match in one body, a key's bytes by a mask (RL-tables)
+
+Read by a scan of the disassembly of the package library at 28cedd4587 for a jump through a table
+of 32-bit offsets, none left unresolved: 178 tables in 137 functions, 5,776 B (488 of them the TLS
+library's own), against the reference library's 49 in 42, 5,380 B. The two hold nearly the same
+bytes, so the tables are not why the section is over; they are where the rest of it can be taken.
+
+A. One match, one body (1,000 B, estimated). A match inlined in several functions leaves its
+table in each:
+
+| Match | Copies | Bytes past the first |
+|---|---:|---:|
+| `SendWireError` to `PublishError` (`publish_options.rs`) | 4 | 144 |
+| `leg_outcome` (`push/put.rs`) | 4 | 144 |
+| `TlsError::of` (`wz-tls-mbedtls`, `channel.rs`) | 8 | 112 |
+| `ChainAdmission::named` (`ext_admit/chain.rs`) | 6 | 100 |
+| `SendDeclareError::from` in `send_declare_entity_in` | 3 | 96 |
+| `SessionTables::slots_of` | 3 | 56 |
+| the other 12 matches | 2 or 3 each | 300 |
+
+The body goes out of line and only the error reaches it: a success is answered before the call,
+so a put that is sent pays nothing. `leg_outcome` reads the wire error twice, itself and through
+`PublishError`; one match from `SendWireError` to the answer takes 48 B more.
+
+B. A key's bytes (464 B to 0, estimated). `judge` (two copies) and `Pass::byte`
+(`keyexpr_canon/pass.rs`) and `validate_keyexpr` each hold a table of 29 entries, `#` to `?`, of
+which 24 or 25 are the default. The bytes that are only refused are tested first against one
+64-bit mask; at most three values are left, and the compiler makes no table of fewer than four.
+
+A and B leave the section 252 B under the reference (estimated), on the condition that every step
+of 7.10 lands at its fullest. In reserve, and not planned: the generated machines' selects, 808 B
+to about 424 with the transitions as one table of rows, which is SCE's to generate. No switch of
+the compiler is used: it would move every function's code.
+
+Proof: the scan again on the built library, the tables of A at one copy and none of B; the four
+images; and the instructions of a put, a receive and a declare no higher. After RL-10's steps C
+and E.
 
 ## 8. The imports of the package library
 
