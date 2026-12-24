@@ -95,7 +95,7 @@ fn over_tcp() -> super::Stated {
 #[cfg(all(feature = "query", feature = "queryable"))]
 #[test]
 fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
-    let sim = Sim::new(super::sim::SEEDS[0]);
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
     let _router = sim.tcp_stand_in(super::sim::STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
     let engine = sim.open_ip(over_tcp());
     sim.turns_to_rest();
@@ -133,7 +133,7 @@ fn a_reader_past_the_close_due_lets_its_link_go_with_no_wait_for_the_peer() {
 #[test]
 fn a_close_that_sits_down_waits_for_its_peers_ends_side_by_side() {
     let second_at = std::net::SocketAddr::from(([10, 0, 0, 9], 7447));
-    let sim = Sim::new(super::sim::SEEDS[0]);
+    let sim = Sim::new(wz_host_test_support::seeds::SEEDS[0]);
     let _router = sim.tcp_stand_in(super::sim::STAND_IN_AT, super::ROUTER_ZID, CatchAll::None);
     let _second = sim.tcp_stand_in(second_at, 0xd9, CatchAll::None);
     let engine = sim.open_ip(over_tcp());
