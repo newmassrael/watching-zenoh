@@ -63,6 +63,11 @@ const RUN_UNITS: usize = 32;
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {
+    /// Whether a take may leave a Query with the walk's hand for the walk to have it handed once
+    /// the take returned ([`AskPlace::after_take`](crate::driver_loop::AskPlace::after_take)):
+    /// not one whose own walk of a datagram hands each Query it reads.
+    const LEAVES_QUERIES: bool = true;
+
     /// What the face sends of its own where its time came, before anything of its input is
     /// taken and handed out (`ReadInput::Due`): a group's beacon and keep-alive, which leave
     /// through a send path the walk's records may take in turn, so they are made and the path let
@@ -519,9 +524,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // A Query a take left the hand is handed here, on none of the take's frames, before what
     // followed it is read (`EventSink::ask_place`).
     let mut run = rx.take_held(now_ms, RUN_UNITS, hand);
-    if left_ask(hand) {
-        hand.hand_asked();
-    }
+    hand_left::<R, H>(hand);
     let took = run != 0;
     *taken = taken.wrapping_add(run);
     let opened = took && !settled && rx.established();
@@ -536,9 +539,7 @@ fn run_rx<R: FaceRx, H: EventSink>(
     }
     while took && settled && !left && rx.takes_on(run) && hand.reads_on() {
         let units = rx.take_held(now_ms, RUN_UNITS.saturating_sub(run), hand);
-        if left_ask(hand) {
-            hand.hand_asked();
-        }
+        hand_left::<R, H>(hand);
         if units == 0 {
             break;
         }
@@ -548,9 +549,23 @@ fn run_rx<R: FaceRx, H: EventSink>(
     Walked::Done
 }
 
+/// Hand `hand` the Query a take of `R` left it, where one may (`FaceRx::LEAVES_QUERIES`).
+#[inline(always)]
+fn hand_left<R: FaceRx, H: EventSink>(hand: &mut H) {
+    if !R::LEAVES_QUERIES {
+        debug_assert!(!left_ask(hand), "a Query is left that no walk hands");
+        return;
+    }
+    if left_ask(hand) {
+        hand.hand_asked();
+    }
+}
+
 /// A receive the read borrows is walked as the receive itself: a walk over a receive owned
 /// elsewhere.
 impl<R: FaceRx + ?Sized> FaceRx for &mut R {
+    const LEAVES_QUERIES: bool = R::LEAVES_QUERIES;
+
     fn begin<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) {
         (**self).begin(now_ms, sink);
     }

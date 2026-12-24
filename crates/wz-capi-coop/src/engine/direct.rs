@@ -2340,9 +2340,11 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// queryable is handed sends what its dispatch owes; one the lent
     /// form does not represent is handed by its owned projection.
     #[cfg(feature = "queryable")]
-    // Out of line, as each kind's own arm: its room stays in its own frame, so the dispatch's frame
-    // holds no kind's room.
-    #[inline(never)]
+    // A part of the one body a Request is handed by (`Self::hand_asked`), so its queryables are
+    // called on one frame of the two; out of line where a Request its reader kept is handed here
+    // too.
+    #[cfg_attr(wz_owes_answers, inline(never))]
+    #[cfg_attr(not(wz_owes_answers), inline(always))]
     fn request(&mut self, mut held: LiveCore<'_, L, C, Abi>, record: &InPlaceRecord<'_, '_>) {
         let face = self.records.face;
         let mut room = wz_session_core::wireexpr_resolve::KeyexprBuf::new();
