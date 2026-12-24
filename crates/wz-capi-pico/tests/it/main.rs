@@ -69,7 +69,7 @@ mod group_peers;
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread"
+    any(feature = "multi-thread", feature = "single-thread")
 ))]
 #[path = "../support/program_world.rs"]
 mod world;
@@ -80,7 +80,7 @@ mod world;
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread"
+    any(feature = "multi-thread", feature = "single-thread")
 ))]
 #[path = "../support/program_streams.rs"]
 mod streams;
@@ -91,7 +91,21 @@ mod streams;
     feature = "time-base",
     feature = "session-step",
     feature = "config-drive",
-    feature = "multi-thread"
+    any(feature = "multi-thread", feature = "single-thread")
 ))]
 #[path = "../support/program_wire.rs"]
 mod wire;
+
+// A publisher of that world whose samples a subscriber hears, for the files that read what a put
+// costs.
+#[cfg(all(
+    feature = "link-tcp",
+    feature = "peer",
+    feature = "app-transport",
+    feature = "time-base",
+    feature = "session-step",
+    feature = "config-drive",
+    any(feature = "multi-thread", feature = "single-thread")
+))]
+#[path = "../support/heard_publisher.rs"]
+mod heard_publisher;

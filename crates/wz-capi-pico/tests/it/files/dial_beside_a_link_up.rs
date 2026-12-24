@@ -37,6 +37,8 @@ use wz_capi_pico::{
 use wz_host_test_support::free_port;
 use wz_session_core::policy::{CrossingLinks, Original, SessionPolicy};
 
+use super::advertised_pico_numbers::OpenerEnd;
+
 /// zenoh's INIT and OPEN message ids, and CLOSE's, the low five bits of a transport header.
 const MID_INIT: u8 = 0x01;
 const MID_OPEN: u8 = 0x02;
@@ -189,7 +191,8 @@ fn dialled_within(listener: &TcpListener, within: Duration) -> usize {
 /// What the node saw the session do over the scenario of the module docs.
 struct Seen {
     kept_before_the_cut: bool,
-    opened: Result<ZResult, RecvTimeoutError>,
+    /// What the open answered, none for one that panicked first.
+    opened: Result<Option<ZResult>, RecvTimeoutError>,
     kept_after_the_cut: bool,
     redials: usize,
 }
@@ -204,6 +207,11 @@ fn play(crossing: Option<&'static CStr>) -> Seen {
     let (opened_tx, opened_rx) = channel();
     let (close_tx, close_rx) = channel::<()>();
     let session = std::thread::spawn(move || unsafe {
+        let mut end = OpenerEnd {
+            told: opened_tx,
+            port: node_at,
+            answer: None,
+        };
         let mut config: z_owned_config_t = std::mem::zeroed();
         assert_eq!(z_config_default(&mut config), Z_OK);
         let listen = CString::new(format!("tcp/127.0.0.1:{session_at}")).unwrap();
@@ -224,7 +232,8 @@ fn play(crossing: Option<&'static CStr>) -> Seen {
         }
         let mut session: z_owned_session_t = std::mem::zeroed();
         let rc = z_open(&mut session, z_config_move(&mut config), std::ptr::null());
-        let _ = opened_tx.send(rc);
+        end.answer = Some(rc);
+        drop(end);
         if rc == Z_OK {
             let _ = close_rx.recv_timeout(Duration::from_secs(60));
             z_close(z_session_loan_mut(&mut session), std::ptr::null());
@@ -235,6 +244,10 @@ fn play(crossing: Option<&'static CStr>) -> Seen {
     // The session's dial: the node answers its InitSyn and takes its OpenSyn, and answers that
     // with nothing yet.
     let (mut session_dial, _) = node_port.accept().expect("the session dials the node");
+    // The end is told before its connection, so an open that ended by now dialled no node.
+    if let Ok(answer) = opened_rx.try_recv() {
+        panic!("the open ended ({answer:?}) before it dialled the node");
+    }
     session_dial
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("a read timeout");
@@ -315,7 +328,7 @@ fn hold(seen: &Seen, crossing: CrossingLinks) {
     );
     assert_eq!(
         seen.opened,
-        Ok(Z_OK),
+        Ok(Some(Z_OK)),
         "the open returns once its dial is cut at a node a link up holds"
     );
     assert!(

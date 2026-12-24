@@ -5510,6 +5510,26 @@
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a time-base" = ""
 "wz-capi-pico:files::get_to_peer_door:::eb8bcc6a unstable-api" = ""
 
+# Bytes a program's own thread hands its transport while the one thread that calls the library waits
+# in a step (`files::hand_in_beside_a_step::`), in a build of one thread (`single-thread`), whose own
+# locks are flags, under the schedules of the two threads the model checker searches (`model`). Scope
+# `lane`: its seconds are not measured on a build host yet.
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b" = "wz-capi-pico|lane|files::hand_in_beside_a_step::|"
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b -default" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b app-transport" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b config-drive" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b link-tcp" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b link-udp" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b model" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b object-pool" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b os-host" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b peer" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b query" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b queryable" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b session-step" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b single-thread" = ""
+"wz-capi-pico:files::hand_in_beside_a_step:::557db74b time-base" = ""
+
 # The puts and gets by a shared id through the C doors (`files::key_ids::`), whose file names no
 # engine: here on the default build, the library's own, with the dictionary and the
 # pools' door its target requires; the multi-threaded leg of the same file is the lane's (above).
@@ -5603,6 +5623,24 @@
 "wz-capi-pico:files::local_delivery::closing:::80880267 object-pool" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 session-step" = ""
 "wz-capi-pico:files::local_delivery::closing:::80880267 time-base" = ""
+
+# What a put costs in locked instructions in a build of one thread (`single-thread`), read from the
+# processor a trap an instruction (`files::locked_instructions::`): one test enters the library, the
+# other reads the counter itself. Shares the build of the leg of the hand-in (above). Loopback only.
+"wz-capi-pico:files::locked_instructions:::731e5270" = "wz-capi-pico|lane|files::locked_instructions::|"
+"wz-capi-pico:files::locked_instructions:::731e5270 -default" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 app-transport" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 config-drive" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 link-tcp" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 link-udp" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 object-pool" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 os-host" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 peer" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 query" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 queryable" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 session-step" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 single-thread" = ""
+"wz-capi-pico:files::locked_instructions:::731e5270 time-base" = ""
 
 # A matching listener past the table a document lowered, refused with pico's out of memory and
 # its slot left null (`files::matching_listener_refused::`, its test behind `config-document`).
@@ -6780,6 +6818,13 @@
 "wz-host-sync:models:::e3927ecf" = "wz-host-sync|hook|models::|"
 "wz-host-sync:models:::e3927ecf model" = ""
 
+# The locks a build of one thread keeps for the threads of the program that uses the library
+# (`one-thread`), under every schedule of two of them (`model`): a condition variable over the lock
+# of threads is notified there (`src/lib.rs`, `one_thread_models::`).
+"wz-host-sync:one_thread_models:::85406da8" = "wz-host-sync|hook|one_thread_models::|"
+"wz-host-sync:one_thread_models:::85406da8 model" = ""
+"wz-host-sync:one_thread_models:::85406da8 one-thread" = ""
+
 # The host's pages in the form that reserves a block's addresses and commits its pages apart
 # (`wz-host-sync`'s `commit-rows`), beside the pages reserved whole.
 "wz-host-sync:pages:::0e9d155a" = "wz-host-sync|hook|pages::|"
@@ -6984,6 +7029,12 @@
 # identity and end, the condition variable's wake and the mutex's try.
 "wz-platform:os::sys::tests:::da6d04f2" = "wz-platform|hook|os::sys::tests::|"
 "wz-platform:os::sys::tests:::da6d04f2 os-sys" = ""
+
+# The lock of what the program's own threads reach keeps a thread out in a build of one thread too,
+# where the build's own lock is a flag (`sync::tests::a_threads_lock`).
+"wz-platform:sync::tests::a_threads_lock:ba3c3c70" = "wz-platform|hook|sync::tests::a_threads_lock|"
+"wz-platform:sync::tests::a_threads_lock:ba3c3c70 std" = ""
+"wz-platform:sync::tests::a_threads_lock:ba3c3c70 wz-host-sync/one-thread" = ""
 
 # A link's pre-shared key as material (`tls-psk`): shown by its length, never its bytes.
 "wz-platform:tls_material::tests::debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes:de41c958" = "wz-platform|hook|tls_material::tests::debug_shows_the_length_of_a_pre_shared_key_and_never_its_bytes|"
@@ -9630,6 +9681,35 @@
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 session-unicast" = ""
 "wz-session-core:session_actions::bundle_tests::facts_lock::an_on_use_link_names_a_retractions_key_only_as_its_peer_was_told:d059eea6 storage-profile" = ""
 
+# A group's transmit state where the build sends to no group: nothing of a give-up for room is in
+# such a build (`transport_tx::RouteGroup`), so a test of one names `session-multicast`, and a test
+# that does not name it is red here. The filter is the module of the group's transmit tests.
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258" = "wz-session-core|hook|session_actions::bundle_tests::group_tx_tests::|"
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 transport-qos" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::8f015258 transport-stats" = ""
+
+# The same tests where the build sends to a group: a frame its socket had no room for, its messages
+# charged once each to the statistics and to the link (`link-loss-count`), which no other row counts
+# in one build with a group.
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e" = "wz-session-core|hook|session_actions::bundle_tests::group_tx_tests::|"
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e link-loss-count" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e link-settings" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e session-multicast" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e session-unicast" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e transport-batching" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e transport-fragmentation" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e transport-qos" = ""
+"wz-session-core:session_actions::bundle_tests::group_tx_tests:::ee8a828e transport-stats" = ""
+
 # A link's keep-alive paced after its last send (`keep-alive-pace`'s `after-last-send`, which
 # `carries-keep-alive-after-send` puts in the domain): the judge that reads the last send and
 # the send that stamps it, and the tick's judge beside it in the same build.
@@ -10066,6 +10146,11 @@
 "wz-session-core:session_tables::tests:::2ca7426a carries-local-queryable" = ""
 "wz-session-core:session_tables::tests:::2ca7426a carries-local-subscriber" = ""
 "wz-session-core:session_tables::tests:::2ca7426a declaration-aggregation" = ""
+
+# The tables of a build of no feature: no allocator, no plan of a key and no wild card read, so a
+# test that states what a wild row meets states it of this build too.
+"wz-session-core:session_tables::tests:::43253f51" = "wz-session-core|hook|session_tables::tests::|"
+"wz-session-core:session_tables::tests:::43253f51 -default" = ""
 
 # The matching listeners reserved for a write filter's entity (`filter-listeners`).
 "wz-session-core:session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other:9b365678" = "wz-session-core|hook|session_tables::tests::a_filters_reserved_listeners_are_taken_by_no_other|"
