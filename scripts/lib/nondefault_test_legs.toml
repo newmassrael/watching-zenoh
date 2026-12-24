@@ -177,6 +177,15 @@
 # MEASURED: 35 tests, 4s.
 "wz-ap-demo:args::stock_config_tests:::f1f88273" = "wz-ap-demo|hook|args::stock_config_tests::|"
 "wz-ap-demo:args::stock_config_tests:::f1f88273 zenoh-config" = ""
+
+# The advanced roles on both engines, in the build whose zenoh crate runs the cooperative one: the
+# whole-crate leg's preset asks that crate for its tokio engine, where the cooperative run is refused.
+"wz-ap-demo:files::coop_single_session_advanced_binary:::e1e7c838" = "wz-ap-demo|hook|files::coop_single_session_advanced_binary::|"
+"wz-ap-demo:files::coop_single_session_advanced_binary:::e1e7c838 advanced" = ""
+"wz-ap-demo:files::coop_single_session_advanced_binary:::e1e7c838 engine-coop" = ""
+"wz-ap-demo:files::sessions_driver_advanced_binary:::e1e7c838" = "wz-ap-demo|hook|files::sessions_driver_advanced_binary::|"
+"wz-ap-demo:files::sessions_driver_advanced_binary:::e1e7c838 advanced" = ""
+"wz-ap-demo:files::sessions_driver_advanced_binary:::e1e7c838 engine-coop" = ""
 "wz-app-frame:*:006e5c43" = "wz-app-frame|hook||"
 "wz-app-frame:*:006e5c43 proto-text" = ""
 
