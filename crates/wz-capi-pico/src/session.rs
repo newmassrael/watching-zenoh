@@ -6079,16 +6079,22 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
     let node_clock = coop_node_clock_ask(policy, &process_rows);
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
     let node_clock: Option<wz_capi_coop::NodeClockAsk> = None;
-    // A read waits on the link as long as pico's socket receive times out; a step of a session the
-    // application drives waits for nothing, the application waiting on its own host instead.
-    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
-    let idle_wait_ms = if app_driven {
-        0
-    } else {
-        pico_socket_timeout(limits)
-    };
-    #[cfg(not(any(feature = "multi-thread", feature = "config-drive")))]
+    // A read waits on the link as long as pico's socket receive times out: what the endpoint
+    // dialled states, where the program makes the read, and the build's time otherwise. A thread's
+    // read shows the program nothing of its wait, and a peer beside a listener is read by the
+    // build's time in pico too (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
+    // `ret = _z_tcp_open(socket, sys_endpoint, Z_CONFIG_SOCKET_TIMEOUT);`).
     let idle_wait_ms = pico_socket_timeout(limits);
+    #[cfg(not(feature = "multi-thread"))]
+    let idle_wait_ms = if reading.listens.is_empty() {
+        crate::endpoint::read_wait_ms(dial_views.iter().map(RowText::written), idle_wait_ms)
+    } else {
+        idle_wait_ms
+    };
+    // A step of a session the application drives waits for nothing, the application waiting on its
+    // own host instead.
+    #[cfg(any(feature = "multi-thread", feature = "config-drive"))]
+    let idle_wait_ms = if app_driven { 0 } else { idle_wait_ms };
     let reconnect = pico_reconnect(policy, limits, dial_whatami);
     // The endpoints' texts where the config and the reading keep them, which the engine
     // writes into its rows as it assembles the session: judged here, before the assembly's frame,
@@ -6132,8 +6138,6 @@ fn state_input<'p, 'a, 't: 'a, 'cfg: 't>(
             redial_ms: reconnect.map(|(wait, _)| wait),
             reconnect: reconnect.map_or(wz_capi_coop::Reconnect::AT_ONCE, |(_, pace)| pace),
             dial_from,
-            // A read waits on the link as long as pico's socket receive times out, its
-            // `Z_CONFIG_SOCKET_TIMEOUT` as the open's snapshot holds it.
             idle_wait_ms,
             // The bounds of an accept are the session's limits: the faces it holds besides
             // its dial (`MAX_FACES`) and the handshakes under way (`MAX_ACCEPT_PENDING`), at

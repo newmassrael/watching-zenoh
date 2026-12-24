@@ -64,7 +64,6 @@ use crate::prelude::*;
 
 use wz_session_core::caps;
 use wz_session_core::group_locator::{read_udp_endpoint, PairRule, UdpEndpoint};
-use wz_session_core::integer_text::read_c_u32;
 use wz_session_core::scouting_host::hello_table::{HelloTable, TableHello};
 use wz_session_core::scouting_host::{
     MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
@@ -789,16 +788,12 @@ fn config_number(
     let Some(text) = config_text(cfg, key) else {
         return Ok(unstated);
     };
-    read_c_u32(text).filter(|n| *n <= most).ok_or_else(|| {
-        let name = if key == Z_CONFIG_SCOUTING_WHAT_KEY {
-            "Z_CONFIG_SCOUTING_WHAT_KEY"
-        } else {
-            "Z_CONFIG_SCOUTING_TIMEOUT_KEY"
-        };
-        let shown = text.as_bytes().escape_ascii();
-        wz_session_core::diag_warn!("scout: {name} is refused, it states no number: {shown}");
-        crate::result::Z_EINVAL
-    })
+    let name = if key == Z_CONFIG_SCOUTING_WHAT_KEY {
+        "Z_CONFIG_SCOUTING_WHAT_KEY"
+    } else {
+        "Z_CONFIG_SCOUTING_TIMEOUT_KEY"
+    };
+    crate::endpoint::stated_number(name, text, most)
 }
 
 /// The text `cfg` states for the scout's `key`, ASCII whitespace taken off as the config's other

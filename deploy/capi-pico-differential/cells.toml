@@ -132,6 +132,20 @@
 "z_liveliness_token_options_default 1 member-out-of-range" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_liveliness_token_options_default 1 null" = "stronger crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
 "z_liveliness_token_options_default 1 zeroed" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"
+
+# An endpoint's `tout` is how long a read the program makes itself waits. With a wait of no end that
+# read never returns (zenoh-pico: still in it after 25 s), and the leases and keep-alives, which are
+# the same thread's to run, stop with it. A library that reads by a thread of its own opens the
+# endpoint, as zenoh-pico does.
+"z_open 0 scene-endless-link-timeout" = "stronger crates/wz-integration-tests/tests/system/files/pico_link_timeout_twice_and_diff.rs::a_link_timeout_is_kept_or_its_endpoint_refused"
+
+# A number is kept: with `tout=400` an idle read the program makes waits 406 ms on zenoh-pico. In a
+# session a thread of the library reads, it reaches nothing a program or a peer sees.
+"z_open 0 scene-stated-link-timeout" = "compared crates/wz-integration-tests/tests/system/files/pico_link_timeout_twice_and_diff.rs::a_link_timeout_is_kept_or_its_endpoint_refused"
+
+# zenoh-pico waits by what strtoul makes of the text: 255 ms for "250ms", and no end for "abc", "-1"
+# and "4294967296". wz refuses the endpoint with Z_EINVAL.
+"z_open 0 scene-unreadable-link-timeout" = "stronger crates/wz-integration-tests/tests/system/files/pico_link_timeout_twice_and_diff.rs::a_link_timeout_is_kept_or_its_endpoint_refused"
 "z_open 0 scene-unreadable-number" = "stronger crates/wz-integration-tests/tests/it/files/pico_return_codes_twice_and_diff.rs::a_scouts_config_numbers_are_read_whole_or_refused"
 "z_open 0 scene-unresolved-host" = "pico-defect `vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @ `if (getaddrinfo(s_address, s_port, &hints, &ep->_iptcp) != 0) {` against `vendor/zenoh-pico/docs/config.rst` @ `Zenoh-Pico tries them until one succeeds or the configured timeout expires.` by crates/wz-integration-tests/tests/it/files/pico_open_failure_on_wz_capi.rs::an_unresolved_host_is_a_failed_open_a_later_try_may_change"
 "z_open_options_default 1 defaulted" = "compared crates/wz-integration-tests/tests/it/files/pico_cells_twice_and_diff.rs::cells_of_the_named_functions_on_wz_capi_pico_hold_their_rows_against_real_libzenohpico"

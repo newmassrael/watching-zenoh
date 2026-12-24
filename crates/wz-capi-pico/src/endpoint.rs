@@ -10,8 +10,13 @@
 use wz_capi_coop::open_source::RowText;
 use wz_session_core::caps::MAX_LOCATOR_LEN;
 use wz_session_core::endpoint::{read_endpoint, EndpointView, Scheme};
+use wz_session_core::integer_text::read_c_u32;
 #[cfg(feature = "link-tls-psk")]
 use wz_session_core::locator_directory::LocatorText;
+use wz_session_core::locator_grammar::{
+    endpoint_config, split_byte, split_once_byte, PairRule, UnknownKey, KEY_SEPARATOR,
+    PAIR_SEPARATOR, TOUT_KEY,
+};
 
 /// What an open asks a locator for, which tells its refusals apart ([`checked`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,11 +148,72 @@ pub(crate) fn checked_view<'a>(
         || view
             .host_port()
             .is_some_and(|(_, port)| port != 0 || port_zero);
-    if named && (streams || side != Side::Peer) {
-        Ok(row)
-    } else {
-        Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN)
+    if !(named && (streams || side != Side::Peer)) {
+        return Err(crate::result::Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN);
     }
+    let timeout = stated_timeout(view.scheme, row.written())?;
+    // A program that reads the session itself never gets its thread back of a read with no end, and
+    // the lease and the keep-alives are that thread's to run: the cell
+    // `z_open 0 scene-endless-link-timeout`. A thread of the library's own reads as well by it.
+    if cfg!(not(feature = "multi-thread")) && side == Side::Dial && timeout == Some(0) {
+        return Err(crate::result::Z_EINVAL);
+    }
+    Ok(row)
+}
+
+/// The `tout` of `row`, the text the engine is handed of an endpoint of `scheme`, in
+/// milliseconds: the last one written, as zenoh-pico's reading keeps the last of a key
+/// (`vendor/zenoh-pico/src/protocol/config.c` @ `_z_str_intmap_insert(strint, key, p_value);`),
+/// and `None` where it states none or its link reads none. Text that is no whole number, or one past
+/// the width, is refused ([`stated_number`]): zenoh-pico waits by what its `strtoul` makes of it
+/// (`vendor/zenoh-pico/src/link/unicast/tcp.c` @
+/// `tout = (uint32_t)strtoul(tout_as_str, NULL, 10);`), the cell
+/// `z_open 0 scene-unreadable-link-timeout`.
+fn stated_timeout(scheme: Scheme, row: &str) -> Result<Option<u32>, crate::result::ZResult> {
+    let read = PairRule::OF_THE_BUILD.unknown == UnknownKey::Stop
+        && matches!(scheme, Scheme::Tcp | Scheme::Udp | Scheme::Ws);
+    if !read {
+        return Ok(None);
+    }
+    split_byte(endpoint_config(row), PAIR_SEPARATOR)
+        .filter_map(|pair| split_once_byte(pair, KEY_SEPARATOR))
+        .filter(|(key, _)| *key == TOUT_KEY)
+        .last()
+        .map(|(key, value)| stated_number(key, value.trim_ascii(), u32::MAX))
+        .transpose()
+}
+
+/// The number `text` states for the config's `name`, as zenoh-pico's `strtoul` reads one it reads
+/// whole, and `Z_EINVAL`, named in the log, for text that is no whole number or is one past `most`:
+/// the one refusal of every number this ABI reads so.
+// Out of line: the scout's keys and an endpoint's are refused by it.
+#[inline(never)]
+pub(crate) fn stated_number(
+    name: &str,
+    text: &str,
+    most: u32,
+) -> Result<u32, crate::result::ZResult> {
+    read_c_u32(text).filter(|n| *n <= most).ok_or_else(|| {
+        let shown = text.as_bytes().escape_ascii();
+        wz_session_core::diag_warn!("{name} is refused, it states no number: {shown}");
+        crate::result::Z_EINVAL
+    })
+}
+
+/// How long a read the program makes of its session waits for input, in milliseconds, over links
+/// dialled by `rows`, the texts [`checked`] took: what the endpoint states, as zenoh-pico's socket
+/// receive waits (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+/// `setsockopt(sock->_fd, SOL_SOCKET, SO_RCVTIMEO, (char *)&tv, sizeof(tv))`), and `unstated` where
+/// it states none. A session of several endpoints keeps the least of theirs, which is no longer
+/// than the one its link came up on states.
+#[cfg(any(test, not(feature = "multi-thread")))]
+pub(crate) fn read_wait_ms<'a>(rows: impl Iterator<Item = &'a str>, unstated: u32) -> u32 {
+    rows.map(|row| {
+        let stated = stated_timeout(read_endpoint(row).scheme, row);
+        stated.ok().flatten().unwrap_or(unstated)
+    })
+    .min()
+    .unwrap_or(unstated)
 }
 
 /// Whether the transport `endpoint`, of which `view` is the reading, states for its secure link names
@@ -311,7 +377,10 @@ mod tests {
                 "tcp/127.0.0.1:9000#tout=5;iface=lo",
                 "tcp/127.0.0.1:9000#tout=5",
             ),
-            ("tcp/127.0.0.1:9000#tout=5=6", "tcp/127.0.0.1:9000#tout=5=6"),
+            (
+                "udp/127.0.0.1:9000#iface=a=b",
+                "udp/127.0.0.1:9000#iface=a=b",
+            ),
             (
                 "udp/127.0.0.1:9000#tout=5;iface=lo",
                 "udp/127.0.0.1:9000#tout=5;iface=lo",
@@ -753,6 +822,70 @@ mod tests {
                 Err(Z_ERR_CONFIG_LOCATOR_SCHEMA_UNKNOWN),
                 "{refused:?}"
             );
+        }
+    }
+
+    /// A `tcp/` endpoint's `tout` that is no whole number, or one past 32 bits, is refused on either
+    /// side, and the text `strtoul` reads whole is taken. Turned red by a value taken unread.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn a_link_timeout_that_is_no_number_is_refused() {
+        let judged = |value: &str, side| checked(&format!("tcp/127.0.0.1:9000#tout={value}"), side);
+        for side in [Side::Dial, Side::Peer, listening(false)] {
+            for taken in ["1", "400", " 400 ", "+400", "0400", "4294967295"] {
+                assert_eq!(judged(taken, side), Ok(()), "{taken:?} {side:?}");
+            }
+            for refused in ["250ms", "abc", "-1", "4294967296", "5=6", "5;tout=x"] {
+                assert_eq!(
+                    judged(refused, side),
+                    by_picos_rule(crate::result::Z_EINVAL),
+                    "{refused:?} {side:?}"
+                );
+            }
+        }
+        // The last one written is the one read.
+        assert_eq!(judged("x;tout=5", Side::Dial), Ok(()));
+    }
+
+    /// A `tout` of no end is refused of a dial whose session the program reads itself, and taken
+    /// where a thread of the library reads it, or where zenoh-pico's link does not wait by it: a
+    /// listener, and a peer added beside one. Turned red by a session whose read never returns, or
+    /// by a refusal of one that is read all the same.
+    #[cfg(feature = "link-tcp")]
+    #[test]
+    fn an_endless_link_timeout_is_refused_where_the_program_reads() {
+        for value in ["0", "", "-0"] {
+            let endpoint = format!("tcp/127.0.0.1:9000#tout={value}");
+            let of_a_dial = if cfg!(feature = "multi-thread") {
+                Ok(())
+            } else {
+                by_picos_rule(crate::result::Z_EINVAL)
+            };
+            assert_eq!(checked(&endpoint, Side::Dial), of_a_dial, "{value:?}");
+            assert_eq!(checked(&endpoint, Side::Peer), Ok(()), "{value:?}");
+            assert_eq!(checked(&endpoint, listening(false)), Ok(()), "{value:?}");
+        }
+    }
+
+    /// A read waits as long as the endpoint of its link states, and the build's time where it
+    /// states none; of several endpoints, the least. A scheme whose link reads no `tout` states
+    /// none. Turned red by a value left unread, the first of two, or the longest of several.
+    #[test]
+    fn a_read_waits_as_long_as_its_endpoint_states() {
+        let stated = |of_picos: u32| if picos_rule() { of_picos } else { 100 };
+        for (rows, wait) in [
+            (&[][..], 100),
+            (&["tcp/h:1"][..], 100),
+            (&["tcp/h:1#tout=400"][..], stated(400)),
+            (&["tcp/h:1#tout=20"][..], stated(20)),
+            (&["udp/h:1#iface=lo;tout=20"][..], stated(20)),
+            (&["ws/h:1#tout=7"][..], stated(7)),
+            (&["tcp/h:1#tout=5;tout=400"][..], stated(400)),
+            (&["tcp/h:1#tout=400", "tcp/h:2#tout=300"][..], stated(300)),
+            (&["tcp/h:1#tout=400", "tcp/h:2"][..], 100),
+            (&["tls/h:1#tout=5"][..], 100),
+        ] {
+            assert_eq!(read_wait_ms(rows.iter().copied(), 100), wait, "{rows:?}");
         }
     }
 

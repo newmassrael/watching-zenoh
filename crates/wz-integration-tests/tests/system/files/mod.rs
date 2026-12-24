@@ -2,4 +2,5 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 mod one_dialled_peer;
+mod pico_link_timeout_twice_and_diff;
 mod pico_node_lists_twice_and_diff;
