@@ -233,6 +233,21 @@ macro_rules! of_limits {
 }
 pub(crate) use of_limits;
 
+/// What `$rows`, one of the counts of a session's rows by its limits (`entity_rows`,
+/// `table_rows`, `abi_rows`), counts under `$limits`: [`of_limits`], and in a build that reads its
+/// limits at the open (`runtime-plan`) the count of the build's limits, made when it is compiled,
+/// where the session moved none of the ones it reads (`rows_of_build`).
+macro_rules! rows_under {
+    ($rows:path, $limits:expr) => {
+        if cfg!(any(feature = "runtime-plan", test)) && $crate::arena::rows_of_build($limits) {
+            const { $rows(&wz_session_core::limits::SessionLimits::BUILD) }
+        } else {
+            $crate::arena::of_limits!($rows, $limits)
+        }
+    };
+}
+pub(crate) use rows_under;
+
 /// The fewer of `a` and `b`, where a const fn reads it.
 const fn least(a: usize, b: usize) -> usize {
     if a < b {
@@ -291,15 +306,21 @@ impl ArenaRow {
     /// record lies in a row of records of the head. `None` past the address space, or for a
     /// table a record does not hold.
     pub const fn span(&self) -> Option<usize> {
-        let bytes = if self.name.is_table() {
-            Arena::cells_body_bytes(self.entry_bytes, self.count)
-        } else {
-            self.bytes()
-        };
-        match bytes {
-            Some(bytes) => Arena::span(bytes),
-            None => None,
-        }
+        span_of(self.name.is_table(), self.count, self.entry_bytes)
+    }
+}
+
+/// The span of `count` entries of `entry_bytes`, a table's where `table` says so
+/// ([`ArenaRow::span`]).
+const fn span_of(table: bool, count: usize, entry_bytes: usize) -> Option<usize> {
+    let bytes = if table {
+        Arena::cells_body_bytes(entry_bytes, count)
+    } else {
+        count.checked_mul(entry_bytes)
+    };
+    match bytes {
+        Some(bytes) => Arena::span(bytes),
+        None => None,
     }
 }
 
@@ -1026,11 +1047,11 @@ pub(crate) type RegionPlan = ArenaPlan;
 
 /// A plan of no rows of the form a region keeps ([`RegionPlan`]).
 #[cfg(feature = "runtime-plan")]
-const fn region_plan() -> RegionPlan {
+pub(crate) const fn region_plan() -> RegionPlan {
     OpenPlan::blank()
 }
 #[cfg(not(feature = "runtime-plan"))]
-const fn region_plan() -> RegionPlan {
+pub(crate) const fn region_plan() -> RegionPlan {
     ArenaPlan::vacant()
 }
 
@@ -3136,32 +3157,67 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// ([`Self::next_at`]). A plan has room for every row of the build with every feature
     /// (`ARENA_ROWS`); a row past them is refused as an arena past what the plan can lay out,
     /// which the plan keeps as its refusal unless it holds an earlier one ([`Self::settled`]).
-    #[inline(never)]
+    ///
+    /// Inline, so what the row's name alone says of it (its section, and whether it is a table) is
+    /// a constant of each caller's and [`Self::put_row`] asks nothing of a name.
+    #[inline(always)]
     const fn put(&mut self, name: ArenaPart, count: usize, entry_bytes: usize) -> At {
         let body = name.in_body();
-        let at = self.next_at(body);
-        let row = ArenaRow {
-            name,
-            count,
-            entry_bytes,
-        };
-        if self.len >= ARENA_ROWS {
-            self.refuse(ArenaRefused::TooLarge);
-            return at;
-        }
-        let span = row.span();
         // A row the list cannot state is past what the plan can lay out, as one past the address
         // space is.
         #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
-        let span = if self.rows.list(self.len, &row) {
-            span
-        } else {
-            None
-        };
+        {
+            let row = ArenaRow {
+                name,
+                count,
+                entry_bytes,
+            };
+            if !self.rows.list(self.len, &row) {
+                self.reserve(body, None);
+            }
+        }
+        self.put_row(body, name.is_table(), count, entry_bytes)
+    }
+
+    /// The row of [`Self::put`] in the head, or the `body`, a table's where `table` says so.
+    #[inline(never)]
+    const fn put_row(&mut self, body: bool, table: bool, count: usize, entry_bytes: usize) -> At {
+        let at = self.next_at(body);
+        // What a table of cells is made without (`Laid`): a count its record's links hold and a
+        // size its record's word holds, refused here, once, as the plan is laid out.
+        let unlent = table
+            && (count > wz_session_core::byte_cells::MOST_CELLS || entry_bytes > u32::MAX as usize);
+        if self.len >= ARENA_ROWS || unlent {
+            self.refuse(ArenaRefused::TooLarge);
+            return at;
+        }
         // Below `ARENA_ROWS`, checked above.
         self.len = self.len.saturating_add(1);
-        self.reserve(body, span);
+        self.reserve(body, span_of(table, count, entry_bytes));
         at
+    }
+
+    /// Take on the rows `first` laid out, a plan of the first rows of a session's alone
+    /// (`crate::engine::lay_first_rows`), on this one, which holds none: it stands as if it had
+    /// laid them out itself, since no layer keeps a word of where they lie.
+    #[cfg(all(any(feature = "runtime-plan", test), not(wz_on_use)))]
+    pub(crate) const fn start_past(&mut self, first: &Self) {
+        debug_assert!(self.len == 0, "the first rows are the plan's first");
+        #[cfg(any(feature = "runtime-plan", wz_rows_held, test))]
+        {
+            self.rows = first.rows;
+        }
+        self.len = first.len;
+        self.head = first.head;
+        self.body = first.body;
+    }
+
+    /// Whether this plan and `other` reserve the same bytes by as many rows: what a plan started
+    /// past its first rows ([`Self::start_past`]) and one that laid out every row are held to when
+    /// the build is compiled.
+    #[cfg(all(any(feature = "runtime-plan", test), not(wz_on_use)))]
+    pub(crate) const fn reserves_as(&self, other: &Self) -> bool {
+        self.len == other.len && self.head == other.head && self.body == other.body
     }
 
     /// Where the next row of the head, or of the `body`, lies: the bytes the rows of that section
@@ -3217,13 +3273,9 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     /// ([`ArenaRow::span`]); its record lies in a slot of the head's records
     /// ([`TableRecord`], [`ArenaPart::AbiPlaceRecords`]). A table of no entry takes nothing.
     /// Answers where its links and its entries lie.
-    #[inline(never)]
+    #[inline(always)]
     const fn put_table(&mut self, entries: ArenaPart, count: usize, entry_bytes: usize) -> At {
-        // What a table of cells is made without (`Laid`): a count its record's links hold and a
-        // size its record's word holds, refused here, once, as the plan is laid out.
-        if count > wz_session_core::byte_cells::MOST_CELLS || entry_bytes > u32::MAX as usize {
-            self.refuse(ArenaRefused::TooLarge);
-        }
+        debug_assert!(entries.is_table(), "the part is a table's entries");
         self.put(entries, count, entry_bytes)
     }
 
@@ -4107,118 +4159,212 @@ pub(crate) const fn abi_rows(limits: &SessionLimits) -> Result<KindRows, ArenaRe
     Ok(rows)
 }
 
+/// A limit the rows of a table are lent under, the session's value of it and the build's, as
+/// [`lent_under`] judges them.
+type AskedLimit = (ArenaLimit, Quota, usize);
+
+/// The limits the rows of the session's own declarations are lent under ([`entity_rows`]), in the
+/// order a value over the build's refuses the open: the one place they are read, by the count of
+/// the rows and by [`rows_of_build`], which asks whether that count is the build's.
+#[inline]
+const fn entity_limits(limits: &SessionLimits) -> [AskedLimit; ENTITY_LIMITS] {
+    [
+        (
+            ArenaLimit::MaxSubscriptions,
+            limits.max_subscriptions(),
+            caps::MAX_SUBSCRIPTIONS,
+        ),
+        where_kept(
+            EntityKind::Queryable,
+            (
+                ArenaLimit::MaxQueryables,
+                limits.max_queryables(),
+                caps::MAX_QUERYABLES,
+            ),
+        ),
+        where_kept(
+            EntityKind::Queryable,
+            (
+                ArenaLimit::MaxHistoryQueryables,
+                limits.max_history_queryables(),
+                caps::MAX_HISTORY_QUERYABLES,
+            ),
+        ),
+        where_kept(
+            EntityKind::Token,
+            (
+                ArenaLimit::MaxLocalTokens,
+                limits.max_local_tokens(),
+                caps::MAX_LOCAL_TOKENS,
+            ),
+        ),
+        where_kept(
+            EntityKind::LivelinessSubscriber,
+            (
+                ArenaLimit::MaxLivelinessSubscriptions,
+                limits.max_liveliness_subscriptions(),
+                caps::MAX_LIVELINESS_SUBSCRIPTIONS,
+            ),
+        ),
+        (
+            ArenaLimit::MaxDeclaredKeyexprs,
+            limits.max_declared_keyexprs(),
+            caps::MAX_DECLARED_KEYEXPRS,
+        ),
+        (
+            ArenaLimit::MaxPublishers,
+            limits.max_publishers(),
+            caps::MAX_PUBLISHERS,
+        ),
+        (
+            ArenaLimit::MaxQueriers,
+            limits.max_queriers(),
+            caps::MAX_QUERIERS,
+        ),
+        (
+            ArenaLimit::MaxMatchingListeners,
+            limits.max_matching_listeners(),
+            caps::MAX_MATCHING_LISTENERS,
+        ),
+        // As many as the session's table of pending gets holds rows of each: a get the
+        // ABI holds pending takes one row of it, so no more are pending at once.
+        where_kept(
+            EntityKind::PendingGet,
+            (
+                ArenaLimit::MaxPendingQueries,
+                limits.max_pending_queries(),
+                caps::MAX_PENDING_QUERIES,
+            ),
+        ),
+        where_kept(
+            EntityKind::PendingLivelinessGet,
+            (
+                ArenaLimit::MaxPendingLivelinessGets,
+                limits.max_pending_liveliness_gets(),
+                caps::MAX_PENDING_LIVELINESS_GETS,
+            ),
+        ),
+        where_kept(
+            EntityKind::DeclWatch,
+            (
+                ArenaLimit::MaxDeclWatches,
+                limits.max_decl_watches(),
+                caps::MAX_DECL_WATCHES,
+            ),
+        ),
+        where_kept(
+            EntityKind::TransportEventsListener,
+            (
+                ArenaLimit::MaxTransportEventsListeners,
+                limits.max_transport_events_listeners(),
+                caps::MAX_TRANSPORT_EVENTS_LISTENERS,
+            ),
+        ),
+        where_kept(
+            EntityKind::AdvancedPublisher,
+            (
+                ArenaLimit::MaxAdvancedPublishers,
+                limits.max_advanced_publishers(),
+                caps::MAX_ADVANCED_PUBLISHERS,
+            ),
+        ),
+        where_kept(
+            EntityKind::AdvancedSubscriber,
+            (
+                ArenaLimit::MaxAdvancedSubscribers,
+                limits.max_advanced_subscribers(),
+                caps::MAX_ADVANCED_SUBSCRIBERS,
+            ),
+        ),
+        where_kept(
+            EntityKind::LinkEventsListener,
+            (
+                ArenaLimit::MaxLinkEventsListeners,
+                limits.max_link_events_listeners(),
+                caps::MAX_LINK_EVENTS_LISTENERS,
+            ),
+        ),
+    ]
+}
+
+/// How many limits [`entity_limits`] reads.
+const ENTITY_LIMITS: usize = 16;
+
+/// `asked` where the build keeps rows of `kind` ([`build_keeps`]), and no row otherwise, whatever
+/// the session's value.
+const fn where_kept(kind: EntityKind, asked: AskedLimit) -> AskedLimit {
+    let (limit, ..) = asked;
+    if build_keeps(kind) {
+        asked
+    } else {
+        (limit, Quota::at_most(0), 0)
+    }
+}
+
+/// The rows [`lent_under`] gives `asked`.
+const fn lent_of(asked: AskedLimit) -> Result<usize, ArenaRefused> {
+    let (limit, value, ceiling) = asked;
+    lent_under(limit, value, ceiling)
+}
+
+/// Whether `limits` hold the build's value of every limit [`entity_rows`], [`table_rows`] and
+/// [`abi_rows`] read, so what each counts of them is what it counts of the build's when it is
+/// compiled ([`rows_under`]). A limit none of them reads is not asked: a session that moves one
+/// takes the build's counts all the same.
+#[inline(never)]
+pub(crate) const fn rows_of_build(limits: &SessionLimits) -> bool {
+    const BUILD: [AskedLimit; ENTITY_LIMITS] = entity_limits(&SessionLimits::BUILD);
+    let asked = entity_limits(limits);
+    let (mut asked, mut built) = (asked.as_slice(), BUILD.as_slice());
+    #[cfg(feature = "query")]
+    let mut stand = same_value(
+        held_replies_limit(limits),
+        held_replies_limit(&SessionLimits::BUILD),
+    );
+    #[cfg(not(feature = "query"))]
+    let mut stand = true;
+    while let (Some((one, rest)), Some((other, after))) = (asked.split_first(), built.split_first())
+    {
+        stand &= same_value(*one, *other);
+        (asked, built) = (rest, after);
+    }
+    stand
+}
+
+const _: () = assert!(
+    rows_of_build(&SessionLimits::BUILD),
+    "the build's limits hold the build's values"
+);
+
+/// Whether `one` and `other`, a limit as two snapshots hold it, state one value.
+const fn same_value(one: AskedLimit, other: AskedLimit) -> bool {
+    match (one.1.most(), other.1.most()) {
+        (Some(one), Some(other)) => one == other,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// The rows of each table of the engine's record of the session's declarations, under `limits`.
 pub const fn entity_rows(limits: &SessionLimits) -> Result<EntityRows, ArenaRefused> {
-    let subscribers = tried!(lent::<{ caps::MAX_SUBSCRIPTIONS }>(
-        ArenaLimit::MaxSubscriptions,
-        limits.max_subscriptions(),
-    ));
-    let queryables = if build_keeps(EntityKind::Queryable) {
-        tried!(lent::<{ caps::MAX_QUERYABLES }>(
-            ArenaLimit::MaxQueryables,
-            limits.max_queryables()
-        ))
-    } else {
-        0
-    };
-    let history_queryables = if build_keeps(EntityKind::Queryable) {
-        tried!(lent::<{ caps::MAX_HISTORY_QUERYABLES }>(
-            ArenaLimit::MaxHistoryQueryables,
-            limits.max_history_queryables()
-        ))
-    } else {
-        0
-    };
-    let tokens = if build_keeps(EntityKind::Token) {
-        tried!(lent::<{ caps::MAX_LOCAL_TOKENS }>(
-            ArenaLimit::MaxLocalTokens,
-            limits.max_local_tokens()
-        ))
-    } else {
-        0
-    };
-    let liveliness_subscribers = if build_keeps(EntityKind::LivelinessSubscriber) {
-        tried!(lent::<{ caps::MAX_LIVELINESS_SUBSCRIPTIONS }>(
-            ArenaLimit::MaxLivelinessSubscriptions,
-            limits.max_liveliness_subscriptions(),
-        ))
-    } else {
-        0
-    };
-    let keyexprs = tried!(lent::<{ caps::MAX_DECLARED_KEYEXPRS }>(
-        ArenaLimit::MaxDeclaredKeyexprs,
-        limits.max_declared_keyexprs(),
-    ));
-    let publishers = tried!(lent::<{ caps::MAX_PUBLISHERS }>(
-        ArenaLimit::MaxPublishers,
-        limits.max_publishers()
-    ));
-    let queriers = tried!(lent::<{ caps::MAX_QUERIERS }>(
-        ArenaLimit::MaxQueriers,
-        limits.max_queriers()
-    ));
-    let matching_listeners = tried!(lent::<{ caps::MAX_MATCHING_LISTENERS }>(
-        ArenaLimit::MaxMatchingListeners,
-        limits.max_matching_listeners(),
-    ));
-    // As many as the session's table of pending gets holds rows of each: a get the
-    // ABI holds pending takes one row of it, so no more are pending at once.
-    let pending_gets = if build_keeps(EntityKind::PendingGet) {
-        tried!(lent::<{ caps::MAX_PENDING_QUERIES }>(
-            ArenaLimit::MaxPendingQueries,
-            limits.max_pending_queries(),
-        ))
-    } else {
-        0
-    };
-    let pending_liveliness_gets = if build_keeps(EntityKind::PendingLivelinessGet) {
-        tried!(lent::<{ caps::MAX_PENDING_LIVELINESS_GETS }>(
-            ArenaLimit::MaxPendingLivelinessGets,
-            limits.max_pending_liveliness_gets(),
-        ))
-    } else {
-        0
-    };
-    let decl_watches = if build_keeps(EntityKind::DeclWatch) {
-        tried!(lent::<{ caps::MAX_DECL_WATCHES }>(
-            ArenaLimit::MaxDeclWatches,
-            limits.max_decl_watches()
-        ))
-    } else {
-        0
-    };
-    let transport_events_listeners = if build_keeps(EntityKind::TransportEventsListener) {
-        tried!(lent::<{ caps::MAX_TRANSPORT_EVENTS_LISTENERS }>(
-            ArenaLimit::MaxTransportEventsListeners,
-            limits.max_transport_events_listeners(),
-        ))
-    } else {
-        0
-    };
-    let advanced_publishers = if build_keeps(EntityKind::AdvancedPublisher) {
-        tried!(lent::<{ caps::MAX_ADVANCED_PUBLISHERS }>(
-            ArenaLimit::MaxAdvancedPublishers,
-            limits.max_advanced_publishers(),
-        ))
-    } else {
-        0
-    };
-    let advanced_subscribers = if build_keeps(EntityKind::AdvancedSubscriber) {
-        tried!(lent::<{ caps::MAX_ADVANCED_SUBSCRIBERS }>(
-            ArenaLimit::MaxAdvancedSubscribers,
-            limits.max_advanced_subscribers(),
-        ))
-    } else {
-        0
-    };
-    let link_events_listeners = if build_keeps(EntityKind::LinkEventsListener) {
-        tried!(lent::<{ caps::MAX_LINK_EVENTS_LISTENERS }>(
-            ArenaLimit::MaxLinkEventsListeners,
-            limits.max_link_events_listeners(),
-        ))
-    } else {
-        0
-    };
+    let [subscribers, queryables, history_queryables, tokens, liveliness_subscribers, keyexprs, publishers, queriers, matching_listeners, pending_gets, pending_liveliness_gets, decl_watches, transport_events_listeners, advanced_publishers, advanced_subscribers, link_events_listeners] =
+        entity_limits(limits);
+    let subscribers = tried!(lent_of(subscribers));
+    let queryables = tried!(lent_of(queryables));
+    let history_queryables = tried!(lent_of(history_queryables));
+    let tokens = tried!(lent_of(tokens));
+    let liveliness_subscribers = tried!(lent_of(liveliness_subscribers));
+    let keyexprs = tried!(lent_of(keyexprs));
+    let publishers = tried!(lent_of(publishers));
+    let queriers = tried!(lent_of(queriers));
+    let matching_listeners = tried!(lent_of(matching_listeners));
+    let pending_gets = tried!(lent_of(pending_gets));
+    let pending_liveliness_gets = tried!(lent_of(pending_liveliness_gets));
+    let decl_watches = tried!(lent_of(decl_watches));
+    let transport_events_listeners = tried!(lent_of(transport_events_listeners));
+    let advanced_publishers = tried!(lent_of(advanced_publishers));
+    let advanced_subscribers = tried!(lent_of(advanced_subscribers));
+    let link_events_listeners = tried!(lent_of(link_events_listeners));
     Ok(EntityRows {
         kinds: [
             publishers,

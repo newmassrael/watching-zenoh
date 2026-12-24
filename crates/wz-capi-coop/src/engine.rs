@@ -11130,6 +11130,23 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     shape: crate::arena::PlanShape,
     limits: &wz_session_core::limits::SessionLimits,
 ) -> Result<(), ArenaRefused> {
+    match lay_first_rows(plan, holds, limits) {
+        Ok(()) => lay_rows_after(plan, holds, shape, limits),
+        Err(refused) => Err(refused),
+    }
+}
+
+/// The first rows of [`lay_out_open`], the ones the engine's types and the limits of the session's
+/// own rows size and no number of its config: the records of the transport's tables, the faces'
+/// rooms, the runtime's span and the ABI's places. A constant of the engine under the build's limits
+/// (`Session::FIRST_ROWS`), which an open that lays its plan out starts past.
+const fn lay_first_rows<const ROWS: usize>(
+    plan: &mut ArenaPlan<ROWS>,
+    holds: &OpenHolds,
+    limits: &wz_session_core::limits::SessionLimits,
+) -> Result<(), ArenaRefused> {
+    #[cfg(wz_on_use)]
+    let _ = limits;
     // The records of the transport's tables first, each in its slot (`crate::arena::TableRecord`).
     // The rooms of a session whose tables take their memory on use lie in an allocation of their
     // own (`state_places::RoomsPlace`) and take no place of the arena.
@@ -11144,14 +11161,22 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
         Ok(kinds) => kinds,
         Err(refused) => return Err(refused),
     };
-    if let Err(refused) = plan.lay_places(
+    plan.lay_places(
         holds.places,
         #[cfg(not(wz_on_use))]
         &kinds,
-    ) {
-        return Err(refused);
-    }
-    // The entity rows were judged by `abi_rows` above, which refused the open on them first.
+    )
+}
+
+/// The rows of [`lay_out_open`] past the first ([`lay_first_rows`]), on a plan that holds those.
+const fn lay_rows_after<const ROWS: usize>(
+    plan: &mut ArenaPlan<ROWS>,
+    holds: &OpenHolds,
+    shape: crate::arena::PlanShape,
+    limits: &wz_session_core::limits::SessionLimits,
+) -> Result<(), ArenaRefused> {
+    // The entity rows were judged with the first rows, whose places they count, and the open
+    // refused on them first.
     #[cfg(not(wz_on_use))]
     let laid = plan.lay_out_judged(shape, limits, None);
     #[cfg(wz_on_use)]
@@ -14718,6 +14743,68 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             cells: wz_session_core::bounded::At::BODY,
         };
 
+    /// The plan of the first rows of every session of this engine that moved none of the limits they
+    /// are counted by (`lay_first_rows`), laid out when the build is compiled by the walk an open
+    /// runs otherwise; none for a build whose own limits refuse them, whose opens walk to the
+    /// refusal.
+    #[cfg(all(any(feature = "runtime-plan", test), not(wz_on_use)))]
+    const FIRST_ROWS: Option<crate::arena::RegionPlan> = {
+        let mut plan = crate::arena::region_plan();
+        let holds = Self::open_holds(0, Self::RUNTIME_BYTES);
+        match (
+            lay_first_rows(&mut plan, &holds, &SessionLimits::BUILD),
+            plan.settled(),
+        ) {
+            (Ok(()), Ok(())) => Some(plan),
+            _ => None,
+        }
+    };
+
+    /// Stops a build whose plan of a session that dials, started past [`Self::FIRST_ROWS`], is not
+    /// the one the whole walk lays out ([`lay_out_open`]): a row the walk counts at the open and the
+    /// constant does not, or the other way about.
+    #[cfg(all(any(feature = "runtime-plan", test), not(wz_on_use)))]
+    const FIRST_ROWS_ARE_THE_WALKS: () = {
+        let holds = Self::open_holds(0, Self::RUNTIME_BYTES);
+        let shape = crate::arena::PlanShape::dial_only(1, 0, &SessionPolicy::defaults());
+        let limits = &SessionLimits::BUILD;
+        if let Some(first) = &Self::FIRST_ROWS {
+            let mut started = crate::arena::region_plan();
+            started.start_past(first);
+            let mut walked = crate::arena::region_plan();
+            assert!(
+                matches!(
+                    (
+                        lay_rows_after(&mut started, &holds, shape, limits),
+                        lay_out_open(&mut walked, &holds, shape, limits),
+                    ),
+                    (Ok(()), Ok(())) | (Err(_), Err(_))
+                ) && started.reserves_as(&walked),
+                "a plan started past the first rows is the walk's"
+            );
+        }
+    };
+
+    /// [`lay_out_open`] by an open that lays its plan out from its config, on `plan`, a plan of no
+    /// rows: past [`Self::FIRST_ROWS`] where `limits` hold the build's value of every limit they are
+    /// counted by (`crate::arena::rows_of_build`), and the whole walk otherwise. The one body of the
+    /// two lays out the same plan and refuses it as the same.
+    #[cfg(all(any(feature = "runtime-plan", test), not(wz_on_use)))]
+    pub(crate) fn lay_out_planned(
+        plan: &mut crate::arena::RegionPlan,
+        holds: &OpenHolds,
+        shape: crate::arena::PlanShape,
+        limits: &SessionLimits,
+    ) -> Result<(), ArenaRefused> {
+        const { Self::FIRST_ROWS_ARE_THE_WALKS };
+        debug_assert_eq!(holds.runtime, Self::RUNTIME_BYTES);
+        match &Self::FIRST_ROWS {
+            Some(first) if crate::arena::rows_of_build(limits) => plan.start_past(first),
+            _ => lay_first_rows(plan, holds, limits)?,
+        }
+        lay_rows_after(plan, holds, shape, limits)
+    }
+
     /// What an open of this engine lays out beside the rows its limits size (`lay_out_open`): the
     /// cells of its links, a driver's `driver` bytes, its faces' rooms, the ABI's places, the
     /// runtime's span of `runtime` bytes where the arena holds it and its planes': the engine's
@@ -14827,6 +14914,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let plan = OpenPlan::blank_in(laid_out);
         #[cfg(not(feature = "runtime-plan"))]
         let plan = laid_out.write(ArenaPlan::vacant());
+        #[cfg(not(wz_on_use))]
+        Self::lay_out_planned(plan, &holds, shape, limits)?;
+        #[cfg(wz_on_use)]
         lay_out_open(plan, &holds, shape, limits)?;
         Ok(plan)
     }

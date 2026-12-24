@@ -4231,6 +4231,52 @@ fn the_walk_of_a_config_lays_out_the_region_of_its_shape() {
     }
 }
 
+/// An open that lays its plan out from its config starts past the first rows the build laid out where
+/// the session moved none of the limits they are counted by, and lays out, or refuses, what the whole
+/// walk does either way; the counts the lend reads of the same limits are the walk's too. Every
+/// limit a session selects is moved alone, over an ABI that keeps places counted by one. Turned red
+/// by a limit `entity_rows`, `table_rows` or `abi_rows` reads and `rows_of_build` does not ask.
+#[cfg(not(wz_on_use))]
+#[test]
+fn a_plan_started_past_the_first_rows_is_the_walks_under_every_moved_limit() {
+    use crate::arena::{abi_rows, region_plan, rows_of_build, rows_under, table_rows};
+
+    type Engine = crate::Session<SimLinks, SetClock, super::PlacedCallbacks>;
+
+    let holds = Engine::open_holds(64, Engine::RUNTIME_BYTES);
+    let shape = dialer_client(1).shape();
+    let lays_out_the_walk = |limits: &SessionLimits, moved: &str| {
+        let (mut started, mut walked) = (region_plan(), region_plan());
+        let by_start = Engine::lay_out_planned(&mut started, &holds, shape, limits);
+        let by_walk = crate::engine::lay_out_open(&mut walked, &holds, shape, limits);
+        assert_eq!(by_start, by_walk, "{moved}");
+        if by_walk.is_ok() {
+            assert_eq!(started, walked, "{moved}");
+        }
+        assert_eq!(
+            rows_under!(table_rows, limits),
+            table_rows(limits),
+            "{moved}"
+        );
+        assert_eq!(rows_under!(abi_rows, limits), abi_rows(limits), "{moved}");
+    };
+    lays_out_the_walk(&SessionLimits::BUILD, "none");
+    for entry in &SESSION_LIMITS {
+        let mut limits = SessionLimits::BUILD;
+        if let Some(Ok(())) = entry.select(&mut limits, LimitValue::Integer(1)) {
+            lays_out_the_walk(&limits, entry.id());
+        }
+    }
+    let mut fewer = SessionLimits::BUILD;
+    if fewer.select_max_publishers(Quota::at_most(1)).is_ok() {
+        assert_eq!(
+            rows_of_build(&fewer),
+            caps::MAX_PUBLISHERS == 1,
+            "CONTROL: a moved limit is seen"
+        );
+    }
+}
+
 /// A place of the lookup's sockets that asks for more alignment than a span of the arena starts on
 /// refuses the region when it is laid out, as it refuses an open over a config, and leaves no
 /// region to open by. Turned red by a region laid out past the refusal of its places.

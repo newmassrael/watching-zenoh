@@ -205,7 +205,7 @@ pub(in crate::engine) fn lend_session<
             tables,
         )
     }?;
-    let kinds = crate::arena::of_limits!(crate::arena::abi_rows, limits)?;
+    let kinds = crate::arena::rows_under!(crate::arena::abi_rows, limits)?;
     // What makes each face's row: the table of faces is written where the session keeps it below,
     // each of its places the locked part of its face's row, made at its place's first face, the
     // groups' members' rows taken at the first member.
@@ -234,7 +234,7 @@ pub(in crate::engine) fn lend_session<
         AppHold::count_at(
             NonNull::new_unchecked(addr_of_mut!((*core).app)),
             keys,
-            crate::arena::of_limits!(crate::arena::table_rows, limits)?,
+            crate::arena::rows_under!(crate::arena::table_rows, limits)?,
             limits,
         )?;
     }

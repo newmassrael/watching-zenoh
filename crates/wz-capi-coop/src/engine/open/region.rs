@@ -238,7 +238,7 @@ pub(in crate::engine) fn lend_session<
     let abi_places = <Abi::Places as wz_capi_port::AbiPlaces>::laid(
         &laid,
         Session::<L, C, Abi>::ABI_PLACES_AT,
-        &crate::arena::of_limits!(crate::arena::abi_rows, limits)?,
+        &crate::arena::rows_under!(crate::arena::abi_rows, limits)?,
     );
     #[cfg(feature = "lookup-walk")]
     let lookup = plan.places().lookup_from(&laid);
@@ -439,7 +439,7 @@ pub(in crate::engine) fn lend_session<
         RegistryRegion::bind(
             StateRegion::registry_at(state.as_ptr()),
             limits,
-            &crate::arena::of_limits!(crate::arena::table_rows, limits)?,
+            &crate::arena::rows_under!(crate::arena::table_rows, limits)?,
         )
     };
     let TransportTables {
