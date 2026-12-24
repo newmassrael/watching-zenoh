@@ -379,8 +379,26 @@ floor that counts no byte of the jumps to where the arms went. By body, the line
 | `AppStreamSocket::try_read` | 10, 7.2 | 10, 7.2 | the room given back, the link's end |
 | together | 122, 80.8 | 112.4, 77.8 | |
 
-The call of a unit, `walk_read` and `try_read` are not marked yet: the first is the walk's body, and the other two wait for
-the step that moves them. The lines after are the measuring lane's to count.
+The first five are marked; `walk_read` and `try_read` wait for the step that moves them. Of a unit's call, the arm of a head read out
+of line and that of a walk stopped at a Request are left: a priority said and a query take them. The lines after are the
+measuring lane's to count.
+
+**Against the cells it is for**, by the misses of one receive, the mean of twenty link orders at `11be026917c` **M**. At most
+41.2 lines leave with threads and 34.6 in one thread by the floors above, and A to C take 11 to 13 besides **E**. A line taken is
+a miss saved only where the receive is cold in all of it, as it is in each of these.
+
+| receive | with threads: ours, target, to save | one thread: ours, target, to save | reached by the marks alone |
+|---|---:|---:|---|
+| gathered | 221.9, 226.7, 0 | 188.3, 188.6, 0 | |
+| gathered, encoding | 283.0, 253.3, 29.7 | 260.4, 221.6, 38.8 | with threads; in one thread only with A to C or the repeats' own arms |
+| gathered, priority | 263.4, 249.3, 14.1 | 238.1, 215.4, 22.7 | both |
+| gathered, segments and a time | 302.7, 282.0, 20.7 | 277.6, 240.0, 37.6 | with threads; in one thread not |
+| gathered, a time | 285.3, 267.4, 17.9 | 258.2, 231.0, 27.2 | both, in one thread with 7 lines to spare |
+| encoding | 275.5, 257.5, 18.0 | 252.8, 223.6, 29.2 | both, in one thread with 5 lines to spare |
+| a time | 271.3, 266.2, 5.1 | 249.2, 233.7, 15.5 | both |
+
+The floors are what no build reaches, so a cell with few lines to spare is not promised. Segments with a time in one thread is the
+furthest: it needs the marks, A to C and the straight read of the time's nine bytes, whose loop out of line misses 8.9, all three.
 
 **The arms are said cold where they stand (ST-RX3-9, made).** `core::hint::cold_path()` as an arm's first statement has the
 compiler lay the arm behind the body it is in. No body and no call is added, which is what taking an arm out of line costs
