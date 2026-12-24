@@ -84,17 +84,24 @@ struct Kept<Abi: EngineCallbacks> {
 }
 
 impl<Abi: EngineCallbacks> Kept<Abi> {
-    const NONE: Self = Self {
-        push: RepeatedPush::new(),
-        row: None,
-    };
+    /// A place that keeps no Push.
+    // Not a constant: one is copied whole from the image's read-only data wherever it is written,
+    // the room of the bytes it holds none of with it.
+    #[inline(always)]
+    fn none() -> Self {
+        Self {
+            push: RepeatedPush::new(),
+            row: None,
+        }
+    }
 }
 
 impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     /// Nothing kept.
-    pub(in crate::engine) const fn new() -> Self {
+    #[inline(always)]
+    pub(in crate::engine) fn new() -> Self {
         Self {
-            kept: [Kept::NONE; KEPT],
+            kept: [Kept::none(), Kept::none(), Kept::none(), Kept::none()],
             reached_at: 0,
             next: 0,
             noted: None,

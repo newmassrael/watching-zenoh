@@ -1639,10 +1639,11 @@ crate::abi::impl_type_facts!(z_owned_string_t, bytes release_run);
 /// `block` is a live owned payload's block, let go of once.
 #[inline(always)]
 unsafe fn release_bytes(block: *mut u8) -> ZResult {
-    if !crate::abi::HandleOwnership::handle_is_borrowed(&*block.cast::<z_owned_bytes_t>()) {
-        drop(block.cast::<ByteBuf>().read());
+    if crate::abi::HandleOwnership::handle_is_borrowed(&*block.cast::<z_owned_bytes_t>()) {
+        return Z_OK;
     }
-    Z_OK
+    // SAFETY: the caller's: a payload's words lie as a run's do, its block the third.
+    unsafe { release_run(block) }
 }
 
 // A payload is no handle a free function takes: its words are the payload, which a borrow's tag

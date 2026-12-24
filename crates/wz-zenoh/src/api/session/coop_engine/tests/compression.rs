@@ -22,25 +22,15 @@
 //! (`transport/unicast/compression/enabled`), as upstream's default build runs it
 //! (`io/zenoh-transport/src/unicast/establishment/ext/compression.rs` @
 //! `pub(crate) struct CompressionFsm<'a> {`): a link both ends of which
-//! offer it carries each batch compressed, and one whose other end does not offer it runs bare.
+//! offer it carries each batch compressed, and one whose other end does not offer it runs bare. The
+//! sessions meet in the simulated world (`crate::api::sim_world`), under each seed of the run.
 
+use wz_host_test_support::seeds::each_seed;
 use zenoh_core::Wait;
 
-use super::{free_port, heard, put_until_heard};
-use crate::api::config::Config;
-
-/// A peer that looks for nobody, listening on `listen` and dialling `connect`, its links offering
-/// compression when `compressing`.
-fn peer(listen: &str, connect: &str, compressing: bool) -> Config {
-    Config::from_json5(&format!(
-        r#"{{ mode: "peer",
-              listen: {{ endpoints: [{listen}] }},
-              connect: {{ endpoints: [{connect}] }},
-              scouting: {{ multicast: {{ enabled: false }} }},
-              transport: {{ unicast: {{ compression: {{ enabled: {compressing} }} }} }} }}"#
-    ))
-    .expect("a configuration zenoh reads")
-}
+use super::heard;
+use super::two_peers::told;
+use crate::api::sim_world::World;
 
 /// A payload lz4 makes shorter, larger than one put's batch would be without it.
 fn compressible() -> String {
@@ -55,30 +45,29 @@ fn compressible() -> String {
 #[test]
 fn a_put_crosses_a_link_whether_one_or_both_ends_offer_compression() {
     let payload = compressible();
-    for (listening, dialling) in [(true, true), (true, false), (false, true)] {
-        let case = format!("listener {listening}, dialler {dialling}");
-        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-        let listener = crate::open(peer(&endpoint, "", listening))
-            .wait()
-            .unwrap_or_else(|error| panic!("{case}: the listener opens: {error}"));
-        let dialler = crate::open(peer("", &endpoint, dialling))
-            .wait()
-            .unwrap_or_else(|error| panic!("{case}: the dialler opens: {error}"));
-        for (from, to, key) in [
-            (&dialler, &listener, "lab/coop/lz4/in"),
-            (&listener, &dialler, "lab/coop/lz4/out"),
-        ] {
-            let (callback, received) = heard();
-            let _subscriber = to
-                .declare_subscriber(key)
-                .callback(callback)
-                .wait()
-                .expect("declares");
-            assert_eq!(
-                put_until_heard(from, key, &payload, &received),
-                Some(format!("{key} Put {payload}")),
-                "{case}"
-            );
+    let offering = |compressing: bool| {
+        format!("transport: {{ unicast: {{ compression: {{ enabled: {compressing} }} }} }}")
+    };
+    each_seed(|seed| {
+        for (listening, dialling) in [(true, true), (true, false), (false, true)] {
+            let case = format!("listener {listening}, dialler {dialling}");
+            let world = World::seeded(seed);
+            let [listener, dialler] = world.two_peers([&offering(listening), &offering(dialling)]);
+            for (from, to, key) in [
+                (&dialler, &listener, "lab/coop/lz4/in"),
+                (&listener, &dialler, "lab/coop/lz4/out"),
+            ] {
+                let (callback, received) = heard();
+                let _subscriber = to
+                    .declare_subscriber(key)
+                    .callback(callback)
+                    .wait()
+                    .expect("declares");
+                world.turns_to_rest();
+                from.put(key, payload.as_str()).wait().expect("puts");
+                world.turns_to_rest();
+                assert_eq!(told(&received), [format!("{key} Put {payload}")], "{case}");
+            }
         }
-    }
+    });
 }

@@ -1,0 +1,19 @@
+title = "the trait tables left, a declaration's send first"
+design = "docs/size/steps/reloc-free.md"
+section = "3.6.2"
+status = "not-started"
+families = ["payload", "links", "rest"]
+cases = ["*"]
+owner = "rl8-3-1223"
+# Read on the shared library at 12b609b2c825: SendTo 192, ArenaMemory 112, ReadySet 72, TLS
+# Transport 40, LinkQueueMemory 40, DrawsEntropy 32, BodyPlace 32 B. A get and an answer pass
+# SendTo, a turn ReadySet and a record Transport: each is counted in instructions first.
+estimate = [0, 520]
+deletes = [
+    "the dyn places of SendTo",
+    "the dyn places of ReadySet",
+    "the dyn places of ArenaMemory and LinkQueueMemory",
+    "the dyn places of the TLS stream's Transport",
+    "the dyn places of DrawsEntropy and BodyPlace",
+]
+after = ["RL-8c"]

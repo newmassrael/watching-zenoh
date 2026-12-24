@@ -563,8 +563,8 @@ pub struct MulticastPayload {
         feature = "codec-response-final"
     ))]
     pub(crate) declare_form: wz_session_core::policy::DeclareQosExt,
-    /// The form the group's session writes an Err in, its policy's `reply-err-key` and
-    /// `reply-err-qos`: what the reply route's sink is made with beside `declare_form`.
+    /// The form the group's session writes an Err in, its policy's `reply-err-key`, `reply-err-qos`
+    /// and `unwritable-reply`: what the reply route's sink is made with beside `declare_form`.
     #[cfg(all(
         feature = "query-queryable",
         feature = "codec-push",

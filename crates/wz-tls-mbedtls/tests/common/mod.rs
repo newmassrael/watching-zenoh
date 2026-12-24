@@ -2,26 +2,25 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What the chain tests share: the library started once for the binary, a certificate authority
-//! and the end certificates it issues (rcgen), and rustls 0.23 as the peer on either side. Each
-//! test binary uses a part of it.
+//! and the end certificates it issues (rcgen), and rustls 0.23 configured as the peer on either
+//! side, on a time that stands still. Each test binary uses a part of it. The connections the
+//! peers run over are `memory.rs`.
 #![allow(dead_code)]
 
 use std::ffi::CString;
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, MutexGuard, Once};
-use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose,
     SanType,
 };
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
 use rustls::server::WebPkiClientVerifier;
-use rustls::{
-    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
-};
+use rustls::time_provider::TimeProvider;
+use rustls::{ClientConfig, RootCertStore, ServerConfig};
 
 use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_tls_mbedtls::channel::{arena_peak_reset, start, Identity, Zid};
@@ -57,14 +56,28 @@ pub fn library_sized(bytes: usize) -> MutexGuard<'static, ()> {
     guard
 }
 
-pub fn now_unix() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("after the epoch")
-            .as_secs(),
+/// The time every end of a test reads, in seconds of the Unix epoch: July 2026, past the lapsed
+/// certificates the tests issue and before the ones not yet valid.
+pub const NOW_UNIX: i64 = 1_782_864_000;
+
+/// [`NOW_UNIX`] as rustls reads the time.
+#[derive(Debug)]
+struct Standing;
+
+impl TimeProvider for Standing {
+    fn current_time(&self) -> Option<UnixTime> {
+        Some(UnixTime::since_unix_epoch(Duration::from_secs(
+            NOW_UNIX.unsigned_abs(),
+        )))
+    }
+}
+
+/// The crypto library and the time of a rustls peer.
+pub fn peer_details() -> (Arc<CryptoProvider>, Arc<dyn TimeProvider>) {
+    (
+        Arc::new(rustls::crypto::ring::default_provider()),
+        Arc::new(Standing),
     )
-    .expect("a time that fits")
 }
 
 /// A certificate authority: a P-256 key and the self-signed certificate that is the root.
@@ -173,81 +186,13 @@ impl End {
     }
 }
 
-/// A rustls server on loopback serving one connection in its own thread: echo until the client
-/// ends the session. The certificate the client presented, if any, or why the server refused.
-pub type Served = thread::JoinHandle<Result<Option<Vec<u8>>, std::io::Error>>;
-
-pub fn serve(config: Arc<ServerConfig>) -> (u16, Served) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-    let port = listener.local_addr().expect("its port").port();
-    let served = thread::spawn(move || {
-        let (tcp, _) = listener.accept()?;
-        let conn = ServerConnection::new(config).expect("a server session");
-        let mut tls = StreamOwned::new(conn, tcp);
-        let mut buf = [0u8; 256];
-        loop {
-            match tls.read(&mut buf)? {
-                0 => break,
-                n => {
-                    tls.write_all(&buf[..n])?;
-                    tls.flush()?;
-                }
-            }
-        }
-        Ok(tls.conn.peer_certificates().map(|chain| chain[0].to_vec()))
-    });
-    (port, served)
-}
-
-/// A listener that reads the first ClientHello a dial sends it and ends the connection, with no
-/// handshake: the host name the hello's `server_name` extension carries (RFC 6066 section 3), or
-/// `None` when it carries none. What a server reads of the name a client sends, before any
-/// library on the server's side judges it.
-pub fn hello_reader() -> (u16, thread::JoinHandle<Option<String>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
-    let port = listener.local_addr().expect("its port").port();
-    let read = thread::spawn(move || {
-        let (mut tcp, _) = listener.accept().expect("the dial connects");
-        let mut header = [0u8; 5];
-        tcp.read_exact(&mut header).expect("a record header");
-        assert_eq!(header[0], 22, "a handshake record");
-        let mut hello = vec![0u8; usize::from(u16::from_be_bytes([header[3], header[4]]))];
-        tcp.read_exact(&mut hello).expect("the ClientHello");
-        server_name_of(&hello)
-    });
-    (port, read)
-}
-
-/// The host name of a ClientHello's `server_name` extension (RFC 8446 section 4.1.2, RFC 6066
-/// section 3), or `None` when it has none.
-fn server_name_of(hello: &[u8]) -> Option<String> {
-    let u16_at = |at: usize| usize::from(u16::from_be_bytes([hello[at], hello[at + 1]]));
-    assert_eq!(hello[0], 1, "a ClientHello");
-    // The message type and length (4), the legacy version (2) and the random (32).
-    let mut at = 4 + 2 + 32;
-    at += 1 + usize::from(hello[at]);
-    at += 2 + u16_at(at);
-    at += 1 + usize::from(hello[at]);
-    let end = at + 2 + u16_at(at);
-    at += 2;
-    while at + 4 <= end {
-        let (kind, len) = (u16_at(at), u16_at(at + 2));
-        let body = &hello[at + 4..at + 4 + len];
-        if kind == 0 {
-            // The list's length (2), the name's type (1, host_name is 0) and length (2).
-            assert_eq!(body[2], 0, "a host_name");
-            let name = &body[5..5 + usize::from(u16::from_be_bytes([body[3], body[4]]))];
-            return Some(String::from_utf8(name.to_vec()).expect("a host name is ASCII"));
-        }
-        at += 4 + len;
-    }
-    None
-}
-
 /// rustls as zenohd configures it: TLS 1.3, `own` as the server's chain, and a client verifier
 /// over `client_roots` when mutual TLS is on.
 pub fn server_config(own: &End, client_roots: Option<&Authority>) -> Arc<ServerConfig> {
-    let builder = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13]);
+    let (provider, time) = peer_details();
+    let builder = ServerConfig::builder_with_details(provider, time)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3");
     let builder = match client_roots {
         None => builder.with_no_client_auth(),
         Some(authority) => {
@@ -272,17 +217,16 @@ pub fn server_config(own: &End, client_roots: Option<&Authority>) -> Arc<ServerC
     )
 }
 
-/// A rustls client on its own thread: connect to `port`, echo a few bytes, end the session.
-pub fn rustls_client(
-    port: u16,
-    roots: &Authority,
-    own: Option<&End>,
-) -> thread::JoinHandle<Result<(), std::io::Error>> {
+/// A rustls client that verifies the server against `roots` and presents `own` when it is given.
+pub fn client_config(roots: &Authority, own: Option<&End>) -> Arc<ClientConfig> {
     let mut store = RootCertStore::empty();
     store.add(roots.cert.der().clone()).expect("a root");
-    let builder = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+    let (provider, time) = peer_details();
+    let builder = ClientConfig::builder_with_details(provider, time)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3")
         .with_root_certificates(store);
-    let config = match own {
+    Arc::new(match own {
         None => builder.with_no_client_auth(),
         Some(end) => builder
             .with_client_auth_cert(
@@ -290,19 +234,5 @@ pub fn rustls_client(
                 PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(end.key.serialize_der())),
             )
             .expect("the client's configuration"),
-    };
-    thread::spawn(move || {
-        let tcp = TcpStream::connect(("127.0.0.1", port))?;
-        let name = ServerName::try_from("localhost").expect("a name");
-        let conn = ClientConnection::new(Arc::new(config), name).expect("a client session");
-        let mut tls = StreamOwned::new(conn, tcp);
-        tls.write_all(b"ping")?;
-        tls.flush()?;
-        let mut got = [0u8; 4];
-        tls.read_exact(&mut got)?;
-        assert_eq!(&got, b"ping");
-        tls.conn.send_close_notify();
-        tls.flush()?;
-        Ok(())
     })
 }
