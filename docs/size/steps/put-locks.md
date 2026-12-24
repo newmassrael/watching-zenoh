@@ -301,7 +301,8 @@ store there (`vendor/zenoh-pico/src/api/api.c` @ `z_result_t z_timestamp_new(`).
 |---|---:|---:|
 | the lock of the session's last time given, taken and let go | 2 | 0 |
 | the node clock's word, stamping and then learning the time given | 2 | 1 |
-| the clock's source read | 2 with a clock registered, 1 on the wall clock | 1, 0 |
+| the registry's lock, taken and let go at each read of a registered clock | 4 | 2 |
+| in all, counted (d9, a build of threads, a clock registered) | 8 | 3 |
 
 The promise is zenoh-pico's: a session's time is past the last one it gave, else that one plus one, and it is
 refused once the greatest time was given. A second one is the node clock's: a time it gives is past every time it
