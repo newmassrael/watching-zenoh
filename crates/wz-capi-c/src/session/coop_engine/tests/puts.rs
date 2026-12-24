@@ -881,8 +881,8 @@ fn a_sessions_own_put_reaches_its_own_subscriber_only_under_the_policy() {
 
 /// A put by a key joined to a declared one reaches the subscriber of the whole key and no other: the
 /// peer reads the declaration's id and the bytes of the key past what it covers. Turned red by a
-/// wire key that names the declaration alone, which the peer hands to the shorter key's
-/// subscriber, or a rest cut at another length.
+/// joined key that keeps the declaration's text alone, or a key sent by the id with the rest left
+/// out, either of which the peer hands to the shorter key's subscriber.
 #[test]
 fn a_put_by_a_key_joined_to_a_declared_one_reaches_the_whole_key() {
     use super::pair::{met, on_key, subscriber_of, undeclare_publisher, undeclare_subscriber};
