@@ -2,13 +2,13 @@ title = "one search of each table by an id, a session's limits by an order made 
 design = "docs/size/steps/reloc-free.md"
 section = "7.3.4"
 status = "branch"
-branch = "open-index-3-1224"
+branch = "open-index-4-1224"
 change = "I6d99cf846d8dcda630b7fe85f58ea1f21f28fd15"
 families = ["text", "rest"]
 cases = ["*"]
 owner = "relocation"
-# The searches of the policies' and the limits' tables in the reading of a document, about 1,400 of
-# the 8,189 instructions a document takes at d52f9fdf917. Measured: not yet.
+# Counted: a document takes 5,726 instructions of the open call, 6,528 before; the library is 128 B
+# smaller. The images hold no search by an id and do not move.
 deletes = [
     "the search of a table by an id, written out at eight readers",
 ]

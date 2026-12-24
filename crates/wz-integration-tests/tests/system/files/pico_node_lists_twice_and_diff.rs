@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! Which of a session's two node lists names the node it is linked to, on wz's pico ABI and on the
+//! real `libzenohpico.so`.
+//!
+//! One program opens a session of the mode it is given to a peer and counts what
+//! `z_info_routers_zid` and `z_info_peers_zid` hand of it. The peer is this test: it holds the
+//! listener the program dials and answers the handshake, so the link is up when the open returns and
+//! nothing is waited for. A peer's two lists are held equal on both libraries. A client's are the
+//! cell `z_info_routers_zid 0 scene-client-of-a-peer` and the cell
+//! `z_info_peers_zid 0 scene-client-of-a-peer`, each library held to its own.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use wz_integration_tests::common::{
+    compile_pico_source, wz_capi_pico_cdylib, zenoh_pico_include_dirs, zenoh_pico_library_dir,
+    zenoh_pico_shared_library,
+};
+use wz_session_wire_fixtures::{craft_initack_wire_with_caps, craft_openack_wire};
+
+/// A session of the mode and to the endpoint the command line gives.
+const PROBE: &str = r#"#include <stdio.h>
+#include "zenoh-pico.h"
+
+static void count(const z_id_t *id, void *context) {
+    (void)id;
+    (*(int *)context)++;
+}
+
+static int listed(z_result_t (*list)(const z_loaned_session_t *, z_moved_closure_zid_t *),
+                  const z_loaned_session_t *session) {
+    int nodes = 0;
+    z_owned_closure_zid_t closure;
+    z_closure_zid(&closure, count, NULL, &nodes);
+    if (list(session, z_move(closure)) < 0) return -1;
+    return nodes;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: probe <mode> <endpoint>\n"); return 2; }
+
+    z_owned_config_t config;
+    z_config_default(&config);
+    if (zp_config_insert(z_loan_mut(config), Z_CONFIG_MODE_KEY, argv[1]) < 0) return 1;
+    if (zp_config_insert(z_loan_mut(config), Z_CONFIG_CONNECT_KEY, argv[2]) < 0) return 1;
+    z_owned_session_t session;
+    z_result_t rc = z_open(&session, z_move(config), NULL);
+    if (rc < 0) { printf("open=%d\n", (int)rc); return 1; }
+
+    printf("routers=%d\n", listed(z_info_routers_zid, z_loan(session)));
+    printf("peers=%d\n", listed(z_info_peers_zid, z_loan(session)));
+    z_drop(z_move(session));
+    return 0;
+}
+"#;
+
+/// The resolutions of a session's numbers and request ids (2 and 2, as an InitAck packs them) and
+/// the batch size the peer states: no more than either library asks for, which both refuse.
+const SN_RES: u8 = 2 | (2 << 2);
+const BATCH: u16 = 1024;
+
+/// Read one message of a stream link and answer it with `reply`, each behind its two bytes of length.
+fn answer(link: &mut TcpStream, reply: &[u8]) {
+    let mut len = [0; 2];
+    link.read_exact(&mut len).expect("the length of a message");
+    let mut message = vec![0; usize::from(u16::from_le_bytes(len))];
+    link.read_exact(&mut message).expect("the message");
+    let len = u16::try_from(reply.len()).expect("a handshake reply of two bytes of length");
+    let framed = [&len.to_le_bytes()[..], reply].concat();
+    link.write_all(&framed).expect("the reply is written");
+}
+
+/// The peer of one dial: it answers the InitSyn and the OpenSyn, and reads what follows to the end
+/// of the link.
+fn peer(listener: &TcpListener) {
+    let (mut link, _) = listener.accept().expect("the program dials");
+    answer(
+        &mut link,
+        &craft_initack_wire_with_caps(&[0xC0, 0x01], SN_RES, BATCH),
+    );
+    answer(&mut link, &craft_openack_wire(0));
+    let _ = link.read_to_end(&mut Vec::new());
+}
+
+/// What the program of the library in `libdir` lists of a session of `mode`, run to its end. A
+/// program that ends without dialling fails here: its exit is what is waited for, and not its dial.
+fn lists(probe: &Path, libdir: &Path, mode: &str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a listener of the kernel's port");
+    let address = listener.local_addr().expect("the port the kernel chose");
+    std::thread::spawn(move || peer(&listener));
+    let out = Command::new(probe)
+        .args([mode, &format!("tcp/{address}")])
+        .env("LD_LIBRARY_PATH", libdir)
+        .output()
+        .unwrap_or_else(|why| panic!("{} did not run: {why}", probe.display()));
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{} failed as a {mode}, and said:\n{stdout}",
+        probe.display()
+    );
+    stdout
+}
+
+/// The probe compiled against the library `name` of `libdir`, in a directory of its own in `dir`.
+fn compiled(dir: &Path, libdir: &Path, name: &str) -> PathBuf {
+    let dir = dir.join(name);
+    std::fs::create_dir_all(&dir).expect("the build directory of one library");
+    let src = dir.join("wz_pico_node_lists.c");
+    std::fs::write(&src, PROBE).expect("write the probe source");
+    compile_pico_source(&src, &dir, &zenoh_pico_include_dirs(), libdir, name)
+        .unwrap_or_else(|diag| panic!("the node lists probe does not link against {name}\n{diag}"))
+}
+
+/// A client linked to a peer lists it under the peers on wz, as zenoh-pico's header promises, and
+/// under the routers on zenoh-pico, whose body lists by the session's own role; a peer linked to a
+/// peer lists it under the peers on both. Turned red by either library naming the node in another
+/// list.
+#[test]
+#[ignore = "links the CMake-built libzenohpico.so oracle; run by run-ci Layer E, \
+            whose ignored-test sweep carries no --skip token this file matches"]
+fn a_client_lists_the_peer_it_dialled_as_each_library_does() {
+    // Through the registered resolver, not a path join: Layer A4 reads a test's foreign class off
+    // the resolver functions its call graph names.
+    let reference = zenoh_pico_shared_library();
+    assert!(
+        reference.is_file(),
+        "the reference libzenohpico.so vanished between resolution and use"
+    );
+    let dir = tempfile::tempdir().expect("tempdir for the compiled probes");
+    let cdylib = wz_capi_pico_cdylib();
+    let wz_libdir = cdylib.parent().expect("cdylib has a parent");
+    let pico_libdir = zenoh_pico_library_dir();
+    let on_wz = compiled(dir.path(), wz_libdir, "wz_capi_pico");
+    let on_pico = compiled(dir.path(), &pico_libdir, "zenohpico");
+
+    let answers = |routers: u8, peers: u8| format!("routers={routers}\npeers={peers}\n");
+    assert_eq!(lists(&on_pico, &pico_libdir, "client"), answers(1, 0));
+    assert_eq!(lists(&on_wz, wz_libdir, "client"), answers(0, 1));
+    assert_eq!(lists(&on_pico, &pico_libdir, "peer"), answers(0, 1));
+    assert_eq!(lists(&on_wz, wz_libdir, "peer"), answers(0, 1));
+}

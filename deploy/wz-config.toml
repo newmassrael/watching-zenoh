@@ -2728,6 +2728,22 @@ implies = ["unstable-api", "reader-never-waits"]
 help = "A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors)."
 
 [[capability]]
+id = "app-transport-lend"
+kconfig = "WZ_CAP_APP_TRANSPORT_LEND"
+# Off in a build that names nothing, as app-transport is: a program whose stack is handed its buffer
+# ahead turns it on, and any other hands its bytes in with zext_transport_received. The session's
+# links read a stream's bytes in the row's two places in a build that names it, and out of the row's
+# queue in every other (docs/size/steps/link-reads-into-the-place.md). It asks nothing of the
+# operating system and reserves nothing the queue does not.
+basis = "use: A program whose stack receives into a buffer handed to it ahead has a stream's bytes written where the session reads them, with no copy between."
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["app-transport"]
+help = "The place a stream's next bytes are received into, lent to the program's stack by the session that reads them there, so that a receive posted ahead costs no copy (zext_transport_receive_lend, zext_transport_receive_commit, wz-own doors)."
+
+[[capability]]
 id = "time-base"
 kconfig = "WZ_CAP_TIME_BASE"
 # Off by default: zenoh-pico, zenoh-c and zenoh time their sessions by the system's monotonic clock,
@@ -12381,8 +12397,9 @@ arrive is kept. `last` orders replies by time and then by the source of the
 stamp, an unstamped reply below every stamped one, and keeps a reply at least
 as recent as the one it holds, as zenoh does: of two replies that tie, the
 later is kept. The rule decides the reply a get that keeps the latest of each
-key hands, and the replies a monotonic get drops as stale. Each get keeps by
-the value its session's policy holds. The build decides which values a session
+key hands, and the replies a monotonic get drops as stale: under `first` a
+monotonic get hands on every reply with no timestamp, which nothing says is
+late. Each get keeps by the value its session's policy holds. The build decides which values a session
 may hold, its own value alone unless the build allows the other, and no
 document chooses it.
 '''

@@ -144,7 +144,6 @@
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::joined_pcap::the_one_buffer_doors_read_joined_files_as_the_merged_capture" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::joined_pcap::the_replay_and_follow_doors_read_joined_files_to_the_end" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::lean_network_data_crosses_the_fields_and_census_doors" = ""
-"C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_byte_ceiling_the_caller_raises_keeps_an_old_messages_bytes" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_declared_serial_capture_reads_as_records_and_an_undeclared_one_is_skipped" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_raised_chain_ceiling_reassembles_what_the_default_gives_up_on" = ""
 "C1bo wz-capi-dissect :: wz-capi-dissect|src/lib.rs|tests::live_options::a_serial_capture_on_one_interface_says_its_directions_are_unknown" = ""

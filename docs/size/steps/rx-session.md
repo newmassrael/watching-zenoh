@@ -706,7 +706,7 @@ from listings or by hand, and no line of it is a result.
 | to go | 669 | 691 | 945 | |
 | no closing look (2.13, b) | -400 | -400 | -400 | estimate, off the 411 of its call |
 | the opening look off the marks (2.13, c) | -160 | -160 | -160 | estimate |
-| rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | estimate, another lane's |
+| rxs-L1, rxs-L3 (`decl-receive.md` 9) | -190 | -190 | -190 | estimate, another lane's |
 | rxs-R (2.10) | -29 | -29 | -132 | estimate, on top of rxs-L1 |
 | **every estimate whole** | **3,559** | **3,581** | **3,741** | -110, -88, **+63** |
 
@@ -821,7 +821,7 @@ The step was counted at -850 off the bodies and took 516.
 
 | step | 8 B | 64 B | 1,024 B | |
 |---|---:|---:|---:|---|
-| rxs-L1, rxs-L3 (`decl-receive.md` 8) | -190 | -190 | -190 | estimate |
+| rxs-L1, rxs-L3 (`decl-receive.md` 9) | -190 | -190 | -190 | estimate |
 | rxs-R (2.10), on top of rxs-L1 | -29 | -29 | -132 | estimate |
 | rxs-S (2.16) | -82 | -82 | -82 | what main's `sample_of` added, measured |
 | `read_direct`, now 381 with what is folded in it | not read | | | the largest new body |
@@ -1194,8 +1194,9 @@ Put's header, that byte among them, which says which parts follow: the time, the
 repeat reads those by the codecs' own readers; the key, its row and the call come from what was kept.
 
 - One reader: a run is this read repeated, and a Push that says neither part reads its length as before.
-- A Put with an attachment, a source or any other extension is read whole, and keeps its own cell.
-- A Put whose numbers are not written shortest is not kept: its header is found by counting back from its end.
+- A Put with a source, or an extension other than one attachment, is read whole. An attachment and a deletion are
+  known again since V2 (2.23).
+- The header is found by reading the Push from its front, so a number not written shortest changes nothing (V2).
 - The build of one thread hands its repeats by the same body, in a step of its own below.
 
 **What is known again, and what is not.** The front is compared, never what changes: a time's digits and an
@@ -1203,10 +1204,10 @@ attachment's length lie behind it, so none is passed over by a compare.
 
 | the record | what happens |
 |---|---|
-| the same front, channel and priority; behind it no part, a time, an encoding or both | a repeat; what is behind the front is read |
+| the same front, channel and priority; behind it any of a time, an encoding and one attachment, or none | a repeat; what is behind the front is read |
 | another set of parts | another header byte, so another front |
-| an extension on the Put (an attachment, a source, the mark of shared memory, a stack of times, one not known) | not kept, read whole |
-| a number not written shortest, a record cut anywhere, a clock's id past sixteen bytes | no repeat: the whole read judges it |
+| an extension on the body that is not one attachment (a source, the mark of shared memory, a stack of times, one not known, a second one) | not kept, read whole |
+| a record cut anywhere, a clock's id past sixteen bytes | no repeat: the whole read judges it |
 | a key on an id of our own space, a key and front past 88 B, a key more than one subscriber hears | not kept |
 
 **One compare.** Four Pushes are kept where there are threads, and the four were compared from the first place at each
@@ -1223,10 +1224,9 @@ the receive pool: about 900 B with threads, by its fields.
 | the key and the front in one room, the key once where the front holds it | 88 |
 | how much of the room is written | 8 |
 | where the key and the front lie in it | 4 |
-| how many bytes follow the front of a Push not kept yet | 4 |
-| the parts, the channel, the priority, the reliability, the QoS, whether it is plain | 7, and 1 of padding |
+| whether one is noted, the body's header, the channel, the priority, a put or a deletion, the reliability, the QoS, whether it is plain | 9, and 3 of padding |
 | its subscriber's row | 8 |
-| once a link: the count of the rows, the three places and 4 of padding | 16 |
+| once a link: the count of the rows, the three places, whether any is kept and 3 of padding | 16 |
 
 The pool's handle lies once in the session now, read with nothing of the session held (`RxShares`).
 
@@ -1264,7 +1264,7 @@ instructions, all in the read (d9, `904b84d5d7c`): the walk of the extensions 30
 sixteen the target takes 18,432 instructions and this build 43,587, 2,724 a message, where the build of threads takes 469
 (d9, main `3d42cc1a496`). That distance is the kept Push's. This step is not measured yet.
 
-### 2.23 One body reads what a publication says after its key (rxs-V), before any code
+### 2.23 One body reads what a publication says after its key (rxs-V), V2 built
 
 d9's cells of main `3d42cc1a496`, the build of threads, the program reading the attachment and the encoding it is handed.
 Sixteen messages in one batch, the target's and then ours:
@@ -1329,9 +1329,25 @@ same lines). Which they are is not known. Two guesses from the source: the four 
 look for the front walks, a line or two of each; and a batch's first message runs the bodies of a repeat beside those of the
 read. The next reading that parts code lines from data lines says which.
 
-**Order**, each landing by itself: V1, the stretch takes any part, and an encoding with no time before it is of the front;
-V2, the tail reads the body of a repeat, an attachment and a deletion with it; V3, the Push read whole reads its body by the tail, and
-the bodies above go. V1 needs nothing of SCE. V2 gains more with F2.
+**Order**, each landing by itself: V2, the tail reads the body of a repeat, an attachment and a deletion with it; V1, the
+stretch takes any part, and an encoding with no time before it is of the front; V3, the Push read whole reads its body by the
+tail, and the bodies above go. V2 goes first: d9's cells of rxs-F1 lose on an attachment, all options and a batch of deletions.
+
+**V2, as it is built** (`rxs-V2`), not measured yet:
+
+| part | what it is |
+|---|---|
+| the front | up to the header of the Put or the Del, found by reading the Push from its start: its key and its own chain by their readers, so a Push with a QoS is kept with it |
+| an attachment | taken where the body's one extension is its own body's attachment and says that none follows. Any other chain is the walk's, which picks and judges among entries |
+| no judge asked | neither set of rules reads an attachment's bytes, which a test holds: a rule that comes to read one turns it red |
+| a deletion | its front ends in the Del's header. It says a time and an attachment, no encoding and no payload |
+| a message that can be no repeat | a link that keeps nothing is asked for no stretch, and forgetting writes one word there. The call of a run begins and ends in the read of its run, so the sink of a frame holds none and ends none at each record |
+
+- It deletes the front found by counting back (`bytes_of`, `bytes_after_header`, `read_parts`), the refusal to keep a deletion
+  or a Put of no payload, and the run's call in `DirectSink` with its three ends.
+- What a link holds is the same by the compiler: 496 B with threads and 136 B in one thread.
+- Left: a message that is no Push on a link that does keep one is still asked, and forgets it. Sixteen in one batch that
+  each say a part are still handed in a delivery each, which is V1's.
 
 ## 3. Axis 1: the read of the link
 
@@ -1383,6 +1399,7 @@ today.
   are (`one-read.md` section 8, question 1).
 - Estimate: 160 to 180 off receive/8's link read of 1,247: `take_into` 79, `RxRing::push` 37 and one
   copy of the bytes. The holds of the table and the framing stay. Not measured.
+- Taken over and counted again in `decl-receive.md` 9: 95 of an item of one record, 137 of one of two (E).
 
 ## 4. Axis 2: the declaration tables
 

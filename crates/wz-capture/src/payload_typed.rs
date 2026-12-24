@@ -51,7 +51,10 @@ use alloc::vec::Vec;
 use crate::payload::formats::{
     BodySchema, MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, Protobuf, TypedValue,
 };
-use crate::proto_decode::{DecodedField, SchemaMessage, SchemaSet, Unknown, Value};
+use crate::payload_run::PayloadRun;
+use crate::proto_decode::{
+    DecodedField, RunError, SchemaMessage, SchemaSet, Unknown, Value, WireError,
+};
 use crate::value_limit::{ValueLimit, ValueSize};
 
 /// The schema a rule reads with: the files read together, and the message the
@@ -76,17 +79,49 @@ impl LinkedBody {
         let decoded = self
             .set
             .decode_within(self.message, body, limit.max())
-            .map_err(|e| PayloadFormatError::Malformed {
-                at: e.offset,
-                why: match e.field {
-                    Some(field) => format!("{field}: {}", e.reason),
-                    None => e.reason,
-                },
-            })?;
-        let mut out = Vec::new();
-        list(&decoded, "", &mut out);
-        Ok(out)
+            .map_err(malformed)?;
+        Ok(listed(&decoded))
     }
+
+    /// [`Self::read`] of a body read where it stands: with no limit it is put
+    /// together, and under one only what is kept of each value is gone to.
+    fn read_run(
+        &self,
+        body: &PayloadRun<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        let Some(max) = limit.max() else {
+            return body
+                .with_whole(|whole| self.read(whole, limit))
+                .ok_or(PayloadFormatError::NotHeld)?;
+        };
+        let decoded = self
+            .set
+            .decode_run(self.message, body, body.len(), max)
+            .map_err(|e| match e {
+                RunError::Wire(e) => malformed(e),
+                RunError::NotThere => PayloadFormatError::NotHeld,
+            })?;
+        Ok(listed(&decoded))
+    }
+}
+
+/// The payload format's word for bytes the schema's reader refuses.
+fn malformed(e: WireError) -> PayloadFormatError {
+    PayloadFormatError::Malformed {
+        at: e.offset,
+        why: match e.field {
+            Some(field) => format!("{field}: {}", e.reason),
+            None => e.reason,
+        },
+    }
+}
+
+/// The rows of a message's fields.
+fn listed(decoded: &[DecodedField]) -> Vec<PayloadField> {
+    let mut out = Vec::new();
+    list(decoded, "", &mut out);
+    out
 }
 
 /// The `protobuf` format with a body schema: the format a `protobuf@pkg.Msg`
@@ -156,6 +191,18 @@ impl PayloadFormat for SchemaProtobuf {
         match &self.linked {
             Some(linked) => linked.read(payload, limit),
             None => Protobuf.decode_within(payload, messages, limit),
+        }
+    }
+
+    fn decode_run(
+        &self,
+        payload: &PayloadRun<'_>,
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        match &self.linked {
+            Some(linked) => linked.read_run(payload, limit),
+            None => Protobuf.decode_run(payload, messages, limit),
         }
     }
 

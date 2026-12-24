@@ -54,8 +54,8 @@ use wz_capi_pico::{
     z_config_default, z_config_drop, z_config_loan_mut, z_config_move, z_encoding_drop,
     z_encoding_from_substr, z_encoding_loan, z_encoding_move, z_owned_config_t, z_owned_encoding_t,
 };
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
+use wz_host_test_support::fed_input::units;
 
 /// The most pool memory one input asks for, so an input is not bounded by the host's memory.
 const POOL_BYTES: usize = 8 << 20;

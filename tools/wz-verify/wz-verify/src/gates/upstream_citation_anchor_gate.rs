@@ -164,10 +164,13 @@ pub const SELFTEST_READS: Reads = Reads {
 
 /// Tracked subtrees and the one file that are not this tree's prose (the script's docstring of
 /// `SKIP_PREFIXES` says why each).
-pub const SKIP_PREFIXES: [&str; 7] = [
+pub const SKIP_PREFIXES: [&str; 8] = [
     "vendor/",
     "out/",
     "docs/.atomic/",
+    // A round not filed yet: the filing asks its citations by `--prose`, moves the text into the
+    // ledger above and deletes the file, so no budget of the tree ever holds it.
+    "docs/rounds/pending/",
     // The registers of the C ABI revisions are frozen rows a landing files; the pending record a
     // row is filed from, `docs/abi/pending/`, is prose of the tree and is read.
     "docs/abi/capi-c/",
@@ -2127,9 +2130,9 @@ impl Budgets {
                 .map(|(seg, n)| (seg.to_string(), *n))
                 .collect(),
             rootless_total: 431,
-            pico_line: 274,
+            pico_line: 272,
             pico_bare: 116,
-            basename_line: 963,
+            basename_line: 959,
         }
     }
 

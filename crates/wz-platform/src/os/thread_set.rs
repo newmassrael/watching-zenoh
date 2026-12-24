@@ -165,12 +165,32 @@ impl Drop for Linked<'_> {
     }
 }
 
-// Threads of `std`'s to enter the set from; short enough for the interpreter (Layer Vmiri runs
-// `os::`), which reads each link's life in another thread's frame.
+// Short enough for the interpreter (Layer Vmiri runs `os::`), which reads each link's life in
+// another thread's frame.
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    use std::sync::Barrier;
+    use crate::os::{Condvar, Mutex};
+    use wz_host_sync::model::{check, scope};
+
+    /// The step a scenario's threads have come to, which each waits for in its turn.
+    struct Steps(Mutex<u32>, Condvar);
+
+    impl Steps {
+        /// The step after the one the threads stand at is reached.
+        fn reached(&self) {
+            *self.0.lock() += 1;
+            self.1.notify_all();
+        }
+
+        /// Wait until `step` steps were reached.
+        fn wait_for(&self, step: u32) {
+            let mut at = self.0.lock();
+            while *at < step {
+                at = self.1.wait(at);
+            }
+        }
+    }
 
     /// Two threads beside the owner, each nesting a second entry, leave in the order that takes the
     /// first one out of the middle of the list and the second off its head; each is held while its
@@ -179,76 +199,78 @@ mod tests {
     /// removal that loses the link after the one taken out.
     #[test]
     fn two_threads_beside_the_owner_nest_and_unlink_as_their_frames_end() {
-        let set = ThreadSet::new();
-        let first_linked = Barrier::new(2);
-        let both_linked = Barrier::new(3);
-        let first_gone = Barrier::new(3);
-        set.within(|| {
-            assert!(set.holds_current(), "the owner is in the set");
-            std::thread::scope(|scope| {
-                let (set, first_linked, both_linked, first_gone) =
-                    (&set, &first_linked, &both_linked, &first_gone);
-                scope.spawn(move || {
-                    set.within(|| {
-                        set.within(|| assert!(set.holds_current(), "a nested entry holds"));
-                        assert_eq!(set.beside.load(Ordering::Acquire), 1, "linked once");
-                        first_linked.wait();
-                        both_linked.wait();
+        const FIRST_LINKED: u32 = 1;
+        const BOTH_LINKED: u32 = 2;
+        const FIRST_GONE: u32 = 3;
+        check(|| {
+            let set = ThreadSet::new();
+            let steps = Steps(Mutex::new(0), Condvar::new());
+            set.within(|| {
+                assert!(set.holds_current(), "the owner is in the set");
+                scope(|scope| {
+                    scope.spawn(|| {
+                        set.within(|| {
+                            set.within(|| assert!(set.holds_current(), "a nested entry holds"));
+                            assert_eq!(set.beside.load(Ordering::Acquire), 1, "linked once");
+                            steps.reached();
+                            steps.wait_for(BOTH_LINKED);
+                        });
+                        assert!(!set.holds_current(), "let go of as its frame ended");
+                        steps.reached();
                     });
-                    assert!(!set.holds_current(), "let go of as its frame ended");
-                    first_gone.wait();
-                });
-                scope.spawn(move || {
-                    first_linked.wait();
-                    set.within(|| {
-                        set.within(|| assert!(set.holds_current(), "a nested entry holds"));
-                        both_linked.wait();
-                        first_gone.wait();
-                        assert!(set.holds_current(), "still held once the other left");
+                    scope.spawn(|| {
+                        steps.wait_for(FIRST_LINKED);
+                        set.within(|| {
+                            set.within(|| assert!(set.holds_current(), "a nested entry holds"));
+                            steps.reached();
+                            steps.wait_for(FIRST_GONE);
+                            assert!(set.holds_current(), "still held once the other left");
+                        });
+                        assert!(!set.holds_current(), "let go of as its frame ended");
                     });
-                    assert!(!set.holds_current(), "let go of as its frame ended");
                 });
-                both_linked.wait();
-                first_gone.wait();
+                assert_eq!(
+                    set.beside.load(Ordering::Acquire),
+                    0,
+                    "every link counted out"
+                );
+                assert!(
+                    set.others.with(|others| others.0.is_null()),
+                    "and taken out of the list"
+                );
+                assert!(set.holds_current(), "the owner is still in the set");
             });
-            assert_eq!(
-                set.beside.load(Ordering::Acquire),
-                0,
-                "every link counted out"
-            );
-            assert!(
-                set.others.with(|others| others.0.is_null()),
-                "and taken out of the list"
-            );
-            assert!(set.holds_current(), "the owner is still in the set");
+            assert!(!set.holds_current(), "the owner let go of its place");
         });
-        assert!(!set.holds_current(), "the owner let go of its place");
     }
 
     /// A thread whose section unwinds leaves the set all the same, from the owner's place and
     /// from the list. Turned red by a mark ended only on a normal return.
     #[test]
     fn a_thread_whose_section_unwinds_leaves_the_set() {
-        let set = ThreadSet::new();
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            set.within(|| panic!("a section that unwinds"));
-        }));
-        assert!(unwound.is_err(), "CONTROL: the section unwound");
-        assert!(!set.holds_current(), "the owner's place let go of");
-        set.within(|| {
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        set.within(|| panic!("a section beside the owner that unwinds"));
-                    }));
-                    assert!(unwound.is_err(), "CONTROL: the section unwound");
-                    assert!(!set.holds_current(), "its link taken out");
+        check(|| {
+            let set = ThreadSet::new();
+            let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                set.within(|| panic!("a section that unwinds"));
+            }));
+            assert!(unwound.is_err(), "CONTROL: the section unwound");
+            assert!(!set.holds_current(), "the owner's place let go of");
+            set.within(|| {
+                scope(|scope| {
+                    scope.spawn(|| {
+                        let unwound =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                set.within(|| panic!("a section beside the owner that unwinds"));
+                            }));
+                        assert!(unwound.is_err(), "CONTROL: the section unwound");
+                        assert!(!set.holds_current(), "its link taken out");
+                    });
                 });
+                assert!(
+                    set.others.with(|others| others.0.is_null()),
+                    "the list is empty"
+                );
             });
-            assert!(
-                set.others.with(|others| others.0.is_null()),
-                "the list is empty"
-            );
         });
     }
 }

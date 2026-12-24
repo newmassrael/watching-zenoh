@@ -401,6 +401,10 @@ pub struct LiveMemory {
     /// every frame a profile rule covers in the rows the lists hold, which the
     /// field and selection documents read.
     pub e2e: usize,
+    /// The buffer a payload that has to be read whole and came in pieces is put
+    /// together in: none until a rule reads one so, and then as long as the
+    /// longest one read.
+    pub payload_room: usize,
 }
 
 impl LiveMemory {
@@ -414,6 +418,7 @@ impl LiveMemory {
             + self.quic_packets
             + self.values
             + self.e2e
+            + self.payload_room
     }
 }
 
@@ -549,6 +554,11 @@ pub struct LiveDissection {
     /// and the selection documents' `e2e` terms read what it judged, in capture
     /// order over the whole capture.
     e2e_memory: wz_capture::E2eMemory,
+    /// What every door that reads payloads by declarations puts one together in
+    /// when the format goes over every byte and the payload came in pieces: one
+    /// buffer, lent to a call and taken back after it, so a walk over many such
+    /// payloads allocates once. Let go of with the containers a release drops.
+    payload_room: Vec<u8>,
     /// The callback long calls ask how they are going, if the caller set one.
     progress: Option<ProgressHook>,
     lost: u64,
@@ -814,6 +824,7 @@ impl LiveDissection {
         let now = self.dissection.release_containers(below, first_packet);
         self.step_over_released();
         self.container_starts.release_below(below);
+        self.payload_room = Vec::new();
         Some(now.messages + now.scouting)
     }
 
@@ -893,6 +904,7 @@ impl LiveDissection {
             transfers_memory: wz_capture::transfers_json::TransfersMemory::new(),
             values_memory: wz_capture::field_values::ValuesMemory::new(),
             e2e_memory: wz_capture::E2eMemory::new(),
+            payload_room: Vec::new(),
             progress: None,
             lost: 0,
             cursor: CaptureCursor::new(),
@@ -999,6 +1011,7 @@ impl LiveDissection {
             quic_packets: self.keys.quic_packets_memory(),
             values: self.values_memory.memory(),
             e2e: self.e2e_memory.memory(),
+            payload_room: self.payload_room.capacity(),
         }
     }
 
@@ -1489,7 +1502,7 @@ impl LiveDissection {
              \"packets\":{},\"selection\":{},\
              \"census\":{{\"payload_rows\":{},\"exchange_rows\":{},\"row_digests\":{}}},\
              \"fields\":{{\"payload_rows\":{},\"exchange_rows\":{},\"row_digests\":{}}},\
-             \"values\":{},\"e2e\":{},\"drain\":{}}}",
+             \"values\":{},\"e2e\":{},\"payload_room\":{},\"drain\":{}}}",
             m.total(),
             l.rows,
             l.unit_log,
@@ -1516,6 +1529,7 @@ impl LiveDissection {
             m.fields.row_digests,
             m.values,
             m.e2e,
+            m.payload_room,
             m.drain,
         );
         s
@@ -1616,7 +1630,10 @@ impl LiveDissection {
         let hook = self.progress;
         let ask = |done: u64, total: u64| asked(hook, done, total);
         let progress = hook.map(|_| wz_capture::Progress::new(&ask));
-        wz_capture::fields_json::fields_json_where_coordinated_progress(
+        if let Some(run) = declarations {
+            run.lend_buffer(std::mem::take(&mut self.payload_room));
+        }
+        let document = wz_capture::fields_json::fields_json_where_coordinated_progress(
             &self.dissection,
             capture,
             max_messages_shown_per_flow,
@@ -1624,7 +1641,11 @@ impl LiveDissection {
             filter,
             &ids,
             progress.as_ref(),
-        )
+        );
+        if let Some(run) = declarations {
+            self.payload_room = run.take_buffer();
+        }
+        document
     }
 
     /// THE FIELD DOCUMENT'S ROWS AFTER A CURSOR, and only those: the rows whose
@@ -1891,7 +1912,10 @@ impl LiveDissection {
             wz_capture::fields_json::Trees::Written => &mut self.fields_memory,
             wz_capture::fields_json::Trees::Left => &mut self.facts_memory,
         };
-        write(
+        if let Some(map) = map {
+            map.lend_buffer(std::mem::take(&mut self.payload_room));
+        }
+        let document = write(
             &self.dissection,
             capture,
             map,
@@ -1905,7 +1929,11 @@ impl LiveDissection {
             memory,
             progress.as_ref(),
             heads,
-        )
+        );
+        if let Some(map) = map {
+            self.payload_room = map.take_buffer();
+        }
+        document
     }
 
     /// What the handle's field memory has done: documents written without
@@ -1997,7 +2025,9 @@ impl LiveDissection {
         // The highest number the handle has issued, or the window's end when
         // `max_rows` ends it sooner: the cursor to give next.
         let through_seq = window_through(self.next_seq - 1, after_seq, max_rows);
-        wz_capture::field_values::field_values_since(
+        self.values_memory
+            .lend_buffer(std::mem::take(&mut self.payload_room));
+        let document = wz_capture::field_values::field_values_since(
             &self.dissection,
             &ids,
             wz_capture::field_values::ValuesAsk {
@@ -2012,7 +2042,9 @@ impl LiveDissection {
             &mut self.values_memory,
             &mut self.e2e_memory,
             progress.as_ref(),
-        )
+        );
+        self.payload_room = self.values_memory.take_buffer();
+        document
     }
 
     /// THE TRANSFERS the declarations `text`, read as `map`, describe that

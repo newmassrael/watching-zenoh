@@ -46,6 +46,8 @@ use super::LinkCalls;
 use super::{GroupHalves, GroupRecord};
 use crate::dial::DialOver;
 #[cfg(feature = "listen")]
+use crate::dial::HostWalk;
+#[cfg(feature = "listen")]
 use crate::faces::Accepted;
 #[cfg(feature = "listen")]
 use crate::faces::PortsFound;
@@ -54,7 +56,7 @@ use crate::faces::{
 };
 use crate::link_cells::{CellRef, CountKind, OneTask, PlacedHalves};
 #[cfg(feature = "listen")]
-use crate::locator_text::parse_listen_locator;
+use crate::locator_text::{read_listen_target, DialTarget};
 use crate::reassembly_rx::{
     ChainStore, SessionReassembly, SESSION_CHAIN_CAP, SESSION_REASSEMBLY_SLOTS,
 };
@@ -74,7 +76,7 @@ use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::runtime_cell::WordCell;
-#[cfg(feature = "listen-host-names")]
+#[cfg(feature = "listen")]
 use wz_session_core::transport_refusal::DialRefused;
 #[cfg(any(feature = "group", feature = "listen"))]
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -429,7 +431,8 @@ pub struct WireMaking<'a, C: ClockSource + 'static, N: EntropyCount = OneTask> {
     pub entropy: &'a mut SessionEntropy<N>,
     /// The session's clock.
     pub clock: &'a CoopTime<C>,
-    /// The deadlines of the link's handshake, where the session's config keeps them.
+    /// The deadlines of the link's handshake, where the session's config keeps them; the whole
+    /// bound of a dialled one is the life's of its face, and none is read here.
     pub timeouts: &'a SessionTimeouts,
 }
 
@@ -1028,50 +1031,55 @@ impl<T: TransportFaces> TransportState<T> {
     /// Listen on the endpoint the config lists in `row`: [`TransportRefusal::Listen`] when it
     /// does not parse, the network opens no listener for it, or its port is taken, nothing of it
     /// bound then.
+    ///
+    /// An endpoint that names its host (`listen-host-names`) is listened on at the first of the
+    /// addresses the network answers for it that takes the port, as zenoh-pico's listener tries
+    /// each (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
+    /// `for (struct addrinfo *it = endpoint._iptcp; it != NULL; it = it->ai_next) {`) and zenoh's
+    /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Refused as the last
+    /// address was, and as a text that names no address where the network answers none, or resolves
+    /// no name.
     #[cfg(feature = "listen")]
     pub fn listen_row(&mut self, row: usize) -> Result<(), TransportRefusal> {
         let refused =
             |why| TransportRefusal::Listen(EndpointRefusal::new(EndpointAt::Listen(row), why));
-        let at = match parse_listen_locator(self.endpoints.listen_text(row)) {
-            Ok(at) => at,
-            #[cfg(feature = "listen-host-names")]
-            Err(DialRefused::BadAddress) => return self.listen_host(row).map_err(refused),
+        let text = self.endpoints.listen_text(row);
+        let links = self.links.links();
+        // The stack the endpoint states resolves its host, where the links hold more than one.
+        #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+        let carrier = self.carrier_of(text);
+        // Asked of the links, so over a stack whose constant says it resolves no name the walk of a
+        // host's addresses is no code.
+        #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+        let resolves = links.resolves_on(carrier);
+        #[cfg(not(all(feature = "link-settings", feature = "listen-host-names")))]
+        let resolves = cfg!(feature = "listen-host-names") && links.resolves();
+        let mut walk = HostWalk::NONE;
+        let mut next = match read_listen_target(text, resolves) {
+            Ok(DialTarget::At(at)) => Some(at),
+            Ok(DialTarget::Named(name)) => walk.begin(name.link(), |found| {
+                #[cfg(all(feature = "link-settings", feature = "listen-host-names"))]
+                {
+                    links.resolve_on(carrier, &name, found)
+                }
+                #[cfg(not(all(feature = "link-settings", feature = "listen-host-names")))]
+                links.resolve(&name, found)
+            }),
             Err(why) => return Err(refused(Refusal::Locator(why))),
         };
-        self.listen_at(row, at)
-            .map_err(|why| refused(Refusal::Link(why)))
-    }
-
-    /// Listen on the endpoint the config lists in `row`, which names no address, on the first of
-    /// the addresses the network answers its host with that takes the port, as zenoh's listener
-    /// tries each (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Refused
-    /// as the last address was; as a text that names no address where it names no host either, or
-    /// one the network answers no address of; and as [`DialRefused::NoResolver`] over a network
-    /// that answers none.
-    #[cfg(feature = "listen-host-names")]
-    fn listen_host(&mut self, row: usize) -> Result<(), Refusal> {
-        let mut found = [crate::dial::UNRESOLVED; crate::dial::HOST_ADDRESSES];
-        let (link, count) = {
-            let name = crate::locator_text::read_listen_host(self.endpoints.listen_text(row))
-                .ok_or(Refusal::Locator(DialRefused::BadAddress))?;
-            let links = self.links.links();
-            if !links.resolves() {
-                return Err(Refusal::Locator(DialRefused::NoResolver));
-            }
-            (name.link(), links.resolve(&name, &mut found))
-        };
-        let mut refused = Refusal::Locator(DialRefused::BadAddress);
-        for at in found.iter().take(count) {
-            match self.listen_at(row, link.locator(*at)) {
+        let mut why = Refusal::Locator(DialRefused::BadAddress);
+        while let Some(at) = next {
+            match self.listen_at(row, at) {
                 Ok(()) => return Ok(()),
-                Err(why) => refused = Refusal::Link(why),
+                Err(link) => why = Refusal::Link(link),
             }
+            next = if resolves { walk.next_locator() } else { None };
         }
-        Err(refused)
+        Err(refused(why))
     }
 
     /// Listen at `at`, the locator of the endpoint the config lists in `row`.
-    // Always inlined: a build that listens on addresses alone has the one caller.
+    // Always inlined: it has the one caller.
     #[cfg(feature = "listen")]
     #[inline(always)]
     fn listen_at(
@@ -1352,15 +1360,16 @@ impl<T: TransportFaces> TransportState<T> {
         // actions first, and both before the link's hold and what was written in the row.
         let made = calls.wire_parts(face, actions.clone(), records);
         let entropy = entropy.clone();
+        // The whole bound of a dialled handshake is the life's of its face alone
+        // (`LinkPhase::Handshaking`), stated for the endpoint or the session's: held here too
+        // it falls due within a millisecond of the life's, and a turn that comes later than both
+        // steps the link first, which then closes for a reason of this end's a handshake no one
+        // answered. A bound stated for the endpoint holds the handshake of a link taken on it too,
+        // and a bound of one of its exchanges ends it there.
         // Read last: a copy of the bounds made before a call would lie in this frame across it.
-        #[cfg(not(feature = "link-settings"))]
-        let timeouts = *timeouts;
-        // A handshake bound stated for the endpoint holds the link's handshake to it in either
-        // role, as the life of its face holds its dial and its handshake to it, and a bound of one
-        // of its exchanges ends it there.
-        #[cfg(feature = "link-settings")]
         let timeouts = SessionTimeouts {
-            opening_ms: stated.handshake(timeouts.opening_ms),
+            opening_ms: u64::MAX,
+            #[cfg(feature = "link-settings")]
             accepting_inactivity_ms: stated.handshake(timeouts.accepting_inactivity_ms),
             #[cfg(feature = "link-times")]
             phases: wz_session_core::session_timeouts::PhaseBounds {

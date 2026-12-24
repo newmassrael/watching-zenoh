@@ -95,6 +95,9 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 # `child_test`: a test that ends its own process is run as a child of the one that watches it
 # end, through the one helper whose argument says which test that is.
 wz-host-test-support = { path = "../wz-host-test-support" }
+# The model checker (`model`): the tests' threads, locks and clock are its, so what they judge is
+# read under every schedule and on no host's time.
+wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 
 [lints]
 workspace = true

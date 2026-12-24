@@ -375,7 +375,7 @@ fn assert_arms_agree(wz: &str, reference: &str, what: &str) {
 /// what zenoh-pico answers for an open session, a closed one and a loan of no session. A put and a
 /// delete that state a congestion control its enum does not name are the exception, held on each
 /// arm to that library's own code: zenoh-pico sends each as DROP, and wz refuses it, `Z_EINVAL`,
-/// as every input it cannot use (`docs/capi-pico-differential.md`, 4.3).
+/// the cell `z_put 0 scene-unnamed-congestion` and the cell `z_delete 0 scene-unnamed-congestion`.
 // wz-proves: api-compat-pico wz->pico partial
 #[test]
 #[ignore = "cc-compiles a driver against both libraries and runs each against a wz-ap-demo \

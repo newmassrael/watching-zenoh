@@ -1492,6 +1492,11 @@ impl crate::ordered_fold::OrderedFold for InterestFold {
         false
     }
 
+    /// An interest and what answers it carry no payload.
+    fn payload_bytes_read(&self) -> usize {
+        0
+    }
+
     fn feed(
         &mut self,
         flow: &crate::link::FlowKey,

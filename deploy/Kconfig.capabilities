@@ -942,6 +942,14 @@ config WZ_CAP_APP_TRANSPORT
 	  A transport the program supplies in place of the system's sockets: the session calls the program's open, send and close, and the program hands in what its stack received and what happened to each link (zext_transport_*, zext_config_set_transport, wz_capi_c_transport_* and wz_capi_c_config_transport, wz-own doors).
 	  Exported by: pico, c.
 
+config WZ_CAP_APP_TRANSPORT_LEND
+	bool "app-transport-lend"
+	default n
+	select WZ_CAP_APP_TRANSPORT
+	help
+	  The place a stream's next bytes are received into, lent to the program's stack by the session that reads them there, so that a receive posted ahead costs no copy (zext_transport_receive_lend, zext_transport_receive_commit, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_TIME_BASE
 	bool "time-base"
 	default n

@@ -100,6 +100,16 @@ fn heard_of_a_course(seed: u64, keeps: bool) -> (Vec<(u8, String, Vec<u8>)>, usi
     }
     send(Command::PushStamped("demo/x", b"stamped"), 1);
     send(Command::Push("demo/x", b"plain"), 1);
+    // Pushes that say an attachment, and deletions, among them.
+    for attached in [&b"att"[..], b""] {
+        send(
+            Command::PushAttached("demo/x", Some(b"with"), Some(attached)),
+            1,
+        );
+        send(Command::PushAttached("demo/x", None, None), 1);
+        send(Command::PushAttached("demo/x", None, Some(attached)), 1);
+        send(Command::Push("demo/x", b"plain"), 1);
+    }
     // The peer's id names one key, none, and then another.
     send(
         Command::DeclarePushKeepAlivePush(7, "demo/l", b"1", b"2"),
@@ -216,6 +226,66 @@ fn each_stamped_push_after_the_first_is_handed_as_a_repeat_with_its_time() {
     });
 }
 
+/// A Push with an attachment and a deletion, with an attachment or none, are handed as repeats once
+/// one like them was kept, each with its own attachment and as what it is: a put or a deletion. Red
+/// on either read whole each time, on an attachment or a payload of the Push kept handed again, and
+/// on a deletion handed as a put.
+#[test]
+fn each_attached_push_and_deletion_after_the_first_is_handed_as_a_repeat() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open_ip(sim.config());
+        type Said = Vec<(Option<Vec<u8>>, Option<Vec<u8>>)>;
+        let heard = Arc::new(Mutex::new(Said::new()));
+        let into = heard.clone();
+        engine
+            .declare_entity_on_wire(
+                "demo/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        assert_eq!(sample.keyexpr, "demo/x");
+                        let deleted = sample.kind == wz_session_core::sample_kind::SampleKind::Del;
+                        assert!(!deleted || sample.payload.is_empty());
+                        into.lock().unwrap().push((
+                            (!deleted).then(|| sample.payload.to_vec()),
+                            sample.attachment.map(<[u8]>::to_vec),
+                        ));
+                    }),
+                ),
+            )
+            .expect("the session declares the subscriber");
+        // A build of one thread keeps one Push, so each of another form puts the last out.
+        let kept = usize::from(cfg!(feature = "threads"));
+        type Case = (Option<&'static [u8]>, Option<&'static [u8]>, usize);
+        let course: [Case; 10] = [
+            (Some(b"one"), Some(b"a"), 0),
+            (Some(b"two"), Some(b"another"), 1),
+            (Some(b""), Some(b""), 2),
+            (None, None, 2),
+            (None, None, 3),
+            (None, Some(b"a"), 3),
+            (None, Some(b"another"), 4),
+            (Some(b"three"), Some(b"b"), 4 + kept),
+            (None, None, 4 + 2 * kept),
+            (None, Some(b""), 4 + 3 * kept),
+        ];
+        let mut told = Said::new();
+        for (value, attachment, handed) in course {
+            router.send(Command::PushAttached("demo/x", value, attachment));
+            told.push((value.map(<[u8]>::to_vec), attachment.map(<[u8]>::to_vec)));
+            sim.reads_until(&engine, "the sample", || {
+                heard.lock().unwrap().len() >= told.len()
+            });
+            assert_eq!(*heard.lock().unwrap(), told);
+            assert_eq!(repeats(&engine), handed, "{value:?} {attachment:?}");
+        }
+    });
+}
+
 /// The first Push on a key is read and kept, and each one after it, in its frame or a later one,
 /// is handed as a repeat. Turned red by a Push kept only for the frame that carried it, by a read
 /// that asks what it knows of a frame's first record alone, or by a read that forgets what it
@@ -326,8 +396,9 @@ fn a_frame_of_pushes_takes_the_sessions_lock_for_its_first_alone() {
     });
 }
 
-/// A key two subscribers hear is kept for neither: each Push on it is read. Turned red by a Push
-/// kept with the first of its calls.
+/// A key two subscribers hear is kept for neither: each Push on it is read, and a read that keeps
+/// none asks for no stretch of repeats. Turned red by a Push kept with the first of its calls, and
+/// by a look for a repeat of nothing.
 #[test]
 fn a_push_two_subscribers_hear_is_read_each_time() {
     each_seed(|seed| {
@@ -340,6 +411,7 @@ fn a_push_two_subscribers_hear_is_read_each_time() {
         router.send(Command::PushBatch("demo/x", 8));
         sim.reads_until(&engine, "the samples", || heard.lock().unwrap().len() == 16);
         assert_eq!(repeats(&engine), 0);
+        assert_eq!(engine.takes.stretches.load(Ordering::SeqCst), 0);
     });
 }
 
@@ -592,7 +664,7 @@ fn the_repeats_of_a_frame_are_handed_in_one_delivery() {
 }
 
 /// A frame's repeats are asked for in one stretch, and none is asked for past the frame's last
-/// record: one stretch for the first Push, read and kept, and one for each frame after it, of many
+/// record: none for the first Push, read and kept, and one for each frame after it, of many
 /// repeats or of one. CONTROL: each Push after the first is a repeat. Turned red by a read that asks
 /// for another stretch where the frame's records ended (`Session::hand_repeats`).
 #[test]
@@ -607,15 +679,15 @@ fn a_frame_of_repeats_is_asked_for_in_one_stretch() {
         let stretches = || engine.takes.stretches.load(Ordering::SeqCst);
         router.send(Command::Push("demo/x", b"v"));
         sim.reads_until(&engine, "the first", || count() == 1);
-        assert_eq!(stretches(), 1, "the first is asked of, and read");
+        assert_eq!(stretches(), 0, "nothing is kept to ask of");
         router.send(Command::PushBatch("demo/x", 16));
         sim.reads_until(&engine, "a frame of them", || count() == 17);
         assert_eq!(repeats(&engine), 16, "CONTROL: each is a repeat");
-        assert_eq!(stretches(), 2, "one stretch for the frame");
+        assert_eq!(stretches(), 1, "one stretch for the frame");
         router.send(Command::Push("demo/x", b"v"));
         sim.reads_until(&engine, "a frame of one", || count() == 18);
         assert_eq!(repeats(&engine), 17, "CONTROL: the last is a repeat");
-        assert_eq!(stretches(), 3, "one stretch for a frame of one");
+        assert_eq!(stretches(), 2, "one stretch for a frame of one");
     });
 }
 
