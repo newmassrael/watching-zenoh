@@ -19,6 +19,7 @@ owner = "st-rx"
 # RAM +0. nostd's 80 is owed by the note's ST-RX3-5.
 # At 9bcc1bda5d0, joined with the held-place read and the repeats read by their bytes, against main 4023e06d37b: nostd +80,
 # RAM +0. The other three images are not measured there.
+# At 8e10bcc96cf, with ST-RX3-6 and ST-RX3-9, against main 90f597359c7: nostd +48, RAM +0.
 # Read at aafb05f6a10 by the measuring lane: about 105 instructions less a receive with threads; a gathered receive in the
 # one-thread form 182.5 L1 misses, 198.3 before, against 188.1; the stack of a received put 3,720 to 3,640.
 # The stack of a sample taken in a dial: `hand_lent_push_held` is 1,024 B as painted by the measuring lane. It holds the
