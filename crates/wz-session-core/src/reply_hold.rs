@@ -5,7 +5,7 @@
 //!
 //! A get asked under `Latest` delivers one reply per key, the most recent, when its last Final
 //! arrives; one asked under `Monotonic` delivers a reply as it arrives unless a more recent one
-//! of its key went first. Both keep something of every key they have seen until the get ends: the
+//! of its key went first, which nothing says of a reply with no timestamp ([`consolidate`]). Both keep something of every key they have seen until the get ends: the
 //! whole reply under `Latest`, its key and its stamp under `Monotonic`. The rule is one function
 //! over a [`ReplyHold`] ([`consolidate`], [`flush_latest`]), whatever holds the replies: the
 //! owned replies of one get on the heap (`reply_sink::HeapHold`), or the rows of the session's
@@ -188,6 +188,12 @@ pub enum Consolidated {
 /// forwarded at once in every mode. `None` forwards everything. `Monotonic` forwards a reply
 /// that is not stale and keeps its key and stamp. `Latest` holds the reply whole until
 /// [`flush_latest`].
+///
+/// `Monotonic` promises that the times of a key's replies rise
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `ts2 > ts1. It optimizes latency.`),
+/// and a reply with no timestamp has none to break that by. Under `First` it is forwarded and
+/// leaves the time held for its key as it was; under `Last` it is ordered below every stamped one,
+/// as zenoh orders it, and is stale after one.
 pub fn consolidate<H: ReplyHold + ?Sized>(
     mode: ConsolidationMode,
     tie: ConsolidationTie,
@@ -200,6 +206,13 @@ pub fn consolidate<H: ReplyHold + ?Sized>(
         return Consolidated::Forwarded;
     }
     let latest = mode == ConsolidationMode::Latest;
+    if !latest
+        && reply.timestamp.is_none()
+        && crate::policy_binding::in_build(tie) == ConsolidationTie::First
+    {
+        forward(reply);
+        return Consolidated::Forwarded;
+    }
     match hold.offer(reply, latest, tie) {
         Ok(Offered::Stale) => Consolidated::Stale,
         Ok(Offered::Held) if latest => Consolidated::Held,
@@ -1299,6 +1312,42 @@ mod tests {
         assert!(hold.is_empty(), "and the give back freed its row");
     }
 
+    /// A monotonic get's reply with no timestamp among stamped ones: under `first` it goes on and
+    /// the time held for its key stays, so an older stamped reply after it is still stale; under
+    /// `last` it is stale after a stamped one. Turned red by `first` dropping it, or by its
+    /// taking the place of the stamp held.
+    #[test]
+    fn a_monotonic_reply_with_no_timestamp_leaves_the_time_held() {
+        use crate::policy_binding::PolicyValue;
+        for tie in [ConsolidationTie::First, ConsolidationTie::Last] {
+            if !<ConsolidationTie as PolicyValue>::DOMAIN.contains(tie) {
+                continue;
+            }
+            let mut hold = Hold::default();
+            let mut get = HeldChain::default();
+            let handed: Vec<bool> = [None, Some(200), None, Some(100), None, Some(300)]
+                .into_iter()
+                .map(|time| {
+                    let done = consolidate(
+                        ConsolidationMode::Monotonic,
+                        tie,
+                        &mut hold.of(&mut get),
+                        &stated("a", ReplyKind::Put, b"v", time),
+                        &mut |_| {},
+                    );
+                    done == Consolidated::Forwarded
+                })
+                .collect();
+            let unstamped = tie == ConsolidationTie::First;
+            assert_eq!(
+                handed,
+                [true, true, unstamped, false, unstamped, true],
+                "{tie:?}"
+            );
+            hold.let_go(&mut get);
+        }
+    }
+
     /// An Err goes on at once in every mode, and is never held.
     #[test]
     fn an_err_is_forwarded_and_never_held() {
@@ -1664,7 +1713,7 @@ mod tests {
     /// Two unstamped replies of one key tie, and the hold keeps the one its get's
     /// `consolidation-tie` keeps, as the build can hold it: the first under `first`, the later
     /// under `last`. A build whose domain holds both runs the rule each get is made with. Under
-    /// `Latest` the other is stale; under `Monotonic` a later one not kept is not handed on.
+    /// `Latest` the other is stale; `Monotonic` hands both on under either rule.
     /// Turned red by a hold that reads another rule than its get's (`displaces_held`): in a build
     /// whose domain holds `last`, by one that reads the build's value in place of the get's.
     #[test]
@@ -1737,12 +1786,11 @@ mod tests {
                 offer(&mut hold, &mut get, mono, b"one"),
                 (Consolidated::Forwarded, 1)
             );
-            let handed = offer(&mut hold, &mut get, mono, b"two");
-            if first {
-                assert_eq!(handed, (Consolidated::Stale, 0), "{tie:?}");
-            } else {
-                assert_eq!(handed, (Consolidated::Forwarded, 1), "{tie:?}");
-            }
+            assert_eq!(
+                offer(&mut hold, &mut get, mono, b"two"),
+                (Consolidated::Forwarded, 1),
+                "{tie:?}"
+            );
             hold.let_go(&mut get);
         }
         // Under zenoh-pico's own build the rule is the first: a default left at zenoh's fails here.
