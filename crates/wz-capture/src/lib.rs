@@ -518,6 +518,9 @@ pub mod payload;
 // Private on purpose: the file boundary is an authoring convenience and must
 // not become a second place a caller looks for a decoder.
 mod payload_builtin;
+// A payload as the decoders are handed it: together, or in the pieces it stands
+// in. Ungated, as the decoders are.
+pub mod payload_run;
 // R311y914 (open-debt items 433, 434) — the CBOR scanner and walk, beside the
 // JSON one it is modelled on.
 //
@@ -536,6 +539,10 @@ mod payload_cbor;
 // walker.
 #[cfg(feature = "dissect")]
 pub mod payload_decode;
+// How far into a row a walk reads that shows the start of its payload. Gated as
+// the core's front reading of a row is.
+#[cfg(feature = "dissect")]
+mod front;
 // R2114 (open-debt item 237) — a payload format a deployment DESCRIBES in the
 // declaration dialect rather than implements in Rust.
 //
@@ -558,6 +565,9 @@ mod tree_facts_tests;
 pub mod value_limit;
 #[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
 mod value_limit_tests;
+// The documents read by the fronts of rows, held to what they say read whole.
+#[cfg(all(test, feature = "dissect", feature = "network-codecs"))]
+mod front_tests;
 
 // The `cdr` format: a payload in CDR read by a ROS message definition, the
 // `cdr@<package>/msg/<Type>` rule. Private for the reason [`payload_builtin`]
@@ -1489,6 +1499,28 @@ pub struct CaptureOrder<'a> {
 }
 
 impl<'a> CaptureOrder<'a> {
+    /// The same walk for a reader that reads no more than `payload_bytes` of the
+    /// payload a row ends in ([`messages::Messages::by_front`]), and
+    /// `usize::MAX` for one that reads it whole. A build without `dissect` reads
+    /// every row whole.
+    pub(crate) fn reading(self, payload_bytes: usize) -> Self {
+        #[cfg(feature = "dissect")]
+        if payload_bytes < usize::MAX {
+            let reach = front::reach(payload_bytes);
+            return Self {
+                lists: self
+                    .lists
+                    .into_iter()
+                    .map(|(flow, list)| (flow, list.by_front(reach)))
+                    .collect(),
+                ..self
+            };
+        }
+        #[cfg(not(feature = "dissect"))]
+        let _ = payload_bytes;
+        self
+    }
+
     /// How many messages the walk takes.
     pub(crate) fn messages(&self) -> usize {
         self.keys.len()
@@ -4428,6 +4460,17 @@ impl FlowDissection {
         &'a self,
         row: &messages::Row<'_>,
     ) -> Result<alloc::borrow::Cow<'a, [u8]>, alloc::string::String> {
+        self.message_front(row, usize::MAX).map(|(bytes, _)| bytes)
+    }
+
+    /// At least the `first` first bytes of [`Self::message_bytes`], all of them
+    /// when they are no more, and how many there are in all. The rest is not
+    /// copied; a message out of a compressed batch is handed whole.
+    fn message_front<'a>(
+        &'a self,
+        row: &messages::Row<'_>,
+        first: usize,
+    ) -> Result<(alloc::borrow::Cow<'a, [u8]>, usize), alloc::string::String> {
         use core::fmt::Write as _;
         use messages::UnitBytes as _;
 
@@ -4436,13 +4479,13 @@ impl FlowDissection {
             return Err(alloc::string::String::from(LET_GO));
         }
         if let Some(own) = &frame.decompressed {
-            return Ok(alloc::borrow::Cow::Owned(own.clone()));
+            return Ok((alloc::borrow::Cow::Owned(own.clone()), own.len()));
         }
         let unit = || {
             let list = self.frames();
-            let first = list.produced() - list.len() as u64;
-            let position = row.produced().checked_sub(first)?;
-            list.unit_bytes(usize::try_from(position).ok()?)
+            let oldest = list.produced() - list.len() as u64;
+            let position = usize::try_from(row.produced().checked_sub(oldest)?).ok()?;
+            list.unit_front(position, frame.unit_offset.saturating_add(first))
         };
         if frame.offset_space == wz_session_core::passive::OffsetSpace::PacketIndex
             || self.plaintext.is_some()
@@ -4452,14 +4495,14 @@ impl FlowDissection {
                     "this message's payload is not among the ones its flow keeps",
                 )
             })?;
-            return message_in_unit(payload, frame);
+            return message_in_unit(payload, frame, first);
         }
         let assembler = self.assembler(frame.direction);
         let origin = assembler.retained_from();
         if frame.stream_offset < origin {
             // The list took the unit over when the stream let go of its front.
             if let Some(payload) = unit() {
-                return message_in_unit(payload, frame);
+                return message_in_unit(payload, frame, first);
             }
             let mut why = alloc::string::String::from(
                 "bytes discarded to stay inside the retained stream (from ",
@@ -4496,7 +4539,8 @@ impl FlowDissection {
             );
             return Err(why);
         }
-        self.stream_bytes(frame.direction, start, end)
+        self.stream_bytes(frame.direction, start, end.min(start.saturating_add(first)))
+            .map(|bytes| (bytes, end - start))
             .ok_or_else(|| {
                 alloc::string::String::from(
                     "the bytes are retained in a capture container this flow is no longer lent",
@@ -5626,8 +5670,8 @@ fn unit_message_bytes(messages: messages::Messages<'_>, index: usize) -> Option<
         return Some(MessageBytes::Retired(alloc::string::String::from(LET_GO)));
     }
     let payload = messages.unit_bytes(index)?;
-    Some(match message_in_unit(payload, &frame) {
-        Ok(bytes) => MessageBytes::Retained(bytes),
+    Some(match message_in_unit(payload, &frame, usize::MAX) {
+        Ok((bytes, _)) => MessageBytes::Retained(bytes),
         Err(why) => MessageBytes::Retired(why),
     })
 }
@@ -5640,13 +5684,18 @@ pub(crate) const RETIRED: &str = "retired";
 /// Why a message whose content its list let go of has no bytes to hand back.
 const LET_GO: &str = "this message's content was let go of to stay inside the byte ceiling";
 
-/// The bytes of the message `frame` stands for, out of `payload`, the framing
-/// unit it was read from: from the message's first byte to the unit's end.
+/// The `first` first bytes of the message `frame` stands for, all of them when
+/// they are no more, out of `payload`, the framing unit it was read from as far
+/// as those bytes reach: from the message's first byte to the unit's end. With
+/// them, how many the message has in all.
 fn message_in_unit<'a>(
     payload: alloc::borrow::Cow<'a, [u8]>,
     frame: &PassiveFrame,
-) -> Result<alloc::borrow::Cow<'a, [u8]>, alloc::string::String> {
-    let span = frame.unit_offset..frame.unit_len;
+    first: usize,
+) -> Result<(alloc::borrow::Cow<'a, [u8]>, usize), alloc::string::String> {
+    let whole = frame.unit_len.saturating_sub(frame.unit_offset);
+    let end = frame.unit_offset.saturating_add(first).min(frame.unit_len);
+    let span = frame.unit_offset..end;
     let short = |held: usize| {
         alloc::format!(
             "this message stands {} byte(s) into a unit of {} and the payload holds {held}",
@@ -5656,11 +5705,11 @@ fn message_in_unit<'a>(
     };
     match payload {
         alloc::borrow::Cow::Borrowed(payload) => match payload.get(span) {
-            Some(bytes) => Ok(alloc::borrow::Cow::Borrowed(bytes)),
+            Some(bytes) => Ok((alloc::borrow::Cow::Borrowed(bytes), whole)),
             None => Err(short(payload.len())),
         },
         alloc::borrow::Cow::Owned(payload) => match payload.get(span) {
-            Some(bytes) => Ok(alloc::borrow::Cow::Owned(bytes.to_vec())),
+            Some(bytes) => Ok((alloc::borrow::Cow::Owned(bytes.to_vec()), whole)),
             None => Err(short(payload.len())),
         },
     }

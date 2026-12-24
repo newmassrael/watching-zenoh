@@ -5128,7 +5128,7 @@ mod tests {
         /// The stack of the stream `script` was asked to open, its first place lent.
         fn of(script: &Script, transport: &TransportHold) -> Self {
             let link = port_of(script, AppLinkKind::StreamDial);
-            let place = transport.with(|table| table.lend_place(link)).ok();
+            let place = transport.lend_place(link).ok();
             Self {
                 transport: transport.clone(),
                 link,
@@ -5144,19 +5144,15 @@ mod tests {
             let n = bytes.len().min(place.len);
             // SAFETY: the place is lent to this stack for `place.len` bytes.
             unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), place.at.as_ptr(), n) };
-            let (next, due) = self
-                .transport
-                .with(|table| table.commit_place(self.link, place.loan, n));
-            self.transport.perform(due);
-            self.place = next.expect("taken");
+            let next = self.transport.commit_place(self.link, place.loan, n);
+            self.place = next.expect("out").expect("taken");
             n
         }
 
         /// Ask for a place again, as the program does once it is told `drained`.
         fn drained(&mut self) {
             if self.place.is_none() {
-                let lent = self.transport.with(|table| table.lend_place(self.link));
-                self.place = lent.ok();
+                self.place = self.transport.lend_place(self.link).ok();
             }
         }
     }

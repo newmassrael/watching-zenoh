@@ -1749,6 +1749,36 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         one
     }
 
+    /// The Declare's own entry: the peer's aliases and the declaration planes, and what they staged
+    /// sent after it. A token's record alone is lent, in a room of its own. Whether it was
+    /// dispatched (`Self::on_record`): a closed session hands it nothing.
+    #[inline(always)]
+    fn on_declare(&mut self, record: &InPlaceRecord<'_, '_>) -> bool {
+        let Some(declare) = record.lent_declare() else {
+            return false;
+        };
+        // Used in the place it is taken to: a hold moved is written again and asked again whether
+        // it is one, for each Declare of a peer's run.
+        let mut taken = self.take_session();
+        #[cfg(feature = "liveliness")]
+        let token = DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token);
+        let Some(held) = &mut taken else {
+            return false;
+        };
+        #[cfg(feature = "liveliness")]
+        if token {
+            self.declare_token(&mut taken, declare);
+        } else {
+            self.declare(&mut held.0, declare, None);
+        }
+        #[cfg(not(feature = "liveliness"))]
+        self.declare(&mut held.0, declare);
+        if let Some(held) = taken {
+            self.end_declare(held);
+        }
+        true
+    }
+
     /// The one dispatch of a record, as zenoh-pico's switches on the record's tag once
     /// (`vendor/zenoh-pico/src/session/rx.c` @ `switch (msg->_tag) {`): one match, the session
     /// taken once for the record, each arm the one plane that reads the kind, which lets the
@@ -1825,6 +1855,9 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             ) {
                 return false;
             }
+        }
+        if kind == RecordKind::Declare {
+            return self.on_declare(record);
         }
         // A closed session hands the record nothing. Only the arms that write through the hold take
         // it mutably, and a build may leave out all of them.
@@ -1963,27 +1996,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 false
             }
-            // The Declare's own entry: the peer's aliases and the declaration planes, and what
-            // they staged sent after it. A token's record alone is lent, in a room of its own.
-            RecordKind::Declare => {
-                let Some(declare) = record.lent_declare() else {
-                    return false;
-                };
-                let mut held = held;
-                #[cfg(feature = "liveliness")]
-                if DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token) {
-                    let Some(kept) = self.declare_token(held, declare) else {
-                        return true;
-                    };
-                    held = kept;
-                } else {
-                    self.declare(&mut held.0, declare, None);
-                }
-                #[cfg(not(feature = "liveliness"))]
-                self.declare(&mut held.0, declare);
-                self.end_declare(held);
-                true
-            }
+            // Returned before the session was taken.
+            RecordKind::Declare => false,
             // The Interest's own arm: answered from the session's tables as it is read.
             #[cfg(all(feature = "interest-answer", not(all(wz_plans, wz_face_places))))]
             RecordKind::Interest => {
@@ -2398,37 +2412,44 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
     /// lent in the room this keeps for it. An alive token answering a pending liveliness get is
     /// then handed to that get as a reply is (`replies`); any other token is handed to each
-    /// liveliness subscriber it reaches once the lock is let go of (`tokens`). `None` for a token
-    /// handed, which lets go of the hold; one that lent nothing gives it back, for its caller to end
-    /// as every other Declare's (`Self::end_declare`).
+    /// liveliness subscriber it reaches once the lock is let go of (`tokens`). The hold of a token
+    /// handed is let go of here; that of one that lent nothing stays in `held`, for its caller to
+    /// end as every other Declare's (`Self::end_declare`).
     // Out of line: the room holds a key's whole text, which would stand on the stack under every
     // other declaration's chain of calls.
     #[cfg(feature = "liveliness")]
     #[inline(never)]
     fn declare_token(
         &mut self,
-        mut held: LiveCore<'a, L, C, Abi>,
+        held: &mut Option<LiveCore<'a, L, C, Abi>>,
         declare: LentDeclare<'_, '_, '_>,
-    ) -> Option<LiveCore<'a, L, C, Abi>> {
+    ) {
         use super::registry::{TokenLent, TokenRoom};
+        let Some(core) = held else {
+            return;
+        };
         #[cfg(test)]
         self.engine
             .takes
             .token_rooms
             .fetch_add(1, Ordering::Relaxed);
         let mut room = TokenRoom::default();
-        self.declare(&mut held.0, declare, Some(&mut room));
-        #[cfg(feature = "threads")]
-        if !matches!(room.lent, TokenLent::Nothing) {
-            self.tells_run(false);
+        self.declare(&mut core.0, declare, Some(&mut room));
+        if matches!(room.lent, TokenLent::Nothing) {
+            return;
         }
+        let Some(held) = held.take() else {
+            return;
+        };
+        #[cfg(feature = "threads")]
+        self.tells_run(false);
         #[cfg(any(feature = "liveliness-get", feature = "liveliness-to-self"))]
         let face = self.records.face;
         match room.lent {
             #[cfg(feature = "liveliness-get")]
-            TokenLent::Token(interest_id) => {
+            TokenLent::Token { interest_id, get } => {
                 let key = room.news.sample().keyexpr;
-                self.engine.hand_token(held, face, interest_id, key);
+                self.engine.hand_token(held, face, (interest_id, get), key);
             }
             TokenLent::News => {
                 // Read under the hold that bound the token or let go of it, so of two faces' news
@@ -2443,9 +2464,8 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                     false,
                 );
             }
-            TokenLent::Nothing => return Some(held),
+            TokenLent::Nothing => {}
         }
-        None
     }
 }
 
@@ -20086,7 +20106,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut sink = DirectSink::group(
             self,
-            #[cfg(wz_owes_answers)]
+            #[cfg(any(wz_owes_answers, wz_place_waits))]
             row,
             records,
             #[cfg(feature = "query")]

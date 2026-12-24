@@ -92,20 +92,33 @@ impl Skeleton {
             .fold(0, |sum, hole| sum.saturating_add(u64::from(hole.len)))
     }
 
-    /// The bytes at their first length, every hole filled with `filler`.
-    pub(crate) fn filled(&self, filler: u8) -> Vec<u8> {
+    /// The length the bytes had before any was cut out.
+    pub(crate) fn len(&self) -> usize {
         let holes = usize::try_from(self.let_go()).unwrap_or(usize::MAX);
-        let mut whole = Vec::with_capacity(self.rest.len().saturating_add(holes));
+        self.rest.len().saturating_add(holes)
+    }
+
+    /// The first `first` of the bytes at their first length, every hole filled
+    /// with `filler`; all of them when they are no more.
+    pub(crate) fn filled(&self, filler: u8, first: usize) -> Vec<u8> {
+        let first = first.min(self.len());
+        let mut filled = Vec::with_capacity(first);
         let mut read = 0usize;
         for hole in &self.holes {
-            let gap = (hole.at as usize).saturating_sub(whole.len());
+            let left = first.saturating_sub(filled.len());
+            if left == 0 {
+                break;
+            }
+            let gap = (hole.at as usize).saturating_sub(filled.len()).min(left);
             let end = read.saturating_add(gap);
-            whole.extend_from_slice(self.rest.get(read..end).unwrap_or_default());
-            whole.resize(whole.len().saturating_add(hole.len as usize), filler);
+            filled.extend_from_slice(self.rest.get(read..end).unwrap_or_default());
+            let stand_in = (hole.len as usize).min(left.saturating_sub(gap));
+            filled.resize(filled.len().saturating_add(stand_in), filler);
             read = end;
         }
-        whole.extend_from_slice(self.rest.get(read..).unwrap_or_default());
-        whole
+        let left = first.saturating_sub(filled.len());
+        filled.extend(self.rest.iter().skip(read).take(left));
+        filled
     }
 
     /// Bytes held on the heap.
@@ -306,8 +319,12 @@ mod tests {
         );
         assert_eq!(skeleton.allocated_bytes(), 120 + 2 * 8);
         for filler in [0u8, 0xFF] {
-            let filled = skeleton.filled(filler);
+            let filled = skeleton.filled(filler, usize::MAX);
             assert_eq!(filled.len(), whole.len());
+            assert_eq!(skeleton.len(), whole.len());
+            for first in 0..=whole.len() {
+                assert_eq!(skeleton.filled(filler, first), filled[..first]);
+            }
             for (at, (read, sent)) in filled.iter().zip(&whole).enumerate() {
                 let body = (10..40).contains(&at) || (100..150).contains(&at);
                 assert_eq!(*read, if body { filler } else { *sent }, "byte {at}");
@@ -364,7 +381,7 @@ mod tests {
         let whole = alloc::vec![7u8; at];
         let mut bodies = Vec::new();
         tree_bodies(&tree, &mut bodies);
-        let filled = Skeleton::cut(&whole, bodies, None).filled(0);
+        let filled = Skeleton::cut(&whole, bodies, None).filled(0, usize::MAX);
         let mut found = Vec::new();
         leaves(&tree, &mut found);
         let told: Vec<bool> = found.iter().map(|leaf| leaf.goes_with_the_body()).collect();
@@ -385,6 +402,10 @@ mod tests {
         assert_eq!(skeleton.opened(), Some(7));
         let none = Skeleton::cut(&whole, Vec::new(), None);
         assert!(!none.has_holes());
-        assert_eq!(none.filled(0xFF), whole, "with no hole it is the bytes");
+        assert_eq!(
+            none.filled(0xFF, usize::MAX),
+            whole,
+            "with no hole it is the bytes"
+        );
     }
 }

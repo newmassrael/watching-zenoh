@@ -84,14 +84,16 @@ unsafe impl<T: Sync> Sync for RegionField<T> {}
 
 /// The state of a session of the build's shape: see the module documentation. The engine's record
 /// of each face, `Rec`, lies in the place of the face's row, so the region's size is the one its
-/// engine's record gives it. The key space's state is the last field, so a region dropped in place
-/// lets go of its keys after the registry, whose handle drops it first.
+/// engine's record gives it. Each field's value is dropped by its handle, and none by the region.
+/// Laid out as declared (`repr(C)`), the key space's state first: every key the session makes is
+/// taken there, within a short displacement of the region whatever the registry beside it holds.
+#[repr(C)]
 pub struct StateRegion<Rec: wz_session_core::peer_row::PeerParts, Abi: EngineCallbacks> {
+    keys: KeyHead,
     registry: RegistryRegion<Rec, Abi>,
     /// The values the state owns and its tasks reach by handles: its planes and its declaration
     /// watches, written by the open (`StatePlaces`), none of them laid out over rows here.
     places: StatePlaces<Rec, Abi>,
-    keys: KeyHead,
 }
 
 // SAFETY: the registry's region, the places and the key space's state are `ZeroEmpty`.
