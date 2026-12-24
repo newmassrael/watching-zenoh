@@ -36,6 +36,7 @@ use alloc::vec::Vec;
 use crate::payload::formats::{
     MessagePaths, PayloadField, PayloadFormat, PayloadFormatError, TypedValue,
 };
+use crate::payload_run::PayloadRun;
 use crate::value_limit::ValueLimit;
 
 /// The protobuf WIRE FORMAT, walked without a schema.
@@ -614,12 +615,25 @@ impl PayloadFormat for Text {
     fn decode_within(
         &self,
         payload: &[u8],
+        messages: &MessagePaths<'_>,
+        limit: ValueLimit,
+    ) -> Result<Vec<PayloadField>, PayloadFormatError> {
+        self.decode_run(&PayloadRun::together(payload), messages, limit)
+    }
+
+    /// The payload is the text: what the limit reads of it is all that is read.
+    fn decode_run(
+        &self,
+        payload: &PayloadRun<'_>,
         _messages: &MessagePaths<'_>,
         limit: ValueLimit,
     ) -> Result<Vec<PayloadField>, PayloadFormatError> {
-        let (text, size) = limit.of_utf8(payload).map_err(|at| {
+        let first = payload
+            .up_to(limit.reads())
+            .ok_or(PayloadFormatError::NotHeld)?;
+        let (text, size) = limit.of_utf8_front(&first, payload.len()).map_err(|at| {
             let ends_inside_a_character =
-                core::str::from_utf8(&payload[at..]).is_err_and(|e| e.error_len().is_none());
+                core::str::from_utf8(&first[at..]).is_err_and(|e| e.error_len().is_none());
             if ends_inside_a_character {
                 PayloadFormatError::Truncated(at)
             } else {
@@ -1493,7 +1507,7 @@ mod tests {
                 let walked_at = match err {
                     PayloadFormatError::Truncated(at) => *at,
                     PayloadFormatError::Malformed { at, .. } => *at,
-                    PayloadFormatError::NotThisFormat => continue,
+                    PayloadFormatError::NotThisFormat | PayloadFormatError::NotHeld => continue,
                 };
                 assert_eq!(
                     walked_at,

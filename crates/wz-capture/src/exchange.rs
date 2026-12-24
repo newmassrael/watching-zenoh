@@ -909,7 +909,7 @@ impl ExchangeTable {
         // this plane can say WHERE a record was and not only that it was.
         let envelope = crate::field_path::envelope_for(filter, frame, ctx);
         for (record, (message, span)) in batch.records().enumerate() {
-            let at = crate::field_path::RecordAt::new(span, envelope.as_ref());
+            let at = crate::field_path::RecordAt::new(frame, record, span, envelope.as_ref());
             self.observe_message(spaces, open, ctx, frame, (record, message, at), filter);
         }
     }
@@ -947,7 +947,7 @@ impl ExchangeTable {
                 // The record's kind and payload size come from the THROUGHPUT
                 // plane's classifier so `kind == query` means the same thing
                 // whichever plane a reader points it at.
-                let (kind, payload_bytes) = match crate::agg::classify(message) {
+                let (kind, payload_bytes) = match crate::agg::classify(message, place.unread) {
                     Some((_, counts, kind)) => (kind, crate::agg::sized_payload(&counts)),
                     None => (crate::filter::RecordKind::Query, Some(0)),
                 };
@@ -963,7 +963,7 @@ impl ExchangeTable {
                     receiver_zid: ctx.zid(direction.peer()).map(<[u8]>::to_vec),
                     kind,
                     payload_bytes,
-                    value: match crate::agg::payload_content(frame, message) {
+                    value: match crate::agg::payload_content(frame, message, place.unread) {
                         crate::filter::Content::Whole(bytes) if filter.reads_value() => {
                             Some(bytes.to_vec())
                         }
@@ -1690,6 +1690,11 @@ impl crate::ordered_fold::OrderedFold for ExchangeFold {
 
     fn reads_tree(&self) -> bool {
         self.filter.reads_tree()
+    }
+
+    /// A payload's length is counted, and its bytes are the selector's to read.
+    fn payload_bytes_read(&self) -> usize {
+        self.filter.payload_bytes_read()
     }
 
     /// Judge, as unclosed, every exchange still open that has no verdict kept:
