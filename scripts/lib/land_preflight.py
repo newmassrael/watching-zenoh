@@ -1181,15 +1181,25 @@ def find_bx(name: str = "bx") -> str | None:
     return str(home) if os.access(home, os.X_OK) else None
 
 
-def read_queue(root: Path, bx: str) -> tuple[list[Queued] | None, str]:
-    """The queue's open items as `bx --land-queue --json` says them, or None and why not."""
+def queue_doc(root: Path, bx: str) -> tuple[dict | None, str]:
+    """What `bx --land-queue --json` says, or None and why it said nothing."""
     done = subprocess.run([bx, "--land-queue", "--json"], cwd=root, capture_output=True, check=False)
     if done.returncode != 0:
         said = done.stderr.decode("utf-8", "replace").strip().splitlines()
         return None, f"bx --land-queue --json ended {done.returncode}: {said[-1] if said else 'no word'}"
     try:
-        return queue_ahead(json.loads(done.stdout)), ""
-    except (ValueError, json.JSONDecodeError) as err:
+        doc = json.loads(done.stdout)
+    except ValueError as err:
+        return None, f"bx --land-queue --json does not read as the queue: {err}"
+    return (doc, "") if isinstance(doc, dict) else (None, "bx --land-queue --json does not read as the queue: no object")
+
+
+def read_queue(root: Path, bx: str) -> tuple[list[Queued] | None, str]:
+    """The queue's open items as `bx --land-queue --json` says them, or None and why not."""
+    doc, why = queue_doc(root, bx)
+    try:
+        return (None, why) if doc is None else (queue_ahead(doc), "")
+    except ValueError as err:
         return None, f"bx --land-queue --json does not read as the queue: {err}"
 
 
@@ -1570,8 +1580,9 @@ def land_script_arms(expect: Callable[..., None]) -> None:
             '    ! grep -qs "^leaves = .*\\"${f##*/}\\"" docs/rounds/pending/*.toml || continue\n'
             '    echo "asked of $f"\n    ! grep -q unshaped "$f" || { echo "a bullet is wrapped" >&2; exit 1; }\ndone\n',
             encoding="utf-8")
-        # The compiles of the queue's tip and of main outlive the call and ask the fleet (the own arms of
-        # queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red where the file `red` is.
+        # The compile of the queue's tip outlives the call and asks the fleet, and what is said of main asks the queue (the
+        # own arms of queue_forms.py and postsubmit_forms.py): here each says how it was called, and a wait is told of a red
+        # where the file `red` is.
         (root / "scripts/lib/postsubmit_forms.py").write_text(
             "import pathlib, sys\nwith open(pathlib.Path('.git/fx-bin') / 'main-forms', 'a') as f:\n"
             "    print(*sys.argv[1:], file=f)\n", encoding="utf-8")
@@ -1641,24 +1652,25 @@ def land_script_arms(expect: Callable[..., None]) -> None:
         expect("land.sh: a round alone is refused", rc == 1 and took == [] and after == start, (rc, said))
 
         # Red when a call that submitted nothing has the queue's tip compiled.
-        expect("land.sh: a call that submits nothing starts no compile", not (tools / "forms").exists() and not (tools / "main-forms").exists())
+        expect("land.sh: a call that submits nothing starts no compile and says nothing of main", not (tools / "forms").exists() and not (tools / "main-forms").exists())
         rc, said, took, after = land(own, "--commit", own)
         expect("land.sh: the commit named, with a change of its own, is submitted",
                rc == 0 and took == [own] and "LAND_ITEM=id9" in said.splitlines(), (rc, said))
         expect("land.sh: a submission starts the compile of the queue's tip once",
                (tools / "forms").read_text(encoding="utf-8").splitlines() == ["--start"])
-        # Red when a submission says nothing of main's forms, or starts none.
-        expect("land.sh: a submission says what is known of main's forms and starts their compile",
-               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--start"])
-        # Red when what is known is asked of the folder, which a session may be moving, where the tier has its own copy.
-        for judge in ("postsubmit_forms", "queue_forms"):
-            copied = root.joinpath(".claude", "worktrees", judge.replace("_", "-"), "scripts", "lib", f"{judge}.py")
-            copied.parent.mkdir(parents=True)
-            copied.write_text(f"import sys\nprint('{judge} was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
-                              encoding="utf-8")
+        # Red when a submission says nothing of main's forms.
+        expect("land.sh: a submission says what is known of main's forms",
+               (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show"])
+        # Red when what is known of the queue's forms is asked of the folder, which a session may be moving, where their
+        # judge has its own copy.
+        copied = root.joinpath(".claude", "worktrees", "queue-forms", "scripts", "lib", "queue_forms.py")
+        copied.parent.mkdir(parents=True)
+        copied.write_text("import sys\nprint('queue_forms was asked', *sys.argv[1:])\nsys.exit(5 if '--watch' in sys.argv else 0)\n",
+                          encoding="utf-8")
         rc, said, _, _ = land(own, "--status")
-        expect("land.sh: what is known of main's forms and of the queue's is asked of the judges' own copies",
-               rc == 0 and "postsubmit_forms was asked --show" in said and "queue_forms was asked --show" in said, (rc, said))
+        expect("land.sh: what is known of main's forms is said, and of the queue's by their judge's own copy", rc == 0
+               and "queue_forms was asked --show" in said
+               and (tools / "main-forms").read_text(encoding="utf-8").splitlines() == ["--show", "--show"], (rc, said))
         (tools / "red").touch()
         rc, said, _, _ = land(own, "--wait", "id9")
         (tools / "red").unlink()
