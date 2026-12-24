@@ -126,7 +126,6 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
     }
 
     /// The face `id`, which the caller knows is held.
-    #[cfg(any(test, feature = "adminspace-core"))]
     pub(super) fn held(&self, id: FaceId) -> Face<'_, F, L> {
         self.get(&id).expect("the face is held")
     }
