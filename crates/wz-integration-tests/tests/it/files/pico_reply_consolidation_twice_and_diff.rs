@@ -5,15 +5,11 @@
 //! `libzenohpico.so`.
 //!
 //! zenoh-pico keeps one reply per key and drops a later one whose timestamp is not newer, by
-//! the time alone (`vendor/zenoh-pico/src/session/query.c` @ `if (msg->_commons._timestamp.time <= pen_rep->_tstamp.time) {`),
-//! and it hands every reply of a MONOTONIC get to the program, the dropped ones too, since only
-//! LATEST waits for the final
-//! (`vendor/zenoh-pico/src/session/query.c` @ `if (pen_qry->_consolidation != Z_CONSOLIDATION_MODE_LATEST) {`).
+//! the time alone (`vendor/zenoh-pico/src/session/query.c` @ `if (msg->_commons._timestamp.time <= pen_rep->_tstamp.time) {`).
 //! wz's core keeps the first of a tie by the time alone as the `consolidation-tie` policy's
 //! `first`, its default, so a NONE and a LATEST get on wz's pico ABI are answered as on
-//! zenoh-pico. A MONOTONIC get is not: wz drops a stale reply of one, as zenoh does
-//! (`crates/wz-capi-pico/src/get.rs`, the module's CONSOLIDATION section), so what each library
-//! hands there is stated of each.
+//! zenoh-pico. What each library hands a MONOTONIC get is stated of each: the cell
+//! `Z_CONSOLIDATION_MODE_MONOTONIC 0 scene`.
 //!
 //! The probe makes that observable by replying to one get several times on ONE key with
 //! timestamps it chooses (older, then equal, then newer), under each consolidation mode, and
@@ -184,6 +180,11 @@ int main(int argc, char **argv) {
     z_owned_session_t cli;
     if (open_session(&cli, Z_CONFIG_CONNECT_KEY, argv[1]) < 0) { printf("open.cli=FAILED\n"); return 1; }
 
+    /* Each constructor states the mode its leg is told by. */
+    printf("modes=%d%d%d\n", z_query_consolidation_none().mode == Z_CONSOLIDATION_MODE_NONE,
+           z_query_consolidation_monotonic().mode == Z_CONSOLIDATION_MODE_MONOTONIC,
+           z_query_consolidation_latest().mode == Z_CONSOLIDATION_MODE_LATEST);
+
     one_leg("none", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_none());
     one_leg("monotonic", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_monotonic());
     one_leg("latest", z_loan(cli), z_loan(qhandler), z_loan(ke), z_query_consolidation_latest());
@@ -260,6 +261,7 @@ fn run_both_arms() -> (String, String) {
 /// anchored: that is what the diff measures.
 fn anchors() -> Vec<&'static str> {
     vec![
+        "modes=111",
         "none.get.rc=0",
         "none.query.recv.rc=0",
         "monotonic.get.rc=0",

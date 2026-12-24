@@ -52,8 +52,8 @@ use wz_capi_pico::time_base::{
     zext_owned_time_base_t, zext_time_base_drop, zext_time_base_loan, zext_time_base_move,
     zext_time_base_new, zext_time_base_storage_t, zext_time_base_t,
 };
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{stated, Reader};
+use wz_host_test_support::fed_input::units;
 
 /// The program's model clock: the milliseconds it sets, which its time base hands the library
 /// as nanoseconds.

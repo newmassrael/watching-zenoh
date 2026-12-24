@@ -1481,6 +1481,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/held_tick.rs` | S7 | |
 | `crates/wz-session-core/src/hlc.rs` | S1 | |
 | `crates/wz-session-core/src/id_map.rs` | S2 | |
+| `crates/wz-session-core/src/id_order.rs` | S10 | |
 | `crates/wz-session-core/src/identity_provision.rs` | S1 | |
 | `crates/wz-session-core/src/inbound.rs` | S1 | |
 | `crates/wz-session-core/src/initial_sn.rs` | S1 | |
