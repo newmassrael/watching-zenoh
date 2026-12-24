@@ -296,6 +296,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/liveliness.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/once_call.rs` | excluded: test | What a test sets for a point of the engine to run once, built under `cfg(test)` alone. |
 | `crates/wz-capi-coop/src/engine/open.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/open/ahead.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/open/on_use.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/open/region.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owed.rs` | S7 | |
@@ -345,6 +346,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/look_up.rs` | S7 | |
 | `crates/wz-capi-coop/src/look_up/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/open_plan.rs` | S7 | |
+| `crates/wz-capi-coop/src/open_ahead.rs` | S7 | |
 | `crates/wz-capi-coop/src/open_source.rs` | S7 | |
 | `crates/wz-capi-coop/src/program_port.rs` | S7 | |
 | `crates/wz-capi-coop/src/quic.rs` | S7 | |
@@ -1424,6 +1426,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/driver_loop.rs` | S1 | |
 | `crates/wz-session-core/src/dropped.rs` | S3 | |
 | `crates/wz-session-core/src/due_word.rs` | S1 | |
+| `crates/wz-session-core/src/dues.rs` | S1 | |
 | `crates/wz-session-core/src/duty_outbox.rs` | S2 | |
 | `crates/wz-session-core/src/encoded_push.rs` | S2 | |
 | `crates/wz-session-core/src/encoding.rs` | S2 | |
@@ -2003,6 +2006,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh-ext/src/group.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/lib.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/publication_cache.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/publication_cache/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh-ext/src/publisher_ext.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/querying_subscriber.rs` | S6 | |
 | `crates/wz-zenoh-ext/src/querying_subscriber/tests.rs` | excluded: test | Test-only file by its name. |
