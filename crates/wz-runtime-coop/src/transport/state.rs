@@ -76,8 +76,6 @@ use wz_session_core::placed::{ValuePlace, ValueWritten};
 use wz_session_core::reassembly_dispatch::ChainPeers;
 use wz_session_core::row_link::{RowGate, RowPlace};
 use wz_session_core::runtime_cell::WordCell;
-#[cfg(feature = "listen")]
-use wz_session_core::transport_refusal::DialRefused;
 #[cfg(any(feature = "group", feature = "listen"))]
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal, TransportRefusal};
@@ -1035,8 +1033,8 @@ impl<T: TransportFaces> TransportState<T> {
     /// each (`vendor/zenoh-pico/src/link/transport/tcp/tcp_posix.c` @
     /// `for (struct addrinfo *it = endpoint._iptcp; it != NULL; it = it->ai_next) {`) and zenoh's
     /// (`io/zenoh-links/zenoh-link-tcp/src/unicast.rs` @ `for da in addrs {`). Refused as the last
-    /// address was, and as a text that names no address where the network answers none, or resolves
-    /// no name.
+    /// address was, as a link not taken where the network answers none, and as a text that names no
+    /// address where it resolves no name.
     #[cfg(feature = "listen")]
     pub fn listen_row(&mut self, row: usize) -> Result<(), TransportRefusal> {
         let refused =
@@ -1065,7 +1063,9 @@ impl<T: TransportFaces> TransportState<T> {
             }),
             Err(why) => return Err(refused(Refusal::Locator(why))),
         };
-        let mut why = Refusal::Locator(DialRefused::BadAddress);
+        // A host its network answers no address of now may be answered later, so the open's retry
+        // follows it, as it follows a dial of one (`crate::dial`).
+        let mut why = Refusal::Link(LinkOpenError::Refused);
         while let Some(at) = next {
             match self.listen_at(row, at) {
                 Ok(()) => return Ok(()),

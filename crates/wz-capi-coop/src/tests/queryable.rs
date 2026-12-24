@@ -360,8 +360,8 @@ fn two_replies_and_the_holds(
 }
 
 /// Under the `query-replies-with-final` policy on, which upstream leaves off, a turn of an answer
-/// holds its link's replies once and lets them go after its Final, so the replies and the Final
-/// leave in one send, in the order they were made: across its callbacks, as the read hands the
+/// holds its link's replies once and lets them go as it ends, so they leave in one send, in the
+/// order they were made, and the Final after them: across its callbacks, as the read hands the
 /// query out itself (`queries`), whose replies then raise none of their own. The CONTROL is the
 /// order: two replies, then the Final. Turned red by a turn that raises no hold (the count stays
 /// where it was), a reply that raises another beside the read's, an answer that never lets it go
@@ -387,7 +387,56 @@ fn an_answers_replies_are_held_to_leave_with_its_final_under_the_policy() {
         );
         assert_eq!(
             held, 1,
-            "one hold for the turn, raised by its first reply and let go after its Final"
+            "one hold for the turn, raised before its first reply and let go as it ends"
+        );
+    });
+}
+
+/// What the read held of a query's replies it writes on the link under the face's send place, as
+/// every send on the face is written, where another thread answers the query: its reply joins the
+/// frame the read holds open, and the read sends that frame once the callback returned. Two
+/// queries, so the second frame is opened by a thread the first was sent beside. The CONTROL is the
+/// one hold for each query and the order of its answer. Turned red by a read that sends the frame
+/// holding no send place (`Session::hand_query`): the lockset check of a debug build fails the
+/// read's take of the conduit.
+#[cfg(all(
+    feature = "std",
+    feature = "threads",
+    feature = "query-replies-with-final"
+))]
+#[test]
+fn the_read_sends_the_replies_it_held_of_another_threads_under_the_faces_place() {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_query_replies_with_final(wz_session_core::policy::QueryRepliesWithFinal::On)
+        .expect("a build carrying query-replies-with-final admits it on");
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(under(&sim, &policy));
+        declare(&engine, "demo/by/**", move |engine, query, row| {
+            reply_beside(engine, row, query.keyexpr, b"one")
+                .expect("a reply on the query's own key from a thread of the program's");
+        });
+        sim.steps_until(&engine, 0, "the router to see the queryable", || {
+            router.seen(|s| s.declares) >= 1
+        });
+        let held = engine.answers_held();
+        for (rid, answers) in [(71, 2), (72, 4)] {
+            router.send(Command::Query(rid, "demo/by/a"));
+            sim.steps_until(&engine, 0, "the reply and the final", || {
+                router.seen(|s| s.answers.len()) >= answers
+            });
+        }
+        assert_eq!(
+            router.seen(|s| s.answers.clone()),
+            vec!["reply", "final", "reply", "final"],
+            "CONTROL: each query's reply, then its Final"
+        );
+        assert_eq!(
+            engine.answers_held() - held,
+            2,
+            "CONTROL: the read held each query's reply"
         );
     });
 }
