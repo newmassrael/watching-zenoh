@@ -59,6 +59,24 @@ seconds.
 The integrator's verdict, on the tree the round is filed on, still decides: a section or a cited
 line that main removed since is returned there (`derive-failed`, the derive's own words).
 
+The filing asks once for the whole landing. A candidate of n items carries n descriptors, and until
+2026-12-24 each was judged and appended by its own run of `append-round.sh`: the store's sections,
+the upstream checkout, this tree's files and the gate binary were read n times. The chain the filing
+stands in took 16.8 s with one round, 30.7 s with 4, 74.6 s with 10 and 122.7 to 141.9 s with 20
+(the integrator's logs of that day). Now `round_descriptor.py append` gives every descriptor to one
+run of `append-round.sh`, which asks each question once of all the prose and then appends each
+round; what is left of a round's own cost is one append. The run says what each part took
+(`append-round: took: ...`).
+
+One refused descriptor files none, and does not hide the next: every question is asked, and the run
+ends with one line for each refusal, `<descriptor>:<line> (<key> line <n>): <why>`. They stand last
+because the queue shows an item's author the last lines of the action that failed (bx RFC 0024,
+4.5g). Which item goes back is bx's to find: today by judging shorter prefixes of the queue, and with bx RFC
+0134, 4.3 by running this one action over fewer of the items that change what it reads. Both need the
+answer for a descriptor not to depend on the others beside it, and it does not: the questions are
+asked of each prose file by itself. The path that begins each line is one item's, the one that added
+the descriptor, so an integrator that read it would need no second run.
+
 ## 4. Tool binaries are made once for their sources
 
 `scripts/wz-verify.sh` built tools/wz-verify into each checkout's target directory, so every new

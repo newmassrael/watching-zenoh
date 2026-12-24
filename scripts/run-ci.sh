@@ -7323,18 +7323,26 @@ layer_c0i_impact_ref_gate() {
         rm -f "$c0i_neg"
         return 1
     fi
-    # What scripts/land.sh asks before it submits: a descriptor whose bullets are wrapped is refused by
-    # the check the filing makes, by its shape.
+    # What scripts/land.sh asks before it submits, and the filing before it files: of two descriptors,
+    # one with a wrapped bullet and one that cites a line this tree does not have, each is refused by
+    # its own gate and named by its line, which holds that the lines the gates print are read.
     local c0i_round
     c0i_round="$(mktemp -d)"
     printf 'A Layer C0i control: plain prose.\n' >"$c0i_round/plain"
     printf 'The gate reads every line and\nrefuses the ones that continue a sentence.\n' >"$c0i_round/wrapped"
+    printf 'Carry: see scripts/run-ci.sh:99999999 for the next step.\n' >"$c0i_round/past"
     if ! python3 -I scripts/lib/round_descriptor.py write "$c0i_round/r.toml" --decision-file "$c0i_round/plain" \
         --changes-file "$c0i_round/wrapped" --verification-file "$c0i_round/plain" --carry-file "$c0i_round/plain" \
         --impact "$real" >"$c0i_neg" 2>&1 \
-        || bash scripts/file-round.sh --check "$c0i_round/r.toml" >>"$c0i_neg" 2>&1 \
-        || ! grep -q 'round-prose-shape: FAIL' "$c0i_neg"; then
-        echo "  Layer C0i FAIL: file-round --check did not refuse a wrapped bullet by its shape" >&2
+        || ! python3 -I scripts/lib/round_descriptor.py write "$c0i_round/s.toml" --decision-file "$c0i_round/plain" \
+        --changes-file "$c0i_round/plain" --verification-file "$c0i_round/plain" --carry-file "$c0i_round/past" \
+        --impact "$real" >>"$c0i_neg" 2>&1 \
+        || bash scripts/file-round.sh --check "$c0i_round/r.toml" "$c0i_round/s.toml" >>"$c0i_neg" 2>&1 \
+        || ! grep -q 'round-prose-shape: FAIL' "$c0i_neg" \
+        || ! grep -Eq '^  .*/r\.toml:[0-9]+ \(changes line 2\): ' "$c0i_neg" \
+        || ! grep -Eq '^  .*/s\.toml:[0-9]+ \(carry line 1\): scripts/run-ci\.sh:99999999 ' "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a wrapped bullet and a citation past the" \
+            "end of its file, each by its gate and named by its descriptor's line" >&2
         wz_build_evidence "$c0i_neg" 20 >&2
         rm -rf "$c0i_neg" "$c0i_round"
         return 1
