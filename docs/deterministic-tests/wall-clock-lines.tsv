@@ -63,12 +63,6 @@ crates/wz-capi-coop/src/tests/transmit_hold.rs	1
 crates/wz-capi-coop/src/tests/tx_pool.rs	3
 crates/wz-capi-coop/src/tests/udp_loss.rs	3
 crates/wz-capi-core/src/drive.rs::tests	20
-crates/wz-capi-core/src/drive/router_node/local_face.rs::tests	2
-crates/wz-capi-core/src/faces.rs::face_up_order_tests	1
-crates/wz-capi-core/src/faces.rs::matching_aggregate_tests	6
-crates/wz-capi-core/src/handoff.rs::tests	2
-crates/wz-capi-core/src/live_gets.rs::tests	1
-crates/wz-capi-core/src/scouting_node.rs::tests	1
 crates/wz-capi-dissect/src/lib.rs::tests	18
 crates/wz-capi-pico/src/drive_mode.rs::world_tests	1
 crates/wz-capi-pico/src/handlers.rs::tests	2

@@ -58,7 +58,7 @@ const FIXTURE_CRATE: &str = "wz-packet-fixtures";
 const WITNESSES: &[(&str, &str, &str)] = &[
     (
         "wz-analyze",
-        "crates/wz-analyze/tests/binary.rs",
+        "crates/wz-analyze/tests/system/files/binary.rs",
         "the_fixtures_this_file_builds_are_checksum_clean",
     ),
     (
@@ -78,7 +78,7 @@ const WITNESSES: &[(&str, &str, &str)] = &[
     ),
     (
         "wz-replay",
-        "crates/wz-replay/tests/binary.rs",
+        "crates/wz-replay/tests/system/files/binary.rs",
         "every_fixture_capture_is_checksum_clean",
     ),
     (
@@ -680,7 +680,7 @@ mod tests {
                 "the table names `wz-capture` and its manifest no longer depends on \
                  wz-packet-fixtures -- the row is stale"
                     .to_string(),
-                "`wz-analyze`'s row names crates/wz-analyze/tests/binary.rs, which is not there"
+                "`wz-analyze`'s row names crates/wz-analyze/tests/system/files/binary.rs, which is not there"
                     .to_string(),
                 "`wz-replay`'s witness `every_fixture_capture_is_checksum_clean` does not read \
                  any of ['checksum_invalid', 'checksum_valid']. It may assert something true; it \

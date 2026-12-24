@@ -215,7 +215,7 @@ sce_codegen_spawn() {
 # holds the binary and the stamp itself. Include it and the record changes the
 # thing it records — writing the stamp makes the checkout dirty, which moves the
 # token, so the stamp can never match and every consumer rebuilds or refuses
-# forever. MEASURED: crates/wz-codegen-build/tests/provenance.rs caught exactly
+# forever. MEASURED: crates/wz-codegen-build/tests/system/files/provenance.rs caught exactly
 # this, on a fixture whose `target/` was not gitignored. That today's
 # vendor/sce happens to ignore `target/` is a fact about upstream's .gitignore,
 # not a property of this gate, and it is not something to depend on.

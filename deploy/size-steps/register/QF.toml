@@ -1,0 +1,17 @@
+title = "the stack of a reply on the client without a heap: the query called once its receive returned"
+design = "docs/size/steps/fixed-answer-stack.md"
+section = "3"
+status = "not-started"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Structural replacement of the stack a query is answered on, zephyr-client-fixed: 4,112 B by the gate
+# at 05cd8a1ac35, the target at most 2,928 B. QF-1 and QF-2 are rows of their own; this row holds QF-3
+# (the ask dispatched once lend_view returned) and QF-4 (a Request lent once the receive returned).
+# QF is complete only where none of the four images is larger than at main 9abbb2846805.
+estimate = [-500, 200]
+deletes = [
+    "a Request's view, the observer's frame and dispatch_record's under the callback",
+    "receive, pass_over_records and walk_lent under the callback",
+]
+after = ["QF-2"]
