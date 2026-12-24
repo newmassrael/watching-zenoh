@@ -27,8 +27,8 @@ use zenoh_core::Wait;
 use super::heard;
 use crate::api::sim_world::{Node, World};
 
-/// A router listening on `listen` and dialling `connect`, each a list of locators or empty, whose admin space may be read and whose
-/// links carry priorities.
+/// A router listening on `listen` and dialling `connect`, each a list of locators or empty, whose admin
+/// space may be read and whose links carry priorities.
 fn router(world: &std::sync::Arc<World>, listen: &str, connect: &str) -> Node {
     let config = format!(
         r#"{{ mode: "router",
@@ -56,7 +56,9 @@ fn answered_on(world: &World, session: &crate::Session, selector: String) -> Vec
 #[test]
 fn a_router_lists_its_sessions_publisher_and_querier_while_they_are_declared() {
     let world = World::new();
-    let router = router(&world, "", "");
+    // It listens, though nobody dials it: a session its program drives asks a get of nobody while
+    // it holds no transport (`docs/design/app-driven-session.md` 5.8).
+    let router = router(&world, &format!("{:?}", World::locator(0)), "");
     let zid = router.zid();
     let listed = |kind: &str| answered_on(&world, &router, format!("@/{zid}/router/{kind}/**"));
     let keyed = |kind: &str| vec![format!("@/{zid}/router/{kind}/some/key")];

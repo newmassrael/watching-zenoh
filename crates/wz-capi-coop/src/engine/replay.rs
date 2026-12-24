@@ -1136,6 +1136,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn tell_groups_declared(&self, declared: DeclaredRow, legs: &mut Legs<'_, C, L, Abi>) {
         #[cfg(feature = "group")]
         {
+            // The row is read for a group's words alone: a session that joined none reads it not.
+            if crate::engine::groups_of(&self.faces)
+                .joins()
+                .next()
+                .is_none()
+            {
+                return;
+            }
             let tables = super::tables(&self.app);
             if let Some(delta) = tables.declared_as::<Delta<'_>>(declared, Telling::AsMade) {
                 // An entity declared on a set is told to the groups its links admit alone.

@@ -19589,7 +19589,7 @@ layer_c2_cargo_clippy() {
         # The manifest's word spells more than its first directory, which would otherwise be read as
         # the one it names: the lane's key would hold all of deploy/, the records a landing writes
         # there among it.
-        for image in app admin-loopback tls-loopback; do
+        for image in app admin-loopback tls-loopback pico-compare; do
             if ! env "${zephyr_values[@]}" cargo clippy --locked --quiet \
                 --manifest-path "deploy/zephyr-$image/rust/Cargo.toml" --target thumbv7m-none-eabi \
                 -- -D warnings; then
