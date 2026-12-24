@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A peer's name in a diagnostic is compiled only in a build that runs a unicast session, which is where both of its readers are. A build that reads captures and runs no session had it as dead code and did not compile under the workspace's denied warnings. The test that holds the message walker to the generated view reads a Put with the shared-memory marker as an observer does, because the walker is one: the marker is a mandatory extension, and a participant built without shared memory is right to refuse the Put for it. The product's refusal stands and the test now states it beside the observer's reading.
+'''
+changes = '''
+- wz-session-core: diag::PeerId, its Display and its test are under codec-close, storage-profile and session-unicast together
+- wz-session-core: the sliced Put test decodes the view from an observing cursor, and holds a participant's refusal where the build has no shared memory
+'''
+verification = '''
+- red first: with dissect-serde the crate did not compile on main, naming PeerId as never constructed; the sliced Put test was red in the same form on another branch with ChainEntryRefused
+- wz-session-core, dissect-serde: 121 passed under dissect::
+- wz-session-core, dissect-serde with transport-shm and session-unicast: 3 passed, the marked Put taken by a participant there and the peer's name written
+- clippy with warnings denied and all targets, dissect-serde: exit 0
+- the static gates: exit 0
+- not run: the full suites, the other feature forms, the sizes
+'''
+carry = '''
+- none
+'''
