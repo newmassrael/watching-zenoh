@@ -301,6 +301,8 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
     which then asked for nothing, so the next one reads the change with its own."""
     tree = GitTree(root, tip)
     forms = {f.unit_id(): f for f in leg_forms.every_form(tree)}
+    if not forms:
+        raise ValueError(f"no form of a package was found in {tip[:12]}, which is a tree not read and no answer that all is judged")
     asked = [form for _, form, _ in report_of(f"{base}..{tip}").part()] if base and base != tip else []
     built = {(f.package, frozenset(f.tokens)) for f in asked}
     packages = {unit: f.package for unit, f in forms.items()}
@@ -309,7 +311,11 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
 
     def of_lanes(ids: list[str]) -> list[str]:
         lines.update({row["id"]: row for row in lanes(ids)})
-        return [i for i in lines if i in ids or ledger.split_id(i)[0] in ids]
+        found = [i for i in lines if i in ids or ledger.split_id(i)[0] in ids]
+        lost = [i for i in ids if i not in found and i not in {ledger.split_id(f)[0] for f in found}]
+        if lost:
+            raise ValueError(f"the lanes' reader gave no unit for {', '.join(lost[:5])} ({len(lost)} in all) at {tip[:12]}")
+        return found
 
     for unit in of_lanes(list(LANES)):
         packages[unit] = ledger.split_id(unit)[0]
@@ -329,11 +335,17 @@ def plan(root: Path, base: str, tip: str, known: dict[str, Last], lanes: Callabl
             of_lanes(unread)
         return {u: leg_forms.read_key(forms[u], tree) if u in forms else str(lines[u]["digest"]) for u in units}
 
-    return [{**(leg_forms.unit(forms[u], tree) if u in forms else lines[u]["unit"]), "stamp": stamp}
+    # A form's verdict is of what its unit names, and bx follows the reads of a unit it keeps the pass of; a lane's hangs
+    # on tools of its machine too, so the set keeps none, as `[checks.ci]` does not.
+    return [{**({**leg_forms.unit(forms[u], tree), "cache": True} if u in forms else lines[u]["unit"]), "stamp": stamp}
             for u, stamp in to_judge(known, packages, called, stamps, most)]
 
 
-def print_plan(root: Path, env: dict[str, str]) -> int:
+def print_plan(root: Path, env: dict[str, str], lanes: Callable[[list[str]], list[dict]] | None = None,
+               parts: Callable[[str], list[str]] = parts_here) -> int:
+    """The plan as bx reads it. No line and exit 0 is the answer that nothing is to be judged: bx takes the landing as read
+    and the next turn's change starts at it. A turn that could not say what to judge ends otherwise and prints no line, so its
+    change is the next turn's."""
     def report_of(span: str) -> leg_forms.Report:
         tree, base, changed = leg_forms.of_range(root, span)
         return leg_forms.forms(tree, base, changed, tree.text(row_table.LEGS_TABLE) or "")
@@ -344,7 +356,7 @@ def print_plan(root: Path, env: dict[str, str]) -> int:
         return EXIT_USAGE
     try:
         units = plan(root, env.get(BASE_ENV, ""), tip, known_units(Path(named).read_text(encoding="utf-8")),
-                     lanes_at(root, tip), parts_here, report_of)
+                     lanes or lanes_at(root, tip), parts, report_of)
     except (GitError, OSError, ValueError, KeyError, leg_forms.Unread, ledger.LedgerError) as err:
         print(f"postsubmit-forms: what the landing asks for could not be planned: {err!r}", file=sys.stderr)
         return EXIT_USAGE
@@ -972,7 +984,7 @@ def selftest() -> int:
                == {extra, *lane_units, *(u for u, tokens in leg_units.items() if tokens == ("extra",))} and len(planned) == 5, planned)
         tree_now = GitTree(root, tip)
         expect("a line is the form's unit with its key, or the lane's with its digest",
-               planned[extra] == {**leg_forms.unit(forms_at(tip)[extra], tree_now), "stamp": leg_forms.read_key(forms_at(tip)[extra], tree_now)}
+               planned[extra] == {**leg_forms.unit(forms_at(tip)[extra], tree_now), "cache": True, "stamp": leg_forms.read_key(forms_at(tip)[extra], tree_now)}
                and planned[f"{LANES[0]}:one"] == {"name": f"{LANES[0]}:one", "argv": ["run", f"{LANES[0]}:one"], "stamp": f"d{LANES[0]}:one"},
                planned)
         same = known_units("\n".join(line(n, **pass_at(9, str(u["stamp"]))) for n, u in planned.items()))
@@ -1009,6 +1021,30 @@ def selftest() -> int:
             codes.append(print_plan(root, {TIP_ENV: tip, KNOWN_ENV: str(root / "known")}))
         expect("a plan with no turn's words, or with words it cannot read, is refused",
                codes == [EXIT_USAGE] * 4 and told.getvalue().count("could not be planned") == 2, (codes, told.getvalue()))
+
+        # An empty answer moves the start of the next turn's change to this landing, so it may only be said where everything
+        # was read. Red if a failure is said as one, or if what is answered is not.
+        def said(known_text: str, at: str = tip, base: str = tip, lanes=lane_rows, parts=lambda _: listed_parts) -> tuple[int, int, str]:
+            (root / "known").write_text(known_text, encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = print_plan(root, {BASE_ENV: base, TIP_ENV: at, KNOWN_ENV: str(root / "known")}, lanes, parts)
+            return code, len(out.getvalue().splitlines()), err.getvalue()
+
+        whole = plan(root, tip, tip, {}, lane_rows, parts_of, called_by([]))
+        answered = "\n".join(line(u["name"], **pass_at(9, str(u["stamp"]))) for u in whole)
+        expect("with nothing known every unit is a line, and the answer is one", said("")[:2] == (EXIT_OK, len(whole)) and whole, said(""))
+        expect("with every unit answered no line is the answer", said(answered) == (EXIT_OK, 0, ""), said(answered))
+
+        def broken(_ids: list[str]) -> list[dict]:
+            raise ledger.LedgerError("the reader ended 1")
+
+        treeless = fx.commit({"w/Cargo.toml": None, "w/Cargo.lock": None})
+        for what, got_said in (("a reader of the lanes that failed", said(answered, lanes=broken)),
+                               ("a reader that gave a lane no unit",
+                                said(answered, lanes=lambda ids: [] if ids == list(LANES) else lane_rows(ids))),
+                               ("a base this clone does not hold", said(answered, base="0" * 40)),
+                               ("a tree no form was read of", said(answered, treeless, treeless))):
+            expect(f"{what} is no answer", got_said[:2] == (EXIT_USAGE, 0) and "could not be planned" in got_said[2], got_said)
 
     print(f"postsubmit_forms selftest: {cases} cases pass")
     return 0
