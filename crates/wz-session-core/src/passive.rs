@@ -1545,7 +1545,9 @@ pub struct PassiveFrame {
     ///
     /// The payload is the LAST record's, and of a `Fragment` that completed no
     /// message the piece it carries. The bytes that were read are what was sent,
-    /// up to where they stop; a span and a length are the whole's.
+    /// up to where they stop, and every span and length of the row is the
+    /// whole's but one: the decoded message's own `payload_len` counts the bytes
+    /// it holds.
     pub payload_unread: usize,
     /// R311y583 (A2) — what this frame carried ABOVE the transport layer.
     ///

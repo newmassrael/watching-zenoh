@@ -194,7 +194,91 @@ fn assert_reads_as_whole(what: &str, indexed: &Dissection, whole: &Dissection) -
             read_from_bytes += 1;
         }
     });
+    assert_reads_by_its_front(what, indexed);
     read_from_bytes
+}
+
+/// Every row of `d` read by its front is the row read whole but for the payload
+/// it ends in, and says how much of that is not there. Fronts of a few bytes
+/// end in every field in turn, so what a row holds in front of its payload is
+/// read by a front that has it and refused by one that does not. Returns the
+/// payloads left unread in part.
+fn assert_reads_by_its_front(what: &str, d: &Dissection) -> usize {
+    use wz_session_core::unit_front::Reach;
+    let mut unread = 0usize;
+    for (n, (_, _, list)) in d.message_lists_with_origin().enumerate() {
+        for (keep, head) in [
+            (0, 1),
+            (0, 9),
+            (3, 14),
+            (1, 24),
+            (12, 40),
+            (2, 90),
+            (64, 4096),
+        ] {
+            let fronts = list.by_front(Reach { keep, head });
+            for (position, (front, whole)) in fronts.iter().zip(list.iter()).enumerate() {
+                let what = format!("{what}: list {n}, row {position} by {keep} and {head}");
+                assert_eq!(
+                    format!("{:?}", *front),
+                    cut_as(&front, &whole, keep, &what),
+                    "{what}"
+                );
+                unread += usize::from(front.payload_unread > 0);
+            }
+        }
+    }
+    unread
+}
+
+/// How `whole` prints once what `front`, the same row, left unread of its
+/// payload is taken out of it.
+fn cut_as(front: &PassiveFrame, whole: &PassiveFrame, keep: usize, what: &str) -> String {
+    use wz_session_core::inbound::InboundFrame;
+    use wz_session_core::passive::Carried;
+    /// The bytes the row's records were read from, and the piece it carries.
+    fn bytes(row: &PassiveFrame) -> [&[u8]; 2] {
+        let (own, piece): (&[u8], &[u8]) = match &row.frame {
+            Ok(InboundFrame::Frame { payload, .. }) => (payload, &[]),
+            Ok(InboundFrame::Network { payload }) => (payload, &[]),
+            Ok(InboundFrame::Fragment { payload, .. }) => (&[], payload),
+            _ => (&[], &[]),
+        };
+        match &row.carried {
+            Carried::Reassembled { joined, .. } => [joined, piece],
+            _ => [own, piece],
+        }
+    }
+    let mut text = format!("{whole:?}");
+    let mut take_out = |sent: &[u8], read: &[u8]| {
+        assert_eq!(read, &sent[..read.len()], "{what}: what was read was sent");
+        if read.len() < sent.len() {
+            let (sent, read) = (format!("{sent:?}"), format!("{read:?}"));
+            assert!(text.contains(&sent), "{what}: {text}");
+            text = text.replace(&sent, &read);
+        }
+    };
+    let (read, sent) = (bytes(front), bytes(whole));
+    for (read, sent) in read.into_iter().zip(sent) {
+        take_out(sent, read);
+    }
+    // The payload of the last record, which the record holds a copy of. A piece
+    // of a message not yet whole is itself the payload, and was taken out above.
+    let run = sent[0];
+    if front.payload_unread > 0 && !run.is_empty() {
+        let payload = &run[run.len() - keep - front.payload_unread..];
+        take_out(payload, &payload[..keep]);
+        // The message states the bytes it holds.
+        let at = text
+            .rfind("payload_len: ")
+            .expect("a payload states its length");
+        let stated = text.split_off(at);
+        text += &stated.replacen(&format!("{}", payload.len()), &format!("{keep}"), 1);
+    }
+    text.replace(
+        "payload_unread: 0",
+        &format!("payload_unread: {}", front.payload_unread),
+    )
 }
 
 /// Every list of `subject` reads, row for row and head for head, as the same
