@@ -6867,7 +6867,8 @@ def read_recorded(commit: str, profile: str | None, cases: list[str], reading_di
         if subprocess.run(git_command("cat-file", "-e", f"{commit}^{{commit}}"), capture_output=True).returncode != 0:
             step(git_command("fetch", "--no-tags", "--depth", "1", "origin", commit), ROOT)
         step(git_command("worktree", "add", "--detach", str(tree), commit), ROOT)
-        step(["git", "-c", "core.longpaths=true", "submodule", "update", "--init", "--recursive", "--depth", "1"], tree)
+        # An absolute `-C` after this repository's is the one git runs in.
+        step(git_command("-C", str(tree), "submodule", "update", "--init", "--recursive", "--depth", "1"), tree)
         package = "-"
         arch = json.loads((reading_dir / SIZE_PLAN).read_text(encoding="utf-8"))["arch"]
         if profile is not None:
@@ -6882,9 +6883,13 @@ def read_recorded(commit: str, profile: str | None, cases: list[str], reading_di
         host = re.search(r"^host: (\S+)$", run(["rustc", "-vV"], tree, env), re.MULTILINE).group(1)
         linker = pathlib.Path(run(["rustc", "--print", "sysroot"], tree, env).strip()) / "lib" / "rustlib" / host / \
             "bin" / "gcc-ld" / "lld-link.exe"
+        # As the size action gives it: the pinned tree in an archive, which holds no untracked file.
+        source = base / "zenoh-pico.zip"
+        step(git_command("-C", str(tree / "vendor" / "zenoh-pico"), "archive", "--format=zip", "--prefix=zenoh-pico/",
+                         "-o", str(source), "HEAD"), tree)
         step(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
               str(tree / "scripts" / "host-bench" / "windows" / "size_ceiling.ps1"), "-Plan", str(base / "plan.json"),
-              "-PicoSource", str(tree / "vendor" / "zenoh-pico"), "-Linker", str(linker), "-Work", str(base / "b"),
+              "-PicoSource", str(source), "-Linker", str(linker), "-Work", str(base / "b"),
               "-Out", str(base / "r")], tree)
         out = base / "readings.json"
         words = [*reader, "--read", str(tree), str(out), compiler, package, str(base / "r"), *cases]
