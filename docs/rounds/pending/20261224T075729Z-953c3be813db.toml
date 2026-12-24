@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+- A reply's parts are lent from the queryable to the link's writer, and what a Request asks is held off its frame and dispatched with no view of it. These are steps 1 and 2 of 4 of the replacement QF, the stack a query is answered on in the client without a heap.
+'''
+changes = '''
+- wz-session-core: ReplyParts goes by reference to the writer and WireReply reads the wire's form and the Err in a reply's place off it; send_err_in_place and the copies of ReplyParts are gone
+- wz-session-core and wz-capi-coop: RequestAsk and QueryPeer::dispatch_ask; dispatch_lent, fire_lent_query, Fallback, LentQuery and in_frame are gone
+- docs/size/steps/fixed-answer-stack.md states the four steps, and the register holds QF, QF-1 and QF-2
+'''
+verification = '''
+- wz-session-core --all-features --lib: repl 433 and quer 433 passed; the build without Errs, none_in_a_replys_place, 1 passed
+- wz-session-mcu admin 10 passed; wz-ext-pubsub advanced_cache 50 passed; wz-admin admin_reply_fits reply 1 passed
+- clippy with warnings denied, rc 0: wz-session-core and wz-capi-coop default and all features; wz-session-mcu, wz-runtime-tokio, wz-router-core, wz-ext-pubsub and wz-admin all features
+- images against main 9abbb284680: nostd 0, pdef +256, api +224, ship +260 B of flash, static RAM 0 in each
+- not run: the stack gate on an image, the whole suites
+'''
+carry = '''
+- QF-3 and QF-4 take the callback out from under the receive; the bound is judged when both are in
+- the +224 to +260 B of flash is owed back at the completion of QF
+'''
