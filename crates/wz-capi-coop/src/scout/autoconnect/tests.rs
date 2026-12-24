@@ -168,6 +168,29 @@ fn a_refused_dial_is_passed_over_at_once() {
     assert_eq!(dials.now_us(), 0, "no rest");
 }
 
+/// A node the caller's policy refuses is not dialled and counts as none reached, though its
+/// locator would bring it up at once. The CONTROL is the same Hello admitted, which is dialled and
+/// reached. Turned red by a dial made before the policy is asked, or whatever it answers.
+#[test]
+fn a_node_the_policy_refuses_is_not_dialled() {
+    let found = |admits: bool| {
+        let dials = Dials::new(vec![("tcp/10.0.0.1:7447", Some(0))]);
+        let reached = connect_admitted(
+            &dials,
+            &hello(&["tcp/10.0.0.1:7447"]),
+            &|hello: &ScoutedHello| {
+                assert_eq!(hello.zid.as_slice(), [0x5A; 4], "asked of the node found");
+                admits
+            },
+            Duration::from_millis(50),
+            &going,
+        );
+        (reached, dials.dialled().len())
+    };
+    assert_eq!(found(false), (false, 0), "refused: no dial, none reached");
+    assert_eq!(found(true), (true, 1), "CONTROL: admitted");
+}
+
 /// A node the session reaches already is dialled no more, and a Hello with no locator is no dial
 /// and no node reached. Turned red by a dial of a node the session holds.
 #[test]

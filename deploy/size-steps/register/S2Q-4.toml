@@ -1,0 +1,27 @@
+title = "the look holds its loop: a group's join, a dial's bound and a link's bring-up each a body of its own"
+design = "docs/size/steps/session2-stack.md"
+section = "4.1"
+status = "branch"
+branch = "s2q4a-1224"
+change = "I175d6368fc4419070be1bfb29cbada464e7fd03d"
+families = ["open-close", "links"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Step 4 of S2. Session 2's stack at 1d1e719dd69, then with the join, the bound and the bring-up out
+# of the look: open 8,928, 6,832, 6,672, 6,496; recover 8,736, 6,640, 6,480, 6,344; close 4,104 to
+# 3,400; a query and a warm turn 8,968 as they were, now the peak alone. The look's frame 3,120, 1,024,
+# 864, 688. No line of instructions grew: session 2's open call -21, a link's bring-up -77 and -326.
+# Flash at b33b5335f45 against main 4b5e47a8740 with S2Q-1g's reading taken off: nostd +16, pdef -288,
+# api -32, ship +388; static RAM 0 in each. Left over S2's target, the readings added: nostd +192,
+# pdef +64, api +256, ship +284, owed by S2's later steps.
+# ship's +388 by function: SessionState::look -5,867, against DirectIo's bodies of its effects, join
+# +3,070, bring_up +1,823 and open_join +1,239, so +265 of code, +80 of the three bodies' unwind records
+# and 43 of no symbol. nostd's +16: look -416, bring_up +432; it joins no group.
+# Measured and withdrawn beside it: the entity table's walk read once a walk unfolded one shared body
+# at each place that walks it, nostd +208 B.
+estimate = [-100, 100]
+deletes = [
+    "the effects of DirectIo inlined in SessionState::look's carry: a group's join and its session's open, a dial's bound, a link's bring-up",
+]
+adds = []
+after = ["S2Q-1g"]

@@ -3143,7 +3143,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
     }
 
     /// The bytes of each transmit slot of the link a group sends through ([`group_slot`]).
-    #[cfg(all(test, feature = "group"))]
+    #[cfg(all(test, feature = "std", feature = "group"))]
     pub(crate) const fn group_slot_bytes(&self) -> usize {
         self.transport.group_slot_bytes
     }

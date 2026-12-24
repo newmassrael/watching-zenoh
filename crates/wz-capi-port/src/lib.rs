@@ -149,6 +149,8 @@ pub use result_kind::ResultKind;
 pub use scout_ask::ScoutAsk;
 // Whether a thread delivers for an engine is the session core's question; the port's engines and
 // its doors name it here as they did before it moved.
+#[cfg(feature = "replay-cache")]
+pub use wz_session_core::after_answer::{AfterAnswer, AfterRefused, AfterRun};
 pub use wz_session_core::callbacks::EngineDeliveries;
 pub use wz_session_core::held_key::{HeldKey, KeyAsk, KeyNotHeld, SessionKeys};
 // A hold on a declaration and what it asks of its session are the core's, where the count it is
@@ -610,6 +612,13 @@ pub trait EngineCallbacks:
     /// ([`wz_session_core::face_plane::FacePlane::listeners`]): a type of the ABI's own for an ABI
     /// whose programs declare listeners, `()` for one whose watchers are sinks alone.
     type FaceListeners: wz_session_core::face_plane::FaceListeners;
+
+    /// Run what waited for the answer to a query, as the ABI runs any callback of its program's: as
+    /// it is, the provided answer, for an ABI that marks no thread inside one.
+    #[cfg(feature = "replay-cache")]
+    fn run_after(after: AfterRun) {
+        after.run();
+    }
 }
 
 /// The port's callback set: the sinks every ABI over the port shares, the form of the tokio engine

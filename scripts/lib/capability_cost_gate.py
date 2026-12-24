@@ -362,6 +362,8 @@ def artifact_features(package: str, features: str) -> str:
 # (`link_findings`), and its zenoh-pico reference is linked with it too (`reference_args`).
 PACKED_RELOCS_CONFIG = f".cargo/{capi_library_build.PACKED_RELOCS}.toml"
 PACKED_RELOCS_LINK = capi_library_build.PACKED_RELOCS_LINK
+# Every import bound at load, whose C and reference are compiled to call them so.
+BIND_NOW_LINK = capi_library_build.BIND_NOW_LINK
 # The version need a linker writes beside DT_RELR when the library asks libc.so.6 for any GLIBC_2
 # version: a C library older than 2.36 has no such version and refuses to load the library, where
 # without it the old loader would ignore DT_RELR and run the library with its pointers unrelocated.
@@ -3372,12 +3374,15 @@ def reference_build(link_args: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[
     was linked with `link_args`, so a choice of the build moves both sides of the ratio alike:
     the linker (`GNU_LD`), its sorted sections and packed relocations as they are, and for a library whose
     unwind tables are discarded, C compiled without unwind tables (`capi_library_build.no_unwind_cflags`) and linked with the same script, for
-    what the C runtime's own objects still bring. Its line tables are always asked
+    what the C runtime's own objects still bring; for one bound at load, C that calls an import as
+    that library's does. Its line tables are always asked
     (`LINE_TABLES_CFLAGS`), as its case's are."""
     link: list[str] = []
     cflags: list[str] = list(LINE_TABLES_CFLAGS)
+    if BIND_NOW_LINK in link_args:
+        cflags.append(capi_library_build.NO_PLT_CFLAG)
     for arg in link_args:
-        if arg in (GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK):
+        if arg in (GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK, BIND_NOW_LINK):
             if arg not in link:
                 link.append(arg)
         elif discards_unwind_tables((arg,)):
@@ -4923,12 +4928,15 @@ def cmd_selftest() -> int:
            and reference_build((GNU_LD, PACKED_RELOCS_LINK, GNU_LD))
            == ((GNU_LD, PACKED_RELOCS_LINK), LINE_TABLES_CFLAGS)
            and reference_build((GNU_LD, SORT_SECTIONS_LINK, SORT_SECTIONS_LINK))
-           == ((GNU_LD, SORT_SECTIONS_LINK), LINE_TABLES_CFLAGS))
+           == ((GNU_LD, SORT_SECTIONS_LINK), LINE_TABLES_CFLAGS)
+           and reference_build((GNU_LD, BIND_NOW_LINK))
+           == ((GNU_LD, BIND_NOW_LINK), (*LINE_TABLES_CFLAGS, capi_library_build.NO_PLT_CFLAG)))
     release_link, release_cflags = capi_library_build.reference_form("x86_64-unknown-linux-gnu")
     gate_link, gate_cflags = reference_build((GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK,
-                                              DISCARD_UNWIND_LINK, plan_link))
+                                              DISCARD_UNWIND_LINK, BIND_NOW_LINK, plan_link))
     expect("the reference a pinning repository builds of the package form is the one this gate builds",
-           set(release_link) == set(gate_link) and LINE_TABLES_CFLAGS + release_cflags == gate_cflags)
+           set(release_link) == set(gate_link)
+           and sorted((*LINE_TABLES_CFLAGS, *release_cflags)) == sorted(gate_cflags))
     expect("the discard is read by its path from crates/ and by its absolute path alike",
            discards_unwind_tables((DISCARD_UNWIND_LINK,)) and discards_unwind_tables((absolute,))
            and not discards_unwind_tables(("-Wl,-T,other.ld", PACKED_RELOCS_LINK)))

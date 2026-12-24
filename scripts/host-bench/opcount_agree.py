@@ -16,8 +16,8 @@ the same instruction counts: the test that a count taken off the measurement mac
 
 THE SETTINGS must be the same, or the two runs are not two readings of one count and nothing is
 compared: the tree, the operations with the payload, seconds and guard (ops=), each operation's two
-counts, the transport, whether the threads were kept apart, the get's link, and the arms with the commit a pair
-of counts reads this tree beside.
+counts, the seconds of an operation with a span of its own, the transport, whether the threads were
+kept apart, the get's link, and the arms with the commit a pair of counts reads this tree beside.
 
 THE INSTRUMENT is what a count depends on besides the tree, and two machines may differ in it: the C
 library (glibc's string functions are chosen by the CPUID the program sees), valgrind and the class of
@@ -47,7 +47,7 @@ import tempfile
 from typing import NamedTuple
 
 SETTINGS = ("tree", "ops", "transport", "separate_threads", "get_link", "arms", "base")
-SETTING_PREFIXES = ("counts ",)
+SETTING_PREFIXES = ("counts ", "seconds ")
 INSTRUMENT = ("valgrind", "valgrind_cpuid", "glibc", "cc", "rustc", "kernel", "wz")
 INSTRUMENT_PREFIXES = ("sha256 ",)
 #: zenoh-pico, wz, and B, the wz library of the earlier commit a pair of counts names (pico-compare.sh opcount-pair).
@@ -214,10 +214,11 @@ def compare(a: Run, b: Run, rel: float, absolute: float) -> tuple[int, list[str]
     return 1, lines
 
 
-def run_text(tree: str = "abc", kernel: str = "6.8", counts: str = "2000 12000") -> str:
+def run_text(tree: str = "abc", kernel: str = "6.8", counts: str = "2000 12000", seconds: str = "180") -> str:
     return (f"tree={tree}\nhost=h\nkernel={kernel}\nvalgrind=valgrind-3.22.0\nvalgrind_cpuid=avx2+f16c\n"
-            f"ops=put,none size=8 seconds=20 guard_ms=1000\ntransport=tcp\nseparate_threads=0\n"
-            f"get_link=get_relay\ncounts put={counts}\ncounts none=2000 12000\nsha256 op_probe_W=00ff\n"
+            f"ops=put,open size=8 seconds=20 guard_ms=1000\ntransport=tcp\nseparate_threads=0\n"
+            f"get_link=get_relay\ncounts put={counts}\ncounts open=20 120\nseconds open={seconds}\n"
+            f"sha256 op_probe_W=00ff\n"
             f"layout={{\"a\": \"b=c\"}}\n")
 
 
@@ -291,6 +292,7 @@ def cmd_selftest() -> int:
         refused("the waits of a cell twice", lambda: read_waits("put\tB\top\t1\t0\t288\n" * 2, "s"))
         refused("the waits of an arm no run has", lambda: read_waits("put\tX\top\t1\t0\t288\n", "s"))
         refused("another count", lambda: compare(a, run("f", run_text(counts="1000 6000"), cells_text()), REL, ABS))
+        refused("another span", lambda: compare(a, run("o", run_text(seconds="20"), cells_text()), REL, ABS))
         refused("no per-op.tsv", lambda: run("g", run_text(), None))
         refused("a row of four fields", lambda: run("h", run_text(), "put\tP\top\t2540.0\n"))
         refused("an arm no run has", lambda: run("i", run_text(), "put\tX\top\t2540.0\t-\n"))

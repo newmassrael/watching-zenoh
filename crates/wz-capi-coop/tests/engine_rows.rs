@@ -18,7 +18,7 @@ use wz_capi_coop::arena::{
     admitted_faces, admitted_handshakes, ArenaMemory, ArenaRegion, HeldPlaces, OpenStorage,
     PlanFrom, PlanShape, ShapeRegion,
 };
-use wz_capi_coop::open_source::{Counted, OpenInput};
+use wz_capi_coop::open_source::{Counted, OpenInput, RowText};
 use wz_capi_coop::{CoopConfig, EngineHold, OpenError, OpenKeyIds, RowClaim, Session};
 use wz_runtime_posix::host;
 use wz_session_core::caps;
@@ -147,7 +147,12 @@ fn open_in(memory: &'static dyn ArenaMemory) -> Result<EngineHold<Engine>, OpenE
             .drawing(),
         host::Clock,
         host::Entropy,
-        OpenInput::of(config, &SessionLimits::defaults(), &[NOTHING_ANSWERS], &[]),
+        OpenInput::of(
+            config,
+            &SessionLimits::defaults(),
+            &[RowText::of(NOTHING_ANSWERS)],
+            &[],
+        ),
         SessionPolicy::defaults(),
         OpenKeyIds::none(),
         OpenStorage {

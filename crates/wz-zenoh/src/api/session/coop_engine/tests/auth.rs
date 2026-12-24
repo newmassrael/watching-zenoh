@@ -22,12 +22,18 @@
 //! upstream's default build runs it (`transport/auth/usrpwd` and `transport/auth/pubkey`,
 //! `io/zenoh-transport/src/unicast/establishment/ext/auth/`): a peer that listens over a
 //! dictionary admits a client that presents a user of it and no other, and a session that holds
-//! an RSA identity presents it and reaches no listener that asks none.
+//! an RSA identity presents it and reaches no listener that asks none. The sessions meet in the
+//! simulated world (`crate::api::sim_world`), each test under each seed of the run: a client that is
+//! refused is one that holds no link once the world rests, though its dial reached the listener.
 
+use std::sync::Arc;
+
+use wz_host_test_support::seeds::each_seed;
 use zenoh_core::Wait;
 
-use super::{free_port, heard, put_until_heard};
-use crate::api::config::Config;
+use super::heard;
+use super::two_peers::told;
+use crate::api::sim_world::{Node, World};
 
 /// A dictionary file of the users a listener admits, removed when it is dropped.
 pub(super) struct Dictionary(std::path::PathBuf);
@@ -54,24 +60,46 @@ impl Drop for Dictionary {
     }
 }
 
-/// A peer that looks for nobody and listens on `endpoint`, its links under `auth`.
-fn listener(endpoint: &str, auth: &str) -> Config {
-    Config::from_json5(&format!(
-        r#"{{ mode: "peer", listen: {{ endpoints: [{endpoint}] }},
-              scouting: {{ multicast: {{ enabled: false }} }},
-              transport: {{ auth: {{ {auth} }} }} }}"#
-    ))
-    .expect("a configuration zenoh reads")
+/// A peer that listens on the world's locator `n`, its links under `auth`.
+fn listener(world: &Arc<World>, n: u16, auth: &str) -> Node {
+    world.opened(
+        &format!(
+            r#"{{ mode: "peer", listen: {{ endpoints: ["{}"] }},
+                  transport: {{ auth: {{ {auth} }} }} }}"#,
+            World::locator(n)
+        ),
+        "a peer whose document states how its links are authenticated opens",
+    )
 }
 
-/// A client that dials `endpoint` once, its links under `auth`.
-fn client(endpoint: &str, auth: &str) -> Config {
-    Config::from_json5(&format!(
-        r#"{{ mode: "client", connect: {{ endpoints: [{endpoint}] }},
-              scouting: {{ multicast: {{ enabled: false }} }},
-              transport: {{ auth: {{ {auth} }} }} }}"#
-    ))
-    .expect("a configuration zenoh reads")
+/// A client that dialled the world's locator `n`, its links under `auth`, the world at rest.
+/// CONTROL: its dial reached the listener, so one that holds no link was refused there or gave up
+/// itself, which ends its session.
+fn client(world: &Arc<World>, n: u16, auth: &str) -> Node {
+    let (before, _) = world.streams();
+    let client = world.opened(
+        &format!(
+            r#"{{ mode: "client", connect: {{ endpoints: ["{}"] }},
+                  transport: {{ auth: {{ {auth} }} }} }}"#,
+            World::locator(n)
+        ),
+        "a client begins its dial",
+    );
+    client.may_end();
+    world.turns_to_rest();
+    let (accepted, _) = world.streams();
+    assert!(accepted > before, "CONTROL: the dial reached the listener");
+    client
+}
+
+/// Whether a client that dials the world's locator `n` under `auth` is admitted by the peer there:
+/// it sees that peer once the world rests, and its session, whose one dial that was, is over where
+/// it does not.
+fn admitted(world: &Arc<World>, n: u16, auth: &str) -> bool {
+    let client = client(world, n, auth);
+    let met = client.info().peers_zid().wait().count() == 1;
+    assert_eq!(client.is_over(), !met, "a refused client's session is over");
+    met
 }
 
 fn presenting(password: &str) -> String {
@@ -84,42 +112,45 @@ fn presenting(password: &str) -> String {
 #[test]
 fn a_client_that_presents_a_user_of_the_dictionary_reaches_the_listener() {
     let dictionary = Dictionary::of("admits", "alice:secret\n");
-    let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
     let asking = format!("usrpwd: {{ dictionary_file: {} }}", dictionary.quoted());
-    let listening = crate::open(listener(&endpoint, &asking))
-        .wait()
-        .expect("a peer that asks for a user of its dictionary opens");
-    let presented = crate::open(client(&endpoint, &presenting("secret")))
-        .wait()
-        .expect("a client that presents the right password opens");
-    let (callback, received) = heard();
-    let _subscriber = listening
-        .declare_subscriber("lab/coop/auth")
-        .callback(callback)
-        .wait()
-        .expect("declares");
-    assert_eq!(
-        put_until_heard(&presented, "lab/coop/auth", "in", &received).as_deref(),
-        Some("lab/coop/auth Put in")
-    );
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let listening = listener(&world, 0, &asking);
+        let presented = client(&world, 0, &presenting("secret"));
+        let (callback, received) = heard();
+        let _subscriber = listening
+            .declare_subscriber("lab/coop/auth")
+            .callback(callback)
+            .wait()
+            .expect("declares");
+        world.turns_to_rest();
+        presented.put("lab/coop/auth", "in").wait().expect("puts");
+        world.turns_to_rest();
+        assert_eq!(told(&received), ["lab/coop/auth Put in"]);
+    });
 }
 
 /// A listener that asks for a user admits no client that presents a wrong password or none: the
-/// client's open, which dials only the listener, fails. The CONTROL is the same client with the
-/// right password, which opens. Turned red by a listener that runs no authentication on the links
-/// it takes, which admits every client.
+/// client, which dials only the listener, sees nobody and its session is over. The CONTROL is the
+/// same client with the right password, which sees the listener. Turned red by a listener that runs
+/// no authentication on the links it takes, which admits every client.
 #[test]
 fn a_listener_that_asks_for_a_user_admits_no_client_without_its_password() {
     let dictionary = Dictionary::of("refuses", "alice:secret\n");
-    let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
     let asking = format!("usrpwd: {{ dictionary_file: {} }}", dictionary.quoted());
-    let _listening = crate::open(listener(&endpoint, &asking))
-        .wait()
-        .expect("a peer that asks for a user of its dictionary opens");
-    let opens = |auth: &str| crate::open(client(&endpoint, auth)).wait().is_ok();
-    assert!(opens(&presenting("secret")), "CONTROL: the right password");
-    assert!(!opens(&presenting("wrong")), "a wrong password");
-    assert!(!opens(""), "no credential");
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let _listening = listener(&world, 0, &asking);
+        assert!(
+            admitted(&world, 0, &presenting("secret")),
+            "CONTROL: the right password"
+        );
+        assert!(
+            !admitted(&world, 0, &presenting("wrong")),
+            "a wrong password"
+        );
+        assert!(!admitted(&world, 0, ""), "no credential");
+    });
 }
 
 /// An RSA identity, a test key generated for these tests alone.
@@ -152,51 +183,43 @@ fn holding_the_identity() -> String {
 /// or one that dials without presenting it.
 #[test]
 fn a_session_that_holds_an_identity_presents_it_on_the_links_it_dials() {
-    let plain_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let _plain = crate::open(listener(&plain_at, ""))
-        .wait()
-        .expect("a peer that asks for nothing opens");
-    let keyed_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let _keyed = crate::open(listener(&keyed_at, &holding_the_identity()))
-        .wait()
-        .expect("a peer that holds an identity opens");
-    let opens = |endpoint: &str, auth: &str| crate::open(client(endpoint, auth)).wait().is_ok();
-    assert!(opens(&plain_at, ""), "CONTROL: no identity, no ask");
-    assert!(
-        !opens(&plain_at, &holding_the_identity()),
-        "an identity presented to a listener that asks none"
-    );
-    assert!(
-        !opens(&keyed_at, &holding_the_identity()),
-        "an identity presented to a listener that admits no key"
-    );
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let _plain = listener(&world, 0, "");
+        let _keyed = listener(&world, 1, &holding_the_identity());
+        assert!(admitted(&world, 0, ""), "CONTROL: no identity, no ask");
+        assert!(
+            !admitted(&world, 0, &holding_the_identity()),
+            "an identity presented to a listener that asks none"
+        );
+        assert!(
+            !admitted(&world, 1, &holding_the_identity()),
+            "an identity presented to a listener that admits no key"
+        );
+    });
 }
 
 /// A key added to a listener that holds an identity is admitted from its next handshake: the client
-/// that presents it, refused while the listener's set was empty, opens once the key is added. The
+/// that presents it, refused while the listener's set was empty, is admitted once the key is added. The
 /// CONTROL is the same client before the add. Turned red by a door that adds to a set the links'
 /// methods do not read, which leaves the client refused.
 #[cfg(feature = "internal")]
 #[test]
 fn a_key_added_to_a_listener_is_admitted_from_its_next_handshake() {
-    let keyed_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let keyed = crate::open(listener(&keyed_at, &holding_the_identity()))
-        .wait()
-        .expect("a peer that holds an identity opens");
-    let opens = || {
-        crate::open(client(&keyed_at, &holding_the_identity()))
-            .wait()
-            .is_ok()
-    };
-    assert!(!opens(), "CONTROL: the listener admits no key yet");
-    keyed
-        .add_pubkey(PUBLIC_PEM)
-        .expect("a PKCS#1 public key is added to a session that holds an identity");
-    assert!(opens(), "the key the listener was given");
-    keyed
-        .add_pubkey(PUBLIC_PEM)
-        .expect("a key the set holds already is added as it was");
-    assert!(opens(), "the key, added twice, is still admitted");
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let keyed = listener(&world, 0, &holding_the_identity());
+        let presented = || admitted(&world, 0, &holding_the_identity());
+        assert!(!presented(), "CONTROL: the listener admits no key yet");
+        keyed
+            .add_pubkey(PUBLIC_PEM)
+            .expect("a PKCS#1 public key is added to a session that holds an identity");
+        assert!(presented(), "the key the listener was given");
+        keyed
+            .add_pubkey(PUBLIC_PEM)
+            .expect("a key the set holds already is added as it was");
+        assert!(presented(), "the key, added twice, is still admitted");
+    });
 }
 
 /// A session whose document names no identity runs no public-key authentication and has no set
@@ -205,30 +228,25 @@ fn a_key_added_to_a_listener_is_admitted_from_its_next_handshake() {
 #[cfg(feature = "internal")]
 #[test]
 fn a_key_is_refused_by_a_session_with_no_identity_and_as_text_that_is_no_public_key() {
-    let plain_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let plain = crate::open(listener(&plain_at, ""))
-        .wait()
-        .expect("a peer that asks for nothing opens");
-    assert!(
-        plain.add_pubkey(PUBLIC_PEM).is_err(),
-        "a session with no identity has no set of peer keys"
-    );
-    let keyed_at = format!(r#""tcp/127.0.0.1:{}""#, free_port());
-    let keyed = crate::open(listener(&keyed_at, &holding_the_identity()))
-        .wait()
-        .expect("a peer that holds an identity opens");
-    assert!(
-        keyed.add_pubkey("not a key").is_err(),
-        "text that is no PEM"
-    );
-    assert!(
-        keyed.add_pubkey(PRIVATE_PEM).is_err(),
-        "a private key is no public key"
-    );
-    assert!(
-        crate::open(client(&keyed_at, &holding_the_identity()))
-            .wait()
-            .is_err(),
-        "a refused add admits nobody"
-    );
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let plain = listener(&world, 0, "");
+        assert!(
+            plain.add_pubkey(PUBLIC_PEM).is_err(),
+            "a session with no identity has no set of peer keys"
+        );
+        let keyed = listener(&world, 1, &holding_the_identity());
+        assert!(
+            keyed.add_pubkey("not a key").is_err(),
+            "text that is no PEM"
+        );
+        assert!(
+            keyed.add_pubkey(PRIVATE_PEM).is_err(),
+            "a private key is no public key"
+        );
+        assert!(
+            !admitted(&world, 1, &holding_the_identity()),
+            "a refused add admits nobody"
+        );
+    });
 }

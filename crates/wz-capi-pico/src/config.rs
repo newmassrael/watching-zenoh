@@ -161,14 +161,13 @@ mod entries {
         len: u32,
     }
 
-    /// The values [`ConfigEntries::walk`] reads under `key`, from the row before `left` back:
-    /// none until the first of `key`'s is `found`, then each whose key shares its bucket.
+    /// The values [`ConfigEntries::walk`] reads under `key`, from the row before `left` back: each
+    /// whose key shares its bucket.
     #[derive(Clone)]
     struct Walk<'a> {
         entries: &'a ConfigEntries,
         key: u8,
         left: usize,
-        found: bool,
     }
 
     impl<'a> Iterator for Walk<'a> {
@@ -178,19 +177,12 @@ mod entries {
         // the rows and the read of a row's value of its own.
         #[inline(never)]
         fn next(&mut self) -> Option<&'a str> {
-            let rows = self.entries.held_rows();
-            while let Some(at) = self.left.checked_sub(1) {
-                self.left = at;
-                let row = rows.get(at)?;
-                self.found = self.found || row.key == self.key;
-                if !self.found || (row.key ^ self.key) & BUCKET_MASK != 0 {
-                    continue;
-                }
-                if let Some(value) = self.entries.row_value(row) {
-                    return Some(value);
-                }
-            }
-            None
+            let rows = self.entries.held_rows().get(..self.left)?;
+            let at = rows
+                .iter()
+                .rposition(|row| (row.key ^ self.key) & BUCKET_MASK == 0);
+            self.left = at.unwrap_or(0);
+            self.entries.row_value(rows.get(at?)?)
         }
     }
 
@@ -385,16 +377,20 @@ mod entries {
             unsafe { core::slice::from_raw_parts(text.as_ptr().cast::<u8>(), text.len()) }
         }
 
-        /// The value of `key` with its terminator, as its place holds it: the one lookup of a key,
-        /// which the Rust side's read and the C side's borrow both take. A key whose values are
-        /// pushed reads as the last one pushed, as zenoh-pico's map hands the value it pushed last
-        /// (`vendor/zenoh-pico/src/collections/list.c` @ `lst->_next = xs;`, which
-        /// `_z_hashmap_get` finds first). Out of line: an open reads several keys, and each read
-        /// inlined carried the search of the rows of its own.
-        #[inline(never)]
-        pub(super) fn stored(&self, key: u8) -> Option<&[u8]> {
-            let row = self.held_rows().iter().rev().find(|row| row.key == key)?;
-            self.row_bytes(row)
+        /// The row `key` holds its last value in: the one lookup of a key, which its read, its walk
+        /// and its insert all take.
+        fn last_held(&self, key: u8) -> Option<usize> {
+            self.held_rows().iter().rposition(|row| row.key == key)
+        }
+
+        /// Whether a value is held under any key of `keys`.
+        #[cfg(any(
+            feature = "transport-link-tls",
+            feature = "transport-link-quic",
+            feature = "tls-mbedtls"
+        ))]
+        pub(crate) fn holds_any(&self, keys: core::ops::RangeInclusive<u8>) -> bool {
+            self.held_rows().iter().any(|row| keys.contains(&row.key))
         }
 
         /// The bytes `row` spans, its terminator last.
@@ -413,12 +409,15 @@ mod entries {
             Some(unsafe { core::str::from_utf8_unchecked(value) })
         }
 
-        /// The value of `key`, without its terminator: the last one pushed of a key whose values
-        /// are pushed, as [`Self::stored`] reads it.
-        // Out of line: each reader of a config key inlined the row's span and its check.
+        /// The value of `key`, without its terminator, which lies after it in the text: the last one
+        /// pushed of a key whose values are pushed, as zenoh-pico's map hands the value it pushed
+        /// last (`vendor/zenoh-pico/src/collections/list.c` @ `lst->_next = xs;`, which
+        /// `_z_hashmap_get` finds first).
+        // Out of line: an open reads several keys, and each read inlined carried the search of
+        // the rows and the read of a row's value of its own.
         #[inline(never)]
         pub(crate) fn get(&self, key: u8) -> Option<&str> {
-            self.walk(key).next()
+            self.row_value(self.held_rows().get(self.last_held(key)?)?)
         }
 
         /// The values zenoh-pico's open reads under `key`, in its order: the value held last
@@ -437,8 +436,7 @@ mod entries {
             Walk {
                 entries: self,
                 key,
-                left: self.held_rows().len(),
-                found: false,
+                left: self.last_held(key).map_or(0, |at| at.saturating_add(1)),
             }
         }
 
@@ -458,8 +456,8 @@ mod entries {
             // The borrow is taken of the text's cell, at the offset of the value found, and not of
             // the shared slice the value is read as, which the next insert leaves no longer valid.
             let text = self.text.get().cast::<u8>().cast_const();
-            self.stored(key).map(|stored| {
-                text.wrapping_add(stored.as_ptr().addr().wrapping_sub(text.addr()))
+            self.get(key).map(|value| {
+                text.wrapping_add(value.as_ptr().addr().wrapping_sub(text.addr()))
                     .cast::<c_char>()
             })
         }
@@ -472,8 +470,7 @@ mod entries {
         /// @ `_z_hashmap_remove(map, k, f_f);`), which moves where the key's value is read among
         /// the values of the keys of its bucket ([`Self::walk`]).
         pub(crate) fn insert(&mut self, key: u8, value: &str) -> ZResult {
-            let found = self.held_rows().iter().rposition(|row| row.key == key);
-            self.write(found, key, value)
+            self.write(self.last_held(key), key, value)
         }
 
         /// Keeps `value` under `key` beside every value the key holds, in a row of its own, or
@@ -522,9 +519,9 @@ mod entries {
             }
             // The rows held after the replaced one move down over it, in their order; their values
             // stay where they lie in the text.
-            // `at` is a held row (`rposition`), so the rows from it to `held` are at least one and
-            // the turn by one lies within them; the test of an empty range states that to the
-            // compiler, which keeps `rotate_left`'s assertion, a panic, without it.
+            // `at` is a held row (`Self::last_held`), so the rows from it to `held` are at least
+            // one and the turn by one lies within them; the test of an empty range states that to
+            // the compiler, which keeps `rotate_left`'s assertion, a panic, without it.
             if let Some(at) = replaced {
                 // Wiped after the value was written, which may be a borrow of this one.
                 #[cfg(any(
@@ -1761,8 +1758,7 @@ mod tests {
         // SAFETY: the config is live and holds a `ConfigState`.
         let state = unsafe { &*(config.0.handle as *const ConfigState) };
         assert_eq!(state.get(Z_CONFIG_LISTEN_KEY), Some(""));
-        assert_eq!(state.entries.stored(Z_CONFIG_LISTEN_KEY), Some(&[0u8][..]));
-        assert_eq!(state.entries.stored(Z_CONFIG_MODE_KEY), None);
+        assert!(state.entries.c_str(Z_CONFIG_MODE_KEY).is_none());
     }
 
     /// An insert of a key held replaces its value, and the door lends the new one; the key holds
@@ -1867,7 +1863,7 @@ mod tests {
     /// insert that replaces a key's value holds it last, so a bucket's other key replaced after
     /// the connect locators is read among them no more. Turned red by a read of the key's own
     /// values alone (`ConfigEntries::walk`'s bucket), or a replacement kept where the key stood
-    /// (`ConfigEntries::insert`'s `rposition` and the rotation in `write`).
+    /// (`ConfigEntries::insert`'s `last_held` and the rotation in `write`).
     #[test]
     fn a_keys_values_are_read_with_its_buckets_values_held_before_it() {
         let mut state = ConfigState::default();
@@ -1903,6 +1899,19 @@ mod tests {
         assert_eq!(state.get(Z_CONFIG_TLS_ENABLE_MTLS_KEY), Some("false"));
         assert_eq!(state.get(Z_CONFIG_CONNECT_KEY), Some("tcp/10.0.0.2:7447"));
         assert_eq!(state.get(Z_CONFIG_MODE_KEY), Some("peer"));
+    }
+
+    /// A key no row holds reads no value, by its walk as by its read, where another key of its
+    /// bucket holds one: the bucket is read from the key's own last value on. Turned red by a walk
+    /// that starts at the last row held (`ConfigEntries::walk`'s `left`).
+    #[test]
+    fn a_key_not_held_reads_no_value_of_its_bucket() {
+        let mut state = ConfigState::default();
+        assert_eq!(state.insert(Z_CONFIG_TLS_ENABLE_MTLS_KEY, "true"), Z_OK);
+        let connect = state.values(Z_CONFIG_CONNECT_KEY);
+        assert!(connect.is_empty());
+        assert_eq!(connect.iter().next(), None);
+        assert_eq!(state.get(Z_CONFIG_CONNECT_KEY), None);
     }
 
     /// The listen key is read as the connect key is: a key of its bucket held before it is a second
@@ -2063,10 +2072,10 @@ mod tests {
     fn every_held_value_reads_back_whole_after_each_write() {
         fn check(entries: &ConfigEntries, expected: &[(u8, &str)]) {
             for &(key, value) in expected {
-                let stored = entries.stored(key).expect("a held key");
-                let (terminator, body) = stored.split_last().expect("a terminated value");
-                assert_eq!(*terminator, 0, "key {key}");
-                assert_eq!(core::str::from_utf8(body), Ok(value), "key {key}");
+                let lent = entries.c_str(key).expect("a held key");
+                // SAFETY: a held value is terminated in the text of `entries`, borrowed here.
+                let lent = unsafe { CStr::from_ptr(lent) };
+                assert_eq!(lent.to_str(), Ok(value), "key {key}");
                 assert_eq!(entries.get(key), Some(value), "key {key}");
             }
         }

@@ -97,11 +97,18 @@ pub const MARKS_BYTES: usize = at::ENDS.saturating_add(caps::MAX_SCOUT_HELLOS.sa
 
 /// The marks of a table, in the head of the bytes it is lent, so the storage a host lends is all a
 /// table takes and zeroing it is all a table of none needs.
-struct Marks<'a> {
+pub struct Marks<'a> {
     head: &'a mut [u8; MARKS_BYTES],
 }
 
 impl Marks<'_> {
+    /// These marks, lent on for as long as the answer lives.
+    pub fn lend(&mut self) -> Marks<'_> {
+        Marks {
+            head: &mut *self.head,
+        }
+    }
+
     fn word(&self, at: usize) -> usize {
         self.head
             .get(at..)
@@ -351,8 +358,8 @@ impl<'a> HelloTable<'a> {
     /// The record a window takes Hellos into, and the bytes it records them in, which each
     /// datagram is read into past the Hellos recorded ([`HelloRecord::read_from`]): a Hello the
     /// window takes is recorded there, where it was read.
-    pub fn reading(&mut self) -> (&mut dyn HelloRecord, &mut [u8]) {
-        (&mut self.marks, &mut *self.bytes)
+    pub fn reading(&mut self) -> (Marks<'_>, &mut [u8]) {
+        (self.marks.lend(), &mut *self.bytes)
     }
 
     /// Hand each Hello recorded to `on_hello` in upstream's delivery order, last responder first,

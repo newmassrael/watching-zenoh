@@ -1158,6 +1158,26 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 .is_none_or(|found| found.stated.origin.get().allows_remote())
     }
 
+    /// Whether the face at `at`, whose link is `link`, is owed the declaration of the key
+    /// expression or the entity `row` names: it stands, the link is told it ([`Self::tells`]) and
+    /// the face was not told it yet. Never where the tables keep nothing of what a face was told,
+    /// which owe no face anything.
+    pub fn owes_row(&self, at: usize, link: FaceLink, row: DeclaredRow) -> bool {
+        let stands = match row.table {
+            DeclaredTable::Keyexprs => super::KeyexprHandle::from_bits(row.row)
+                .and_then(|handle| self.keyexpr(handle))
+                .is_some(),
+            _ => self.entity_row(row).is_some(),
+        };
+        Self::TOLD_KEPT
+            && stands
+            && self.tells(row, link)
+            && !<<F as RowCallbacks>::Told<<P as Storage>::Key> as ToldState<P::Key>>::has(
+                &self.told_to(row),
+                at,
+            )
+    }
+
     /// What the face at `at`, whose link is `link`, is owed first, in the order a writer tells it:
     /// the retractions before the declarations, so an id is retracted before a declaration takes
     /// another; the retractions in the order the rows went, so an entity's goes before that of the
@@ -1305,6 +1325,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 return Some(row);
             }
         }
+    }
+
+    /// The key expression declaration the declaration of the entity `row` names its key by on the
+    /// wire where it is told as `telling` says, read as the walk reads the entity
+    /// ([`Self::next_declared`]): the one a face is to hold before it. Told again, an entity that
+    /// holds a declaration of its own key is named by that one (`EntityKey::told_by`); a liveliness
+    /// subscriber's Interest by the one its key is named by. `None` for a key that goes whole, for
+    /// a declaration the peers were not told, and for a row that is no entity or stands no more.
+    pub fn key_told_by(&self, row: DeclaredRow, telling: Telling) -> Option<DeclaredRow> {
+        let found = self.entity_row(row)?;
+        let declared = match found.liveliness() {
+            Some(asks) => asks.key().prefix,
+            None => found.key.told_by(telling),
+        }?;
+        self.keyexpr(declared)
+            .is_some_and(|key| key.told())
+            .then(|| DeclaredRow::of(declared))
     }
 
     /// What the declaration the row `row` names tells a peer, in the caller's form of it

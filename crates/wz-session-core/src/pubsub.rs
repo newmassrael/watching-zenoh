@@ -939,6 +939,19 @@ impl<P: Storage> InboundSubInterest<P> {
     }
 }
 
+#[cfg(all(
+    feature = "storage-profile",
+    feature = "declare-subscriber",
+    feature = "interest-future",
+    feature = "declare-undeclare"
+))]
+crate::thin_fn_mut! {
+    /// What a linked peer's CURRENT Interest is handed to where it is read
+    /// (`SubscriberPeer::take_link_interest`), with the tables it is answered from: whether the
+    /// peer was told the declaration of the aggregated subscribers by the kept row's id.
+    pub struct OnLinkInterest<L>: FnMut(subs: &L, asked: &LinkInterest<'_>) -> bool where [L: ?Sized];
+}
+
 /// How a linked peer's CURRENT Interest is answered (`SubscriberPeer::read_link_interest`).
 #[cfg(all(
     feature = "storage-profile",
@@ -949,7 +962,7 @@ impl<P: Storage> InboundSubInterest<P> {
 enum LinkAnswer<'a, L: ?Sized> {
     /// Now, by the body, which says whether it told the peer the declaration of the aggregated
     /// subscribers by the kept row's id.
-    Now(&'a mut dyn FnMut(&L, &LinkInterest<'_>) -> bool),
+    Now(OnLinkInterest<'a, L>),
     /// Later, while the answer to an earlier Interest of the peer is under way: kept owed from
     /// this entity id on.
     #[cfg(wz_owes_interest)]
@@ -1026,8 +1039,8 @@ impl<P: Storage, L: ?Sized> CurrentAnswer<P, L> for LinkAnswer<'_, L> {
         read: &LinkInterest<'_>,
     ) {
         match self {
-            LinkAnswer::Now(answer) => {
-                if answer(subs, read) {
+            LinkAnswer::Now(mut answer) => {
+                if answer.call(subs, read) {
                     interests.mark_announced(keys, read.id);
                 }
             }
@@ -1125,13 +1138,18 @@ pub enum OnceRead {
     NoRoom,
 }
 
-/// How the caller of `TableViewMut::answer_owed_link_interest` answers an Interest kept owed:
-/// handed the Interest, the entity id from which a declaration was made after it was read, and
-/// whether its kept row holds the aggregated subscribers as told already; whether it told them by
-/// the kept row's id.
 #[cfg(wz_owes_interest)]
-type OwedLinkAnswer<'a> =
-    dyn FnMut(&LinkInterest<'_>, Option<crate::wire_id::EntityId>, bool) -> bool + 'a;
+crate::thin_fn_mut! {
+    /// How the caller of `TableViewMut::answer_owed_link_interest` answers an Interest kept owed:
+    /// handed the Interest, the entity id from which a declaration was made after it was read, and
+    /// whether its kept row holds the aggregated subscribers as told already; whether it told them
+    /// by the kept row's id.
+    pub struct OnOwedInterest: FnMut(
+        asked: &LinkInterest<'_>,
+        made_from: Option<crate::wire_id::EntityId>,
+        told: bool,
+    ) -> bool;
+}
 
 /// The CURRENT half of a peer's Interest a row keeps while the answer to another Interest of the
 /// same peer is under way: the kinds it asks, whether aggregated, whether its key is past the
@@ -3797,7 +3815,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
         interest: &wz_codecs::interest::InterestView<'_>,
         sender: u64,
         keeps: bool,
-        answer: &mut dyn FnMut(&L, &LinkInterest<'_>) -> bool,
+        answer: OnLinkInterest<'_, L>,
     ) {
         let (table, keys) = self.parts();
         table.take_link_interest(keys, subs, interest, sender, keeps, answer)
@@ -3858,7 +3876,7 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<P>> {
     /// `answer` says whether it told the peer the declaration of the aggregated subscribers by the
     /// kept row's id, which the row then holds as told. Whether one was owed.
     #[cfg(wz_owes_interest)]
-    pub fn answer_owed_link_interest(&mut self, answer: &mut OwedLinkAnswer<'_>) -> bool {
+    pub fn answer_owed_link_interest(&mut self, answer: OnOwedInterest<'_>) -> bool {
         let (table, keys) = self.parts();
         table.interests.answer_owed(keys, answer)
     }
@@ -5385,7 +5403,7 @@ impl<P: Storage> InterestSide<P> {
     /// subscribers as told already, and let go of what the row kept of it: the row itself where it
     /// kept nothing else. `answer` says whether it told the peer the declaration of the aggregated
     /// subscribers by the row's id, which the row then holds as told. Whether one was owed.
-    fn answer_owed(&mut self, keys: &P::Keys, answer: &mut OwedLinkAnswer<'_>) -> bool {
+    fn answer_owed(&mut self, keys: &P::Keys, mut answer: OnOwedInterest<'_>) -> bool {
         let mut rows = Self::rows_mut(&mut self.rows, keys);
         let Some(row) = rows.iter_mut().find(|row| row.owed.asks(OwedCurrent::OWES)) else {
             return false;
@@ -5410,7 +5428,7 @@ impl<P: Storage> InterestSide<P> {
         // A subscriber declared after the Interest was read told the aggregate by the row's id
         // already: the answer, which meets the ones held as it was read, does not tell it again.
         let made_from = owed.made_from.map(core::num::NonZeroU32::get);
-        let told = answer(&read, made_from, row.aggregate && row.announced);
+        let told = answer.call(&read, made_from, row.aggregate && row.announced);
         if told && row.aggregate {
             row.announced = true;
         }
@@ -5635,7 +5653,7 @@ impl<P: Storage> SubscriberPeer<P> {
         interest: &wz_codecs::interest::InterestView<'_>,
         sender: u64,
         keeps: bool,
-        answer: &mut dyn FnMut(&L, &LinkInterest<'_>) -> bool,
+        answer: OnLinkInterest<'_, L>,
     ) {
         self.read_link_interest(keys, subs, interest, sender, keeps, LinkAnswer::Now(answer));
     }

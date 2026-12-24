@@ -7,10 +7,6 @@
 //! taken off a port and admitted, two links to one node that cross, and a link past the rows take
 //! no memory of the heap. The allocations counted are the calling thread's.
 
-// The admission's place is read in the arena alone, which a session whose tables take their memory
-// on use reserves none of.
-#[cfg(not(wz_on_use))]
-use wz_session_core::link_admission::LinkAdmission;
 use wz_session_core::link_admission::LinkLease;
 use wz_session_core::session_zid::SessionZid;
 use wz_session_core::WhatAmI;
@@ -115,6 +111,8 @@ fn a_listening_sessions_admission_lies_in_its_own_arena() {
     let sim = Sim::new(0x5eed_ad02);
     let engine = sim.open_ip(listening());
     let admission = engine.link_admission();
-    let at = core::ptr::from_ref::<dyn LinkAdmission>(&*admission).cast::<u8>();
-    assert!(engine.arena_holds(at), "the admission lies in the arena");
+    assert!(
+        engine.arena_holds(admission.place()),
+        "the admission lies in the arena"
+    );
 }
