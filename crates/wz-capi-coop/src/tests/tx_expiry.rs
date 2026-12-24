@@ -850,7 +850,9 @@ fn a_blocking_put_waits_on_each_link_for_that_links_wait() {
 /// does: it ends once the second link's peer reads again, before the session's whole wait, the
 /// first link's own having ended its leg. CONTROL: the second's peer read again inside the get's
 /// wait. Turned red by a pass for the link whose wait is spent that writes the other's leg as
-/// one whose wait is (`Again::leaves`), or by one wait for every leg of the operation.
+/// one whose wait is (`Again::leaves`), by one wait for every leg of the operation, or by a build
+/// that asks a link for the get's room once and refuses the get where it had none (a form missing
+/// from `wz_request_passes` and `wz_request_after_take`).
 #[cfg(all(feature = "link-times", feature = "listen", feature = "query"))]
 #[test]
 fn a_get_waits_on_each_link_for_that_links_wait() {
@@ -884,7 +886,7 @@ fn a_get_waits_on_each_link_for_that_links_wait() {
         assert_eq!(
             sim.rooms_on_the_clock(),
             0,
-            "CONTROL: the second peer read again within the get's wait"
+            "CONTROL: the second peer read again within the get's wait, {took_us} us over {asked} gets"
         );
         assert!(
             (1_000_000..CLOSE_WAIT_US).contains(&took_us),

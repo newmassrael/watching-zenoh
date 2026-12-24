@@ -74,6 +74,8 @@ pub(crate) struct PushRepeats<Abi: EngineCallbacks> {
     /// The place of the Push the last record that repeated one repeated, which the next is compared
     /// with first ([`Self::find`]).
     found: u8,
+    /// Whether any is kept, so a read that keeps none asks nothing more of a record.
+    holds: bool,
     /// How many links had joined the face as these were kept (`DirectFace::joins`).
     #[cfg(wz_face_joins)]
     joins: usize,
@@ -133,6 +135,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             next: 0,
             noted: None,
             found: 0,
+            holds: false,
             #[cfg(wz_face_joins)]
             joins: 0,
         }
@@ -154,14 +157,25 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         self.joins
     }
 
+    /// Whether any Push is kept, which a record may repeat.
+    #[inline(always)]
+    pub(in crate::engine) fn holds(&self) -> bool {
+        self.holds
+    }
+
     /// Keep nothing: a record or event of the link that is no Push may change what those kept
     /// are read by.
+    // Asked of every record that is no Push: one of a link that keeps none writes one word.
+    #[inline]
     pub(in crate::engine) fn forget(&mut self) {
-        for kept in &mut self.kept {
-            kept.push.forget();
-            kept.row = None;
-        }
         self.noted = None;
+        if self.holds {
+            self.holds = false;
+            for kept in &mut self.kept {
+                kept.push.forget();
+                kept.row = None;
+            }
+        }
     }
 
     /// Note the Push `record`, handed as `sample` to the one row `call` was begun on, reached when
@@ -196,6 +210,7 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
             return;
         };
         if kept.push.keep(wire) {
+            self.holds = true;
             let next = at.wrapping_add(1);
             self.next = if usize::from(next) < KEPT { next } else { 0 };
         }
@@ -232,14 +247,9 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
 }
 
 /// The call the Pushes of a run are handed by, begun on one subscriber's row, while there is one:
-/// ended as another row's begins ([`Self::on`]), by [`Self::end`], and as this drops, with no lock
-/// of the session held.
-pub(in crate::engine) struct PushRun<
-    'a,
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
-> {
+/// ended as another row's begins ([`Self::on`]) and as this drops, with no lock of the session
+/// held.
+struct PushRun<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
     engine: &'a Session<L, C, Abi>,
     call: Option<SubscriberCall<Abi>>,
 }
@@ -248,7 +258,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     PushRun<'a, L, C, Abi>
 {
     /// No call begun.
-    pub(in crate::engine) fn none(engine: &'a Session<L, C, Abi>) -> Self {
+    fn none(engine: &'a Session<L, C, Abi>) -> Self {
         Self { engine, call: None }
     }
 
@@ -271,7 +281,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
 
     /// End the call, where one is begun.
     #[inline]
-    pub(in crate::engine) fn end(&mut self) {
+    fn end(&mut self) {
         if let Some(call) = self.call.take() {
             // SAFETY: the call was begun on its row (`Session::begin_repeat`) and is ended once,
             // with no lock held.
@@ -351,22 +361,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Hand the Pushes at the front of `rest`, the records of a frame not read yet, for as long as
-    /// each repeats one `repeats` keeps, to their subscribers through `run`, until the frame's
+    /// each repeats one `repeats` keeps, to their subscribers through one run, until the frame's
     /// records end or `stops` answers that none is handed so from the next on: how many bytes those
-    /// handed lie in.
+    /// handed lie in. The run's call ends here, so none is held as another record is read.
     pub(in crate::engine) fn hand_repeats(
         &self,
         repeats: &mut PushRepeats<Abi>,
-        run: &mut PushRun<'_, L, C, Abi>,
         rest: &[u8],
         (reliable, priority): (bool, Priority),
         stops: impl Fn() -> bool,
     ) -> usize {
+        let mut run = PushRun::none(self);
         let mut left = rest;
         // A stretch that ends at the frame's end leaves nothing to ask another of.
         while !left.is_empty()
             && self
-                .hand_stretch(repeats, run, &mut left, (reliable, priority), &stops)
+                .hand_stretch(repeats, &mut run, &mut left, (reliable, priority), &stops)
                 .is_some()
         {}
         rest.len().saturating_sub(left.len())

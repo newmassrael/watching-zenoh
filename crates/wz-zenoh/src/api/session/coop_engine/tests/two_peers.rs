@@ -38,6 +38,24 @@ pub(super) fn told<T>(received: &Receiver<T>) -> Vec<T> {
     received.try_iter().collect()
 }
 
+/// A watch of the transports of `session` from now on, and what it is told: the zid of each and
+/// whether it came or went. The watch stands while the first of the two does.
+pub(super) fn transports_told(session: &Node) -> (impl Sized, Receiver<String>) {
+    let (teller, events) = channel();
+    let teller = Mutex::new(teller);
+    let watch = session
+        .info()
+        .transport_events_listener()
+        .history(false)
+        .callback(move |event| {
+            let told = format!("{} {:?}", event.transport().zid(), event.kind());
+            let _ = teller.lock().unwrap().send(told);
+        })
+        .wait()
+        .expect("a watch of the transports is declared");
+    (watch, events)
+}
+
 /// Two sessions, one that listens and one that dials it, each see the other alone by the id it
 /// opened with, and once one closes the other sees none. Turned red by a peer list read off anything
 /// but the engine's faces, or a close its peer is not told of.
@@ -56,48 +74,100 @@ fn two_sessions_see_each_other_until_one_closes() {
     });
 }
 
-/// A put a client sends just before it closes reaches the subscriber of the peer it dialled: the
-/// peer hands on what it read ahead of the client's `Close`, as upstream's receive task does. The
-/// world is not turned between the put and the close, so the peer reads both together. CONTROL: the
-/// client matches the subscriber before it puts, so the put is sent. Turned red by a face that drops
-/// what it read but has not delivered once the `Close` behind it is read, or by a close that does
-/// not send what was put before it.
+/// The keep-alives of a session opened for a driver are its driver's: of two that state a lease of one
+/// second, the one nobody turns is let go of once a lease of the world's time passed since it was last
+/// heard, and the one turned is not two leases after that. The node they dialled is asked by its watch
+/// of its transports, which hears a peer that was lost and dialled again as one lost. CONTROL: the node
+/// holds both while both are turned. Turned red by a driver that leaves the keep-alives to a task the
+/// open did not start (the one turned is lost too), or by an open for a driver that starts such a task
+/// (the other is kept).
 #[test]
-fn a_put_a_client_sends_just_before_it_closes_reaches_its_peer() {
+fn a_driven_session_keeps_its_lease_by_its_driver_and_one_nobody_turns_loses_it() {
+    const LEASE_NS: u64 = 1_000_000_000;
     each_seed(|seed| {
         let world = World::seeded(seed);
         let at = World::locator(0);
-        let listener = world.opened(
+        let node = world.opened(
             &format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }} }}"#),
             "the listening peer opens",
         );
-        let client = world.opened(
-            &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{at}"] }} }}"#),
-            "the client opens",
-        );
-        let (hears, received) = heard();
-        let _subscriber = listener
-            .declare_subscriber("lab/coop/last")
-            .callback(hears)
-            .wait()
-            .expect("declares");
-        world.turns_to_rest();
-        let publisher = client
-            .declare_publisher("lab/coop/last")
-            .wait()
-            .expect("declares");
-        world.turns_to_rest();
-        let status = publisher.matching_status().wait();
-        assert!(
-            status.expect("a matching status").matching(),
-            "CONTROL: the client matches the peer's subscriber"
-        );
-        publisher.put("last").wait().expect("puts");
-        drop(publisher);
-        drop(client);
-        world.turns_to_rest();
-        assert_eq!(told(&received), ["lab/coop/last Put last"]);
+        let (_watch, events) = transports_told(&node);
+        let [turned, idle] = [(); 2].map(|()| {
+            world.opened(
+                &format!(
+                    r#"{{ mode: "peer", connect: {{ endpoints: ["{at}"] }},
+                          transport: {{ link: {{ tx: {{ lease: 1000 }} }} }} }}"#
+                ),
+                "a peer of a short lease opens",
+            )
+        });
+        let mut both = [&turned, &idle].map(|session| format!("{} Put", session.zid()));
+        both.sort();
+        let heard = std::cell::RefCell::new(Vec::new());
+        let told_of = |count: usize| {
+            heard.borrow_mut().extend(events.try_iter());
+            heard.borrow().len() >= count
+        };
+        world.turns_until("the node to hold both", || told_of(2));
+        let mut held = heard.take();
+        held.sort();
+        assert_eq!(held, both);
+        let _driver = idle.turned_no_more();
+        world.turns_until("the node to let go of the one nobody turns", || told_of(1));
+        let lost_at = world.now_ns();
+        world.turns_until("two leases more", || {
+            world.now_ns() - lost_at >= 2 * LEASE_NS
+        });
+        told_of(0);
+        assert_eq!(heard.take(), [format!("{} Delete", idle.zid())]);
     });
+}
+
+/// A put on a key the client declared, whose retraction and the client's close follow it at once, as
+/// zenoh-pico's `z_put` example sends them (`vendor/zenoh-pico/examples/unix/c11/z_put.c` @
+/// `z_undeclare_keyexpr(z_loan(s), z_move(ke));`), is heard under the key: the world is not turned
+/// from the declaration on, so the peer reads the four together and hands on what it read ahead of the
+/// client's `Close`, as upstream's receive task does. CONTROL: the same put naming the key as written,
+/// which the close alone follows. Turned red by a peer that reads the put's key after the
+/// declaration is gone, or lets the retraction or the close overtake the put.
+#[test]
+fn a_put_on_a_declared_key_is_heard_though_the_client_retracts_it_and_closes() {
+    for declared in [false, true] {
+        each_seed(|seed| {
+            let world = World::seeded(seed);
+            let at = World::locator(0);
+            let listener = world.opened(
+                &format!(r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }} }}"#),
+                "the listening peer opens",
+            );
+            let (hears, received) = heard();
+            let _subscriber = listener
+                .declare_subscriber("lab/coop/**")
+                .callback(hears)
+                .wait()
+                .expect("declares");
+            let client = world.opened(
+                &format!(r#"{{ mode: "client", connect: {{ endpoints: ["{at}"] }} }}"#),
+                "the client opens",
+            );
+            world.turns_to_rest();
+            if declared {
+                let key = client.declare_keyexpr("lab/coop/named").wait();
+                let key = key.expect("the key is declared");
+                client.put(&key, "last").wait().expect("puts");
+                client.undeclare(key).wait().expect("the key is retracted");
+            } else {
+                client.put("lab/coop/named", "last").wait().expect("puts");
+            }
+            drop(client);
+            world.turns_to_rest();
+            assert_eq!(
+                told(&received),
+                ["lab/coop/named Put last"],
+                "declared: {declared}"
+            );
+        });
+    }
 }
 
 /// A dialler whose dictionary covers two of three keys names those two by their ids where the

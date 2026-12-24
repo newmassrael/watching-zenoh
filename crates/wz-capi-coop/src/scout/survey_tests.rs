@@ -191,6 +191,29 @@ fn a_survey_for_a_sessions_life_rests_no_longer_than_its_look() {
     assert_eq!(script.now_us, 2 * u64::from(STOP_LOOK_MS) * 1_000);
 }
 
+/// A survey whose hand-off declines a Hello lends none after it, not even one its host handed in the
+/// same round of reads, and ends there and then, its window's time and its budget left unspent.
+/// Turned red by a record that goes on lending after the decline, or a window that waits on.
+#[test]
+fn a_survey_lends_nothing_after_its_hand_off_declines() {
+    let mut script = Script::new(true);
+    script.arriving = vec![(300_000, hello(1, 0x22)), (300_000, hello(1, 0x44))];
+    let mut lent = Vec::new();
+    survey_over(
+        &mut script,
+        ask(3 * SCOUT_INITIAL_PERIOD_MS),
+        &mut [0u8; 256],
+        |hello| {
+            lent.push(hello.zid.as_slice()[0]);
+            false
+        },
+    );
+    assert_eq!(script.handed, [300_000; 2], "CONTROL: both were read");
+    assert_eq!(lent, [0x22]);
+    assert_eq!(script.scouts, [0], "no Scout after the decline");
+    assert_eq!(script.now_us, 300_000, "the survey ended at the decline");
+}
+
 /// The survey reads each datagram at the instant of its host's clock it arrives, inside the window,
 /// and lends a Hello of a role it asks for while the window is still open; one of a role it does
 /// not ask for is not lent. Turned red by a window that reads its datagrams by another clock, or

@@ -41,9 +41,10 @@
 #      beside round descriptors, that `origin/main` and the open items do not hold already, and
 #      names the items that hold it: a round on another item's commit. A landing of the ledger
 #      alone says `--ledger-only`, and is refused where it changes anything else of `origin/main`.
-#      And it refuses an item that one of the hook's gates it can run here refuses (`TIP_GATES`;
-#      gate 0m makes the item's own merges again, some seconds for each whose generated files are
-#      derived, once in this clone),
+#      And it refuses an item that a gate of the pre-push hook refuses, asked of the merge the
+#      integrator would make, in a checkout of it: every gate of the hook but one that says there why
+#      it cannot be asked here (gate 0m makes the item's own merges again, some seconds for each whose
+#      generated files are derived, once in this clone),
 #      and one that changes what the generator of out/** reads where no run of the generator took
 #      it: the integrator derives out/**, so an item carries its sources alone;
 #   3. when append-round arguments follow `--`, writes them as a round descriptor
@@ -82,6 +83,10 @@
 # item out of the queue. A wait for the item it is charged to ends with it, once, in 5; `--status` shows
 # what is known of every item.
 #
+# The forms of main itself are compiled by the same call in the fleet's lowest band, also apart from it
+# (`scripts/lib/postsubmit_forms.py`). What it knows is printed here and in `--status`, and a main whose
+# forms got no answer is printed there as red.
+#
 # It never pushes `main`, and it passes nothing that turns a hook off.
 #
 # It runs no verification lane, and neither does the queue: admission is the
@@ -92,9 +97,8 @@
 # and the queue and judge a tree the queue has not merged yet
 # (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md, 7).
 # Step 2 is no lane: it reads git's objects for seconds, the merges the integrator will make and
-# the hook's gates that judge a commit, and builds and tests nothing. A gate or a merge that has
-# not ended in the seconds it is given (`GATE_SECS`, `MERGE_SECS`) is said and refuses nothing, but
-# one that ends by itself and is waited for (`TipGate.waited`; gate 0m is one). The round's check reads the store and the
+# the hook's gates on the first of them, and builds and tests nothing. It answers or nothing is submitted: a
+# gate that could not judge the item, or has not ended in `ENDS_SECS`, ends it in 2. The round's check reads the store and the
 # upstream checkout of the author's tree and is the one judgment made twice; the integrator's, on
 # the candidate, decides (docs/design/land-submit-side.md, 3). It builds nothing here: a gate binary
 # this machine has not kept is made by bx, and the check waits for it.
@@ -210,7 +214,10 @@ if [[ -z "$bx_bin" ]]; then
 fi
 if [[ $status -eq 1 ]]; then
     "$bx_bin" --land-queue
-    exec python3 -I -B scripts/lib/queue_forms.py --show
+    status_rc=0
+    python3 -I -B scripts/lib/queue_forms.py --show || status_rc=$?
+    python3 -I -B scripts/lib/postsubmit_forms.py --show || status_rc=$?
+    exit "$status_rc"
 fi
 if [[ -n "$wait_item" && ( ${#ledger_args[@]} -gt 0 || ${#after_args[@]} -gt 0 || -n "$commit_arg" || $ledger_only -eq 1 ) ]]; then
     echo "land: --wait waits for an item already submitted; it takes no --commit, --ledger-only, --land-after or round" >&2
@@ -514,11 +521,6 @@ for round in ${left[@]+"${left[@]}"}; do
     preflight_args+=(--left "$round")
 done
 [[ $ledger_only -eq 0 ]] || preflight_args+=(--ledger-only)
-# What this call wrote is its next commit's. Unnamed, it made the folder another than the commit named to
-# every gate that reads the whole of it, and none of them ran beside a round.
-for one in ${descriptor:+"$descriptor"} ${readings[@]+"${readings[@]}"}; do
-    preflight_args+=(--wrote "$one")
-done
 python3 -I -B scripts/lib/land_preflight.py --check --bx "$bx_bin" "${preflight_args[@]}" || preflight_rc=$?
 step_end preflight "$preflight_rc"
 [[ $preflight_rc -eq 0 ]] || steps_took
@@ -598,3 +600,7 @@ echo "LAND_ITEM=$id"
 echo "land: submitted as item $seq; \`bash scripts/land.sh --wait $id\` waits for its end and moves this branch onto main's tip"
 python3 -I -B scripts/lib/queue_forms.py --start \
     || echo "land: the compile of the queue's tip was not started (above); the item is submitted all the same" >&2
+python3 -I -B scripts/lib/postsubmit_forms.py --show \
+    || echo "land: what is known of main's forms could not be read (above); the item is submitted all the same" >&2
+python3 -I -B scripts/lib/postsubmit_forms.py --start \
+    || echo "land: the compile of main's forms was not started (above); the item is submitted all the same" >&2

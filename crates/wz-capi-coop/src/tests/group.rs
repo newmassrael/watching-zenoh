@@ -8532,6 +8532,8 @@ mod member_keyexprs {
 /// subject of `tests::link_sets`.
 #[cfg(all(feature = "link-sets", feature = "multicast-beside-unicast"))]
 mod link_slots {
+    #[cfg(all(wz_prepared_puts, feature = "prepared-group-puts"))]
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
 
     use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
@@ -8667,6 +8669,69 @@ mod link_slots {
             !sent.on(SECOND, b"first-group-only"),
             "the second group is the next slot"
         );
+        SessionDrive::close(&*engine);
+    }
+
+    /// The bare puts of a publisher limited to the first group slot are sent on the first group alone,
+    /// as many as follow the first of them, and none is sent as kept: a put is kept for the groups
+    /// only where it goes to every one of them. The CONTROL is a publisher on every link, whose bare
+    /// puts both groups are sent, the second as the first one's take kept it. Turned red by a put kept for the groups
+    /// (`Session::keep_group_put`) from a take that reached some of them.
+    #[cfg(feature = "prepared-group-puts")]
+    #[test]
+    fn the_bare_puts_of_a_publisher_on_the_first_group_slot_are_sent_on_that_group_alone() {
+        use super::super::DoorPut;
+        use wz_capi_port::FilteredPut;
+        let (engine, sent) = open_on_two_groups();
+        let publisher = || {
+            let filter = engine
+                .declare_write_filter(
+                    wz_capi_port::FilterPlane::Subscribers,
+                    "demo/slots/bare",
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id;
+            let params = PublishOptions::put()
+                .plain_put_params()
+                .expect("a plain put");
+            engine.keep_write_filter_plain(
+                filter,
+                Some((
+                    wz_session_core::publish_options::QosLevels::of_plain(&params),
+                    WireKey::literal().declared(),
+                )),
+            );
+            filter
+        };
+        #[cfg(wz_prepared_puts)]
+        let kept = || engine.takes.prepared.load(Ordering::SeqCst);
+        let on_first = publisher();
+        engine
+            .limit_write_filter_links(on_first, slots([FIRST]))
+            .expect("a session whose policy admits a set limits a publisher");
+        #[cfg(wz_prepared_puts)]
+        let before = kept();
+        for payload in [&b"bare-one"[..], b"bare-two", b"bare-three"] {
+            assert_eq!(engine.put_bare(on_first, payload), FilteredPut::Sent(Ok(0)));
+            assert!(sent.on(GROUP, payload), "the first group is sent each");
+            assert!(!sent.on(SECOND, payload), "the second group is sent none");
+        }
+        #[cfg(wz_prepared_puts)]
+        assert_eq!(kept(), before, "none is sent as kept");
+        let on_every = publisher();
+        for payload in [&b"bare-every-one"[..], b"bare-every-two"] {
+            assert_eq!(engine.put_bare(on_every, payload), FilteredPut::Sent(Ok(0)));
+            assert!(
+                sent.on(GROUP, payload) && sent.on(SECOND, payload),
+                "CONTROL: both groups are sent a put on every link"
+            );
+        }
+        #[cfg(wz_prepared_puts)]
+        assert_eq!(kept() - before, 1, "CONTROL: a put for every group is kept");
         SessionDrive::close(&*engine);
     }
 

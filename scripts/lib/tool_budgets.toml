@@ -1023,6 +1023,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."leg_tree.py"]
+mem_mb = 64
+where = "local"
+
+[tool."leg_tree.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."lock_form_gate.py"]
 mem_mb = 512
 where = "local"
@@ -1220,6 +1228,10 @@ where = "local"
 mem_mb = 512
 where = "local"
 
+[tool."oracle_store.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."out_source_hash_gate.py"]
 mem_mb = 512
 where = "local"
@@ -1382,6 +1394,14 @@ where = "local"
 
 [tool."postsubmit.py --selftest"]
 mem_mb = 128
+where = "local"
+
+[tool."postsubmit_forms.py"]
+mem_mb = 1024
+where = "local"
+
+[tool."postsubmit_forms.py --selftest"]
+mem_mb = 192
 where = "local"
 
 # Digests trees through lane_digest, which holds what an analysis of a tree holds.
@@ -2078,6 +2098,14 @@ where = "local"
 
 [tool."zenoh_stats_golden.py"]
 mem_mb = 512
+where = "local"
+
+[tool."zenohd_recipe.py"]
+mem_mb = 512
+where = "local"
+
+[tool."zenohd_recipe.py --selftest"]
+mem_mb = 128
 where = "local"
 
 [tool."zephyr_board_table_gate.py"]

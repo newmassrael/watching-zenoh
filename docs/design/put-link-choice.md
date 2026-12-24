@@ -303,6 +303,24 @@ the step's code:
 | a link's life | `abort_lent_batches`, `move_lent_batches_off`, `write_close_on_this_link` | `reset_for_reopen`, `vacate_link`, `del_link` | the session's owner | as above |
 | the stats | `batch_lend_counts`, `fragment_lend_counts`, `frame_lend_counts`, `batch_staged_messages` | coop's stats read (`engine.rs` @ `(actions.batch_lend_counts(), actions.frame_lend_counts())`) | any | a try of the place, or the counts kept outside the conduit |
 
+Each way `wz-capi-coop` and `wz-runtime-coop` reach a taker, by the handle it goes through, and the
+hold it is made under in every form whose places are locks (`wz_place_waits`):
+
+| way to the conduit | handle | hold |
+|---|---|---|
+| a put, a declaration, a reply, a get, a batch step, the turn of the lease and of the paced window, the router's sends and closes, `write_owed_now`, `close_turn`, the end of a link | the wire a lend of the face's parts gives (`SiteWire`, `lend_actions`) | the face's send place: there is no wire without the lend |
+| the read's KeepAlive, a Close and the link intents it carries, a step of the handshake, `offer_kept_under` | the session's own, in the step (`step_session`, `judge_keepalive`, `SessionLinkActions::send_keep_alive`) | the face's send place, taken by the sink around the step (`EventSink::sends`) |
+| the replies a read held of a query's | the wire | the face's send place (`Session::answer`) |
+| the answer to a linked peer's Interest | the records' own (`RecordActions::sink`) | the face's send place, tried: the sink is lent for a `LinkWriter` alone, which the try gives |
+| `del_link` of a joined link and of a face's own | the records' own | the face's send place, taken by the look (`DirectPlacing`, `joined_to`), asserted |
+| a group's sends, its keep-alive and its JOIN | the group's own actions | the row's own send place |
+| the Close of a link refused at its join (`send_link_close`) | the records' own | no conduit: the message is unframed, on a link no send has reached |
+| `batch_start`, `pace_link_window`, the counters read off `KernelCount` | the records' own, the record's | no conduit: atomics |
+
+The ways through the records' own handle are the ones a lend does not guard. The answer to an
+Interest was the one of them that writes and took the session's lock alone where the faces share a
+send lock.
+
 A form whose conduit lock is the session's one lock (no `reader-never-waits`) has no second lock to
 delete; LC-5a is its step.
 

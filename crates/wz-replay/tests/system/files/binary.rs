@@ -12,6 +12,8 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use wz_host_test_support::refusing_port;
+
 /// A scratch directory that removes itself.
 struct Scratch(PathBuf);
 
@@ -360,9 +362,9 @@ fn the_side_selector_takes_one_half_of_the_conversation_and_says_what_it_left() 
 /// more than once. Written as a difference, the `--no-default-features` lane
 /// checks the refusal and the default lane checks the dial, from one name.
 ///
-/// ## Why port 1
+/// ## Why a port held refusing
 ///
-/// Nothing listens there, so the DIAL fails fast and deterministically. The
+/// Nothing can listen there while the test runs, so the DIAL is refused. The
 /// claim is not about a successful session -- `tests/live.rs` makes that one
 /// against a real peer -- it is that the flag reaches a dial at all rather than
 /// being parsed and dropped, which is the defect R311y669 shipped and R311y670
@@ -370,11 +372,12 @@ fn the_side_selector_takes_one_half_of_the_conversation_and_says_what_it_left() 
 #[test]
 fn the_connect_flag_dials_where_live_is_on_and_is_refused_where_it_is_off() {
     let scratch = Scratch::new("connect");
+    let dead = refusing_port();
     let capture = scratch.write("reply.pcapng", &fixture::reply_capture());
     let out = Command::new(env!("CARGO_BIN_EXE_wz-replay"))
         .arg(&capture)
         .arg("--connect")
-        .arg("tcp/127.0.0.1:1")
+        .arg(format!("tcp/{}", dead.addr()))
         .output()
         .expect("runs");
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

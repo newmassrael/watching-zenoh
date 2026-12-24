@@ -5317,10 +5317,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read back by the holder that sends it) with `opts` to the session's faces it was not
     /// dropped on (`dropped_on`): it is kept in a place the session took at open and sent by
     /// whoever next holds the session for a publish or a read, ahead of what that holder sends, and
-    /// here at once when the session is free by now. Past the publishes of its priority the session
-    /// keeps at most, or with no place for it, it is dropped on the other faces too, as a message
-    /// that finds its queue full is, and counted as the one drop it already is. Whether it was
-    /// kept.
+    /// here at once when the session is free by now. Where it is not, the read is due at once
+    /// (`Self::session_due_us`) and the session's wake ends the wait it is in. Past the publishes of
+    /// its priority the session keeps at most, or with no place for it, it is dropped on the other
+    /// faces too, as a message that finds its queue full is, and counted as the one drop it already
+    /// is. Whether it was kept.
     // Out of line: the copy of a dropped publish is taken only when a holder drops it.
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     #[inline(never)]
@@ -5344,6 +5345,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(mut core) = self.try_lock() {
             if !self.closed.load(Ordering::Acquire) {
                 self.send_handed(&mut core.0);
+            }
+        } else if kept {
+            // The holder looked at the queue as it took the session, and may be the last to take it
+            // for a publish: the read in its wait is told, whose wait is bounded by its links'
+            // dues alone.
+            if let Some(waker) = &self.reader_wake {
+                waker.wake_by_ref();
             }
         }
         kept

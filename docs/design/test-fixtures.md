@@ -32,7 +32,8 @@ consequences:
 
   It reuses the existing stores rather than stating their keys a second time. The zenohd routers
   are declared with `store = "oracle"`: `scripts/lib/oracle_store.py` keys them (pinned version,
-  digest of `build-zenohd.sh`), builds them under its lock, and copies them into the tree.
+  toolchain and the steps of `zenohd_recipe.json` that make each), builds them under its lock, and
+  copies them into the tree.
 - **B. Content-addressed store.** A fixture kept by this program lives at
   `<oracle store>/fixtures/<name>/<key>/`. The key is the sha256 of a manifest of its inputs, so
   every worktree and every bx slot of a machine shares it (`bx.toml` `[view] shared`).
@@ -64,7 +65,7 @@ consequences:
 | Fixture | Kept by | Recipe and inputs | Products | Read by |
 |---|---|---|---|---|
 | `zenoh-pico` | fixture store | `build-zenoh-pico-cli.sh`, `install-mbedtls.sh`, `vendored-oracle.sh`, `artifact-root.sh`; `vendor/zenoh-pico` state; cc, cmake, tar; CC, CFLAGS, LDFLAGS | `target/zenoh-pico-cli{,-mcdecl,-reth,-nofrag}`, `target/zenoh-pico-build{,-st,-default,-local,-mcdecl,-reth,-nofrag,-integration}`, `target/mbedtls` | the pico resolvers of wz-integration-tests, `zenoh_pico_build_root` and `mbedtls_prefix` (wz-codegen-build); lanes C1bp, C1cc, C1cd, C1co, Epico, Ewire, Ero, E, E2, E5, E6*, E7*, E8*, E9 to E15, M, Z, the link-QoS lane |
-| `zenohd` | oracle store | `build-zenohd.sh` with `oracle_store.py`, `oracle_pin_gate.py`, `ensure_zenohd_at_pin.py`, `upstream_release_distance.py`, `upstream_releases.json` | `target/zenohd/zenohd`, plus the plugins and examples a source build installs beside it | `zenohd_binary`, the example and plugin resolvers, the capi-c example resolvers; lanes Ewirez, M, Z, E5z, C1cd, Qa, Qza, Qzp; `mcu-speed.sh` |
+| `zenohd` | oracle store | `build-zenohd.sh` with `oracle_store.py`, `zenohd_recipe.json`, `zenohd_recipe.py`, `oracle_pin_gate.py`, `ensure_zenohd_at_pin.py`, `upstream_release_distance.py`, `upstream_releases.json` | `target/zenohd/zenohd`, plus the plugins and examples a source build installs beside it | `zenohd_binary`, the example and plugin resolvers, the capi-c example resolvers; lanes Ewirez, M, Z, E5z, C1cd, Qa, Qza, Qzp; `mcu-speed.sh` |
 | `zenohd-unixpipe`, `-vsock`, `-shm`, `-stats` | oracle store | the same, with `ZENOHD_<VARIANT>=1` | `target/zenohd-<variant>/zenohd` | their resolvers; Layer Z legs. vsock declines only on a host without `vsock_loopback` |
 | `sce-codegen` | oracle store (`sce_codegen_store_entry`) | `build-sce.sh`, `sce-codegen-oracle.sh`, `artifact-root.sh` | located by `sce_codegen_binary` (the store entry, else the checkout's build) | `link_emitter_b6.rs`; codegen build scripts (`sce_codegen_ensure`) |
 | RocksDB engine | `rocksdb_engine.py` store | `build-rocksdb-engine.sh` | the store entry | the non-default test legs; already per machine |
@@ -237,7 +238,6 @@ scouting socket to the wildcard, or leaving the option on, turns its arm red.
 | cooperative-groups-on-the-host-s-sockets(-one-thread, -pipeline) | `host_group::` unit tests of the library and of its test module (wz-capi-coop) | multicast-loopback |
 | group-links-on-one-port-read-their-own-groups, a-member-s-datagram-reaches-another-from-its-own-port | `multicast::tests::` and `group::tests::` unit tests (wz-runtime-posix) | multicast-loopback |
 | a-pico-c-abi-session-joins-the-group-its-connect-names | connect_group_roundtrip (wz-capi-pico) | multicast-loopback |
-| sessions-scout-role | sessions_driver_scout_binary (wz-ap-demo) | multicast-loopback |
 | quic_e2e (Layer C1bd) | a_listen_iface_bind_decides_whether_a_loopback_quic_dial_connects (wz-runtime-tokio) | device-beside-loopback |
 | Layer Z: pico-zscout-source-on-wz-capi-matches-the-real-pico-against-a-zenohd, pico-zscout-source-on-wz-capi-reports-every-zenohd-on-the-group | the two zscout legs of pico_c_examples_on_wz_capi_dropin; the no-default-route witness re-runs them in its own stack of the same network | multicast-loopback |
 | Layer Z: pico-upstream-api-tests-on-wz, pico-local-delivery-upstream-tests-on-wz | the routed upstream pico programs, which open a default-config client that scouts (all but connectivity, which dials the locator it is handed), and the source-info and admin-space programs under the control (`WZ_PICO_API_ORACLE`) | multicast-loopback |

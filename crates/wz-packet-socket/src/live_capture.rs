@@ -46,8 +46,8 @@
 //! The first version of this module answered the throughput question in prose
 //! — "a diagnosis tool, not a line-rate appliance" — and that sentence was
 //! hiding a 31x defect rather than describing a trade. Flooding the loopback
-//! with 20 000 packets from one process
-//! (`a_flooded_tap_reports_its_own_drops_and_its_rate`):
+//! with 20 000 packets from one process, which `benches/live_tap_rate.rs`
+//! reads:
 //!
 //! | receive buffer | packets read of 20 000 | rate |
 //! |---|---|---|
@@ -434,13 +434,6 @@ fn timestamp_millis(msg: &libc::msghdr) -> Option<u64> {
     }
 }
 
-/// ⚠ R311y594a — the two `#[ignore]`d tests below want `--test-threads=1`.
-///
-/// They share the LOOPBACK INTERFACE, which is a resource neither of them
-/// owns: the flood test's 20 000 packets land on the other test's tap and push
-/// its probe packet past that test's search budget. Run in parallel they failed
-/// **3 of 8** times; serialized, **0 of 8**. Layer C1bs serializes them for
-/// this reason, and a bare `--ignored` run by hand will reproduce the flake.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,135 +536,39 @@ mod tests {
         );
     }
 
-    /// THE REAL SOCKET PATH, which no test above reaches: `recvmsg`, the CMSG
-    /// walk, and a timestamp that came from the KERNEL.
-    ///
-    /// `#[ignore]`d because it needs `CAP_NET_RAW`. Everything else in this
-    /// module is driven by a canned source, so without this the `recvmsg` and
-    /// `SCM_TIMESTAMP` code would be a path that exists and never runs — the
-    /// shape this repo has been burned by before. Run it with:
-    ///
-    /// ```text
-    /// cargo test -p wz-packet-socket --features tap --lib --no-run
-    /// sudo <the built binary> live_capture::tests::a_real_tap --ignored --exact
-    /// ```
-    ///
-    /// The assertion is on the timestamp's ORIGIN, not merely its presence: a
-    /// zero or a small number would pass an `is_some` check and prove nothing,
-    /// so it is compared against the wall clock the kernel shares.
+    /// The kernel's instant is read out of its `SCM_TIMESTAMP` message, past a message of another
+    /// kind before it, in milliseconds; a header that holds no such message gives none. Red when the
+    /// walk stops at the first message, or the seconds and the microseconds are put together at
+    /// another scale.
     #[test]
-    #[ignore = "needs CAP_NET_RAW"]
-    fn a_real_tap_reads_a_packet_with_a_kernel_timestamp() {
-        use std::net::UdpSocket;
-        use std::time::{SystemTime, UNIX_EPOCH};
+    fn the_kernels_instant_is_read_from_its_message_in_milliseconds() {
+        const FD: libc::c_uint = core::mem::size_of::<libc::c_int>() as libc::c_uint;
+        const INSTANT: libc::c_uint = core::mem::size_of::<libc::timeval>() as libc::c_uint;
+        let mut control = [0u64; 16];
+        // SAFETY: an all-zero `msghdr` is a valid value of it: no name, no buffer, no control.
+        let mut msg: libc::msghdr = unsafe { core::mem::zeroed() };
+        msg.msg_control = control.as_mut_ptr().cast();
+        // SAFETY: `control` is aligned for a header and has room for both messages.
+        unsafe {
+            msg.msg_controllen = libc::CMSG_SPACE(FD) as _;
+            let other = libc::CMSG_FIRSTHDR(&msg);
+            (*other).cmsg_level = libc::SOL_SOCKET;
+            (*other).cmsg_type = libc::SCM_RIGHTS;
+            (*other).cmsg_len = libc::CMSG_LEN(FD) as _;
+            assert_eq!(timestamp_millis(&msg), None, "a message of another kind");
 
-        let mut tap = LiveTap::open_with_timeout("lo", Duration::from_millis(500))
-            .expect("CAP_NET_RAW and a loopback interface");
-
-        // Traffic of our own making, so the test does not wait on whatever the
-        // host happens to be doing.
-        let tx = UdpSocket::bind("127.0.0.1:0").expect("bind");
-        tx.send_to(b"wz-live-capture-probe", "127.0.0.1:9")
-            .expect("send");
-
-        let before = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_millis() as u64;
-
-        let mut seen = None;
-        for _ in 0..20 {
-            match tap.next_packet().expect("recvmsg") {
-                Some(p) => {
-                    if p.bytes.windows(21).any(|w| w == b"wz-live-capture-probe") {
-                        seen = Some(p.ts_millis);
-                        break;
-                    }
-                }
-                None => break,
-            }
+            msg.msg_controllen = (libc::CMSG_SPACE(FD) + libc::CMSG_SPACE(INSTANT)) as _;
+            let stamp = libc::CMSG_NXTHDR(&msg, other);
+            assert!(!stamp.is_null(), "room for the second message");
+            (*stamp).cmsg_level = libc::SOL_SOCKET;
+            (*stamp).cmsg_type = libc::SCM_TIMESTAMP;
+            (*stamp).cmsg_len = libc::CMSG_LEN(INSTANT) as _;
+            let instant = libc::timeval {
+                tv_sec: 1_700_000_000,
+                tv_usec: 123_456,
+            };
+            core::ptr::write_unaligned(libc::CMSG_DATA(stamp).cast(), instant);
         }
-        let ts = seen.expect("the probe packet must come back on the loopback tap");
-
-        // Within a minute of the wall clock in BOTH directions: a fabricated
-        // zero fails the lower bound and a mis-scaled value (seconds read as
-        // milliseconds, or the reverse) fails one of the two.
-        assert!(
-            ts + 60_000 > before && ts < before + 60_000,
-            "kernel timestamp {ts} is not near the wall clock {before}"
-        );
-    }
-
-    /// R311y594a — MEASURE the tap instead of asserting its speed in prose.
-    ///
-    /// The first version of this module said it was "a development and
-    /// diagnosis tool, not a line-rate capture appliance" and gave no number,
-    /// which is an estimate from the shape rather than a measurement. This
-    /// floods the loopback and prints packets/second AND the kernel's own drop
-    /// count, so the claim is a figure someone can disagree with.
-    ///
-    /// The assertion is deliberately NOT "nothing was dropped" — that would be
-    /// flaky and would also be the wrong property. What must hold is that when
-    /// the kernel drops, the tap SAYS SO: a silent drop is the defect, a
-    /// reported one is a fact about the host.
-    #[test]
-    #[ignore = "needs CAP_NET_RAW"]
-    fn a_flooded_tap_reports_its_own_drops_and_its_rate() {
-        use std::net::UdpSocket;
-        use std::time::Instant;
-
-        const SENT: usize = 20_000;
-
-        let mut tap = LiveTap::open_with_timeout("lo", Duration::from_millis(200))
-            .expect("CAP_NET_RAW and a loopback interface");
-        let _ = tap.take_stats().expect("clear the counters");
-
-        let tx = UdpSocket::bind("127.0.0.1:0").expect("bind");
-        let started = Instant::now();
-        for _ in 0..SENT {
-            let _ = tx.send_to(b"wz-live-capture-flood", "127.0.0.1:9");
-        }
-
-        let mut d = Dissection::new();
-        let read = pump(&mut tap, &mut d, SENT).expect("pump");
-        let elapsed = started.elapsed();
-        let stats = tap.take_stats().expect("stats");
-        let granted = tap.recv_buffer_bytes().expect("rcvbuf");
-
-        let pps = read as f64 / elapsed.as_secs_f64();
-        println!(
-            "live tap: sent {SENT}, read {read}, kernel received {} dropped {} \
-             in {:?} => {pps:.0} pkt/s (rcvbuf granted {granted} of {} asked)",
-            stats.received,
-            stats.dropped,
-            elapsed,
-            LiveTap::DEFAULT_RECV_BUFFER
-        );
-
-        assert!(read > 0, "the flood must reach the tap at all");
-        assert_eq!(
-            stats.lossy(),
-            stats.dropped > 0,
-            "the drop predicate must follow the counter"
-        );
-    }
-
-    /// Opening a tap without `CAP_NET_RAW` must fail as a PERMISSION problem.
-    ///
-    /// Runs everywhere: unprivileged it asserts the errno, privileged it
-    /// asserts the open succeeds on loopback. Either way the call is exercised,
-    /// which is what keeps this from being a module nothing ever constructs.
-    #[test]
-    fn opening_a_tap_either_works_or_says_it_needs_privilege() {
-        match LiveTap::open("lo") {
-            Ok(_) => {}
-            Err(e) => assert!(
-                matches!(
-                    e.kind(),
-                    io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound
-                ),
-                "expected a privilege or interface error, got {e:?}"
-            ),
-        }
+        assert_eq!(timestamp_millis(&msg), Some(1_700_000_000_123));
     }
 }

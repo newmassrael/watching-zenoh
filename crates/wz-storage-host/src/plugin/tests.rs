@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-use std::time::{Duration, Instant};
-
-use zenoh::{Config, Wait};
+use wz_host_test_support::seeds::each_seed;
+use zenoh::test_support::{Node, World};
+use zenoh::Wait;
 
 use super::*;
-use crate::tests::{answers, answers_once};
-use wz_host_test_support::free_port;
+use crate::tests::{answers, world};
 
 /// The volumes a test's documents declare: the memory backend, and no other.
 fn memory_volumes(volume: &VolumeDecl) -> Result<Box<dyn Volume>, String> {
@@ -19,37 +18,31 @@ fn memory_volumes(volume: &VolumeDecl) -> Result<Box<dyn Volume>, String> {
     }
 }
 
-/// A peer listening on `port` whose admin space is on and grants the write, opened with `plugin`
-/// as its storage manager's document when it names one.
-fn admin_peer(port: u16, plugin: Option<&str>) -> Session {
-    let mut config = Config::default();
-    let mut entries = vec![
-        ("mode", "\"peer\"".to_owned()),
-        ("listen/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
-        ("scouting/multicast/enabled", "false".to_owned()),
-        ("adminspace/enabled", "true".to_owned()),
-        ("adminspace/permissions/write", "true".to_owned()),
-    ];
-    if let Some(plugin) = plugin {
-        entries.push(("plugins/storage_manager", plugin.to_owned()));
-    }
-    for (key, value) in entries {
-        config.insert_json5(key, &value).expect("a peer's key");
-    }
-    zenoh::open(config).wait().expect("the peer opens")
+/// A peer of `world` that listens on its first locator, whose admin space is on and grants the
+/// write, opened with `plugin` as its storage manager's document when it names one.
+fn admin_peer(world: &Arc<World>, plugin: Option<&str>) -> Node {
+    let at = World::locator(0);
+    let plugins = plugin
+        .map(|document| format!("plugins: {{ storage_manager: {document} }},"))
+        .unwrap_or_default();
+    world.opened(
+        &format!(
+            r#"{{ mode: "peer", listen: {{ endpoints: ["{at}"] }}, {plugins}
+                  adminspace: {{ enabled: true, permissions: {{ write: true }} }} }}"#
+        ),
+        "the node opens",
+    )
 }
 
-/// A peer that dials `port` and listens on nothing.
-fn dialler(port: u16) -> Session {
-    let mut config = Config::default();
-    for (key, value) in [
-        ("mode", "\"peer\"".to_owned()),
-        ("connect/endpoints", format!("[\"tcp/127.0.0.1:{port}\"]")),
-        ("scouting/multicast/enabled", "false".to_owned()),
-    ] {
-        config.insert_json5(key, &value).expect("a peer's key");
-    }
-    zenoh::open(config).wait().expect("the peer opens")
+/// A peer of `world` that dialled [`admin_peer`] and met it.
+fn dialler(world: &Arc<World>) -> Node {
+    let at = World::locator(0);
+    let peer = world.opened(
+        &format!(r#"{{ mode: "peer", connect: {{ endpoints: ["{at}"] }} }}"#),
+        "the dialling peer opens",
+    );
+    world.turns_to_rest();
+    peer
 }
 
 /// The manager started on `session` with no volume of its own; what failed of its document.
@@ -68,8 +61,8 @@ fn member(session: &Session, path: &str) -> Option<serde_json::Value> {
 }
 
 /// What `session`'s get of `selector` is answered, as keys and payloads.
-fn stored(session: &Session, selector: &str) -> Vec<(String, Vec<u8>)> {
-    answers(session, selector)
+fn stored(world: &World, session: &Session, selector: &str) -> Vec<(String, Vec<u8>)> {
+    answers(world, session, selector)
         .into_iter()
         .map(|answer| (answer.key, answer.payload))
         .collect()
@@ -78,7 +71,8 @@ fn stored(session: &Session, selector: &str) -> Vec<(String, Vec<u8>)> {
 /// Turned red by a check that does not apply the difference of the document (`config_checker`).
 #[test]
 fn a_storage_the_document_declares_is_hosted_and_let_go_of_with_it() {
-    let session = admin_peer(free_port(), None);
+    let world = world();
+    let session = admin_peer(&world, None);
     assert_eq!(start(&session), Vec::new());
     session
         .config()
@@ -88,7 +82,8 @@ fn a_storage_the_document_declares_is_hosted_and_let_go_of_with_it() {
         )
         .expect("the manager hosts the storage");
     session.put("demo/a", "one").wait().expect("puts");
-    let got = answers_once(&session, "demo/**", |got| !got.is_empty());
+    let got = answers(&world, &session, "demo/**");
+    assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].key, "demo/a");
     assert_eq!(got[0].payload, b"one");
 
@@ -96,7 +91,7 @@ fn a_storage_the_document_declares_is_hosted_and_let_go_of_with_it() {
         .config()
         .insert_json5("plugins/storage_manager/storages", "{}")
         .expect("the manager lets the storage go");
-    assert_eq!(stored(&session, "demo/**"), Vec::new());
+    assert_eq!(stored(&world, &session, "demo/**"), Vec::new());
 }
 
 /// The document the node opened with is hosted when the manager starts, and a storage it cannot
@@ -104,8 +99,9 @@ fn a_storage_the_document_declares_is_hosted_and_let_go_of_with_it() {
 /// that stops at the first failure.
 #[test]
 fn the_document_a_node_opens_with_is_hosted_when_the_manager_starts() {
+    let world = world();
     let session = admin_peer(
-        free_port(),
+        &world,
         Some(
             r#"{ volumes: { v: { backend: "memory" } },
                  storages: { bad: { key_expr: "other/**", volume: "absent" },
@@ -120,7 +116,8 @@ fn the_document_a_node_opens_with_is_hosted_when_the_manager_starts() {
         }]
     );
     session.put("demo/a", "one").wait().expect("puts");
-    let got = answers_once(&session, "demo/**", |got| !got.is_empty());
+    let got = answers(&world, &session, "demo/**");
+    assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].payload, b"one");
 }
 
@@ -128,7 +125,8 @@ fn the_document_a_node_opens_with_is_hosted_when_the_manager_starts() {
 /// Turned red by a step whose failure the check does not return.
 #[test]
 fn a_write_with_a_step_the_manager_cannot_apply_does_not_land() {
-    let session = admin_peer(free_port(), None);
+    let world = world();
+    let session = admin_peer(&world, None);
     start(&session);
     let config = session.config();
     assert!(config
@@ -153,42 +151,36 @@ fn a_write_with_a_step_the_manager_cannot_apply_does_not_land() {
 /// one that waits for the thread it runs on.
 #[test]
 fn a_storage_intent_a_peer_writes_is_hosted_and_answers_it() {
-    let port = free_port();
-    let node = admin_peer(port, None);
-    start(&node);
-    let peer = dialler(port);
-    let intent = |key: &str, payload: &str| {
-        peer.put(
-            format!("@/{}/peer/config/{key}", node.zid()),
-            payload.to_owned(),
-        )
-        .wait()
-        .expect("puts");
-    };
+    each_seed(|seed| {
+        let world = World::seeded(seed);
+        let node = admin_peer(&world, None);
+        start(&node);
+        let peer = dialler(&world);
+        let intent = |key: &str, payload: &str| {
+            peer.put(
+                format!("@/{}/peer/config/{key}", node.zid()),
+                payload.to_owned(),
+            )
+            .wait()
+            .expect("puts");
+            world.turns_to_rest();
+        };
 
-    // The first writes may go before the peers have met.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while member(&node, "storages/s1").is_none() {
-        assert!(Instant::now() < deadline, "storage-add was never applied");
         intent("storage-add", "s1:demo/**");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(
-        member(&node, "storages/s1"),
-        Some(serde_json::json!({ "key_expr": "demo/**", "volume": "memory" }))
-    );
-    peer.put("demo/a", "one").wait().expect("puts");
-    let got = answers_once(&peer, "demo/**", |got| !got.is_empty());
-    assert_eq!(got[0].key, "demo/a");
-    assert_eq!(got[0].payload, b"one");
+        assert_eq!(
+            member(&node, "storages/s1"),
+            Some(serde_json::json!({ "key_expr": "demo/**", "volume": "memory" }))
+        );
+        peer.put("demo/a", "one").wait().expect("puts");
+        assert_eq!(
+            stored(&world, &peer, "demo/**"),
+            [("demo/a".to_owned(), b"one".to_vec())]
+        );
 
-    intent("storage-del", "s1");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while member(&node, "storages/s1").is_some() {
-        assert!(Instant::now() < deadline, "storage-del was never applied");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(stored(&node, "demo/**"), Vec::new());
+        intent("storage-del", "s1");
+        assert_eq!(member(&node, "storages/s1"), None);
+        assert_eq!(stored(&world, &node, "demo/**"), Vec::new());
+    });
 }
 
 /// A storage a peer adds without naming a volume is placed where the node places such storages:
@@ -202,8 +194,8 @@ fn a_storage_added_without_a_volume_is_placed_on_the_node_s_filesystem_volume() 
 
     let root = tempfile::tempdir().expect("a directory");
     let root_text = serde_json::to_string(&root.path().to_string_lossy()).expect("a path as JSON");
-    let port = free_port();
-    let node = admin_peer(port, None);
+    let world = world();
+    let node = admin_peer(&world, None);
     let failed = StorageManagerPlugin::start(&node, HostedStorageManager::new, |volume| {
         crate::volumes::volume_build::build_declared_volume(volume).map_err(|e| e.to_string())
     })
@@ -216,26 +208,22 @@ fn a_storage_added_without_a_volume_is_placed_on_the_node_s_filesystem_volume() 
         )
         .expect("the manager hosts the filesystem volume");
     node.place_unnamed_storages(UnnamedStorageVolume::Filesystem("fs".to_owned()));
-    let peer = dialler(port);
+    let peer = dialler(&world);
 
-    // The first writes may go before the peers have met.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while member(&node, "storages/s1").is_none() {
-        assert!(Instant::now() < deadline, "storage-add was never applied");
-        peer.put(
-            format!("@/{}/peer/config/storage-add", node.zid()),
-            "s1:demo/**",
-        )
-        .wait()
-        .expect("puts");
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    peer.put(
+        format!("@/{}/peer/config/storage-add", node.zid()),
+        "s1:demo/**",
+    )
+    .wait()
+    .expect("puts");
+    world.turns_to_rest();
     assert_eq!(
         member(&node, "storages/s1"),
         Some(serde_json::json!({ "key_expr": "demo/**", "volume": { "id": "fs", "dir": "s1" } }))
     );
     peer.put("demo/a", "one").wait().expect("puts");
-    let got = answers_once(&peer, "demo/**", |got| !got.is_empty());
+    let got = answers(&world, &peer, "demo/**");
+    assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].payload, b"one");
     assert!(root.path().join("s1").is_dir(), "the storage's directory");
 }
@@ -244,21 +232,22 @@ fn a_storage_added_without_a_volume_is_placed_on_the_node_s_filesystem_volume() 
 /// leaves the manager's thread, and its storages, running.
 #[test]
 fn a_stopped_manager_lets_go_of_its_storages() {
+    let world = world();
     let session = admin_peer(
-        free_port(),
+        &world,
         Some(r#"{ storages: { s: { key_expr: "demo/**", volume: "memory" } } }"#),
     );
     assert_eq!(start(&session), Vec::new());
     session.put("demo/a", "one").wait().expect("puts");
-    answers_once(&session, "demo/**", |got| !got.is_empty());
+    assert_eq!(answers(&world, &session, "demo/**").len(), 1);
     assert!(session.stop_plugin(STORAGE_MANAGER_PLUGIN));
-    assert_eq!(stored(&session, "demo/**"), Vec::new());
+    assert_eq!(stored(&world, &session, "demo/**"), Vec::new());
 }
 
 /// What the node's admin space answers of `selector`: each key, and its payload read as JSON, or
 /// as a JSON string when it is text that is no JSON (a path's leaf is `text/plain`).
-fn admin(session: &Session, selector: &str) -> Vec<(String, serde_json::Value)> {
-    answers(session, selector)
+fn admin(world: &World, session: &Session, selector: &str) -> Vec<(String, serde_json::Value)> {
+    answers(world, session, selector)
         .into_iter()
         .map(|answer| {
             let text = String::from_utf8(answer.payload).expect("a text");
@@ -276,7 +265,8 @@ fn admin(session: &Session, selector: &str) -> Vec<(String, serde_json::Value)> 
 #[test]
 fn the_admin_space_reports_the_managers_volumes_and_storages() {
     let document = r#"{ storages: { s1: { key_expr: "demo/**", volume: "memory" } } }"#;
-    let session = admin_peer(free_port(), Some(document));
+    let world = world();
+    let session = admin_peer(&world, Some(document));
     assert_eq!(start(&session), Vec::new());
     let part = format!(
         "@/{}/peer/status/plugins/{STORAGE_MANAGER_PLUGIN}",
@@ -292,7 +282,7 @@ fn the_admin_space_reports_the_managers_volumes_and_storages() {
     let path = serde_json::Value::from("__static_lib__");
     let version = serde_json::Value::from(env!("CARGO_PKG_VERSION"));
     assert_eq!(
-        admin(&session, &format!("{part}/**")),
+        admin(&world, &session, &format!("{part}/**")),
         [
             (format!("{part}/__path__"), path.clone()),
             (format!("{part}/storages/s1"), json(&storage)),
@@ -302,6 +292,7 @@ fn the_admin_space_reports_the_managers_volumes_and_storages() {
         ]
     );
     let [(_, record)]: [(String, serde_json::Value); 1] = admin(
+        &world,
         &session,
         &format!("@/{}/peer/plugins/{STORAGE_MANAGER_PLUGIN}", session.zid()),
     )
@@ -318,9 +309,12 @@ fn the_admin_space_reports_the_managers_volumes_and_storages() {
         .config()
         .insert_json5("plugins/storage_manager/storages", "{}")
         .expect("the manager lets the storage go");
-    assert_eq!(admin(&session, &format!("{part}/storages/*")), Vec::new());
     assert_eq!(
-        admin(&session, &format!("{part}/volumes/*")),
+        admin(&world, &session, &format!("{part}/storages/*")),
+        Vec::new()
+    );
+    assert_eq!(
+        admin(&world, &session, &format!("{part}/volumes/*")),
         [(format!("{part}/volumes/memory"), volume)]
     );
 }

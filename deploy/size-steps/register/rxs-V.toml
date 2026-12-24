@@ -8,4 +8,4 @@ owner = "rx-session-1223"
 # Judged on a message in a batch: below 1,534 instructions for each part it may say, and each batch of
 # sixteen at or below the target's (note 2.23). Estimated at 490 to 720 a message.
 deletes = ["PushView::decode_with and the Put's and the Del's views in the walk's read of a Push", "PublicationBody::lent for a Push", "the reading of a kept Push's parts apart from the read", "the delivery of one message for a repeat that says a time or an encoding"]
-after = ["rxs-F1s"]
+after = ["rxs-N"]

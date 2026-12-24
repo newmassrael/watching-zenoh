@@ -246,6 +246,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # A node clock that holds a clock, so the publisher's tests can take one under the `trusted-only`
 # policy and see what a sample does before and after the clock is trusted.
 wz-node-time = { path = "../wz-node-time", features = ["time-hlc"] }
+# The model checker (`model`): a group's lock and condition variable are its in a test, which runs a
+# wait for a member beside the join it waits for under every schedule of the two.
+wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 
 [lints]
 workspace = true
