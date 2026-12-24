@@ -32,6 +32,18 @@ Read off the release build of the threaded pico library at `a8cac6893a1`, along 
 | a call to the hand, of its own frame | 0 | 0 | 0 | 14 |
 | **sum** | **431** | **92** | **2,156** | **272** |
 
+- **Measured, the step gives a third of what the last column says.** A message received, several threads, the hand
+  of repeats on (M):
+
+  | from | to | what is between | 8 B | 64 B | 1,024 B | stack of the second session |
+  |---|---|---|---:|---:|---:|---:|
+  | `3277bf771a9` | `b7a192b1ba8` | the walk's hand made in place, another step | 3,825 to 3,744 | 3,847 to 3,766 | 4,110 to 4,032 | 9,160 to 8,712 |
+  | `b7a192b1ba8` | `a14e03454ca` | **this step**, with S2Q-1g and main | 3,744 to 3,697 | 3,766 to 3,719 | 4,032 to 3,979 | 8,712 to 8,488 |
+  | `a14e03454ca` | `4805007fc9c` | the payload's buffer named, another step | 3,697 to 3,666 | 3,719 to 3,688 | 3,979 to 3,946 | 8,488 to 8,488 |
+
+  The table above was read off code older than the first row, which had taken 81 from the same walk before this
+  step was measured. That the two counted the same instructions twice is a reading and not a measurement: no count
+  by function stands for these tips, and what S2Q-1g gave of the 47 is not read apart.
 - The table counts the cell whole, 10 more than the 421 above, whose path stopped at the division.
 - **The addresses stand there because the search is unrolled**: `find` over four places is compiled as four
   bodies, each with its compare and its length's read, and what they share is made before the first.

@@ -250,13 +250,6 @@ impl<const ENDS_IN_CALL: bool> SessionRuntime for PlainRuntime<ENDS_IN_CALL> {
         Self::with_mutex_mut(lock, f)
     }
 
-    fn try_with_own_lock<T: crate::link::OwnLocked, U>(
-        lock: &Self::OwnLock<T>,
-        f: impl FnOnce(&mut T) -> U,
-    ) -> Option<U> {
-        Self::try_with_mutex_mut(lock, f)
-    }
-
     type ActionsHandle<T: TimeSource> = Arc<SessionLinkActions<Self, T>>;
 
     // A row the half owns by value, which the bundle's senders on any thread resolve under the
@@ -1987,7 +1980,10 @@ fn an_unbatched_link_opens_no_window_whoever_asks() {
             Ok(())
         );
     };
+    // A session that writes in lent slots alone sends through one.
+    let lends = cfg!(feature = "tx-lend-only");
     let (control, control_link) = bundle();
+    control_link.lends.store(lends, Ordering::SeqCst);
     control.enter_established();
     assert!(!control.unbatched());
     assert_eq!(control.batch_start(), Ok(()));
@@ -2001,6 +1997,7 @@ fn an_unbatched_link_opens_no_window_whoever_asks() {
     assert_eq!(control.batch_stop(), Ok(()));
 
     let (actions, link) = bundle();
+    link.lends.store(lends, Ordering::SeqCst);
     actions.state_unbatched();
     assert!(actions.unbatched());
     actions.enter_established();
@@ -2766,6 +2763,9 @@ mod reply_egress_gate {
     #[test]
     fn a_reply_the_gate_denies_is_not_written_and_one_it_admits_is() {
         let (actions, link) = established_bundle();
+        // A session that writes in lent slots alone sends through one.
+        link.lends
+            .store(cfg!(feature = "tx-lend-only"), Ordering::SeqCst);
         let gate = Gate::new(false);
         actions.set_egress_reply_gate(Some(gate.installed()));
 
@@ -12400,6 +12400,121 @@ mod unicast_transport {
         }
     }
 
+    /// A link this node's admission refuses in its handshake is told so by a Close written under
+    /// the hold of the driver's sends, as a peer's Close is answered: the read writes it as one
+    /// writer of the link, never beside another thread's send. CONTROL: the Close is written, one
+    /// write. Turned red by the refusal written in the judgement of the handshake message, with no
+    /// hold (`decide_admitted` calling `refuse_link` itself), or by no Close written.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-close",
+        feature = "codec-init-body",
+        feature = "rx-in-place",
+        feature = "link-admission",
+        target_has_atomic = "ptr"
+    ))]
+    #[test]
+    fn a_link_the_node_refuses_is_closed_under_the_hold_of_the_drivers_sends() {
+        use crate::driver_loop::{DriverLoopOutcome, EventSink, IterationEvent};
+        use crate::policy::LinkRefusal;
+        use core::sync::atomic::Ordering;
+        use wz_codecs::wire_const::{FLAG_T_INIT_A, PROTOCOL_VERSION, T_MID_INIT};
+
+        /// A node's admission that refuses every link.
+        struct RefusesEvery;
+
+        impl crate::link_admission::LinkAdmission for RefusesEvery {
+            fn open(&self, _dialled: bool) -> u64 {
+                1
+            }
+            fn reserve(&self, _token: u64, _remote_zid: &[u8]) -> bool {
+                false
+            }
+            fn confirm(&self, _token: u64) -> bool {
+                false
+            }
+            fn release(&self, _token: u64) {}
+        }
+
+        /// What the link had written round each step held for the driver's sends, and whether the
+        /// link was told it was refused.
+        struct Holds<'a> {
+            link: &'a super::CountingLink,
+            held: alloc::vec::Vec<usize>,
+            refused: bool,
+        }
+
+        impl EventSink for Holds<'_> {
+            fn event(&mut self, event: IterationEvent<'_, '_>) {
+                if let IterationEvent::Poll(DriverLoopOutcome::LinkRefused) = event {
+                    self.refused = true;
+                }
+            }
+
+            fn sends(&mut self, _waits: bool, mut step: crate::thin_call::Step<'_>) -> bool {
+                let before = self.link.written.load(Ordering::SeqCst);
+                step.call();
+                self.held
+                    .push(self.link.written.load(Ordering::SeqCst) - before);
+                true
+            }
+
+            fn takes_units(&mut self, _begun: bool) {}
+        }
+
+        let mut params = super::params();
+        if params
+            .policy
+            .select_link_refusal(LinkRefusal::CloseWithReason)
+            .is_err()
+        {
+            // A build whose domain leaves the Close out refuses with a FIN, which writes nothing.
+            return;
+        }
+        let link = Arc::new(super::CountingLink::default());
+        let sink: Arc<dyn super::BoxedLinkDriver + Send + Sync> = link.clone();
+        let actions =
+            SessionLinkActions::<PlainRuntime, StillClock>::new_generic(sink, params, StillClock)
+                .expect("the heap has room");
+        let mut engine = engine(&actions, DIALLED);
+        actions.install_link_admission(Arc::new(RefusesEvery), true);
+        // An InitAck that names a 2-byte zid and carries a 3-byte cookie.
+        let init_ack = [
+            T_MID_INIT | FLAG_T_INIT_A,
+            PROTOCOL_VERSION,
+            0x12,
+            0xAA,
+            0xBB,
+            0x03,
+            0x01,
+            0x02,
+            0x03,
+        ];
+        let before = link.written.load(Ordering::SeqCst);
+        let mut holds = Holds {
+            link: &link,
+            held: alloc::vec::Vec::new(),
+            refused: false,
+        };
+        let mut reader = crate::drive::DatagramReader::new();
+        let _ = crate::drive::dispatch_datagram(
+            &init_ack,
+            crate::drive::ReadFor::new(&*actions, actions.kernel_peer()),
+            &mut engine,
+            &mut reader,
+            0,
+            &mut holds,
+        );
+        assert!(holds.refused, "the node refused the link");
+        let written = link.written.load(Ordering::SeqCst) - before;
+        assert_eq!(written, 1, "CONTROL: the refusal's Close, one write");
+        assert_eq!(
+            holds.held.iter().sum::<usize>(),
+            written,
+            "every write of the refusal made under the hold"
+        );
+    }
+
     /// A peer's Close, whatever its reason byte, ends the link marked as a Close: the cause reads
     /// as the peer's ending the link, the handshake's end as the peer's Close, and a cause told
     /// before the Close keeps its place, a handshake's end then read as its link lost; with none
@@ -18371,23 +18486,24 @@ mod linkstate_list_send {
 
 /// A session's own senders pacing their link's window (`SessionLinkActions::pace_link_window`), on a
 /// clock the test moves.
-#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+#[cfg(all(
+    feature = "paced-window",
+    feature = "codec-push",
+    target_has_atomic = "ptr"
+))]
 mod paced_window {
     use super::*;
 
-    /// The test's clock, in microseconds.
-    static NOW_US: AtomicU64 = AtomicU64::new(1_000_000);
-
-    /// A clock that reads [`NOW_US`] and that only the test moves.
-    struct HandClock;
+    /// A clock, in microseconds, that only the test that made it moves.
+    struct HandClock(Arc<AtomicU64>);
 
     impl TimeSource for HandClock {
         fn now_monotonic_ms(&self) -> u64 {
-            NOW_US.load(Ordering::SeqCst) / 1000
+            self.0.load(Ordering::SeqCst) / 1000
         }
 
         fn now_monotonic_us(&self) -> u64 {
-            NOW_US.load(Ordering::SeqCst)
+            self.0.load(Ordering::SeqCst)
         }
 
         fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
@@ -18407,8 +18523,29 @@ mod paced_window {
         }
     }
 
-    fn advance_us(us: u64) {
-        NOW_US.fetch_add(us, Ordering::SeqCst);
+    /// An established session of `link` whose window batches, over a clock of its own, which comes
+    /// back beside it; `state` is asked of the session before it is established.
+    fn paced(
+        link: &Arc<CountingLink>,
+        params: SessionInitParams,
+        state: impl FnOnce(&SessionLinkActions<PlainRuntime, HandClock>),
+    ) -> (
+        Arc<SessionLinkActions<PlainRuntime, HandClock>>,
+        Arc<AtomicU64>,
+    ) {
+        // A session that writes in lent slots alone sends through one.
+        link.lends
+            .store(cfg!(feature = "tx-lend-only"), Ordering::SeqCst);
+        let now_us = Arc::new(AtomicU64::new(1_000_000));
+        let actions = SessionLinkActions::<PlainRuntime, HandClock>::new_generic(
+            sink_of(link),
+            params,
+            HandClock(Arc::clone(&now_us)),
+        )
+        .expect("the heap has room");
+        state(&actions);
+        actions.enter_established();
+        (actions, now_us)
     }
 
     /// The payload of the `n`th put, which no other put and no header byte repeats.
@@ -18427,20 +18564,13 @@ mod paced_window {
     /// An unbatched link takes no paced window: the wake it is handed is never called, and a
     /// stream's put at the quiet floor, which a paced window holds, leaves at once. Turned red by
     /// a `TxConduits::pace` that paces an unbatched link.
-    #[cfg(all(feature = "codec-push", feature = "link-settings"))]
+    #[cfg(feature = "link-settings")]
     #[test]
     fn an_unbatched_link_takes_no_paced_window() {
         let link = Arc::new(CountingLink::default());
         let mut params = params();
         params.tx_queue.batching = true;
-        let actions = SessionLinkActions::<PlainRuntime, HandClock>::new_generic(
-            sink_of(&link),
-            params,
-            HandClock,
-        )
-        .expect("the heap has room");
-        actions.state_unbatched();
-        actions.enter_established();
+        let (actions, now_us) = paced(&link, params, |actions| actions.state_unbatched());
         let woken = Arc::new(AtomicUsize::new(0));
         let wake = {
             let woken = Arc::clone(&woken);
@@ -18456,7 +18586,7 @@ mod paced_window {
                 actions.send_push_literal("home/paced", &payload(n), true),
                 Ok(())
             );
-            advance_us(crate::link::SENDER_QUIET_FLOOR_US);
+            now_us.fetch_add(crate::link::SENDER_QUIET_FLOOR_US, Ordering::SeqCst);
         }
         assert_eq!(writes() - before, 3, "each put at once");
         assert_eq!(woken.load(Ordering::SeqCst), 0, "nothing owed to a wake");
@@ -18469,7 +18599,6 @@ mod paced_window {
     /// wakes, and leave together. Turned red by a sender that writes at the floor alone
     /// (`TxConduits::paced_may_write`), a receipt the window does not count
     /// (`SessionLinkActions::stamp_rx_activity_at`), or a write that does not take the count.
-    #[cfg(feature = "codec-push")]
     #[test]
     fn a_paced_sender_writes_for_a_turn_of_a_conversation_or_past_the_limit() {
         let link = Arc::new(CountingLink::default());
@@ -18481,13 +18610,8 @@ mod paced_window {
             limit_us > 2 * floor_us,
             "CONTROL: the limit lies past two floors"
         );
-        let actions = SessionLinkActions::<PlainRuntime, HandClock>::new_generic(
-            sink_of(&link),
-            params,
-            HandClock,
-        )
-        .expect("the heap has room");
-        actions.enter_established();
+        let (actions, now_us) = paced(&link, params, |_| ());
+        let advance_us = |us: u64| now_us.fetch_add(us, Ordering::SeqCst);
         let woken = Arc::new(AtomicUsize::new(0));
         let wake = {
             let woken = Arc::clone(&woken);
@@ -18512,7 +18636,7 @@ mod paced_window {
         assert_eq!(writes() - before, 1, "at the floor, a stream's put is held");
         assert_eq!(woken.load(Ordering::SeqCst), 1, "and owed to the wake");
 
-        actions.stamp_rx_activity_at(NOW_US.load(Ordering::SeqCst) / 1000);
+        actions.stamp_rx_activity_at(now_us.load(Ordering::SeqCst) / 1000);
         put(2);
         assert_eq!(
             writes() - before,

@@ -2021,12 +2021,14 @@ jobs:
   # Layers C1mq and C1mc, the program's transport's doors and the pico C ABI's sessions under the
   # model checker; scripts/run-ci.sh says what they run. The pinned toolchain is all it needs: the
   # scenarios run over the program's transport on the model's clock and reach nothing of the host.
+  # The bound is over the hub close's search, 48 minutes on a loaded build machine, beside the
+  # quarter of an hour the other searches take.
   model-checks:
     name: the pico C ABI's sessions under the model checker (Layer C1mc)
     needs: plan
     if: ${{ !cancelled() && (needs.plan.result != 'success' || contains(fromJSON(needs.plan.outputs.jobs), 'model-checks')) }}
     runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    timeout-minutes: 150
     steps:
       - name: Give the tools' pools the runner's CPUs
         shell: bash

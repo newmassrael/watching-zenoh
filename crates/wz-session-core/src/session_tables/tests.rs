@@ -1944,6 +1944,7 @@ fn a_face_forgets_the_plan_of_every_alias_its_peer_declared() {
             &peer.keys,
             &DeclareOwnedVariant::CodecZenohDeclKexpr(fx::decl_kexpr(id, key)),
             None::<&crate::wireexpr_resolve::OwnSpace<'_, Static>>,
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
     let kept =
@@ -3538,11 +3539,11 @@ fn a_matching_listener_is_declared_by_where_it_listens() {
 
 /// A write filter declared to count no peer, an entity's that sends to its own session alone, is
 /// opened by nothing the peers declared and asks them nothing, on either plane, and its listener
-/// is told of none; the session's own entity opens it. In a build whose rows keep no column for it
-/// ([`WRITE_FILTERS_KEEP_PEERS`]) it counts the peers as every filter does. CONTROL: the filter
-/// beside it that counts the peers is opened by them. Turned red by a row that drops
-/// `count_peers` (`put_filter`), or an answer that reads the peers whatever the row says
-/// (`write_filter_row_open`).
+/// is told of none; the session's own entity opens it where the build delivers to the entities of
+/// its plane. In a build whose rows keep no column for it ([`WRITE_FILTERS_KEEP_PEERS`]) it counts
+/// the peers as every filter does. CONTROL: the filter beside it that counts the peers is opened by
+/// them. Turned red by a row that drops `count_peers` (`put_filter`), or an answer that reads the
+/// peers whatever the row says (`write_filter_row_open`).
 #[test]
 fn a_filter_that_counts_no_peer_is_opened_by_the_sessions_own_alone() {
     let planes = [
@@ -3609,9 +3610,14 @@ fn a_filter_that_counts_no_peer_is_opened_by_the_sessions_own_alone() {
                     .unwrap();
             }
         }
+        // The session's own entity counts where the build delivers to the entities of its plane.
+        let carried = match plane {
+            Plane::Subscribers => cfg!(feature = "carries-local-subscriber"),
+            Plane::Queryables { .. } => cfg!(feature = "carries-local-queryable"),
+        };
         assert_eq!(
             tables.write_filter_open(own, &peers),
-            Some(true),
+            Some(carried || !WRITE_FILTERS_KEEP_PEERS),
             "{plane:?}: the session's own entity opens it"
         );
     }
@@ -7999,6 +8005,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         heard(&tables, subscriber.handle),
@@ -8012,6 +8019,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id + 1))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         heard(&tables, subscriber.handle),
@@ -8040,6 +8048,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         &NetworkMessage::Push(alloc::boxed::Box::new(push_naming_ours(declared.id))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         (
@@ -8146,6 +8155,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         &peer_declares(ours.id, "theirs/x"),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     peer.dispatch(
         &keys,
@@ -8156,6 +8166,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         (
@@ -8174,6 +8185,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         (
@@ -8230,6 +8242,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         &peer_declares(id, "theirs/x"),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     peer.dispatch(
         &keys,
@@ -8240,6 +8253,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     let seen = || (ours.load(Ordering::Relaxed), theirs.load(Ordering::Relaxed));
     assert_eq!(
@@ -8256,6 +8270,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
         ))),
         Reliability::Reliable,
         &crate::declare_reply_sink::Unanswered,
+        (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
     );
     assert_eq!(
         seen(),
@@ -8775,6 +8790,7 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
                 ));
                 interest.aggregate && interest.kept.is_some()
             }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         answered
     };
@@ -8880,6 +8896,7 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
                 answered += 1;
                 false
             }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
         answered
     };
@@ -8959,6 +8976,7 @@ fn a_links_keyless_interest_is_listed_by_no_key_and_handed_over_with_none() {
             crate::pubsub::OnLinkInterest::new(&mut |_, _| {
                 unreachable!("a FUTURE Interest alone is not answered")
             }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
     assert_eq!(
@@ -9035,6 +9053,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
             crate::pubsub::OnLinkInterest::new(&mut |_, _| {
                 unreachable!("a FUTURE Interest alone is not answered")
             }),
+            (&mut crate::wireexpr_resolve::KeyexprBuf::new()).into(),
         );
     }
     assert_eq!(peer.interest_count(&keys,), 2, "both are kept");

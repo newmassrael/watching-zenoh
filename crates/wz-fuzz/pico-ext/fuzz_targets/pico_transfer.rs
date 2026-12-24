@@ -72,8 +72,8 @@ use wz_capi_pico::transfer_sender::{
     zext_transfer_sender_options_t, zext_transfer_sender_set_next, zext_transfer_sender_split,
     ZEXT_TRANSFER_ROLLOVER_RESTART,
 };
-use wz_fuzz_ingress_common::units;
 use wz_fuzz_pico_ext::{empty_string, stated, take_string, Reader};
+use wz_host_test_support::fed_input::units;
 
 /// What the closure was told, and where the lent storage lies.
 struct Told {

@@ -46,7 +46,7 @@
 //!   the rows lent when the session opens, first. Where the tables take their memory on use none
 //!   of them is laid out: each link holds a receive buffer and [`LINK_TX_SLOTS`] slots of the
 //!   batch of its own, made of the allocator as it opens and given back with it, as zenoh-pico's
-//!   transport takes its buffers (`TransportRows::laid`);
+//!   transport takes its buffers (`TransportRows::links_from`);
 //! - with `group`, a receive buffer for each group the session may join, of the largest batch a
 //!   group it names sends, and a transmit ring for the link it sends through, of as much of that
 //!   batch as one datagram holds, which a group claims when it is joined, lent after the links'
@@ -78,7 +78,7 @@
 //!   go, and when its face's link is lost; each as long as the
 //!   largest message the session rejoins (`PICO_FRAG_MAX_BYTES`, under the build's, which a
 //!   chain past it is ended at, as pico ends one), with the record of which are free
-//!   (`TransportRows::laid`), lent with the links' tables. Where the tables take their
+//!   (`TransportRows::chains_from`), lent with the links' tables. Where the tables take their
 //!   memory on use none is laid out: each chain takes a buffer of its own of that length at its
 //!   first fragment, counted against a table of the same count, which a kept message holds its
 //!   buffer out of as it holds a lent cell, a face's chains open at once held to the same
@@ -202,7 +202,6 @@ use wz_session_core::session_tables::TableRows;
 
 #[cfg(wz_gossip_rows)]
 use crate::engine::gossip::held as gossip_rows;
-use crate::engine::ChainSource;
 use crate::form::SessionLock;
 #[cfg(not(wz_on_use))]
 use crate::image::ImageTail;
@@ -1569,7 +1568,7 @@ const REASSEMBLY_BASIS: &CStr = LINK_BASIS;
 
 /// The rows of a session's transport ([`ArenaPlan::transport`]): its links' buffers and the
 /// cells of their drivers, the reassembly buffers its links share, and the
-/// texts of its endpoints. The transport lends its tables from them (`TransportRows::laid`).
+/// texts of its endpoints. The transport lends its tables from them, each by its own maker.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TransportRows {
     /// The links whose buffers the arena holds.
@@ -1713,28 +1712,27 @@ pub(crate) struct LinkSource {
 #[cfg(wz_on_use)]
 pub(crate) type LinkSource = <crate::LinkCount as CountKind>::Buffers;
 
-/// The tables a session's transport is lent (`TransportRows::laid`), or, where the tables take
-/// their memory on use, counted from its rows (`TransportRows::counted`).
+/// The tables of a session's transport where they take their memory on use, counted from its rows
+/// (`TransportRows::counted`). Where the arena holds them each is made by itself at the write that
+/// keeps it (`TransportRows::links_from` and the makers beside it), and no value of them all stands.
+#[cfg(wz_on_use)]
 pub(crate) struct TransportTables {
-    /// Where the links take their parts: the tables of their buffers and the cells of their
-    /// drivers; where the tables take their memory on use, the heap, each link a buffer and slots
-    /// of the session's batch of its own.
+    /// Where the links take their parts: the heap, each link a buffer and slots of the session's
+    /// batch of its own.
     pub(crate) links: LinkSource,
     /// Where the receive buffers of the groups the session may join come from, as the links' kind
-    /// names it (`wz_runtime_coop::link_cells::CountKind::Groups`): a buffer of the arena for each
-    /// group the plan counts, none for a plan that counts no group; where the tables take their
-    /// memory on use, each group's own of the plan's group batch, taken as it is joined.
+    /// names it (`wz_runtime_coop::link_cells::CountKind::Groups`): each group's own of the plan's
+    /// group batch, taken as it is joined.
     #[cfg(feature = "group")]
     pub(crate) groups: <crate::LinkCount as CountKind>::Groups,
     /// What each of the session's reassembly Routers stages its chains as, with the most chains
-    /// one holds open at once: the table of buffers the links share, lent; where the tables take
-    /// their memory on use, the length of a chain's own buffer, taken at its first fragment.
-    pub(crate) reassembly: ChainSource,
-    /// The rows of the endpoints' texts, none written: lent, or, where the tables take their
-    /// memory on use, counted to the endpoints the config names and taken at the first written.
+    /// one holds open at once: the length of a chain's own buffer, taken at its first fragment.
+    pub(crate) reassembly: crate::engine::ChainSource,
+    /// The rows of the endpoints' texts, none written, counted to the endpoints the config names and
+    /// taken at the first written.
     pub(crate) endpoints: EndpointTexts<crate::StatePolicy>,
-    /// The places of the publishes the session keeps for its other faces: lent, or, where the
-    /// tables take their memory on use, its own, counted to the plan's.
+    /// The places of the publishes the session keeps for its other faces, its own, counted to the
+    /// plan's.
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     pub(crate) handed: HandedTable,
 }
@@ -1887,61 +1885,61 @@ impl TransportRows {
         );
     }
 
-    /// The transport's tables, each made in `laid` where the plan laid it out. Where chains grow
-    /// (`grow-with-peers`) their table is `reassembly`, of the allocator
-    /// ([`Self::growing_chains`]), and none is laid out.
-    #[cfg(not(wz_on_use))]
-    pub(crate) fn laid(
+    /// The chain buffers the session's faces stage their chains in, made in `laid`: a buffer is
+    /// claimed when its chain's first fragment arrives and given back when the chain ends, and the
+    /// session holds the table for its life. Where chains grow (`grow-with-peers`) their table is of
+    /// the allocator ([`Self::growing_chains`]) and none is laid out.
+    #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
+    pub(crate) fn chains_from(
         &self,
         laid: &Laid,
         #[cfg(feature = "reassembly-router")] routers: bool,
-        #[cfg(feature = "grow-with-peers")] reassembly: HeapChains<LinkCellFlag>,
-    ) -> TransportTables {
-        let (dials, listens) = self.endpoint_rows;
+    ) -> crate::engine::ChainSource {
         // A table of fewer cells than the plan laid out lies inside the span it reserved: its
         // links and cells start no later than those of the whole table.
-        #[cfg(not(feature = "grow-with-peers"))]
         let chains = self.lent_chains(
             #[cfg(feature = "reassembly-router")]
             routers,
         );
-        #[cfg(all(feature = "reassembly-router", feature = "grow-with-peers"))]
-        let _ = routers;
-        TransportTables {
-            links: self.links_from(laid),
-            #[cfg(feature = "group")]
-            groups: self.groups_from(laid),
-            // A chain's buffer is claimed when its first fragment arrives and given back when it
-            // ends; the session holds the table for its life.
-            #[cfg(not(feature = "grow-with-peers"))]
-            reassembly: LentChainTable::over(
-                laid.byte_cells_of::<LinkCellFlag>(
-                    TableRecord::Reassembly.of(self.reassembly_at),
-                    self.reassembly_bytes,
-                    chains,
-                ),
-                face_chains(chains),
+        LentChainTable::over(
+            laid.byte_cells_of::<LinkCellFlag>(
+                TableRecord::Reassembly.of(self.reassembly_at),
+                self.reassembly_bytes,
+                chains,
             ),
-            #[cfg(feature = "grow-with-peers")]
-            reassembly,
-            endpoints: EndpointTexts::over(
-                laid.table(self.texts_at, dials),
-                laid.table(
-                    self.texts_at
-                        .past_rows(dials, core::mem::size_of::<EndpointRow>()),
-                    listens,
-                ),
+            face_chains(chains),
+        )
+    }
+
+    /// The rows of the endpoints' texts, none written, made in `laid`.
+    #[cfg(not(wz_on_use))]
+    pub(crate) fn endpoints_from(&self, laid: &Laid) -> EndpointTexts<crate::StatePolicy> {
+        let (dials, listens) = self.endpoint_rows;
+        EndpointTexts::over(
+            laid.table(self.texts_at, dials),
+            laid.table(
+                self.texts_at
+                    .past_rows(dials, core::mem::size_of::<EndpointRow>()),
+                listens,
             ),
-            #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
-            handed: HandedTable::over(
-                laid.byte_cells_of::<LinkCellFlag>(
-                    TableRecord::Handed.of(self.handed_at),
-                    self.handed_bytes,
-                    self.handed_legs,
-                ),
-                laid.table(self.handed_rows_at, self.handed_legs),
+        )
+    }
+
+    /// The places of the publishes the session keeps for its other faces, made in `laid`.
+    #[cfg(all(
+        not(wz_on_use),
+        wz_one_lock,
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) fn handed_from(&self, laid: &Laid) -> HandedTable {
+        HandedTable::over(
+            laid.byte_cells_of::<LinkCellFlag>(
+                TableRecord::Handed.of(self.handed_at),
+                self.handed_bytes,
+                self.handed_legs,
             ),
-        }
+            laid.table(self.handed_rows_at, self.handed_legs),
+        )
     }
 
     /// The transport's tables where they take their memory on use: each sized or counted to the
@@ -2820,7 +2818,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         let faces = self.sized(shape.faces());
         // The texts of the endpoints the session dials and listens on, a text a row of one table
         // each, written once when it opens and named by place after
-        // (`TransportRows::laid`): one row of the plan, the two tables' spans. Where the
+        // (`TransportRows::endpoints_from`): one row of the plan, the two tables' spans. Where the
         // tables take their memory on use the texts take their own rows, and none is laid out.
         #[cfg(not(wz_on_use))]
         {
@@ -2905,7 +2903,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                 }
             }
         }
-        // The session's reassembly buffers, which its links share (`TransportRows::laid`).
+        // The session's reassembly buffers, which its links share (`TransportRows::chains_from`).
         // Where the tables take their memory on use, or chains grow, each chain takes its own,
         // and none is laid out.
         #[cfg(all(not(wz_on_use), not(feature = "grow-with-peers")))]
