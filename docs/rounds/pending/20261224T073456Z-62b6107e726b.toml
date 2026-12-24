@@ -1,0 +1,28 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A Windows size row is judged by a reading of the compiler that built both sides, and no compiler version is pinned. The hosted runner's cl moved from 19.52.37029 to 19.52.37032, and the package lanes refused every library for it though none had changed.
+A row the run's compiler has a reading of is compared with that reading. Otherwise the commit the row measures, and the zenoh-pico that commit asks for, are built in the same run by the same compiler and read by that commit's own size lane; the library's growth over it is judged and the compiler's part is printed. A door over its budget only by the compiler is reported and does not fail. A case held to WIN is judged by the two sides of one compiler and can still fail. The two sides built by different compilers are refused.
+The like-for-like libraries leave the package job. In Platform run 48194602401 (2026-12-09) they took 99 minutes at x64, and at x86 the job was cut at its 120 minutes, so the like-for-like rows of x86 have had no verdict since 2026-12-09. Three jobs read them now: pico-size-libraries builds this commit's in three parts a width, pico-size-recorded the recorded commits' in four, and pico-size-join grades every row from the texts. The package job waits for none of them. Each library is in one part, a part with nothing to build is refused, and the join refuses parts that are not the whole, or are of two compilers.
+'''
+changes = '''
+- pico_host_ceiling.py: table schema 3; a reading states its commit and wz's compiler, a row keeps one reading per compiler; grade_by_compiler and commit_to_build
+- pico_windows_package.py: the pinned compiler is gone; the package's input record states cl's banner; build_libraries and grade_libraries share one record of texts between --size-features and the new --size-libraries, --size-wanted, --size-recorded and --size-join; commit_tree checks an earlier commit out
+- pico_windows_recorded.py: reads an earlier commit's libraries by that commit's own size lane
+- pico_host_ceiling.json: the 208 Windows readings state the commit they were made at
+- platform.yml: jobs pico-size-libraries, pico-size-recorded, pico-size-join; package-windows no longer builds the like-for-like libraries, and pico-windows-api-library-<width> gives way to pico-windows-size-libraries-<width>-<part>
+- .github/actions/pico-windows-toolchain: the toolchain steps the package action and the size jobs share
+- docs/upstream-parity.md D9 rules 4, 7, 9 and 11; docs/pico-windows-proof.md L33; docs/design/hosted-verdict-flow.md 2.9; docs/design/windows-size-verdict-one-compiler.md section 8
+'''
+verification = '''
+- selftests of pico_host_ceiling.py, pico_windows_package.py and pico_windows_recorded.py: pass; pico_windows_package.py --check: 220 cases hold
+- The selftest holds platform.yml's parts to all 117 libraries of a width, each in one part and at most fifty a part, and checks an earlier commit out of a repository made there
+- Read on Linux from the files of the five recorded commits: the pairs of every library case they hold, and the plan of each one's own reference at x64
+- 14 static gates and the four wz-verify gates: 0
+- Not run on Windows: no part, no recorded commit and no reading by 19.52.37032 has been built. The hosted Platform run is the first; a part is estimated at 46 minutes from the run of 2026-12-09
+'''
+carry = '''
+- Repaid by this item: the ceiling had no place for "no verdict", so a runner's cl of another build than the pin made 210 rows neither graded nor said to be ungraded, and the job red for no library's reason
+- The first hosted run by 19.52.37032 gives the time of each part and of each recorded commit, to write in section 8 of the note, and the rows to paste under "others"
+- While the hosted image is being replaced, two parts of one run can hold two builds of cl; the join refuses that and names it, and the run is asked again
+- Every Windows package's input digest moves once, since the record now states the compiler
+'''
