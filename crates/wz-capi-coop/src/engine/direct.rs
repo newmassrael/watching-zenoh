@@ -20086,7 +20086,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         let mut sink = DirectSink::group(
             self,
-            #[cfg(wz_owes_answers)]
+            #[cfg(any(wz_owes_answers, wz_place_waits))]
             row,
             records,
             #[cfg(feature = "query")]
