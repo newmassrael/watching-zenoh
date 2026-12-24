@@ -892,8 +892,11 @@ datagram whose walk stopped, so a datagram with no Query left asks nothing. A Qu
 behind it stops the walk as before: the datagram is kept, and read on from there.
 
 The three images read at `48d1283af78` against S2Q-9's tip, with the commits that take back what a
-received message paid **M**: nostd +176, pdef +256, api +256, static RAM 0. The instructions a query and a
-message take are not read yet.
+received message paid **M**: nostd +176, pdef +256, api +256, static RAM 0. Of the instructions, read in
+the form of one thread before this step **M**: a query takes 404 to 430 more than before S2Q-9, its link
+asked to receive three times and not two; a message received 3 fewer. `a_query_that_ends_its_datagram_has_it_taken_once`
+counts the lends and the receives of a query against a world whose links do not say the datagram
+lies on, which costs one more of each. What the step leaves of the query's instructions is not read yet.
 
 ## 10. After S2: a Request's view under its delivery
 
