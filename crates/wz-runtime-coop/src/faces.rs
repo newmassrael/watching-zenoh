@@ -5383,8 +5383,10 @@ impl<
         }
     }
 
-    /// End every link of `faces` told its end ([`Self::tell_end`]) once the drain of their closes
-    /// is over ([`drain_closes`]): a link the drain ended is told nothing again.
+    /// End every link of `faces` told its end ([`Self::tell_end`]): what the last turn of the drain
+    /// of their closes does ([`Self::close_turn`]), or, in a table of the dial role's face alone,
+    /// whose link's own end drains its close, all there is to do. A link the drain ended is told
+    /// nothing again.
     pub fn finish_end<P: FacePlaces<K, N>>(&self, faces: &P) {
         for face in faces.faces() {
             if let Some(wire) = face.link.wire() {
@@ -5405,7 +5407,8 @@ impl<
     /// place another thread holds alone is over, since a holder may be waiting for the session this
     /// end holds, and each such link is closed whole by its holder as it lets go
     /// (`FaceSite::close_or_next`). A link whose stack runs timers of its own (QUIC's) bounds the
-    /// wait by the next of them, which its next turn runs.
+    /// wait by the next of them, which its next turn runs. The turn that finds no link owing ends
+    /// every link ([`Self::finish_end`]).
     #[inline(never)]
     pub fn close_turn<P: FacePlaces<K, N>>(
         &self,
@@ -5413,12 +5416,13 @@ impl<
         now: u64,
         on: &mut OwingWaits,
     ) -> DrainTurn {
-        // Its one link's own end drains the close (`Self::finish_end`).
+        // Its one link's own end drains the close.
         if !P::closes_side_by_side() {
-            return DrainTurn::Drained { read_us: None };
+            self.finish_end(faces);
+            return DrainTurn::Drained { read_us: 0 };
         }
         let mut first_due = None::<u64>;
-        let mut read_by = None::<u64>;
+        let mut read_by = 0;
         #[cfg(wz_link_steps)]
         let mut step_us = None::<u64>;
         for wire in faces.placed().filter_map(|(_, place)| place.link.wire()) {
@@ -5435,13 +5439,14 @@ impl<
                         step_us = Some(step_us.map_or(us, |first: u64| first.min(us)));
                     }
                 }
-                CloseTurn::Reads { due_us } => read_by = read_by.max(Some(due_us)),
+                CloseTurn::Reads { due_us } => read_by = read_by.max(due_us),
                 CloseTurn::Held | CloseTurn::Ended => {}
             }
         }
         let Some(due) = first_due else {
+            self.finish_end(faces);
             return DrainTurn::Drained {
-                read_us: read_by.map(|by| by.saturating_sub(now)),
+                read_us: read_by.saturating_sub(now),
             };
         };
         let left_us = due.saturating_sub(now);
@@ -5459,11 +5464,11 @@ pub enum DrainTurn {
         /// Until the first due of the links that owe.
         left_us: u64,
     },
-    /// Every link wrote what it owed.
+    /// Every link wrote what it owed, and is ended.
     Drained {
         /// How long, in microseconds, the links whose peers are still to be read to their ends are
-        /// given for it, by whoever holds their read sides; `None` where no link is left to read.
-        read_us: Option<u64>,
+        /// given for it, by whoever holds their read sides; naught where no link is left to read.
+        read_us: u64,
     },
 }
 
@@ -5482,7 +5487,7 @@ pub enum DrainTurn {
 pub fn drain_closes<W: LinkWaits>(
     drain: CloseDrain<'_, W>,
     mut turn: impl FnMut(u64, &mut OwingWaits) -> DrainTurn,
-) -> Option<u64> {
+) -> u64 {
     let CloseDrain {
         waits,
         mut sleep_us,
@@ -6151,7 +6156,7 @@ mod tests {
         }
 
         /// [`Self::end_faces`], draining the links' closes with `drain`.
-        fn end_faces_draining<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) -> Option<u64> {
+        fn end_faces_draining<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) -> u64 {
             self.end(drain)
         }
 
@@ -6159,11 +6164,10 @@ mod tests {
         /// face's life closed, its link let go of and its place with it but the dial role's.
         /// These tests place links without driving the faces' lives through them, so each face
         /// is let go of whatever its life answers the close.
-        fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) -> Option<u64> {
+        fn end<W: LinkWaits>(&mut self, drain: CloseDrain<'_, W>) -> u64 {
             self.links.tell_end(&mut self.table);
             let read_by =
                 drain_closes(drain, |now, on| self.links.close_turn(&self.table, now, on));
-            self.links.finish_end(&self.table);
             for at in 0..FacePlaces::<F>::places(&self.table) {
                 if let Some(face) = FacePlaces::<F>::face_mut(&mut self.table, at) {
                     let _ = face.test_life().input(LinkInput::Close, 0);
@@ -8741,7 +8745,7 @@ mod tests {
             waits: &ticks,
             sleep_us: SleepUs::new(&mut |_| panic!("the link names its waits")),
         });
-        assert_eq!(read_by, Some(DRAIN_WINDOW_US), "the time its reader has");
+        assert_eq!(read_by, DRAIN_WINDOW_US, "the time its reader has");
         assert_eq!(
             seen.ended_at_us.get(),
             None,

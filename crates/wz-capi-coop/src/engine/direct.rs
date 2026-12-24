@@ -19405,8 +19405,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         true
     }
 
-    /// [`Self::let_go_link`] at the close, which gave the peers of its links `read_by`
-    /// microseconds to be read to their ends, `None` where none is left to read: a reader of another
+    /// [`Self::let_go_link`] at the close, which gave the peers of its links `left_us`
+    /// microseconds to be read to their ends, naught where none is left to read: a reader of another
     /// thread found in the seat holds the rows' read slots, so it alone reads them, as it stands up
     /// (`Self::hand_over_close`), and the close waits for it that long. A reader that did not come
     /// back by then, in a callback of the program's, is told the time is over and lets the links go
@@ -19417,12 +19417,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// links are the driver's to let go of, with no thread waiting for their peers
     /// (`Self::driven_close`): the callback runs on a worker those peers may need.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-    pub(super) fn let_go_link_by(&self, read_by: Option<u64>) {
+    pub(super) fn let_go_link_by(&self, mut left_us: u64) {
         #[cfg(feature = "driven-reader")]
         if self.driven_read_armed() {
             return;
         }
-        let mut left_us = read_by.unwrap_or(0);
         while !self.let_go_link()
             && left_us > 0
             && !self.seat.sits_here()
@@ -19595,8 +19594,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "listen",
         feature = "connectivity"
     ))]
-    pub(crate) fn wait_for_the_reader(&self, read_by: Option<u64>) {
-        self.let_go_link_by(read_by);
+    pub(crate) fn wait_for_the_reader(&self, left_us: u64) {
+        self.let_go_link_by(left_us);
     }
 
     /// Sit in the reader's seat on the calling thread for `f`, then stand up as a read does

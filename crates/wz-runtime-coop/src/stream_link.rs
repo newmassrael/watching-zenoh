@@ -4939,6 +4939,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     // (`Self::read_room` of a pooled buffer), and its peer's end is read by either. A turn reads
     // at most `CLOSE_READS_PER_TURN` times, so a peer that sends without pause still leaves the
     // close its clock.
+    // Out of line: one body for a turn and for the link's drop.
+    #[inline(never)]
     fn read_to_peer_end(&self, mut right: ReadRight<'_>) -> bool {
         let mut scratch = [0u8; CLOSE_SCRATCH_BYTES];
         for _ in 0..CLOSE_READS_PER_TURN {

@@ -145,10 +145,12 @@ use wz_capi_port::group::GroupJoin;
 use wz_capi_port::Refusal as Declined;
 #[cfg(feature = "ticker")]
 use wz_capi_port::{Tick, TickerId};
+#[cfg(any(feature = "listen", feature = "group"))]
+use wz_runtime_coop::faces::CloseDrain;
 use wz_runtime_coop::faces::DialNamed;
 use wz_runtime_coop::faces::{
-    CloseDrain, DialEndpoint, FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor,
-    PeerLink, RowsLent, WaitRows, DIAL_LOOK_MS,
+    DialEndpoint, FacePlaces, FaceSession, LendsSession, Link, LinkSupervisor, PeerLink, RowsLent,
+    WaitRows, DIAL_LOOK_MS,
 };
 use wz_session_core::peer_row::{PeerLocked, PeerParts, PeerRow};
 // The rows of the session's ports, lent by the open or taken on use.
@@ -24803,17 +24805,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // no reach of the session: the row's word is what tells it the session is gone.
         tables(&core.app).close_keyexpr_counts();
         core.end_links();
-        // What the links owe is waited for with nothing of the session held: a peer that must read
-        // before a link has room may be read by a thread that needs the session first, an
-        // executor's worker among them, and the wait would then last its whole bound.
-        drop(guard);
-        #[cfg(all(wz_send_lock, wz_in_place))]
-        drop(send);
-        let _read_by = self.drain_links();
-        #[cfg(all(wz_send_lock, wz_in_place))]
-        let send = self.send_held();
-        let mut guard = self.lock_called();
-        let core = &mut guard.0;
+        // Its one link's own end drains its close, with the session held: no row beside it keeps a
+        // reader that waits for the session.
+        #[cfg(not(any(feature = "listen", feature = "group")))]
         core.engine.transport.links.finish_end(&core.faces);
         // The rows of the session's own declarations, its tokens among them, and the callbacks
         // they hold, go after the lock is let go of, one row at a time (`Self::let_go_of_rows`).
@@ -24829,9 +24823,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // (`Self::let_go_of_rows`), a running one by its runner.
         #[cfg(feature = "ticker")]
         core.engine.tickers.close();
+        // What the links owe is waited for with nothing of the session held: a peer that must read
+        // before a link has room may be read by a thread that needs the session first, an
+        // executor's worker among them, and the wait would then last its whole bound.
         drop(guard);
         #[cfg(all(wz_send_lock, wz_in_place))]
         drop(send);
+        #[cfg(any(feature = "listen", feature = "group"))]
+        let _read_us = self.drain_links();
         // A reader that stands up from here closes the rows where this close finds the seat taken
         // (`Self::let_go_link`): the session is released, so a row it closes closes whole.
         #[cfg(feature = "threads")]
@@ -24852,7 +24851,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
         self.let_go_link();
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        self.let_go_link_by(_read_by);
+        self.let_go_link_by(_read_us);
         // A driver of an executor that reads the session still lets go of the rows this close left,
         // turn by turn (`driven`).
         #[cfg(feature = "driven-reader")]
@@ -24892,9 +24891,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Drain the closes of the session's links, told their end ([`Ending::end_links`]): each turn
-    /// writes what they owe under the session's lock, and the wait between two turns is made with
-    /// nothing held. How long the links whose peers are still to be read out are given for it.
-    fn drain_links(&self) -> Option<u64> {
+    /// writes what they owe under the session's lock, the last one ending them, and the wait between
+    /// two turns is made with nothing held. How long, in microseconds, the links whose peers are
+    /// still to be read out are given for it.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    fn drain_links(&self) -> u64 {
         let mut sleep = sleep_us;
         let drain = CloseDrain {
             waits: self.rooms.waits(),
