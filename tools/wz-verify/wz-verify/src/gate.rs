@@ -590,10 +590,10 @@ pub fn lane_file(scratch: &Path, name: &str, text: &str) -> String {
 
 /// `gate` over this repository in each form a lane runs it in, its check, its selftest, its
 /// listing where it lists and its other lane forms ([`Gate::lane_forms`], [`Gate::lane_runs`]),
-/// held to its exit code, 0 for each, and to what its port declares a run reads: `READS` covers
-/// every run, and the selftest alone is held to `SELFTEST_READS` too ([`declared_reads`]). A run
-/// that exits other than 0 fails, as does a read a declaration does not cover, and a port that
-/// declares no `READS`, each with the declaration that covers what the runs read ([`covering`]),
+/// held to what its port declares a run reads: `READS` covers every run, and the selftest alone is
+/// held to `SELFTEST_READS` too ([`declared_reads`]). A run that gives no verdict fails
+/// ([`JUDGED`]), as does a read a declaration does not cover, and a port that declares no
+/// `READS`, each with the declaration that covers what the runs read ([`covering`]),
 /// of every run and of the selftest alone. A run whose pass is kept is made again over a tree that
 /// holds nothing else as it is ([`crate::apart`]), and says the same there.
 #[cfg(test)]
@@ -638,9 +638,10 @@ const FAILED_LINES: usize = 40;
 /// [`hold_over_this_repository`] with each run given `limit`: a run past it is a finding of the
 /// gate, its argv and the time it was given. Each hold writes, beside its findings and as they
 /// are, the number of its runs and its longest, so the limit can be held to what runs take, and
-/// each run's exit code. A run that exits other than 0 is a finding too, with what it printed: it
-/// is what the gate judged of this repository, which a lane running that form fails on, so a hold
-/// that passed while a run did not would be a green the gate never gave. Where
+/// each run's exit code. A run that gave no verdict ([`JUDGED`]) is a finding too, with what it
+/// printed: it may have ended before it read anything. One that failed the tree is written and is
+/// none: the lane that runs that form fails on it, and a hold red with it would hide, behind a
+/// finding another lane carries, a read of its own gate that no other run looks for. Where
 /// `apart` names a directory, each run handed no input is made again over a tree made there.
 #[cfg(test)]
 fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Option<&Path>) {
@@ -680,7 +681,8 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
     let mut longest = (std::time::Duration::ZERO, String::new());
     let mut count = 0;
     let mut exits = Vec::new();
-    let mut red = Vec::new();
+    let mut failing = Vec::new();
+    let mut unjudged = Vec::new();
     let mut said = Vec::new();
     for run in runs {
         let argv = run.argv.clone();
@@ -708,7 +710,12 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
         count += 1;
         exits.push(format!("`{}` {code}", argv.join(" ")));
         if code != 0 {
-            red.push(format!("`{}` exited {code}:\n{failed}", argv.join(" ")));
+            let run = format!("`{}` exited {code}:\n{failed}", argv.join(" "));
+            if JUDGED.contains(&code) {
+                failing.push(run);
+            } else {
+                unjudged.push(run);
+            }
         }
         if took >= longest.0 {
             longest = (took, argv.join(" "));
@@ -743,6 +750,14 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
         limit,
         exits.join(", ")
     ));
+    if !failing.is_empty() {
+        wz_corpus::hold::note(&format!(
+            "{HOLD} hold {name}: {} of them failed this repository, which the lane running each \
+             fails on and this hold does not:\n{}",
+            failing.len(),
+            failing.join("\n")
+        ));
+    }
     if gate.reads().is_none() {
         wz_corpus::hold::failed(
             HOLD,
@@ -764,12 +779,12 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
             ));
         }
     }
-    if !red.is_empty() {
+    if !unjudged.is_empty() {
         found.push(format!(
-            "{} of its {count} run(s) over this repository did not pass, which the lane running \
-             each fails on:\n{}",
-            red.len(),
-            red.join("\n")
+            "{} of its {count} run(s) over this repository gave no verdict, so what each would have \
+             read is not held:\n{}",
+            unjudged.len(),
+            unjudged.join("\n")
         ));
     }
     if !uncovered.is_empty() {
@@ -796,6 +811,11 @@ fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration, apart: Optio
         wz_corpus::hold::failed(HOLD, name, &found.join("\n"));
     }
 }
+
+/// The exit codes a run says a verdict with, it passes or it fails ([`Report::code`]). A gate that
+/// could not read its input exits 1 as well ([`Report::refused`]), and its lane fails on that too.
+#[cfg(test)]
+const JUDGED: [u8; 2] = [0, 1];
 
 /// The tool a hold over this repository names in what it finds (`wz_corpus::hold::finding`).
 #[cfg(test)]
@@ -1011,6 +1031,7 @@ mod tests {
         reads: Option<Reads>,
         narrowed: Option<Reads>,
         reading: Vec<Read>,
+        exits: u8,
     }
 
     impl Gate for Reader {
@@ -1030,7 +1051,10 @@ mod tests {
             for read in &self.reading {
                 cx.tracer().record(read.clone());
             }
-            let mut report = Report::default();
+            let mut report = Report {
+                code: self.exits,
+                ..Report::default()
+            };
             report.out("checked");
             report
         }
@@ -1086,6 +1110,7 @@ mod tests {
         let gate = Reader {
             reads: Some(DECLARED),
             narrowed: None,
+            exits: 0,
             reading: vec![
                 Read::Path("crates/a/src/lib.rs".into()),
                 Read::Path("crates/b/src/lib.rs".into()),
@@ -1106,11 +1131,13 @@ mod tests {
         let covered = Reader {
             reads: Some(DECLARED),
             narrowed: None,
+            exits: 0,
             reading: vec![Read::Path("crates/a/src/lib.rs".into())],
         };
         let undeclared = Reader {
             reads: None,
             narrowed: None,
+            exits: 0,
             reading: vec![Read::Env("HOME".into())],
         };
         for gate in [covered, undeclared] {
@@ -1139,6 +1166,7 @@ mod tests {
         let gate = Reader {
             reads: Some(DECLARED),
             narrowed: Some(narrowed),
+            exits: 0,
             reading: vec![Read::Path("crates/a/src/lib.rs".into())],
         };
         let selftest = held_main(&gate, &cx, &argv(&[SELFTEST]));
@@ -1163,6 +1191,7 @@ mod tests {
         let plain = Reader {
             reads: Some(DECLARED),
             narrowed: None,
+            exits: 0,
             reading: Vec::new(),
         };
         assert_eq!(declared_reads(&plain, &argv(&[SELFTEST])), Some(DECLARED));
@@ -1223,7 +1252,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_fails_on_a_run_that_does_not_pass_and_names_it() {
+    fn a_hold_fails_on_a_run_without_a_verdict_and_leaves_a_red_one_to_its_lane() {
         use std::time::Duration;
         static RED_CHECK: Napper = Napper {
             nap: Duration::ZERO,
@@ -1232,21 +1261,33 @@ mod tests {
         };
         static NO_VERDICT: Napper = Napper {
             nap: Duration::ZERO,
-            check: 0,
+            check: 1,
             selftest: 2,
         };
-        // Red when a check that exits 1 over this repository leaves its hold green, or fails it
-        // without the run, its exit code and what the gate printed.
-        let finding = hold_finding(&RED_CHECK, Duration::from_secs(60));
+        // Red when a gate that fails this repository, and reads what it declares, fails its hold.
+        hold_within(&RED_CHECK, Duration::from_secs(60), None);
+        // Red when a run that gives no verdict (exit 2) is taken for one, or is not named with what
+        // it exited, or the run beside it that only failed the tree is laid on the hold.
+        let finding = hold_finding(&NO_VERDICT, Duration::from_secs(60));
         assert!(
-            finding
-                .starts_with("napping_gate: 1 of its 2 run(s) over this repository did not pass")
-                && finding.contains("`--check` exited 1:\nnapping-gate: FAIL -- the tree holds"),
+            finding.starts_with(
+                "napping_gate: 1 of its 2 run(s) over this repository gave no verdict"
+            ) && finding.contains("`--selftest` exited 2")
+                && !finding.contains("exited 1"),
             "{finding}"
         );
-        // Red when a run that gives no verdict (exit 2) is taken for a pass.
-        let finding = hold_finding(&NO_VERDICT, Duration::from_secs(60));
-        assert!(finding.contains("`--selftest` exited 2"), "{finding}");
+        // Red when a gate that fails this repository is not held to what it declares.
+        let stray: &'static Reader = Box::leak(Box::new(Reader {
+            reads: Some(DECLARED),
+            narrowed: None,
+            reading: vec![Read::Path("deploy/elsewhere.toml".into())],
+            exits: 1,
+        }));
+        let finding = hold_finding(stray, Duration::from_secs(60));
+        assert!(
+            finding.contains("--check read deploy/elsewhere.toml outside its READS"),
+            "{finding}"
+        );
     }
 
     /// A gate whose command line takes no `--selftest` (`refuses`: it exits 2 on it, as an
