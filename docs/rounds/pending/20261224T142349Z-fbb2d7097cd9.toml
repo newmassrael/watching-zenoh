@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A C program listens on a host by its name. A listen endpoint that names its host (tcp/localhost:7447) was refused by z_open in both C ABIs, though zenoh-pico and zenoh each hand a listener's host to the system's resolver: the engine could already bind one, and only the zenoh crate asked it to. Both ABIs now do, for tcp/, tls/ and, where the build has them, udp/ and ws/ ports. A listener's endpoint is read by the reader a dial's is, its host resolved by the resolver a dial asks, a short address such as 127.1 among them, and the port is bound on the first of the addresses answered that takes it, by the walk a dial makes. A platform without a resolver listens on addresses alone.
+'''
+changes = '''
+- wz-capi-pico, wz-capi-c: peer turns on listen-host-names.
+- locator_text: read_listen_target is the one reader of what a listener's text names, for the listener and for the door that says what a config asks of a device; over a network that resolves it hands every host on, so the listener links no reader of addresses of its own.
+- dial: HostWalk::begin resolves a host and walks its addresses for a dial and for a listener.
+- session_drive, either_links: a listener's host is resolved by the stack its endpoint states (resolves_on, resolve_on).
+- device_requires: a listener's host name asks for name-resolution, as a dial's does.
+- The simulated world has a resolver a test names hosts to (Sim::name_host), for sessions over WorldSocket<true>.
+- pico_listen_and_connect_twice_and_diff listens on tcp/localhost in both arms.
+- The resolver of the ws/ link's tests answers a written address, which a build without dial-address-reader hands it.
+'''
+verification = '''
+- zenoh-pico's own _z_listen_link opens tcp/localhost and tcp/127.1; wz's z_open answered both with -102 before, and the zenoh-c ABI's with -4.
+- With the feature taken out of the pico ABI, a_listener_is_answered_as_the_open_takes_it and a_listener_on_an_address_requires_its_socket fail; out of the zenoh-c ABI, the tls/ and ws/ hubs of link_kinds_roundtrip do not open.
+- With the walk ended at the first address, a_port_is_bound_on_the_first_address_of_its_host_that_takes_it fails; with a resolver asked where the platform says it has none, a_host_nothing_answers_refuses_the_open fails.
+- With the reader refusing port 0, a_text_to_listen_on_names_its_host_at_any_port fails; with the stated stack passed over, a_listeners_host_is_resolved_by_the_stack_its_endpoint_states fails.
+- nostd is the same size to the byte; api and pdef grow by 64 bytes of flash each, and by no static RAM.
+'''
+carry = '''
+- z_open answers a host no resolver knows with _Z_ERR_TRANSPORT_OPEN_FAILED, where zenoh-pico's link answers _Z_ERR_GENERIC and its open gives the endpoint up at once.
+'''
