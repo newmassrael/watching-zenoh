@@ -5238,12 +5238,11 @@ mod tests {
         }
         assert_eq!(sent, wire.len());
         assert!(!link.pump().holds_input(), "read to the last byte");
-        let places = wire.len() / (BOUND / 2);
-        assert!(
-            copied > 0,
-            "CONTROL: 100 bytes a batch cut each place of 512"
-        );
-        assert!(copied <= places + 1, "{copied} copied of {places} places");
+        let (place, unit) = (BOUND / 2, BATCH + 2);
+        let ends = (1..).map(|n| n * place).take_while(|end| *end < wire.len());
+        let cut = ends.filter(|end| end % unit != 0).count();
+        assert_eq!(cut, 94, "CONTROL: the places' ends that lie in a batch");
+        assert_eq!(copied, cut);
     }
 
     /// A batch longer than both places arrives over as many receives as it takes and is read whole

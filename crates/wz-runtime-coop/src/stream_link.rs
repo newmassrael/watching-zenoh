@@ -6895,7 +6895,9 @@ mod tests {
         link.pipe().pieces.borrow_mut().push_back(piece.to_vec());
     }
 
-    fn received(link: &StreamFlow) -> Option<Vec<u8>> {
+    fn received<P: crate::erased_socket::PlacedSockets>(
+        link: &super::StreamFlow<P>,
+    ) -> Option<Vec<u8>> {
         let mut got = None;
         link.recv_with(&mut |bytes| got = Some(bytes.to_vec()));
         got
@@ -7997,6 +7999,164 @@ mod tests {
             "CONTROL: a block of 254 bytes and no zero"
         );
         rest_reads_to_the_end_of_the_unit(&framing, &long);
+    }
+
+    /// A stream that holds its input in places of its own, one for each piece the test puts, and
+    /// lends its link the oldest to read where it lies.
+    #[cfg(feature = "placed-reads")]
+    #[derive(Default)]
+    struct Placing {
+        pieces: RefCell<VecDeque<Vec<u8>>>,
+        /// How much of the oldest piece is read.
+        read: Cell<usize>,
+        /// The link holds the oldest piece.
+        held: Cell<bool>,
+        /// The bytes read into the link's buffer.
+        copied: Cell<usize>,
+    }
+
+    #[cfg(feature = "placed-reads")]
+    impl Placing {
+        fn put(&self, piece: &[u8]) {
+            self.pieces.borrow_mut().push_back(piece.to_vec());
+        }
+
+        /// The next `n` bytes of the oldest piece are read, and a piece read to its end goes.
+        fn spend(&self, n: usize) {
+            let mut pieces = self.pieces.borrow_mut();
+            let read = self.read.get() + n;
+            let whole = pieces.front().is_none_or(|piece| read == piece.len());
+            if whole {
+                pieces.pop_front();
+            }
+            self.read.set(if whole { 0 } else { read });
+        }
+    }
+
+    #[cfg(feature = "placed-reads")]
+    impl StreamSocket for Placing {
+        type Error = Broken;
+        type Carried = crate::erased_socket::Present;
+
+        const HOLDS_INPUT: bool = true;
+
+        fn ends(&self) -> StreamEnds<'_> {
+            StreamEnds::Ip {
+                proto: LinkProto::Tcp,
+                local: SocketAddr::from(([10, 0, 0, 2], 40_000)),
+                peer: SocketAddr::from(([10, 0, 0, 1], 7447)),
+            }
+        }
+
+        fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+            Ok(bytes.len())
+        }
+
+        fn wait_readable(&self, _timeout_ms: c_int) {}
+
+        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+            assert!(!self.held.get(), "read past what the link holds");
+            let read = self.read.get();
+            let n = match self.pieces.borrow().front() {
+                Some(piece) => {
+                    let n = buf.len().min(piece.len() - read);
+                    buf[..n].copy_from_slice(&piece[read..read + n]);
+                    n
+                }
+                None => return Ok(None),
+            };
+            self.copied.set(self.copied.get() + n);
+            self.spend(n);
+            Ok(Some(n))
+        }
+
+        fn hold_input(&self) -> Result<Option<HeldInput>, Broken> {
+            assert!(!self.held.get(), "held twice");
+            let mut pieces = self.pieces.borrow_mut();
+            let Some(piece) = pieces.front_mut() else {
+                return Ok(None);
+            };
+            self.held.set(true);
+            let run = NonNull::from(&mut piece[self.read.get()..]);
+            // SAFETY: the piece's bytes stay where they are and are reached by the link alone until
+            // it lets go of them, which is what `held` and `spend` keep.
+            Ok(Some(unsafe { HeldInput::over(run) }))
+        }
+
+        fn let_go_input(&self, read: usize) {
+            assert!(self.held.replace(false), "let go of nothing held");
+            self.spend(read);
+        }
+
+        fn shutdown(&self) {}
+    }
+
+    /// A link over [`Placing`] that collects a cut batch in `buffer`.
+    #[cfg(feature = "placed-reads")]
+    fn placing(buffer: RxRegion) -> super::StreamFlow<OneStream<Placing>> {
+        super::StreamFlow::over(Placing::default(), buffer, slots())
+            .expect("the place holds the socket's type")
+    }
+
+    /// A batch cut at a place's end while the pool has no buffer stays in its place, whole, and its
+    /// link waits for a buffer; a batch that lies whole in the place is read with none. Once a
+    /// buffer is free the cut batch is collected there, and it alone: the next is read in its place
+    /// again. Turned red by a part let go of before a buffer is had, whose bytes are lost, and by a
+    /// link that claims a buffer for a batch it reads where it lies.
+    #[cfg(all(feature = "placed-reads", feature = "session-unicast-accept"))]
+    #[test]
+    fn a_batch_cut_at_a_places_end_waits_there_for_a_buffer() {
+        let pool = pool(1);
+        let other = pooled(pool);
+        let first = batch(b"first");
+        queue(&other, &first[..4]);
+        assert_eq!(received(&other), None);
+        assert_eq!(pool.in_use(), 1, "CONTROL: the pool is dry");
+        let link = placing(RxRegion::pooled(pool));
+        let stream = link.held::<Placing>();
+        let cut = batch(b"cut here");
+        stream.put(&[batch(b"whole").as_slice(), &cut[..5]].concat());
+        stream.put(&cut[5..]);
+        assert_eq!(received(&link).as_deref(), Some(&b"whole"[..]));
+        assert!(!link.waits_for_buffer(), "it asked for none");
+        assert_eq!(received(&link), None);
+        assert!(link.waits_for_buffer());
+        assert_eq!(stream.copied.get(), 0);
+        queue(&other, &first[4..]);
+        assert_eq!(received(&other).as_deref(), Some(&b"first"[..]));
+        assert_eq!(received(&link).as_deref(), Some(&b"cut here"[..]));
+        assert_eq!(stream.copied.get(), cut.len());
+        stream.put(&batch(b"next"));
+        assert_eq!(received(&link).as_deref(), Some(&b"next"[..]));
+        assert_eq!(stream.copied.get(), cut.len(), "read where it lies");
+        assert_eq!(pool.in_use(), 0);
+        assert_eq!(link.lost(), None);
+    }
+
+    /// A handshake message longer than the link's buffer is read through from the places it lies
+    /// in, whole in one or a byte in each, and the batch behind it after it; a frame as long ends
+    /// the link. Turned red by a unit too long for the buffer answered where it lies, which ends the
+    /// link on the handshake.
+    #[cfg(all(feature = "placed-reads", feature = "handshake-sieve"))]
+    #[test]
+    fn a_handshake_longer_than_the_buffer_is_read_through_from_its_places() {
+        let (wire, without) = init_syn_with_auth();
+        let stream = [batch(&wire), batch(b"next")].concat();
+        for piece in [stream.len(), 50, 1] {
+            let link = placing(buffer());
+            for part in stream.chunks(piece) {
+                link.held::<Placing>().put(part);
+            }
+            assert_eq!(received(&link), Some(without.clone()), "pieces of {piece}");
+            assert_eq!(received(&link), Some(b"next".to_vec()), "pieces of {piece}");
+            assert_eq!(link.lost(), None, "pieces of {piece}");
+        }
+        let link = placing(buffer());
+        let mut frame = std::vec![0x05; 40];
+        frame[1] = 0;
+        link.held::<Placing>().put(&batch(&frame));
+        assert_eq!(received(&link), None);
+        assert_eq!(link.lost(), Some(LostCause::Unreadable));
     }
 
     /// A stream whose reads are posted into the buffer they are given and complete there later, as
