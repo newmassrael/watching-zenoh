@@ -3674,6 +3674,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
     plan.lay_port_rows(64);
     #[cfg(wz_face_spans)]
     plan.lay_face_rows(plan.face_sets(), 64);
+    #[cfg(wz_rows_apart)]
+    plan.lay_engine_rows(64);
     // Links over a program's transport, which keep their queues in a table of the arena.
     // Their one wake, a place of the arena too.
     #[cfg(all(feature = "app-transport", not(wz_on_use)))]
