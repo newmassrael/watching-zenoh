@@ -286,6 +286,8 @@ Layer C1mc's, a part of its own; a search of the model checker this table would 
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|pubsub::one_session_time_tests::programs_and_publishers_on_threads_are_given_distinct_increasing_times|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
+    "wz-capi-pico|pubsub::one_session_time_tests::a_history_clock_set_beside_a_stamping_program_keeps_one_order|\
+Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|a_checkpoint_fed_in_time_stays_healthy_and_one_that_is_not_runs_the_hook_once|\
 Layer C1mc's, a part of its own; a search of the model checker this table would run again"
     "wz-capi-pico|a_snapshot_is_taken_on_its_period_and_read_as_bytes|\
