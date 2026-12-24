@@ -1,6 +1,6 @@
 # A program's transport receives into the session's own place
 
-Status: steps 1 to 3 of section 8 built, the model of step 4 written. A structural replacement: the queue a stream's bytes are
+Status: steps 1 to 4 of section 8 built. A structural replacement: the queue a stream's bytes are
 copied into and out of goes, and the bytes are parsed where the program's stack wrote them.
 
 E = estimate, M = measured.

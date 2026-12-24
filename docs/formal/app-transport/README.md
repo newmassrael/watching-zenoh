@@ -381,7 +381,7 @@ and a step refused inside a call). It is the next configuration of this model.
 sentence is that no drained is lost: a program told that no place is free has one owed from the
 moment one is.
 
-| Part (constant) | What it keeps | Without it TLC is to find | Promise |
+| Part (constant) | What it keeps | Without it TLC finds | Promise |
 |---|---|---|---|
 | `SettleAtOnce` | that no place is free and that drained is owed for it are written under one hold of the lock | a place gone free between the two and nothing owed (`RefusalOwed`); under `LiveSpec`, the program never told (`DrainedTold`, a run of its own) | broken |
 | `OneLoan` | no place is lent while one is, for asks that overlap | two loans out (`OneLoanOut`) | broken |

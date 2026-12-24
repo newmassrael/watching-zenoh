@@ -515,11 +515,13 @@
       "runs": [
         {
           "config": "LentPlaces.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 53928
         },
         {
           "config": "LentPlaces_live.cfg",
-          "expect": "holds"
+          "expect": "holds",
+          "states": 17008
         },
         {
           "config": "LentPlaces_live_without_fairness.cfg",
