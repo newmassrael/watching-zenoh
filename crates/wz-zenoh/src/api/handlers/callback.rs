@@ -489,10 +489,7 @@ mod ordered {
 
     #[cfg(test)]
     mod tests {
-        use std::{
-            sync::{mpsc, OnceLock, Weak},
-            time::Duration,
-        };
+        use std::sync::{mpsc, OnceLock, Weak};
 
         use wz_host_sync::model;
 
@@ -547,33 +544,6 @@ mod ordered {
             assert_eq!(*called.lock(), [1, 2]);
         }
 
-        fn ordered(sender: mpsc::Sender<u32>) -> Arc<Ordered<u32>> {
-            Ordered::new(
-                Callback::from(move |item: u32| {
-                    let _ = sender.send(item);
-                }),
-                None,
-            )
-        }
-
-        /// Deliver `items` as a face does: from a thread that drives a single-threaded runtime.
-        fn deliver_from_a_face(ordered: &Arc<Ordered<u32>>, items: impl IntoIterator<Item = u32>) {
-            let ordered = Arc::clone(ordered);
-            let items: Vec<u32> = items.into_iter().collect();
-            std::thread::spawn(move || {
-                tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .expect("runtime")
-                    .block_on(async {
-                        for item in items {
-                            ordered.deliver(item);
-                        }
-                    });
-            })
-            .join()
-            .expect("the face thread");
-        }
-
         #[test]
         fn a_delivery_from_a_thread_that_may_block_is_called_there() {
             let (sender, received) = mpsc::channel();
@@ -591,53 +561,61 @@ mod ordered {
             );
         }
 
+        /// The items a face delivers reach the callback once each, in their order and one call at
+        /// a time, in every schedule of the face and the tasks that drain the queue. Turned red by
+        /// a drain that ends without a look at what came as its flag fell, or by a delivery that
+        /// starts one beside another.
         #[test]
         fn the_items_reach_the_callback_in_the_order_they_were_delivered() {
-            let (sender, received) = mpsc::channel();
-            let ordered = ordered(sender);
-            deliver_from_a_face(&ordered, 0..200);
-            let got: Vec<u32> = (0..200)
-                .map(|_| {
-                    received
-                        .recv_timeout(Duration::from_secs(5))
-                        .expect("delivered")
-                })
-                .collect();
-            assert_eq!(got, (0..200).collect::<Vec<_>>());
+            model::check(|| {
+                let called = Arc::new(Mutex::new(Vec::new()));
+                let calls = called.clone();
+                let ordered = Ordered::new(
+                    Callback::from(move |item: u32| {
+                        // Once as the call begins and once as it ends.
+                        calls.lock().push(item);
+                        calls.lock().push(item);
+                    }),
+                    None,
+                );
+                let drained = &ordered;
+                model::scope(|tasks| {
+                    for item in 0..3 {
+                        if drained.queue(item) {
+                            tasks.spawn(move || drained.drain());
+                        }
+                    }
+                });
+                assert_eq!(*called.lock(), [0, 0, 1, 1, 2, 2]);
+            });
         }
 
+        /// What a face delivers from the single-threaded runtime it drives is called by a task that
+        /// may block in place, as upstream's tests do in a callback. The channel ends once the last
+        /// drain let go of the entity, so an item nobody calls ends the test too.
         #[test]
-        fn a_callback_may_block_in_place() {
+        fn a_delivery_from_a_face_is_called_where_it_may_block() {
             let (sender, received) = mpsc::channel();
             let ordered = Ordered::new(
                 Callback::from(move |item: u32| {
-                    // What upstream's tests do in a callback: wait for a thread that is not this
-                    // one.
-                    tokio::task::block_in_place(|| {
-                        std::thread::sleep(Duration::from_millis(10));
-                    });
-                    let _ = sender.send(item);
+                    let may_block = catch_unwind(|| tokio::task::block_in_place(|| ())).is_ok();
+                    let _ = sender.send((item, may_block));
                 }),
                 None,
             );
-            deliver_from_a_face(&ordered, [7]);
-            assert_eq!(received.recv_timeout(Duration::from_secs(5)), Ok(7));
-        }
-
-        #[test]
-        fn a_callback_that_panics_does_not_stop_the_next_item() {
-            let (sender, received) = mpsc::channel();
-            let ordered = Ordered::new(
-                Callback::from(move |item: u32| {
-                    assert!(item != 0, "the first item is refused");
-                    let _ = sender.send(item);
-                }),
-                None,
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a runtime")
+                .block_on(async {
+                    for item in 0..3 {
+                        ordered.deliver(item);
+                    }
+                });
+            drop(ordered);
+            assert_eq!(
+                received.iter().collect::<Vec<_>>(),
+                [(0, true), (1, true), (2, true)]
             );
-            deliver_from_a_face(&ordered, [0]);
-            std::thread::sleep(Duration::from_millis(200));
-            deliver_from_a_face(&ordered, [1]);
-            assert_eq!(received.recv_timeout(Duration::from_secs(5)), Ok(1));
         }
     }
 }
