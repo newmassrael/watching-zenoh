@@ -5,5 +5,8 @@ policy as zext_get's is, and that node's tokens alone are handed; the session's 
 the session, and none where no link reaches it. It was refused with ZEXT_ERR_UNSUPPORTED before, as
 it is in a build without get-to-peer and on a session in the router role. A fallback stays
 ZEXT_ERR_UNSUPPORTED: no liveliness get is asked of a multicast group.
+A call that was refused is answered now; no call that was answered is answered otherwise, so no
+program built before breaks.
 '''
-change = "addition"
+change = "meaning"
+approved_by = "the owner's delegate, 2026-12-25"
