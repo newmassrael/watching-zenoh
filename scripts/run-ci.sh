@@ -13561,7 +13561,7 @@ layer_c1ca_cargo_test_derived_initial_sn() {
 # (`crates/wz-session-core/tests/it/files/handshake/mod.rs`).
 layer_c1cb_cargo_test_init_ack_admission() {
     _runci_guarded_test C1cb \
-        cargo test -p wz-session-core --features accept-cookie,codec-close,codec-declare,codec-frame,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,session-extcompression,session-extqos,session-unicast,session-unicast-accept,session-unicast-open,south-subregions,transport-batching,transport-fragmentation,transport-keepalive,transport-lowlatency,transport-multilink,transport-qos --test wz_session_core_it files::handshake::session_fsm_driver_loop:: --quiet || return 1
+        cargo test -p wz-session-core --features accept-cookie,codec-close,codec-declare,codec-frame,codec-init-body,codec-keep-alive,codec-open-body,codec-push,codec-request,codec-response,codec-response-final,session-extcompression,session-extqos,session-extshm,session-unicast,session-unicast-accept,session-unicast-open,south-subregions,transport-batching,transport-fragmentation,transport-keepalive,transport-lowlatency,transport-multilink,transport-qos --test wz_session_core_it files::handshake::session_fsm_driver_loop:: --quiet || return 1
 }
 
 # ─── Layer C1cg — subsystem runtime partitioning (R311y825) ──
