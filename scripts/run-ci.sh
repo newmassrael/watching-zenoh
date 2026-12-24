@@ -6190,6 +6190,11 @@ layer_c0_test_discipline() {
     # it grades the same on a host with no oracle as on one with four.
     _runci_leg oracle_store.selftest -- python3 scripts/lib/oracle_store.py selftest
     _runci_leg oracle_store.check --after oracle_store.selftest -- python3 scripts/lib/oracle_store.py check
+    # The test fixtures (scripts/lib/fixtures.py): the store, its keys and the networks on a tree the
+    # selftest makes, then the declaration held to this tree, and every test's door to a network of
+    # its own to naming its test, which is how the planner gives that test's lane the stack.
+    _runci_leg fixtures.selftest -- python3 scripts/lib/fixtures.py --selftest
+    _runci_leg fixtures --after fixtures.selftest -- python3 scripts/lib/fixtures.py --check
     # R2326 (unregistered open-debt item 10) — the gate above judges the four
     # zenohd oracles. It cannot judge the other three roots this tree resolves,
     # because those oracles CANNOT ANSWER: measured 2026-09-04, `strings` finds
