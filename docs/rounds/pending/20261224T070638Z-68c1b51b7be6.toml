@@ -1,0 +1,19 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+Miri's units named filters that ran no test, which the lane refuses, and ran tests the interpreter cannot: a module of helpers was read as holding tests, a module whose tests each need a feature was asked in forms without it, and the drive's tests of host sockets and processes were not marked. The inventory now reads which tests of a module a form builds, and the tests that ask the host for a socket, a process or a C locale stay out of the interpreter.
+'''
+changes = '''
+- scripts/lib/miri_inventory.py: a filter needs a test the form builds; a build script's name is read as the features it stands for; a test a macro names is counted.
+- scripts/lib/verify_plan.py: arena-cells names the features its lent writers' tests need.
+- crates/wz-capi-core/src/drive.rs: sixteen tests of host sockets or processes are ignored under Miri.
+- crates/wz-capi-pico/src/os/unix.rs: no C locale is made under Miri, so its readers take the path of a library that cannot make one.
+'''
+verification = '''
+- miri_inventory.py --selftest (19 cases) and --check, verify_plan.py --selftest (36 cases): rc 0.
+- cargo test of wz-session-core in the unit's features, filter lent_: 148 passed; wz-capi-core a_close_ends_a_get: 1 passed.
+- cargo clippy --all-targets of wz-capi-core, and of wz-capi-pico with advanced: rc 0. The static gates: rc 0.
+- Not run: Miri itself.
+'''
+carry = '''
+- Two units still fail on undefined behaviour that Miri names in the code: lane-arena of wz-capi-coop and unsafe-07572f76 of wz-runtime-tokio.
+'''
