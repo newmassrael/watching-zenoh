@@ -835,7 +835,8 @@ jobs:
       # on Linux alone, so they are `#[ignore]`d elsewhere and the merged executable the step above runs
       # leaves them out; on Windows they run here, by name, on the router the runs of zenoh-pico's own
       # programs play against. After the crates' step and not before it, so a router that cannot be had
-      # hides no crate's verdict; a GATE, as they were in that step while Windows ran them there.
+      # hides no crate's verdict; a GATE, as they were in that step while Windows ran them there. The
+      # second of the two states a policy of its sessions, so the build carries the policy doors too.
       - name: The router at its pin (an earlier run's build, or one made here)
         id: router
         if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' }}
@@ -855,7 +856,7 @@ jobs:
           source scripts/lib/guarded-test.sh
           relayed=FAIL
           _runci_guarded_test "capi-probe wz-capi-pico through zenohd" \
-            cargo test -p wz-capi-pico --features object-pool --test wz_capi_pico_it files::zenohd_relays_fragments:: \
+            cargo test -p wz-capi-pico --features object-pool,config-policy --test wz_capi_pico_it files::zenohd_relays_fragments:: \
             -- --ignored --nocapture && relayed=PASS
           line="capi-probe on ${RUNNER_OS}: wz-capi-pico through the pinned zenohd: $relayed"
           echo "$line"
