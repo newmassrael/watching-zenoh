@@ -1,0 +1,16 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The derivation of the forms a landing reaches lets each changed source go once it has read its lines, in place of holding the sources of the whole landing, in both trees, until each package's turn. Candidates of ten items and more were refused by the 512 MB nondefault_legs.py holds itself to, whatever their forms said.
+'''
+changes = '''
+- leg_forms.py: Sources.drop, called for the tip's and the base's source of each changed file at the end of its turn.
+- The selftest's case of 500 units is let go after it, and its broken packing uses the preset of the tool.
+'''
+verification = '''
+- One range of 28 landed items (619d517e726..d930f3885dd: 230 Rust files, 4,563 conditions, 241 forms), the same process before and after: the most anonymous memory falls from 451 to 419 MB. The budget stays 512 MB.
+- leg_forms.py --selftest passes; it held 136 MB of its 144 and holds 71. Either of the two calls taken out turns its new case red.
+- Not measured: the refused candidates themselves, whose merges are in no clone but the integrator's.
+'''
+carry = '''
+- 127 MB more are taken while the forms are asked, by the number of forms and not of files; the next item takes that.
+'''
