@@ -94,9 +94,9 @@ written: zenoh-pico's encoder refuses such an id and a zenoh peer cannot read on
 not judged as a saving. Each refusal is asked in the form that came out smallest:
 
 - a put keeps its id in sixteen bytes and reads them as one word (`TimestampZid::names_a_clock`);
-- the writer of a reply walks the id where it is written, since a lent id may be shorter;
-- the engine's refusal of a reply, ahead of its send, is one body out of line
-  (`ReplyParts::stamped_by_no_clock`).
+- the writer of a reply walks the id where it is written, since a lent id may be shorter, and its
+  refusal is the engine's: a reply the writer cannot write is answered as `unwritable-reply` says,
+  so the engine asks nothing of the id ahead of the send.
 
 Bytes of flash over main 36bbdf6af4a, RAM 0 in every image:
 

@@ -362,6 +362,8 @@ def artifact_features(package: str, features: str) -> str:
 # (`link_findings`), and its zenoh-pico reference is linked with it too (`reference_args`).
 PACKED_RELOCS_CONFIG = f".cargo/{capi_library_build.PACKED_RELOCS}.toml"
 PACKED_RELOCS_LINK = capi_library_build.PACKED_RELOCS_LINK
+# Every import bound at load, whose C and reference are compiled to call them so.
+BIND_NOW_LINK = capi_library_build.BIND_NOW_LINK
 # The version need a linker writes beside DT_RELR when the library asks libc.so.6 for any GLIBC_2
 # version: a C library older than 2.36 has no such version and refuses to load the library, where
 # without it the old loader would ignore DT_RELR and run the library with its pointers unrelocated.
@@ -1430,9 +1432,9 @@ CASES: tuple[Case, ...] = (
               "every program of the library for that one name (docs/size/win-budget/rss.md, R4). "
               "No `critical-section` "
               "implementation: the locks are the host's own calls through `wz-host-sync`"),
-    # The same client in the form the zenoh-pico preset takes once its axis of the moment names
-    # on-use (`tables-on-use`): each table takes its memory at its first row and the open
-    # reserves no arena, the state its one block. Its package, profile, configuration files,
+    # The same client in the form no preset names (`tables-on-use`), read until that form is
+    # deleted (docs/size/steps/tables-at-open.md): each table takes its memory at its first row and
+    # the open reserves no arena, the state its one block. Its package, profile, configuration files,
     # exports and patterns are pico-client-coop-nostd's, and its features differ by the moment
     # alone, so the size ledger steps from that case to this one by `tables-on-use`.
     Case("pico-client-coop-nostd-on-use", "wz-capi-pico", "libwz_capi_pico.so",
@@ -1825,9 +1827,8 @@ CASES: tuple[Case, ...] = (
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
                  STD_RUNTIME, ADVANCED, CONNECTIVITY, COOKIE_MAC, CONFIG_LIMITS, CONCURRENT_READS,
                  POOL_COUNTS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, PORT_SINKS,
-                 HANDSHAKE_SIEVE, *COOP_REMOVED),
-         # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
-         require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
+                 HANDSHAKE_SIEVE, ON_USE_ROWS, *COOP_REMOVED),
+         require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN),
          exports=612,
          note="zenoh-pico's default build: the peer role, the multicast transport, the query and "
               "liveliness planes and the multi-threaded arm, with none of wz's extensions. Its "
@@ -3373,12 +3374,15 @@ def reference_build(link_args: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[
     was linked with `link_args`, so a choice of the build moves both sides of the ratio alike:
     the linker (`GNU_LD`), its sorted sections and packed relocations as they are, and for a library whose
     unwind tables are discarded, C compiled without unwind tables (`capi_library_build.no_unwind_cflags`) and linked with the same script, for
-    what the C runtime's own objects still bring. Its line tables are always asked
+    what the C runtime's own objects still bring; for one bound at load, C that calls an import as
+    that library's does. Its line tables are always asked
     (`LINE_TABLES_CFLAGS`), as its case's are."""
     link: list[str] = []
     cflags: list[str] = list(LINE_TABLES_CFLAGS)
+    if BIND_NOW_LINK in link_args:
+        cflags.append(capi_library_build.NO_PLT_CFLAG)
     for arg in link_args:
-        if arg in (GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK):
+        if arg in (GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK, BIND_NOW_LINK):
             if arg not in link:
                 link.append(arg)
         elif discards_unwind_tables((arg,)):
@@ -4924,12 +4928,15 @@ def cmd_selftest() -> int:
            and reference_build((GNU_LD, PACKED_RELOCS_LINK, GNU_LD))
            == ((GNU_LD, PACKED_RELOCS_LINK), LINE_TABLES_CFLAGS)
            and reference_build((GNU_LD, SORT_SECTIONS_LINK, SORT_SECTIONS_LINK))
-           == ((GNU_LD, SORT_SECTIONS_LINK), LINE_TABLES_CFLAGS))
+           == ((GNU_LD, SORT_SECTIONS_LINK), LINE_TABLES_CFLAGS)
+           and reference_build((GNU_LD, BIND_NOW_LINK))
+           == ((GNU_LD, BIND_NOW_LINK), (*LINE_TABLES_CFLAGS, capi_library_build.NO_PLT_CFLAG)))
     release_link, release_cflags = capi_library_build.reference_form("x86_64-unknown-linux-gnu")
     gate_link, gate_cflags = reference_build((GNU_LD, SORT_SECTIONS_LINK, PACKED_RELOCS_LINK,
-                                              DISCARD_UNWIND_LINK, plan_link))
+                                              DISCARD_UNWIND_LINK, BIND_NOW_LINK, plan_link))
     expect("the reference a pinning repository builds of the package form is the one this gate builds",
-           set(release_link) == set(gate_link) and LINE_TABLES_CFLAGS + release_cflags == gate_cflags)
+           set(release_link) == set(gate_link)
+           and sorted((*LINE_TABLES_CFLAGS, *release_cflags)) == sorted(gate_cflags))
     expect("the discard is read by its path from crates/ and by its absolute path alike",
            discards_unwind_tables((DISCARD_UNWIND_LINK,)) and discards_unwind_tables((absolute,))
            and not discards_unwind_tables(("-Wl,-T,other.ld", PACKED_RELOCS_LINK)))
@@ -5260,10 +5267,9 @@ def cmd_selftest() -> int:
            == tuple(getattr(by_id["pico-default"], name)
                     for name in ("package", "lib", "profile", "cargo_configs")))
     if wz_config.kconfiglib_module() is not None:
-        expect("the control has what the crate's default has, but for the moment its tables take "
-               "their memory, and the digest's door over it",
+        expect("the control has what the crate's default has, and the digest's door over it",
                case_features(by_id["pico-default"]) - case_features(control)
-               == {"default", "tables-on-use"}
+               == {"default"}
                and digest_door(control, case_features(control)))
         built_with = [case_features(by_id[f"pico-peer-all-with-{feature}"])
                       for feature in PEER_ALL_APART]

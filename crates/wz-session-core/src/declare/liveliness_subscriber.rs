@@ -110,7 +110,7 @@ use crate::wireexpr_resolve::resolve_wireexpr_viewed;
 #[cfg(all(feature = "codec-declare", feature = "storage-profile"))]
 use crate::wireexpr_resolve::KeyexprBuf;
 #[cfg(feature = "storage-profile")]
-use crate::wireexpr_resolve::{KeyexprOut, KeyexprRow};
+use crate::wireexpr_resolve::KeyexprRow;
 // R311y739 — the two-space PAIR: `dispatch_messages` and the record dispatch name it in their
 // signatures, while only the `Declare` arm inside them resolves and so carries `codec-declare`.
 // A slot build that reads no Declare names it nowhere.
@@ -380,7 +380,7 @@ impl TokenNews {
     pub fn sample(&self) -> LivelinessSample<'_> {
         LivelinessSample {
             kind: self.holding.kind(),
-            keyexpr: KeyexprOut::as_str(&self.key),
+            keyexpr: self.key.as_str(),
             token_id: self.token_id,
         }
     }
@@ -395,6 +395,14 @@ impl TokenNews {
     /// hear (`RemoteTokens::dispatch_declare_historical`).
     pub fn historical(&self) -> bool {
         self.historical
+    }
+
+    /// The key's place, for a token that is no news and is handed out by its key alone: one that
+    /// answers a pending liveliness get. A record's token is one or the other, so a caller lends one
+    /// place for both.
+    #[cfg(feature = "liveliness-get")]
+    pub fn key_room(&mut self) -> &mut KeyexprRow {
+        &mut self.key
     }
 
     /// The link of the face the token came over: the rows it reaches are those whose links admit
@@ -414,8 +422,8 @@ impl TokenNews {
         historical: bool,
         link: FaceLink,
     ) -> bool {
-        KeyexprOut::clear(&mut self.key);
-        if KeyexprOut::push_str(&mut self.key, keyexpr).is_err() {
+        self.key.clear();
+        if self.key.push_str(keyexpr).is_err() {
             return false;
         }
         self.holding = holding;
@@ -2186,7 +2194,11 @@ impl<P: Storage> RemoteTokens<P> {
                 let resolved = self.0.resolved(
                     keys,
                     TOKEN,
-                    resolve_wireexpr_viewed(&decl.keyexpr.body, peer_keyexpr_table, &mut composed),
+                    resolve_wireexpr_viewed(
+                        &decl.keyexpr.body,
+                        peer_keyexpr_table,
+                        (&mut composed).into(),
+                    ),
                 );
                 self.told_declared(keys, decl.id, resolved, told)
             }
@@ -2221,7 +2233,11 @@ impl<P: Storage> RemoteTokens<P> {
                 let resolved = self.0.resolved(
                     keys,
                     TOKEN,
-                    resolve_wireexpr_into(&decl.keyexpr.body, peer_keyexpr_table, &mut composed),
+                    resolve_wireexpr_into(
+                        &decl.keyexpr.body,
+                        peer_keyexpr_table,
+                        (&mut composed).into(),
+                    ),
                 );
                 self.told_declared(keys, decl.id, resolved, told)
             }

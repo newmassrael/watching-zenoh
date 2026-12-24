@@ -144,23 +144,6 @@ jobs:
           restore-keys: |
             lane-verdicts-
 
-      # One reading of this commit's lanes for every run of it (docs/design/hosted-verdict-flow.md,
-      # 2.8), keyed by its tree and the reader's code with no restore prefix: a table of another
-      # tree or code is never read. On a miss the plan makes it; only main's own runs keep it.
-      - name: Name the table of this commit's lanes
-        id: table
-        run: |
-          key="$(python3 scripts/lib/lane_verdicts.py --table-key --rev "$WZ_JUDGED_SHA")" || key=""
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-
-      - name: Restore the table of this commit's lanes
-        id: table-restore
-        if: ${{ steps.table.outputs.key != '' }}
-        uses: actions/cache/restore@v4
-        with:
-          path: lane-table
-          key: lane-table-${{ steps.table.outputs.key }}
-
       - name: Plan the run against the manifest
         id: plan
         env:
@@ -174,7 +157,7 @@ jobs:
         run: |
           rc=0
           python3 scripts/lib/lane_verdicts.py --plan --workflow platform.yml --out lane-verdicts-plan \
-            --rev "$WZ_JUDGED_SHA" --table lane-table/table.json \
+            --rev "$WZ_JUDGED_SHA" \
             --manifest lane-verdicts-store/manifest.json --run "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --apply --audit || rc=$?
           if [ "$rc" != 0 ]; then
@@ -189,13 +172,6 @@ jobs:
                 context: {event: $event, inputs: ($inputs // {})}, failed: $failed, jobs: null, units: []}' \
               > lane-verdicts-plan/lane-plan.json
           fi
-
-      - name: Keep the table of this commit's lanes
-        if: ${{ github.ref == 'refs/heads/main' && !inputs.sha && steps.table.outputs.key != '' && steps.table-restore.outputs.cache-hit != 'true' && hashFiles('lane-table/table.json') != '' }}
-        uses: actions/cache/save@v4
-        with:
-          path: lane-table
-          key: lane-table-${{ steps.table.outputs.key }}
 
       - name: Keep the plan for the record
         if: ${{ !cancelled() }}
@@ -1469,10 +1445,10 @@ jobs:
 
       # The package build, every example's: the profile's list without `os-host`, since
       # scripts/pico-c-program.sh names the engine itself (it puts `os-host` in front of the
-      # program's capabilities), and the limits and policies the profile sets, which
-      # that script builds the library with from the environment. The package's library is
-      # built from the same resolution (`resolve_profile` of scripts/lib/pico_windows_package.py,
-      # through `wz_config.resolved_build`), so an example here runs against the all-doors DLL's
+      # program's capabilities), and the limits and policies the profile sets and the file of
+      # session profiles it names, which that script builds the library with from the environment.
+      # The package's library is built from the same resolution (`resolve_profile` of
+      # scripts/lib/pico_windows_package.py, through `wz_config.resolved_build`), so an example here runs against the all-doors DLL's
       # build and not the profile's features over the build's default limits. A profile that no
       # longer resolves to that engine fails here, and not as an example that ran against another
       # build.
@@ -1496,8 +1472,8 @@ jobs:
           while IFS= read -r line; do
             if [ -n "$line" ]; then
               case "$line" in
-                WZ_LIMIT_*=*|WZ_POLICY_*=*) ;;
-                *) echo "--resolve-env printed a line that is no limit or policy: $line" >&2; exit 1 ;;
+                WZ_LIMIT_*=*|WZ_POLICY_*=*|WZ_SESSION_PROFILES_FILE=*) ;;
+                *) echo "--resolve-env printed a line that is no limit, policy or file of session profiles: $line" >&2; exit 1 ;;
               esac
               echo "the package's build states: $line"
               echo "$line" >> "$GITHUB_ENV"

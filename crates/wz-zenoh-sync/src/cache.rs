@@ -124,8 +124,6 @@ impl<T> Cache<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
-
     use super::Cache;
 
     #[test]
@@ -150,23 +148,22 @@ mod tests {
         );
         assert!(cache.value(0, || { "2".to_string() }).is_err());
 
-        // try to get-update value from another thread
-        let cache = Arc::new(cache);
-        let cache2 = cache.clone();
-        std::thread::spawn(move || {
-            let res = cache2.value(2, || {
-                std::thread::sleep(Duration::from_secs(5));
-                "2".to_string()
-            });
-            assert_eq!(
-                res.as_ref().map(|v| v.get_ref().as_str()).unwrap_or(""),
-                "2"
-            );
+        // While one caller computes the value of a newer version, the value held is still read and
+        // no other caller computes one.
+        let updated = cache.value(2, || {
+            let held = cache.value(1, || unreachable!("the version held is not computed again"));
+            assert_eq!(held.as_ref().map(|v| v.get_ref().as_str()).ok(), Some("1"));
+            for version in [2, 3] {
+                assert!(cache
+                    .value(version, || unreachable!("being updated"))
+                    .is_err());
+            }
+            "2".to_string()
         });
-        std::thread::sleep(Duration::from_secs(1));
-        while cache.value(2, || "".to_string()).is_err() {
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        assert_eq!(
+            updated.as_ref().map(|v| v.get_ref().as_str()).ok(),
+            Some("2")
+        );
         assert_eq!(
             cache
                 .value(2, || { "".to_string() })

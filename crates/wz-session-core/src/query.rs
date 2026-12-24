@@ -2359,7 +2359,7 @@ impl QueryPeer {
                 match crate::wireexpr_resolve::resolve_wireexpr_viewed(
                     &w.body,
                     spaces,
-                    &mut composed,
+                    (&mut composed).into(),
                 ) {
                     Ok(Some(key)) => Some(key),
                     Ok(None) => return,
@@ -3060,11 +3060,14 @@ fn owned_publication_outcome<PS: Storage, OS: Storage>(
     request: &RequestOwned,
     spaces: MappingSpaces<'_, PS, OS>,
 ) -> DispatchOutcome {
-    let resolves =
-        match resolve_wireexpr_into(&request.keyexpr.body, spaces, &mut KeyexprBuf::new()) {
-            Ok(key) => key.is_some(),
-            Err(KeyexprPastBound) => resolve_wireexpr_in(&request.keyexpr.body, spaces).is_some(),
-        };
+    let resolves = match resolve_wireexpr_into(
+        &request.keyexpr.body,
+        spaces,
+        (&mut KeyexprBuf::new()).into(),
+    ) {
+        Ok(key) => key.is_some(),
+        Err(KeyexprPastBound) => resolve_wireexpr_in(&request.keyexpr.body, spaces).is_some(),
+    };
     publication_outcome(resolves)
 }
 
@@ -3399,18 +3402,21 @@ impl QueryPeer {
         // that one case is the only one that allocates.
         let mut composed = KeyexprBuf::new();
         let long;
-        let resolved: &str =
-            match resolve_wireexpr_into(&request.keyexpr.body, peer_keyexpr_table, &mut composed) {
-                Ok(Some(r)) => r,
-                Ok(None) => return DispatchOutcome::UNRESOLVED,
-                Err(KeyexprPastBound) => {
-                    long = match resolve_wireexpr_in(&request.keyexpr.body, peer_keyexpr_table) {
-                        Some(r) => r,
-                        None => return DispatchOutcome::UNRESOLVED,
-                    };
-                    &long
-                }
-            };
+        let resolved: &str = match resolve_wireexpr_into(
+            &request.keyexpr.body,
+            peer_keyexpr_table,
+            (&mut composed).into(),
+        ) {
+            Ok(Some(r)) => r,
+            Ok(None) => return DispatchOutcome::UNRESOLVED,
+            Err(KeyexprPastBound) => {
+                long = match resolve_wireexpr_in(&request.keyexpr.body, peer_keyexpr_table) {
+                    Some(r) => r,
+                    None => return DispatchOutcome::UNRESOLVED,
+                };
+                &long
+            }
+        };
 
         // zenoh session.rs:2430 — the completeness filter reads the query's
         // `ext_target`. Absent / BestMatching / All -> None or All (every

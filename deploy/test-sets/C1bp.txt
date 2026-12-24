@@ -1,0 +1,31 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"C1bp config write :: wz-integration-tests|tests/it/main.rs|files::wz_plugin_dynamic_loading_pico::wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_changed_path_restarts_the_library_the_plugin_runs_from" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_library_without_the_long_version_symbol_states_none" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_plugin_looked_up_and_not_found_names_the_file_it_looked_for" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_plugin_named_by_its_path_runs_until_the_section_drops_it" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_plugin_named_without_a_path_is_found_in_the_search_dirs" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_plugin_named_without_a_path_is_not_looked_up_while_loading_is_off" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_plugin_that_refuses_to_start_stays_loaded" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_plugin_whose_path_does_not_open_stays_declared" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_request_reads_its_paths_its_name_and_whether_it_is_required" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_request_upstreams_reader_panics_on_is_refused_by_its_property" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::a_shared_object_that_is_no_plugin_is_refused_at_its_entry" = ""
+"C1bp loader :: zenoh|src/lib.rs|api::loader::tests::the_storage_manager_and_the_applications_plugins_are_not_looked_up" = ""
+"C1bp pico wz_plugin_dlopened_is_read_by_a_real_pico_beside_the_static_one :: wz-integration-tests|tests/it/main.rs|files::wz_plugin_dynamic_loading_pico::wz_plugin_dlopened_is_read_by_a_real_pico_beside_the_static_one" = ""
+"C1bp pico wz_plugin_non_plugin_shared_object_is_refused_and_the_node_survives :: wz-integration-tests|tests/it/main.rs|files::wz_plugin_dynamic_loading_pico::wz_plugin_non_plugin_shared_object_is_refused_and_the_node_survives" = ""
+"C1bp plugins_loading vs zenohd :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_plugins_loading_matches_zenohd::wz_storage_host_looks_a_plugin_up_by_name_only_when_enabled_as_zenohd_does" = ""
+"C1bp plugins_loading vs zenohd :: wz-integration-tests|tests/it/main.rs|files::wz_storage_host_plugins_loading_matches_zenohd::wz_storage_host_searches_the_listed_directories_in_order_as_zenohd_does" = ""
+"C1bp required plugin :: zenoh|src/lib.rs|api::session::tests::a_required_plugin_that_does_not_load_refuses_the_open" = ""
+"C1bp test-plugin-abi :: wz-plugin-abi|src/lib.rs|tests::a_major_bump_is_rejected_in_both_directions" = ""
+"C1bp test-plugin-abi :: wz-plugin-abi|src/lib.rs|tests::a_matching_plugin_passes" = ""
+"C1bp test-plugin-abi :: wz-plugin-abi|src/lib.rs|tests::a_plugin_built_before_the_long_version_symbol_still_passes" = ""
+"C1bp test-plugin-abi :: wz-plugin-abi|src/lib.rs|tests::a_stale_rebuild_is_caught_by_layout_even_at_the_same_abi" = ""
+"C1bp test-plugin-abi :: wz-plugin-abi|src/lib.rs|tests::an_older_minor_is_accepted_and_a_newer_one_is_not" = ""
+"C1bp test-plugin-abi :: wz-plugin-abi|src/lib.rs|tests::new_fills_layout_from_this_compilation_unit" = ""
+"C1bp test-plugin-abi :: wz-plugin-abi|src/lib.rs|tests::the_first_failing_check_names_the_verdict_with_both_numbers" = ""
+"C1bp test-plugin-abi :: wz-plugin-abi|src/lib.rs|tests::the_generated_rule_is_the_gate_the_module_states" = ""

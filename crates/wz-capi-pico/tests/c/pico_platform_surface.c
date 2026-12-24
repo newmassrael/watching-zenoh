@@ -83,25 +83,20 @@ static void check_sleep_and_clock(void) {
     CHECK(z_clock_elapsed_s(&t0) >= 1, "z_clock_elapsed_s across a second's sleep");
     CHECK(z_clock_elapsed_us(&t0) >= 1000000, "z_clock_elapsed_us across a second's sleep");
 
-    /* The _since family between two readings, one advanced from the other. */
+    /* The _since family between two readings, one advanced from the other. On a Unix the epoch is
+     * put late in its second, so that the 2.5 s below cross three second boundaries. */
     z_clock_t epoch = z_clock_now();
+#if !defined(ZENOH_WINDOWS)
+    epoch.tv_nsec = 900000000L;
+#endif
     z_clock_t later = epoch;
     z_clock_advance_ms(&later, 2500);
     unsigned long ms = zp_clock_elapsed_ms_since(&later, &epoch);
     CHECK(ms >= 2499 && ms <= 2501, "2500 ms advanced read as %lu ms", ms);
-    /* Whole seconds are pico's per host: on a Unix the difference of the two readings' second
-     * fields (system/unix/system.c), so 2.5 s reads 2 or 3 by where in its second the epoch
-     * fell; on Windows the counter interval over the frequency, truncated, so it reads 2. */
+    /* The seconds that passed whole, on every host: pico's Unix body subtracts the readings' second
+     * fields alone (system/unix/system.c), so it reads 3 of this interval. */
     unsigned long s = zp_clock_elapsed_s_since(&later, &epoch);
-#if defined(ZENOH_WINDOWS)
-    LARGE_INTEGER frequency;
-    QueryPerformanceFrequency(&frequency);
-    unsigned long pico_s = (unsigned long)((double)(later.QuadPart - epoch.QuadPart) / (double)frequency.QuadPart);
-#else
-    unsigned long pico_s = (unsigned long)(later.tv_sec - epoch.tv_sec);
-#endif
-    CHECK(s == pico_s, "2500 ms advanced read as %lu s, and pico's formula for this host gives %lu", s, pico_s);
-    CHECK(s == 2 || s == 3, "2500 ms advanced read as %lu s", s);
+    CHECK(s == 2, "2500 ms advanced read as %lu s", s);
     unsigned long us = zp_clock_elapsed_us_since(&later, &epoch);
     CHECK(us >= 2499000 && us <= 2501000, "2500 ms advanced read as %lu us", us);
     CHECK(zp_clock_elapsed_ms_since(&epoch, &later) == 0, "a reading before its epoch reads 0");

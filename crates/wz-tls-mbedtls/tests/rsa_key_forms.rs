@@ -10,11 +10,26 @@
 #![cfg(all(feature = "rsa", unix))]
 
 use std::ffi::CString;
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 
 use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_tls_mbedtls::channel::{start, Identity};
+
+/// State the version of the `openssl` whose forms this run reads, in the run's own record: written
+/// to the standard error itself, which the harness does not hold back from a test that passes. A
+/// machine without the program fails here.
+fn state_openssl_version() {
+    let told = Command::new("openssl")
+        .arg("version")
+        .output()
+        .expect("the openssl program is on PATH: its key files are this test's subject");
+    assert!(told.status.success(), "openssl states no version");
+    let version = String::from_utf8_lossy(&told.stdout);
+    writeln!(std::io::stderr(), "rsa_key_forms reads {}", version.trim())
+        .expect("the run's record takes a line");
+}
 
 fn openssl(dir: &Path, script: &str) {
     let status = Command::new("sh")
@@ -22,7 +37,7 @@ fn openssl(dir: &Path, script: &str) {
         .arg(script)
         .current_dir(dir)
         .status()
-        .expect("the openssl tool runs (this test needs it on PATH)");
+        .expect("a shell runs");
     assert!(status.success(), "openssl step failed: {script}");
 }
 
@@ -33,6 +48,7 @@ fn pem(dir: &Path, name: &str) -> CString {
 
 #[test]
 fn an_rsa_key_opens_an_identity_as_pkcs1_and_as_pkcs8_and_names_the_same_zid() {
+    state_openssl_version();
     let dir = std::env::temp_dir().join(format!("wz-rsa-key-forms-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     openssl(

@@ -26,7 +26,7 @@ use wz_session_core::policy::Original;
 use crate::abi::{z_loaned_session_t, z_moved_config_t, z_moved_session_t, z_owned_session_t};
 use crate::config::{config_state, ConfigState};
 use crate::ffi::{guard_val, guarded};
-use crate::option_defaults::{write_defaults, Defaults};
+use crate::option_defaults::{defaults, write_defaults, Defaults};
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_ENULL, Z_OK};
 
 // Read by the link doors (`crate::events`) and the session's admin space alone.
@@ -511,11 +511,11 @@ pub struct z_close_options_t {
 #[no_mangle]
 pub unsafe extern "C" fn z_open_options_default(this_: *mut z_open_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &OPEN_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), OPEN_DEFAULTS) };
 }
 
 /// The defaults [`z_open_options_default`] writes: its one placeholder byte zero.
-static OPEN_DEFAULTS: Defaults = Defaults::of::<z_open_options_t>(&[]);
+const OPEN_DEFAULTS: Defaults = defaults!(z_open_options_t);
 
 /// Upstream's defaults for `z_close_options_t` (zenoh-c
 /// `z_close_options_default`).
@@ -525,12 +525,12 @@ static OPEN_DEFAULTS: Defaults = Defaults::of::<z_open_options_t>(&[]);
 #[no_mangle]
 pub unsafe extern "C" fn z_close_options_default(this_: *mut z_close_options_t) {
     // SAFETY: the caller's contract.
-    unsafe { write_defaults(this_.cast(), &CLOSE_DEFAULTS) };
+    unsafe { write_defaults(this_.cast(), CLOSE_DEFAULTS) };
 }
 
 /// The defaults [`z_close_options_default`] writes: no timeout of its own and no count of the
 /// tasks left, or, without the unstable API, its one placeholder byte zero.
-static CLOSE_DEFAULTS: Defaults = Defaults::of::<z_close_options_t>(&[]);
+const CLOSE_DEFAULTS: Defaults = defaults!(z_close_options_t);
 
 // --- R311y568: the CONCURRENT-CLOSE handle family ---------------------------
 
@@ -817,7 +817,7 @@ mod tests {
     fn a_session_opens_at_zenoh_cs_own_values_not_the_declared_defaults() {
         use wz_session_core::policy::{original_default, POLICIES};
 
-        const MOVED: [(&str, &str); 34] = [
+        const MOVED: [(&str, &str); 35] = [
             ("tx-expiry-keeps-session", "off"),
             ("multicast-link-requires-iface", "off"),
             ("crossing-links", "tie-by-zid"),
@@ -833,6 +833,7 @@ mod tests {
             ("initial-push-interest-id", "none"),
             ("reply-err-key", "query-key"),
             ("reply-err-qos", "query"),
+            ("unwritable-reply", "answer-err"),
             ("request-target", "carry"),
             ("consolidation-numbering", "auto-at-zero"),
             ("liveliness-interest-qos", "carry"),
@@ -854,7 +855,7 @@ mod tests {
             ("closed-entity-key", "keep"),
         ];
         // The policies `deploy/wz-config.toml` carries by the `zenoh-session-rules` capability.
-        const ZENOH_SESSION_RULES: [&str; 13] = [
+        const ZENOH_SESSION_RULES: [&str; 14] = [
             "join-sn-resolution",
             "open-initial-sn",
             "link-lease",
@@ -863,6 +864,7 @@ mod tests {
             "stale-sn-chain",
             "reply-ext-chain",
             "reply-err-qos",
+            "unwritable-reply",
             "initial-push-remote",
             "request-target",
             "consolidation-numbering",

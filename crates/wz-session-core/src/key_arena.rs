@@ -1478,37 +1478,37 @@ mod tests {
     #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
     #[test]
     fn a_sessions_room_is_taken_by_one_hold_after_another() {
-        use crate::wireexpr_resolve::{ComposeHold, KeyexprOut};
+        use crate::wireexpr_resolve::ComposeHold;
         let keys = keys_with_pools(256);
         {
             let mut hold = keys.compose_room();
-            assert!(hold.push_str("demo/first").is_ok());
-            assert_eq!(hold.as_str(), "demo/first");
+            assert!(hold.out().push_str("demo/first").is_ok());
+            assert_eq!(hold.out().as_str(), "demo/first");
         }
         let mut room = ComposeHold::default();
         assert!(
-            room.push_str("x").is_err(),
+            room.out().push_str("x").is_err(),
             "CONTROL: a hold of no room refuses"
         );
         take_room(&LentKeys::from(keys), &mut room);
-        room.clear();
+        room.out().clear();
         assert!(
-            room.push_str("demo/second").is_ok(),
+            room.out().push_str("demo/second").is_ok(),
             "the room was let go of"
         );
-        assert_eq!(room.as_str(), "demo/second");
+        assert_eq!(room.out().as_str(), "demo/second");
         take_room(&LentKeys::from(keys), &mut room);
         assert!(
-            room.push_str("/more").is_ok(),
+            room.out().push_str("/more").is_ok(),
             "taken again through its own hold"
         );
-        assert_eq!(room.as_str(), "demo/second/more");
+        assert_eq!(room.out().as_str(), "demo/second/more");
         take_room(&LentKeys::default(), &mut room);
         assert!(
-            room.push_str("x").is_err(),
+            room.out().push_str("x").is_err(),
             "a table handed no key arena has no room"
         );
-        assert_eq!(room.as_str(), "");
+        assert_eq!(room.out().as_str(), "");
     }
 
     /// The room is the session's one: a second hold while the first has it is stopped in a build
@@ -1532,10 +1532,9 @@ mod tests {
     #[cfg(all(feature = "storage-profile", feature = "peer-row-pools"))]
     #[test]
     fn a_session_that_lent_no_pools_has_no_room() {
-        use crate::wireexpr_resolve::KeyexprOut;
         let mut hold = keys_of(256).compose_room();
-        assert!(hold.push_str("demo").is_err());
-        assert_eq!(hold.as_str(), "");
+        assert!(hold.out().push_str("demo").is_err());
+        assert_eq!(hold.out().as_str(), "");
     }
 
     /// A key reads back as written, compares equal to its text and to an equal key held apart, and

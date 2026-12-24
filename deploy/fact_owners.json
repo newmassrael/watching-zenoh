@@ -539,6 +539,7 @@
         "wz-capi-pico::message_catalog",
         "wz-capi-pico::scout",
         "wz-capi-pico::session::OpenReading",
+        "wz-capi-pico::session::ReadEndpoints",
         "wz-capi-pico::session::PresetOpen",
         "wz-capi-pico::session::PRESET_REGIONS",
         "wz-capi-pico::session::PRESET_APP_REGIONS",
@@ -1013,7 +1014,6 @@
       "fact": "entities",
       "to": "docs/c-abi-architecture.md section 4",
       "sites": [
-        "PerLeg.named",
         "PresenceTable.alive"
       ]
     },
@@ -1127,6 +1127,7 @@
     "wz-capi-core::faces::NamedRows.rows",
     "wz-capi-pico::connectivity::Connectivity.kept",
     "wz-capi-pico::connectivity::Table.rows",
+    "wz-capi-port::PerLeg.named",
     "wz-runtime-coop::link_region::RxBytes::Pool.pool",
     "wz-runtime-coop::link_storage::LinkTables.rx",
     "wz-runtime-coop::link_storage::LinkTables.tx"

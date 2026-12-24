@@ -653,7 +653,7 @@ mod query_target_refusals {
     #[cfg(feature = "link-report")]
     #[test]
     fn a_report_of_the_links_is_asked_where_the_build_reports_them() {
-        use wz_session_core::link_report::{LinkOutcome, LinkReport};
+        use wz_session_core::link_report::{LinkOutcome, LinkReport, ReportRef};
         use wz_session_core::link_restriction::LinkSlot;
         use wz_session_core::session_zid::SessionZid;
 
@@ -672,7 +672,7 @@ mod query_target_refusals {
         }
 
         let stated = QueryAsk {
-            link_report: Some(&Nothing),
+            link_report: Some(ReportRef::of(&Nothing)),
             ..QueryAsk::PLAIN
         };
         assert_eq!(refused_of_query(&stated, || true), Ok(()));

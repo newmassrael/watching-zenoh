@@ -53,7 +53,7 @@ pub mod abi {
     /// Whether a drop is counted instead of let go: never in this library, which has no test
     /// of the gravestones of its own.
     #[cfg(test)]
-    pub(crate) fn counted_instead() -> bool {
+    pub(crate) fn counted_instead(_made_up: impl FnOnce() -> bool) -> bool {
         false
     }
 
@@ -195,7 +195,7 @@ pub mod ext_interface {
     /// The major version of the interface these doors were written against.
     pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
     /// The minor version of the interface these doors were written against.
-    pub const ZEXT_INTERFACE_MINOR: u16 = 9;
+    pub const ZEXT_INTERFACE_MINOR: u16 = 11;
 
     /// What `replay_reply_shape` of the session facts says.
     pub type zext_replay_shape_kind_t = u8;
@@ -252,6 +252,17 @@ pub mod ext_interface {
         pub catalog_replay_depth_max: usize,
     }
 
+    /// What runs once an answer is over (`zext_after_answer_t`).
+    #[cfg(feature = "replay-cache")]
+    #[repr(C)]
+    pub struct zext_after_answer_t {
+        pub run: Option<unsafe extern "C" fn(context: *mut core::ffi::c_void)>,
+        pub context: *mut core::ffi::c_void,
+        pub reserved_next: *mut core::ffi::c_void,
+        pub reserved_waits: u32,
+        pub reserved: u32,
+    }
+
     core_imports! {
         extern "C" {
             pub fn zext_interface_version(out: *mut zext_interface_version_t)
@@ -304,6 +315,15 @@ pub mod ext_interface {
                 keyexpr: *const super::abi::z_loaned_keyexpr_t,
                 callback: *mut super::query::z_moved_closure_query_t,
                 options: *const super::query::z_queryable_options_t,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_interface_after_answer(
+                query: *const super::query::z_loaned_query_t,
+                after: *mut zext_after_answer_t,
+            ) -> crate::result::ZResult;
+            #[cfg(feature = "replay-cache")]
+            pub fn zext_interface_tell_subscriber_first(
+                subscriber: *const super::pubsub::z_loaned_subscriber_t,
             ) -> crate::result::ZResult;
         }
     }
@@ -411,6 +431,13 @@ pub mod pubsub {
         _opaque: [*mut core::ffi::c_void; 4],
     }
 
+    /// A loaned subscriber (pico `z_loaned_subscriber_t`), four words of the core's: the replay
+    /// subscriber keeps a copy of its subscriber's loan.
+    #[repr(C)]
+    pub struct z_loaned_subscriber_t {
+        _opaque: [*mut core::ffi::c_void; 4],
+    }
+
     /// A moved subscriber (pico `z_moved_subscriber_t`), only pointed at.
     #[repr(C)]
     pub struct z_moved_subscriber_t {
@@ -448,6 +475,10 @@ pub mod pubsub {
             pub fn z_sample_payload(
                 sample: *const z_loaned_sample_t,
             ) -> *const super::abi::z_loaned_bytes_t;
+            #[cfg(feature = "replay-cache")]
+            pub fn z_subscriber_loan(
+                subscriber: *const z_owned_subscriber_t,
+            ) -> *const z_loaned_subscriber_t;
             pub fn z_subscriber_move(
                 subscriber: *mut z_owned_subscriber_t,
             ) -> *mut z_moved_subscriber_t;

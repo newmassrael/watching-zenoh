@@ -73,7 +73,7 @@ listen = ["wz-session-mcu/listen"]
 # group and keeps the latest sample of what its members put. Built exactly when a
 # node declaration has a `multicast` endpoint, and the node's own `const` assertion holds the two to
 # each other.
-multicast = ["wz-session-mcu/group"]
+multicast = ["wz-session-mcu/group", "wz-runtime-posix/multicast-locator-keys"]
 # The node can ASK: `--get KEY --count N` issues N queries one after another and reports the round
 # trips (`src/getter.rs`). Off, the node only answers, as the kit's client does.
 get = ["wz-session-mcu/query-get"]

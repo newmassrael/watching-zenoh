@@ -130,7 +130,7 @@ mod tests {
     use std::vec::Vec;
 
     use wz_link_lwip::lwip_test_link;
-    use wz_runtime_coop::udp_link::DatagramSocket;
+    use wz_runtime_coop::udp_link::{DatagramSocket, OnDatagram};
 
     type Link = &'static LwipLink;
 
@@ -160,10 +160,10 @@ mod tests {
     ) -> Vec<(Vec<u8>, SocketAddr)> {
         let mut got = Vec::new();
         while socket
-            .lend_recv(&mut |bytes, from| {
+            .lend_recv(OnDatagram::new(&mut |bytes: &[u8], from: SocketAddr| {
                 got.push((bytes.to_vec(), from));
                 true
-            })
+            }))
             .expect("a sound socket")
         {}
         got
@@ -220,7 +220,9 @@ mod tests {
         a.send_to(at(7495), b"to a").expect("sent");
         admitted[0].0.wait_readable(0);
         assert_eq!(
-            admitted[0].0.lend_recv(&mut |_, _| true),
+            admitted[0]
+                .0
+                .lend_recv(OnDatagram::new(&mut |_: &[u8], _: SocketAddr| true)),
             Ok(false),
             "b's datagram at the head is not a's session's"
         );

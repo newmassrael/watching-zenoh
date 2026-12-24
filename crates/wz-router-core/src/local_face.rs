@@ -12,9 +12,9 @@
 //! hand-out itself, and what a hosted entity is to the session, are the engine's.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+use wz_host_sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::reply::ReplyReceive;
@@ -26,6 +26,47 @@ use wz_session_core::wire_id::RequestId;
 use crate::router_forward::{LocalFaceEvent, MatchPlane};
 
 pub use tokens::{HeardTokens, RoutedTokens, TokenSample};
+
+/// Whose turn it is to hand out what a queue holds: one thread at a time, so what was queued in an
+/// order is handed in it. A thread that finds another handing marks what it came for owed and
+/// leaves it to that thread, which reads the mark as it ends and hands out again, so a callback
+/// may come back here and nothing queued is left behind.
+pub struct HandOut(AtomicU8);
+
+/// No thread hands out.
+const HANDING_NONE: u8 = 0;
+/// A thread hands out.
+const HANDING: u8 = 1;
+/// A thread hands out, and another came since it last looked.
+const HANDING_OWED: u8 = 2;
+
+impl Default for HandOut {
+    fn default() -> Self {
+        Self(AtomicU8::new(HANDING_NONE))
+    }
+}
+
+impl HandOut {
+    /// Hand out by `all`, which empties the queue, on this thread or by the one that hands now.
+    pub fn hand(&self, mut all: impl FnMut()) {
+        if self.0.swap(HANDING_OWED, Ordering::AcqRel) != HANDING_NONE {
+            return;
+        }
+        loop {
+            // A swap, so the thread that marked what it came for owed is read before the look
+            // below: what it queued is in the queue by then.
+            self.0.swap(HANDING, Ordering::AcqRel);
+            all();
+            if self
+                .0
+                .compare_exchange(HANDING, HANDING_NONE, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+}
 
 /// How a query the router handed a hosted queryable is answered: each call writes one reply into
 /// a responder built as the router's handler's was, and the last drop of it lets the router send
@@ -51,6 +92,8 @@ pub struct LocalFace<H> {
     /// What the session's liveliness subscribers and liveliness gets know of the tokens the router
     /// told it: empty in a build whose session keeps no tokens.
     tokens: Mutex<RoutedTokens>,
+    /// Whose turn it is to hand the samples the tokens owe.
+    handing_tokens: HandOut,
     /// The id the next interest the session asks the router for tokens under takes: one numbering
     /// for its liveliness subscribers and its liveliness gets, apart from the entities' ids.
     next_interest: std::sync::atomic::AtomicU64,
@@ -68,6 +111,7 @@ impl<H> Default for LocalFace<H> {
             next_rid: AtomicU32::new(0),
             told: Mutex::new(VecDeque::new()),
             tokens: Mutex::new(RoutedTokens::default()),
+            handing_tokens: HandOut::default(),
             next_interest: std::sync::atomic::AtomicU64::new(0),
             replies: Mutex::new(ReplyReceive::default()),
         }
@@ -186,6 +230,12 @@ impl<H> LocalFace<H> {
             .map(|answer| Arc::clone(&answer.reply))
     }
 
+    /// Whether the query answered under `rid` is held still, by its callback or a keep: read with
+    /// no hold taken of what answers it, whose last let go sends the query's Final.
+    pub fn answers(&self, rid: RequestId) -> bool {
+        self.answering.lock().iter().any(|answer| answer.rid == rid)
+    }
+
     /// Let go of what `release` names of the query answered under `rid`. The last let go of
     /// returns what answers it, for the caller to drop outside the hold of the answers, which lets
     /// the router send the query's Final; `None` while anything holds it, for a keep given back
@@ -227,6 +277,18 @@ impl<H> LocalFace<H> {
     /// told it.
     pub fn tokens(&self) -> MutexGuard<'_, RoutedTokens> {
         self.tokens.lock()
+    }
+
+    /// Hand each sample the tokens owe to `hand`, in the order it was judged, whichever threads
+    /// judged them, with nothing of the face held while `hand` runs.
+    pub fn hand_token_samples(&self, mut hand: impl FnMut(TokenSample)) {
+        self.handing_tokens.hand(|| loop {
+            let owed = self.tokens.lock().next_owed();
+            let Some(sample) = owed else {
+                return;
+            };
+            hand(sample);
+        });
     }
 
     /// The id of an interest the session asks the router for tokens under: never zero.
@@ -389,7 +451,7 @@ impl MatchAnswers {
 }
 
 mod tokens {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{HashMap, HashSet, VecDeque};
 
     use wz_session_core::declare::liveliness_sample::LivelinessSampleKind;
     use wz_session_core::session_tables::{DeclaredRow, PendingGetHandle};
@@ -414,13 +476,29 @@ mod tokens {
         }
     }
 
-    /// What the session knows of the tokens of other nodes the router told it
-    /// (`LocalFaceEvent::TokenUp` and `LocalFaceEvent::TokenDown`), for its liveliness
-    /// subscribers and liveliness gets: a subscriber is told a key when the first token it counts
-    /// on it comes alive and when the last goes, under the id it was told the key under, as a
-    /// session's table of remote tokens tells it.
+    /// A token a subscriber counts on a key, by who numbers it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum TokenOf {
+        /// Another node's, by the id the router tells it under.
+        Routed(u64),
+        /// The session's own, by its entity id.
+        Own(u64),
+    }
+
+    /// What the session knows of the tokens alive, the other nodes' as the router told it
+    /// (`LocalFaceEvent::TokenUp` and `LocalFaceEvent::TokenDown`) and its own, where the ABI
+    /// tells a session its own (`RoutedTokens::own_up`), for its liveliness subscribers and
+    /// liveliness gets: a subscriber is told a key when the first token it counts on it comes alive
+    /// and when the last goes, under the id it was told the key under, as a session's table of
+    /// remote tokens tells it. Both are counted here, under the one hold of the face, and what
+    /// they owe is queued as it is judged: a judge of each apart, reading the other's count,
+    /// misses the key both bring at once and tells the end both make twice.
     #[derive(Default)]
     pub struct RoutedTokens {
+        /// The key of each token of the session's own, by its entity id.
+        own: HashMap<u64, String>,
+        /// The samples judged and not handed yet, in the order they were judged.
+        owed: VecDeque<TokenSample>,
         /// The key of each token the router told, by the id it numbers it: the key a retraction by
         /// id is about.
         remote: HashMap<u64, String>,
@@ -439,7 +517,7 @@ mod tokens {
         history: bool,
         /// Each key it counts alive: the id it was told the key under, and the tokens it counts
         /// on it.
-        alive: HashMap<String, (u64, HashSet<u64>)>,
+        alive: HashMap<String, (u64, HashSet<TokenOf>)>,
         heard: HeardTokens,
     }
 
@@ -454,22 +532,35 @@ mod tokens {
     impl RoutedLiveliness {
         /// `token` is alive on `key`, which the subscriber meets: counted, and told when it is
         /// the first the subscriber counts on the key and `tell` is set.
-        fn learn(&mut self, token: u64, key: &str, tell: bool, owed: &mut Vec<TokenSample>) {
+        fn learn(
+            &mut self,
+            token: TokenOf,
+            key: &str,
+            tell: bool,
+            owed: &mut VecDeque<TokenSample>,
+        ) {
+            let (TokenOf::Routed(id) | TokenOf::Own(id)) = token;
             let heard = self.heard.take(key);
             let held = self
                 .alive
                 .entry(key.to_owned())
-                .or_insert_with(|| (heard.unwrap_or(token), HashSet::new()));
+                .or_insert_with(|| (heard.unwrap_or(id), HashSet::new()));
             let first = held.1.is_empty();
             if held.1.insert(token) && first && tell && heard.is_none() {
-                owed.push((self.row, LivelinessSampleKind::Put, key.to_owned(), held.0));
+                owed.push_back((self.row, LivelinessSampleKind::Put, key.to_owned(), held.0));
             }
         }
 
         /// `gone` are no longer alive on `key`: told the key is gone when it counts no token on
         /// it any more, under the id it was told it under, and under `fallback` when it was never
         /// told it, as upstream's retraction of a token a session was never told reaches it.
-        fn forget(&mut self, gone: &[u64], key: &str, fallback: u64, owed: &mut Vec<TokenSample>) {
+        fn forget(
+            &mut self,
+            gone: &[TokenOf],
+            key: &str,
+            fallback: u64,
+            owed: &mut VecDeque<TokenSample>,
+        ) {
             let told = match self.alive.get_mut(key) {
                 Some(held) => {
                     for token in gone {
@@ -484,13 +575,16 @@ mod tokens {
                 }
                 None => self.heard.take(key).unwrap_or(fallback),
             };
-            owed.push((self.row, LivelinessSampleKind::Delete, key.to_owned(), told));
+            owed.push_back((self.row, LivelinessSampleKind::Delete, key.to_owned(), told));
         }
     }
 
     impl RoutedTokens {
-        /// A liveliness subscriber of `row` on `pattern` asked the router under `interest`,
-        /// told the tokens alive as it asks when `history`, but for the keys `heard` names.
+        /// A liveliness subscriber of `row` on `pattern` asks the router under `interest`, told
+        /// the tokens alive as it asks when `history`, but for the keys `heard` names. The
+        /// session's own tokens alive now are counted and not told: they stood before it, and its
+        /// history of them is the session's to hand. The interest it asks under: that of the first
+        /// call for a row that stands here already, which changes nothing.
         pub fn subscribe(
             &mut self,
             interest: u64,
@@ -498,32 +592,66 @@ mod tokens {
             pattern: &str,
             history: bool,
             heard: HeardTokens,
-        ) {
-            self.subscribers.push(RoutedLiveliness {
+        ) -> u64 {
+            if let Some(stands) = self.subscribers.iter().find(|sub| sub.row == row) {
+                return stands.interest;
+            }
+            let mut sub = RoutedLiveliness {
                 interest,
                 row,
                 pattern: pattern.to_owned(),
                 history,
                 alive: HashMap::new(),
                 heard,
-            });
+            };
+            for (id, key) in &self.own {
+                if wz_session_core::keyexpr_match::keyexpr_intersects(pattern, key) {
+                    sub.learn(TokenOf::Own(*id), key, false, &mut self.owed);
+                }
+            }
+            self.subscribers.push(sub);
+            interest
         }
 
-        /// The subscriber that asked under `interest` is gone.
-        pub fn unsubscribe(&mut self, interest: u64) {
-            self.subscribers.retain(|sub| sub.interest != interest);
+        /// The subscriber of `row` is gone.
+        pub fn unsubscribe(&mut self, row: DeclaredRow) {
+            self.subscribers.retain(|sub| sub.row != row);
+        }
+
+        /// The session's own token `id` is alive on `key`. Nothing for one counted already.
+        pub fn own_up(&mut self, id: u64, key: &str) {
+            if self.own.contains_key(&id) {
+                return;
+            }
+            self.own.insert(id, key.to_owned());
+            for sub in &mut self.subscribers {
+                if wz_session_core::keyexpr_match::keyexpr_intersects(&sub.pattern, key) {
+                    sub.learn(TokenOf::Own(id), key, true, &mut self.owed);
+                }
+            }
+        }
+
+        /// The session's own token `id` is gone. Nothing for one not counted.
+        pub fn own_down(&mut self, id: u64) {
+            let Some(key) = self.own.remove(&id) else {
+                return;
+            };
+            for sub in &mut self.subscribers {
+                if wz_session_core::keyexpr_match::keyexpr_intersects(&sub.pattern, &key) {
+                    sub.forget(&[TokenOf::Own(id)], &key, id, &mut self.owed);
+                }
+            }
+        }
+
+        /// The oldest sample judged and not handed yet, taken.
+        pub fn next_owed(&mut self) -> Option<TokenSample> {
+            self.owed.pop_front()
         }
 
         /// The router told token `id` alive on `key`: pushed to every subscriber that meets the
         /// key, or, as the answer to the interest `interest`, to that subscriber alone, told only
         /// if it asked for history. The first announcement of an id wins.
-        pub fn up(
-            &mut self,
-            id: u64,
-            key: String,
-            interest: Option<u64>,
-            owed: &mut Vec<TokenSample>,
-        ) {
+        pub fn up(&mut self, id: u64, key: String, interest: Option<u64>) {
             if *self.remote.entry(id).or_insert_with(|| key.clone()) != key {
                 return;
             }
@@ -532,10 +660,10 @@ mod tokens {
                     continue;
                 }
                 match interest {
-                    None => sub.learn(id, &key, true, owed),
+                    None => sub.learn(TokenOf::Routed(id), &key, true, &mut self.owed),
                     Some(asked) if asked == sub.interest => {
                         let history = sub.history;
-                        sub.learn(id, &key, history, owed);
+                        sub.learn(TokenOf::Routed(id), &key, history, &mut self.owed);
                     }
                     Some(_) => {}
                 }
@@ -544,7 +672,7 @@ mod tokens {
 
         /// The router told token `id` gone, or, naming `key` and no id it numbered, every token
         /// of the other nodes on that key.
-        pub fn down(&mut self, id: u64, key: Option<String>, owed: &mut Vec<TokenSample>) {
+        pub fn down(&mut self, id: u64, key: Option<String>) {
             let (gone, key) = match (self.remote.remove(&id), key) {
                 (Some(held), _) => (vec![id], held),
                 (None, Some(key)) => {
@@ -561,9 +689,10 @@ mod tokens {
                 }
                 (None, None) => return,
             };
+            let gone: Vec<TokenOf> = gone.into_iter().map(TokenOf::Routed).collect();
             for sub in &mut self.subscribers {
                 if wz_session_core::keyexpr_match::keyexpr_intersects(&sub.pattern, &key) {
-                    sub.forget(&gone, &key, id, owed);
+                    sub.forget(&gone, &key, id, &mut self.owed);
                 }
             }
         }
@@ -625,10 +754,18 @@ mod tokens {
             }
         }
 
-        fn told(owed: &[TokenSample]) -> Vec<(bool, &str, u64)> {
-            owed.iter()
-                .map(|(_, kind, key, id)| (*kind == LivelinessSampleKind::Put, key.as_str(), *id))
+        fn told(owed: &mut VecDeque<TokenSample>) -> Vec<(bool, String, u64)> {
+            owed.drain(..)
+                .map(|(_, kind, key, id)| (kind == LivelinessSampleKind::Put, key, id))
                 .collect()
+        }
+
+        fn put(key: &str, id: u64) -> (bool, String, u64) {
+            (true, key.to_owned(), id)
+        }
+
+        fn delete(key: &str, id: u64) -> (bool, String, u64) {
+            (false, key.to_owned(), id)
         }
 
         fn get(bits: u32) -> PendingGetHandle {
@@ -645,19 +782,18 @@ mod tokens {
         #[test]
         fn a_key_heard_before_the_router_is_not_told_again() {
             let mut sub = subscriber(true, &[("demo/a", 7)]);
-            let mut owed = Vec::new();
-            sub.learn(40, "demo/a", true, &mut owed);
-            sub.learn(41, "demo/b", true, &mut owed);
+            let mut owed = VecDeque::new();
+            sub.learn(TokenOf::Routed(40), "demo/a", true, &mut owed);
+            sub.learn(TokenOf::Routed(41), "demo/b", true, &mut owed);
             assert_eq!(
-                told(&owed),
-                [(true, "demo/b", 41)],
+                told(&mut owed),
+                [put("demo/b", 41)],
                 "the heard key is counted, not told"
             );
-            owed.clear();
-            sub.forget(&[40], "demo/a", 40, &mut owed);
+            sub.forget(&[TokenOf::Routed(40)], "demo/a", 40, &mut owed);
             assert_eq!(
-                told(&owed),
-                [(false, "demo/a", 7)],
+                told(&mut owed),
+                [delete("demo/a", 7)],
                 "gone under the id it was told"
             );
         }
@@ -667,18 +803,17 @@ mod tokens {
         #[test]
         fn a_key_heard_of_no_face_is_told_as_the_router_tells_it() {
             let mut sub = subscriber(true, &[]);
-            let mut owed = Vec::new();
-            sub.learn(40, "demo/a", true, &mut owed);
-            assert_eq!(told(&owed), [(true, "demo/a", 40)]);
+            let mut owed = VecDeque::new();
+            sub.learn(TokenOf::Routed(40), "demo/a", true, &mut owed);
+            assert_eq!(told(&mut owed), [put("demo/a", 40)]);
             let mut quiet = subscriber(false, &[]);
-            owed.clear();
-            quiet.learn(40, "demo/a", false, &mut owed);
+            quiet.learn(TokenOf::Routed(40), "demo/a", false, &mut owed);
             assert!(
                 owed.is_empty(),
                 "a history it did not ask for is counted alone"
             );
-            quiet.forget(&[40], "demo/a", 40, &mut owed);
-            assert_eq!(told(&owed), [(false, "demo/a", 40)]);
+            quiet.forget(&[TokenOf::Routed(40)], "demo/a", 40, &mut owed);
+            assert_eq!(told(&mut owed), [delete("demo/a", 40)]);
         }
 
         /// The first id a key is heard under is the one kept. Turned red by `HeardTokens::hear`
@@ -700,17 +835,88 @@ mod tokens {
         fn a_subscriber_is_told_its_keys_until_it_unsubscribes() {
             let mut tokens = RoutedTokens::default();
             tokens.subscribe(3, row(), "demo/**", false, HeardTokens::default());
-            let mut owed = Vec::new();
-            tokens.up(40, "demo/a".to_owned(), None, &mut owed);
-            tokens.up(41, "other/a".to_owned(), None, &mut owed);
-            assert_eq!(told(&owed), [(true, "demo/a", 40)]);
-            owed.clear();
-            tokens.down(40, None, &mut owed);
-            assert_eq!(told(&owed), [(false, "demo/a", 40)]);
-            tokens.unsubscribe(3);
-            owed.clear();
-            tokens.up(42, "demo/b".to_owned(), None, &mut owed);
-            assert!(owed.is_empty(), "a subscriber gone is told nothing");
+            tokens.up(40, "demo/a".to_owned(), None);
+            tokens.up(41, "other/a".to_owned(), None);
+            assert_eq!(told(&mut tokens.owed), [put("demo/a", 40)]);
+            tokens.down(40, None);
+            assert_eq!(told(&mut tokens.owed), [delete("demo/a", 40)]);
+            tokens.unsubscribe(row());
+            tokens.up(42, "demo/b".to_owned(), None);
+            assert!(tokens.owed.is_empty(), "a subscriber gone is told nothing");
+        }
+
+        /// A row asks under one interest however often it is said to stand, and keeps what it
+        /// counts. Turned red by a second `RoutedTokens::subscribe` of a row made a subscriber of
+        /// its own, which is told each key twice.
+        #[test]
+        fn a_row_subscribes_once() {
+            let mut tokens = RoutedTokens::default();
+            let asked = |tokens: &mut RoutedTokens, interest| {
+                tokens.subscribe(interest, row(), "demo/**", false, HeardTokens::default())
+            };
+            assert_eq!(asked(&mut tokens, 3), 3);
+            tokens.up(40, "demo/a".to_owned(), None);
+            assert_eq!(asked(&mut tokens, 4), 3);
+            tokens.up(41, "demo/a".to_owned(), None);
+            assert_eq!(told(&mut tokens.owed), [put("demo/a", 40)]);
+        }
+
+        /// A key the session and another node hold is told once and ends once, whichever comes
+        /// and goes first, both changes made before anything is handed out: two that come tell
+        /// one Put, two that go one Delete, and one that comes as the other goes tells nothing.
+        /// Turned red by an own token counted apart from the routed ones, whose judge reads the
+        /// other's count (no Put, two Deletes, a second Put).
+        #[test]
+        fn a_key_the_session_and_another_node_hold_is_judged_once() {
+            let own = |tokens: &mut RoutedTokens, alive: bool| match alive {
+                true => tokens.own_up(5, "demo/a"),
+                false => tokens.own_down(5),
+            };
+            let routed = |tokens: &mut RoutedTokens, alive: bool| match alive {
+                true => tokens.up(40, "demo/a".to_owned(), None),
+                false => tokens.down(40, None),
+            };
+            type Change<'a> = &'a dyn Fn(&mut RoutedTokens, bool);
+            for (first, second, id) in [
+                (&own as Change<'_>, &routed as Change<'_>, 5),
+                (&routed, &own, 40),
+            ] {
+                let mut tokens = RoutedTokens::default();
+                tokens.subscribe(3, row(), "demo/**", false, HeardTokens::default());
+                first(&mut tokens, true);
+                second(&mut tokens, true);
+                assert_eq!(told(&mut tokens.owed), [put("demo/a", id)], "two that come");
+                first(&mut tokens, false);
+                second(&mut tokens, false);
+                assert_eq!(
+                    told(&mut tokens.owed),
+                    [delete("demo/a", id)],
+                    "two that go"
+                );
+                first(&mut tokens, true);
+                assert_eq!(told(&mut tokens.owed), [put("demo/a", id)]);
+                second(&mut tokens, true);
+                first(&mut tokens, false);
+                assert!(tokens.owed.is_empty(), "held by the other throughout");
+            }
+        }
+
+        /// A token of the session's own that stood as a subscriber asks is counted and not told,
+        /// so another node's on its key is no news; one counted already is not counted again, and
+        /// one never counted ends nothing. Turned red by `RoutedTokens::subscribe` passing over
+        /// `own`, or telling what it counts there.
+        #[test]
+        fn the_sessions_own_tokens_stand_before_a_subscriber_that_asks_after_them() {
+            let mut tokens = RoutedTokens::default();
+            tokens.own_up(5, "demo/a");
+            tokens.own_up(5, "demo/a");
+            tokens.subscribe(3, row(), "demo/**", false, HeardTokens::default());
+            tokens.up(40, "demo/a".to_owned(), None);
+            tokens.own_down(6);
+            assert!(tokens.owed.is_empty(), "the key was alive before");
+            tokens.own_down(5);
+            tokens.down(40, None);
+            assert_eq!(told(&mut tokens.owed), [delete("demo/a", 5)]);
         }
 
         /// A get is handed each key once, and ends once; an interest no get asked under answers
@@ -800,6 +1006,21 @@ mod tests {
             "no keep to give back"
         );
         assert!(face.release_answer(6, AnswerRelease::Hold).is_some());
+    }
+
+    /// A query is answered while it is held, and reading so takes no hold of what answers it, which
+    /// would put its Final off. The CONTROL is the Final the one let go sends. Turned red by
+    /// `LocalFace::answers` reading no row, or one gone.
+    #[test]
+    fn a_query_is_answered_while_it_is_held() {
+        let face = LocalFace::<u8>::default();
+        let count = Arc::new(AtomicUsize::new(0));
+        assert!(!face.answers(4));
+        face.begin_answer(4, finals(&count));
+        assert!(face.answers(4) && !face.answers(5));
+        drop(face.release_answer(4, AnswerRelease::Hold));
+        assert_eq!(count.load(Ordering::Relaxed), 1, "CONTROL: its Final");
+        assert!(!face.answers(4));
     }
 
     /// A keep past its count's end is refused and keeps nothing. Turned red by

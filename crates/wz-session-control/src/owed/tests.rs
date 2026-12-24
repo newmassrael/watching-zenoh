@@ -11,7 +11,7 @@ use wz_session_core::caps;
 use wz_session_core::row_callback::RowCallback;
 use wz_session_core::session_tables::told::ToldRows;
 use wz_session_core::session_tables::{
-    Absent, DeclaredRow, KeyForm, Present, TableRows, Undone, Unpublished,
+    Absent, DeclaredRow, Going, KeyForm, OwnDeclaration, Present, TableRows, Undone, Unpublished,
 };
 
 /// A callback the tables never call.
@@ -121,6 +121,7 @@ fn write(tables: &mut Tables, at: usize, budget: usize, link: &mut Link) -> Writ
         LINK,
         Telling::AsMade,
         budget,
+        None,
         &mut |_, owed, change| link.write(owed, change),
     )
 }
@@ -176,12 +177,7 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     let mut told = Link::with_room(8);
     assert_eq!(write(&mut tables, 0, 8, &mut told), WriteEnd::Done);
     assert_eq!(told.written, ["keyexpr", "entity"], "CONTROL");
-    let Some(Undone::Gone(gone)) = tables.undeclare(
-        row,
-        None,
-        wz_session_core::session_tables::Going::Told,
-        false,
-    ) else {
+    let Some(Undone::Gone(gone)) = tables.undeclare(row, None, Going::Told, false) else {
         panic!("declared");
     };
     tables.settle(gone);
@@ -190,4 +186,150 @@ fn an_undeclared_entity_is_written_as_its_retraction_to_the_faces_told_it() {
     assert_eq!(untold.written, ["keyexpr"], "never told the entity");
     assert_eq!(write(&mut tables, 0, 8, &mut told), WriteEnd::Done);
     assert_eq!(told.written, ["keyexpr", "entity", "entity gone"]);
+}
+
+fn write_first(tables: &mut Tables, at: usize, row: DeclaredRow, link: &mut Link) -> WriteEnd {
+    write_owed(
+        tables,
+        at,
+        LINK,
+        Telling::Again,
+        usize::MAX,
+        Some(row),
+        &mut |_, owed, change| link.write(owed, change),
+    )
+}
+
+/// A second subscriber of `tables`, its key named whole, each face owed it. Declared in the caller's
+/// tables: in a debug build they are moved by copies a test thread's stack holds few of.
+fn second_subscriber(tables: &mut Tables) -> DeclaredRow {
+    let second = tables
+        .declare_subscriber("other/k", Locality::Any, KeyForm::default(), Quiet)
+        .expect("a subscriber");
+    let second = DeclaredRow::of(second.handle);
+    tables.owe_declared(second);
+    second
+}
+
+/// A declaration written ahead is written alone, with nothing of what stands before it in the
+/// walk's order, and the walk after it tells the rest and not it again; written ahead twice it is
+/// written once. The CONTROL is that the face is owed the rest still. Turned red by a write that
+/// walks the rows before it, or one that does not settle what the link took.
+#[test]
+fn a_declaration_written_ahead_is_told_alone_and_once() {
+    let (mut tables, _) = tables();
+    let second = second_subscriber(&mut tables);
+    let mut link = Link::with_room(8);
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Done
+    );
+    assert_eq!(link.written, ["entity"], "it alone");
+    assert!(tables.owes_face(0), "CONTROL: owed the rest");
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Done
+    );
+    assert_eq!(link.written.len(), 1, "once");
+    assert_eq!(write(&mut tables, 0, usize::MAX, &mut link), WriteEnd::Done);
+    assert_eq!(link.written[1..], ["keyexpr", "entity"], "the rest alone");
+}
+
+/// A declaration its link had no room for, or refused, is owed still and written once it takes it;
+/// a retraction owed the face goes before it. The CONTROL is the entity told and undeclared, whose
+/// retraction the face is owed. Turned red by a declaration settled whatever the link made of it, or
+/// one written before a retraction.
+#[test]
+fn a_declaration_written_ahead_waits_for_room_behind_the_retractions() {
+    let (mut tables, first) = tables();
+    let second = second_subscriber(&mut tables);
+    let mut link = Link::with_room(0);
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::NoRoom
+    );
+    link.refuses = true;
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Refused
+    );
+    assert_eq!(link.refused, Some(Owed::Declared(second)));
+    link.refuses = false;
+    link.room = 8;
+    assert_eq!(
+        write_first(&mut tables, 0, first, &mut link),
+        WriteEnd::Done
+    );
+    let told_first = link.written.len();
+    let Some(Undone::Gone(gone)) = tables.undeclare(first, None, Going::Told, false) else {
+        panic!("declared");
+    };
+    tables.settle(gone);
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Done
+    );
+    assert_eq!(link.written[told_first..], ["entity gone", "entity"]);
+}
+
+/// A declaration that stands no more is written nothing, nor is the rest of what the face is owed.
+/// The CONTROL is that it stood and was owed. Turned red by a write that tells the row its place
+/// holds now, or walks on to the next.
+#[test]
+fn a_declaration_that_went_is_written_nothing_ahead() {
+    let (mut tables, _) = tables();
+    let second = second_subscriber(&mut tables);
+    assert!(tables.owes_row(0, LINK, second), "CONTROL: owed");
+    let Some(Undone::Gone(gone)) = tables.undeclare(second, None, Going::Told, false) else {
+        panic!("declared");
+    };
+    tables.settle(gone);
+    let mut link = Link::with_room(8);
+    assert_eq!(
+        write_first(&mut tables, 0, second, &mut link),
+        WriteEnd::Done
+    );
+    assert!(link.written.is_empty());
+}
+
+/// A declaration written ahead goes after the key expression its key is named by as the face is
+/// told it: told again, a subscriber whose row holds the declaration of its own key is named by
+/// that one, which goes first though the subscriber was made naming its key whole; a link with
+/// room for the key expression alone is written the entity once it has room. The CONTROL is the
+/// same subscriber written as made, alone. Turned red by `write_owed` reading the key expression
+/// as the declaration was made where it is told again.
+#[test]
+fn a_declaration_written_ahead_goes_after_the_key_expression_it_is_named_by() {
+    let (mut tables, _) = tables();
+    let own = tables.declare_keyexpr("other/own").expect("a key");
+    tables.owe_declared(DeclaredRow::of(own.handle));
+    let form = KeyForm::default().owning(Some(OwnDeclaration::held(own.handle)));
+    let sub = tables
+        .declare_subscriber("other/own", Locality::Any, form, Quiet)
+        .expect("a subscriber");
+    let row = DeclaredRow::of(sub.handle);
+    tables.owe_declared(row);
+    let mut made = Link::with_room(8);
+    assert_eq!(
+        write_owed(
+            &mut tables,
+            1,
+            LINK,
+            Telling::AsMade,
+            usize::MAX,
+            Some(row),
+            &mut |_, owed, change| made.write(owed, change),
+        ),
+        WriteEnd::Done
+    );
+    assert_eq!(made.written, ["entity"], "CONTROL");
+    let mut again = Link::with_room(1);
+    assert_eq!(
+        write_first(&mut tables, 0, row, &mut again),
+        WriteEnd::NoRoom
+    );
+    assert_eq!(again.written, ["keyexpr"]);
+    again.room = 8;
+    assert_eq!(write_first(&mut tables, 0, row, &mut again), WriteEnd::Done);
+    assert_eq!(again.written, ["keyexpr", "entity"]);
 }

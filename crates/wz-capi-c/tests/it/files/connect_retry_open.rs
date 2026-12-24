@@ -574,6 +574,79 @@ fn a_peer_opens_at_once_and_connects_behind_the_open() {
     }
 }
 
+/// A loopback port that neither takes nor refuses a connection: its backlog is full, so the
+/// connects past it are left unanswered. What it holds keeps it so.
+#[cfg(target_os = "linux")]
+struct UnansweringPort {
+    listener: std::net::TcpListener,
+    _held: Vec<std::net::TcpStream>,
+}
+
+#[cfg(target_os = "linux")]
+impl UnansweringPort {
+    fn new() -> Self {
+        use std::os::fd::AsRawFd;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a loopback port");
+        // SAFETY: the descriptor is the live listener's; a second `listen` sets its backlog anew.
+        let set = unsafe { libc::listen(listener.as_raw_fd(), 0) };
+        assert_eq!(set, 0, "the shortest backlog");
+        let address = listener.local_addr().expect("its address");
+        let mut held = Vec::new();
+        while let Ok(stream) =
+            std::net::TcpStream::connect_timeout(&address, Duration::from_millis(200))
+        {
+            held.push(stream);
+            assert!(held.len() < 16, "the port takes every connection");
+        }
+        Self {
+            listener,
+            _held: held,
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.listener.local_addr().expect("its address").port()
+    }
+}
+
+/// A peer's open is held neither by a connect the other end leaves unanswered nor by the dial
+/// behind it: with `connect_scouted` off it returns at once, and otherwise after its start window.
+/// Turned red by a dial that waits for its connect in the call or by an open that waits for a dial
+/// begun behind it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_peer_opens_while_its_endpoint_answers_no_connect() {
+    let silent = UnansweringPort::new();
+    let opens = |entry: Option<(&'static str, String)>| {
+        let mut entries = vec![
+            ("mode", String::from("\"peer\"")),
+            ("connect/endpoints", endpoint(silent.port())),
+        ];
+        entries.extend(entry);
+        let started = Instant::now();
+        // SAFETY: fresh config and session.
+        let (rc, session) = unsafe { open_with(&entries) };
+        let took = started.elapsed();
+        assert_eq!(rc, Z_OK);
+        // SAFETY: the session is live and owned here.
+        unsafe { close_session(session) };
+        took
+    };
+    let at_once = opens(Some((
+        "open/return_conditions/connect_scouted",
+        String::from("false"),
+    )));
+    assert!(
+        at_once < Duration::from_millis(300),
+        "connect_scouted false must not wait: {at_once:?}"
+    );
+    let windowed = opens(None);
+    assert!(
+        windowed >= Duration::from_millis(450) && windowed < Duration::from_secs(3),
+        "the open returned after {windowed:?}; the start window is 500 ms"
+    );
+}
+
 /// R2948 — a session whose link is LOST re-dials, as zenoh re-dials a closed
 /// session's configured endpoints: the listener goes away, a new one binds the
 /// same port, and a put from the new one reaches a subscription declared

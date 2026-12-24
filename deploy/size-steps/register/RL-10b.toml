@@ -1,0 +1,20 @@
+title = "a config composed by what it states"
+design = "docs/size/steps/reloc-free.md"
+section = "7.3.1"
+status = "branch"
+branch = "open-stated-1224"
+change = "Ie85c4ae8d8b778980f6d729be368243c13817df8"
+families = ["text", "rest"]
+cases = ["*"]
+owner = "one-owner"
+# Steps B and A3 of RL-10's open call: each composition walks the policies and the limits a layer
+# states, not the build's tables. Both compositions stay, so a refusal keeps its door and its order,
+# which a test holds; what a layer leaves out keeps the value of the snapshot the creator starts from.
+# The open call's instructions, sessions 1 and 2 each: estimated 4,410 less (A3 2,180, B 2,230);
+# measured: not yet. The copy of the candidate, about 300 more, is not in it.
+# The one-session stack: measured not yet.
+# Flash and RAM at 0d04ae76be1, steps A1 and A2 in it, against main 4b5e47a8740: nostd +0, pdef +0,
+# api +0, RAM +0 in all three.
+deletes = [
+    "the walks of POLICIES and SESSION_LIMITS that pass over what a layer does not state",
+]

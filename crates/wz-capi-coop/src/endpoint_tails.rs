@@ -28,7 +28,7 @@ enum Reads {
     /// endpoint.
     Connection,
     /// The waits between the tries of the endpoint, read by the runtime for every endpoint, and
-    /// by the endpoint's own link here (`LinkSettings::with_endpoint_config`), each link its own,
+    /// by the endpoint's own link here (`LinkSettings::read_endpoint_config`), each link its own,
     /// where the build states the times of a link (`link-times`).
     Retry,
     /// The times of the endpoint's link, keys of wz's own that no upstream reads: its dial after a

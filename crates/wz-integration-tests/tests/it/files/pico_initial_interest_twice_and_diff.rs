@@ -27,8 +27,8 @@
 //!
 //! `libzenohpico.so` and the zenoh-c library are the `zenoh-pico` and `zenoh-c` test fixtures,
 //! which the row makes present itself wherever it runs (`scripts/lib/fixtures.toml`). The dialler
-//! is a real zenoh-c peer, so the row is owned by Layer C1cc; Layer E's `--ignored` sweep reaches it
-//! too, and a fixture that cannot be made fails it there with the store's reason.
+//! is a real zenoh-c peer, so the row is owned by Layer C1cc, and Layer E's `--ignored` sweep skips
+//! this module.
 //!
 //! ## Reading a red
 //!

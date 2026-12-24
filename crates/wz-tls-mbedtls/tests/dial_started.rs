@@ -5,43 +5,35 @@
 //! cooperative engine dials a `tls/` endpoint while it holds the session: the stream comes back
 //! before the connection under it is made, and runs one step of its handshake for each ask of
 //! `StreamSocket::connected`, so no ask waits for the peer. Against rustls 0.23 on the other side
-//! of the socket, as `stream_policy.rs` is.
+//! of a connection in memory, as `stream_policy.rs` is.
 //!
-//! What is held: a peer that never answers the handshake leaves every ask prompt, with the
+//! What is held: a peer that never answers the handshake is waited for by no ask, with the
 //! client's first handshake record sent; a peer that answers completes the handshake over several
 //! asks and the stream then names the peer and carries bytes; a port nobody listens on is
-//! refused, when the dial begins or at a later ask; and a server the dial does not trust fails
+//! refused at the ask that finds it; and a server the dial does not trust fails
 //! the handshake as the channel's error.
 #![cfg(feature = "vendored")]
 
 mod common;
-
-use std::io::Read;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::thread;
-use std::time::{Duration, Instant};
+#[path = "common/memory.rs"]
+mod memory;
 
 use rcgen::ExtendedKeyUsagePurpose;
 
-use common::{library, now_unix, serve, server_config, Authority};
+use common::{library, server_config, Authority, NOW_UNIX};
+use memory::{at, ConnectRefused, Dial, Network};
 use wz_runtime_coop::stream_link::{StreamDial, StreamSocket};
-use wz_runtime_posix::stream::PosixTcpDial;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_tls_mbedtls::channel::Trust;
-use wz_tls_mbedtls::stream::{ChainTrust, TlsDial, TlsStreamError};
-
-/// `port` on the IPv4 loopback.
-fn at(port: u16) -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::LOCALHOST, port))
-}
+use wz_tls_mbedtls::stream::{ChainTrust, HandshakeBudget, TlsDial, TlsStreamError};
 
 /// The dial of a client that verifies the server against `authority`'s root.
-fn chain_dial(authority: &Authority) -> TlsDial<PosixTcpDial> {
+fn chain_dial(network: &Network, authority: &Authority) -> TlsDial<Dial> {
     let roots: &'static Trust = Box::leak(Box::new(
-        Trust::roots(&authority.root_pem(), Some(now_unix())).expect("the roots"),
+        Trust::roots(&authority.root_pem(), Some(NOW_UNIX)).expect("the roots"),
     ));
     TlsDial::chain(
-        PosixTcpDial::DEFAULT,
+        network.dial(),
         ChainTrust {
             identity: None,
             roots: Some(roots),
@@ -51,62 +43,67 @@ fn chain_dial(authority: &Authority) -> TlsDial<PosixTcpDial> {
     )
 }
 
-/// Ask `stream` until it is made or refused, a millisecond apart as an engine's steps are, for
-/// at most `within`.
+/// Ask `stream` until it is made or refused, the peers taking a turn after each ask as they do
+/// between an engine's steps: the answer, and how many asks it took.
 fn ask_until_answered<S: StreamSocket>(
+    network: &Network,
     stream: &mut S,
-    within: Duration,
 ) -> (Result<(), S::Error>, usize) {
-    let until = Instant::now() + within;
     let mut asks = 0;
-    loop {
+    let answer = network.until(|| {
         asks += 1;
         match stream.connected() {
-            Ok(true) => return (Ok(()), asks),
-            Ok(false) => {}
-            Err(e) => return (Err(e), asks),
+            Ok(true) => Some(Ok(())),
+            Ok(false) => None,
+            Err(e) => Some(Err(e)),
         }
-        assert!(Instant::now() < until, "the dial was never answered");
-        thread::sleep(Duration::from_millis(1));
-    }
+    });
+    (answer.expect("the dial was never answered"), asks)
 }
 
-/// A peer that takes the connection and never answers the handshake: twenty asks together take
-/// far less than one wait of the waiting dial's budget (100 ms), each answering that the stream
-/// is not made, and the peer has the client's first handshake record.
+/// A peer that takes the connection and never answers the handshake: twenty asks each answer that
+/// the stream is not made and none of them waits on the stream below, and the peer has the
+/// client's first handshake record. The CONTROL: the dial that waits spends its budget of waits
+/// on the same silence and is refused, so a wait is counted, one more for the connection, which
+/// this network makes in no time. Turned red by a turn of the handshake
+/// that waits for the peer (`TlsStream::connected` calling `wait_readable`).
 #[test]
-fn a_begun_dial_answers_every_ask_at_once_while_the_peer_says_nothing() {
+fn a_begun_dial_waits_for_nothing_while_the_peer_says_nothing() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
-    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener");
-    let port = silent.local_addr().expect("its port").port();
+    let (port, heard) = network.serve_silence();
 
-    let mut stream = chain_dial(&authority)
+    let mut stream = chain_dial(&network, &authority)
         .dial_started(at(port))
         .expect("the dial begins");
-    let (mut peer, _) = silent.accept().expect("the connection arrives");
-    let mut spent = Duration::ZERO;
     for _ in 0..20 {
-        let asked = Instant::now();
-        let answer = stream.connected();
-        spent += asked.elapsed();
         assert!(
-            matches!(answer, Ok(false)),
+            matches!(stream.connected(), Ok(false)),
             "a peer that says nothing makes no stream"
         );
-        thread::sleep(Duration::from_millis(1));
+        network.turn();
     }
-    assert!(
-        spent < Duration::from_millis(1_000),
-        "twenty asks waited {spent:?} for a peer that says nothing"
+    assert_eq!(network.waits(), 0, "an ask waited for the peer");
+    assert_eq!(
+        heard.bytes().first(),
+        Some(&0x16),
+        "the client's first handshake record arrived"
     );
 
-    peer.set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("a read timeout");
-    let mut first = [0u8; 1];
-    peer.read_exact(&mut first)
-        .expect("the client's first record arrived");
-    assert_eq!(first[0], 0x16, "a handshake record");
+    let (port, _) = network.serve_silence();
+    let waited = chain_dial(&network, &authority)
+        .with_budget(HandshakeBudget {
+            wait_ms: 100,
+            waits: 7,
+        })
+        .dial(at(port));
+    assert!(matches!(waited, Err(LinkOpenError::Refused)));
+    assert_eq!(
+        network.waits(),
+        8,
+        "one for the connection and the waiting dial's budget"
+    );
 }
 
 /// A peer that answers: the handshake completes over more than one ask, as the peer's records
@@ -115,19 +112,21 @@ fn a_begun_dial_answers_every_ask_at_once_while_the_peer_says_nothing() {
 #[test]
 fn a_begun_dial_completes_its_handshake_one_step_for_each_ask() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let server = authority.issue(ExtendedKeyUsagePurpose::ServerAuth);
-    let (port, served) = serve(server_config(&server, None));
+    let served = network.serve(server_config(&server, None));
 
-    let mut stream = chain_dial(&authority)
-        .dial_started(at(port))
+    let mut stream = chain_dial(&network, &authority)
+        .dial_started(at(served.port))
         .expect("the dial begins");
-    let (answer, asks) = ask_until_answered(&mut stream, Duration::from_secs(10));
+    let (answer, asks) = ask_until_answered(&network, &mut stream);
     assert!(answer.is_ok(), "the server's chain verifies: {answer:?}");
-    assert!(
-        asks > 1,
-        "the peer's records came after the first ask, which did not wait for them"
+    assert_eq!(
+        asks, 3,
+        "one for the connection, one for the client's hello, one for the server's flight"
     );
+    assert_eq!(network.waits(), 0, "an ask waited for the peer");
     assert_eq!(stream.peer_zid(), Some(server.zid()));
     assert_eq!(stream.peer_credential_zid(), None);
     assert!(
@@ -150,53 +149,24 @@ fn a_begun_dial_completes_its_handshake_one_step_for_each_ask() {
     }
     assert_eq!(got, [4, 0, b'p', b'i', b'n', b'g']);
     stream.shutdown();
-    assert_eq!(served.join().expect("thread").expect("served"), None);
+    assert_eq!(served.ended().expect("served"), None);
 }
 
-/// A loopback port that refuses every connect for as long as the value lives. Its number is the
-/// near end of a connection the value holds open, so no other socket is bound to it, and nothing
-/// listens on it, so a connect to it is answered with a reset. The tree's guard
-/// (`wz_runtime_tokio_test_support::refusing_port`) is this shape over `socket2`, and its crate
-/// would bring the tokio runtime into these tests.
-struct RefusingPort {
-    _listener: TcpListener,
-    held: TcpStream,
-}
-
-impl RefusingPort {
-    fn hold() -> Self {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener");
-        let held = TcpStream::connect(listener.local_addr().expect("its address"))
-            .expect("a connection to hold");
-        Self {
-            _listener: listener,
-            held,
-        }
-    }
-
-    fn port(&self) -> u16 {
-        self.held.local_addr().expect("the held number").port()
-    }
-}
-
-/// A port nobody listens on: the dial is refused, by the stack when it begins or as the answer
-/// of a later ask, and is never made.
+/// A port nobody listens on, whose refusal the stack below answers at an ask, as a host's connect
+/// begun without waiting is refused: the ask fails as the connection's error and the stream is
+/// never made.
 #[test]
 fn a_begun_dial_to_a_closed_port_is_refused() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
-    let closed = RefusingPort::hold();
 
-    match chain_dial(&authority).dial_started(at(closed.port())) {
-        Err(refused) => assert_eq!(refused, LinkOpenError::Refused),
-        Ok(mut stream) => {
-            let (answer, _) = ask_until_answered(&mut stream, Duration::from_secs(10));
-            assert!(
-                matches!(answer, Err(TlsStreamError::Transport(_))),
-                "the connection under the channel was refused: {answer:?}"
-            );
-        }
-    }
+    let mut stream = chain_dial(&network, &authority)
+        .dial_started(at(1))
+        .expect("the dial begins");
+    let (answer, asks) = ask_until_answered(&network, &mut stream);
+    assert_eq!(answer, Err(TlsStreamError::Transport(ConnectRefused)));
+    assert_eq!(asks, 1, "refused at the ask that found it");
 }
 
 /// A server whose chain the dial's roots do not vouch for: the handshake fails at an ask, as the
@@ -204,21 +174,19 @@ fn a_begun_dial_to_a_closed_port_is_refused() {
 #[test]
 fn a_begun_dial_to_a_server_it_does_not_trust_fails_its_handshake() {
     let _library = library();
+    let network = Network::new();
     let authority = Authority::new();
     let stranger = Authority::new().issue(ExtendedKeyUsagePurpose::ServerAuth);
-    let (port, served) = serve(server_config(&stranger, None));
+    let served = network.serve(server_config(&stranger, None));
 
-    let mut stream = chain_dial(&authority)
-        .dial_started(at(port))
+    let mut stream = chain_dial(&network, &authority)
+        .dial_started(at(served.port))
         .expect("the dial begins");
-    let (answer, _) = ask_until_answered(&mut stream, Duration::from_secs(10));
+    let (answer, _) = ask_until_answered(&network, &mut stream);
     assert!(
         matches!(answer, Err(TlsStreamError::Tls(_))),
         "the chain does not verify: {answer:?}"
     );
     drop(stream);
-    assert!(
-        served.join().expect("thread").is_err(),
-        "the server saw the handshake end"
-    );
+    assert!(served.ended().is_err(), "the server saw the handshake end");
 }
