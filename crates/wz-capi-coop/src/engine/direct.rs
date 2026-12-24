@@ -8081,7 +8081,7 @@ fn print_the_fields_of_a_face_row() {
         let end = parts.get(index + 1).map_or(total, |(_, next)| *next);
         std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
     }
-    let mut held = std::vec![
+    let held = [
         (
             "read slot",
             size_of::<
@@ -8090,21 +8090,21 @@ fn print_the_fields_of_a_face_row() {
                     wz_runtime_posix::host::Clock,
                     wz_capi_port::PortCallbacks,
                 >,
-            >()
+            >(),
         ),
         ("face row", size_of::<registry::FaceRow>()),
-    ];
-    #[cfg(feature = "connectivity")]
-    held.extend([
+        #[cfg(feature = "connectivity")]
         ("link row", size_of::<wz_session_core::face::FaceLinkRow>()),
+        #[cfg(feature = "connectivity")]
         ("end names", size_of::<wz_session_core::face::EndNames>()),
+        #[cfg(feature = "connectivity")]
         ("up facts", size_of::<super::UpFacts>()),
-    ]);
-    #[cfg(feature = "told-link-facts")]
-    held.push((
-        "snapshot facts",
-        size_of::<wz_session_core::face::SnapshotFacts>(),
-    ));
+        #[cfg(feature = "told-link-facts")]
+        (
+            "snapshot facts",
+            size_of::<wz_session_core::face::SnapshotFacts>(),
+        ),
+    ];
     for (name, bytes) in held {
         std::println!("{name:<24} {bytes:>7} B");
     }
