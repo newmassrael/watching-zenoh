@@ -1,6 +1,5 @@
 seq = 3599
 id = "d56ba38951b0"
-order = 3606
 
 [submit]
 commit = "cc7f282c037e0484be536f8ec558dc33fddeedf4"
@@ -8,3 +7,16 @@ base = "399f0a003b8ecd100b0d4843c897b90f270dfe5c"
 machine = "mf977c53d872e"
 at = 1798067174
 after = [3578]
+
+[return]
+reason = "violated-alone"
+detail = "judged alone on main@9abbb2846805 before any candidate held it: form:wz-capi-coop.60ca6f29 failed (exit 1)"
+report = "m4ebcafa55b94:0000003599-d56ba38951b0/alone-9abbb2846805.log"
+at = 1798077085
+spared = 6
+
+[[return.actions]]
+name = "form:wz-capi-coop.60ca6f29"
+state = "fail"
+exit = 1
+tail = ["14 + use std::sync::atomic::Ordering;", "|", "14 + use portable_atomic::Ordering;", "|", "For more information about this error, try `rustc --explain E0433`.", "error: could not compile `wz-capi-coop` (lib test) due to 3 previous errors"]
