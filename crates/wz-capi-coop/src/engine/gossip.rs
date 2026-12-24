@@ -523,6 +523,7 @@ mod tests {
     use sce_forge_runtime::codec::SceCursor;
     use wz_codecs::linkstate_list::LinkstateListView;
     use wz_codecs::whatami::WhatAmIMatcher;
+    use wz_router_core::gossip::rows::OwedRoom as _;
     use wz_router_core::gossip::GossipPolicy;
     use wz_session_core::session_zid::SessionZid;
     use wz_session_core::WhatAmI;
