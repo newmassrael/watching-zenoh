@@ -6,3 +6,7 @@ commit = "e62aee1a8f54aa71e9b29cc09216c9ca63a05d2d"
 base = "9495ac931ab958fb7bffb5503ac4bc59a67d1803"
 machine = "mf977c53d872e"
 at = 1798123338
+
+[cancel]
+by = "mf977c53d872e"
+at = 1798125724
