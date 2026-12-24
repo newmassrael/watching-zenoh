@@ -124,7 +124,7 @@ where
 /// the thread; a pull under way ends at its next query.
 pub struct DigestAligner {
     _subscriber: DigestSubscriber,
-    _puller: Puller,
+    _puller: Puller<DigestDiff>,
 }
 
 impl DigestAligner {
@@ -176,21 +176,18 @@ impl DigestAligner {
 /// The thread a [`DigestAligner`] pulls on. Dropping it stops the thread without waiting for
 /// it: a query under way runs to its end, at most its timeout, and the thread holds the storage
 /// only weakly meanwhile.
-struct Puller {
-    pending: Arc<Pending<DigestDiff>>,
+struct Puller<T> {
+    pending: Arc<Pending<T>>,
 }
 
-impl Puller {
-    fn spawn(
-        pending: Arc<Pending<DigestDiff>>,
-        work: impl FnOnce() + Send + 'static,
-    ) -> io::Result<Self> {
-        PULL.builder().spawn(work)?;
+impl<T> Puller<T> {
+    fn spawn(pending: Arc<Pending<T>>, work: impl FnOnce() + Send + 'static) -> io::Result<Self> {
+        PULL.spawn(work)?;
         Ok(Self { pending })
     }
 }
 
-impl Drop for Puller {
+impl<T> Drop for Puller<T> {
     fn drop(&mut self) {
         self.pending.stop();
     }

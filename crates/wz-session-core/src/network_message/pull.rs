@@ -67,7 +67,7 @@ pub(super) fn hand_records<'f, E: EachRecord<'f>>(
 
 /// The Request at the front of `payload`, read and handed to `each` by the one read of its kind
 /// ([`lend_view`]): a record a receive lends apart from the walk of its frame
-/// (`crate::driver_loop::lend_request`). How many bytes of `payload` it was.
+/// (`crate::driver_loop::lend_request`). What of `payload` follows it.
 #[cfg(all(
     feature = "codec-request",
     feature = "rx-request",
@@ -90,10 +90,10 @@ pub(super) fn lend_request<'f, E: EachRecord<'f>>(
     rules: crate::ext_admit::ChainRules,
     payload: &'f [u8],
     each: &mut E,
-) -> Result<usize, crate::parse_error::InboundParseError> {
+) -> Result<&'f [u8], crate::parse_error::InboundParseError> {
     let mut cursor = SceCursor::new(payload);
     lend_view::<super::RequestRead<'f>, E>(rules, &mut cursor, each)?;
-    Ok(payload.len().saturating_sub(cursor.remaining()))
+    Ok(cursor.peek_slice(cursor.remaining()).unwrap_or_default())
 }
 
 /// The id of the record at `cursor`; `None` at the end of the payload, and where a transport
@@ -441,25 +441,7 @@ impl<'f> LentView<'f> for super::RequestRead<'f> {
         feature = "session-unicast"
     ))]
     fn name(&mut self, key: &'f str) -> bool {
-        use sce_forge_runtime::codec::{Maybe, Text};
-        use wz_codecs::wireexpr::WireexprViewVariant;
-        let Ok(text) = Text::try_from(key) else {
-            return false;
-        };
-        let len = Maybe::some(key.len() as u64);
-        match &mut self.view.keyexpr.body {
-            WireexprViewVariant::WireexprLocal(arm) => {
-                arm.id = 0;
-                arm.suffix = Maybe::some(text);
-                arm.suffix_len = len;
-            }
-            WireexprViewVariant::WireexprNonlocal(arm) => {
-                arm.id = 0;
-                arm.suffix = Maybe::some(text);
-                arm.suffix_len = len;
-            }
-        }
-        true
+        self.set_key(0, Some(key))
     }
 
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
