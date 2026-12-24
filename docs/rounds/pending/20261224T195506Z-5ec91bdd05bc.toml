@@ -1,0 +1,24 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A test that was red on main in a form no leg ran is the test's own fault, not the sender's: a frame of a group that its socket had no room for is given up only in a build that sends to groups, and the test did not say so.
+
+- a_frame_sent_ahead_and_given_up_for_room_drops_its_message_once expects the message behind the given-up frame answered congested. What a route is to a group (transport_tx::RouteGroup) is compiled with session-multicast alone; without it a frame the socket let go is a loss its link counts, and the group's sender is answered as sent
+- no shipped form can meet it: every maker of a wz-session-core group (the tokio group transport, the board's group session and the cooperative engine's group, which rides that one) turns session-multicast on through its own feature
+- its neighbour a_window_frame_given_up_for_room_at_its_flush_drops_each_message_once had the same fault, seen only where the build also counts statistics: one drop for the frame in place of one for each of its two messages
+- both now name session-multicast, as the third test of a give-up already did. The code of the send is not changed
+- two legs run the module of the group's transmit tests: one where the build sends to no group, which is the form that was red with statistics added, and one with a group, statistics and the link's loss count together, which no leg built in one form before
+'''
+changes = '''
+- wz-session-core src/session_actions/bundle_tests.rs: the two tests of a frame given up for room are built with session-multicast
+- scripts/lib/nondefault_test_legs.toml: two legs of the group's transmit tests, without a group and with one
+- scripts/lib/c1bnl_leg_weights.tsv: the weight of each, no second of run time
+'''
+verification = '''
+- on main 5ef54e15bd9: the test in the form it was reported in, 1 failed, and with transport-stats added the module's tests, 19 passed and 2 failed, the second the neighbour named above
+- on 5ec91bdd05b: the leg without a group, 19 passed; the leg with one, 22 passed, the three tests of a give-up among them
+- on 5ec91bdd05b: clippy of wz-session-core, all targets and warnings denied, exit 0 by default and in the two legs' forms, which are the first two forms the leg planner names for the change; 18 static and ported gates, exit 0
+- not run: the leg table as a layer, whole suites, sizes (no line outside a test changed)
+'''
+carry = '''
+- The leg without a group adds transport-stats to the form that was reported, so one leg holds both tests' forms; the reported form without statistics has no leg of its own.
+'''
