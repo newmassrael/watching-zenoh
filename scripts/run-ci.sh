@@ -4386,6 +4386,9 @@ layer_c0_test_discipline() {
     # What scripts/land.sh says before it submits: an item's conflict with main or with an item
     # ahead, and a merge gate 0m refuses, on fixture repositories with a queue of literals.
     _runci_leg land_preflight.selftest -- python3 scripts/lib/land_preflight.py --selftest
+    # The compile of the queue's open items at its tip (scripts/lib/queue_forms.py): merges git makes and
+    # a compiler refuses, over a fleet that stands in for the machines.
+    _runci_leg queue_forms.selftest -- python3 scripts/lib/queue_forms.py --selftest
     _runci_leg message_catalog.selftest -- python3 scripts/lib/message_catalog.py --selftest
     _runci_leg message_catalog_map.selftest -- python3 scripts/lib/message_catalog_map.py --selftest
     # What the pre-push hook's opt-in sweep ran and no lane did, until the owner decision of
@@ -22990,9 +22993,8 @@ print(found[0])')" || [[ -z "$bin" ]]; then
     # closed after a call that returned) and prints its counts; a put is held to no allocation; a
     # build that takes its memory at open is held to a named error at every point and to traffic
     # that allocates nothing. One test at a time: each sweep runs its own processes in parallel.
-    # Run in two forms: the fewest capabilities the legs need, and the preset's default build,
-    # whose tables are taken at their first row (`tables-on-use`), so a link the heap has no room
-    # for meets the default's own allocations at the open. Both name the library's threads
+    # Run in two forms: the fewest capabilities the legs need, and the preset's default build, so a
+    # link the heap has no room for meets the default's own allocations at the open. Both name the library's threads
     # (`thread-names`): a sweep tells the allocations of a call apart by the thread that made each.
     wz_test_args wz-capi-pico allocation_faults
     _runci_leg allocation-faults -- _runci_guarded_test "S allocation faults, cooperative engine" \

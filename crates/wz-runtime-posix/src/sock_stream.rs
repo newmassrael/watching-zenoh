@@ -31,10 +31,6 @@ use crate::stream::SEND_FLAGS;
 /// host's TCP port (`crate::stream::PosixTcpListener`).
 const BACKLOG: c_int = 8;
 
-/// The longest a dial waits for a connect the kernel answers later, in microseconds: the connect
-/// timeout of a zenoh-pico session.
-const CONNECT_WAIT_US: u64 = 10_000_000;
-
 /// A failed open as the stack's refusal of the link: no descriptor left is worth a later try, a
 /// family the host does not have is no link at all.
 pub(crate) fn refused(errno: c_int) -> LinkOpenError {
@@ -84,6 +80,18 @@ impl FamilySocket for PosixFamilySocket {
     type Error = PosixNetError;
 
     const WRITES_NOW: bool = true;
+
+    // A connect the kernel answers later reports its end as room, made or not, and `SO_ERROR` says
+    // which.
+    fn connected(&self) -> Result<bool, LinkOpenError> {
+        if !poll_writable(self.fd, 0) {
+            return Ok(false);
+        }
+        match self.connect_error() {
+            0 => Ok(true),
+            _ => Err(LinkOpenError::Refused),
+        }
+    }
 
     fn lost_cause_of(error: &PosixNetError) -> LostCause {
         LostCause::OsError(error.errno().unwrap_or(0))
@@ -160,8 +168,8 @@ impl Drop for PosixFamilySocket {
     }
 }
 
-/// A stream socket of `family` connected to `address`, of `length` bytes: made without blocking,
-/// a connect the kernel answers later waited for within [`CONNECT_WAIT_US`].
+/// A stream socket of `family` whose connection to `address`, of `length` bytes, is begun without
+/// blocking: a connect the kernel answers later is asked after ([`FamilySocket::connected`]).
 pub(crate) fn connect_to<A>(
     family: c_int,
     address: &A,
@@ -177,13 +185,7 @@ pub(crate) fn connect_to<A>(
         return Ok(socket);
     }
     match errno() {
-        libc::EINPROGRESS | libc::EINTR => {
-            if poll_writable(fd, CONNECT_WAIT_US) && socket.connect_error() == 0 {
-                Ok(socket)
-            } else {
-                Err(LinkOpenError::Refused)
-            }
-        }
+        libc::EINPROGRESS | libc::EINTR => Ok(socket),
         other => Err(refused(other)),
     }
 }

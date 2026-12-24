@@ -166,7 +166,7 @@ one call (2.3), and drop glue that gives back through an entry instead of each v
 
 ### 2.5 The two forms over one structure
 
-| | at-open (`CONFIG_WZ_TABLE_MEMORY_AT_OPEN`, package, D12) | on-use (`CONFIG_WZ_TABLE_MEMORY_ON_USE`, zenoh-pico preset) |
+| | at-open (`CONFIG_WZ_TABLE_MEMORY_AT_OPEN`, every preset and profile, D12) | on-use (`CONFIG_WZ_TABLE_MEMORY_ON_USE`, retired by `docs/size/steps/tables-at-open.md`) |
 |---|---|---|
 | the open takes | one zeroed block: the image with every table's rows inline (and the `runtime-plan` tail) | the image with every table's head inline and no rows: a head is a zero pointer to a first-use block |
 | a table's first row | writes the row | `on_use::take_rows` of the table's count, then writes the row |

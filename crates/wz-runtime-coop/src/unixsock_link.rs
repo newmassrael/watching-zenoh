@@ -89,17 +89,18 @@ impl<O: UnixsockOpen> SockFamilyOpen for Unixsock<O> {
         Locator::UnixsockStream(at)
     }
 
+    fn connect(&self, at: UnixsockLocator) -> Result<O::Socket, LinkOpenError> {
+        self.0.connect(at.path.as_str())
+    }
+
     // The link to the listener `at` names: this end named by a fresh UUID, the peer's by the path
     // (`io/zenoh-links/zenoh-link-unixsock_stream/src/unicast.rs` @
     // `async fn new_link(&self, endpoint: EndPoint) -> ZResult<LinkUnicast> {`).
-    fn connect(&self, at: UnixsockLocator) -> Result<(O::Socket, SockEnds), LinkOpenError> {
-        let path = at.path.as_str();
-        let socket = self.0.connect(path)?;
-        let ends = SockEnds {
+    fn dialled(&self, at: UnixsockLocator, _socket: &O::Socket) -> Result<SockEnds, LinkOpenError> {
+        Ok(SockEnds {
             local: unnamed_end(self.0.random_name()),
-            peer: String::from(path),
-        };
-        Ok((socket, ends))
+            peer: String::from(at.path.as_str()),
+        })
     }
 
     // A path has nothing for the platform to choose, so the listener holds it as asked.

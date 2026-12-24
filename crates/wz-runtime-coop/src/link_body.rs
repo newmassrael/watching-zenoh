@@ -409,6 +409,11 @@ impl<P: PlacedSockets, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + '
         }
     }
 
+    #[cfg(wz_bands_share_ring)]
+    fn tx_held_back(&self) -> bool {
+        on_flow!(self, flow => flow.tx_held_back())
+    }
+
     // A flow never waits for its peer to read: what its stream does not take waits in its ring.
     fn set_lease(&self, lease_ms: u64) {
         if let LinkBody::Added(link) = self {

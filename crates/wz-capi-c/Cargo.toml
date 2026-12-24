@@ -164,9 +164,6 @@ default = [
     # The session's faces read by several threads at once, as zenoh-c reads each link on a task of
     # its own (`deploy/wz-config.toml`, `concurrent-reads`).
     "concurrent-reads",
-    # A connect that does not hold the session or its open, as zenoh-c's runtime connects
-    # (`deploy/wz-config.toml`, `dial-in-flight`).
-    "dial-in-flight",
     # The rules zenoh's session follows and zenoh-pico's does not, each a policy at zenoh-c's own
     # value (`deploy/wz-config.toml`, `zenoh-session-rules`).
     "zenoh-session-rules",
@@ -389,14 +386,6 @@ concurrent-reads = [
     # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
     "wz-runtime-posix?/owner-ports",
     "wz-session-core/carries-concurrent-reads",
-]
-# A dial begun without waiting for the connect and asked at each later step, as zenoh-c's runtime
-# connects: a peer that connects behind its open is not held by an end that does not answer. The
-# session's `dial-in-flight` policy turns it on, and the zenoh-c original's own value is on
-# (`deploy/wz-config.toml`).
-dial-in-flight = [
-    "wz-capi-coop?/dial-in-flight",
-    "wz-session-core/carries-dial-in-flight",
 ]
 # The threads the cooperative engine starts (its read task, a team's owners) named by their role and
 # how many of the role's threads were started before it (`wz-capi-coop`'s `thread-names`), as
@@ -1119,6 +1108,9 @@ wz-capture = { path = "../wz-capture", default-features = false, features = ["re
 # a dependency that did would hand the library under test the engine's features its own build
 # does not name.
 wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
+# The model checker: a unit test whose subject is the order of threads runs them under every
+# schedule up to its bound, and one that waits on the host's clock runs on the model's.
+wz-host-sync = { path = "../wz-host-sync", features = ["model"] }
 # The scouting files' stand-in (`tests/it/scout_stand_in.rs`) answers a Scout through the core's
 # pure decision, over a socket joined to its group as a multicast link of the engine joins it.
 # Dev-only; both crates are already in the graph.
