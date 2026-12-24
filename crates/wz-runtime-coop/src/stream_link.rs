@@ -4038,12 +4038,10 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             start = 0;
             held = 0;
-        } else if pooled && start == held {
+        } else if pooled && start == held && !left {
             start = 0;
             held = 0;
-            if !left {
-                buf.idle();
-            }
+            buf.idle();
         }
         self.rx.spent.set(start);
         self.rx.held.set(held);
@@ -5464,10 +5462,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn let_go_lent(&self) {
         #[cfg(feature = "placed-reads")]
         self.let_go_left();
+        // As the receive's end would have: a pooled buffer whose bytes are all spent holds nothing of
+        // the link's.
         #[cfg(feature = "session-unicast-accept")]
-        if self.rx.held.get() == 0 {
+        if self.rx.spent.get() == self.rx.held.get() {
             if let Ok(mut buf) = self.rx.buf.try_borrow_mut() {
-                buf.idle();
+                if buf.is_pooled() {
+                    self.rx.spent.set(0);
+                    self.rx.held.set(0);
+                    buf.idle();
+                }
             }
         }
     }
