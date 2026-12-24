@@ -69,8 +69,8 @@ restores `target/zenohd` from a cache and on a hit never runs
 arm exited 2 for four consecutive pushes. `build-zenohd.sh` now installs
 cargo's own answer as `zenoh-cargo-metadata.json` INSIDE that cached directory,
 which is why the anchor chain below is (kind, path) rather than a list of
-manifests. The cache key hashes the recipe that installs it (`zenohd_recipe.json`),
-so no entry predating the artifact is restored.
+manifests. The cache key hashes `build-zenohd.sh`, so changing that script is
+itself what retires every cache entry predating the artifact.
 
 ⚠ The default run PRINTS that the upstream arm was deferred, by name. A skip
 that says nothing reads exactly like coverage.
