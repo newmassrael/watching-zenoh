@@ -1473,7 +1473,8 @@
         "wz-capi-pico::encoding::EncodingState",
         "wz-capi-pico::encoding::HeldEncoding",
         "wz-capi-pico::pubsub::SampleParts",
-        "wz-capi-pico::query::EscapedParts"
+        "wz-capi-pico::query::EscapedParts",
+        "wz-capi-pico::string_array::HeldArray"
       ]
     }
   ],

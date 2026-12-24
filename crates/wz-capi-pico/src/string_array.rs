@@ -28,11 +28,13 @@ use crate::abi::z_loaned_string_t;
 use crate::bytes::{Block, NoRoom};
 use crate::result::ZResult;
 
-/// One string-array entry: its view followed by the bytes the view reads, in one block of the
-/// payload pools of its own, so the view's address survives a push that widens the row of entries
-/// (the row moves the entry's pointer, never the block) and the bytes lie beside the view that
-/// reads them. The pools hold every part of an owned array, as they hold a string's bytes, so an
-/// array made while sessions run takes nothing from the heap.
+/// One string-array entry over a copy of `bytes` as the program gave them, UTF-8 or not, as pico
+/// copies a string's: its view followed by the bytes the view reads, in one block of the payload
+/// pools of its own, or `NoRoom` when they have none for it. An entry is the block itself, so the
+/// view's address survives a push that widens the row of entries (the row moves the entry's
+/// pointer, never the block) and the bytes lie beside the view that reads them. The pools hold
+/// every part of an owned array, as they hold a string's bytes, so an array made while sessions run
+/// takes nothing from the heap.
 ///
 /// R311y570 — the previous shape kept `items: Vec<String>` beside a parallel
 /// `views: Vec<z_loaned_string_t>`, and a push rebuilt BOTH into a fresh state
@@ -55,35 +57,31 @@ use crate::result::ZResult;
 /// `_by_alias` and copies in `_by_copy`, also measured, which is why
 /// `wz-capi-c` implements the two spellings differently. A third dialect
 /// split, alongside the keyexpr and encoding ones.
-#[repr(transparent)]
-struct StringArrayEntry(Block);
-
-impl StringArrayEntry {
-    /// An entry over a copy of `bytes` as the program gave them, UTF-8 or not, as pico copies a
-    /// string's, the view and the bytes in one block. `NoRoom` when the pools have no block for it.
-    fn copy_of(bytes: &[u8]) -> Result<Self, NoRoom> {
-        let view = size_of::<z_loaned_string_t>();
-        let room = view.checked_add(bytes.len()).ok_or(NoRoom)?;
-        let block = Block::with_room(room, 0).ok_or(NoRoom)?;
-        let at = block.contents();
-        // SAFETY: a new block of `room` bytes, of one holder and apart from `bytes`, its contents
-        // aligned to 16: the bytes are written past the view, and the view at the start.
-        unsafe {
-            let start = at.add(view);
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
-            at.cast::<z_loaned_string_t>().write(z_loaned_string_t {
-                _start: start,
-                _len: bytes.len(),
-            });
-        }
-        Ok(Self(block))
+fn entry_of(bytes: &[u8]) -> Result<Block, NoRoom> {
+    let view = size_of::<z_loaned_string_t>();
+    let room = view.checked_add(bytes.len()).ok_or(NoRoom)?;
+    let block = Block::with_room(room, 0).ok_or(NoRoom)?;
+    let at = block.contents();
+    // SAFETY: a new block of `room` bytes, of one holder and apart from `bytes`, its contents
+    // aligned to 16: the bytes are written past the view, and the view at the start.
+    unsafe {
+        let start = at.add(view);
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), start, bytes.len());
+        at.cast::<z_loaned_string_t>().write(z_loaned_string_t {
+            _start: start,
+            _len: bytes.len(),
+        });
     }
+    Ok(block)
+}
 
-    /// The entry's view, which reads the bytes after it.
-    fn view(&self) -> &z_loaned_string_t {
-        // SAFETY: the entry's block holds its view, written when it was made, while it lives.
-        unsafe { &*self.0.contents().cast::<z_loaned_string_t>() }
-    }
+/// The view of `entry`, which reads the bytes after it.
+///
+/// # Safety
+/// `entry` is a block [`entry_of`] made.
+unsafe fn entry_view(entry: &Block) -> &z_loaned_string_t {
+    // SAFETY: the caller's: the block holds its view, written when it was made, while it lives.
+    unsafe { &*entry.contents().cast::<z_loaned_string_t>() }
 }
 
 /// What every array a handle names is read through: where its strings' views lie and how many
@@ -98,10 +96,7 @@ pub(crate) struct StringArrayState {
 #[derive(Clone, Copy)]
 enum Reads {
     /// The entries of the [`HeldArray`] this head leads, which lie after it.
-    Owned {
-        entries: *const StringArrayEntry,
-        len: usize,
-    },
+    Owned { entries: *const Block, len: usize },
     /// Views of strings another object owns, read in place for as long as the lender keeps them
     /// (`StringArrayState::lent`): a scouted Hello's locators, handed to a scout's callback with
     /// no copy. Only scouting lends them, so a build without it reads no array of this kind.
@@ -130,7 +125,7 @@ impl HeldArray {
     /// block for it.
     fn with_room(entries: usize) -> Result<Self, NoRoom> {
         let room = entries
-            .checked_mul(size_of::<StringArrayEntry>())
+            .checked_mul(size_of::<Block>())
             .and_then(|row| row.checked_add(Self::ENTRIES_AT))
             .ok_or(NoRoom)?;
         let array = Self(Block::with_room(room, 0).ok_or(NoRoom)?);
@@ -153,11 +148,11 @@ impl HeldArray {
     }
 
     /// Where the entries lie, after the head.
-    fn entries(&self) -> *mut StringArrayEntry {
+    fn entries(&self) -> *mut Block {
         self.0
             .contents()
             .wrapping_add(Self::ENTRIES_AT)
-            .cast::<StringArrayEntry>()
+            .cast::<Block>()
     }
 
     /// Lay the head over the first `len` entries.
@@ -178,7 +173,7 @@ impl HeldArray {
         // The entries of a block's bytes, which no count of them can pass the address space in.
         let end = len
             .saturating_add(1)
-            .saturating_mul(size_of::<StringArrayEntry>())
+            .saturating_mul(size_of::<Block>())
             .saturating_add(Self::ENTRIES_AT);
         end <= self.0.room()
     }
@@ -188,7 +183,7 @@ impl HeldArray {
     /// deep copy add their entries through this one body.
     #[inline(never)]
     fn push(&mut self, bytes: &[u8]) -> Result<(), NoRoom> {
-        let entry = StringArrayEntry::copy_of(bytes)?;
+        let entry = entry_of(bytes)?;
         let len = self.len();
         if !self.has_room_past(len) {
             let wider = Self::with_room(len.saturating_mul(2).max(Self::FIRST))?;
@@ -306,9 +301,11 @@ impl StringArrayState {
 
     pub(crate) fn view(&self, k: usize) -> Option<&z_loaned_string_t> {
         match self.reads {
-            // SAFETY: `k` is within the entries the owning array laid this head over, which live
-            // as long as it does.
-            Reads::Owned { entries, len } => (k < len).then(|| unsafe { &*entries.add(k) }.view()),
+            // SAFETY: `k` is within the entries the owning array laid this head over, each made by
+            // its push, which live as long as it does.
+            Reads::Owned { entries, len } => {
+                (k < len).then(|| unsafe { entry_view(&*entries.add(k)) })
+            }
             // SAFETY: `k` is within the views, which outlive the array (`Self::lent`).
             #[cfg(any(feature = "scout", feature = "scout-mcu", test))]
             Reads::Lent { views, len } => (k < len).then(|| unsafe { &*views.add(k) }),
@@ -655,15 +652,17 @@ mod tests {
     #[test]
     fn an_entry_copied_from_bytes_views_its_own_copy() {
         let bytes = *b"udp/10.0.0.1:7447";
-        let entry = StringArrayEntry::copy_of(&bytes).expect("room");
-        let view = entry.view();
+        let entry = entry_of(&bytes).expect("room");
+        // SAFETY: a block `entry_of` made.
+        let view = unsafe { entry_view(&entry) };
         assert_ne!(view._start, bytes.as_ptr());
         assert_eq!(view._len, bytes.len());
         // SAFETY: the view reads the entry's own bytes, live while `entry` is.
         let read = unsafe { core::slice::from_raw_parts(view._start, view._len) };
         assert_eq!(read, &bytes);
-        let empty = StringArrayEntry::copy_of(&[]).expect("no bytes to take");
-        assert_eq!(empty.view()._len, 0);
+        let empty = entry_of(&[]).expect("no bytes to take");
+        // SAFETY: as above.
+        assert_eq!(unsafe { entry_view(&empty) }._len, 0);
     }
 
     /// An entry's bytes lie in its own block, right after its view: one place for both, so a push
@@ -672,8 +671,9 @@ mod tests {
     #[test]
     fn an_entrys_bytes_lie_right_after_its_view() {
         for bytes in [&b"tcp/10.0.0.1:7447"[..], b"", b"x"] {
-            let entry = StringArrayEntry::copy_of(bytes).expect("room");
-            let view = entry.view();
+            let entry = entry_of(bytes).expect("room");
+            // SAFETY: a block `entry_of` made.
+            let view = unsafe { entry_view(&entry) };
             let after = core::ptr::from_ref(view)
                 .cast::<u8>()
                 .wrapping_add(core::mem::size_of::<z_loaned_string_t>());
