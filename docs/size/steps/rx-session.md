@@ -925,6 +925,19 @@ read twice, `delivers_here` asked three times, `input_held` twice. The table's l
 `KeyFacts::of` and by the comparison. The entry of the Push's own chain, two bytes, passes through 430 instructions,
 and is moved three times. A `MsgPutView` with no chain moves two empty 48-byte entries twice.
 
+**The scene it is judged on.** d9 now measures a scene the kept Pushes do not know again: a Put with a timestamp, on
+the shipped switches, several threads, `4805007fc9c`. It stands for the figures above that were read with
+`push-runs` off, which still say where the instructions lie. Provisional.
+
+| receive | main `9abbb28` | `4805007fc9c` | target | behind |
+|---|---:|---:|---:|---:|
+| 8 B | 6,023 | 5,556 | 3,952 | 1,604 |
+| 64 B | 6,043 | 5,576 | 3,952 | 1,624 |
+| 1,024 B | 6,283 | 5,816 | 3,961 | 1,855 |
+| 8 B, first-level cache lines missed | | 437 | 253 | 184 |
+
+The plain Put of 8 B costs 4,001 there: the time costs 1,555 here and 296 in the target.
+
 **The form.** One pass forward over the bytes where they lie; what a layer found is handed to the next as a value and
 asked by none after it.
 
@@ -941,10 +954,28 @@ asked by none after it.
 | the simulator | | 285 | | |
 | **sum** | | **2,720** | | |
 
-**What the sum says.** The replacement wins only if more than 60% of its estimate comes true: 2,400 less is
-estimated, 1,451 is needed. The steps measured so far gave about half of theirs. At half, the message costs about
-3,920, which is 251 more than the target, so it is not shown to win. Without the record's part, 665, it needs 84%
-of the rest.
+**What the sum says.** On the count above the replacement wins only if more than 60% of its estimate comes true: 2,400
+less is estimated, 1,451 is needed. On the scene it is judged on, it needs 1,604 of the same 2,400, which is 67%. The
+steps measured so far gave about half of theirs. At half, that message costs about 4,360, which is 400 more than the
+target, so it is not shown to win. Without the record's part, 665, it needs 92% of the rest. What the layers save of
+the time's own 1,555 is not in the estimate.
+
+**The kept Push and a field that always changes.** `says_no_more` keeps no Put with a timestamp, so each is read
+whole. The rest of such a Put repeats: the bytes before the time, then the length of its clock's id, the id and the
+payload's head. A kept Push could be two runs of bytes with the time read between them, as its payload's length is
+read now.
+
+| of the 1,555 | instructions |
+|---|---:|
+| gone, named by d9: `lend_view` 382, `walk_chain_with` 180, `MsgPutView` 137, `read_push` 119, `walk_behind_front` 118, `read_vle_inner` 106, `KeyFacts::of` 98, `admit_judged` 90 | 1,230 |
+| not known whether it goes: `call_pinned` 112 and the rest not named 213, which hold the time's hand-over to the program | 325 |
+| comes back, estimated: the time's nine bytes 45, the second run compared 30, the time put in the sample and handed 30 to 60 | 105 to 135 |
+| **less, estimated** | **1,095 to 1,450** |
+
+So the message would cost about 4,100 to 4,460, still 150 to 510 more than the target: it needs the turn's and the
+door's steps as well, which the repeat pays in full. It is an estimate and nothing of it is built. It also hides
+nothing it does not reach: a Put whose attachment, source or key changes is read whole as now, so the scene where every
+record differs keeps a cell of its own, and the layers above are judged there and not by this.
 
 The step that finds nothing comes before the message, and the scene's program calls it; the target is called at the
 same time. Nothing in it is to be changed.
