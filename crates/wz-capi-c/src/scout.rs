@@ -746,13 +746,19 @@ mod tests {
         assert_eq!(dropped.load(SeqCst), 2);
     }
 
-    /// A scout on the cooperative engine runs for its whole budget on a group nobody answers, and
-    /// then answers `Z_OK` and drops its closure once, as zenoh-c's `z_scout` sleeps its timeout
-    /// whatever it finds. Turned red by a scout that returned before its budget, failed, or did not
-    /// drop its closure.
+    /// A scout with no interface to ask by runs for its whole budget of the host's clock and no
+    /// longer, and then answers `Z_OK` and drops its closure once, as zenoh-c's `z_scout` sleeps
+    /// its timeout whatever it finds. The clock is the model's: with no socket to read, the scout
+    /// only rests, which is what moves it. Turned red by a scout that ran another budget than its
+    /// options state, failed, or did not drop its closure.
     #[cfg(feature = "os-host")]
     #[test]
     fn a_scout_on_the_cooperative_engine_runs_its_budget_and_drops_its_closure_once() {
+        wz_host_sync::model::simulate(scouts_a_budget_by_no_interface);
+    }
+
+    #[cfg(feature = "os-host")]
+    fn scouts_a_budget_by_no_interface() {
         use crate::abi::{z_moved_config_t, z_owned_config_t};
         use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
         use std::sync::atomic::AtomicUsize;
@@ -768,19 +774,18 @@ mod tests {
         let mut cfg: z_owned_config_t = unsafe { std::mem::zeroed() };
         // SAFETY: a writable owned slot.
         assert_eq!(unsafe { z_config_default(&mut cfg) }, Z_OK);
-        // A group of the administratively scoped range on a port nobody listens on.
-        let key = std::ffi::CString::new("scouting/multicast/address").unwrap();
-        let group = std::ffi::CString::new("\"239.255.77.31:7531\"").unwrap();
+        let key = std::ffi::CString::new("scouting/multicast/interface").unwrap();
+        let nowhere = std::ffi::CString::new("\"no-such-interface\"").unwrap();
         // SAFETY: a live config and two NUL-terminated strings.
         let rc = unsafe {
-            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), group.as_ptr())
+            zc_config_insert_json5(z_config_loan_mut(&mut cfg), key.as_ptr(), nowhere.as_ptr())
         };
         assert_eq!(rc, Z_OK);
         let options = z_scout_options_t {
             timeout_ms: 150,
             what: 3,
         };
-        let started = std::time::Instant::now();
+        let started = wz_host_sync::Instant::now();
         // SAFETY: a live config and closure, and options that outlive the call.
         let rc = unsafe {
             z_scout(
@@ -792,10 +797,7 @@ mod tests {
         let took = started.elapsed();
         assert_eq!(rc, Z_OK);
         assert_eq!(dropped.load(SeqCst), 1);
-        assert!(
-            took >= std::time::Duration::from_millis(149),
-            "returned after {took:?}"
-        );
+        assert_eq!(took, std::time::Duration::from_millis(150));
     }
 
     /// The plan is the group, the interface and the hop limit the config states, upstream's
