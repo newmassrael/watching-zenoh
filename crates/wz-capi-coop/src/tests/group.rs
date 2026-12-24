@@ -27,8 +27,7 @@ use wz_session_core::sink::SampleRef;
 
 use super::group_said::subscribe;
 use super::group_stack::{
-    member_config, open_member, open_member_under, profile, source, Engine, Network, Turns,
-    WorldMember, GROUP,
+    member_config, open_member, profile, source, Engine, Network, Turns, WorldMember, GROUP,
 };
 use super::sim::each_seed;
 use super::DoorPut;
@@ -56,67 +55,76 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 /// A pico group that sends nothing between its JOINs keeps itself alive with a KeepAlive at the
 /// end of each keep-alive tick it was quiet in, a third of its lease, and a zenoh group sends its
 /// JOINs alone. CONTROL: each sent its first JOIN and no other while the test waited. Turned red
-/// by a group step that ends no keep-alive tick (`GroupStep::alive_tick`), a step's own sends
-/// that leave the tick's end out (`RowSends::write_own`), or a wait that is not woken
-/// at the tick's end (`GroupStep::sends_due_ms`).
+/// by a group step that ends no keep-alive tick (`GroupStep::alive_tick`), a step's own sends that
+/// leave the tick's end out (`RowSends::write_own`), or a wait that is not woken at the tick's end
+/// (`GroupStep::sends_due_ms`). Run under each seed of `SEEDS`, every member stepped by the test's
+/// turns.
 #[test]
 fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not() {
-    use wz_session_core::multicast_params::GroupJoinRule;
-    use wz_session_core::policy::SessionPolicy;
-    use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        use wz_session_core::multicast_params::GroupJoinRule;
+        use wz_session_core::policy::SessionPolicy;
+        use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
 
-    // The group's rule is its snapshot's, and a rule the build's domain leaves out opens no group.
-    let quiet = |member: u8, join_rule: GroupJoinRule| {
-        let mut policy = SessionPolicy::defaults();
-        policy.select_group_join_rule(join_rule).ok()?;
-        let network = Arc::new(Network::default());
-        let mut config = member_config(member, GROUP);
-        config.groups[0].profile.lease_ms = 1_500;
-        config.groups[0].profile.join_interval_ms = 600_000;
-        let engine = open_member_under(&network, member, config, policy).expect("the member joins");
-        SessionDrive::start_read_task(&*engine).expect("the read task starts");
-        Some((network, engine))
-    };
-    let keep_alives = |network: &Network, member: u8| {
-        network
-            .datagrams
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(from, datagram)| *from == member && datagram.as_slice() == [T_MID_KEEP_ALIVE])
-            .count()
-    };
-    let pico = quiet(1, GroupJoinRule::Pico);
-    let zenoh = quiet(2, GroupJoinRule::Zenoh);
-    if let Some((pico_network, _)) = &pico {
-        eventually("two KeepAlives of the quiet pico group", || {
-            keep_alives(pico_network, 1) >= 2
-        });
-        assert_eq!(
-            pico_network.beacons_of(1),
-            1,
-            "CONTROL: the first JOIN alone"
+        // The group's rule is its snapshot's, and a rule the build's domain leaves out opens no group.
+        let quiet = |member: u8, join_rule: GroupJoinRule| {
+            let mut policy = SessionPolicy::defaults();
+            policy.select_group_join_rule(join_rule).ok()?;
+            let network = Arc::new(Network::default());
+            let mut config = member_config(member, GROUP);
+            config.groups[0].profile.lease_ms = 1_500;
+            config.groups[0].profile.join_interval_ms = 600_000;
+            let engine = turns
+                .open_under(&network, member, config, policy)
+                .expect("the member joins");
+            Some((network, engine))
+        };
+        let keep_alives = |network: &Network, member: u8| {
+            network
+                .datagrams
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(from, datagram)| {
+                    *from == member && datagram.as_slice() == [T_MID_KEEP_ALIVE]
+                })
+                .count()
+        };
+        let pico = quiet(1, GroupJoinRule::Pico);
+        let zenoh = quiet(2, GroupJoinRule::Zenoh);
+        if let Some((pico_network, _)) = &pico {
+            turns.until("two KeepAlives of the quiet pico group", || {
+                keep_alives(pico_network, 1) >= 2
+            });
+            assert_eq!(
+                pico_network.beacons_of(1),
+                1,
+                "CONTROL: the first JOIN alone"
+            );
+        }
+        if let Some((zenoh_network, _)) = &zenoh {
+            // Two of the ticks it would have kept.
+            turns.for_ms(1_000);
+            assert_eq!(
+                keep_alives(zenoh_network, 2),
+                0,
+                "a zenoh group keeps no tick"
+            );
+            assert_eq!(
+                zenoh_network.beacons_of(2),
+                1,
+                "CONTROL: the first JOIN alone"
+            );
+        }
+        assert!(
+            pico.is_some() || zenoh.is_some(),
+            "the build's domain holds a rule"
         );
-    }
-    if let Some((zenoh_network, _)) = &zenoh {
-        assert_eq!(
-            keep_alives(zenoh_network, 2),
-            0,
-            "a zenoh group keeps no tick"
-        );
-        assert_eq!(
-            zenoh_network.beacons_of(2),
-            1,
-            "CONTROL: the first JOIN alone"
-        );
-    }
-    assert!(
-        pico.is_some() || zenoh.is_some(),
-        "the build's domain holds a rule"
-    );
-    for (_, engine) in pico.iter().chain(zenoh.iter()) {
-        SessionDrive::close(&**engine);
-    }
+        for (_, engine) in pico.iter().chain(zenoh.iter()) {
+            SessionDrive::close(&**engine);
+        }
+    });
 }
 
 /// Two members learn each other from their JOINs alone, each by its zid, as a member of the group
@@ -235,103 +243,119 @@ fn a_group_its_close_could_not_leave_goes_with_the_engine() {
 
 /// A put longer than the group's batch crosses the group as a chain of fragments, which the other
 /// member reassembles and hears whole, before the put that follows it. CONTROL: the put after the
-/// chain is heard. Turned red by a chain the other member drops, or hands out in part.
+/// chain is heard. Turned red by a chain the other member drops, or hands out in part. Run under
+/// each seed of `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn a_put_longer_than_the_batch_crosses_the_group_whole() {
-    /// A payload whose put is a chain of two fragments, which the second's reassembly holds.
-    const CHAIN: [u8; 3_000] = [0x63; 3_000];
-    let network = Arc::new(Network::default());
-    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
-    let heard = subscribe(&second, "demo/group/**");
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        /// A payload whose put is a chain of two fragments, which the second's reassembly holds.
+        const CHAIN: [u8; 3_000] = [0x63; 3_000];
+        let network = Arc::new(Network::default());
+        let first = turns
+            .open(&network, 1, member_config(1, GROUP))
+            .expect("the first joins");
+        let second = turns
+            .open(&network, 2, member_config(2, GROUP))
+            .expect("the second joins");
+        members_know_each_other(&turns, &first, &second);
+        let heard = subscribe(&second, "demo/group/**");
 
-    put_beside_the_reads(&first, "demo/group/chain", &CHAIN);
-    put_beside_the_reads(&first, "demo/group/small", b"after-the-chain");
-    eventually(
-        "CONTROL: the second to hear the put after the chain",
-        || {
+        world_put(&first, "demo/group/chain", &CHAIN);
+        world_put(&first, "demo/group/small", b"after-the-chain");
+        turns.until(
+            "CONTROL: the second to hear the put after the chain",
+            || {
+                heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|payload| payload == b"after-the-chain")
+            },
+        );
+        assert!(
             heard
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|payload| payload == b"after-the-chain")
-        },
-    );
-    assert!(
-        heard
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|payload| *payload == CHAIN),
-        "the second heard the whole chain"
-    );
-    SessionDrive::close(&*second);
-    SessionDrive::close(&*first);
+                .any(|payload| *payload == CHAIN),
+            "the second heard the whole chain"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    });
 }
 
 /// A lost group the stack does not join again at once is joined again at its row's due: once the
 /// look at the group's life hears the refusal, the row holds the time of the next join, which a
 /// read's wait reads as it reads every face's (`Session::rows_due_us`). CONTROL: the group waits
 /// to be joined again. Turned red by a join again whose time lies in the row's life alone, the row
-/// due at no time (`Session::look` not arming the life's wake).
+/// due at no time (`Session::look` not arming the life's wake). Run under each seed of `SEEDS`,
+/// every member stepped by the test's turns.
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
-    let network = Arc::new(Network::default());
-    let config = member_config(1, GROUP).under(crate::tests::rejoined_after(60_000));
-    let member = open_member(&network, 1, config).expect("the member joins");
-    SessionDrive::start_read_task(&*member).expect("the read task starts");
-    eventually("the beacon of the open", || network.beacons_of(1) >= 1);
-    network.cut_off(1);
-    eventually("the lost group to wait to be joined again", || {
-        member
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let config = member_config(1, GROUP).under(crate::tests::rejoined_after(60_000));
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.until("the beacon of the open", || network.beacons_of(1) >= 1);
+        network.cut_off(1);
+        turns.until("the lost group to wait to be joined again", || {
+            member
+                .group_row_and_rejoin_due_us()
+                .is_some_and(|(_, rejoin)| rejoin.is_some())
+        });
+        let (row, rejoin) = member
             .group_row_and_rejoin_due_us()
-            .is_some_and(|(_, rejoin)| rejoin.is_some())
+            .expect("the group's row");
+        let rejoin = rejoin.expect("CONTROL: the group waits to be joined again");
+        assert!(
+            row.abs_diff(rejoin) <= 1_000,
+            "the row's due is the join again: the row's {row} us, the join again's {rejoin} us"
+        );
+        SessionDrive::close(&*member);
     });
-    let (row, rejoin) = member
-        .group_row_and_rejoin_due_us()
-        .expect("the group's row");
-    let rejoin = rejoin.expect("CONTROL: the group waits to be joined again");
-    assert!(
-        row.abs_diff(rejoin) <= 1_000,
-        "the row's due is the join again: the row's {row} us, the join again's {rejoin} us"
-    );
-    SessionDrive::close(&*member);
 }
 
 /// A JOIN asked of the session between two beacons is sent at once, and the cadence goes on from
 /// it: a member whose beacon is due every minute sends its first at the open, none more while
 /// nothing asks, and a second when the session is asked for one. A session that closed asks no
-/// group.
+/// group. Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
-    let network = Arc::new(Network::default());
-    let mut config = member_config(1, GROUP);
-    config.groups[0].profile.lease_ms = 180_000;
-    config.groups[0].profile.join_interval_ms = 60_000;
-    let member = open_member(&network, 1, config).expect("the member joins");
-    SessionDrive::start_read_task(&*member).expect("the read task starts");
-    eventually("the beacon of the open", || network.beacons_of(1) == 1);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(network.beacons_of(1), 1, "no beacon is due within a minute");
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let mut config = member_config(1, GROUP);
+        config.groups[0].profile.lease_ms = 180_000;
+        config.groups[0].profile.join_interval_ms = 60_000;
+        let member = turns.open(&network, 1, config).expect("the member joins");
+        turns.until("the beacon of the open", || network.beacons_of(1) == 1);
+        turns.for_ms(300);
+        assert_eq!(network.beacons_of(1), 1, "no beacon is due within a minute");
 
-    assert_eq!(
-        member.send_join_on_groups(),
-        Ok(1),
-        "the one group is asked"
-    );
-    eventually("the JOIN asked for", || network.beacons_of(1) == 2);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(network.beacons_of(1), 2, "and the cadence runs from it");
+        assert_eq!(
+            member.send_join_on_groups(),
+            Ok(1),
+            "the one group is asked"
+        );
+        turns.turn();
+        assert_eq!(
+            network.beacons_of(1),
+            2,
+            "the JOIN asked for left at the next step"
+        );
+        turns.for_ms(300);
+        assert_eq!(network.beacons_of(1), 2, "and the cadence runs from it");
 
-    SessionDrive::close(&*member);
-    assert_eq!(
-        member.send_join_on_groups(),
-        Err(wz_capi_port::Refusal::Closed),
-        "a closed session asks no group, and says why"
-    );
+        SessionDrive::close(&*member);
+        assert_eq!(
+            member.send_join_on_groups(),
+            Err(wz_capi_port::Refusal::Closed),
+            "a closed session asks no group, and says why"
+        );
+    });
 }
 
 /// The open returns once each group it joins has sent its first JOIN, as zenoh-pico's open of a
@@ -409,35 +433,39 @@ fn a_group_the_stack_does_not_join_fails_the_open_by_name() {
 /// fails the open by its row, and where it does not, beside a group the stack joins, the open goes
 /// on without it. The CONTROL is the other group, joined and beaconed on. Turned red by a refusal
 /// that fails the open whatever the persistence (`LinkPlan::rest_unreached` not asked for a
-/// group).
+/// group). Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_the_stack_does_not_join_is_passed_over_where_the_open_goes_on_without_it() {
-    // On a port of its own: a group on [`GROUP`]'s port is refused before the stack is asked.
-    let refused = "udp/239.9.9.9:7449#iface=lan9";
-    let config = |listen_required| {
-        let mut config = member_config(1, GROUP);
-        let mut other = config.groups[0].clone();
-        other.endpoint = refused.to_owned();
-        config.groups.push(other);
-        config.persistence.listen_required = listen_required;
-        config
-    };
-    let network = Arc::new(Network::default());
-    match open_member(&network, 1, config(true)) {
-        Err(OpenError::Group(why)) => {
-            assert_eq!(why.endpoint, crate::EndpointAt::Group(1), "{why}");
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        // On a port of its own: a group on [`GROUP`]'s port is refused before the stack is asked.
+        let refused = "udp/239.9.9.9:7449#iface=lan9";
+        let config = |listen_required| {
+            let mut config = member_config(1, GROUP);
+            let mut other = config.groups[0].clone();
+            other.endpoint = refused.to_owned();
+            config.groups.push(other);
+            config.persistence.listen_required = listen_required;
+            config
+        };
+        let network = Arc::new(Network::default());
+        match turns.open(&network, 1, config(true)) {
+            Err(OpenError::Group(why)) => {
+                assert_eq!(why.endpoint, crate::EndpointAt::Group(1), "{why}");
+            }
+            Err(other) => panic!("refused as {other:?}"),
+            Ok(_) => panic!("opened"),
         }
-        Err(other) => panic!("refused as {other:?}"),
-        Ok(_) => panic!("opened"),
-    }
 
-    let network = Arc::new(Network::default());
-    let member = open_member(&network, 1, config(false)).expect("the open goes on without it");
-    assert_eq!(network.joins_of(1), 1, "CONTROL: the group the stack joins");
-    SessionDrive::start_read_task(&*member).expect("the read task starts");
-    eventually("the beacon of the open", || network.beacons_of(1) == 1);
-    SessionDrive::close(&*member);
+        let network = Arc::new(Network::default());
+        let member = turns
+            .open(&network, 1, config(false))
+            .expect("the open goes on without it");
+        assert_eq!(network.joins_of(1), 1, "CONTROL: the group the stack joins");
+        turns.until("the beacon of the open", || network.beacons_of(1) == 1);
+        SessionDrive::close(&*member);
+    });
 }
 
 /// An endpoint that names no group a session joins is refused by the reading of it, by its
@@ -521,35 +549,41 @@ fn a_group_endpoint_past_its_row_is_refused_before_the_stack_is_asked() {
 /// Walking the faces of a session whose group was joined by the longest endpoint it takes
 /// allocates nothing: the other member's row is written in place and counts the endpoint the group
 /// holds, whole. Turned red by a walk that builds a member's snapshot, which allocates, or a row
-/// that copies the group's endpoint past its bound.
+/// that copies the group's endpoint past its bound. Run under each seed of `SEEDS`, every member
+/// stepped by the test's turns.
 #[cfg(feature = "connectivity")]
 #[test]
 fn walking_a_groups_members_a_row_at_a_time_allocates_nothing() {
-    use wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        use wz_session_core::caps::MAX_GROUP_ENDPOINT_LEN;
 
-    let network = Arc::new(Network::default());
-    let endpoint = padded(MAX_GROUP_ENDPOINT_LEN);
-    let first = open_member(&network, 1, member_config(1, &endpoint)).expect("the first joins");
-    let second = open_member(&network, 2, member_config(2, &endpoint)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
+        let network = Arc::new(Network::default());
+        let endpoint = padded(MAX_GROUP_ENDPOINT_LEN);
+        let first = turns
+            .open(&network, 1, member_config(1, &endpoint))
+            .expect("the first joins");
+        let second = turns
+            .open(&network, 2, member_config(2, &endpoint))
+            .expect("the second joins");
+        members_know_each_other(&turns, &first, &second);
 
-    let mut rows = 0;
-    let allocations = super::redial_heap::counted(|| {
-        while let Some(row) = wz_capi_port::SessionApi::face_link_at(&*first, rows) {
-            core::hint::black_box(&row);
-            rows += 1;
-        }
+        let mut rows = 0;
+        let allocations = super::redial_heap::counted(|| {
+            while let Some(row) = wz_capi_port::SessionApi::face_link_at(&*first, rows) {
+                core::hint::black_box(&row);
+                rows += 1;
+            }
+        });
+        assert_eq!(rows, 1, "the other member, one link");
+        assert_eq!(allocations, 0, "the walk allocates nothing");
+        let (row, texts) =
+            wz_capi_port::SessionApi::face_link_at(&*first, 0).expect("the member's row");
+        assert_eq!(row.group_endpoint(&texts), Some(endpoint.as_str()));
+        assert!(row.is_multicast);
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
     });
-    assert_eq!(rows, 1, "the other member, one link");
-    assert_eq!(allocations, 0, "the walk allocates nothing");
-    let (row, texts) =
-        wz_capi_port::SessionApi::face_link_at(&*first, 0).expect("the member's row");
-    assert_eq!(row.group_endpoint(&texts), Some(endpoint.as_str()));
-    assert!(row.is_multicast);
-    SessionDrive::close(&*second);
-    SessionDrive::close(&*first);
 }
 
 /// A member of a group reports the messages its group's link lost in the join's life, a count the
@@ -775,134 +809,152 @@ fn what_a_member_sends_on_the_group_is_counted_in_its_transport_stats() {
     SessionDrive::close(&*member);
 }
 
-/// A member whose stack loses its group link lets the group go, and joins it again a redial
-/// period later with a session of its own: the stack is asked to join a second time, the members
-/// learn each other again by their JOINs, and a put crosses the group again. A member that
-/// redials nothing would not join again, so the session here redials every 100 ms.
+/// A member whose stack loses its group link lets the group go, and joins it again a redial period
+/// later with a session of its own: the stack is asked to join a second time, the members learn
+/// each other again by their JOINs, and a put crosses the group again. A member that redials
+/// nothing would not join again, so the session here redials every 100 ms. Run under each seed of
+/// `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn a_member_whose_group_link_is_lost_joins_the_group_again() {
-    let network = Arc::new(Network::default());
-    let redialling =
-        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
-    let first = open_member(&network, 1, redialling(1)).expect("the first joins");
-    let second = open_member(&network, 2, redialling(2)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
-    assert_eq!(network.joins_of(2), 1);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let redialling =
+            |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
+        let first = turns
+            .open(&network, 1, redialling(1))
+            .expect("the first joins");
+        let second = turns
+            .open(&network, 2, redialling(2))
+            .expect("the second joins");
+        members_know_each_other(&turns, &first, &second);
+        assert_eq!(network.joins_of(2), 1);
 
-    network.cut(2);
-    eventually(
-        "the second member's stack to be asked to join again",
-        || network.joins_of(2) == 2,
-    );
-    until_members_know_each_other(&first, &second);
-    let heard = subscribe(&second, "demo/group/**");
-    eventually("a put to cross the group joined again", || {
-        put_beside_the_reads(&first, "demo/group/b", b"after-the-loss");
-        heard
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|payload| payload == b"after-the-loss")
+        network.cut(2);
+        turns.until(
+            "the second member's stack to be asked to join again",
+            || network.joins_of(2) == 2,
+        );
+        members_know_each_other(&turns, &first, &second);
+        let heard = subscribe(&second, "demo/group/**");
+        world_put(&first, "demo/group/b", b"after-the-loss");
+        turns.until("a put to cross the group joined again", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|payload| payload == b"after-the-loss")
+        });
+        assert_eq!(network.joins_of(2), 2, "joined again once, and only once");
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
     });
-    assert_eq!(network.joins_of(2), 2, "joined again once, and only once");
-    SessionDrive::close(&*second);
-    SessionDrive::close(&*first);
 }
 
-/// A put on a group whose link was lost answers the loss (`FanoutError::LinkLost`) until the
-/// group is joined again: on a member waiting a minute to join it again, and on one whose wait
-/// outlasts the test, as zenoh-pico's put answers a send its multicast link failed. The
-/// CONTROL is each member's put before the loss, which the group takes. Turned red by a group
-/// whose session ended passed over by the put (`Session::group_row_held` skipping it, or
-/// `GroupTx::publish` answering a lost link as sent), which tells a program its puts leave while
-/// none does.
+/// A put on a group whose link was lost answers the loss (`FanoutError::LinkLost`) until the group
+/// is joined again: on a member waiting a minute to join it again, and on one whose wait outlasts
+/// the test, as zenoh-pico's put answers a send its multicast link failed. The CONTROL is each
+/// member's put before the loss, which the group takes. Turned red by a group whose session ended
+/// passed over by the put (`Session::group_row_held` skipping it, or `GroupTx::publish` answering
+/// a lost link as sent), which tells a program its puts leave while none does. Run under each seed
+/// of `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn a_put_on_a_group_whose_link_was_lost_answers_the_loss() {
-    let network = Arc::new(Network::default());
-    let config = |member: u8, rejoin_ms: usize| {
-        member_config(member, GROUP).under(crate::tests::rejoined_after(rejoin_ms))
-    };
-    let waiting = open_member(&network, 1, config(1, 60_000)).expect("the first joins");
-    let passing = open_member(&network, 2, config(2, u32::MAX as usize)).expect("the second joins");
-    SessionDrive::start_read_task(&*waiting).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*passing).expect("the second's read task starts");
-    until_members_know_each_other(&waiting, &passing);
-    let remote = PublishOptions::put().with_locality(Locality::Remote);
-    let put = |member: &EngineHold<Engine>| {
-        member.publish_on_wire_all("demo/group/lost", &WireKey::literal(), b"v", &remote)
-    };
-    assert!(put(&waiting).is_ok(), "CONTROL: the first's group takes it");
-    assert!(
-        put(&passing).is_ok(),
-        "CONTROL: the second's group takes it"
-    );
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let config = |member: u8, rejoin_ms: usize| {
+            member_config(member, GROUP).under(crate::tests::rejoined_after(rejoin_ms))
+        };
+        let waiting = turns
+            .open(&network, 1, config(1, 60_000))
+            .expect("the first joins");
+        let passing = turns
+            .open(&network, 2, config(2, u32::MAX as usize))
+            .expect("the second joins");
+        members_know_each_other(&turns, &waiting, &passing);
+        let remote = PublishOptions::put().with_locality(Locality::Remote);
+        let put = |member: &EngineHold<WorldMember>| {
+            member.publish_on_wire_all("demo/group/lost", &WireKey::literal(), b"v", &remote)
+        };
+        assert!(put(&waiting).is_ok(), "CONTROL: the first's group takes it");
+        assert!(
+            put(&passing).is_ok(),
+            "CONTROL: the second's group takes it"
+        );
 
-    network.cut_off(1);
-    network.cut_off(2);
-    eventually("the first's put to answer its lost link", || {
-        put(&waiting) == Err(wz_capi_port::FanoutError::LinkLost)
+        network.cut_off(1);
+        network.cut_off(2);
+        turns.until("the first's put to answer its lost link", || {
+            put(&waiting) == Err(wz_capi_port::FanoutError::LinkLost)
+        });
+        turns.until("the second's put to answer its lost link", || {
+            put(&passing) == Err(wz_capi_port::FanoutError::LinkLost)
+        });
+        assert_eq!(network.joins_of(1), 1, "the first waits on its redial");
+        assert_eq!(
+            put(&waiting),
+            Err(wz_capi_port::FanoutError::LinkLost),
+            "told on every put until joined again"
+        );
+        SessionDrive::close(&*passing);
+        SessionDrive::close(&*waiting);
     });
-    eventually("the second's put to answer its lost link", || {
-        put(&passing) == Err(wz_capi_port::FanoutError::LinkLost)
-    });
-    assert_eq!(network.joins_of(1), 1, "the first waits on its redial");
-    assert_eq!(
-        put(&waiting),
-        Err(wz_capi_port::FanoutError::LinkLost),
-        "told on every put until joined again"
-    );
-    SessionDrive::close(&*passing);
-    SessionDrive::close(&*waiting);
 }
 
-/// A group's endpoint is read once, at the open, into the plan its row holds, and every join of
-/// it is opened from that plan: the session's config counts the group and names none, and the
-/// row's plan holds the endpoint as written, a member joined again is joined by the stack with the
+/// A group's endpoint is read once, at the open, into the plan its row holds, and every join of it
+/// is opened from that plan: the session's config counts the group and names none, and the row's
+/// plan holds the endpoint as written, a member joined again is joined by the stack with the
 /// endpoint as written (the stack refuses any other), and its member's link is reported by that
-/// endpoint. Turned red by a join again opened from another reading than the row's plan, by an open
-/// that leaves the row's plan without the endpoint's text, or by a report read from another copy.
+/// endpoint. Turned red by a join again opened from another reading than the row's plan, by an
+/// open that leaves the row's plan without the endpoint's text, or by a report read from another
+/// copy. Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn a_group_is_joined_again_from_the_plan_its_open_read() {
-    let network = Arc::new(Network::default());
-    let redialling =
-        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
-    let first = open_member(&network, 1, redialling(1)).expect("the first joins");
-    let second = open_member(&network, 2, redialling(2)).expect("the second joins");
-    assert_eq!(
-        second.group_endpoints(),
-        vec![String::from(GROUP)],
-        "the row's plan is the one copy of the endpoint, as written"
-    );
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
-    assert_eq!(network.joins_of(2), 1, "CONTROL: joined once at the open");
-
-    network.cut(2);
-    eventually("the second member's stack to be joined again", || {
-        network.joins_of(2) == 2
-    });
-    until_members_know_each_other(&first, &second);
-    #[cfg(feature = "connectivity")]
-    {
-        let reported: Vec<Option<String>> = wz_capi_port::SessionApi::face_snapshots(&*second)
-            .iter()
-            .flat_map(|face| face.links.iter())
-            .map(|link| {
-                link.group
-                    .as_ref()
-                    .map(|group| String::from(group.endpoint.as_str()))
-            })
-            .collect();
-        assert!(
-            !reported.is_empty() && reported.iter().all(|group| group.as_deref() == Some(GROUP)),
-            "each member's link is reported by the endpoint as written: {reported:?}"
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let redialling =
+            |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
+        let first = turns
+            .open(&network, 1, redialling(1))
+            .expect("the first joins");
+        let second = turns
+            .open(&network, 2, redialling(2))
+            .expect("the second joins");
+        assert_eq!(
+            second.group_endpoints(),
+            vec![String::from(GROUP)],
+            "the row's plan is the one copy of the endpoint, as written"
         );
-    }
-    SessionDrive::close(&*second);
-    SessionDrive::close(&*first);
+        members_know_each_other(&turns, &first, &second);
+        assert_eq!(network.joins_of(2), 1, "CONTROL: joined once at the open");
+
+        network.cut(2);
+        turns.until("the second member's stack to be joined again", || {
+            network.joins_of(2) == 2
+        });
+        members_know_each_other(&turns, &first, &second);
+        #[cfg(feature = "connectivity")]
+        {
+            let reported: Vec<Option<String>> = wz_capi_port::SessionApi::face_snapshots(&*second)
+                .iter()
+                .flat_map(|face| face.links.iter())
+                .map(|link| {
+                    link.group
+                        .as_ref()
+                        .map(|group| String::from(group.endpoint.as_str()))
+                })
+                .collect();
+            assert!(
+                !reported.is_empty()
+                    && reported.iter().all(|group| group.as_deref() == Some(GROUP)),
+                "each member's link is reported by the endpoint as written: {reported:?}"
+            );
+        }
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    });
 }
 
 /// A put on an empty key is refused on the groups as a face's leg refuses it, whatever face
@@ -2179,31 +2231,37 @@ fn a_declaration_decided_while_the_groups_place_is_held_is_written_once_it_is_le
 }
 
 /// Every row of a member's face table past the dial role's rests from its making, the group's
-/// among them: a group's session is stepped by a read's walk, which no look of a face makes,
-/// so its row stays at rest through the group's steps, and a walk of the faces that reaches past
-/// it, as a listener's does once a face takes a row after the group's, tries no leg on it and
-/// finds it no face awake beside another's. CONTROL: the table keeps a row past the dial role's,
-/// the group's place. Turned red by a row made awake (`DirectFace::init_at` writing `rests`
-/// false past the dial role's row), or a group's step that wakes its row.
+/// among them: a group's session is stepped by a read's walk, which no look of a face makes, so
+/// its row stays at rest through the group's steps, and a walk of the faces that reaches past it,
+/// as a listener's does once a face takes a row after the group's, tries no leg on it and finds it
+/// no face awake beside another's. CONTROL: the table keeps a row past the dial role's, the
+/// group's place. Turned red by a row made awake (`DirectFace::init_at` writing `rests` false past
+/// the dial role's row), or a group's step that wakes its row. Run under each seed of `SEEDS`,
+/// every member stepped by the test's turns.
 #[test]
 fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
-    let network = Arc::new(Network::default());
-    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
-    let rows = first.rows_at_rest();
-    assert!(
-        rows.len() >= 2,
-        "CONTROL: the table keeps a row past the dial role's, the group's place"
-    );
-    assert!(
-        rows[1..].iter().all(|rests| *rests),
-        "every row past the dial role's rests: {rows:?}"
-    );
-    SessionDrive::close(&*second);
-    SessionDrive::close(&*first);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let first = turns
+            .open(&network, 1, member_config(1, GROUP))
+            .expect("the first joins");
+        let second = turns
+            .open(&network, 2, member_config(2, GROUP))
+            .expect("the second joins");
+        members_know_each_other(&turns, &first, &second);
+        let rows = first.rows_at_rest();
+        assert!(
+            rows.len() >= 2,
+            "CONTROL: the table keeps a row past the dial role's, the group's place"
+        );
+        assert!(
+            rows[1..].iter().all(|rests| *rests),
+            "every row past the dial role's rests: {rows:?}"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    });
 }
 
 /// Each group's row is marked the group's at the open's join, and a read steps the rows so marked
@@ -2213,29 +2271,35 @@ fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
 /// join, or, where the tables take their memory on use, called on a row the join did not make,
 /// `direct::make_face_row` left out of `Session::open_links`) or another row than the group's
 /// place, or by a mark past the bound of the rows a walk reaches (`PumpRows::walked`), where a
-/// read would find no row to step and the members would never meet.
+/// read would find no row to step and the members would never meet. Run under each seed of
+/// `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
-    let network = Arc::new(Network::default());
-    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-    let (rows, places) = first.group_rows_marked();
-    assert_eq!(places.len(), 1, "CONTROL: the member joined one group");
-    assert!(
-        places[0] > 0,
-        "CONTROL: the dial role's place is not the group's"
-    );
-    assert_eq!(rows, places, "the group's row is marked at the open");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
-    assert_eq!(
-        first.group_rows_marked(),
-        (rows.clone(), rows),
-        "the marks stand after the reads"
-    );
-    SessionDrive::close(&*second);
-    SessionDrive::close(&*first);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let first = turns
+            .open(&network, 1, member_config(1, GROUP))
+            .expect("the first joins");
+        let second = turns
+            .open(&network, 2, member_config(2, GROUP))
+            .expect("the second joins");
+        let (rows, places) = first.group_rows_marked();
+        assert_eq!(places.len(), 1, "CONTROL: the member joined one group");
+        assert!(
+            places[0] > 0,
+            "CONTROL: the dial role's place is not the group's"
+        );
+        assert_eq!(rows, places, "the group's row is marked at the open");
+        members_know_each_other(&turns, &first, &second);
+        assert_eq!(
+            first.group_rows_marked(),
+            (rows.clone(), rows),
+            "the marks stand after the reads"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    });
 }
 
 /// The open builds each group's join in the group's row: once the open returns, before any read
@@ -2356,52 +2420,57 @@ fn a_group_is_not_counted_among_max_faces() {
 }
 
 /// What a member's group received is in the session's message reading, and stays there when the
-/// group's join is replaced by a join again and when the session closes. Turned red by a reading of
-/// the links alone, or by a join whose end was read, or one let go of at the close, with its count
-/// not retired (`EngineHalf::retired_groups`), or retired from the cells of the join that
-/// replaced it.
+/// group's join is replaced by a join again and when the session closes. Turned red by a reading
+/// of the links alone, or by a join whose end was read, or one let go of at the close, with its
+/// count not retired (`EngineHalf::retired_groups`), or retired from the cells of the join that
+/// replaced it. Run under each seed of `SEEDS`, every member stepped by the test's turns.
 #[cfg(feature = "resource-snapshot")]
 #[test]
 fn what_a_group_received_stays_in_the_message_reading_across_a_join_again_and_the_close() {
-    let network = Arc::new(Network::default());
-    let redialling =
-        |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
-    let first = open_member(&network, 1, redialling(1)).expect("the first joins");
-    let second = open_member(&network, 2, redialling(2)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
-    let heard = subscribe(&second, "demo/group/**");
-    eventually("three puts to cross the group", || {
-        put_beside_the_reads(&first, "demo/group/counted", b"counted");
-        heard.lock().unwrap().len() >= 3
-    });
-    let before = second.message_reading();
-    assert!(
-        before.messages >= 2,
-        "the first's JOIN and its frames were received on the group: {before:?}"
-    );
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let redialling =
+            |member: u8| member_config(member, GROUP).under(crate::tests::rejoined_after(100));
+        let first = turns
+            .open(&network, 1, redialling(1))
+            .expect("the first joins");
+        let second = turns
+            .open(&network, 2, redialling(2))
+            .expect("the second joins");
+        members_know_each_other(&turns, &first, &second);
+        let heard = subscribe(&second, "demo/group/**");
+        turns.until("three puts to cross the group", || {
+            world_put(&first, "demo/group/counted", b"counted");
+            heard.lock().unwrap().len() >= 3
+        });
+        let before = second.message_reading();
+        assert!(
+            before.messages >= 2,
+            "the first's JOIN and its frames were received on the group: {before:?}"
+        );
 
-    network.cut(2);
-    eventually(
-        "the second member's stack to be asked to join again",
-        || network.joins_of(2) == 2,
-    );
-    until_members_know_each_other(&first, &second);
-    let again = second.message_reading();
-    assert!(
-        again.messages > before.messages,
-        "the join replaced kept its count, and the new join counted a JOIN: {again:?} after \
+        network.cut(2);
+        turns.until(
+            "the second member's stack to be asked to join again",
+            || network.joins_of(2) == 2,
+        );
+        members_know_each_other(&turns, &first, &second);
+        let again = second.message_reading();
+        assert!(
+            again.messages > before.messages,
+            "the join replaced kept its count, and the new join counted a JOIN: {again:?} after \
          {before:?}"
-    );
+        );
 
-    SessionDrive::close(&*second);
-    let closed = second.message_reading();
-    assert!(
-        closed.messages >= again.messages,
-        "the close kept what the group had received: {closed:?} after {again:?}"
-    );
-    SessionDrive::close(&*first);
+        SessionDrive::close(&*second);
+        let closed = second.message_reading();
+        assert!(
+            closed.messages >= again.messages,
+            "the close kept what the group had received: {closed:?} after {again:?}"
+        );
+        SessionDrive::close(&*first);
+    });
 }
 
 /// What a member's group counted is in the session's counts, and stays there when the group's
@@ -2461,52 +2530,58 @@ fn what_a_group_counted_stays_in_the_session_counts_across_a_join_again() {
 /// A subscriber a member declares is announced on the group, as zenoh-pico declares its entities
 /// over a multicast transport (`GroupDeclarations::Entities`), and retracted from it when it is
 /// undeclared: the other member's write filter, which counts what its peers declare, opens on the
-/// announcement and shuts on the retraction. The CONTROL is the filter before any declaration.
+/// announcement and shuts on the retraction. The CONTROL is the filter before any declaration. Run
+/// under each seed of `SEEDS`, every member stepped by the test's turns.
 #[test]
 fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
-    let network = Arc::new(Network::default());
-    let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
-    let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
-    SessionDrive::start_read_task(&*first).expect("the first's read task starts");
-    SessionDrive::start_read_task(&*second).expect("the second's read task starts");
-    until_members_know_each_other(&first, &second);
+    each_seed(|seed| {
+        let turns = Turns::new(seed);
+        let network = Arc::new(Network::default());
+        let first = turns
+            .open(&network, 1, member_config(1, GROUP))
+            .expect("the first joins");
+        let second = turns
+            .open(&network, 2, member_config(2, GROUP))
+            .expect("the second joins");
+        members_know_each_other(&turns, &first, &second);
 
-    let filter = first
-        .declare_write_filter(
-            FilterPlane::Subscribers,
-            "demo/group/x",
-            &WireKey::literal(),
-            None,
-            Locality::Remote,
-            None,
-        )
-        .expect("a session with ids left declares")
-        .id;
-    assert!(
-        first.write_filter_active(filter),
-        "CONTROL: no member holds a subscriber yet"
-    );
-    let subscriber = second
-        .declare_entity_on_wire(
-            "demo/group/**",
-            WireKey::literal(),
-            None,
-            wz_capi_port::ListenerAsk::subscriber(
-                Locality::Any,
-                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            ),
-        )
-        .expect("a session with ids left declares")
-        .id;
-    eventually("the announcement to open the first's filter", || {
-        !first.write_filter_active(filter)
+        let filter = first
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                "demo/group/x",
+                &WireKey::literal(),
+                None,
+                Locality::Remote,
+                None,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        assert!(
+            first.write_filter_active(filter),
+            "CONTROL: no member holds a subscriber yet"
+        );
+        let subscriber = second
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::ListenerAsk::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
+            )
+            .expect("a session with ids left declares")
+            .id;
+        turns.until("the announcement to open the first's filter", || {
+            !first.write_filter_active(filter)
+        });
+        second.undeclare_entity(subscriber);
+        turns.until("the retraction to shut the first's filter", || {
+            first.write_filter_active(filter)
+        });
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
     });
-    second.undeclare_entity(subscriber);
-    eventually("the retraction to shut the first's filter", || {
-        first.write_filter_active(filter)
-    });
-    SessionDrive::close(&*second);
-    SessionDrive::close(&*first);
 }
 
 /// A subscriber of the session's own traffic alone is announced on no group, as a group's
