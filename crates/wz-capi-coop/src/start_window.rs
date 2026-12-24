@@ -103,6 +103,7 @@ impl StartWindow {
         Self {
             window: Some(window),
             behind: Vec::from([0]),
+            declares: false,
             router_hold: None,
         }
     }
