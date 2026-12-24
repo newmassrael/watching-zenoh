@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link's ring sends its records in the order they were lent, so in a build that carries a conduit for each priority a window's open batch held every more urgent frame lent after it until the window ended. Neither original does that: upstream keeps a stage for each priority, and zenoh-pico sends its one open batch with the express message in it. An express message, a batch a window filled and a chain of fragments now ask the link whether a frame waits behind one still open, and send the open batches of the less urgent conduits while it does, as zenoh-pico does. The reader that skips an open record was not taken: it would touch the ring of every image. The cost is batch length in builds with priorities: the less urgent window's batch leaves as short as it is.
+'''
+changes = '''
+- wz-session-core: BoxedLinkDriver::tx_held_back, TxRoute::send_batches_before, PlaceWire::filled, under wz_bands_share_ring (transport-qos, transport-batching and transport-tx-lend with a data send)
+- wz-runtime-coop: a stream link answers from its ring; a datagram link and a link of lanes hold nothing back
+- docs/design/link-tx-ring.md section 3 states the rule and its cost
+- a leg for the stream link's session_room tests in the form that shows the defect, and two for the session core's tests
+'''
+verification = '''
+- wz-runtime-coop stream_link session_room: 10 passed in the new leg's form (transport-qos, transport-batching, transport-tx-lend); the four window tests passed without transport-tx-lend and with link-pipeline too
+- wz-session-core: the chain test, the close search under the model checker and the book test, 3 passed
+- mutations, each red: flush_express without send_batches_before; the full batch and the chain not told by PlaceWire::filled; the book answering for any reserved record; the drain repeated until nothing is held back
+- clippy of both crates by default, with all features and in the narrow form, exit 0
+- nostd, pdef, api and ship against the merge base: flash +0, RAM +0, measured on the fix's commit before the gate merge and the leg rows
+- 18 static gates exit 0; fact_owner_gate --entities exit 1
+- not run: the whole suites, nondefault_legs.py --check; all features compiles neither the coop tests nor the two session-core tests of the drain and the chain, which session-slot leaves out
+'''
+carry = '''
+- a batch that fills while another thread holds a less urgent conduit leaves that conduit's batch to the next step that sends it, since its sender holds its own conduit and waits for no second one
+'''

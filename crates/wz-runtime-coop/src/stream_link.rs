@@ -4387,6 +4387,13 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         Some(self.hand_over(slot, start, len, reliability, priority))
     }
 
+    /// Whether a frame handed over waits in the ring behind one the session still writes. A
+    /// datagram leaves as it is handed over, whatever is lent before it.
+    #[cfg(wz_bands_share_ring)]
+    pub(crate) fn tx_held_back(&self) -> bool {
+        self.datagram().is_none() && self.tx.hold().region().holds_back()
+    }
+
     // As an offer: a frame no send place keeps (a KeepAlive, a handshake's message, a frame handed
     // over as bytes) is published as any frame is. Upstream's tx task writes a KeepAlive between
     // the batches it writes, at the control priority, outside the transmit pipeline
@@ -12340,10 +12347,9 @@ mod tests {
         }
 
         /// A session over `link`, established with a conduit for each priority, whose stream took
-        /// the first bytes of a data frame and no more since: a blocking message for each key of
-        /// `window` in the Data conduit's open window, and behind the owed frame an express one
-        /// of the more urgent DataHigh conduit (`home/express`), which leaves its own window and
-        /// none other and waits in the link.
+        /// the first bytes of a data frame and no more since: behind the owed frame an express
+        /// message of the more urgent DataHigh conduit (`home/express`), which waits in the link,
+        /// and then a blocking message for each key of `window` in the Data conduit's open window.
         #[cfg(all(
             feature = "transport-batching",
             feature = "transport-qos",
@@ -12364,36 +12370,49 @@ mod tests {
                 .send_push_literal_qos("home/first", b"F", true, Priority::Data)
                 .expect("begun: the stream takes a part");
             actions.batch_start().expect("a window opens");
-            let blocking = |key: &str, express: bool, priority: Priority| {
-                let mut push = wz_session_core::push_build::build_push_literal(key, b"B")
-                    .expect("a literal Put encodes");
-                wz_session_core::declare_ext_qos::set_push_qos(
-                    &mut push,
-                    QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
-                )
-                .expect("a message's extension chain takes its QoS");
-                actions
-                    .send_network_message_qos(
-                        wz_session_core::network_message::NetworkMessage::Push(
-                            alloc::boxed::Box::new(push),
-                        ),
-                        true,
-                        express,
-                        priority,
-                    )
-                    .expect("the message is handed over");
-            };
+            send_blocking(actions, "home/express", b"B", true, Priority::DataHigh);
             for key in window {
-                blocking(key, false, Priority::Data);
+                send_blocking(actions, key, b"B", false, Priority::Data);
             }
-            blocking("home/express", true, Priority::DataHigh);
+        }
+
+        /// A reliable message of `payload` on `key` that may not be dropped, sent on `priority`.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn send_blocking(
+            actions: &SessionHandle<Stopped, Heap, Shared>,
+            key: &str,
+            payload: &[u8],
+            express: bool,
+            priority: Priority,
+        ) {
+            let mut push = wz_session_core::push_build::build_push_literal(key, payload)
+                .expect("a literal Put encodes");
+            wz_session_core::declare_ext_qos::set_push_qos(
+                &mut push,
+                QosLevel::DEFAULT.with_congestion(CongestionControl::Block),
+            )
+            .expect("a message's extension chain takes its QoS");
+            actions
+                .send_network_message_qos(
+                    wz_session_core::network_message::NetworkMessage::Push(alloc::boxed::Box::new(
+                        push,
+                    )),
+                    true,
+                    express,
+                    priority,
+                )
+                .expect("the message is handed over");
         }
 
         /// A window's batch flushed while the stream owes the rest of a frame and another frame
         /// waits behind it is not lost: the batch is published in the link's ring behind what is
-        /// before it, and leaves behind the frame that waited. The CONTROL is the wire before the flush, which holds none of
-        /// the window's message. Turned red by a link that answers the flushed batch with no room
-        /// (`NoRoom`) and drops it.
+        /// before it, and leaves behind the frame that waited. The CONTROL is the wire before the
+        /// flush, which holds none of the window's message. Turned red by a link that answers the
+        /// flushed batch with no room (`NoRoom`) and drops it.
         #[cfg(all(
             feature = "transport-batching",
             feature = "transport-qos",
@@ -12423,6 +12442,108 @@ mod tests {
             let express = at(b"home/express").expect("the express message left");
             assert!(express < second, "behind the frame that waited: {wire:?}");
             assert!(!actions.take_congestion_close(), "nothing closes");
+        }
+
+        /// An express message behind an owed frame leaves once the stream takes bytes, whatever the
+        /// window of a less urgent conduit holds open, and the window's message is not lost: it is on
+        /// the wire once the window is flushed. The CONTROL is the wire before the stream takes more,
+        /// which holds neither. Turned red by an express send that leaves the batch lent before its
+        /// own open (`flush_express` without `send_batches_before`), or a link that answers the
+        /// flushed batch with no room and drops it.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn an_express_message_waits_for_no_window_of_a_less_urgent_conduit() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            window_behind_a_waiting_frame(&actions, &link, &["home/second"]);
+            send_blocking(&actions, "home/urgent", b"B", true, Priority::DataHigh);
+            assert!(
+                !written(&link, b"home/second") && !written(&link, b"home/urgent"),
+                "CONTROL: both behind the owed frame"
+            );
+            pipe(&link).takes.set(None);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            assert!(
+                written(&link, b"home/urgent"),
+                "the express message waits for the window"
+            );
+            actions.batch_flush().expect("the window is flushed");
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            assert!(
+                written(&link, b"home/second"),
+                "the window's message is lost"
+            );
+            assert!(!actions.take_congestion_close(), "nothing closes");
+        }
+
+        /// Whether `bytes` are among what the stream of `link` took.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn written(link: &Heap, bytes: &[u8]) -> bool {
+            let wire = pipe(link).writes.borrow().concat();
+            wire.windows(bytes.len()).any(|at| at == bytes)
+        }
+
+        /// A session with a conduit for each priority, its window open and holding a message of the
+        /// Data conduit (`home/window`), over a stream that takes everything.
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        fn holding_a_data_window(actions: &SessionHandle<Stopped, Heap, Shared>) {
+            assert!(
+                actions.set_qos_offer(true),
+                "the session carries a conduit for each priority"
+            );
+            actions.enter_established();
+            actions.batch_start().expect("a window opens");
+            send_blocking(actions, "home/window", b"B", false, Priority::Data);
+        }
+
+        /// A batch of the DataHigh conduit a window filled leaves as the message that did not fit it
+        /// is sent, whatever the Data conduit's window holds open before it. The CONTROLs are the
+        /// wire before the batch is full, which holds nothing of the window, and the message that did
+        /// not fit, which the window holds. Turned red by an overflow that leaves the batch lent
+        /// before its own open (`PlaceWire::filled` not told of the batch that left).
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "transport-qos",
+            feature = "transport-keepalive"
+        ))]
+        #[test]
+        fn a_full_batch_waits_for_no_window_of_a_less_urgent_conduit() {
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = owned(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            holding_a_data_window(&actions);
+            // One such message fits the session's batch and two do not.
+            let payload = [0x5a; 600];
+            send_blocking(&actions, "home/high0", &payload, false, Priority::DataHigh);
+            assert!(
+                !written(&link, b"home/window") && !written(&link, b"home/high0"),
+                "CONTROL: both in the window"
+            );
+            send_blocking(&actions, "home/high1", &payload, false, Priority::DataHigh);
+            crate::session_drive::SessionDatagramLink::service(&*link);
+            assert!(
+                written(&link, b"home/high0"),
+                "the full batch waits for the window"
+            );
+            assert!(
+                !written(&link, b"home/high1"),
+                "CONTROL: the window is still open"
+            );
         }
 
         /// Two sessions on one thread, each over a stream its peer does not read while the other

@@ -12056,7 +12056,15 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let band = crate::transport_tx::TxConduits::<R>::conduit_index(
                 self.conduit_priority(priority),
             );
-            let drained = self.route().drain_conduits(&|idx| idx <= band, true);
+            let route = self.route();
+            let drained = route.drain_conduits(&|idx| idx <= band, true);
+            // What this sends is of other senders' windows: a loss of it is settled and is no
+            // answer to the express message.
+            #[cfg(wz_bands_share_ring)]
+            {
+                let before = route.send_batches_before(self.conduit_priority(priority), true);
+                let _ = self.settle_drained(before.lost);
+            }
             self.answer_loss(self.settle_drained(drained.lost))
         }
     }
