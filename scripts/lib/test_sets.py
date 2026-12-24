@@ -100,8 +100,10 @@ has not read is read as `--harvest` reads one, and what the layers that passed r
 records lack is kept as the artifact `HOSTED_NAME`, in the form of the pending files. Every landing
 with a round carries what those artifacts hold and main's records still lack (`scripts/land.sh`,
 `--carry`), less what an open item of the queue carries already (`--ahead`), and the queue's test-sets
-action files it. An item ahead that is returned lands none of it, and the next landing carries it. What cannot be read is said and holds no
-landing back, and two landings that carry one run's rows file one record.
+action files it. An item ahead that is returned lands none of it, and the next landing carries it. Up to when
+the artifacts were read is main's to say (`hosted_artifacts.py`): what cannot be read now is said and holds
+no landing back, and what can be read no more is refused by the runs it was of. Two landings that carry one
+run's rows file one record.
 
 A name that went is never carried: the filing refuses a gone name that removed.toml gives no
 reason for, so one would return an item that has nothing to do with it. It is judged where it is
@@ -679,6 +681,8 @@ def harvest(run_id: str, base: str, pending: pathlib.Path) -> int:
 
 #: The artifact the tests of main's runs are kept as (.github/workflows/lane-verdicts.yml).
 HOSTED_NAME = "test-records"
+#: The days it is kept: a landing that finds a run of main older and unread refuses (`hosted_artifacts.py`).
+HOSTED_DAYS = 30
 #: The status a run's reading sets on the commit it judged, before the workflow's file.
 LOST_CONTEXT = "tests kept"
 #: The seconds one reading starts another run in: the job is stopped at its timeout with what it
@@ -865,26 +869,37 @@ def with_pended(held: Records, files: dict[str, str]) -> Records:
 
 def carry(base: str, ahead: list[str]) -> int:
     """`--carry` (the module docstring): writes the pending files of what main's runs kept and neither the
-    records of `base` hold nor an item `ahead` carries, and prints them, one a line; the rest is said on
-    stderr."""
+    records of `base` hold nor an item `ahead` or this one carries, and the mark of what was read, and prints
+    them, one a line; the rest is said on stderr. 2 where the runs were not all read, and
+    `hosted_artifacts.EXIT_LOST`, with nothing written, where some can be read no more."""
     import hosted_artifacts  # noqa: PLC0415 -- the landing's reader of GitHub; no lane's reading needs it
+    import lane_verdicts  # noqa: PLC0415 -- the workflows `--gather` reads
 
-    kind = hosted_artifacts.Kind(HOSTED_NAME, ".txt", 512, 64 << 20)
+    kind = hosted_artifacts.Kind(HOSTED_NAME, ".txt", 512, 64 << 20, HOSTED_DAYS, lane_verdicts.WORKFLOWS,
+                                 "Take the rows of each run again with `python3 scripts/lib/test_sets.py --harvest <run>`")
     try:
-        held = with_pended(records_at(ROOT, base), pended_at(ahead, git_out))
-        read, said = hosted_artifacts.kept_by_main(kind)
+        since = hosted_artifacts.read_since(kind, base, ahead)
+        counted = with_pended(records_at(ROOT, base), pended_at(list(since.counted), git_out))
+        held = with_pended(counted, pended_at(ahead, git_out))
+        kept = hosted_artifacts.kept_by_main(kind, since.at)
+    except hosted_artifacts.Lost as why:
+        print(f"test-sets: {why}", file=sys.stderr)
+        return hosted_artifacts.EXIT_LOST
     except (hosted_artifacts.Refused, ValueError) as why:
         print(f"test-sets: {why}", file=sys.stderr)
         return 2
-    blocks, times, more = kept_rows({f"run artifact {one}, {name}": text for (one, name), text in read.items()})
-    for line in said + more:
+    blocks, times, unread = kept_rows({f"run artifact {one}, {name}": text for (one, name), text in kept.files.items()})
+    for line in kept.left + unread:
         print(f"test-sets: {line}", file=sys.stderr)
     grown, late = lacked(blocks, times, held)
-    # A file of the same rows is the item's own already, and stays as it was committed.
-    grown = {layer: rows for layer, rows in grown.items() if not (PENDING_DIR / pending_name(layer, rows)).exists()}
     for path in write_pending(PENDING_DIR, grown) + write_times_pending(PENDING_DIR / TIMES_DIR.name, late):
         print(path.relative_to(ROOT).as_posix(), flush=True)
-    return 0
+    # What an item the mark does not count on carries is lost with it, and a file that does not read was
+    # not read, so no mark says either was.
+    if not unread and (grown, late) == lacked(blocks, times, counted):
+        for path in hosted_artifacts.write_mark(ROOT, kind, since.at, kept.through, bool(grown or late)):
+            print(path, flush=True)
+    return 2 if kept.left or unread else 0
 
 
 def pend_kept(root: pathlib.Path, rev: str, records: pathlib.Path, pending: pathlib.Path) -> int:
@@ -2800,7 +2815,8 @@ def selftest() -> int:
     if listener.is_file():
         text = listener.read_text(encoding="utf-8")
         expect("the listener keeps what a reading wrote under the name a landing asks for",
-               len(re.findall(rf"^ +name: {HOSTED_NAME}\n +path: test-records/\n", text, re.M)) == 1
+               len(re.findall(rf"^ +name: {HOSTED_NAME}\n +path: test-records/\n +retention-days: {HOSTED_DAYS}\n",
+                              text, re.M)) == 1
                and "--out test-records" in text)
     refusals = [hosted_blocks(dict(run, event="pull_request"), jobs, {}, True).refused,
                 hosted_blocks(dict(run, head_branch="other"), jobs, {}, True).refused,

@@ -129,6 +129,8 @@ use wz_runtime_coop::sync::ConfinedOwner;
 use wz_runtime_coop::transport::{
     kernel_params, LinkOf, LinkRecordOf, OpenedAs, PlacedOf, PlacedWire, PumpPlace, RowLink,
 };
+#[cfg(feature = "liveliness")]
+use wz_session_core::declare::remote::DeclKind;
 use wz_session_core::driver_loop::DriverLoopOutcome;
 #[cfg(wz_push_runs)]
 use wz_session_core::driver_loop::RepeatSink;
@@ -1963,25 +1965,24 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 }
                 false
             }
-            #[cfg(feature = "liveliness")]
-            RecordKind::Declare => match record.lent_declare() {
-                Some(declare) => {
-                    self.declare(held, declare);
-                    true
-                }
-                None => false,
-            },
             // The Declare's own entry: the peer's aliases and the declaration planes, and what
-            // they staged sent after it.
-            #[cfg(not(feature = "liveliness"))]
+            // they staged sent after it. A token's record alone is lent, in a room of its own.
             RecordKind::Declare => {
                 let Some(declare) = record.lent_declare() else {
                     return false;
                 };
                 let mut held = held;
-                self.begin_declare();
-                self.engine
-                    .dispatch_declare(&mut held, &self.records, declare);
+                #[cfg(feature = "liveliness")]
+                if DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token) {
+                    let Some(kept) = self.declare_token(held, declare) else {
+                        return true;
+                    };
+                    held = kept;
+                } else {
+                    self.declare(&mut held.0, declare, None);
+                }
+                #[cfg(not(feature = "liveliness"))]
+                self.declare(&mut held.0, declare);
                 self.end_declare(held);
                 true
             }
@@ -2375,61 +2376,80 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
         }
     }
 
-    /// A Declare, under `held`: dispatched under the session's lock by the Declare's own entry.
-    /// A token's record alone is given room to be lent in as the entry reads the face
-    /// (`Session::dispatch_declare`). An alive token answering a pending liveliness get is then
-    /// handed to that get as a reply is (`replies`); any other token is handed to each liveliness
-    /// subscriber it reaches once the lock is let go of (`tokens`). A DeclFinal lends none, and the
-    /// get it ended is handed out as the lock is let go of (`Session::end_held`).
-    #[cfg(feature = "liveliness")]
-    fn declare(&mut self, mut held: LiveCore<'a, L, C, Abi>, declare: LentDeclare<'_, '_, '_>) {
-        use super::registry::{TokenLent, TokenRoom};
-        use wz_session_core::declare::remote::DeclKind;
-        #[cfg(any(feature = "liveliness-get", feature = "liveliness-to-self"))]
-        let face = self.records.face;
-        let mut room;
-        let mut token = None;
-        if DeclKind::named_by(&declare.view().body) == Some(DeclKind::Token) {
-            #[cfg(test)]
-            self.engine
-                .takes
-                .token_rooms
-                .fetch_add(1, Ordering::Relaxed);
-            room = TokenRoom::default();
-            token = Some(&mut room);
-        }
+    /// Dispatch a Declare into `core`, the state of the session its caller holds and lets go of
+    /// after it (`Self::end_declare`), by the Declare's own entry (`Session::dispatch_declare`).
+    /// `token` is the room a token's record is lent in, which no other is handed
+    /// (`Self::declare_token`). A DeclFinal lends none, and the get it ended is handed out as the
+    /// lock is let go of (`Session::end_held`).
+    // Out of line where it has two callers, of which the one a token's record takes keeps a room.
+    #[cfg_attr(feature = "liveliness", inline(never))]
+    fn declare(
+        &self,
+        core: &mut EngineState<L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+        #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
+    ) {
         self.begin_declare();
+        self.engine.dispatch_declare(
+            core,
+            &self.records,
+            declare,
+            #[cfg(feature = "liveliness")]
+            token,
+        );
+    }
+
+    /// The Declare of a peer's token, under `held`: dispatched as any other (`Self::declare`) and
+    /// lent in the room this keeps for it. An alive token answering a pending liveliness get is
+    /// then handed to that get as a reply is (`replies`); any other token is handed to each
+    /// liveliness subscriber it reaches once the lock is let go of (`tokens`). `None` for a token
+    /// handed, which lets go of the hold; one that lent nothing gives it back, for its caller to end
+    /// as every other Declare's (`Self::end_declare`).
+    // Out of line: the room holds a key's whole text, which would stand on the stack under every
+    // other declaration's chain of calls.
+    #[cfg(feature = "liveliness")]
+    #[inline(never)]
+    fn declare_token(
+        &mut self,
+        mut held: LiveCore<'a, L, C, Abi>,
+        declare: LentDeclare<'_, '_, '_>,
+    ) -> Option<LiveCore<'a, L, C, Abi>> {
+        use super::registry::{TokenLent, TokenRoom};
+        #[cfg(test)]
         self.engine
-            .dispatch_declare(&mut held, &self.records, declare, token.as_deref_mut());
-        let Some(token) = token else {
-            self.end_declare(held);
-            return;
-        };
+            .takes
+            .token_rooms
+            .fetch_add(1, Ordering::Relaxed);
+        let mut room = TokenRoom::default();
+        self.declare(&mut held.0, declare, Some(&mut room));
         #[cfg(feature = "threads")]
-        if !matches!(token.lent, TokenLent::Nothing) {
+        if !matches!(room.lent, TokenLent::Nothing) {
             self.tells_run(false);
         }
-        match token.lent {
+        #[cfg(any(feature = "liveliness-get", feature = "liveliness-to-self"))]
+        let face = self.records.face;
+        match room.lent {
             #[cfg(feature = "liveliness-get")]
             TokenLent::Token(interest_id) => {
-                let key = token.news.sample().keyexpr;
+                let key = room.news.sample().keyexpr;
                 self.engine.hand_token(held, face, interest_id, key);
             }
             TokenLent::News => {
                 // Read under the hold that bound the token or let go of it, so of two faces' news
                 // on one key one alone is the first or the last.
                 #[cfg(feature = "liveliness-to-self")]
-                let holders = held.0.news_holders(&token.news, face.at());
+                let holders = held.0.news_holders(&room.news, face.at());
                 drop(held);
                 self.engine.hand_peer_token(
-                    &token.news,
+                    &room.news,
                     #[cfg(feature = "liveliness-to-self")]
                     holders,
                     false,
                 );
             }
-            TokenLent::Nothing => self.end_declare(held),
+            TokenLent::Nothing => return Some(held),
         }
+        None
     }
 }
 
@@ -7834,9 +7854,9 @@ fn a_faces_place_lies_in_its_row_and_the_block_is_the_row() {
 }
 
 /// A row is made in its front (`PeerRow::MADE_BYTES`), which is under a page: its making writes
-/// nothing of the rooms its link will lie in, which end the row, so a row no link is placed in
-/// takes the page its front lies on and none for its end. Turned red by a part a row's making
-/// writes declared after those rooms, or by a making that writes a room.
+/// nothing of the rooms a dial of its link and its link will lie in, which end the row, so a row
+/// no link is placed in takes the page its front lies on and none for its end. Turned red by a part
+/// a row's making writes declared after those rooms, or by a making that writes a room.
 #[cfg(all(test, feature = "std", any(feature = "listen", feature = "group")))]
 #[test]
 fn a_rows_making_writes_its_front_alone() {
@@ -7861,6 +7881,7 @@ fn a_rows_making_writes_its_front_alone() {
             #[cfg(feature = "reassembly-router")]
             None,
         );
+        wz_session_core::peer_row::PeerLocked::write_parts(Row::locked_at(at), false);
         core::slice::from_raw_parts(
             at.cast::<u8>().add(Row::MADE_BYTES),
             bytes - Row::MADE_BYTES,
@@ -7876,9 +7897,8 @@ fn a_rows_making_writes_its_front_alone() {
         offset_of!(Row, body) >= Row::MADE_BYTES,
         "both rooms end the row"
     );
-    const {
-        assert!(Row::MADE_BYTES <= 4096, "a row's front is under a page");
-    }
+    let front = Row::MADE_BYTES;
+    assert!(front <= 4096, "a row's front is {front} B");
 }
 
 /// The bytes of one row of the table of faces, by field, for the row to be made smaller where it
@@ -7949,6 +7969,44 @@ fn print_the_fields_of_a_face_row() {
         std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
     }
     assert!(fields.iter().all(|(_, at)| *at <= total));
+    type Locked = wz_session_core::peer_row::PeerLocked<
+        FaceRec<
+            wz_runtime_posix::host::Clock,
+            crate::tests::HostLinks,
+            wz_capi_port::PortCallbacks,
+        >,
+    >;
+    let mut parts = std::vec![
+        ("id", offset_of!(Locked, id)),
+        ("life", offset_of!(Locked, life)),
+        ("row", offset_of!(Locked, row)),
+        ("told", offset_of!(Locked, told)),
+        ("up", offset_of!(Locked, up)),
+        ("held", offset_of!(Locked, held)),
+        ("dial", offset_of!(Locked, dial)),
+        ("link", offset_of!(Locked, link)),
+        ("replay", offset_of!(Locked, replay)),
+        ("facts", offset_of!(Locked, facts)),
+        ("ingress", offset_of!(Locked, ingress)),
+        ("lost", offset_of!(Locked, lost)),
+    ];
+    parts.sort_by_key(|(_, at)| *at);
+    let total = size_of::<Locked>();
+    std::println!("the locked part: {total} B");
+    for (index, (name, at)) in parts.iter().enumerate() {
+        let end = parts.get(index + 1).map_or(total, |(_, next)| *next);
+        std::println!("{name:<24} at {at:>6} {:>7} B", end - at);
+    }
+    std::println!(
+        "the read half's column: {} B",
+        size_of::<
+            Column<
+                crate::tests::HostLinks,
+                wz_runtime_posix::host::Clock,
+                wz_capi_port::PortCallbacks,
+            >,
+        >()
+    );
 }
 
 /// A walk of the rows reads a face's marks off its read half.
@@ -12992,10 +13050,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let kept_us = u64::MAX;
             (kept_us, u64::MAX, false)
         };
-        // Bounded at nothing, the wait is still made where a step reads only what a wait found
-        // ready, as a look of no time: a port is asked for a connection once a wait found it
-        // ready, so steps that made no wait would ask it no more. Elsewhere a step reads every
-        // link and group as it is.
+        // Bounded at nothing, the wait is still made where the build takes faces, as a look of no
+        // time: a dial's answer is read, and a port asked for a connection, once a wait found it,
+        // so steps that made no wait would read neither. A build of the one face reads its link as
+        // it is, and asks its dial before the read (`Self::ask_dial_at_step`).
         // A timer a link's or a port's stack keeps of its own steps it when it falls due, as a due
         // of the rows does.
         let stack_us = faces_stack_us.min(ports_stack_us);
@@ -13007,7 +13065,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let left_us = session_us.min(stack_us);
-        #[cfg(not(feature = "listen"))]
+        #[cfg(not(any(feature = "listen", feature = "group")))]
         if left_us == 0 {
             return Some((None, None));
         }
@@ -13030,6 +13088,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         .any(|group| group.awaits(only))
                 })
             {
+                // With no time to wait there the receive reads one datagram, and a step of no wait
+                // reads what the group holds up to its bound.
+                if most_us == 0 {
+                    return Some((None, None));
+                }
                 *awaits = Some(most_us);
             }
         }
@@ -15821,12 +15884,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// [`Self::dispatch_records`] for one Declare of the face `records` reads, lent where its
-    /// frame lies: handed to the Declare's own entry under the hold `held`
+    /// frame lies: handed to the Declare's own entry into `core`, the state of the session held
     /// (`ControlParts::dispatch_declare_record`), which lends its peer token into `token`.
     #[inline(always)]
     fn dispatch_declare<X: RecordActions>(
         &self,
-        held: &mut LiveCore<'_, L, C, Abi>,
+        core: &mut EngineState<L, C, Abi>,
         records: &RecordsLent<'_, X, Abi>,
         declare: LentDeclare<'_, '_, '_>,
         #[cfg(feature = "liveliness")] token: Option<&mut super::registry::TokenRoom>,
@@ -15834,8 +15897,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(test)]
         self.takes.record_entries[RecordKind::Declare as usize].fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "tracing-spans")]
-        let _demux = super::routing_spans::demux(&held.0.engine.transport.wire_zid);
-        records.dispatch_record_by(&mut held.0.hand(), |hand, face| {
+        let _demux = super::routing_spans::demux(&core.engine.transport.wire_zid);
+        records.dispatch_record_by(&mut core.hand(), |hand, face| {
             hand.control().dispatch_declare_record(
                 face,
                 declare,

@@ -58,6 +58,24 @@
 //! ([`crate::E2eMemory`]), which the field documents read: a piece that
 //! completed its message is read as that message, under the key it was
 //! announced by, whatever the selector picked of the rest.
+//!
+//! # A question names its key
+//!
+//! A path is asked of every message the selector picks ([`Asked::Paths`]), or of
+//! the messages of one key expression ([`Question`]). The key is the one the
+//! payload is READ under, so a message that came in pieces is asked about by its
+//! own key, which stands on the piece that completed it. A message no question
+//! is of is not decoded and has no record. The two records written whatever was
+//! asked are those whose key cannot say they were not asked about: one whose
+//! key id nothing resolves, and a piece of a transfer that did not complete its
+//! message.
+//!
+//! # A value under a limit
+//!
+//! [`ValuesAsk::limit`] is handed to the decoder
+//! ([`crate::value_limit`]), and every value of such a document says how long it
+//! is whole and whether it was cut. A document asked for without one is written
+//! as it was before there was a limit.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -87,6 +105,8 @@ pub enum ValuesRefusal {
     TooManyPaths(usize),
     /// A path is empty or carries a character no decoded path has.
     BadPath(String),
+    /// A question's key is no key expression this build can match.
+    BadKeyexpr(String),
 }
 
 impl core::fmt::Display for ValuesRefusal {
@@ -102,8 +122,113 @@ impl core::fmt::Display for ValuesRefusal {
                 "`{path}` is not a payload field path (one per line, as a decoded field's \
                  `path` writes it)"
             ),
+            Self::BadKeyexpr(keyexpr) => {
+                write!(f, "`{keyexpr}` is not a key expression this build matches")
+            }
         }
     }
+}
+
+/// One question of a value: the path, and the key it is asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Question<'a> {
+    /// The path, as a decoded field's `path` writes it.
+    pub path: &'a str,
+    /// The key expression whose messages it is asked of, or `None` for every
+    /// message the selector picks.
+    pub keyexpr: Option<&'a str>,
+}
+
+/// The values a call asks for.
+#[derive(Debug, Clone, Copy)]
+pub enum Asked<'a> {
+    /// A path list's text, one path per line, each asked of every message.
+    Paths(&'a str),
+    /// Questions, each with the key it is asked about.
+    Questions(&'a [Question<'a>]),
+}
+
+impl<'a> From<&'a str> for Asked<'a> {
+    fn from(paths: &'a str) -> Self {
+        Self::Paths(paths)
+    }
+}
+
+/// What a call asks for, read: each path once, with the keys it is asked of.
+struct Questions<'a> {
+    /// Each path once, in the order first asked, which is what the document
+    /// lists.
+    paths: Vec<String>,
+    /// The questions, a path without a key among them asked of every message.
+    asked: Vec<(usize, Option<&'a str>)>,
+}
+
+impl<'a> Questions<'a> {
+    fn read(asked: Asked<'a>) -> Result<Self, ValuesRefusal> {
+        let questions = match asked {
+            Asked::Paths(text) => {
+                let paths = read_paths(text)?;
+                let asked = (0..paths.len()).map(|at| (at, None)).collect();
+                return Ok(Self { paths, asked });
+            }
+            Asked::Questions(questions) => questions,
+        };
+        if questions.is_empty() {
+            return Err(ValuesRefusal::NoPaths);
+        }
+        if questions.len() > MAX_PATHS {
+            return Err(ValuesRefusal::TooManyPaths(questions.len()));
+        }
+        let mut read = Self {
+            paths: Vec::new(),
+            asked: Vec::with_capacity(questions.len()),
+        };
+        for question in questions {
+            if question.path.is_empty() || !is_a_path(question.path) {
+                return Err(ValuesRefusal::BadPath(String::from(question.path)));
+            }
+            if let Some(keyexpr) = question.keyexpr {
+                crate::payload::formats::require_keyexpr(keyexpr)
+                    .map_err(|_| ValuesRefusal::BadKeyexpr(String::from(keyexpr)))?;
+            }
+            let at = match read.paths.iter().position(|p| p == question.path) {
+                Some(at) => at,
+                None => {
+                    read.paths.push(String::from(question.path));
+                    read.paths.len() - 1
+                }
+            };
+            read.asked.push((at, question.keyexpr));
+        }
+        Ok(read)
+    }
+
+    /// Whether the field at `path` of a message under `keyexpr` was asked for.
+    fn ask(&self, keyexpr: &str, path: &str) -> bool {
+        self.of(keyexpr).any(|asked| asked == path)
+    }
+
+    /// Whether anything was asked of a message under `keyexpr`.
+    fn any(&self, keyexpr: &str) -> bool {
+        self.of(keyexpr).next().is_some()
+    }
+
+    fn of<'q>(&'q self, keyexpr: &'q str) -> impl Iterator<Item = &'q str> {
+        self.asked
+            .iter()
+            .filter(move |(_, asked)| {
+                asked.is_none_or(|pattern| {
+                    wz_session_core::keyexpr_match::keyexpr_matches(pattern, keyexpr)
+                })
+            })
+            .map(|(at, _)| self.paths[*at].as_str())
+    }
+}
+
+/// Whether `path` can be one a decoder writes: no control character, and no
+/// whitespace at either end.
+fn is_a_path(path: &str) -> bool {
+    !path.chars().any(|c| c.is_control()) && path.trim() == path
 }
 
 /// Read a path list: one path per line, as a decoded field's `path` is written
@@ -115,7 +240,7 @@ pub fn read_paths(text: &str) -> Result<Vec<String>, ValuesRefusal> {
         if line.is_empty() {
             continue;
         }
-        if line.chars().any(|c| c.is_control()) || line.trim() != line {
+        if !is_a_path(line) {
             return Err(ValuesRefusal::BadPath(String::from(line)));
         }
         if !paths.iter().any(|p| p == line) {
@@ -399,6 +524,7 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
 struct Picked {
     path: String,
     typed: Option<crate::payload::formats::TypedValue>,
+    size: Option<crate::value_limit::ValueSize>,
 }
 
 /// What reading a record's payload came to, in the words of the field
@@ -510,41 +636,49 @@ fn moved<'a>(map: &'a FormatMap<'_>, judged: &'a E2eTable, held: &Held) -> Optio
 /// Read one piece of a transfer: the message it completed, under the key that
 /// message was announced by, and otherwise the piece itself, which has no
 /// value. Nothing on the wire declares an encoding for that message.
-fn read_moved(map: &FormatMap<'_>, paths: &[String], moved: &Moved<'_>) -> Option<Outcome> {
+fn read_moved(
+    map: &FormatMap<'_>,
+    questions: &Questions<'_>,
+    moved: &Moved<'_>,
+) -> Option<Outcome> {
     let Some(whole) = &moved.message.whole else {
         return Some(Outcome::SegmentPiece);
     };
     match &whole.key {
-        Ok(key) => outcome_of(map, paths, key, &whole.bytes, Encoding::Absent),
+        Ok(key) => outcome_of(map, questions, key, &whole.bytes, Encoding::Absent),
         Err(_) => Some(Outcome::KeyexprUnresolved),
     }
 }
 
-/// Read one held payload by `map`, keeping the fields at `paths`; `None` when
-/// no rule covers its key, which is a record nobody asked about.
+/// Read one held payload by `map`, keeping the fields `questions` ask for;
+/// `None` when no rule covers its key or no question is of it, which is a
+/// record nobody asked about.
 fn read(
     map: &FormatMap<'_>,
-    paths: &[String],
+    questions: &Questions<'_>,
     held: &Held,
     moved: Option<&Moved<'_>>,
 ) -> Option<Outcome> {
     if let Some(moved) = moved {
-        return read_moved(map, paths, moved);
+        return read_moved(map, questions, moved);
     }
     // A final is held for joining and is no record.
     if held.closes.is_some() {
         return None;
     }
     if let Some(piece) = &held.piece {
-        return read_piece(map, paths, held, piece);
+        return read_piece(map, questions, held, piece);
     }
     let Some(keyexpr) = &held.keyexpr else {
         // An id no binding resolves cannot be matched against a rule, and a
         // plot asked about some key is told a record of an unknown one came.
         return Some(Outcome::KeyexprUnresolved);
     };
+    if !questions.any(keyexpr) {
+        return None;
+    }
     match held.slot {
-        Slot::Here => outcome_of(map, paths, keyexpr, &held.bytes, held.declared.get()),
+        Slot::Here => outcome_of(map, questions, keyexpr, &held.bytes, held.declared.get()),
         // A payload that rides shared memory is a descriptor here, and no rule's
         // decoder reads it; the field document says the same.
         Slot::Elsewhere => map.matching_rule(keyexpr).map(|_| Outcome::NotOnTheWire),
@@ -562,7 +696,7 @@ fn read(
 /// reader learns that the message came in pieces and how far it got.
 fn read_piece(
     map: &FormatMap<'_>,
-    paths: &[String],
+    questions: &Questions<'_>,
     held: &Held,
     piece: &HeldPiece,
 ) -> Option<Outcome> {
@@ -573,24 +707,31 @@ fn read_piece(
         });
     };
     map.matching_rule(keyexpr)?;
+    if !questions.any(keyexpr) {
+        return None;
+    }
     match &piece.verdict.joined {
         // The message is read as a whole message is, under the encoding the
         // completing piece's sample declared, as the field document's
         // `segment.joined` reads it.
-        Some(joined) => outcome_of(map, paths, keyexpr, joined, held.declared.get()),
+        Some(joined) => outcome_of(map, questions, keyexpr, joined, held.declared.get()),
         None => Some(Outcome::SegmentPiece),
     }
 }
 
-/// Read one message's bytes under `keyexpr` by `map`, keeping the fields at
-/// `paths`; `None` when no rule covers the key.
+/// Read one message's bytes under `keyexpr` by `map`, keeping the fields
+/// `questions` ask of that key; `None` when no rule covers the key or nothing
+/// is asked of it, and then the bytes are not read.
 fn outcome_of(
     map: &FormatMap<'_>,
-    paths: &[String],
+    questions: &Questions<'_>,
     keyexpr: &str,
     bytes: &[u8],
     declared: Encoding<'_>,
 ) -> Option<Outcome> {
+    if !questions.any(keyexpr) {
+        return None;
+    }
     // A run of the declarations for this one payload: what the field
     // document's ledger would record of it is that document's to report.
     let run = Declarations::new(map);
@@ -621,10 +762,11 @@ fn outcome_of(
             encoding_schema,
             values: fields
                 .into_iter()
-                .filter(|f| paths.contains(&f.path))
+                .filter(|f| questions.ask(keyexpr, &f.path))
                 .map(|f| Picked {
                     path: f.path,
                     typed: f.typed,
+                    size: f.size,
                 })
                 .collect(),
         },
@@ -766,8 +908,11 @@ pub struct ValuesAsk<'a> {
     pub selector: &'a str,
     /// The selector, parsed.
     pub filter: &'a crate::filter::Filter,
-    /// The path list's text, one path per line.
-    pub paths: &'a str,
+    /// What is asked for: a path list, or questions that name their keys.
+    pub asked: Asked<'a>,
+    /// How much of one string or byte string is written, each value then with
+    /// its size ([`crate::value_limit`]).
+    pub limit: crate::value_limit::ValueLimit,
     /// The cursor: the records of rows numbered above it are written.
     pub after_seq: u64,
     /// The highest number the handle has issued, the cursor to give next.
@@ -801,10 +946,11 @@ pub fn field_values_since(
     judge: &mut crate::E2eMemory,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<String, ValuesError> {
-    let paths = read_paths(ask.paths).map_err(ValuesError::Paths)?;
+    let questions = Questions::read(ask.asked).map_err(ValuesError::Paths)?;
     let mut map = FormatMap::new();
     map.declare_all(ask.declarations)
         .map_err(ValuesError::Declarations)?;
+    map.limit_values(ask.limit);
     // The key ids and segment declarations are read by the WALK (a key decides
     // what a selector picks and which stream a piece joins), so another text of
     // them is another walk; every other declaration is read when a record is
@@ -860,14 +1006,14 @@ pub fn field_values_since(
         ids.row_seq(h.list, h.produced)
             .is_none_or(|seq| seq > after)
     });
-    Ok(render(&map, &paths, ids, &ask, &fold.held, &judged))
+    Ok(render(&map, &questions, ids, &ask, &fold.held, &judged))
 }
 
 /// The document: the held payloads in the window, read by `map`, in row order
 /// and in batch order within a row.
 fn render(
     map: &FormatMap<'_>,
-    paths: &[String],
+    questions: &Questions<'_>,
     ids: &dyn RowCoordinates,
     ask: &ValuesAsk<'_>,
     held: &[Held],
@@ -880,7 +1026,7 @@ fn render(
         ",\"window\":{{\"after_seq\":{},\"through_seq\":{}}},\"paths\":[",
         ask.after_seq, ask.through_seq
     );
-    for (i, path) in paths.iter().enumerate() {
+    for (i, path) in questions.paths.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -898,14 +1044,15 @@ fn render(
     let mut written = 0usize;
     for (seq, held) in rows {
         let moved = moved(map, judged, held);
-        let Some(outcome) = read(map, paths, held, moved.as_ref()) else {
+        let Some(outcome) = read(map, questions, held, moved.as_ref()) else {
             continue;
         };
         if written > 0 {
             out.push(',');
         }
         written += 1;
-        push_record(seq, held, moved.as_ref(), &outcome, &mut out);
+        let sized = ask.limit.is_set();
+        push_record(seq, held, moved.as_ref(), &outcome, sized, &mut out);
     }
     out.push_str("]}");
     out
@@ -916,6 +1063,7 @@ fn push_record(
     held: &Held,
     moved: Option<&Moved<'_>>,
     outcome: &Outcome,
+    sized: bool,
     out: &mut String,
 ) {
     let _ = write!(
@@ -981,7 +1129,7 @@ fn push_record(
                 if i > 0 {
                     out.push(',');
                 }
-                push_value(v, out);
+                push_value(v, sized, out);
             }
             out.push(']');
             push_choice(*chosen_by, encoding_schema.as_deref(), out);
@@ -1138,7 +1286,9 @@ fn push_piece_integer(value: u64, out: &mut String) {
     wz_session_core::json::u64_into(value, out);
 }
 
-fn push_value(v: &Picked, out: &mut String) {
+/// One value. `sized` writes its size beside it, which a document asked for
+/// under a limit does of every value and no other document does.
+fn push_value(v: &Picked, sized: bool, out: &mut String) {
     out.push_str("{\"path\":");
     escape_into(&v.path, out);
     let typed = v.typed.as_ref();
@@ -1155,6 +1305,15 @@ fn push_value(v: &Picked, out: &mut String) {
             let _ = write!(out, "{n}");
         }
         None => out.push_str("null"),
+    }
+    if sized {
+        out.push_str(",\"whole_bytes\":");
+        match v.size {
+            Some(size) => wz_session_core::json::u64_into(size.whole_bytes, out),
+            None => out.push_str("null"),
+        }
+        let cut = v.size.is_some_and(|size| size.cut);
+        let _ = write!(out, ",\"cut\":{cut}");
     }
     out.push('}');
 }

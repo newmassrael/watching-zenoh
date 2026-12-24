@@ -3242,7 +3242,7 @@ fn a_reply_its_final_and_a_declaration_each_take_the_session_once() {
 /// A peer's token alone is handed to its entry with room to be lent in, declared or undeclared, and
 /// reaches the liveliness subscriber; a subscriber's declaration and a key's are handed with none.
 /// The CONTROL is the count of the Declares handed. Turned red by a Declare of another kind given
-/// the room, or a token's record given none (`DirectSink::declare`), which tells no subscriber.
+/// the room, or a token's record given none (`DirectSink::on_record`), which tells no subscriber.
 #[cfg(all(feature = "liveliness", feature = "push"))]
 #[test]
 fn a_token_alone_is_handed_with_room_to_be_lent_in() {

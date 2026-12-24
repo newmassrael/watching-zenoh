@@ -3903,7 +3903,7 @@ pub(crate) struct Takes {
     /// Interest's, the kinds whose planes the session core reads.
     pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
     /// The Declares handed to their entry with room to lend a peer's token in
-    /// (`DirectSink::declare`).
+    /// (`DirectSink::declare_token`).
     #[cfg(feature = "liveliness")]
     pub(crate) token_rooms: core::sync::atomic::AtomicUsize,
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
@@ -6830,6 +6830,21 @@ impl wz_session_core::session_tables::KeyIdRule for OwnIds<'_> {
             true
         }
     }
+}
+
+/// Run `decide`, a declaration's decision, in a frame of its own, which has returned before any
+/// face is told what it decided: the telling, the deepest of a declaration's calls, then stands on
+/// the few words the decision answers and not on what it was worked out in. Where each change is
+/// told as it is decided the telling stands inside the decision, and a frame of its own would lie
+/// under it.
+#[cfg_attr(not(wz_told_at_once), inline(never))]
+#[cfg_attr(wz_told_at_once, inline(always))]
+fn decided_apart<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks, U>(
+    decide: impl FnOnce(&mut EngineState<L, C, Abi>, &mut Legs<'_, C, L, Abi>) -> U,
+    core: &mut EngineState<L, C, Abi>,
+    legs: &mut Legs<'_, C, L, Abi>,
+) -> U {
+    decide(core, legs)
 }
 
 /// Run `step` on the session's tables with the ids a key step of the session's own may take
@@ -16600,6 +16615,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// How far into the session's block its arena starts, past the state and the engine.
     #[cfg(all(
         test,
+        feature = "std",
         feature = "listen",
         wz_links_lent,
         any(target_os = "linux", target_os = "android")
@@ -17280,7 +17296,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether the write filter `id` holds back, as its word was last published, and what the
     /// verdicts were last published at stands: what a test of a let-go reads. Under the lock,
     /// uncounted as a take.
-    #[cfg(all(feature = "push", test))]
+    #[cfg(all(feature = "push", test, feature = "std"))]
     pub(crate) fn verdict_published(&self, id: FilterId) -> (Option<bool>, bool) {
         let held = self.lock();
         let core = &held.0;
@@ -19965,7 +19981,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let declared = if closing {
             None
         } else {
-            self.planned_whole(take)
+            self.planned_whole(|core, legs| decided_apart(take, core, legs))
         };
         // The row it was made in and its id, and the word the port names it by.
         let ((entity, made_key, word), refused_at_write) = match declared {

@@ -4257,6 +4257,9 @@ ZEXT_LIMIT_TOKEN_RE = re.compile(r"\bZEXT_LIMIT_[A-Z0-9_]*[A-Z0-9]\b")
 #: wz's test hooks, the doors of `crates/wz-capi-core/include/zext_testing.h` (rule H4 of
 #: docs/design/zext-conventions.md): every capability of a test door implies it, and no package has it.
 TEST_DOORS = "testing-doors"
+#: The feature a crate hands its test world or its test hooks to the tests above it by, in every
+#: crate that has one: no program turns it on (`crate_layer_gate.py` TEST-ONLY, `wz_package.py`).
+TEST_SUPPORT_FEATURE = "test-support"
 #: The profiles of the package's libraries and of their like-for-like twins
 #: (`pico_windows_package.py` `RELEASE_PROFILES`, `LIKE_PROFILE`, `THREAD_ARMS`).
 RELEASE_PICO_PROFILES = ("host-peer-ext-admin", "host-peer-ext-admin-st", "host-peer-admin",

@@ -207,6 +207,7 @@ const ROW_FACTS_KEYS: &[&str] = &[
     "crc_error",
     "crc_stated",
     "crossed_at_packet",
+    "cut",
     "datagram_flows",
     "declaration_checked",
     "declared",

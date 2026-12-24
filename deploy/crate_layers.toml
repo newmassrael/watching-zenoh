@@ -5,6 +5,9 @@
 schema = "wz-crate-layers/1"
 manifest = "Cargo.toml"
 root = ".."
+# What is built to ship: the declaration every package and profile is resolved from, and the forms
+# the images are measured in. None names a feature tests alone turn on.
+shipped = ["wz-config.toml", "image_forms.toml"]
 runtimes = [
   "tokio",
   "tokio-util",
@@ -200,6 +203,7 @@ chooses = true
 [[layer]]
 name = "test"
 about = "Test programs and their support: a test is a program, and chooses for itself."
+tests = true
 members = [
   "wz-codecs-test-support",
   "wz-session-core-test-support",

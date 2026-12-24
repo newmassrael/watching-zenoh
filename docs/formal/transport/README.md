@@ -11,7 +11,7 @@ docs/formal/transport/models.json` (SCE ADR 0146) at the SCE revision watching-z
 
 | File | What it is |
 |---|---|
-| `TransportChart.tla`, `TransportChartFlat.tla` | The chart's model over Appendix D and its flat module as the zenoh presets build it (`lease-expiry-close` off): `sce-codegen model --features face-departures session-multicast session-unicast-accept transport-keepalive rx-control rx-push rx-response --module TransportChart --queue-slots 1 --delayed-slots 2`, and the same with `--flat`. |
+| `TransportChart.tla`, `TransportChartFlat.tla` | The chart's model over Appendix D and its flat module as the zenoh presets build it (`lease-expiry-close` off): `sce-codegen model --features ... --module TransportChart --queue-slots 1 --delayed-slots 2`, and the same with `--flat`. The features are the ones `scripts/formal/regen-transport-models.sh` names and what each requires in `sources/features/wz-session-core.scxml`. |
 | `TransportChartLeaseClose.tla`, `TransportChartLeaseCloseFlat.tla` | The same as the zenoh-pico presets build it: the same features and `lease-expiry-close`, `--module TransportChartLeaseClose`, and the same with `--flat`. |
 | `TransportChartAssumptions.tla`, `TransportChartLeaseCloseAssumptions.tla` | The constants each flat module is run with and what is assumed of them, which the flat module extends: the same command with `--assumptions`. |
 | `TransportChart.cfg` | Holds: `ChildrenExitFirst`, `ParentsEnterFirst`, `NoOverflow` and `Refines`, every outside event arriving whenever the row is settled. |

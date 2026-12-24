@@ -96,7 +96,9 @@ pub fn pinbox<T>(fut: impl Future<Output = T> + Send + 'static) -> PinBoxFuture<
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{pin::pin, sync::Arc, task::Poll};
+
+    use wz_host_test_support::turns::polled;
 
     use super::{get_mut_unchecked, pinbox};
 
@@ -115,8 +117,9 @@ mod tests {
         let _ = get_mut_unchecked(&mut held);
     }
 
-    #[tokio::test]
-    async fn a_boxed_future_is_the_future_it_boxes() {
-        assert_eq!(pinbox(async { 5_u8 }).await, 5);
+    #[test]
+    fn a_boxed_future_is_the_future_it_boxes() {
+        let boxed = pin!(pinbox(async { 5_u8 }));
+        assert_eq!(polled(boxed, &Arc::default()), Poll::Ready(5));
     }
 }

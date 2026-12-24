@@ -174,7 +174,7 @@ impl Written {
         }
     }
 
-    fn keep(&mut self, parts: ReplyParts<'_>) {
+    fn keep(&mut self, parts: &ReplyParts<'_>) {
         let (body, err) = match parts.kind {
             PartsKind::Reply {
                 body: PartsBody::Put(payload),
@@ -260,7 +260,7 @@ fn ask<O: InBand>(opener: &'static O, key: &str) -> (Vec<(String, String)>, usiz
             &mut registry,
             &messages,
             peers.subscribers.shared().mapping_spaces(),
-            &mut ReplyPass::new(bounds, |parts: ReplyParts<'_>| written.keep(parts)),
+            &mut ReplyPass::new(bounds, |parts: &ReplyParts<'_>| written.keep(parts)),
             &mut peers.finals.of_link(PEER_LINK, 0),
         );
     });
