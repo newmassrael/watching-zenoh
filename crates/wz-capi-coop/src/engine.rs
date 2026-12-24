@@ -98,8 +98,8 @@ use wz_session_core::round::RowReleases;
 ))]
 use wz_session_core::row_callback::ListenerKind;
 use wz_session_core::row_callback::{EntityCallback, Finish, Listener, RowCallback};
-// Asked by every put whether another thread may change what it is sent with (`Session::rides_anew`),
-// and by the forms whose legs wait on another thread's calls.
+// Asked by every put whether another thread may change what it is sent with
+// (`Session::rides_anew`), and by the forms whose legs wait on another thread's calls.
 #[cfg(feature = "push")]
 use wz_session_core::row_callback::ThreadForm;
 use wz_session_core::session_state::SessionParts;

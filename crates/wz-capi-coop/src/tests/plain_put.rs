@@ -727,9 +727,9 @@ fn levels_under(
 
 /// A publisher's way withdrawn for a change of its levels is stated again from the levels its row
 /// keeps (`HeldWriteFilter::state_plain`): the bare put after it goes, plans the way again, and
-/// the one after that is sent from the plan, where one is kept, with nothing taken. A row that names its key whole
-/// keeps none. CONTROL: between the two, no bare put is plain. Turned red by a way not
-/// stated, or one a put reads before the hold that stated it published it.
+/// the one after that is sent from the plan, where one is kept, with nothing taken. A row that
+/// names its key whole keeps none. CONTROL: between the two, no bare put is plain. Turned red by a
+/// way not stated, or one stated by a hold that publishes it to no put.
 #[test]
 fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
     use wz_capi_port::FilteredWrite;
@@ -780,8 +780,8 @@ fn a_way_withdrawn_is_stated_again_and_planned_by_the_next_bare_put() {
 
 /// A bare put judged by the levels its entity wrote with, which another thread changes before the
 /// put has taken the session, is not sent by the old judgement beside the new way: it is answered
-/// not plain, and its door makes it again. CONTROL: the same put whose levels stand is sent. Turned red by a
-/// decision that does not judge the put again (`Session::rides_anew`).
+/// not plain, and its door makes it again. CONTROL: the same put whose levels stand is sent.
+/// Turned red by a decision that does not judge the put again (`Session::rides_anew`).
 #[cfg(feature = "threads")]
 #[test]
 fn a_bare_put_whose_levels_change_before_its_take_is_not_plain() {

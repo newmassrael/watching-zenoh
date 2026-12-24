@@ -2538,12 +2538,12 @@ impl WriteFilter {
     ///
     /// Every step up to that restating is made under one hold of its session
     /// (`WriteFilter::change`): the record read and made, the plain form withdrawn, the word
-    /// stored, and a changed destination told to the filter's row, which its matching listeners and its status count by; a write reads its reach
-    /// in the word and the engine judges it by that reach
-    /// (`wz_session_core::filter_verdicts::FilterVerdicts::way`). Two changes on two threads are
-    /// so made one after the other, and the row ends at the destination the word ends at. A change
-    /// of its metadata stores the word under the record's lock alone, so the word is stored only
-    /// over the word the change read, and read again where it moved. The record is made at the
+    /// stored, and a changed destination told to the filter's row, which its matching listeners
+    /// and its status count by; a write reads its reach in the word and the engine judges it by
+    /// that reach (`wz_session_core::filter_verdicts::FilterVerdicts::way`). Two changes on two
+    /// threads are so made one after the other, and the row ends at the destination the word ends
+    /// at. A change of its metadata stores the word under the record's lock alone, so the word is
+    /// stored only over the word the change read, and read again where it moved. The record is made at the
     /// first change that needs one, which is refused where the session has no room for it.
     /// Refused with `Z_ERR_GENERIC` for a publisher of a closed session, as its row is.
     #[cfg(feature = "publisher-settings")]

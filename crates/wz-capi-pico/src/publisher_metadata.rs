@@ -873,8 +873,8 @@ mod sessions {
     }
 
     /// A publisher whose writes carried metadata sends its bare puts from a plan again once it
-    /// carries none: while it carries some no put is sent from one, and the first after it is let go
-    /// of plans the way. Turned red by a plan that stands past a change that gives it metadata, or
+    /// carries none: while it carries some no put is sent from one, and the first after it is let
+    /// go of plans the way. Turned red by a plan that stands past a change that gives it metadata, or
     /// none kept once that is taken away (`WriteFilter::follow_plain`).
     #[test]
     fn a_publisher_that_carries_no_metadata_any_more_is_planned_again() {
