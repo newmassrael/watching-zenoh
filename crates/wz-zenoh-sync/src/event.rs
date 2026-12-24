@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use event_listener::{Event as EventLib, Listener};
+use event_listener::{Event as EventLib, EventListener, Listener};
 
 // Error types
 const WAIT_ERR_STR: &str = "No notifier available";
@@ -154,6 +154,31 @@ impl EventInner {
     fn err(&self) {
         self.flag.store(ERR, Ordering::SeqCst);
     }
+
+    /// A listener for the next notification, or `None` where one came already.
+    fn listen_unless_set(&self) -> Result<Option<EventListener>, WaitError> {
+        self.listen_by(|| self.event.listen())
+    }
+
+    /// [`Self::listen_unless_set`] with the listener `listen` makes: the flag is read before it,
+    /// so a notification kept is taken with no listener made, and again after it, so one that
+    /// comes between the first reading and the listener, which no listener hears, is taken too.
+    fn listen_by(
+        &self,
+        listen: impl FnOnce() -> EventListener,
+    ) -> Result<Option<EventListener>, WaitError> {
+        match self.check() {
+            EventCheck::Ok => return Ok(None),
+            EventCheck::Unset => {}
+            EventCheck::Err => return Err(WaitError),
+        }
+        let listener = listen();
+        match self.check() {
+            EventCheck::Ok => Ok(None),
+            EventCheck::Unset => Ok(Some(listener)),
+            EventCheck::Err => Err(WaitError),
+        }
+    }
 }
 
 /// Creates a new lock-free event variable. Every time a [`Notifier`] calls ['Notifier::notify`], one [`Waiter`] will be waken-up.
@@ -227,120 +252,48 @@ impl Waiter {
     /// Waits for the condition to be notified
     #[inline]
     pub async fn wait_async(&self) -> Result<(), WaitError> {
-        // Wait until the flag is set.
-        loop {
-            // Check the flag.
-            match self.0.check() {
-                EventCheck::Ok => break,
-                EventCheck::Unset => {}
-                EventCheck::Err => return Err(WaitError),
-            }
-
-            // Start listening for events.
-            let listener = self.0.event.listen();
-
-            // Check the flag again after creating the listener.
-            match self.0.check() {
-                EventCheck::Ok => break,
-                EventCheck::Unset => {}
-                EventCheck::Err => return Err(WaitError),
-            }
-
-            // Wait for a notification and continue the loop.
+        while let Some(listener) = self.0.listen_unless_set()? {
             listener.await;
         }
-
         Ok(())
     }
 
     /// Waits for the condition to be notified
     #[inline]
     pub fn wait(&self) -> Result<(), WaitError> {
-        // Wait until the flag is set.
-        loop {
-            // Check the flag.
-            match self.0.check() {
-                EventCheck::Ok => break,
-                EventCheck::Unset => {}
-                EventCheck::Err => return Err(WaitError),
-            }
-
-            // Start listening for events.
-            let listener = self.0.event.listen();
-
-            // Check the flag again after creating the listener.
-            match self.0.check() {
-                EventCheck::Ok => break,
-                EventCheck::Unset => {}
-                EventCheck::Err => return Err(WaitError),
-            }
-
-            // Wait for a notification and continue the loop.
+        while let Some(listener) = self.0.listen_unless_set()? {
             listener.wait();
         }
-
         Ok(())
     }
 
     /// Waits for the condition to be notified or returns an error when the deadline is reached
     #[inline]
     pub fn wait_deadline(&self, deadline: Instant) -> Result<(), WaitDeadlineError> {
-        // Wait until the flag is set.
-        loop {
-            // Check the flag.
-            match self.0.check() {
-                EventCheck::Ok => break,
-                EventCheck::Unset => {}
-                EventCheck::Err => return Err(WaitDeadlineError::WaitError),
-            }
-
-            // Start listening for events.
-            let listener = self.0.event.listen();
-
-            // Check the flag again after creating the listener.
-            match self.0.check() {
-                EventCheck::Ok => break,
-                EventCheck::Unset => {}
-                EventCheck::Err => return Err(WaitDeadlineError::WaitError),
-            }
-
-            // Wait for a notification and continue the loop.
+        while let Some(listener) = self
+            .0
+            .listen_unless_set()
+            .map_err(|WaitError| WaitDeadlineError::WaitError)?
+        {
             if listener.wait_deadline(deadline).is_none() {
                 return Err(WaitDeadlineError::Deadline);
             }
         }
-
         Ok(())
     }
 
     /// Waits for the condition to be notified or returns an error when the timeout is expired
     #[inline]
     pub fn wait_timeout(&self, timeout: Duration) -> Result<(), WaitTimeoutError> {
-        // Wait until the flag is set.
-        loop {
-            // Check the flag.
-            match self.0.check() {
-                EventCheck::Ok => break,
-                EventCheck::Unset => {}
-                EventCheck::Err => return Err(WaitTimeoutError::WaitError),
-            }
-
-            // Start listening for events.
-            let listener = self.0.event.listen();
-
-            // Check the flag again after creating the listener.
-            match self.0.check() {
-                EventCheck::Ok => break,
-                EventCheck::Unset => {}
-                EventCheck::Err => return Err(WaitTimeoutError::WaitError),
-            }
-
-            // Wait for a notification and continue the loop.
+        while let Some(listener) = self
+            .0
+            .listen_unless_set()
+            .map_err(|WaitError| WaitTimeoutError::WaitError)?
+        {
             if listener.wait_timeout(timeout).is_none() {
                 return Err(WaitTimeoutError::Timeout);
             }
         }
-
         Ok(())
     }
 }
@@ -364,275 +317,181 @@ impl Drop for Waiter {
     }
 }
 
+// Every test runs on one thread: a wait that would block is given no time or is polled, and what
+// another thread would do meanwhile is done where it would fall.
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn event_timeout() {
-        use std::{
-            sync::{Arc, Barrier},
-            time::Duration,
-        };
+    use std::{
+        future::Future,
+        pin::{pin, Pin},
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        },
+        task::{Context, Poll, Wake},
+        time::{Duration, Instant},
+    };
 
-        use crate::WaitTimeoutError;
+    use event_listener::Listener;
 
-        let barrier = Arc::new(Barrier::new(2));
-        let (notifier, waiter) = super::new();
-        let tslot = Duration::from_secs(1);
+    use super::{new, WaitDeadlineError, WaitError, WaitTimeoutError};
 
-        let bs = barrier.clone();
-        let s = std::thread::spawn(move || {
-            // 1 - Wait one notification
-            match waiter.wait_timeout(tslot) {
-                Ok(()) => {}
-                Err(WaitTimeoutError::Timeout) => panic!("Timeout {tslot:#?}"),
-                Err(WaitTimeoutError::WaitError) => panic!("Event closed"),
-            }
-
-            bs.wait();
-
-            // 2 - Being notified twice but waiting only once
-            bs.wait();
-
-            match waiter.wait_timeout(tslot) {
-                Ok(()) => {}
-                Err(WaitTimeoutError::Timeout) => panic!("Timeout {tslot:#?}"),
-                Err(WaitTimeoutError::WaitError) => panic!("Event closed"),
-            }
-
-            match waiter.wait_timeout(tslot) {
-                Ok(()) => panic!("Event Ok but it should be Timeout"),
-                Err(WaitTimeoutError::Timeout) => {}
-                Err(WaitTimeoutError::WaitError) => panic!("Event closed"),
-            }
-
-            bs.wait();
-
-            // 3 - Notifier has been dropped
-            bs.wait();
-
-            waiter.wait().unwrap_err();
-
-            bs.wait();
-        });
-
-        let bp = barrier.clone();
-        let p = std::thread::spawn(move || {
-            // 1 - Notify once
-            notifier.notify().unwrap();
-
-            bp.wait();
-
-            // 2 - Notify twice
-            notifier.notify().unwrap();
-            notifier.notify().unwrap();
-
-            bp.wait();
-            bp.wait();
-
-            // 3 - Drop notifier yielding an error in the waiter
-            drop(notifier);
-
-            bp.wait();
-            bp.wait();
-        });
-
-        s.join().unwrap();
-        p.join().unwrap();
+    /// A deadline reached already when a wait is given it, so no wait waits for it.
+    fn passed() -> Instant {
+        Instant::now()
     }
 
-    #[test]
-    fn event_deadline() {
-        use std::{
-            sync::{Arc, Barrier},
-            time::{Duration, Instant},
-        };
+    /// How many times a waiting task was woken.
+    #[derive(Default)]
+    struct Woken(AtomicUsize);
 
-        use crate::WaitDeadlineError;
-
-        let barrier = Arc::new(Barrier::new(2));
-        let (notifier, waiter) = super::new();
-        let tslot = Duration::from_secs(1);
-
-        let bs = barrier.clone();
-        let s = std::thread::spawn(move || {
-            // 1 - Wait one notification
-            match waiter.wait_deadline(Instant::now() + tslot) {
-                Ok(()) => {}
-                Err(WaitDeadlineError::Deadline) => panic!("Timeout {tslot:#?}"),
-                Err(WaitDeadlineError::WaitError) => panic!("Event closed"),
-            }
-
-            bs.wait();
-
-            // 2 - Being notified twice but waiting only once
-            bs.wait();
-
-            match waiter.wait_deadline(Instant::now() + tslot) {
-                Ok(()) => {}
-                Err(WaitDeadlineError::Deadline) => panic!("Timeout {tslot:#?}"),
-                Err(WaitDeadlineError::WaitError) => panic!("Event closed"),
-            }
-
-            match waiter.wait_deadline(Instant::now() + tslot) {
-                Ok(()) => panic!("Event Ok but it should be Timeout"),
-                Err(WaitDeadlineError::Deadline) => {}
-                Err(WaitDeadlineError::WaitError) => panic!("Event closed"),
-            }
-
-            bs.wait();
-
-            // 3 - Notifier has been dropped
-            bs.wait();
-
-            waiter.wait().unwrap_err();
-
-            bs.wait();
-        });
-
-        let bp = barrier.clone();
-        let p = std::thread::spawn(move || {
-            // 1 - Notify once
-            notifier.notify().unwrap();
-
-            bp.wait();
-
-            // 2 - Notify twice
-            notifier.notify().unwrap();
-            notifier.notify().unwrap();
-
-            bp.wait();
-            bp.wait();
-
-            // 3 - Drop notifier yielding an error in the waiter
-            drop(notifier);
-
-            bp.wait();
-            bp.wait();
-        });
-
-        s.join().unwrap();
-        p.join().unwrap();
-    }
-
-    #[test]
-    fn event_loop() {
-        use std::{
-            sync::{
-                atomic::{AtomicUsize, Ordering},
-                Arc, Barrier,
-            },
-            time::{Duration, Instant},
-        };
-
-        const N: usize = 1_000;
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-        let (notifier, waiter) = super::new();
-        let barrier = Arc::new(Barrier::new(2));
-
-        let bs = barrier.clone();
-        let s = std::thread::spawn(move || {
-            for _ in 0..N {
-                waiter.wait().unwrap();
-                COUNTER.fetch_add(1, Ordering::Relaxed);
-                bs.wait();
-            }
-        });
-        let p = std::thread::spawn(move || {
-            for _ in 0..N {
-                notifier.notify().unwrap();
-                barrier.wait();
-            }
-        });
-
-        let start = Instant::now();
-        let tout = Duration::from_secs(60);
-        loop {
-            let n = COUNTER.load(Ordering::Relaxed);
-            if n == N {
-                break;
-            }
-            if start.elapsed() > tout {
-                panic!("Timeout {tout:#?}. Counter: {n}/{N}");
-            }
-
-            std::thread::sleep(Duration::from_millis(100));
+    impl Woken {
+        fn times(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
         }
-
-        s.join().unwrap();
-        p.join().unwrap();
     }
 
+    impl Wake for Woken {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn polled<T>(wait: Pin<&mut impl Future<Output = T>>, woken: &Arc<Woken>) -> Poll<T> {
+        wait.poll(&mut Context::from_waker(&Arc::clone(woken).into()))
+    }
+
+    /// A notification that finds no waiter is kept for the next wait, and two are kept as one.
+    /// Turned red by a notification lost where nobody waits, or counted.
     #[test]
-    fn event_multiple() {
-        use std::{
-            sync::atomic::{AtomicUsize, Ordering},
-            time::{Duration, Instant},
-        };
+    fn a_notification_is_kept_for_the_next_wait_and_two_as_one() {
+        let (notifier, waiter) = new();
+        let passed = passed();
+        notifier.notify().unwrap();
+        waiter.wait().unwrap();
+        for _ in 0..2 {
+            notifier.notify().unwrap();
+            notifier.notify().unwrap();
+            waiter.wait_timeout(Duration::ZERO).unwrap();
+            assert!(matches!(
+                waiter.wait_timeout(Duration::ZERO),
+                Err(WaitTimeoutError::Timeout)
+            ));
+            notifier.notify().unwrap();
+            notifier.notify().unwrap();
+            waiter.wait_deadline(passed).unwrap();
+            assert!(matches!(
+                waiter.wait_deadline(passed),
+                Err(WaitDeadlineError::Deadline)
+            ));
+        }
+    }
 
-        const N: usize = 1_000;
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    /// Every wait ends with an error once the last notifier is gone, a notification kept or not,
+    /// and not before; a notifier whose last waiter is gone is told so. Turned red by the drop of
+    /// one notifier of two that closes the event, or by a wait that does not read the close.
+    #[test]
+    fn a_wait_ends_once_the_last_notifier_is_gone() {
+        let (notifier, waiter) = new();
+        drop(notifier.clone());
+        assert!(matches!(
+            waiter.wait_timeout(Duration::ZERO),
+            Err(WaitTimeoutError::Timeout)
+        ));
+        notifier.notify().unwrap();
+        drop(notifier);
+        waiter.wait().unwrap_err();
+        assert!(matches!(
+            waiter.wait_timeout(Duration::ZERO),
+            Err(WaitTimeoutError::WaitError)
+        ));
+        assert!(matches!(
+            waiter.wait_deadline(passed()),
+            Err(WaitDeadlineError::WaitError)
+        ));
+        let mut wait = pin!(waiter.wait_async());
+        assert!(matches!(
+            polled(wait.as_mut(), &Arc::default()),
+            Poll::Ready(Err(WaitError))
+        ));
 
-        let (notifier, waiter) = super::new();
+        let (notifier, waiter) = new();
+        drop(waiter.clone());
+        notifier.notify().unwrap();
+        drop(waiter);
+        notifier.notify().unwrap_err();
+    }
 
-        let w1 = waiter.clone();
-        let s1 = std::thread::spawn(move || {
-            let mut n = 0;
-            while COUNTER.fetch_add(1, Ordering::Relaxed) < N - 2 {
-                w1.wait().unwrap();
-                n += 1;
-            }
-            println!("S1: {n}");
+    /// What comes between a waiter's first reading of the flag and its listener is not lost: a
+    /// notification is taken and a close is told, though no listener hears either. The CONTROL is a
+    /// listener made with nothing between, which hears the notification after it. Turned red by a
+    /// waiter that does not read the flag again once it listens, which then sleeps for good.
+    #[test]
+    fn what_comes_before_the_listener_is_not_lost() {
+        let (notifier, waiter) = new();
+        let inner = &waiter.0;
+        let listener = inner.listen_unless_set().unwrap().expect("CONTROL: unset");
+        notifier.notify().unwrap();
+        assert!(listener.wait_timeout(Duration::ZERO).is_some(), "CONTROL");
+        waiter.wait().unwrap();
+
+        let taken = inner.listen_by(|| {
+            notifier.notify().unwrap();
+            inner.event.listen()
         });
-        let s2 = std::thread::spawn(move || {
-            let mut n = 0;
-            while COUNTER.fetch_add(1, Ordering::Relaxed) < N - 2 {
-                waiter.wait().unwrap();
-                n += 1;
-            }
-            println!("S2: {n}");
+        assert!(taken.unwrap().is_none(), "the notification is taken");
+        assert!(
+            inner.listen_unless_set().unwrap().is_some(),
+            "and taken once"
+        );
+        let closed = inner.listen_by(|| {
+            drop(notifier);
+            inner.event.listen()
         });
+        assert!(closed.is_err(), "the close is told");
+    }
 
-        let n1 = notifier.clone();
-        let p1 = std::thread::spawn(move || {
-            let mut n = 0;
-            while COUNTER.load(Ordering::Relaxed) < N {
-                n1.notify().unwrap();
-                n += 1;
-                std::thread::sleep(Duration::from_millis(1));
+    /// A notification wakes one of the waiters that wait, which ends its wait, the next the other,
+    /// and the drop of the last notifier wakes every one with an error. Turned red by a
+    /// notification that wakes nobody or everybody, or by a close that leaves a waiter asleep.
+    #[test]
+    fn a_notification_wakes_one_waiter_and_a_close_every_one() {
+        let (notifier, first) = new();
+        let second = first.clone();
+        let woken: [Arc<Woken>; 2] = Default::default();
+        let times = || [woken[0].times(), woken[1].times()];
+        {
+            let mut waits = [Box::pin(first.wait_async()), Box::pin(second.wait_async())];
+            for (wait, woken) in waits.iter_mut().zip(&woken) {
+                assert!(polled(wait.as_mut(), woken).is_pending());
             }
-            println!("P1: {n}");
-        });
-        let p2 = std::thread::spawn(move || {
-            let mut n = 0;
-            while COUNTER.load(Ordering::Relaxed) < N {
-                notifier.notify().unwrap();
-                n += 1;
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            println!("P2: {n}");
-        });
-
-        std::thread::spawn(move || {
-            let start = Instant::now();
-            let tout = Duration::from_secs(60);
-            loop {
-                let n = COUNTER.load(Ordering::Relaxed);
-                if n == N {
-                    break;
-                }
-                if start.elapsed() > tout {
-                    panic!("Timeout {tout:#?}. Counter: {n}/{N}");
-                }
-
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        });
-
-        p1.join().unwrap();
-        p2.join().unwrap();
-
-        s1.join().unwrap();
-        s2.join().unwrap();
+            notifier.notify().unwrap();
+            assert_eq!(times().iter().sum::<usize>(), 1, "one is woken");
+            let at = usize::from(times() == [0, 1]);
+            assert!(matches!(
+                polled(waits[at].as_mut(), &woken[at]),
+                Poll::Ready(Ok(()))
+            ));
+            let other = 1 - at;
+            assert!(polled(waits[other].as_mut(), &woken[other]).is_pending());
+            notifier.notify().unwrap();
+            assert_eq!(times(), [1, 1], "the next wakes the other");
+            assert!(matches!(
+                polled(waits[other].as_mut(), &woken[other]),
+                Poll::Ready(Ok(()))
+            ));
+        }
+        let mut waits = [Box::pin(first.wait_async()), Box::pin(second.wait_async())];
+        for (wait, woken) in waits.iter_mut().zip(&woken) {
+            assert!(polled(wait.as_mut(), woken).is_pending());
+        }
+        drop(notifier);
+        assert_eq!(times(), [2, 2], "the close wakes both");
+        for (wait, woken) in waits.iter_mut().zip(&woken) {
+            assert!(matches!(
+                polled(wait.as_mut(), woken),
+                Poll::Ready(Err(WaitError))
+            ));
+        }
     }
 }

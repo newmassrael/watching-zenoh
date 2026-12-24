@@ -2,7 +2,7 @@ title = "names at the doors and places in the open: the policy and limit tables"
 design = "docs/size/steps/reloc-free.md"
 section = "7.3"
 status = "branch"
-branch = "rl10-1223b"
+branch = "rl10-1223c"
 change = "I4598368a7c173fafe0a4faf4fd50b0bb6678514b"
 families = ["text", "rest"]
 cases = ["*"]
@@ -13,13 +13,16 @@ owner = "one-owner"
 # 2,368. Estimate 1,840 B after (1,676 with the policy row packed). RAM: none moves.
 # Step 1 (rl10-1223): the open resolves by places alone (resolve_placed_into): the profile, the
 # document's sets and the caller's, and a profile's limits as (place, value) rows the build
-# writes; a refusal holds its places and is named only when read. Step 2 leaves the names in the
+# writes; a refusal holds its places and is named only when read. Owed: the +0 above is this
+# row's reading of the features, and ST-8d3, comparing its own two tips across RL-10's landing
+# (4b5e47a8740), read nostd +64 and api +40 as RL-10's share. No cause read yet; it is read by
+# symbol and paid back before the row is complete. Step 2 leaves the names in the
 # doors (the readers of a document and of a name) alone, and deletes the Read arms.
 # Steps A to K (7.3.1) are the open call's (session 2: 69,332 Ir at 6a5fb28f9dd against the
 # reference's 40,616). Order, with each step's estimated saving: C 4,500 and E 2,800, F 3,250,
 # A1 4,060, B 2,950 and A3 2,900, A2 4,100, D 1,700, G 1,450, H 900, I 500, J 600, K 1,100: the
 # end is 38,500. Each is measured at its tip, and one that saves less than its line stops the list.
-# B and A3 also take the 1,840 B left.
+# B and A3 also take the 1,840 B left. C and E are RL-10ce's.
 estimate = [7900, 8100]
 deletes = [
     "resolve_profile_into, the open's second resolution beside resolve_layers_into (step 1)",
@@ -31,10 +34,8 @@ deletes = [
     "the &'static str of every Reason that names a policy or a limit",
     "LimitRow's three usize and its id_at and id_len",
     "the composition each door and the open run again: resolve_placed_into, PlacedLayers (B, A3)",
-    "the read_endpoint and read_link_config calls after the open's first reading (C)",
     "the walk of the config's rows for each key the open asks (D)",
     "PolicySet::state's comparison of the names in turn (A2)",
-    "the address read to an IpLocator and written back for the program's transport (E)",
     "engine_of's memset of the room its rows' marks judge (F)",
     "walk_string_body's reading of a character at a time (A1)",
 ]

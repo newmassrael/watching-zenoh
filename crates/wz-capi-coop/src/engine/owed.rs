@@ -34,6 +34,8 @@ use wz_session_core::caps;
 #[cfg(wz_owes_answers)]
 use wz_session_core::query_plane::UnsentFinal;
 #[cfg(wz_owes_answers)]
+use wz_session_core::query_sink::ReplyError;
+#[cfg(wz_owes_answers)]
 use wz_session_core::session_actions::WrittenReply;
 
 /// The bytes every reply held shares, storage only the build can size, so its length reads the
@@ -545,34 +547,46 @@ impl OwedAnswers {
     }
 
     /// Hold a reply to the query `to` names, which `write` writes into the free bytes it is
-    /// handed, `mark` the mark of the face of its place: whether it is held. Refused and counted
-    /// ([`Self::unheld`]) where every head is taken or `write` wrote nothing (the reply does not
-    /// fit the bytes left, or is not written from its parts).
+    /// handed, `mark` the mark of the face of its place. Refused for room and counted
+    /// ([`Self::unheld`]) where every head is taken or `write` found none (the reply does not fit
+    /// the bytes left, or is not written from its parts); refused as `write` refused it, and not
+    /// counted here, where its own bytes cannot be written.
     pub(super) fn hold(
         &self,
         to: UnsentFinal,
         mark: &OwesMark,
-        write: impl FnOnce(&mut [u8]) -> Option<WrittenReply>,
-    ) -> bool {
+        write: impl FnOnce(&mut [u8]) -> Result<WrittenReply, ReplyError>,
+    ) -> Result<(), ReplyError> {
         let mut guard = self.held.lock();
         let held = &mut *guard;
         let (count, used) = (held.count, held.used);
         let written = if matches!(held.heads.get(count), Some(None)) {
             held.bytes_mut()
                 .get_mut(used..)
-                .and_then(|free| write(free).filter(|written| written.len <= free.len()))
+                .ok_or(ReplyError::NoRoom)
+                .and_then(|free| {
+                    write(free).and_then(|written| {
+                        (written.len <= free.len())
+                            .then_some(written)
+                            .ok_or(ReplyError::NoRoom)
+                    })
+                })
         } else {
-            None
+            Err(ReplyError::NoRoom)
         };
-        let (Some(written), Some(head)) = (written, held.heads.get_mut(count)) else {
-            held.unheld = held.unheld.saturating_add(1);
-            return false;
+        let (written, head) = match (written, held.heads.get_mut(count)) {
+            (Ok(written), Some(head)) => (written, head),
+            (Err(ReplyError::Unwritable), _) => return Err(ReplyError::Unwritable),
+            _ => {
+                held.unheld = held.unheld.saturating_add(1);
+                return Err(ReplyError::NoRoom);
+            }
         };
         *head = Some(HeldHead { to, written });
         held.count = count.saturating_add(1);
         held.used = used.saturating_add(written.len);
         self.marking(|| mark.word.fetch_or(REPLIES, Ordering::AcqRel));
-        true
+        Ok(())
     }
 
     /// Keep `to`, the Final of a Request a read of `mark`'s face refused for want of a row, in the
@@ -761,10 +775,10 @@ mod tests {
     }
 
     /// A reply of `len` bytes, each `byte`, written into the place it is handed where it fits.
-    fn reply(len: usize, byte: u8) -> impl FnOnce(&mut [u8]) -> Option<WrittenReply> {
+    fn reply(len: usize, byte: u8) -> impl FnOnce(&mut [u8]) -> Result<WrittenReply, ReplyError> {
         move |out| {
-            out.get_mut(..len)?.fill(byte);
-            Some(WrittenReply {
+            out.get_mut(..len).ok_or(ReplyError::NoRoom)?.fill(byte);
+            Ok(WrittenReply {
                 len,
                 qos: QosLevel::DEFAULT,
                 class: NetworkStatsClass::unread(),
@@ -783,7 +797,7 @@ mod tests {
         assert!(owed.held.lock().bytes().is_empty());
         let three = OwesMark::new();
         let first = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        assert!(owed.hold(first, &three, reply(2, 0xa1)));
+        assert!(owed.hold(first, &three, reply(2, 0xa1)).is_ok());
         assert!(owed.held.lock().made);
         let mut seen = None;
         let sent = owed.send_first_at(3, &three, &first, |written, bytes| {
@@ -808,9 +822,9 @@ mod tests {
         assert!(!owed.owing_any() && !three.owes(), "CONTROL: nothing owed");
         let first = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         let other = UnsentFinal::of(1, 9, 4, QosLevel::DEFAULT);
-        assert!(owed.hold(first, &three, reply(2, 0xa1)));
-        assert!(owed.hold(other, &four, reply(1, 0xb1)));
-        assert!(owed.hold(first, &three, reply(3, 0xa2)));
+        assert!(owed.hold(first, &three, reply(2, 0xa1)).is_ok());
+        assert!(owed.hold(other, &four, reply(1, 0xb1)).is_ok());
+        assert!(owed.hold(first, &three, reply(3, 0xa2)).is_ok());
         assert!(three.holds_replies() && four.holds_replies() && owed.owing_any());
         assert!(owed.holds_for(&first));
         let first_of_3 = owed.first_at(3).expect("place 3 owes");
@@ -866,19 +880,22 @@ mod tests {
         let (three, four) = (OwesMark::new(), OwesMark::new());
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         assert!(
-            owed.hold(to, &three, reply(HELD_REPLY_BYTES, 0x11)),
+            owed.hold(to, &three, reply(HELD_REPLY_BYTES, 0x11)).is_ok(),
             "CONTROL"
         );
-        assert!(!owed.hold(to, &three, reply(1, 0x12)), "no byte left");
+        assert!(
+            owed.hold(to, &three, reply(1, 0x12)) == Err(ReplyError::NoRoom),
+            "no byte left"
+        );
         assert_eq!(owed.unheld(), 1);
         let owed = store();
         let three = OwesMark::new();
         let (first, other) = (to, UnsentFinal::of(1, 9, 4, QosLevel::DEFAULT));
-        assert!(owed.hold(first, &three, reply(2, 0xa1)));
-        assert!(owed.hold(other, &four, reply(3, 0xb1)));
-        assert!(owed.hold(first, &three, reply(4, 0xa2)));
+        assert!(owed.hold(first, &three, reply(2, 0xa1)).is_ok());
+        assert!(owed.hold(other, &four, reply(3, 0xb1)).is_ok());
+        assert!(owed.hold(first, &three, reply(4, 0xa2)).is_ok());
         assert!(
-            !owed.hold(first, &three, reply(HELD_REPLY_BYTES - 8, 0xa3)),
+            owed.hold(first, &three, reply(HELD_REPLY_BYTES - 8, 0xa3)) == Err(ReplyError::NoRoom),
             "one byte past those left"
         );
         assert_eq!(owed.unheld(), 1);
@@ -903,32 +920,46 @@ mod tests {
         );
         assert!(!owed.owing_any() && !three.owes() && !four.owes());
         assert!(
-            owed.hold(first, &three, reply(HELD_REPLY_BYTES, 0xa4)),
+            owed.hold(first, &three, reply(HELD_REPLY_BYTES, 0xa4))
+                .is_ok(),
             "every byte let go of is held again"
         );
     }
 
-    /// A reply past the heads, or one its writer could not write, is refused and counted, and
-    /// marks nothing. Turned red by a hold that takes a head twice, a refusal that is not counted,
-    /// or a mark set for a reply not held.
+    /// A reply past the heads or the bytes is refused for room and counted, and marks nothing; one
+    /// its writer cannot write is refused as unwritable, marks nothing and is not counted as one
+    /// with no room. Turned red by a hold that takes a head twice, a refusal of room that is not
+    /// counted, a mark set for a reply not held, or an unwritable reply told as one with no room.
     #[test]
     fn answers_past_the_store_are_refused_and_counted() {
         let owed = store();
         let mark = OwesMark::new();
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
         for index in 0..caps::MAX_PENDING_REPLIES {
-            assert!(owed.hold(to, &mark, reply(1, 0)), "place {index}");
+            assert!(owed.hold(to, &mark, reply(1, 0)).is_ok(), "place {index}");
         }
-        assert!(!owed.hold(to, &mark, reply(1, 0)), "every head taken");
+        assert!(
+            owed.hold(to, &mark, reply(1, 0)) == Err(ReplyError::NoRoom),
+            "every head taken"
+        );
         assert_eq!(owed.unheld(), 1);
         let owed = store();
         let mark = OwesMark::new();
         assert!(
-            !owed.hold(to, &mark, reply(HELD_REPLY_BYTES + 1, 0)),
+            owed.hold(to, &mark, reply(HELD_REPLY_BYTES + 1, 0)) == Err(ReplyError::NoRoom),
             "past the bytes"
         );
         assert!(!mark.owes() && !owed.owing_any(), "nothing is held of it");
         assert_eq!(owed.unheld(), 1);
+        assert_eq!(
+            owed.hold(to, &mark, |_| Err(ReplyError::Unwritable)),
+            Err(ReplyError::Unwritable)
+        );
+        assert!(
+            !mark.owes() && !owed.owing_any(),
+            "nor of an unwritable one"
+        );
+        assert_eq!(owed.unheld(), 1, "which had room");
     }
 
     /// How many faces the store counts as owing.
@@ -967,7 +998,7 @@ mod tests {
         owed.pop_refused(&two);
         assert!(!owed.owing_any(), "every mark cleared");
         owed.keep_refused(&one, to, false);
-        assert!(owed.hold(to, &one, reply(1, 0)));
+        assert!(owed.hold(to, &one, reply(1, 0)).is_ok());
         assert_eq!(
             owing(&owed),
             1,
@@ -1063,7 +1094,7 @@ mod tests {
             "the Final's clear keeps it and counts the face no more"
         );
         let to = UnsentFinal::of(1, 7, 3, QosLevel::DEFAULT);
-        assert!(owed.hold(to, &mark, reply(1, 0)));
+        assert!(owed.hold(to, &mark, reply(1, 0)).is_ok());
         assert_eq!(
             owed.send_first_at(3, &mark, &to, |_, _| Sent::Took),
             Some(Sent::Took)
