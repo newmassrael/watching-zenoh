@@ -12428,11 +12428,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
         for (handle, _) in
             rows.filter(|(_, row)| link_sets::reaches_group(row.links(), group.row()))
         {
-            if let Some(ask) = tables.declared_as::<replay::Delta<'_>>(
+            let ask = tables.declared_as::<replay::Delta<'_>>(
                 DeclaredRow::of(handle),
                 wz_session_core::session_tables::told::Telling::AsMade,
-            ) {
-                group.tell(push, &ask);
+            );
+            if let Some(ask) = &ask {
+                group.tell(push, ask);
             }
         }
     }
