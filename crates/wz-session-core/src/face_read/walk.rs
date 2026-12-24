@@ -542,9 +542,11 @@ fn run_rx<R: FaceRx, H: EventSink>(
     // A session that stood and stands yet, of a link that held input, is asked nothing more.
     let stands = stood && rx.stands();
     if due | !took | !stands {
-        // Joined with no branch: a way of its own to each cause would call the serve in two places,
-        // and its body would no longer be the walk's.
-        let turned = (stood != stands) | (!settled & rx.established());
+        // A walk that took nothing turned nothing, and asks no more of the session. The causes are
+        // joined: a way of its own to each would call the serve in two places, and its body would no
+        // longer be the walk's.
+        let opened = took && !settled && rx.established();
+        let turned = opened | (took & (stood != stands));
         if (due | !took | turned) && rx.serve(now_ms, hand) {
             return Walked::Ended;
         }
@@ -651,6 +653,8 @@ mod tests {
         ends: bool,
         served: usize,
         batches: usize,
+        /// How many times it was asked whether its handshake completed.
+        asked: core::cell::Cell<usize>,
         /// How many times a walk ended it, and the units still held at the last end.
         ended: (usize, Option<usize>),
     }
@@ -666,6 +670,7 @@ mod tests {
                 ends: false,
                 served: 0,
                 batches: 0,
+                asked: core::cell::Cell::new(0),
                 ended: (0, None),
             }
         }
@@ -693,6 +698,7 @@ mod tests {
         }
 
         fn established(&self) -> bool {
+            self.asked.set(self.asked.get() + 1);
             self.established
         }
 
@@ -765,6 +771,19 @@ mod tests {
             rx.held, 2,
             "what follows the handshake waits for the life's look"
         );
+    }
+
+    /// A walk that took nothing of a link in its handshake serves it and asks of the handshake
+    /// once. CONTROL: one that took a unit asks again, for the unit may have completed it. Turned
+    /// red by a walk that asks after a take that took nothing.
+    #[test]
+    fn a_walk_that_took_nothing_asks_once_of_the_handshake() {
+        for (held, asked, served) in [(0, 1, 1), (1, 2, 0)] {
+            let mut rx = Rx::holding(held, false);
+            let walked = FaceRead::over(&mut rx).walk(ReadInput::Resume, 0, &mut Hand::default());
+            assert_eq!(walked, Walked::Done);
+            assert_eq!((rx.asked.get(), rx.served), (asked, served), "{held} held");
+        }
     }
 
     /// A unit that completes its link's handshake has the session served after it, in its walk:
