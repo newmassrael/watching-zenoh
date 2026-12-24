@@ -10,7 +10,10 @@
 //! | a subscriber on the key declared, or undeclared | `the_pushes_of_a_run_are_heard_as_each_read_apart` |
 //! | the key the peer's id names | the same |
 //! | a Push that says more than the last, or another key's between | the same |
-//! | the time, the encoding or the attachment a Push says | `the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says` |
+//! | the time or the attachment a Push says, or that it says one | `the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says` |
+//! | its encoding | `a_publishers_changing_encodings_repeat_one_kept_push` |
+//! | its source, or that it says one | `nodes_that_publish_on_one_key_repeat_one_kept_push` |
+//! | whether it is a Put or a Del | `the_puts_and_deletions_of_a_key_repeat_one_kept_push` |
 //! | a row gone while a run is on it | `a_subscriber_undeclared_during_a_run_is_called_no_more` |
 //! | the session closed | `a_session_closed_hands_no_push_of_a_run` |
 //! | a let-go owed to the run's callback | `a_let_go_deferred_during_a_run_runs_before_the_next_push` |
@@ -162,8 +165,8 @@ fn the_pushes_of_a_run_are_heard_as_each_read_apart() {
 
 /// A Push stamped by its sender is known by the bytes before its time as one that says none is:
 /// each after the first is handed as a repeat with its own time and payload, as a read of it hands
-/// them, and one that says no time between them is another Push's repeat, handed with none. Turned
-/// red by a read that keeps no Push with a time, or that hands the time of the one it kept.
+/// them, and one that says no time between them is a repeat too, handed with none. Turned red by a
+/// read that keeps no Push with a time, or that hands the time of the one it kept.
 #[test]
 fn each_stamped_push_after_the_first_is_handed_as_a_repeat_with_its_time() {
     each_seed(|seed| {
@@ -188,34 +191,17 @@ fn each_stamped_push_after_the_first_is_handed_as_a_repeat_with_its_time() {
             )
             .expect("the session declares the subscriber");
         let time = Some(super::router_stamp(0).time);
-        // A build of one thread keeps one Push, so each of the other form puts the last out.
-        let kept = usize::from(cfg!(feature = "threads"));
-        let course: [(Command, Option<u64>, &[u8], usize); 7] = [
-            (Command::PushStamped("demo/x", b"one"), time, b"one", 0),
-            (Command::PushStamped("demo/x", b"two"), time, b"two", 1),
-            (Command::Push("demo/x", b"bare"), None, b"bare", 1),
-            (Command::Push("demo/x", b"more"), None, b"more", 2),
-            (
-                Command::PushStamped("demo/x", b"three"),
-                time,
-                b"three",
-                2 + kept,
-            ),
-            (
-                Command::Push("demo/x", b"again"),
-                None,
-                b"again",
-                2 + 2 * kept,
-            ),
-            (
-                Command::PushStamped("demo/x", b"four"),
-                time,
-                b"four",
-                2 + 3 * kept,
-            ),
+        let course: [(Command, Option<u64>, &[u8]); 7] = [
+            (Command::PushStamped("demo/x", b"one"), time, b"one"),
+            (Command::PushStamped("demo/x", b"two"), time, b"two"),
+            (Command::Push("demo/x", b"bare"), None, b"bare"),
+            (Command::Push("demo/x", b"more"), None, b"more"),
+            (Command::PushStamped("demo/x", b"three"), time, b"three"),
+            (Command::Push("demo/x", b"again"), None, b"again"),
+            (Command::PushStamped("demo/x", b"four"), time, b"four"),
         ];
         let mut told = Times::new();
-        for (command, time, payload, handed) in course {
+        for (handed, (command, time, payload)) in course.into_iter().enumerate() {
             router.send(command);
             told.push((time, payload.to_vec()));
             sim.reads_until(&engine, "the sample", || {
@@ -228,7 +214,7 @@ fn each_stamped_push_after_the_first_is_handed_as_a_repeat_with_its_time() {
 }
 
 /// A Push with an attachment and a deletion, with an attachment or none, are handed as repeats once
-/// one like them was kept, each with its own attachment and as what it is: a put or a deletion. Red
+/// any Push of their key was kept, each with its own attachment and as what it is: a put or a deletion. Red
 /// on either read whole each time, on an attachment or a payload of the Push kept handed again, and
 /// on a deletion handed as a put.
 #[test]
@@ -259,23 +245,21 @@ fn each_attached_push_and_deletion_after_the_first_is_handed_as_a_repeat() {
                 ),
             )
             .expect("the session declares the subscriber");
-        // A build of one thread keeps one Push, so each of another form puts the last out.
-        let kept = usize::from(cfg!(feature = "threads"));
-        type Case = (Option<&'static [u8]>, Option<&'static [u8]>, usize);
+        type Case = (Option<&'static [u8]>, Option<&'static [u8]>);
         let course: [Case; 10] = [
-            (Some(b"one"), Some(b"a"), 0),
-            (Some(b"two"), Some(b"another"), 1),
-            (Some(b""), Some(b""), 2),
-            (None, None, 2),
-            (None, None, 3),
-            (None, Some(b"a"), 3),
-            (None, Some(b"another"), 4),
-            (Some(b"three"), Some(b"b"), 4 + kept),
-            (None, None, 4 + 2 * kept),
-            (None, Some(b""), 4 + 3 * kept),
+            (Some(b"one"), Some(b"a")),
+            (Some(b"two"), Some(b"another")),
+            (Some(b""), Some(b"")),
+            (None, None),
+            (None, None),
+            (None, Some(b"a")),
+            (None, Some(b"another")),
+            (Some(b"three"), Some(b"b")),
+            (None, None),
+            (None, Some(b"")),
         ];
         let mut told = Said::new();
-        for (value, attachment, handed) in course {
+        for (handed, (value, attachment)) in course.into_iter().enumerate() {
             router.send(Command::PushAttached("demo/x", value, attachment));
             told.push((value.map(<[u8]>::to_vec), attachment.map(<[u8]>::to_vec)));
             sim.reads_until(&engine, "the sample", || {
@@ -664,90 +648,44 @@ fn the_repeats_of_a_frame_are_handed_in_one_delivery() {
     });
 }
 
-/// The Pushes of one frame that say the same parts are handed in one delivery, each with its own
-/// time and attachment, and its own encoding behind a time: what one says is not left in the next.
-/// Of those with an encoding and no time, the ones of one encoding are a delivery, and another
-/// encoding's are another. CONTROL: each is handed as a repeat of the one read and kept before the
-/// frame. Turned red by a delivery made for each Push that says a part, and by a part of the sample
-/// before handed again.
-#[test]
-fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
-    type Encoding = Option<(u32, Option<&'static [u8]>)>;
-    const fn said(
-        payload: &'static [u8],
-        time: Option<u64>,
-        encoding: Encoding,
-        attachment: Option<&'static [u8]>,
-    ) -> Said {
-        Said {
-            payload,
-            time,
-            encoding,
-            attachment,
-        }
+/// What a sample said, its bytes copied: its payload, none of a deletion, its time, its encoding, its
+/// source and its attachment.
+type Copied = (
+    Option<Vec<u8>>,
+    Option<u64>,
+    Option<(u32, Option<Vec<u8>>)>,
+    Option<(Vec<u8>, u32, u32)>,
+    Option<Vec<u8>>,
+);
+
+/// What the sample of a Push that says `said` says.
+fn copied(said: &Said) -> Copied {
+    (
+        said.payload.map(<[u8]>::to_vec),
+        said.time,
+        said.encoding
+            .map(|(packed, schema)| (packed, schema.map(<[u8]>::to_vec))),
+        said.source.map(|(zid, sn)| (zid.to_vec(), 7, sn)),
+        said.attachment.map(<[u8]>::to_vec),
+    )
+}
+
+/// A Push of the payload `payload` that says nothing beside it.
+const fn plain(payload: &'static [u8]) -> Said {
+    Said {
+        payload: Some(payload),
+        time: None,
+        encoding: None,
+        source: None,
+        attachment: None,
     }
-    const SCHEMA: Encoding = Some((13, Some(b"xy")));
-    const EMPTY: Encoding = Some((15, Some(b"")));
-    const BARE: Encoding = Some((12, None));
-    static FRAMES: [&[Said]; 5] = [
-        &[
-            said(b"a", Some(7), None, None),
-            said(b"bb", Some(8), None, None),
-            said(b"", Some(1 << 60), None, None),
-        ],
-        &[
-            said(b"a", None, SCHEMA, None),
-            said(b"bb", None, SCHEMA, None),
-            said(b"", None, SCHEMA, None),
-        ],
-        &[
-            said(b"a", None, None, Some(b"one")),
-            said(b"bb", None, None, Some(b"")),
-            said(b"", None, None, Some(b"three")),
-        ],
-        &[
-            said(b"a", Some(1), SCHEMA, None),
-            said(b"bb", Some(2), BARE, None),
-            said(b"c", Some(3), EMPTY, None),
-        ],
-        &[
-            said(b"a", Some(1), BARE, Some(b"one")),
-            said(b"bb", Some(2), SCHEMA, Some(b"")),
-            said(b"", Some(3), BARE, Some(b"three")),
-        ],
-    ];
-    // Encodings no frame above says, so neither is kept as they are sent.
-    #[cfg(feature = "threads")]
-    const FIRST: Encoding = Some((20, None));
-    #[cfg(feature = "threads")]
-    const SECOND: Encoding = Some((23, Some(b"z")));
-    #[cfg(feature = "threads")]
-    static TWO: [&[Said]; 3] = [
-        &[said(b"a", None, FIRST, None)],
-        &[said(b"b", None, SECOND, None)],
-        &[
-            said(b"c", None, FIRST, None),
-            said(b"d", None, FIRST, None),
-            said(b"e", None, SECOND, None),
-            said(b"f", None, SECOND, None),
-        ],
-    ];
-    /// What a sample said, its bytes copied.
-    type Copied = (
-        Vec<u8>,
-        Option<u64>,
-        Option<(u32, Option<Vec<u8>>)>,
-        Option<Vec<u8>>,
-    );
-    let copied = |said: &Said| -> Copied {
-        (
-            said.payload.to_vec(),
-            said.time,
-            said.encoding
-                .map(|(packed, schema)| (packed, schema.map(<[u8]>::to_vec))),
-            said.attachment.map(<[u8]>::to_vec),
-        )
-    };
+}
+
+/// Hold the Pushes of `frame` on one key to being heard as what each says, by a session that kept
+/// the first of them before: in one frame, all of them repeats in one delivery; then each in a frame
+/// of its own, a repeat as well; then in one frame again, whichever was the last. What `more` answers
+/// of the session is sent behind them in each frame.
+fn heard_as_repeats(frame: &'static [Said], more: impl Fn(&IpEngine) -> Vec<Said>) {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.stand_in(CatchAll::None);
@@ -762,12 +700,17 @@ fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
                 wz_capi_port::ListenerAsk::subscriber(
                     Locality::Any,
                     SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let puts = sample.kind == wz_session_core::sample_kind::SampleKind::Put;
+                        assert!(puts || sample.payload.is_empty());
                         into.lock().unwrap().push((
-                            sample.payload.to_vec(),
+                            puts.then(|| sample.payload.to_vec()),
                             sample.timestamp.map(|(time, _)| time),
                             sample
                                 .encoding
                                 .map(|(packed, schema)| (packed, schema.map(<[u8]>::to_vec))),
+                            sample
+                                .source_info
+                                .map(|source| (source.zid.to_vec(), source.eid, source.sn)),
                             sample.attachment.map(<[u8]>::to_vec),
                         ));
                     }),
@@ -776,9 +719,9 @@ fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
             .expect("the session declares the subscriber");
         let deliveries = || engine.takes.repeat_deliveries.load(Ordering::SeqCst);
         let mut told = Vec::new();
-        let mut send = |frame: &'static [Said]| {
+        let mut send = |frame: &[Said]| {
             let before = (repeats(&engine), deliveries());
-            router.send(Command::PushEach("demo/x", frame));
+            router.send(Command::PushEach("demo/x", frame.to_vec()));
             told.extend(frame.iter().map(copied));
             sim.reads_until(&engine, "the samples", || {
                 heard.lock().unwrap().len() >= told.len()
@@ -786,19 +729,159 @@ fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
             assert_eq!(*heard.lock().unwrap(), told);
             (repeats(&engine) - before.0, deliveries() - before.1)
         };
-        for frame in FRAMES {
-            assert_eq!(send(&frame[..1]), (0, 0), "the first is read and kept");
-            assert_eq!(send(frame), (frame.len(), 1), "{frame:?}");
+        let frame = [frame, &more(&engine)].concat();
+        assert_eq!(send(&frame[..1]), (0, 0), "the first is read and kept");
+        assert_eq!(send(&frame), (frame.len(), 1), "{frame:?}");
+        for said in &frame {
+            assert_eq!(send(core::slice::from_ref(said)), (1, 1), "{said:?}");
         }
-        // A build of one thread keeps one Push, so it keeps one encoding's alone.
-        #[cfg(feature = "threads")]
-        {
-            let [first, second, both] = TWO;
-            assert_eq!(send(first), (0, 0), "read and kept");
-            assert_eq!(send(second), (0, 0), "another encoding's is kept beside it");
-            assert_eq!(send(both), (4, 2), "a delivery for each encoding");
-        }
+        assert_eq!(send(&frame), (frame.len(), 1), "{frame:?}");
     });
+}
+
+/// The Pushes of one frame are handed in one delivery, each with its own time, encoding, source and
+/// attachment, whichever of them it says: what one says is not left in the next. Turned red by a
+/// delivery made for each Push that says a part or says another than the last, by one read whole for
+/// it, and by a part of the sample before handed again.
+#[test]
+fn the_pushes_of_a_frame_are_handed_in_one_delivery_whatever_each_says() {
+    const SCHEMA: Option<(u32, Option<&[u8]>)> = Some((13, Some(b"xy")));
+    const NODE: &[u8] = &[0x52; 3];
+    const fn said(sn: u32, time: Option<u64>, attachment: Option<&'static [u8]>) -> Said {
+        Said {
+            time,
+            encoding: SCHEMA,
+            source: Some((NODE, sn)),
+            attachment,
+            ..plain(b"v")
+        }
+    }
+    static FRAME: [Said; 12] = [
+        plain(b"a"),
+        plain(b""),
+        Said {
+            time: Some(7),
+            ..plain(b"b")
+        },
+        Said {
+            time: Some(1 << 60),
+            ..plain(b"")
+        },
+        plain(b"c"),
+        Said {
+            attachment: Some(b"one"),
+            ..plain(b"d")
+        },
+        Said {
+            attachment: Some(b""),
+            ..plain(b"e")
+        },
+        Said {
+            time: Some(1),
+            encoding: SCHEMA,
+            ..plain(b"f")
+        },
+        Said {
+            time: Some(2),
+            encoding: Some((12, None)),
+            ..plain(b"g")
+        },
+        said(127, Some(3), Some(b"three")),
+        said(128, Some(4), None),
+        said(129, None, Some(b"four")),
+    ];
+    heard_as_repeats(&FRAME, |_| Vec::new());
+}
+
+/// Pushes of one publisher whose encoding changes with each message, or comes and goes, are repeats
+/// of one kept Push, each handed with its own encoding. Turned red by a Push read whole for its
+/// encoding, by a delivery for each encoding, and by one encoding handed for another.
+#[test]
+fn a_publishers_changing_encodings_repeat_one_kept_push() {
+    const fn said(packed: u32, schema: Option<&'static [u8]>) -> Said {
+        Said {
+            encoding: Some((packed, schema)),
+            ..plain(b"v")
+        }
+    }
+    static TURNS: [Said; 11] = [
+        said(12, None),
+        said(14, None),
+        said(300, None),
+        said(13, Some(b"a")),
+        said(13, Some(b"b")),
+        said(13, Some(b"longer")),
+        said(13, Some(b"longer")),
+        said(15, Some(b"")),
+        said(16, None),
+        plain(b"v"),
+        said(16, None),
+    ];
+    heard_as_repeats(&TURNS, |_| Vec::new());
+}
+
+/// Nodes that publish on one key repeat one kept Push, and each Push is handed with the source and
+/// the number it says: two that take turns, one of a shorter zid, some that say no source between
+/// them, and one that says the session's own, which the engine hands on as it hands every other
+/// (its reads are not told who the session is: one that is must ask it of a repeat too, before this
+/// is changed). Turned red by a Push read whole for its source, by a delivery for each node, and by
+/// a source of the Push before handed again.
+#[test]
+fn nodes_that_publish_on_one_key_repeat_one_kept_push() {
+    const fn from(zid: &'static [u8], sn: u32) -> Said {
+        Said {
+            source: Some((zid, sn)),
+            ..plain(b"v")
+        }
+    }
+    static ONE: &[u8] = &[0x51; 16];
+    static OTHER: &[u8] = &[0x52; 16];
+    static TURNS: [Said; 9] = [
+        from(ONE, 1),
+        from(OTHER, 127),
+        from(ONE, 2),
+        from(OTHER, 128),
+        plain(b"v"),
+        from(ONE, 3),
+        plain(b"v"),
+        from(&[0x53; 3], u32::MAX),
+        from(OTHER, 129),
+    ];
+    heard_as_repeats(&TURNS, |engine| {
+        let own = engine.session_zid().as_slice().to_vec();
+        vec![Said {
+            source: Some((own.leak(), 5)),
+            ..plain(b"own")
+        }]
+    });
+}
+
+/// The puts and the deletions of a key repeat one kept Push, each handed as what it is with the time
+/// and the source it says. Turned red by either read whole for it, by a delivery for each turn, and
+/// by a deletion handed as a put or with the payload of the one before.
+#[test]
+fn the_puts_and_deletions_of_a_key_repeat_one_kept_push() {
+    const DELETION: Said = Said {
+        payload: None,
+        ..plain(b"")
+    };
+    static TURNS: [Said; 7] = [
+        plain(b"v"),
+        DELETION,
+        plain(b"w"),
+        Said {
+            time: Some(9),
+            source: Some((&[0x51; 16], 1)),
+            ..DELETION
+        },
+        Said {
+            encoding: Some((12, None)),
+            ..plain(b"x")
+        },
+        DELETION,
+        DELETION,
+    ];
+    heard_as_repeats(&TURNS, |_| Vec::new());
 }
 
 /// A frame's repeats are asked for in one stretch, and none is asked for past the frame's last
@@ -941,9 +1024,9 @@ fn a_let_go_deferred_during_a_run_runs_before_the_next_push() {
     });
 }
 
-/// Each repeat of a run names the receive buffer its payload lies in, as a Push read does, so a
-/// subscriber that keeps it takes a share rather than copy it; one with no payload names none.
-/// Turned red by a run that hands its repeats with no buffer, or with one for a payload of none.
+/// Each repeat of a run names the receive buffer it lies in, as a Push read does, so a
+/// subscriber that keeps its payload takes a share rather than copy it: a record of no payload lies in one as
+/// well, of which its keeper asks none. Turned red by a run that hands its repeats with no buffer.
 #[cfg(wz_links_lent)]
 #[test]
 fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
@@ -997,6 +1080,6 @@ fn each_repeat_names_the_receive_buffer_its_payload_lies_in() {
             heads[1..9].iter().all(|head| *head == heads[1]),
             "one frame's"
         );
-        assert_eq!(heads[9], None, "no payload lies in none");
+        assert_eq!(heads[9].is_some(), heads[0].is_some());
     });
 }

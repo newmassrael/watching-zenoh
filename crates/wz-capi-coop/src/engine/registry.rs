@@ -2884,8 +2884,7 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
     }
 
     /// A Push of face `face` lent where its frame lies, read into the sample its subscribers are
-    /// handed, over the frame, `source_info` and `key`, the source info written into the one and
-    /// the key into the other wherever it does not lie in the frame
+    /// handed, over the frame and `key`, the key written there wherever it does not lie in the frame
     /// (`SubscriberPeer::lend_in_place_apart`), for a walk that hands it to one subscriber at a
     /// time with the session let go of (`pinned`): the sample borrows nothing of the face's peer,
     /// whose row another hold of the session writes meanwhile. A face the face
@@ -2901,7 +2900,6 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
         &mut self,
         face: HeldFace,
         record: &wz_session_core::driver_loop::InPlaceRecord<'a, '_>,
-        source_info: &'r mut Option<wz_session_core::sample::SourceInfo>,
         key: &'r mut wz_session_core::wireexpr_resolve::KeyexprRow,
         came: &mut (
             Option<wz_session_core::session_tables::Planned>,
@@ -2935,9 +2933,9 @@ impl<Rec: RowParts, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng,
                 let tables = &self.state.app.tables;
                 #[cfg(wz_pushes_apart)]
                 if let Some(kept) = kept {
-                    return side.lend_in_place_kept(tables, record, source_info, key, plan, kept);
+                    return side.lend_in_place_kept(tables, record, key, plan, kept);
                 }
-                side.lend_in_place_apart(tables, record, source_info, key, plan)
+                side.lend_in_place_apart(tables, record, key, plan)
             }
             None => Ok(None),
         }

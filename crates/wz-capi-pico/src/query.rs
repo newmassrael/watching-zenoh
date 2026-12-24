@@ -400,7 +400,10 @@ impl QueryMarshal {
             }),
             // R311y559 — carried through the SAME projection the sample plane uses, so a
             // `(zid, eid, sn)` read off a query and one read off a sample cannot render differently.
-            source_info: view.source_info.map(crate::pubsub::source_info_of),
+            source_info: view
+                .source_info
+                .map(wz_session_core::sample::SourceInfo::view)
+                .map(crate::pubsub::source_info_of),
             loaned_keyexpr: z_loaned_keyexpr_t::borrowed(core::ptr::null(), 0),
             loaned_payload: z_loaned_bytes_t {
                 handle: core::ptr::null_mut(),

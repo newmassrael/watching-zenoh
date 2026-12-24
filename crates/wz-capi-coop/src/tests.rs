@@ -474,7 +474,7 @@ enum Command {
     /// Push each of `.1` on the key in one batch window, so that one frame carries them all. Sent
     /// where [`Command::PushAttached`] is.
     #[cfg(wz_push_runs)]
-    PushEach(&'static str, &'static [Said]),
+    PushEach(&'static str, Vec<Said>),
     /// Push `.1` naming id `.0` in the RECEIVER's space, as a zenoh router does for a subscriber it
     /// routes to once the subscriber has declared a key expression to it: the id is one the
     /// session under test declared, and the key is what that declaration says.
@@ -796,14 +796,16 @@ enum Command {
     PushStampedBy(&'static str, &'static [u8], u64, u8),
 }
 
-/// What one Push of a frame says beside its key ([`Command::PushEach`]): its payload, its time, the
-/// packed id and the schema of its encoding, and its attachment.
+/// What one Push of a frame says beside its key ([`Command::PushEach`]): its payload, none of a
+/// deletion, its time, the packed id and the schema of its encoding, the zid and the number of its
+/// source, and its attachment.
 #[cfg(wz_push_runs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Said {
-    payload: &'static [u8],
+    payload: Option<&'static [u8]>,
     time: Option<u64>,
     encoding: Option<(u32, Option<&'static [u8]>)>,
+    source: Option<(&'static [u8], u32)>,
     attachment: Option<&'static [u8]>,
 }
 
@@ -2280,7 +2282,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             }
             #[cfg(wz_push_runs)]
             Command::PushEach(key, each) => {
-                use wz_session_core::sample::{EncodingRef, TimestampHint};
+                use wz_session_core::sample::{EncodingRef, SourceInfo, TimestampHint};
                 let _ = self.actions.batch_start();
                 for said in each {
                     let stamp = said
@@ -2291,12 +2293,18 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                         encoding: said
                             .encoding
                             .map(|(packed_id, schema)| EncodingRef { packed_id, schema }),
+                        source_info: said.source.map(|(zid, sn)| SourceInfo::new(zid, 7, sn)),
                         attachment: said.attachment,
                         ..Default::default()
                     };
-                    let _ =
-                        self.actions
-                            .send_push_with_meta_literal(key, said.payload, true, &meta);
+                    let _ = match said.payload {
+                        Some(value) => self
+                            .actions
+                            .send_push_with_meta_literal(key, value, true, &meta),
+                        None => self
+                            .actions
+                            .send_push_del_with_meta_literal(key, true, &meta),
+                    };
                 }
                 let _ = self.actions.batch_stop();
             }

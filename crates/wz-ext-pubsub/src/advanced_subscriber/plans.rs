@@ -120,7 +120,9 @@ pub fn recovered_record<'a>(reply: &ReplyRef<'a>) -> Option<SampleRef<'a>> {
         attachment,
         attachment_shared: reply.attachment_shared,
         timestamp: reply.timestamp.map(|stamp| (stamp.time, stamp.zid)),
-        source_info: reply.source_info,
+        source_info: reply
+            .source_info
+            .map(wz_session_core::sample::SourceInfo::view),
         encoding,
         payload_shared,
         ..SampleRef::new(reply.keyexpr, payload, kind, Reliability::default())

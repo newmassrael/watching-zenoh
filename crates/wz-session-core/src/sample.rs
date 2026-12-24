@@ -906,6 +906,52 @@ impl SourceInfo {
     pub fn source_id(&self) -> Option<EntityGlobalId> {
         EntityGlobalId::of_padded(self.zid, self.zid_len, self.eid)
     }
+
+    /// This source info read where it lies, as a sample's record carries it.
+    pub fn view(&self) -> SourceRef<'_> {
+        SourceRef {
+            zid: self.zid_prefix(),
+            eid: self.eid,
+            sn: self.sn,
+        }
+    }
+}
+
+/// A source info read where its bytes lie: the zid borrowed from what holds it (a frame, a
+/// [`SourceInfo`]), the two numbers by value. A sample handed to a subscriber carries one of these,
+/// so the source of a message is copied by a holder that keeps it alone ([`Self::to_info`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SourceRef<'a> {
+    /// The zid's bytes, as [`SourceInfo::zid_prefix`]: 1 to 16 of them off the wire.
+    pub zid: &'a [u8],
+    /// The entity id, as [`SourceInfo::eid`].
+    pub eid: u32,
+    /// The sequence number, as [`SourceInfo::sn`].
+    pub sn: u32,
+}
+
+impl SourceRef<'_> {
+    /// The identity the number is attached to, as [`SourceInfo::source_id`]; `None` for a zid that
+    /// is not 1 to 16 bytes.
+    pub fn source_id(self) -> Option<EntityGlobalId> {
+        EntityGlobalId::new(self.zid, self.eid)
+    }
+
+    /// A source info of its own with this source, the zid copied: what each holder that keeps a
+    /// sample past its callback makes of it.
+    pub fn to_info(self) -> SourceInfo {
+        let mut zid = [0u8; 16];
+        let prefix = self.zid.get(..zid.len()).unwrap_or(self.zid);
+        if let Some(into) = zid.get_mut(..prefix.len()) {
+            into.copy_from_slice(prefix);
+        }
+        SourceInfo {
+            zid,
+            zid_len: prefix.len() as u8,
+            eid: self.eid,
+            sn: self.sn,
+        }
+    }
 }
 
 pub use crate::entity_global_id::EntityGlobalId;
@@ -1009,7 +1055,7 @@ impl Sample {
         crate::sink::SampleRef {
             qos: self.qos,
             attachment: self.attachment.as_deref(),
-            source_info: self.source_info.as_ref(),
+            source_info: self.source_info.as_ref().map(SourceInfo::view),
             timestamp: self
                 .timestamp
                 .as_ref()
@@ -1051,7 +1097,7 @@ impl Sample {
             .attachment_shared
             .cloned()
             .or_else(|| record.attachment.map(|bytes| RxBytes::from(bytes.to_vec())));
-        sample.source_info = record.source_info.cloned();
+        sample.source_info = record.source_info.map(SourceRef::to_info);
         #[cfg(feature = "pubsub-ts-stack")]
         {
             sample.ts_stack = record.ts_stack.cloned();
@@ -1257,46 +1303,37 @@ pub fn extract_qos_in<E: crate::ext_view::ExtEntryView>(
 pub fn extract_source_info<E: crate::ext_view::ExtEntryView>(
     extensions: &[E],
 ) -> Option<SourceInfo> {
-    extract_source_info_in(extensions)
+    extract_source_info_in(extensions).map(SourceRef::to_info)
 }
 
 /// [`extract_source_info`] over the entries a chain yields, by reference or by value (a chain
-/// walked where its frame lies).
+/// walked where its frame lies), the source read where the entry's bytes lie.
 pub fn extract_source_info_in<'c, T: crate::ext_view::ExtEntryBytes<'c>>(
     extensions: impl IntoIterator<Item = T>,
-) -> Option<SourceInfo> {
+) -> Option<SourceRef<'c>> {
     let ext =
         crate::ext_view::last_by_eid_in(extensions, crate::ext_header::body_eid::SOURCE_INFO)?;
-    decode_source_info_payload(ext.plain_zbuf_in()?)
+    read_source_info(ext.plain_zbuf_in()?).map(|(source, _)| source)
 }
 
-/// Decode the ZBuf payload of a source-info extension into a typed
-/// [`SourceInfo`]. Exposed `pub(crate)` so the dispatcher can call it
-/// directly when it already holds the slice; external callers route
-/// through [`extract_source_info`].
+/// The source the ZBuf payload of a source-info extension says, read where it lies, and the bytes
+/// left behind its number.
 // Out of line: each reader of a source info inlined the decode of its body.
 #[inline(never)]
-fn decode_source_info_payload(bytes: &[u8]) -> Option<SourceInfo> {
+pub(crate) fn read_source_info(bytes: &[u8]) -> Option<(SourceRef<'_>, &[u8])> {
     let (&header, body) = bytes.split_first()?;
     // zidlen ranges 1..=16 because the header's high nibble is 4 bits.
     let zidlen = usize::from(header >> 4).saturating_add(1);
-    let (zid_bytes, rest) = body.split_at_checked(zidlen)?;
-    let mut zid = [0u8; 16];
-    zid.get_mut(..zidlen)?.copy_from_slice(zid_bytes);
-    let (eid_val, eid_consumed) = read_vle_u64(rest)?;
-    if eid_val > u32::MAX as u64 {
-        return None;
-    }
-    let (sn_val, _) = read_vle_u64(rest.get(eid_consumed..)?)?;
-    if sn_val > u32::MAX as u64 {
-        return None;
-    }
-    Some(SourceInfo {
+    let (zid, rest) = body.split_at_checked(zidlen)?;
+    let (eid, width) = read_vle_u64(rest)?;
+    let rest = rest.get(width..)?;
+    let (sn, width) = read_vle_u64(rest)?;
+    let source = SourceRef {
         zid,
-        zid_len: zidlen as u8,
-        eid: eid_val as u32,
-        sn: sn_val as u32,
-    })
+        eid: u32::try_from(eid).ok()?,
+        sn: u32::try_from(sn).ok()?,
+    };
+    Some((source, rest.get(width..)?))
 }
 
 #[cfg(test)]
@@ -1661,7 +1698,10 @@ mod tests {
         bytes.extend_from_slice(&[0xDE, 0xAD, 0xBE]);
         bytes.push(0x05); // VLE eid = 5
         bytes.push(0x07); // VLE sn = 7
-        let info = decode_source_info_payload(&bytes).expect("decode");
+        let (info, behind) = read_source_info(&bytes).expect("decode");
+        assert!(behind.is_empty());
+        assert_eq!(info.zid, &[0xDE, 0xAD, 0xBE][..]);
+        let info = info.to_info();
         assert_eq!(info.zid_len, 3);
         assert_eq!(info.zid_prefix(), &[0xDE, 0xAD, 0xBE][..]);
         // Padding past zid_len is zero.
@@ -2145,7 +2185,7 @@ mod tests {
         record.encoding = Some((5, Some(&b"sch"[..])));
         record.qos = Some(QosLevel::from_raw(0x1a));
         record.attachment = Some(&b"att"[..]);
-        record.source_info = Some(&source);
+        record.source_info = Some(source.view());
 
         let kept = Sample::from_record(&record);
 

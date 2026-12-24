@@ -2129,7 +2129,7 @@ fn a_hold_back_span_holds_the_samples_it_is_sized_for() {
     for (samples, payload) in [(1, 0), (2, 32), (16, 200)] {
         let payload = vec![1; payload];
         let sample = SampleRef {
-            source_info: Some(&source),
+            source_info: Some(source.view()),
             timestamp: Some((1, &zid)),
             encoding: Some((5, Some(b"schema"))),
             attachment: Some(b"att"),

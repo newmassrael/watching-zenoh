@@ -39,7 +39,9 @@ use crate::qos::Priority;
 // A hint is the owned encoding the setters of a build with `pubsub-encoding` take.
 #[cfg(feature = "pubsub-encoding")]
 use crate::sample::EncodingHint;
-use crate::sample::{EncodingRef, QosLevel, Reliability, SampleKind, SourceInfo, TimestampHint};
+use crate::sample::{
+    EncodingRef, QosLevel, Reliability, SampleKind, SourceInfo, SourceRef, TimestampHint,
+};
 use crate::send_wire_error::SendWireError;
 #[cfg(feature = "publish-statements")]
 use crate::session_zid::SessionZid;
@@ -888,7 +890,7 @@ impl<'a> PublishOptions<'a> {
             encoding: gated_encoding(self.encoding.as_ref().map(PublishEncoding::view))
                 .filter(|_| put)
                 .map(|encoding| (encoding.packed_id, encoding.schema)),
-            source_info: gated_source_info_lent(self.source_info.as_ref()),
+            source_info: gated_source_info_lent(self.source_info.as_ref().map(SourceInfo::view)),
             attachment: gated_attachment(self.attachment),
             qos: gated_qos(self.qos),
             #[cfg(feature = "pubsub-ts-stack")]
@@ -1392,7 +1394,7 @@ macro_rules! metadata_gated {
 metadata_gated!(gated_timestamp, "pubsub-timestamp", &TimestampHint);
 metadata_gated!(gated_encoding, "pubsub-encoding", EncodingRef<'_>);
 metadata_gated!(gated_source_info, "pubsub-source-info", SourceInfo);
-metadata_gated!(gated_source_info_lent, "pubsub-source-info", &SourceInfo);
+metadata_gated!(gated_source_info_lent, "pubsub-source-info", SourceRef<'_>);
 metadata_gated!(gated_attachment, "pubsub-attachment", &[u8]);
 metadata_gated!(gated_qos, "pubsub-qos", QosLevel);
 

@@ -522,19 +522,14 @@ impl SampleMarshal {
         }
     }
 
-    /// Write at `at` the marshal over `parts`, which lie where they will be read from now on: the
-    /// parts' own source identity, when they keep one, is pointed at where it lies, and every view
-    /// of the kept parts is written here, at the marshal's final address. Whatever lay at
+    /// Write at `at` the marshal over `parts`, which lie where they will be read from now on: every
+    /// view of the kept parts is written here, at the marshal's final address. Whatever lay at
     /// `at` is written over, not dropped: a marshal holds nothing to let go of.
     ///
     /// # Safety
     /// `at` is valid for writes of a marshal and aligned for one, and `parts` outlive it: both are
     /// their holder's, let go together.
-    pub(crate) unsafe fn write_over(at: *mut Self, parts: &mut SampleParts) {
-        if let Some(info) = parts.source_info.as_ref() {
-            // SAFETY: the parts' own field, which lies with them and is read only while they live.
-            parts.sample.source_info = Some(unsafe { &*core::ptr::from_ref(info) });
-        }
+    pub(crate) unsafe fn write_over(at: *mut Self, parts: &SampleParts) {
         // SAFETY: the caller's: `at` takes a marshal, and the parts outlive it.
         unsafe { at.write(Self::viewing(core::ptr::from_ref(&parts.sample), true)) };
         // SAFETY: the marshal written above.
@@ -710,11 +705,8 @@ impl SampleMarshal {
 /// and a kept reply's, which a marshal views where they lie.
 pub(crate) struct SampleParts {
     sample: SampleRef<'static>,
-    /// A kept sample's source identity, which `sample` reads once bound
-    /// ([`SampleMarshal::write_over`]); none for a sample that carried none.
-    source_info: Option<wz_session_core::sample::SourceInfo>,
-    /// The one block a kept sample's key, payload, attachment, schema and timestamp id were copied
-    /// into, which its sample reads. Held, never read: its drop lets the block go.
+    /// The one block a kept sample's key, payload, attachment, schema, timestamp id and source id
+    /// were copied into, which its sample reads. Held, never read: its drop lets the block go.
     _block: Block,
     /// A kept sample's share of the receive buffer its payload lies in, read there and not copied
     /// into `block`; none for a payload that was copied. Held, never read: its drop lets the
@@ -744,8 +736,8 @@ impl SampleParts {
     /// Write at `parts_at` the parts of a sample kept past its callback: what `marshal` views, with
     /// `payload` as its payload, the one its cell lends, and its
     /// timestamp as it shows it, with the bytes it reads copied once into one block, one after
-    /// another: its key, its payload, its attachment, its encoding's schema and its timestamp's
-    /// id. A payload that lies in a counted receive buffer is not copied: the parts hold a share
+    /// another: its key, its payload, its attachment, its encoding's schema, its timestamp's id and
+    /// its source's. A payload that lies in a counted receive buffer is not copied: the parts hold a share
     /// of the buffer and read it where it lies, as zenoh-pico's sample copy counts its payload's
     /// slice. The largest block holds the longest key and the largest message together
     /// (`crate::process_pool`). The block is the slot `into` claimed where there is a claim
@@ -766,10 +758,13 @@ impl SampleParts {
     ) -> Result<(), NoRoom> {
         let sample = marshal.parts();
         let timestamp = marshal.timestamp_parts();
-        let shared = sample.payload_cell.and_then(Block::share_of_cell);
+        let shared = sample
+            .payload_cell
+            .filter(|_| !sample.payload.is_empty())
+            .and_then(Block::share_of_cell);
         let unlaid = ByteBuf::new();
         // SAFETY: each is the sample's, which outlives the payloads lent over them here.
-        let [key, attachment, schema, zid] = [
+        let [key, attachment, schema, zid, source] = [
             sample.keyexpr.as_bytes(),
             sample.attachment.unwrap_or_default(),
             sample
@@ -777,6 +772,7 @@ impl SampleParts {
                 .and_then(|(_, schema)| schema)
                 .unwrap_or_default(),
             timestamp.map_or(&[][..], |(_, zid)| zid),
+            sample.source_info.map_or(&[][..], |source| source.zid),
         ]
         .map(|bytes| unsafe { ByteBuf::lent(bytes) });
         let lent = [
@@ -785,10 +781,11 @@ impl SampleParts {
             &attachment,
             &schema,
             &zid,
+            &source,
         ];
-        let mut starts = [core::ptr::null::<u8>(); 5];
+        let mut starts = [core::ptr::null::<u8>(); 6];
         let block = Block::laid(&lent, &mut starts, into).ok_or(NoRoom)?;
-        let [key_at, copied_at, attachment_at, schema_at, zid_at] = starts;
+        let [key_at, copied_at, attachment_at, schema_at, zid_at, source_at] = starts;
         let payload_at = if shared.is_some() {
             sample.payload.as_ptr()
         } else {
@@ -815,6 +812,12 @@ impl SampleParts {
                     (packed_id, held.map(|_| at(schema_at, schema.len())))
                 }),
                 timestamp: timestamp.map(|(time, zid)| (time, at(zid_at, zid.len()))),
+                source_info: sample
+                    .source_info
+                    .map(|source| wz_session_core::sample::SourceRef {
+                        zid: at(source_at, source.zid.len()),
+                        ..source
+                    }),
                 #[cfg(feature = "link-peer")]
                 link_peer: sample.link_peer,
                 ..SampleRef::new(
@@ -824,7 +827,6 @@ impl SampleParts {
                     sample.reliability,
                 )
             });
-            core::ptr::addr_of_mut!((*parts_at).source_info).write(sample.source_info.cloned());
             core::ptr::addr_of_mut!((*parts_at)._block).write(block);
             core::ptr::addr_of_mut!((*parts_at)._payload).write(shared);
         }
@@ -863,7 +865,7 @@ impl KeptSample {
         let marshal = core::ptr::addr_of_mut!((*at).marshal);
         // SAFETY: the marshal's place beside the parts written above, which are let go with it.
         unsafe {
-            SampleMarshal::write_over(marshal, &mut *parts);
+            SampleMarshal::write_over(marshal, &*parts);
             (*marshal).held = Held::Kept;
         }
         Ok(())
@@ -6246,10 +6248,10 @@ impl z_source_info_t {
 /// right-zero-padded to 16, so the projection is a copy — but a reader
 /// comparing two zids must compare all 16 bytes, which is what
 /// `z_id_to_string` and every pico program do.
-pub(crate) fn source_info_of(info: &wz_session_core::sample::SourceInfo) -> z_source_info_t {
+pub(crate) fn source_info_of(info: wz_session_core::sample::SourceRef<'_>) -> z_source_info_t {
     z_source_info_t {
         _source_id: crate::entity::z_entity_global_id_t {
-            zid: crate::zid::z_id_t::from_wire(&info.zid),
+            zid: crate::zid::z_id_t::from_wire(info.zid),
             eid: info.eid,
         },
         _source_sn: info.sn,
@@ -6924,7 +6926,7 @@ mod tests {
             attachment: Some(&b"attachment"[..]),
             encoding: Some((11, Some(&b"schema"[..]))),
             timestamp: Some((0x1234_5678, &clock[..])),
-            source_info: Some(&info),
+            source_info: Some(info.view()),
             ..SampleRef::new(
                 "demo/read/full",
                 b"payload",
@@ -8297,7 +8299,7 @@ mod tests {
         sample.attachment = Some(&b"att"[..]);
         sample.encoding = Some((7, Some(&b"utf8"[..])));
         sample.timestamp = Some((5, &zid[..]));
-        sample.source_info = Some(&info);
+        sample.source_info = Some(info.view());
         // SAFETY: the marshal is let go before `sample` and what it borrows.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         let marshal_cell = marshal.cell();
@@ -8729,16 +8731,15 @@ mod tests {
         }
     }
 
-    /// A kept sample's source identity is read where its own parts keep it: its parts are written
-    /// in their place and its marshal over them there, so the sample the parts hold points at the
-    /// parts' own field, and the view reads it. Turned red by parts moved after the marshal was
-    /// written over them, or an identity left pointing at the original's.
+    /// A kept sample's source is read where its own parts keep it: the zid lies in their block with
+    /// the rest of what was lent, and the view reads it. Turned red by a zid left pointing at the
+    /// original's.
     #[test]
-    fn a_kept_samples_source_identity_is_read_where_its_parts_keep_it() {
+    fn a_kept_samples_source_is_read_where_its_parts_keep_it() {
         let info = wz_session_core::sample::SourceInfo::new(&[0x21; 16], 7, 9);
         let mut sample =
             SampleRef::new("demo/source", b"p", SampleKind::Put, Reliability::Reliable);
-        sample.source_info = Some(&info);
+        sample.source_info = Some(info.view());
         // SAFETY: the marshal is let go before `sample` and `info`.
         let marshal = unsafe { SampleMarshal::lent(&sample, true) };
         let marshal_cell = marshal.cell();
@@ -8748,19 +8749,16 @@ mod tests {
             .cast::<KeptSample>();
         // SAFETY: the place the clone filled, live until it is let go of below.
         unsafe {
-            let own = (*kept)
-                .parts
-                .source_info
-                .as_ref()
-                .expect("the identity is kept");
-            assert_eq!(own, &info);
             let read = (*kept)
                 .parts
                 .sample
                 .source_info
                 .expect("read by the kept sample");
-            assert!(core::ptr::eq(read, own), "read where the parts keep it");
-            assert!(!core::ptr::eq(read, &info), "not the original's");
+            assert_eq!(read, info.view());
+            assert!(
+                !core::ptr::eq(read.zid, info.zid_prefix()),
+                "not the original's"
+            );
             let view = (*kept).marshal.source_info_view();
             assert!(inside(&(*kept).marshal, view as usize));
             free_sample_marshal(kept.cast::<c_void>());

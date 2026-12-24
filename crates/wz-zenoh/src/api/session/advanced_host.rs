@@ -196,6 +196,7 @@ pub fn stamps_of(options: &PublishOptions<'_>) -> (Option<uhlc::Timestamp>, Opti
         options
             .source_info
             .as_ref()
+            .map(wz_session_core::sample::SourceInfo::view)
             .and_then(port_glue::source_info_from),
     )
 }

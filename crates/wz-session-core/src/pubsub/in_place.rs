@@ -43,7 +43,7 @@ use crate::bounded::Storage;
 use crate::driver_loop::{InPlaceRecord, OwedToProjection};
 use crate::network_message::{LentBody, Publication};
 use crate::reliability::Reliability;
-use crate::sample::{QosLevel, SourceInfo};
+use crate::sample::QosLevel;
 use crate::sink::{FanOut, SampleDelivery, SampleRef};
 use crate::wireexpr_resolve::{
     resolve_viewed_parts_held_planned, resolve_viewed_parts_planned, KeyAt, KeyexprOut,
@@ -128,15 +128,13 @@ impl KeptNaming {
     }
 
     /// The sample of the Push `record` lends, read over the frame and what this keeps of the
-    /// peer's naming, the source info written into `source_info`: what the lend with the peer's
-    /// side held answers for the frame's own literal and for the id this kept, `None` for what
-    /// it drops. [`NotKept`] for every other form of key (a suffix, another id, our own space's,
+    /// peer's naming: what the lend with the peer's side held answers for the frame's own
+    /// literal and for the id this kept, `None` for what it drops. [`NotKept`] for every other form of key (a suffix, another id, our own space's,
     /// a member's of a group), for a body the lent form does not represent, and for any Push
     /// while nothing is kept.
     pub fn lend<'r, 'a: 'r>(
         &'r self,
         record: &InPlaceRecord<'a, '_>,
-        source_info: &'r mut Option<SourceInfo>,
     ) -> Result<Option<SampleRef<'r>>, NotKept> {
         if !self.kept {
             return Err(NotKept);
@@ -169,15 +167,7 @@ impl KeptNaming {
         } else {
             return Err(NotKept);
         };
-        let lent = sample_of(
-            body,
-            keyexpr,
-            None,
-            origin,
-            push,
-            source_info,
-            self.own_zid.held(),
-        );
+        let lent = sample_of(body, keyexpr, None, origin, push, self.own_zid.held());
         #[cfg(feature = "rx-shared-bytes")]
         let lent = placed(record, lent);
         lent
@@ -251,9 +241,8 @@ fn placed<'s, 'a: 's, E>(
 }
 
 /// The sample of the Push `push` whose body is `body` and whose key is `keyexpr`, the key's
-/// row of the key arena `held` where the key is one, the source info written into
-/// `source_info`; `None` for the session's own sample echoed back, `own` being its zid. It never
-/// refuses: its answer has the caller's own type, so the sample is written once, where it is read,
+/// row of the key arena `held` where the key is one; `None` for the session's own sample echoed
+/// back, `own` being its zid. It never refuses: its answer has the caller's own type, so the sample is written once, where it is read,
 /// and moved by no caller.
 fn sample_of<'s, E>(
     body: LentBody<'s, '_>,
@@ -261,7 +250,6 @@ fn sample_of<'s, E>(
     held: Option<&'s crate::key_arena::KeyRef>,
     origin: PushOrigin,
     push: Publication<'s, '_>,
-    source_info: &'s mut Option<SourceInfo>,
     own: Option<&[u8]>,
 ) -> Result<Option<SampleRef<'s>>, E> {
     let PushOrigin {
@@ -281,20 +269,16 @@ fn sample_of<'s, E>(
         None
     };
     #[cfg(feature = "pubsub-source-info")]
-    {
-        *source_info = crate::sample::extract_source_info_in(body.source_info);
-    }
+    let source_info = crate::sample::extract_source_info_in(body.source_info);
     #[cfg(not(feature = "pubsub-source-info"))]
-    {
+    let source_info: Option<crate::sample::SourceRef<'s>> = {
         let _ = body.source_info;
-        *source_info = None;
-    }
-    let source_info: &'s Option<SourceInfo> = source_info;
+        None
+    };
     // The self-echo rule of `dispatch_push`, on the same fields: a
     // wire-arrived sample whose source names this session is not fired.
     if let (Some(own), Some(info)) = (own, source_info) {
-        let prefix = info.zid_prefix();
-        if !prefix.is_empty() && crate::peer_target::names_node(own, prefix) {
+        if !info.zid.is_empty() && crate::peer_target::names_node(own, info.zid) {
             return Ok(None);
         }
     }
@@ -321,7 +305,7 @@ fn sample_of<'s, E>(
         timestamp: body
             .timestamp
             .map(|ts| (ts.time, ts.zid.into_inner().as_slice())),
-        source_info: source_info.as_ref(),
+        source_info,
         // A message is read in place only off a link, so it was routed to this node.
         #[cfg(feature = "pubsub-ts-stack")]
         routed: true,
@@ -353,8 +337,7 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
     /// frame, for a caller that hands it to the subscribers itself
     /// (`SessionTables::pin_subscribers`). `subs` are the subscriptions the sample is delivered to,
     /// read for our own id space alone. The key is written into `key` wherever it does not lie in
-    /// the frame and the source info into `source_info`: the sample borrows the frame and those two
-    /// alone, so whoever hands it out with the tables let go holds nothing of this side, which a
+    /// the frame: the sample borrows the frame and that alone, so whoever hands it out with the tables let go holds nothing of this side, which a
     /// holder of the tables may reach exclusively meanwhile. A key read out of a row of the key
     /// arena is copied too: the sample names no such key ([`SampleRef::held`]).
     ///
@@ -367,13 +350,12 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         self,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
-        source_info: &'r mut Option<SourceInfo>,
         key: &'r mut KeyexprRow,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
         let (table, lent) = self.into_lent();
         let keys = lent.keys();
-        table.lend_in_place_apart(keys, subs, record, source_info, key, plan)
+        table.lend_in_place_apart(keys, subs, record, key, plan)
     }
 
     /// [`Self::lend_in_place_apart`], what the lend read of the peer's naming kept in `kept` for
@@ -383,7 +365,6 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         self,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
-        source_info: &'r mut Option<SourceInfo>,
         key: &'r mut KeyexprRow,
         plan: &mut Option<crate::session_tables::Planned>,
         kept: &mut KeptNaming,
@@ -391,7 +372,7 @@ impl<'v, Q: Storage> crate::table_view::TableViewMut<'v, SubscriberPeer<Q>> {
         let (table, lent) = self.into_lent();
         let keys = lent.keys();
         let own_zid = table.naming.own_zid;
-        let lent = table.lend_in_place_apart(keys, subs, record, source_info, key, plan);
+        let lent = table.lend_in_place_apart(keys, subs, record, key, plan);
         kept.keep(own_zid, record, &lent);
         lent
     }
@@ -467,7 +448,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
         keys: &Q::Keys,
         subs: &L,
         record: &InPlaceRecord<'a, '_>,
-        source_info: &'r mut Option<SourceInfo>,
         key: &'r mut KeyexprRow,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> LentPush<'r> {
@@ -495,15 +475,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
                     return Err(OwedToProjection);
                 }
             };
-        let lent = sample_of(
-            body,
-            keyexpr,
-            None,
-            origin,
-            push,
-            source_info,
-            naming.own_zid.held(),
-        );
+        let lent = sample_of(body, keyexpr, None, origin, push, naming.own_zid.held());
         #[cfg(feature = "rx-shared-bytes")]
         let lent = placed(record, lent);
         lent
@@ -556,7 +528,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
             face,
             ..
         } = self;
-        let mut source_info = None;
         // The key and, for a key the peer declared and names by its id alone, its delivery plan,
         // found by the one lookup of the peer's table.
         let mut plan = None;
@@ -566,7 +537,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
             &*subs,
             push,
             origin,
-            &mut source_info,
             &mut plan,
         )?
         else {
@@ -601,8 +571,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
     }
 
     /// The sample of `push`, over the frame and the peer's table (`naming`, lent its set's keys),
-    /// its source info written into `source_info`, and into `plan` the delivery plan of its key
-    /// where the peer declared the key and the Push names it by its id alone; `None` for a Push the
+    /// and written into `plan` the delivery plan of its key where the peer declared the key and the Push names it by its id alone; `None` for a Push the
     /// owned path drops too, or the session's own sample echoed back. A keyexpr that has to be
     /// composed is composed in `out`, which refuses one past it where its capacity is fixed. Handed
     /// the side's fields alone, so a caller counts a fallback in another.
@@ -612,7 +581,6 @@ impl<Q: Storage> SubscriberPeer<Q> {
         subs: &L,
         push: Publication<'s, '_>,
         origin: PushOrigin,
-        source_info: &'s mut Option<SourceInfo>,
         plan: &mut Option<crate::session_tables::Planned>,
     ) -> Result<Option<SampleRef<'s>>, Fallback> {
         let (naming, keys) = naming.parts();
@@ -638,15 +606,7 @@ impl<Q: Storage> SubscriberPeer<Q> {
             Err(KeyexprPastBound) => return Err(Fallback::KeyexprPastBound),
         };
         *plan = planned.and_then(|plan| subs.read_plan(keyexpr, plan));
-        sample_of(
-            body,
-            keyexpr,
-            held,
-            origin,
-            push,
-            source_info,
-            naming.own_zid.held(),
-        )
+        sample_of(body, keyexpr, held, origin, push, naming.own_zid.held())
     }
 
     /// What [`Self::lend_in_place_apart`] reads of the Push `push` its peer `sender` sent, before
@@ -729,7 +689,7 @@ mod tests {
     use crate::network_message::NetworkMessage;
     use crate::network_message::PushRead;
     use crate::pubsub::InPlaceFallbacks;
-    use crate::sample::{EncodingHint, TimestampHint};
+    use crate::sample::{EncodingHint, SourceInfo, SourceRef, TimestampHint};
     use crate::sample_kind::SampleKind;
     use crate::sink::BoxedSink;
     use crate::sink::SampleRef;
@@ -780,7 +740,7 @@ mod tests {
                         attachment: s.attachment.map(<[u8]>::to_vec),
                         timestamp: s.timestamp_hint(),
                         encoding: s.encoding_hint(),
-                        source_info: s.source_info.cloned(),
+                        source_info: s.source_info.map(SourceRef::to_info),
                         #[cfg(feature = "pubsub-ts-stack")]
                         ts_stack: s.ts_stack.cloned(),
                         #[cfg(feature = "pubsub-ts-stack")]
@@ -1558,15 +1518,8 @@ mod tests {
 
         let mut side = lent_side("mine/");
         let keys = session_keys();
-        let (mut source_info, mut row) = (None, KeyexprRow::new_static());
-        match side.lend_in_place_apart(
-            &keys,
-            &*table,
-            &record,
-            &mut source_info,
-            &mut row,
-            &mut None,
-        ) {
+        let mut row = KeyexprRow::new_static();
+        match side.lend_in_place_apart(&keys, &*table, &record, &mut row, &mut None) {
             Ok(Some(sample)) => assert_eq!(sample.keyexpr, "mine/x"),
             Ok(None) => panic!("a Push the side resolves lent nothing"),
             Err(OwedToProjection) => panic!("a key that fits the row was owed to the projection"),
@@ -1575,17 +1528,10 @@ mod tests {
 
         let literal = alloc::format!("{}/", "a".repeat(crate::caps::MAX_KEYEXPR_BYTES - 1));
         let mut past = lent_side(&literal);
-        let (mut source_info, mut row) = (None, KeyexprRow::new_static());
+        let mut row = KeyexprRow::new_static();
         assert!(
             matches!(
-                past.lend_in_place_apart(
-                    &keys,
-                    &*table,
-                    &record,
-                    &mut source_info,
-                    &mut row,
-                    &mut None
-                ),
+                past.lend_in_place_apart(&keys, &*table, &record, &mut row, &mut None),
                 Err(OwedToProjection)
             ),
             "a key past the row was lent"
@@ -1647,21 +1593,15 @@ mod tests {
             };
             assert_eq!(delivered, [expected], "{expected}: another key delivered");
             let (table, side) = registry.split_mut();
-            let mut source_info = None;
             let mut key = KeyexprRow::new_static();
-            let (lent_at, held) = match side.lend_in_place_apart(
-                &*table,
-                &record,
-                &mut source_info,
-                &mut key,
-                &mut None,
-            ) {
-                Ok(Some(sample)) => {
-                    assert_eq!(sample.keyexpr, expected);
-                    (sample.keyexpr.as_ptr(), sample.held.is_some())
-                }
-                _ => panic!("{expected}: the lend apart lent nothing"),
-            };
+            let (lent_at, held) =
+                match side.lend_in_place_apart(&*table, &record, &mut key, &mut None) {
+                    Ok(Some(sample)) => {
+                        assert_eq!(sample.keyexpr, expected);
+                        (sample.keyexpr.as_ptr(), sample.held.is_some())
+                    }
+                    _ => panic!("{expected}: the lend apart lent nothing"),
+                };
             assert!(!held, "{expected}: the sample names a key of the arena");
             assert_eq!(
                 wire.as_ptr_range().contains(&lent_at),
@@ -1712,8 +1652,7 @@ mod tests {
                 7,
                 crate::qos::Priority::DEFAULT,
             );
-            let mut source_info = None;
-            kept.lend(&record, &mut source_info)
+            kept.lend(&record)
                 .map(|sample| sample.map(|sample| sample.keyexpr.to_string()))
         };
         let mut held = |kept: &mut KeptNaming, wire: &[u8]| {
@@ -1725,16 +1664,8 @@ mod tests {
                 crate::qos::Priority::DEFAULT,
             );
             let (table, side) = registry.split_mut();
-            let mut source_info = None;
             let mut key = KeyexprRow::new_static();
-            match side.lend_in_place_kept(
-                &*table,
-                &record,
-                &mut source_info,
-                &mut key,
-                &mut None,
-                kept,
-            ) {
+            match side.lend_in_place_kept(&*table, &record, &mut key, &mut None, kept) {
                 Ok(Some(sample)) => sample.keyexpr.to_string(),
                 _ => panic!("the lend with the side held lent nothing"),
             }

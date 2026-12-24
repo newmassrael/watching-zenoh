@@ -333,7 +333,7 @@ impl SampleMarshal {
             .map(|(time, zid)| crate::timestamp::z_timestamp_t::from_parts(time, zid));
         match view.source_info {
             Some(info) => {
-                self.source_info = Some(info.clone());
+                self.source_info = Some(info.to_info());
                 rebind = true;
             }
             None => rebind |= self.source_info.take().is_some(),
@@ -925,7 +925,10 @@ mod tests {
                     .encoding
                     .as_ref()
                     .map(|hint| (hint.packed_id, hint.schema.as_deref())),
-                source_info: self.source_info.as_ref(),
+                source_info: self
+                    .source_info
+                    .as_ref()
+                    .map(wz_session_core::sample::SourceInfo::view),
                 ..SampleRef::new(
                     self.keyexpr,
                     self.payload,
@@ -1150,7 +1153,10 @@ mod tests {
                     .encoding
                     .as_ref()
                     .map(|hint| (hint.packed_id, hint.schema.as_deref())),
-                source_info: self.source_info.as_ref(),
+                source_info: self
+                    .source_info
+                    .as_ref()
+                    .map(wz_session_core::sample::SourceInfo::view),
                 plain: self.plain,
                 ..SampleRef::new("k", b"p", kind, Reliability::Reliable)
             }

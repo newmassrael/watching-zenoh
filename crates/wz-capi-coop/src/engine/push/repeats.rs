@@ -3,9 +3,10 @@
 
 //! The Pushes of one publisher on one link handed as a run
 //! (`docs/design/one-message-paths.md`, R1 and R2): the read of a link keeps the last few Pushes
-//! it handed to one subscriber each, known again by their bytes
+//! it handed to one subscriber each, known again by the bytes before their bodies
 //! (`wz_session_core::pubsub::RepeatedPush`), and hands a Push that begins with one's bytes to that
-//! one's subscriber, its call begun once for the Pushes that follow each other.
+//! one's subscriber, whatever its body says, its call begun once for the Pushes that follow each
+//! other.
 //!
 //! What a Push kept stands on, and what forgets it where that changes:
 //!
@@ -112,14 +113,13 @@ impl<Abi: EngineCallbacks> Kept<Abi> {
         }
     }
 
-    /// What the record at the front of `rest` is known by, where it repeats this Push on a frame of
-    /// `reliable` and `priority`.
+    /// Whether the record at the front of `rest`, on a frame of `reliable` and `priority`, repeats
+    /// this Push and says the header and the encoding the last that did said.
     #[inline(always)]
-    fn known_by(&self, rest: &[u8], reliable: bool, priority: Priority) -> Option<FrameRepeat<'_>> {
-        let frame = self.push.on_frame(reliable, priority)?;
+    fn known_by(&self, rest: &[u8], reliable: bool, priority: Priority) -> bool {
         #[cfg(all(test, feature = "std"))]
         COMPARED.with(|count| count.set(count.get().wrapping_add(1)));
-        frame.begins(rest).then_some(frame)
+        self.push.repeated_by(rest, reliable, priority)
     }
 }
 
@@ -218,8 +218,10 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
     }
 
     /// The Push kept that the record at the front of `rest` repeats on a frame of `reliable` and
-    /// `priority`, and what it is known by there: the one found last is compared first, as a
-    /// publisher's Pushes follow each other, so those are compared with it alone.
+    /// `priority`, and what the records behind it are read by: the one found last is compared first,
+    /// as a publisher's Pushes follow each other, so those are compared with it alone. One whose body
+    /// begins otherwise than the last's is known by what comes before it
+    /// ([`RepeatedPush::turned_by`]).
     // Out of line: inlined, the search is a body for each place, and the addresses all of them use
     // are made before the first is compared.
     #[inline(never)]
@@ -230,21 +232,21 @@ impl<Abi: EngineCallbacks> PushRepeats<Abi> {
         priority: Priority,
     ) -> Option<(&Kept<Abi>, FrameRepeat<'_>)> {
         let Self { kept, found, .. } = self;
+        if !kept
+            .get(usize::from(*found))?
+            .known_by(rest, reliable, priority)
+        {
+            cold_path();
+            let turns = |kept: &mut Kept<Abi>| kept.push.turned_by(rest, reliable, priority);
+            if !kept.get_mut(usize::from(*found)).is_some_and(turns) {
+                *found = kept
+                    .iter_mut()
+                    .zip(0..)
+                    .find_map(|(kept, at)| (at != *found && turns(kept)).then_some(at))?;
+            }
+        }
         let last = kept.get(usize::from(*found))?;
-        if let Some(frame) = last.known_by(rest, reliable, priority) {
-            return Some((last, frame));
-        }
-        cold_path();
-        for (kept, at) in kept.iter().zip(0..) {
-            if at == *found {
-                continue;
-            }
-            if let Some(frame) = kept.known_by(rest, reliable, priority) {
-                *found = at;
-                return Some((kept, frame));
-            }
-        }
-        None
+        Some((last, last.push.frame()))
     }
 }
 
@@ -418,7 +420,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return None;
         }
         let front = *left;
-        let Some((kept, frame)) = repeats.find(front, reliable, priority) else {
+        let Some((kept, mut frame)) = repeats.find(front, reliable, priority) else {
             cold_path();
             return None;
         };
@@ -438,17 +440,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             cold_path();
             return None;
         };
-        // One buffer holds every record of `rest`. Whether the pool keeps another free is asked once
-        // for them: another thread's link may take the last one while a callback keeps its share,
-        // whenever it is asked.
-        #[cfg(wz_links_lent)]
-        let cell = self.rx_shares.cell_of(front);
-        // A let-go owed already waits for this delivery's end, which a second Push would put off.
-        let alone = self.deliveries.owes();
+        // One buffer holds every record of `rest`, so each sample names it, one with no payload as
+        // well. Whether the pool keeps another free is asked once for them: another thread's link may
+        // take the last one while a callback keeps its share, whenever it is asked.
         #[cfg(wz_links_lent)]
         {
-            sample.payload_cell = cell.filter(|_| !sample.payload.is_empty());
+            sample.payload_cell = self.rx_shares.cell_of(front);
         }
+        // A let-go owed already waits for this delivery's end, which a second Push would put off: it is
+        // told as one more event, a count no other asking answers.
+        let cut_at = if self.deliveries.owes() {
+            cold_path();
+            cut_at.wrapping_sub(1)
+        } else {
+            cut_at
+        };
         // A side subscription, and a row whose callbacks share a machine, are handed each sample
         // by its own walk; any other row's callback is handed the stretch in one call of its own.
         #[cfg(feature = "advanced")]
@@ -475,7 +481,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             let next = stretch_step(|sample| {
                 *left = after;
-                if alone || self.runs_cut() != cut_at {
+                if self.runs_cut() != cut_at {
                     cold_path();
                     return false;
                 }
@@ -489,10 +495,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     return false;
                 };
                 after = behind;
-                #[cfg(wz_links_lent)]
-                {
-                    sample.payload_cell = cell.filter(|_| !sample.payload.is_empty());
-                }
                 #[cfg(test)]
                 counted();
                 true

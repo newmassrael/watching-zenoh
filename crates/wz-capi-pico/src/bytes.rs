@@ -1120,6 +1120,8 @@ impl ByteBuf {
     #[cfg_attr(feature = "query", inline(never))]
     pub(crate) fn try_clone(&self) -> Result<Self, NoRoom> {
         let block = match &self.block {
+            // No byte is to be read where it lies, so none keeps a receive buffer from its link.
+            Some(block) if self.extent == 0 && block.is_receive() => return self.copied(),
             Some(block) => Some(block.share().ok_or(NoRoom)?),
             None if self.stands() => None,
             None => return self.copied(),
@@ -3298,9 +3300,10 @@ pub(crate) mod block_tests {
     /// A lent payload read where a link lent it from a session's receive buffer clones as a share
     /// of that buffer: the clone reads the bytes where they lie, copying none, the buffer stays out
     /// of its pool after its link lets it go, and the clone's drop gives it back. CONTROL: the same
-    /// payload lent with no buffer named clones as a copy. Turned red by a clone that copies a
-    /// payload whose buffer is named (`ByteBuf::lent_in` keeping no block), or a drop that gives a
-    /// receive buffer to the process pool instead (`Block`'s drop not reading `RECEIVE`).
+    /// payload lent with no buffer named clones as a copy. A clone of no bytes takes no share. Turned
+    /// red by a clone that copies a payload whose buffer is named (`ByteBuf::lent_in` keeping no
+    /// block), by one that keeps a buffer for no byte, or by a drop that gives a receive buffer to
+    /// the process pool instead (`Block`'s drop not reading `RECEIVE`).
     #[cfg(target_has_atomic = "8")]
     #[test]
     fn a_clone_of_a_lent_payload_shares_its_receive_buffer_and_copies_no_byte() {
@@ -3338,6 +3341,11 @@ pub(crate) mod block_tests {
         let clone = lent.try_clone().expect("a share takes no room");
         assert_eq!(start_of(&clone), at, "read where the link lent it");
         assert_eq!(clone.as_slice(), b"payload");
+
+        // SAFETY: as above.
+        let none = unsafe { ByteBuf::lent_in(&payload[..0], cell) };
+        let empty = none.try_clone().expect("no byte takes no room");
+        assert!(empty.block.is_none() && empty.as_slice().is_empty());
 
         drop(link);
         assert_eq!(
