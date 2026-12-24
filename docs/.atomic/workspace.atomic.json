@@ -5020,6 +5020,75 @@
         "The lane-arena shard under Miri was not run at this tip: a second undefined behaviour behind the first would show only there, and the next nightly run reads it",
         "The four images were not measured at this tip"
       ]
+    },
+    "Round 7022": {
+      "decision_summary": "- The send-failure table's get counts its closure's drop in a counter that outlives the sessions. The counter was a temporary of one statement and the get's end wrote it in a later turn, which the address sanitizer named.",
+      "changes_bullets": [
+        "wz-capi-pico: send_failure_world.rs keeps the counter beside the samples heard"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico in the host profile's features and limits: send_failure_world, 9 of 10 passed; the tenth reads a code main had moved and has a tip of its own",
+        "clippy with warnings denied and the static gates: rc 0",
+        "not run: the sanitizer lane, the whole suite"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7023": {
+      "decision_summary": "- A test stream's transport storage is given back in the transport's drop, where the door says it is the program's again; it was leaked, so the heap test of a queryable found two blocks.",
+      "changes_bullets": [
+        "wz-capi-pico: tests/support/program_streams.rs owns the storage with the transport's context"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico in the host profile's features and limits: query_reply_heap failed 1 of 1 without the change and passed 1 of 1 with it",
+        "clippy with warnings denied and the static gates: rc 0",
+        "not run: the sanitizer lane, the whole suite"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7024": {
+      "decision_summary": "- The gravestone test runs a link value's release for a gravestone, as the library does, and counts a made-up value alone. Such a release is run for a gravestone by design and passes over its null parts, and the test counted that as a value let go.",
+      "changes_bullets": [
+        "wz-capi-pico: owned_rule.rs and owned_rows.rs ask whether the block holds a made-up value before counting",
+        "wz-capi-pico-ext: its stand-in of the count takes the same question"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico in the host profile's features and limits: owned_rows, all passed; the gravestone test failed without the change",
+        "clippy with warnings denied and the static gates: rc 0",
+        "not run: the sanitizer lane, the whole suite"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
+    },
+    "Round 7025": {
+      "decision_summary": "- The simulated world's tests of a link's send ring take a frame at the batch a session opens at. The host profile holds a batch of 65535 and opens at 2048, and four tests took the bound for the frame.",
+      "changes_bullets": [
+        "wz-capi-pico: sim_world.rs states the opened batch and its frame, and drive_mode.rs reads them"
+      ],
+      "verification_bullets": [
+        "wz-capi-pico in the host profile's features and limits: drive_mode and redial_world, all passed; the four tests failed without the change",
+        "clippy with warnings denied and the static gates: rc 0",
+        "not run: the sanitizer lane, the whole suite"
+      ],
+      "impact_refs": [
+        "watching-zenoh/build-and-verify"
+      ],
+      "carry_forward_bullets": [
+        "none"
+      ]
     }
   },
   "inventory_entries": {
