@@ -644,6 +644,17 @@ impl Lists {
         to: Vec<String>,
         dials: &Dials,
     ) -> Result<crate::EngineHold<super::sim::DialEngine>, OpenError> {
+        self.open_within(sim, to, dials, sim.config().max_faces)
+    }
+
+    /// [`Self::open`] by a session that admits `max_faces` faces beside its dial role's.
+    fn open_within(
+        self,
+        sim: &Sim,
+        to: Vec<String>,
+        dials: &Dials,
+        max_faces: usize,
+    ) -> Result<crate::EngineHold<super::sim::DialEngine>, OpenError> {
         let (dial_set, whatami) = match self {
             Self::Peer => (DialSet::Every, WhatAmI::Peer),
             _ => (DialSet::FirstAnswering, WhatAmI::Client),
@@ -653,6 +664,7 @@ impl Lists {
             .with(|config| CoopConfig {
                 dial_set,
                 whatami,
+                max_faces,
                 open_timeout_ms: 50,
                 persistence: OpenPersistence {
                     connect: OpenRetry::Behind,
@@ -882,8 +894,9 @@ fn an_open_is_held_until_the_endpoint_it_tries_once_was_tried() {
 }
 
 /// An endpoint dialled beside the dial role's is tried once its face came up or went, and not while
-/// it dials: the open that tries it is held until then. Turned red by a face under way told as
-/// tried, or an endpoint not given its face yet (`AddedFaces::tried`).
+/// it dials: the open that tries it is held until then. One the session has no place for holds no
+/// open. Turned red by a face under way told as tried, or by an endpoint without a face told as not
+/// tried (`AddedFaces::tried`).
 #[cfg(feature = "open-plan")]
 #[test]
 fn an_endpoint_beside_the_dial_role_is_tried_once_its_face_is_settled() {
@@ -917,4 +930,21 @@ fn an_endpoint_beside_the_dial_role_is_tried_once_its_face_is_settled() {
         assert_eq!(engine.endpoint_up(1), up, "{met:?}");
         assert_eq!(dials.count(), 1, "{met:?}");
     }
+
+    let sim = Sim::new(0x5eed_d1ad);
+    let _first = sim.stand_in(CatchAll::None);
+    let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+    let dials = Dials::new();
+    let to = vec![
+        format!("udp/{STAND_IN_AT}"),
+        format!("udp/{SECOND_AT}{NO_WAIT}"),
+    ];
+    let engine = Lists::Peer
+        .open_within(&sim, to, &dials, 0)
+        .expect("an open that waits for no link");
+    sim.steps_with_time(&engine, 1, "the first link to be up", || {
+        engine.endpoint_up(0)
+    });
+    assert!(engine.endpoint_tried(1), "no place for it");
+    assert_eq!(engine.faces_up(), 1);
 }
