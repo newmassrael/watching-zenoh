@@ -313,7 +313,7 @@ fn an_open_refused_any_of_its_commits_gives_its_block_back() {
         answered += 1;
     }
     assert!(
-        answered > 3,
-        "CONTROL: the head, the arena and the rows are commits apart, {answered} of them"
+        answered > 2,
+        "CONTROL: the arena, the rows' start and their end are commits apart, {answered} of them"
     );
 }

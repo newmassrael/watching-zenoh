@@ -30,7 +30,7 @@ crates/wz-capi-coop/src/tests/congestion.rs	12
 crates/wz-capi-coop/src/tests/dial_set.rs	2
 crates/wz-capi-coop/src/tests/direct_receive_host.rs	2
 crates/wz-capi-coop/src/tests/driven_host.rs	9
-crates/wz-capi-coop/src/tests/group.rs	32
+crates/wz-capi-coop/src/tests/group.rs	28
 crates/wz-capi-coop/src/tests/group_congested.rs	8
 crates/wz-capi-coop/src/tests/host_app.rs	23
 crates/wz-capi-coop/src/tests/host_dtls.rs	3
@@ -47,7 +47,6 @@ crates/wz-capi-coop/src/tests/link_facts_host.rs	4
 crates/wz-capi-coop/src/tests/listen_host.rs	80
 crates/wz-capi-coop/src/tests/multilink_join.rs	2
 crates/wz-capi-coop/src/tests/on_use_listen.rs	2
-crates/wz-capi-coop/src/tests/one_lock.rs	4
 crates/wz-capi-coop/src/tests/one_thread.rs	5
 crates/wz-capi-coop/src/tests/open_walk_time.rs	1
 crates/wz-capi-coop/src/tests/reader_room.rs	4
@@ -126,14 +125,11 @@ crates/wz-runtime-tokio/src/uring_reactor.rs::tests	7
 crates/wz-runtime-tokio/src/writer_queue.rs::tests	17
 crates/wz-runtime-tokio/src/writer_queue/router_egress_tests.rs	3
 crates/wz-runtime-zephyr/src/fd.rs::tests	5
-crates/wz-shm-host/src/shm_auth_segment.rs::tests	2
-crates/wz-shm-host/src/shm_buffer.rs::reactor_tests	3
 crates/wz-storage-host/src/aligner/tests.rs	5
 crates/wz-storage-host/src/manager/tests.rs	3
 crates/wz-storage-host/src/plugin/tests.rs	9
 crates/wz-storage-host/src/replication/tests.rs	2
 crates/wz-storage-host/src/tests.rs	3
-crates/wz-tls-mbedtls/src/stream.rs::over_memory	7
 crates/wz-zenoh-sync/src/event.rs::tests	1
 crates/wz-zenoh/src/api/cancellation.rs::blocking_tests	2
 crates/wz-zenoh/src/api/cancellation.rs::test	4

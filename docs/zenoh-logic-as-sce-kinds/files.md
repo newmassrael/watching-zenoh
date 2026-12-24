@@ -501,6 +501,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/queryable.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/reader_room.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/redial_heap.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/redial_step.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/redial_wait.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/region.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/relisten_heap.rs` | excluded: test | Test-only file by its name. |
@@ -527,6 +528,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/tests/walk_lookup.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/wire_legality.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/work_counts.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-coop/src/tests/world_group.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/time_base.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls.rs` | S7 | |
 | `crates/wz-capi-coop/src/tls/dtls.rs` | S7 | |
@@ -936,6 +938,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-open-plan/src/zenoh_config_finding.rs` | S5 | |
 | `crates/wz-own/src/claim.rs` | S9 | |
 | `crates/wz-own/src/count.rs` | S9 | |
+| `crates/wz-own/src/fatal.rs` | S9 | |
 | `crates/wz-own/src/interleavings.rs` | excluded: test | loom's scenarios of the kernel's counts and claims, compiled only in a test build with `--cfg loom`. |
 | `crates/wz-own/src/lib.rs` | S9 | |
 | `crates/wz-own/src/owed.rs` | S9 | |
@@ -979,6 +982,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-rest/src/lib.rs` | S10 | |
 | `crates/wz-rest/src/sse.rs` | S10 | |
 | `crates/wz-router-core/src/client_store.rs` | S5 | |
+| `crates/wz-router-core/src/declared_rows.rs` | S5 | |
 | `crates/wz-router-core/src/face.rs` | S4 | |
 | `crates/wz-router-core/src/face_io.rs` | S4 | |
 | `crates/wz-router-core/src/future_interest.rs` | S4 | |

@@ -149,6 +149,9 @@ TEST_TARGET = "scripts/lib/test_target.sh"
 ROOT_NAMES = frozenset({"repo_root", "REPO_ROOT", "ROOT", "REPO", "root", "repo", "_wz_tt_root"})
 #: The program a unit runs (`shape_runner.py`), whose blob is in every shape's key.
 RUNNER = "scripts/lib/shape_runner.py"
+#: The words that start it. Isolated (`-I`): python looks for no package of the account's own, a read
+#: outside the unit's inputs, for which bx keeps no pass of it.
+RUN = ("python3", "-I", RUNNER)
 #: The exits of a unit that measured nothing: no standard library for its target, or reads that
 #: could not be read (`shape_runner.UNAUDITED`).
 UNMEASURED_STATUSES = (NO_TARGET, UNAUDITED)
@@ -2835,7 +2838,7 @@ def bx_name_problems(units_: Iterable[dict]) -> list[str]:
 
 
 def unit(shape: Shape, workspace: str) -> dict:
-    argv = ["python3", RUNNER, "--cwd", shape.cwd or "."]
+    argv = [*RUN, "--cwd", shape.cwd or "."]
     for e in shape.env:
         argv += ["--env", e]
     return {"name": shape.name(), "argv": argv + ["--", "cargo", *shape.cargo()],
@@ -4522,7 +4525,7 @@ def selftest() -> int:
 
     u = unit(clip, workspace_of(tree, clip))
     expect("a unit", u["exclusive"] == ["cargo-target:crates"] and u["unmeasured_status"] == [NO_TARGET, UNAUDITED]
-           and u["argv"][:5] == ["python3", RUNNER, "--cwd", "crates", "--"]
+           and u["argv"][:6] == ["python3", "-I", RUNNER, "--cwd", "crates", "--"]
            and re.fullmatch(r"clippy:x:[0-9a-f]{8}", u["name"]), u)
     paths = ["crates", ".", "deploy/mcu-qemu-demo", "deploy/zephyr-app/rust", "a:b", "a/b", "a_b",
              "a_2fb", "sp ace/é", "x" * 200, "y" * 200]
@@ -4613,7 +4616,7 @@ def selftest() -> int:
            and be.packages == ("x",) and be.features is None and be.default, (bc, be))
     store = MemoryShapes()
     head = "c" * 40
-    su = [{"name": f"check:{n}:0000000{i}", "argv": ["python3", RUNNER, "--cwd", ".", "--", "cargo", "check"]}
+    su = [{"name": f"check:{n}:0000000{i}", "argv": [*RUN, "--cwd", ".", "--", "cargo", "check"]}
           for i, n in enumerate("abcd")]
     sk = {x["name"]: {"name": x["name"], "digest": f"{i}" * 64, "lanes": [f"L{i}"], "build": {},
                       "channel": "1.90" if i == 0 else None}
@@ -4666,15 +4669,15 @@ def selftest() -> int:
     # The listing a unit hands the runner is its key's (`audit_word` of the key's record).
     rec = {"inputs": {"files": [["crates/a/src/lib.rs", "100644", "1" * 40]], "gitlinks": [["vendor/sub", "2" * 40]],
                       "lock": []}}
-    plain_argv = ["python3", RUNNER, "--cwd", "crates", "--", "cargo", "check", "-p", "a"]
+    plain_argv = [*RUN, "--cwd", "crates", "--", "cargo", "check", "-p", "a"]
     unit_ = audited({"name": "n", "argv": plain_argv}, audit_word(rec))
     # Red if the listing is not handed to the runner, or the key is read with it: the listing is a
     # function of the key, and a receipt keeps the argv its key was made of.
     expect("a unit hands its key's listing to the runner, and its key's argv is without it",
-           unit_["argv"][4:6] == ["--inputs", audit_word(rec)] and keyed_argv(unit_["argv"]) == plain_argv
-           and shape_runner.parse(unit_["argv"][2:])[3] == audit_word(rec)
+           unit_["argv"][5:7] == ["--inputs", audit_word(rec)] and keyed_argv(unit_["argv"]) == plain_argv
+           and shape_runner.parse(unit_["argv"][len(RUN):])[3] == audit_word(rec)
            and shape_runner.decode_inputs(audit_word(rec)) == (frozenset({"crates/a/src/lib.rs"}), ("vendor/sub",)),
-           unit_["argv"][:6])
+           unit_["argv"][:7])
     # Red if a test target is named after the place that holds it where its [[test]] table names it.
     named_tree = DictTree({
         "crates/m/Cargo.toml": ('[package]\nname = "m"\n\n[[test]]\nname = "m_it"\npath = "tests/it/main.rs"\n\n'

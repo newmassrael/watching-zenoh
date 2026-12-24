@@ -1,0 +1,20 @@
+# The names the legs of one layer of scripts/run-ci.sh have run, a row each:
+# "<leg label> :: <package>|<target>|<test path>" (scripts/lib/test_sets.py).
+# Filed by the landing queue's test-sets action; a name leaves only by a row of
+# removed.toml.
+
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_brings_a_wz_client_machine_back_and_resyncs_after_its_router_is_lost" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_catches_a_wz_client_device_up_from_a_hub_that_stayed_up" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_delivers_a_put_to_the_inbox_and_shows_a_token_appearing" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_forwards_a_wz_client_put_with_block_congestion_control" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_lets_two_wz_clients_meet_and_reach_each_others_engine" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_meets_wz_clients_across_two_federated_routers" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_replays_a_token_that_was_there_first_only_to_a_subscriber_that_asked" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_reports_a_machine_that_goes_by_its_token_ending" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_reports_a_wz_client_that_went_away_as_lost" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_serves_a_live_pair_beside_a_subscriber_that_stopped_reading_blocking_puts" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_serves_a_live_pair_beside_a_subscriber_that_stopped_reading_droppable_puts" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_serves_a_wz_session_driven_as_a_library_the_way_the_binding_does" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_serves_wz_clients_that_run_on_the_cooperative_engine" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_that_is_lost_ends_a_wz_client_session_and_tells_it" = ""
+"E7m wz mesh client conformance :: wz-integration-tests|tests/it/main.rs|files::wz_router_hat_serves_a_wz_client_the_way_the_sce_zenoh_inbox_does::wz_router_hat_that_stops_reading_makes_a_wz_client_put_end_in_an_error_and_not_hang" = ""
