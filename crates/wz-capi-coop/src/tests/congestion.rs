@@ -1146,7 +1146,7 @@ fn the_sessions_message_reading_counts_what_its_link_received() {
         #[cfg(feature = "transport-stats")]
         assert_eq!(
             own.messages,
-            u64::from(engine.transport_stats().rx.t_msgs),
+            engine.transport_stats().rx.t_msgs as u64,
             "one seam counts the messages of both"
         );
         let ported = wz_capi_port::SessionApi::message_reading(&*engine)
