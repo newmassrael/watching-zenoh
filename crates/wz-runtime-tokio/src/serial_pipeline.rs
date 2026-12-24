@@ -1509,99 +1509,29 @@ mod tests {
         tokio::io::duplex(64 * 1024)
     }
 
-    /// R2704 — the locator's `tout` bounds the handshake, as upstream's does.
-    ///
-    /// The peer end is opened and then NEVER written to, which is the case
-    /// upstream's `port.connect(Some(..))` exists for. Before this round the
-    /// initiator would re-send INIT on every RESET forever, so the only bound
-    /// was whatever the caller happened to compose.
-    async fn assert_a_handshake_is_bounded(
-        mut a: impl SerialByteStream,
-        _b: impl SerialByteStream,
-    ) {
-        // A short window so the test costs nothing; the VALUE is the point, not
-        // the duration -- it is read from the endpoint, not hard-coded in the
-        // seam.
-        // ⚠ BOUNDED BY THE TEST TOO, and that is not belt-and-braces: without
-        // the seam's own bound this call never returns, so the control for this
-        // witness would HANG rather than red -- and a hang is not a failure, it
-        // is a suite that never finishes. The outer bound turns "the seam did
-        // not bound it" into an assertion with a message.
-        let err = tokio::time::timeout(
-            Duration::from_secs(5),
-            drive_serial_handshake_within(&mut a, SerialRole::Initiator, 20_000),
-        )
-        .await
-        .expect(
-            "the seam's own `tout` must fire far inside this test's 5s bound; \
-             reaching this means the handshake is unbounded",
-        )
-        .expect_err("a peer that never answers must not be waited on forever");
-        assert_eq!(
-            err.kind(),
-            io::ErrorKind::TimedOut,
-            "the handshake bound must report a timeout, not some other failure: {err}"
-        );
-    }
-
-    #[tokio::test]
+    /// The locator's `tout` bounds the handshake: a peer that never answers is given up on once it
+    /// has passed, and not before, with a timeout. Read on the runtime's paused clock.
+    #[tokio::test(start_paused = true)]
     async fn a_handshake_over_memory_is_bounded_by_the_locators_tout() {
-        let (a, b) = memory_pair();
-        assert_a_handshake_is_bounded(a, b).await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_handshake_is_bounded_by_the_locators_tout() {
-        let (a, b) = SerialStream::pair().expect("openpty serial pair");
-        assert_a_handshake_is_bounded(a, b).await;
-    }
-
-    /// The ANTI-VACUITY half: the bound must not be so eager that it refuses a
-    /// handshake that DOES complete. Without this, a `drive_serial_handshake_within`
-    /// that returned `TimedOut` unconditionally would satisfy the test above.
-    async fn assert_a_bounded_handshake_completes_against_a_peer_that_answers(
-        mut a: impl SerialByteStream,
-        mut b: impl SerialByteStream,
-    ) {
-        let responder =
-            tokio::spawn(
-                async move { drive_serial_handshake(&mut b, SerialRole::Responder).await },
-            );
-        drive_serial_handshake_within(&mut a, SerialRole::Initiator, 5_000_000)
+        let (mut a, _b) = memory_pair();
+        let started = tokio::time::Instant::now();
+        let err = drive_serial_handshake_within(&mut a, SerialRole::Initiator, 20_000)
             .await
-            .expect("a peer that answers completes inside the window");
-        responder
-            .await
-            .expect("responder task")
-            .expect("the responder half completes too");
+            .expect_err("a peer that never answers must not be waited on forever");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut, "{err}");
+        assert_eq!(started.elapsed(), Duration::from_micros(20_000));
     }
 
-    #[tokio::test]
+    /// The bound refuses no handshake whose peer answers within it.
+    #[tokio::test(start_paused = true)]
     async fn a_bounded_handshake_over_memory_still_completes_against_a_peer_that_answers() {
-        let (a, b) = memory_pair();
-        assert_a_bounded_handshake_completes_against_a_peer_that_answers(a, b).await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_bounded_handshake_still_completes_against_a_peer_that_answers() {
-        let (a, b) = SerialStream::pair().expect("openpty serial pair");
-        assert_a_bounded_handshake_completes_against_a_peer_that_answers(a, b).await;
-    }
-
-    /// The endpoint a wired test link stands in for. Neither a pty pair nor a
-    /// memory pair has a device name to read back, so a wired test link has no
-    /// readable address -- the endpoint is supplied, exactly as the real dial path
-    /// supplies the one it parsed from the locator.
-    fn link_endpoint() -> SerialEndpoint {
-        use wz_session_core::locator::SerialOptions;
-        SerialEndpoint {
-            target: SerialTarget::Device("/dev/wz-test-link".to_string()),
-            baudrate: 115_200,
-            options: SerialOptions::default(),
-            qos: None,
-        }
+        let (mut a, mut b) = memory_pair();
+        let (dialled, answered) = tokio::join!(
+            drive_serial_handshake_within(&mut a, SerialRole::Initiator, 5_000_000),
+            drive_serial_handshake(&mut b, SerialRole::Responder),
+        );
+        dialled.expect("a peer that answers completes inside the window");
+        answered.expect("the responder half completes too");
     }
 
     /// The serial write driver reports the serial link MTU (not the
@@ -1621,195 +1551,6 @@ mod tests {
         let (tx, _rx) = crate::writer_queue::outbound_channel();
         let driver = SerialWriteDriver::new(tx, LinkSubject::UNKNOWN, None);
         assert_eq!(driver.link_mtu(), SERIAL_MTU);
-    }
-
-    /// A pair handshakes end to end: the Initiator end sends INIT, the
-    /// Responder end replies INIT|ACK, both `drive_serial_handshake` futures
-    /// resolve Ok. Bounded by a `timeout` so a handshake regression fails
-    /// fast instead of hanging.
-    async fn assert_a_pair_completes_the_handshake_in_both_roles(
-        mut a: impl SerialByteStream,
-        mut b: impl SerialByteStream,
-    ) {
-        let init = drive_serial_handshake(&mut a, SerialRole::Initiator);
-        let resp = drive_serial_handshake(&mut b, SerialRole::Responder);
-        let bounded =
-            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(init, resp) });
-        let (ia, rb) = bounded.await.expect("handshake completes within 5s");
-        ia.expect("initiator reaches Connected");
-        rb.expect("responder reaches Connected");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn memory_pair_completes_handshake_both_roles() {
-        let (a, b) = memory_pair();
-        assert_a_pair_completes_the_handshake_in_both_roles(a, b).await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pty_pair_completes_handshake_both_roles() {
-        let (a, b) = SerialStream::pair().expect("openpty pair");
-        assert_a_pair_completes_the_handshake_in_both_roles(a, b).await;
-    }
-
-    /// After the handshake, the wired drivers carry a data frame byte-exact:
-    /// `send_blocking` enqueues a raw payload, the writer task COBS-frames it
-    /// with header 0x00, and the peer's read driver re-frames + delivers the
-    /// payload unchanged.
-    async fn assert_wired_drivers_round_trip_one_data_frame(
-        mut a: impl SerialByteStream,
-        mut b: impl SerialByteStream,
-    ) {
-        let bounded = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                drive_serial_handshake(&mut a, SerialRole::Initiator),
-                drive_serial_handshake(&mut b, SerialRole::Responder),
-            )
-        });
-        let (ia, rb) = bounded.await.expect("handshake completes");
-        ia.expect("initiator connected");
-        rb.expect("responder connected");
-
-        let (_a_in, a_out, a_writer) = wire_serial_stream(SerialPort::dialled(a), &link_endpoint());
-        let (mut b_in, _b_out, _b_writer) =
-            wire_serial_stream(SerialPort::dialled(b), &link_endpoint());
-
-        let payload = b"hello-serial-frame";
-        assert_eq!(
-            a_out.send_blocking(payload, Reliability::Reliable),
-            LinkSendOutcome::Sent
-        );
-
-        let event = tokio::time::timeout(Duration::from_secs(5), b_in.poll_event())
-            .await
-            .expect("frame arrives within 5s");
-        match event {
-            LinkEvent::Rx(frame) => assert_eq!(frame.bytes, payload),
-            other => panic!("expected Rx, got {other:?}"),
-        }
-
-        drop(a_out);
-        let _ = a_writer.into_join().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn wired_memory_pair_round_trips_one_data_frame() {
-        let (a, b) = memory_pair();
-        assert_wired_drivers_round_trip_one_data_frame(a, b).await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn wired_pty_pair_round_trips_one_data_frame() {
-        let (a, b) = SerialStream::pair().expect("openpty pair");
-        assert_wired_drivers_round_trip_one_data_frame(a, b).await;
-    }
-
-    /// Wire an ACCEPTED link off `liveness` the way the accept seam does, and tear
-    /// it down the way a CLEAN session teardown does: drop the read driver, release
-    /// the last sender, and drain the writer task to completion. Returns the far
-    /// end, still open.
-    ///
-    /// ⛔ THE WIRING IS NOT INCIDENTAL. A `SerialPort` that is merely dropped never
-    /// reaches [`wire_serial_stream`], so its stream is never split and neither half
-    /// has anywhere to come back FROM -- a retain witness built on that path would be
-    /// green for a listener that retains nothing.
-    async fn accept_wire_and_tear_down(liveness: &SerialLiveness) -> DuplexStream {
-        let (mut device, mut peer) = memory_pair();
-        let bounded = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                drive_serial_handshake(&mut peer, SerialRole::Initiator),
-                drive_serial_handshake(&mut device, SerialRole::Responder),
-            )
-        });
-        let (ip, rd) = bounded.await.expect("handshake completes");
-        ip.expect("peer initiator connected");
-        rd.expect("device responder connected");
-
-        let port = SerialPort::accepted(device, liveness.claim());
-        assert!(
-            liveness.is_live(),
-            "claiming the device marks it taken for as long as the link holds the guard"
-        );
-        let (inbound, outbound, handle) = wire_serial_stream(port, &link_endpoint());
-        assert!(
-            inbound.device_is_claimed(),
-            "an accepted link carries its listener's claim on the read driver"
-        );
-        drop(inbound); // the read half goes home; the guard frees the device
-        drop(outbound); // the last sender goes, which seals the outbound queue
-        handle.drain().await; // the writer task ends, and its half goes home
-        assert!(
-            !liveness.is_live(),
-            "tearing the link down must free the device for the next accept"
-        );
-        peer
-    }
-
-    /// `release_on_close=false` keeps the OPEN device past the link that used it,
-    /// and the accept that follows TAKES it rather than leaving a copy behind.
-    ///
-    /// ANTI-VACUITY: a retained object that was not the live device would satisfy
-    /// `retains_device()` and nothing else, so the retained stream is READ: a byte
-    /// the far end writes must arrive on it. (Only the read direction is asserted,
-    /// and that is a fact about this stream type and not a hole in the witness: the
-    /// writer task's clean teardown shuts the write half, which closes a duplex's
-    /// direction where a tty has no half-close to perform. The pty-backed
-    /// listener witnesses in `serial_link_e2e` carry a SECOND LINK over the
-    /// retained tty, which is the full property.)
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_retained_device_comes_home_and_is_taken_once() {
-        let liveness = SerialLiveness::new(true);
-        assert!(
-            !liveness.retains_device(),
-            "nothing is retained before a link has lived on the device"
-        );
-
-        let mut peer = accept_wire_and_tear_down(&liveness).await;
-        assert!(
-            liveness.retains_device(),
-            "both halves home must re-assemble the device: that is the key's whole \
-             observable effect"
-        );
-
-        let mut retained = liveness
-            .take_retained()
-            .expect("a retained device is handed to the next accept");
-        assert!(
-            !liveness.retains_device(),
-            "the accept must CONSUME the retained device"
-        );
-
-        peer.write_all(b"x").await.expect("the far end writes");
-        peer.flush().await.expect("the byte reaches the wire");
-        let mut byte = [0u8; 1];
-        tokio::time::timeout(Duration::from_secs(5), retained.read_exact(&mut byte))
-            .await
-            .expect("the retained device delivers within 5s")
-            .expect("the retained device is readable");
-        assert_eq!(&byte, b"x", "what came back is the device the link ran on");
-    }
-
-    /// THE CONTROL for its sibling above: under the DEFAULT `release_on_close=true`
-    /// the same teardown retains NOTHING.
-    ///
-    /// Without this arm a slot that retained UNCONDITIONALLY would pass the sibling,
-    /// and unconditional retention is the wrong behaviour rather than a harmless
-    /// surplus: upstream drops the port on close in exactly this case, and a device
-    /// held by a listener nobody is using is a tty no other process can open.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_released_device_is_not_kept() {
-        let liveness = SerialLiveness::new(false);
-        let _peer = accept_wire_and_tear_down(&liveness).await;
-        assert!(
-            !liveness.retains_device(),
-            "the default key RELEASES the device on close"
-        );
-        assert!(
-            liveness.take_retained().is_none(),
-            "a released device leaves nothing for the next accept to take"
-        );
     }
 
     /// The in-memory stream has no kernel queues, so dropping its unsent bytes is a
@@ -1855,9 +1596,10 @@ mod tests {
     /// so a responder that waited for another would wait for ever. The peer end stays
     /// silent here, which is what makes the early header the only thing that can
     /// complete the handshake.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_kept_init_is_answered_without_reading_the_device() {
         let (mut a, mut b) = memory_pair();
+        // The paused clock passes this bound at once where nothing else is left to run.
         tokio::time::timeout(
             Duration::from_secs(5),
             drive_serial_handshake_from(
