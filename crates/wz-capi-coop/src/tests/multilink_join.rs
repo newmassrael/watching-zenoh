@@ -337,6 +337,12 @@ fn banded(sim: &Sim) -> (HandedSession, HandedSession, [SocketAddr; 2]) {
     let qos = || {
         holding(2).with(|config| CoopConfig {
             transport_mode: Some(crate::SessionTransport::Qos),
+            // A put past a full link is dropped after one tick of the world's clock, not after the
+            // seconds zenoh-pico's queue waits.
+            tx_queue: wz_session_core::session_init_params::TxQueueConf {
+                wait_before_drop_us: 1_000,
+                ..config.tx_queue
+            },
             ..config
         })
     };
@@ -517,6 +523,10 @@ fn each_row_of_a_joined_face_says_what_its_own_link_lost() {
             (2, 0, first + second),
             "seed {seed:#x}: both links counted, their losses summed"
         );
+        // The close then writes what the links owe, and waits for no peer's room.
+        for port in ports {
+            sim.give_room(port);
+        }
     });
 }
 
