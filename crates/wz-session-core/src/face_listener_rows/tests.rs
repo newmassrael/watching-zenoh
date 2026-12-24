@@ -182,6 +182,37 @@ fn a_change_is_told_in_picos_order_to_the_listeners_owed_it() {
     assert_eq!(log.taken(), [("transport", "ended"), ("link", "ended")]);
 }
 
+/// The listeners of one plane are told a change in the order they were declared in, a departure as
+/// an arrival, while the planes are told a departure in the other order. CONTROL: the arrival, which
+/// a walk back along every row on a departure tells the same. Turned red by that walk, which tells
+/// a departure to the listener declared last first.
+#[test]
+fn the_listeners_of_a_plane_are_told_a_departure_in_the_order_they_were_declared() {
+    let log = Arc::new(Log::default());
+    let rows = listeners(&SessionLimits::BUILD);
+    for (plane, name) in [
+        (ListenerPlane::Transports, "transport 1"),
+        (ListenerPlane::Links, "link 1"),
+        (ListenerPlane::Transports, "transport 2"),
+        (ListenerPlane::Links, "link 2"),
+    ] {
+        declare(&rows, plane, 0, name, &log).expect("a row");
+    }
+    rows.tell(FaceEventKind::Up, &told(0));
+    assert_eq!(
+        log.taken(),
+        ["transport 1", "transport 2", "link 1", "link 2"].map(|name| (name, "heard")),
+        "CONTROL: an arrival"
+    );
+    rows.tell(FaceEventKind::Down, &told(1));
+    assert_eq!(
+        log.taken(),
+        ["link 1", "link 2", "transport 1", "transport 2"].map(|name| (name, "heard")),
+        "a departure"
+    );
+    rows.close();
+}
+
 /// A link listener narrowed to one transport hears that transport's links alone, and a transport
 /// listener hears a face's arrival by its first row alone. CONTROL: a link listener of every
 /// transport hears every link. Turned red by a row that reads no narrowing (`hears`), or tells a
