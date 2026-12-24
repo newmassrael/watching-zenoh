@@ -1,0 +1,15 @@
+impact = ["feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform"]
+decision = '''
+The tokio runtime's multicast tests could open no group link: they read the build's default policies, which are zenoh-pico's and refuse a multicast link whose locator names no interface. The tests of the group's data plane and of the host's facets state zenoh's terms, whose sessions they already open, under which such a link opens on the host's own interface. The scouting tests state the policy off for their socket: a scouting socket is no link, and the runtime's own scouting sockets are bound the same way.
+'''
+changes = '''
+- multicast_pubsub_loopback.rs, multicast_host_roundtrip.rs: the group sockets are made from zenoh's policies
+- scouting_multicast_loopback.rs: the scouting socket reads no link policy
+'''
+verification = '''
+- wz-runtime-tokio, the group's host-facet, data-plane and scouting tests: 3, 2 and 6 passed, 0 failed (Linux)
+- clippy --all-targets of wz-runtime-tokio: clean
+'''
+carry = '''
+- Windows is the host that was red; its verdict is the Platform workflow's next run.
+'''
