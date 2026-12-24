@@ -40,8 +40,9 @@
 //!
 //! The walk is a fold in capture order kept between calls
 //! (the census planes' `ordered_fold`): a call folds the messages that arrived since the
-//! last. What the fold keeps of a record is its payload's bytes and declared
-//! encoding, not a reading of them, and the reading is made when the record is
+//! last. What the fold keeps of a record is its payload's bytes (under a limit
+//! the first of them, the rest read from the row when a value needs it) and its
+//! declared encoding, not a reading of them, and the reading is made when the record is
 //! written, by the declarations of the call that writes it. So the walk is for
 //! a SELECTOR: another declaration text or path list reads the same kept
 //! payloads, and only another selector, a cursor below the one the memory was
@@ -90,6 +91,7 @@ use crate::payload::{Encoding, Slot};
 use crate::payload_decode::{
     decode_payload_parts, ChosenBy, Declarations, PayloadDecoding, PayloadParts,
 };
+use crate::payload_run::{PayloadRun, RowEnd};
 
 /// The longest path list a call takes, in paths. A plot draws a few fields;
 /// the bound keeps a mistaken list (a whole schema's paths) from making every
@@ -315,9 +317,13 @@ struct Held {
     /// reply to one query, each its own stream of pieces.
     carrier: Option<crate::segment_chain::Carrier>,
     declared: HeldEncoding,
-    /// The payload's bytes; emptied once joining has taken it as a piece, whose
-    /// bytes are in the message it joins and are never read alone.
+    /// The payload's first bytes, all of them where the walk read the payload
+    /// whole; emptied once joining has taken it as a piece, whose bytes are in the
+    /// message it joins and are never read alone.
     bytes: Vec<u8>,
+    /// How many bytes the payload has. The ones past [`Self::bytes`] are read
+    /// from the row, which it is the last of.
+    whole_bytes: usize,
     slot: Slot,
     /// Whether the joining pass has taken it ([`ValuesFold::join`]).
     fed: bool,
@@ -354,11 +360,27 @@ struct HeldPiece {
 #[derive(Debug, Clone)]
 pub(crate) struct ValuesFold {
     plane: crate::payload::PayloadFold,
+    /// How many first bytes of a payload the call that feeds the fold keeps
+    /// ([`Self::keep`]).
+    kept: usize,
     held: Vec<Held>,
     segments: crate::segment_chain::SegmentLedger,
 }
 
 impl ValuesFold {
+    /// Keep, in the walk that feeds the fold next, as much of each payload as a
+    /// reader of its values under `map`'s limit begins with; the rest is read
+    /// when a record's value needs it. A payload that may be a piece is joined
+    /// out of all of its bytes, and without a limit every value is written whole:
+    /// then a payload is kept whole.
+    fn keep(&mut self, map: &FormatMap<'_>) {
+        self.kept = if map.has_segment_rules() {
+            usize::MAX
+        } else {
+            map.value_limit().reads()
+        };
+    }
+
     /// Join, in the order they were taken, the payloads not yet joined: each
     /// one a segment rule's profile recognises is a piece, judged by the
     /// ledger, and every other payload is an ordinary message.
@@ -427,6 +449,7 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
     fn relist(&mut self, moves: &crate::list_moves::ListMoves) {
         let Self {
             plane,
+            kept: _,
             held,
             segments,
         } = self;
@@ -448,6 +471,10 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
 
     fn reads_tree(&self) -> bool {
         self.plane.reads_tree()
+    }
+
+    fn payload_bytes_read(&self) -> usize {
+        self.plane.judged_payload_bytes().max(self.kept)
     }
 
     fn feed(
@@ -481,6 +508,7 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
                         Slot::Retired => Vec::new(),
                         Slot::Here | Slot::Elsewhere => payload.bytes.to_vec(),
                     },
+                    whole_bytes: payload.bytes.len() + payload.unread,
                     slot: payload.slot,
                     fed: false,
                     piece: None,
@@ -501,6 +529,7 @@ impl crate::ordered_fold::OrderedFold for ValuesFold {
                     carrier: None,
                     declared: HeldEncoding::Absent,
                     bytes: Vec::new(),
+                    whole_bytes: 0,
                     slot: Slot::Here,
                     fed: false,
                     piece: None,
@@ -633,168 +662,205 @@ fn moved<'a>(map: &'a FormatMap<'_>, judged: &'a E2eTable, held: &Held) -> Optio
     })
 }
 
-/// Read one piece of a transfer: the message it completed, under the key that
-/// message was announced by, and otherwise the piece itself, which has no
-/// value. Nothing on the wire declares an encoding for that message.
-fn read_moved(
-    map: &FormatMap<'_>,
-    questions: &Questions<'_>,
-    moved: &Moved<'_>,
-) -> Option<Outcome> {
-    let Some(whole) = &moved.message.whole else {
-        return Some(Outcome::SegmentPiece);
-    };
-    match &whole.key {
-        Ok(key) => outcome_of(map, questions, key, &whole.bytes, Encoding::Absent),
-        Err(_) => Some(Outcome::KeyexprUnresolved),
-    }
+/// What a call reads its records with.
+struct Reading<'a> {
+    map: &'a FormatMap<'a>,
+    questions: &'a Questions<'a>,
+    /// The lists of the capture, in the order the fold names them by.
+    lists: &'a [crate::messages::Messages<'a>],
 }
 
-/// Read one held payload by `map`, keeping the fields `questions` ask for;
-/// `None` when no rule covers its key or no question is of it, which is a
-/// record nobody asked about.
-fn read(
-    map: &FormatMap<'_>,
-    questions: &Questions<'_>,
-    held: &Held,
-    moved: Option<&Moved<'_>>,
-) -> Option<Outcome> {
-    if let Some(moved) = moved {
-        return read_moved(map, questions, moved);
-    }
-    // A final is held for joining and is no record.
-    if held.closes.is_some() {
-        return None;
-    }
-    if let Some(piece) = &held.piece {
-        return read_piece(map, questions, held, piece);
-    }
-    let Some(keyexpr) = &held.keyexpr else {
-        // An id no binding resolves cannot be matched against a rule, and a
-        // plot asked about some key is told a record of an unknown one came.
-        return Some(Outcome::KeyexprUnresolved);
-    };
-    if !questions.any(keyexpr) {
-        return None;
-    }
-    match held.slot {
-        Slot::Here => outcome_of(map, questions, keyexpr, &held.bytes, held.declared.get()),
-        // A payload that rides shared memory is a descriptor here, and no rule's
-        // decoder reads it; the field document says the same.
-        Slot::Elsewhere => map.matching_rule(keyexpr).map(|_| Outcome::NotOnTheWire),
-        Slot::Retired => map.matching_rule(keyexpr).map(|_| Outcome::Retired),
-    }
-}
-
-/// Read one PIECE: the message it completed, when it completed one, and
-/// otherwise the piece itself, which has no value.
-///
-/// Asked about when a rule covers the message's key, the condition a whole
-/// message is asked about on, so a plot of a key sees every piece of each of
-/// its messages and the value on the one that completed it. A piece whose key
-/// is unknown is told as an unknown key is, and with its `segment`, so the
-/// reader learns that the message came in pieces and how far it got.
-fn read_piece(
-    map: &FormatMap<'_>,
-    questions: &Questions<'_>,
-    held: &Held,
-    piece: &HeldPiece,
-) -> Option<Outcome> {
-    let Some(keyexpr) = &held.keyexpr else {
-        return Some(match piece.verdict.joined {
-            Some(_) => Outcome::KeyexprUnresolved,
-            None => Outcome::SegmentPiece,
-        });
-    };
-    map.matching_rule(keyexpr)?;
-    if !questions.any(keyexpr) {
-        return None;
-    }
-    match &piece.verdict.joined {
-        // The message is read as a whole message is, under the encoding the
-        // completing piece's sample declared, as the field document's
-        // `segment.joined` reads it.
-        Some(joined) => outcome_of(map, questions, keyexpr, joined, held.declared.get()),
-        None => Some(Outcome::SegmentPiece),
-    }
-}
-
-/// Read one message's bytes under `keyexpr` by `map`, keeping the fields
-/// `questions` ask of that key; `None` when no rule covers the key or nothing
-/// is asked of it, and then the bytes are not read.
-fn outcome_of(
-    map: &FormatMap<'_>,
-    questions: &Questions<'_>,
-    keyexpr: &str,
-    bytes: &[u8],
-    declared: Encoding<'_>,
-) -> Option<Outcome> {
-    if !questions.any(keyexpr) {
-        return None;
-    }
-    // A run of the declarations for this one payload: what the field
-    // document's ledger would record of it is that document's to report.
-    let run = Declarations::new(map);
-    let decoding = decode_payload_parts(
-        PayloadParts {
-            keyexpr: String::from(keyexpr),
-            bytes,
-            declared,
-            base: 0,
-            publisher: None,
-        },
-        &run,
-    );
-    Some(match decoding {
-        PayloadDecoding::Decoded {
-            fields,
-            typed,
-            schema,
-            type_hash,
-            chosen_by,
-            encoding_schema,
-            ..
-        } => Outcome::Decoded {
-            schema,
-            type_hash,
-            typed,
-            chosen_by,
-            encoding_schema,
-            values: fields
-                .into_iter()
-                .filter(|f| questions.ask(keyexpr, &f.path))
-                .map(|f| Picked {
-                    path: f.path,
-                    typed: f.typed,
-                    size: f.size,
-                })
-                .collect(),
-        },
-        PayloadDecoding::Refused {
-            why,
-            chosen_by,
-            encoding_schema,
-            ..
-        } => Outcome::Refused {
-            why,
-            chosen_by,
-            encoding_schema,
-        },
-        PayloadDecoding::EncodingMismatch { declared, .. } => {
-            Outcome::EncodingMismatch { declared }
+impl Reading<'_> {
+    /// Read one piece of a transfer: the message it completed, under the key that
+    /// message was announced by, and otherwise the piece itself, which has no
+    /// value. Nothing on the wire declares an encoding for that message.
+    fn read_moved(&self, moved: &Moved<'_>) -> Option<Outcome> {
+        let Some(whole) = &moved.message.whole else {
+            return Some(Outcome::SegmentPiece);
+        };
+        match &whole.key {
+            Ok(key) => self.outcome_of(key, PayloadRun::together(&whole.bytes), Encoding::Absent),
+            Err(_) => Some(Outcome::KeyexprUnresolved),
         }
-        PayloadDecoding::NotOnTheWire { .. } => Outcome::NotOnTheWire,
-        PayloadDecoding::KeyexprUnresolved => Outcome::KeyexprUnresolved,
-        // Not covered by any rule, or no payload to read: not asked about. A
-        // piece is found by joining before this is asked (`read_piece`), so a
-        // payload read here as a piece is one joining did not take, a joined
-        // message whose own bytes open with a piece's header among them; it
-        // has no value to give here.
-        PayloadDecoding::NoRule(_)
-        | PayloadDecoding::NoRules
-        | PayloadDecoding::NoPayload
-        | PayloadDecoding::SegmentPiece { .. } => return None,
-    })
+    }
+
+    /// Read one held payload, keeping the fields the questions ask for;
+    /// `None` when no rule covers its key or no question is of it, which is a
+    /// record nobody asked about.
+    fn read(&self, held: &Held, moved: Option<&Moved<'_>>) -> Option<Outcome> {
+        if let Some(moved) = moved {
+            return self.read_moved(moved);
+        }
+        // A final is held for joining and is no record.
+        if held.closes.is_some() {
+            return None;
+        }
+        if let Some(piece) = &held.piece {
+            return self.read_piece(held, piece);
+        }
+        let Some(keyexpr) = &held.keyexpr else {
+            // An id no binding resolves cannot be matched against a rule, and a
+            // plot asked about some key is told a record of an unknown one came.
+            return Some(Outcome::KeyexprUnresolved);
+        };
+        if !self.questions.any(keyexpr) {
+            return None;
+        }
+        match held.slot {
+            Slot::Here => self.read_payload(held, keyexpr),
+            // A payload that rides shared memory is a descriptor here, and no
+            // rule's decoder reads it; the field document says the same.
+            Slot::Elsewhere => self
+                .map
+                .matching_rule(keyexpr)
+                .map(|_| Outcome::NotOnTheWire),
+            Slot::Retired => self.retired(keyexpr),
+        }
+    }
+
+    /// A payload under `keyexpr` the capture let go of.
+    fn retired(&self, keyexpr: &str) -> Option<Outcome> {
+        self.map.matching_rule(keyexpr).map(|_| Outcome::Retired)
+    }
+
+    /// Read a payload that stands in its slot: from the bytes held, and on from
+    /// the row that carried it where they are its first ones.
+    fn read_payload(&self, held: &Held, keyexpr: &str) -> Option<Outcome> {
+        let (first, len) = (held.bytes.as_slice(), held.whole_bytes);
+        let declared = held.declared.get();
+        if first.len() == len {
+            return self.outcome_of(keyexpr, PayloadRun::together(first), declared);
+        }
+        // The row is asked for its payload where the bytes held are not all of
+        // it, and it may have been let go of since it was folded.
+        let Some(rest) = self
+            .row_end(held)
+            .and_then(|end| end.payload(held.whole_bytes))
+        else {
+            return self.retired(keyexpr);
+        };
+        self.outcome_of(
+            keyexpr,
+            PayloadRun::in_pieces(first, len, Some(&rest)),
+            declared,
+        )
+    }
+
+    /// The end of the row that carried `held`, or `None` when its list holds it
+    /// no more.
+    fn row_end(&self, held: &Held) -> Option<RowEnd<'_>> {
+        let list = *self.lists.get(held.list)?;
+        let first = list.produced() - list.len() as u64;
+        let index = usize::try_from(held.produced.checked_sub(first)?).ok()?;
+        Some(RowEnd::of(list, index))
+    }
+
+    /// Read one PIECE: the message it completed, when it completed one, and
+    /// otherwise the piece itself, which has no value.
+    ///
+    /// Asked about when a rule covers the message's key, the condition a whole
+    /// message is asked about on, so a plot of a key sees every piece of each of
+    /// its messages and the value on the one that completed it. A piece whose key
+    /// is unknown is told as an unknown key is, and with its `segment`, so the
+    /// reader learns that the message came in pieces and how far it got.
+    fn read_piece(&self, held: &Held, piece: &HeldPiece) -> Option<Outcome> {
+        let Some(keyexpr) = &held.keyexpr else {
+            return Some(match piece.verdict.joined {
+                Some(_) => Outcome::KeyexprUnresolved,
+                None => Outcome::SegmentPiece,
+            });
+        };
+        self.map.matching_rule(keyexpr)?;
+        if !self.questions.any(keyexpr) {
+            return None;
+        }
+        match &piece.verdict.joined {
+            // The message is read as a whole message is, under the encoding the
+            // completing piece's sample declared, as the field document's
+            // `segment.joined` reads it.
+            Some(joined) => {
+                self.outcome_of(keyexpr, PayloadRun::together(joined), held.declared.get())
+            }
+            None => Some(Outcome::SegmentPiece),
+        }
+    }
+
+    /// Read one message under `keyexpr`, keeping the fields the questions ask of
+    /// that key; `None` when no rule covers the key or nothing is asked of it,
+    /// and then the message is not read.
+    fn outcome_of(
+        &self,
+        keyexpr: &str,
+        payload: PayloadRun<'_>,
+        declared: Encoding<'_>,
+    ) -> Option<Outcome> {
+        if !self.questions.any(keyexpr) {
+            return None;
+        }
+        // A run of the declarations for this one payload: what the field
+        // document's ledger would record of it is that document's to report.
+        let run = Declarations::new(self.map);
+        let decoding = decode_payload_parts(
+            PayloadParts {
+                keyexpr: String::from(keyexpr),
+                payload,
+                declared,
+                base: 0,
+                publisher: None,
+            },
+            &run,
+        );
+        Some(match decoding {
+            PayloadDecoding::Decoded {
+                fields,
+                typed,
+                schema,
+                type_hash,
+                chosen_by,
+                encoding_schema,
+                ..
+            } => Outcome::Decoded {
+                schema,
+                type_hash,
+                typed,
+                chosen_by,
+                encoding_schema,
+                values: fields
+                    .into_iter()
+                    .filter(|f| self.questions.ask(keyexpr, &f.path))
+                    .map(|f| Picked {
+                        path: f.path,
+                        typed: f.typed,
+                        size: f.size,
+                    })
+                    .collect(),
+            },
+            PayloadDecoding::Refused {
+                why,
+                chosen_by,
+                encoding_schema,
+                ..
+            } => Outcome::Refused {
+                why,
+                chosen_by,
+                encoding_schema,
+            },
+            PayloadDecoding::EncodingMismatch { declared, .. } => {
+                Outcome::EncodingMismatch { declared }
+            }
+            PayloadDecoding::NotOnTheWire { .. } => Outcome::NotOnTheWire,
+            PayloadDecoding::KeyexprUnresolved => Outcome::KeyexprUnresolved,
+            // Not covered by any rule, or no payload to read: not asked about. A
+            // piece is found by joining before this is asked (`read_piece`), so a
+            // payload read here as a piece is one joining did not take, a joined
+            // message whose own bytes open with a piece's header among them; it
+            // has no value to give here.
+            PayloadDecoding::NoRule(_)
+            | PayloadDecoding::NoRules
+            | PayloadDecoding::NoPayload
+            | PayloadDecoding::SegmentPiece { .. } => return None,
+        })
+    }
 }
 
 /// What a live handle keeps between calls of the values door.
@@ -969,16 +1035,22 @@ pub fn field_values_since(
         memory.fold = crate::ordered_fold::Resumable::default();
     }
     let grouping = crate::node::SessionGrouping::of(&memory.nodes.nodes(dissection));
+    if let Some(fold) = memory.fold.fold_mut() {
+        fold.keep(&map);
+    }
     memory
         .fold
         .advance(dissection, &grouping, &mut memory.stats, progress, || {
             let mut plane = crate::payload::PayloadFold::begin(dissection, &read, &grouping);
             plane.fix_key_ids(map.key_bindings());
-            ValuesFold {
+            let mut fold = ValuesFold {
                 plane,
+                kept: usize::MAX,
                 held: Vec::new(),
                 segments: crate::segment_chain::SegmentLedger::new(),
-            }
+            };
+            fold.keep(&map);
+            fold
         })
         .ok_or(ValuesError::Cancelled)?;
     memory.selector = Some(String::from(ask.selector));
@@ -1006,14 +1078,19 @@ pub fn field_values_since(
         ids.row_seq(h.list, h.produced)
             .is_none_or(|seq| seq > after)
     });
-    Ok(render(&map, &questions, ids, &ask, &fold.held, &judged))
+    let lists: Vec<_> = dissection.message_lists().map(|(_, list)| list).collect();
+    let reading = Reading {
+        map: &map,
+        questions: &questions,
+        lists: &lists,
+    };
+    Ok(render(&reading, ids, &ask, &fold.held, &judged))
 }
 
 /// The document: the held payloads in the window, read by `map`, in row order
 /// and in batch order within a row.
 fn render(
-    map: &FormatMap<'_>,
-    questions: &Questions<'_>,
+    reading: &Reading<'_>,
     ids: &dyn RowCoordinates,
     ask: &ValuesAsk<'_>,
     held: &[Held],
@@ -1026,7 +1103,7 @@ fn render(
         ",\"window\":{{\"after_seq\":{},\"through_seq\":{}}},\"paths\":[",
         ask.after_seq, ask.through_seq
     );
-    for (i, path) in questions.paths.iter().enumerate() {
+    for (i, path) in reading.questions.paths.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -1043,8 +1120,8 @@ fn render(
     rows.sort_by_key(|(seq, h)| (*seq, h.record));
     let mut written = 0usize;
     for (seq, held) in rows {
-        let moved = moved(map, judged, held);
-        let Some(outcome) = read(map, questions, held, moved.as_ref()) else {
+        let moved = moved(reading.map, judged, held);
+        let Some(outcome) = reading.read(held, moved.as_ref()) else {
             continue;
         };
         if written > 0 {

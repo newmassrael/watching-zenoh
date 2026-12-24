@@ -38,6 +38,7 @@ use crate::payload::formats::{
     PayloadField, PayloadFormat,
 };
 use crate::payload::Encoding;
+use crate::payload_run::{PayloadPieces, PayloadRun, RowEnd};
 use crate::transfer_ledger::{At, Begun};
 
 /// R311y726 — THE DECLARATIONS IN FORCE FOR ONE RUN, and which of them applied.
@@ -472,6 +473,12 @@ impl<'a> Declarations<'a> {
     /// is asked before it looks for frames.
     pub fn has_segment_rules(&self) -> bool {
         self.map.has_segment_rules()
+    }
+
+    /// How much of one value these declarations write
+    /// ([`FormatMap::limit_values`](crate::payload::formats::FormatMap::limit_values)).
+    pub(crate) fn value_limit(&self) -> crate::value_limit::ValueLimit {
+        self.map.value_limit()
     }
 
     /// Whether a sample's verdict is a fact about the samples before it:
@@ -2528,7 +2535,7 @@ impl Claim {
 fn judge_claim(
     format: &dyn PayloadFormat,
     declared: Encoding<'_>,
-    bytes: &[u8],
+    payload: &PayloadRun<'_>,
     // Round 2026 (item 289) — the run, so the SECOND SCAN below is counted at
     // the one place that performs one. Threaded in rather than returned,
     // because a caller that had to remember to tally is a caller that
@@ -2566,8 +2573,12 @@ fn judge_claim(
     // Round 2026 (item 289) — THE SECOND SCAN, counted at the line that starts
     // it. Everything above this returns without re-reading the payload; from
     // here the bytes are walked again.
-    run.note_rescan(bytes.len());
-    match crate::payload::inspect(declared, bytes) {
+    run.note_rescan(payload.len());
+    // The scan is of every byte, and what is not there to scan refutes nothing.
+    let Some(bytes) = payload.whole() else {
+        return Claim::Vetoes(String::from(name), false);
+    };
+    match crate::payload::inspect(declared, &bytes) {
         crate::payload::Verdict::NotAsDeclared { .. } => Claim::Refuted(String::from(name)),
         // Round 2025 (item 285) — `Opaque` is SILENCE, not corroboration. The
         // bytes were looked at and the shape had nothing to say about them, so
@@ -2850,7 +2861,7 @@ pub fn decode_joined(
     decode_payload_parts(
         PayloadParts {
             keyexpr: found.keyexpr,
-            bytes: joined,
+            payload: PayloadRun::together(joined),
             declared: declared_encoding(found.node),
             base: 0,
             publisher: at.publisher,
@@ -2875,7 +2886,7 @@ pub fn decode_whole(
     decode_payload_parts(
         PayloadParts {
             keyexpr: key.clone(),
-            bytes: &whole.bytes,
+            payload: PayloadRun::together(&whole.bytes),
             declared: Encoding::Absent,
             base: 0,
             publisher: at.publisher,
@@ -2886,6 +2897,17 @@ pub fn decode_whole(
 
 /// Apply the mapping to one walked message.
 pub fn decode_payload(field: &Field, map: &Declarations<'_>, at: KeyexprAt<'_>) -> PayloadDecoding {
+    decode_payload_at_the_end_of(None, field, map, at)
+}
+
+/// [`decode_payload`] of a message that may have been walked by its front: `end`
+/// is the row it ends, where the rest of its payload is read from.
+pub(crate) fn decode_payload_at_the_end_of(
+    end: Option<RowEnd<'_>>,
+    field: &Field,
+    map: &Declarations<'_>,
+    at: KeyexprAt<'_>,
+) -> PayloadDecoding {
     // R2170 (open-debt item 546) — ASKED BEFORE THE RULES, and the ORDER is the
     // fix rather than the new state word.
     //
@@ -2924,10 +2946,19 @@ pub fn decode_payload(field: &Field, map: &Declarations<'_>, at: KeyexprAt<'_>) 
         map.record_key_binding(id);
     }
     let payload = found.payload;
+    // The leaf's span is the payload's, whatever was read of it.
+    let len = payload.span.len();
+    let rest = end
+        .filter(|_| bytes.len() < len)
+        .and_then(|end| end.payload(len));
     decode_payload_parts(
         PayloadParts {
             keyexpr: found.keyexpr,
-            bytes,
+            payload: PayloadRun::in_pieces(
+                bytes,
+                len,
+                rest.as_ref().map(|rest| rest as &dyn PayloadPieces),
+            ),
             declared: declared_encoding(found.node),
             base: payload.span.start,
             publisher: at.publisher,
@@ -2943,8 +2974,8 @@ pub fn decode_payload(field: &Field, map: &Declarations<'_>, at: KeyexprAt<'_>) 
 pub struct PayloadParts<'p> {
     /// The resolved key expression the rules are matched against.
     pub keyexpr: String,
-    /// The payload's bytes.
-    pub bytes: &'p [u8],
+    /// The payload.
+    pub payload: PayloadRun<'p>,
     /// The encoding the sample declared, [`Encoding::Absent`] when none.
     pub declared: Encoding<'p>,
     /// Where the payload starts in the coordinate space the fields' spans are
@@ -2961,7 +2992,7 @@ pub struct PayloadParts<'p> {
 pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> PayloadDecoding {
     let PayloadParts {
         keyexpr,
-        bytes,
+        payload,
         declared,
         base,
         publisher,
@@ -2978,7 +3009,9 @@ pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> 
         .map
         .segment_for(crate::payload::formats::SegmentKey::Resolved(&keyexpr))
     {
-        if crate::segment_profile::recognise(matched.profile, bytes).is_some() {
+        if payload.whole().is_some_and(|bytes| {
+            crate::segment_profile::recognise(matched.profile, &bytes).is_some()
+        }) {
             map.record_applied(matched.id);
             return PayloadDecoding::SegmentPiece {
                 keyexpr,
@@ -2989,7 +3022,10 @@ pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> 
     }
     // A piece of a transfer, for the same reason.
     if let Some(matched) = map.map.transfer_for(&keyexpr) {
-        if crate::transfer_ledger::is_piece(matched.binding, bytes) {
+        if payload
+            .whole()
+            .is_some_and(|bytes| crate::transfer_ledger::is_piece(matched.binding, &bytes))
+        {
             map.record_applied(matched.id);
             return PayloadDecoding::SegmentPiece {
                 keyexpr,
@@ -3029,7 +3065,7 @@ pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> 
     // under the three of them. Derived from the judgement already made rather
     // than asked again below, which would be a second spelling of it.
     let mut under = RefusedUnder::Unclaimed;
-    let despite_encoding = match judge_claim(format, declared, bytes, map) {
+    let despite_encoding = match judge_claim(format, declared, &payload, map) {
         Claim::Agrees(corroborated) => {
             if corroborated {
                 under = RefusedUnder::Corroborated;
@@ -3076,7 +3112,7 @@ pub fn decode_payload_parts(parts: PayloadParts<'_>, map: &Declarations<'_>) -> 
     // is told by the declarations instead.
     let holds_a_message = |path: &str| map.declares_under(&keyexpr, path);
     let limit = map.map.value_limit();
-    match format.decode_within(bytes, &MessagePaths::new(&holds_a_message), limit) {
+    match format.decode_run(&payload, &MessagePaths::new(&holds_a_message), limit) {
         Ok(mut fields) => {
             // The spans arrive PAYLOAD-relative and every other span in this
             // listing is MESSAGE-relative (R311y677). Rebasing here is the only

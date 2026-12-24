@@ -52,6 +52,8 @@ struct Reach {
     skipped: usize,
     /// Records the flows held, read again or not.
     held: usize,
+    /// Rows the documents were held to read by a front that cut them.
+    cut: usize,
 }
 
 impl Reach {
@@ -69,6 +71,7 @@ impl core::ops::AddAssign for Reach {
         self.records += other.records;
         self.skipped += other.skipped;
         self.held += other.held;
+        self.cut += other.cut;
     }
 }
 
@@ -194,7 +197,10 @@ fn assert_reads_as_whole(what: &str, indexed: &Dissection, whole: &Dissection) -
             read_from_bytes += 1;
         }
     });
+    #[cfg(feature = "dissect")]
     assert_reads_by_its_front(what, indexed);
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    crate::front_tests::assert_documents_read_by_fronts(what, indexed, &[]);
     read_from_bytes
 }
 
@@ -203,6 +209,7 @@ fn assert_reads_as_whole(what: &str, indexed: &Dissection, whole: &Dissection) -
 /// end in every field in turn, so what a row holds in front of its payload is
 /// read by a front that has it and refused by one that does not. Returns the
 /// payloads left unread in part.
+#[cfg(feature = "dissect")]
 fn assert_reads_by_its_front(what: &str, d: &Dissection) -> usize {
     use wz_session_core::unit_front::Reach;
     let mut unread = 0usize;
@@ -235,6 +242,7 @@ fn assert_reads_by_its_front(what: &str, d: &Dissection) -> usize {
 /// payload is taken out of it.
 /// The rest of that payload is read where it stands in `list`, whose row at
 /// `position` this is.
+#[cfg(feature = "dissect")]
 fn cut_as(
     (list, position): (Messages<'_>, usize),
     front: &PassiveFrame,
@@ -1355,6 +1363,11 @@ fn reread_capture(what: &str, file: &[u8]) -> Reach {
     // recovered QUIC message and a message inadmissible on its link are kept
     // whole.
     let read_from_bytes = assert_reads_as_whole(what, &indexed, &d);
+    let mut reach = Reach::default();
+    #[cfg(all(feature = "dissect", feature = "network-codecs"))]
+    {
+        reach.cut = crate::front_tests::assert_documents_read_by_fronts(what, &indexed, file);
+    }
     let stream_rows: usize = d
         .flows
         .iter()
@@ -1377,7 +1390,6 @@ fn reread_capture(what: &str, file: &[u8]) -> Reach {
         "{what}: the messages kept as entries"
     );
     let packets = crate::pcap::parse(file).ok();
-    let mut reach = Reach::default();
     for flow in d.flows.iter() {
         reach += reread(what, flow.frames(), |frame| {
             if frame.offset_space != OffsetSpace::StreamBytes {
@@ -1431,6 +1443,10 @@ fn every_unit_of_the_tracked_captures_reads_again_the_same() {
         total += reach;
     }
     total.assert_whole("the tracked captures");
+    assert!(
+        cfg!(not(all(feature = "dissect", feature = "network-codecs"))) || total.cut > 0,
+        "no front cut a row of the tracked captures: {total:?}"
+    );
 }
 
 /// The tracked captures the test above reads, by name.

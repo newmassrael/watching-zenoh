@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+
+//! What the documents say of rows read by their fronts is what they say of rows
+//! read whole: the walks that read no more of a payload than they show
+//! ([`crate::front`]) against the same walks made to read all of every row.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use crate::e2e_row_tests::{Wire, LINKS};
+use crate::field_values::{field_values_since, ValuesAsk, ValuesMemory};
+use crate::field_values_tests::Numbered;
+use crate::fields_json::{fields_json_since_remembering_progress, FieldsMemory, Since, Trees};
+use crate::filter::Filter;
+use crate::front::small_heads::with_head;
+use crate::payload::formats::FormatMap;
+use crate::value_limit::ValueLimit;
+use crate::Dissection;
+
+/// A head no row runs past: every row is read whole.
+const WHOLE: usize = usize::MAX;
+
+/// Declarations that read any payload, as text and by its wire.
+const READINGS: [&str; 2] = ["**=text", "**=protobuf"];
+
+fn row_facts(d: &Dissection, file: &[u8], text: Option<&str>, limit: u64) -> String {
+    let mut map = FormatMap::new();
+    if let Some(text) = text {
+        map.declare_all(text).expect("the declarations install");
+    }
+    map.limit_values(ValueLimit::at_most(limit));
+    fields_json_since_remembering_progress(
+        d,
+        file,
+        text.map(|_| &map),
+        text.unwrap_or_default(),
+        &Numbered,
+        Since {
+            after_seq: 0,
+            through_seq: u64::MAX,
+        },
+        &mut FieldsMemory::with_trees(Trees::Left),
+        None,
+    )
+    .expect("nothing stops the call")
+}
+
+fn values(
+    d: &Dissection,
+    memory: &mut ValuesMemory,
+    text: &str,
+    paths: &str,
+    limit: u64,
+) -> String {
+    let any = Filter::any();
+    field_values_since(
+        d,
+        &Numbered,
+        ValuesAsk {
+            declarations: text,
+            selector: "",
+            filter: &any,
+            asked: paths.into(),
+            limit: ValueLimit::at_most(limit),
+            after_seq: 0,
+            through_seq: u64::MAX,
+        },
+        memory,
+        &mut crate::E2eMemory::new(),
+        None,
+    )
+    .expect("a document")
+}
+
+/// Every document that reads the rows of `d`, by name: under no selector and
+/// under one of each kind a front must serve, a payload's length and its bytes
+/// among them, and at limits that keep nothing, a little and all of a value.
+fn documents(d: &Dissection, file: &[u8]) -> Vec<(String, String)> {
+    let mut said = Vec::new();
+    for selector in [
+        "bytes > 2",
+        "kind == put or kind == reply",
+        "value == 0x00ff",
+    ] {
+        let filter = Filter::parse(selector).expect("a selector");
+        said.push((
+            format!("census of {selector}"),
+            crate::census_json::census_json_where(d, &filter),
+        ));
+        said.push((
+            format!("selection of {selector}"),
+            crate::selection_json::selection_json_where_coordinated(d, &filter, None, &Numbered),
+        ));
+    }
+    said.push(("rows".to_string(), row_facts(d, file, None, 0)));
+    for text in READINGS {
+        for limit in [0, 1, 5, 4000] {
+            said.push((
+                format!("rows by {text} within {limit}"),
+                row_facts(d, file, Some(text), limit),
+            ));
+            said.push((
+                format!("values by {text} within {limit}"),
+                values(d, &mut ValuesMemory::new(), text, "$\n1\n2", limit),
+            ));
+        }
+    }
+    said
+}
+
+/// Hold every document of `d`, whose packets are `file`'s, to what it says with
+/// every row read whole, and answer how many rows the fronts cut.
+pub(crate) fn assert_documents_read_by_fronts(what: &str, d: &Dissection, file: &[u8]) -> usize {
+    let whole = with_head(WHOLE, || documents(d, file));
+    let mut cut = 0usize;
+    // Heads that end in the fields before a payload, at it and past it.
+    for head in [0, 11, 26, 40, 80] {
+        with_head(head, || {
+            for ((name, by_fronts), (_, whole)) in documents(d, file).iter().zip(&whole) {
+                assert_eq!(by_fronts, whole, "{what}: the {name}, {head} bytes in");
+            }
+            cut += d
+                .message_lists()
+                .flat_map(|(_, list)| list.by_front(crate::front::reach(1)).iter())
+                .filter(|row| row.payload_unread > 0)
+                .count();
+        });
+    }
+    cut
+}
+
+/// A conversation of small samples and one large: `length` bytes of text.
+fn a_large_text(link: crate::e2e_row_tests::Link, length: usize) -> Wire {
+    let mut wire = Wire::new(link, true);
+    wire.put(true, None, "demo/a", b"small");
+    let large: Vec<u8> = (0..length).map(|at| b'a' + (at % 26) as u8).collect();
+    wire.put(true, None, "demo/a", &large);
+    wire.put(true, None, "demo/b", b"small again");
+    wire.d.finish();
+    wire
+}
+
+/// At the head the documents are read by, and not one a test chose.
+#[test]
+fn a_large_payload_is_read_by_its_front_and_says_what_it_says_whole() {
+    for link in LINKS {
+        let wire = a_large_text(link, 9000);
+        let file = wire.file();
+        let whole = with_head(WHOLE, || documents(&wire.d, &file));
+        for ((name, by_fronts), (_, whole)) in documents(&wire.d, &file).iter().zip(&whole) {
+            assert_eq!(by_fronts, whole, "{link:?}: the {name}");
+        }
+        let cut: Vec<usize> = wire
+            .d
+            .message_lists()
+            .flat_map(|(_, list)| list.by_front(crate::front::reach(5)).iter())
+            .map(|row| row.payload_unread)
+            .filter(|&unread| unread > 0)
+            .collect();
+        assert_eq!(cut, [9000 - 5], "{link:?}");
+    }
+}
+
+/// The payloads a memory keeps the first bytes of are read on from their rows,
+/// so a call under a larger limit, or none, continues the walk of one under a
+/// smaller.
+#[test]
+fn a_values_memory_answers_a_larger_limit_from_what_it_kept_under_a_smaller() {
+    for link in LINKS {
+        let wire = a_large_text(link, 9000);
+        let mut memory = ValuesMemory::new();
+        let mut kept = 0;
+        for limit in [3, 40, 8999, 9000, 0] {
+            let doc = values(&wire.d, &mut memory, "demo/**=text", "$", limit);
+            let fresh = with_head(WHOLE, || {
+                values(
+                    &wire.d,
+                    &mut ValuesMemory::new(),
+                    "demo/**=text",
+                    "$",
+                    limit,
+                )
+            });
+            assert_eq!(doc, fresh, "{link:?} within {limit}");
+            if limit == 3 {
+                kept = memory.memory();
+            }
+        }
+        assert_eq!(memory.stats().restarts, 1, "{link:?}: one walk");
+        assert_eq!(memory.memory(), kept, "{link:?}: nothing more is kept");
+        assert!(kept < 9000, "{link:?}: {kept} bytes for a payload of 9000");
+    }
+}
+
+/// A payload let go of after its first bytes were taken says so, where the rest
+/// of it was needed or not.
+#[test]
+fn a_payload_let_go_of_since_the_walk_took_its_front_is_retired() {
+    let mut wire = Wire::new(LINKS[0], true);
+    let large = alloc::vec![b'a'; 9000];
+    wire.put(true, None, "demo/a", &large);
+    let mut memory = ValuesMemory::new();
+    let doc = values(&wire.d, &mut memory, "demo/**=text", "$", 3);
+    assert!(doc.contains("\"typed_value\":\"aaa\""), "{doc}");
+    wire.d.limits.stream_bytes_total = Some(1);
+    for _ in 0..4 {
+        wire.put(true, None, "demo/b", b"later");
+    }
+    let doc = values(&wire.d, &mut memory, "demo/**=text", "$", 3);
+    assert!(doc.contains("\"state\":\"retired\""), "{doc}");
+    assert!(!doc.contains("aaa"), "{doc}");
+}
