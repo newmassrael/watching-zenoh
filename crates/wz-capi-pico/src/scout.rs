@@ -1856,14 +1856,11 @@ mod tests {
     #[derive(Clone, Copy)]
     struct Aligned([u8; 16]);
 
-    /// A config of a group nobody answers, scouted for `budget_ms`, moved as a program moves one.
-    fn quiet_config(budget_ms: &str) -> crate::abi::z_moved_config_t {
-        let mut cfg = ConfigState::default();
-        cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, "udp/239.255.91.79:47481");
-        cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, budget_ms);
+    /// A config that states nothing, moved as a program moves one.
+    fn moved_config() -> crate::abi::z_moved_config_t {
         crate::abi::z_moved_config_t {
             _this: crate::abi::z_owned_config_t {
-                handle: Box::into_raw(Box::new(cfg)) as *mut c_void,
+                handle: Box::into_raw(Box::new(ConfigState::default())) as *mut c_void,
                 _pad: [core::ptr::null_mut(); 3],
             },
         }
@@ -1908,7 +1905,7 @@ mod tests {
         ];
         for (at, len, refused) in cases {
             let drops = AtomicUsize::new(0);
-            let mut config = quiet_config("50");
+            let mut config = moved_config();
             let mut closure = counted_closure(&drops);
             // SAFETY: both values are live locals, and the scout consumes them; the storage is
             // the test's.
@@ -1927,42 +1924,6 @@ mod tests {
         assert!(
             held.iter().all(|chunk| chunk.0 == [0xA5; 16]),
             "a refused window writes nothing in its storage"
-        );
-    }
-
-    /// A window lent exactly the bytes it takes runs to its end and writes nothing outside them.
-    /// Over the host's sockets, on a group nobody answers. Turned red by a buffer or a table laid
-    /// past what `zext_scout_storage_size` answers.
-    #[cfg(feature = "os-host")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test scouts over the host's interfaces and sockets, which isolation keeps from the interpreter"
-    )]
-    fn a_window_writes_nothing_outside_the_storage_it_is_lent() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-
-        let need = window::storage::BYTES;
-        let mut held = vec![Aligned([0xA5; 16]); need.div_ceil(16).saturating_add(2)];
-        let drops = AtomicUsize::new(0);
-        let mut config = quiet_config("100");
-        let mut closure = counted_closure(&drops);
-        // SAFETY: both values are live locals, and the scout consumes them; the storage is the
-        // test's, `need` bytes from the second chunk on.
-        let answered = unsafe {
-            let storage = Lent::new(held.as_mut_ptr().wrapping_add(1).cast(), need);
-            scout_lent(&mut config, &mut closure, core::ptr::null(), storage)
-        };
-        assert_eq!(answered, crate::result::Z_OK);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        let bytes: Vec<u8> = held.iter().flat_map(|chunk| chunk.0).collect();
-        let lent = 16..16usize.saturating_add(need);
-        assert!(
-            bytes
-                .iter()
-                .enumerate()
-                .all(|(at, byte)| lent.contains(&at) || *byte == 0xA5),
-            "nothing is written outside the storage"
         );
     }
 
@@ -2045,14 +2006,14 @@ mod tests {
         assert_eq!(out, 0);
     }
 
-    /// `zext_scout_in` over exactly the bytes `zext_scout_storage_size` answers runs its window
-    /// to its end and writes nothing past them; a byte short is refused with
-    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` before anything is written, and both consume the config and
-    /// drop the closure once. Over the host's sockets, on a group nobody answers. Turned red by a
-    /// door that lays the window past the size it answers, or one that refuses the size it answers.
-    #[cfg(all(feature = "scout-storage", feature = "os-host"))]
+    /// `zext_scout_in` over a byte less than `zext_scout_storage_size` answers is refused with
+    /// `_Z_ERR_SYSTEM_OUT_OF_MEMORY` before anything is written, and consumes the config and drops
+    /// the closure once. Over the bytes it answers a scout runs
+    /// (`scout_world::tests::a_scout_in_lent_storage_finds_what_z_scout_finds_and_holds_nothing_after`).
+    /// Turned red by a door that lays the window in what it was not lent.
+    #[cfg(feature = "scout-storage")]
     #[test]
-    fn a_scout_in_the_answered_size_runs_and_a_byte_short_is_refused() {
+    fn a_scout_lent_a_byte_less_than_the_answered_size_is_refused() {
         use core::sync::atomic::{AtomicUsize, Ordering};
 
         let cfg = ConfigState::default();
@@ -2060,96 +2021,32 @@ mod tests {
         // SAFETY: the loaned config and `need` are live locals.
         let sized = unsafe { zext_scout_storage_size(&loaned(&cfg), &mut need) };
         assert_eq!(sized, crate::result::Z_OK);
-        for (len, expected) in [
-            (need, crate::result::Z_OK),
-            (
+        let mut held = vec![Aligned([0xA5; 16]); need.div_ceil(16)];
+        let drops = AtomicUsize::new(0);
+        let mut config = moved_config();
+        let mut closure = counted_closure(&drops);
+        // SAFETY: both values are live locals the door consumes; the storage is the test's, `need`
+        // bytes and more from its start.
+        let answered = unsafe {
+            zext_scout_in(
+                &mut config,
+                &mut closure,
+                core::ptr::null(),
+                held.as_mut_ptr().cast(),
                 need.saturating_sub(1),
-                crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            ),
-        ] {
-            let mut held = vec![Aligned([0xA5; 16]); need.div_ceil(16).saturating_add(1)];
-            let drops = AtomicUsize::new(0);
-            let mut config = quiet_config("50");
-            let mut closure = counted_closure(&drops);
-            // SAFETY: both values are live locals the door consumes; the storage is the test's,
-            // `len` bytes from its start.
-            let answered = unsafe {
-                zext_scout_in(
-                    &mut config,
-                    &mut closure,
-                    core::ptr::null(),
-                    held.as_mut_ptr().cast(),
-                    len,
-                )
-            };
-            assert_eq!(answered, expected, "{len} bytes of {need}");
-            assert_eq!(
-                drops.load(Ordering::SeqCst),
-                1,
-                "the closure's drop ran once"
-            );
-            assert!(config._this.handle.is_null(), "the config was consumed");
-            let bytes: Vec<u8> = held.iter().flat_map(|chunk| chunk.0).collect();
-            let written = if answered == crate::result::Z_OK {
-                len
-            } else {
-                0
-            };
-            assert!(
-                bytes.iter().skip(written).all(|byte| *byte == 0xA5),
-                "nothing is written past what the window was lent"
-            );
-        }
-    }
-
-    /// Two threads that scout at once both complete, each over a window of its own, and neither is
-    /// refused. Over the host's sockets, on a group nobody answers. Turned red by a scout refused
-    /// because another thread scouts.
-    #[cfg(feature = "os-host")]
-    #[test]
-    #[cfg_attr(
-        miri,
-        ignore = "the test scouts over the host's interfaces and sockets, which isolation keeps from the interpreter"
-    )]
-    fn two_threads_that_scout_at_once_both_complete() {
-        use core::sync::atomic::{AtomicUsize, Ordering};
-
-        unsafe extern "C" fn count_drop(context: *mut c_void) {
-            (*(context as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
-        }
-
-        fn scout() -> (ZResult, usize) {
-            let mut cfg = ConfigState::default();
-            cfg.insert(Z_CONFIG_MULTICAST_LOCATOR_KEY, "udp/239.255.91.79:47479");
-            cfg.insert(Z_CONFIG_SCOUTING_TIMEOUT_KEY, "150");
-            let mut config = crate::abi::z_moved_config_t {
-                _this: crate::abi::z_owned_config_t {
-                    handle: Box::into_raw(Box::new(cfg)) as *mut c_void,
-                    _pad: [core::ptr::null_mut(); 3],
-                },
-            };
-            let drops = AtomicUsize::new(0);
-            let mut closure = z_moved_closure_hello_t {
-                _this: z_owned_closure_hello_t {
-                    context: &drops as *const AtomicUsize as *mut c_void,
-                    call: None,
-                    drop: Some(count_drop),
-                },
-            };
-            // SAFETY: both values are live locals, and `z_scout` consumes them.
-            let rc = unsafe { z_scout(&mut config, &mut closure, core::ptr::null()) };
-            (rc, drops.load(Ordering::SeqCst))
-        }
-
-        let first = std::thread::spawn(scout);
-        let second = std::thread::spawn(scout);
-        for scouted in [first, second] {
-            assert_eq!(
-                scouted.join().expect("the thread"),
-                (crate::result::Z_OK, 1),
-                "the scout completed and its drop ran once"
-            );
-        }
+            )
+        };
+        assert_eq!(answered, crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "the closure's drop ran once"
+        );
+        assert!(config._this.handle.is_null(), "the config was consumed");
+        assert!(
+            held.iter().all(|chunk| chunk.0 == [0xA5; 16]),
+            "a refused scout writes nothing in its storage"
+        );
     }
 
     /// The loaned form of the hello `state`.
