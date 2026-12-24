@@ -469,7 +469,8 @@ impl ReplySink for NoReplies {
 ///   (`api/session.rs` `ConsolidationMode::None`; `query.c:179` fires whenever
 ///   the mode is not LATEST).
 /// - **Monotonic** — forward a reply only when it is at least as recent as the
-///   last one forwarded for its keyexpr; drop stale/out-of-order arrivals, as zenoh
+///   last one forwarded for its keyexpr, or carries no timestamp where the tie rule
+///   is `first` (`reply_hold::consolidate`); drop stale/out-of-order arrivals, as zenoh
 ///   does (`zenoh/src/api/session.rs` @ `ConsolidationMode::Monotonic => {`), under
 ///   every API wz has. zenoh-pico hands them on: the cell
 ///   `Z_CONSOLIDATION_MODE_MONOTONIC 0 scene`.
@@ -1425,8 +1426,8 @@ mod consolidating_sink_tests {
 
     /// The tie rule, which is where "no timestamps at all" lands: zenoh's `>=` keeps the LAST
     /// arrival, zenoh-pico's `<=`-drop keeps the FIRST, and the sink keeps the one its session's
-    /// `consolidation-tie` names, under `Latest` at the final and under `Monotonic` as it hands
-    /// replies on. Which values a session may select is the build's domain: a value outside it is
+    /// `consolidation-tie` names under `Latest` at the final; `Monotonic` hands both on, as neither
+    /// is late. Which values a session may select is the build's domain: a value outside it is
     /// refused and the session keeps the build's; the default build holds its own alone, and the
     /// leg that allows `last` runs both, where a session that selects `last` keeps the later.
     /// Turned red by a sink that reads the build's value in place of its session's.
@@ -1476,13 +1477,13 @@ mod consolidating_sink_tests {
                 sink.on_reply(&put("a/b", b"second", None).record());
                 sink.on_final(1);
             }
-            let mut handed = alloc::vec![("a/b".to_string(), b"first".to_vec())];
-            if !first {
-                handed.push(("a/b".to_string(), b"second".to_vec()));
-            }
             assert_eq!(
-                rec.delivered, handed,
-                "{value:?}: a monotonic get hands on the later of a tie only where it is kept"
+                rec.delivered,
+                alloc::vec![
+                    ("a/b".to_string(), b"first".to_vec()),
+                    ("a/b".to_string(), b"second".to_vec())
+                ],
+                "{value:?}: a monotonic get hands on both of two replies with no timestamp"
             );
         }
     }

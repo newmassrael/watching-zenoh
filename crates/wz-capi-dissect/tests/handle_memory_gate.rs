@@ -54,16 +54,29 @@ use std::ffi::{c_char, c_int, CStr};
 use wz_capi_dissect::live::LiveDissection;
 use wz_capi_dissect::{
     wz_dissect_live_census, wz_dissect_live_close, wz_dissect_live_drain,
-    wz_dissect_live_fields_since_window, wz_dissect_live_memory, wz_dissect_live_selection_since,
-    wz_dissect_pcap_replay, wz_dissect_pcap_replay_lent, wz_dissect_string_free, WzDissectRecord,
-    WZ_DISSECT_LIMITS_NONE, WZ_DISSECT_OK,
+    wz_dissect_live_field_values_since, wz_dissect_live_fields_since_window,
+    wz_dissect_live_memory, wz_dissect_live_open_with, wz_dissect_live_push,
+    wz_dissect_live_row_facts_since_flagged, wz_dissect_live_selection_since,
+    wz_dissect_pcap_replay, wz_dissect_pcap_replay_lent, wz_dissect_string_free,
+    WzDissectLiveOptions, WzDissectRecord, WZ_DISSECT_LIMITS_LIVE_TAP, WZ_DISSECT_LIMITS_NONE,
+    WZ_DISSECT_OK,
 };
-use wz_capture::fixtures::{push_run_capture, RunTransport};
+use wz_capture::fixtures::{large_message_stream_capture, push_run_capture, RunTransport};
 
 thread_local! {
     /// Bytes this thread has allocated and not yet freed. `const`-initialised, so
     /// reading it never allocates.
     static OUTSTANDING: Cell<isize> = const { Cell::new(0) };
+    /// The most [`OUTSTANDING`] has been since [`peak_from_here`].
+    static PEAK: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Count `by` more bytes outstanding, and the most there have been.
+fn count(by: isize) {
+    let _ = OUTSTANDING.try_with(|now| {
+        now.set(now.get() + by);
+        let _ = PEAK.try_with(|peak| peak.set(peak.get().max(now.get())));
+    });
 }
 
 struct Counting;
@@ -72,18 +85,17 @@ struct Counting;
 // only observes the sizes.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = OUTSTANDING.try_with(|c| c.set(c.get() + layout.size() as isize));
+        count(layout.size() as isize);
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        let _ = OUTSTANDING.try_with(|c| c.set(c.get() - layout.size() as isize));
+        count(-(layout.size() as isize));
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let _ =
-            OUTSTANDING.try_with(|c| c.set(c.get() + new_size as isize - layout.size() as isize));
+        count(new_size as isize - layout.size() as isize);
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -93,6 +105,11 @@ static ALLOCATOR: Counting = Counting;
 
 fn outstanding() -> isize {
     OUTSTANDING.with(Cell::get)
+}
+
+/// Begin the peak again at what is outstanding now.
+fn peak_from_here() {
+    PEAK.with(|peak| peak.set(outstanding()));
 }
 
 /// The handshake's four messages, which a capture of `pushes` messages also holds.
@@ -517,4 +534,234 @@ fn a_lent_stream_capture_s_handle_holds_a_constant_per_row() {
         after_replay_ceiling: 30.0,
         after_reads_ceiling: 54.0,
     });
+}
+
+/// One message of the large-message flow: past what a batch holds many times over.
+const LARGE: usize = 2_000_000;
+
+/// The flow a live tap reads of a publisher of [`LARGE`] messages, a packet at a
+/// time, so the test holds one message's packets and not the flow's.
+///
+/// The fixture's first messages are pushed as they are; every later one is the last
+/// of them moved on, its fragments' sequence numbers and its segments' byte
+/// positions, the two things of a packet that say where in the flow it is.
+struct LargeFlow {
+    head: Vec<Vec<u8>>,
+    message: Vec<Vec<u8>>,
+    /// The bytes of the stream one message takes.
+    stream_bytes: u32,
+    /// The fragments one message takes.
+    pieces: u32,
+}
+
+/// The messages the fixture makes whole: enough that the last one's sequence
+/// numbers take two bytes, as every later one's do.
+const HEAD_MESSAGES: usize = 5;
+/// Where a packet's TCP sequence number is, after Ethernet and IPv4.
+const SEQ_AT: usize = 14 + 20 + 4;
+/// Where a segment's bytes begin.
+const UNIT_AT: usize = 14 + 20 + 20;
+/// Where a fragment's sequence number is: after the unit's length and the header.
+const SN_AT: usize = UNIT_AT + 2 + 1;
+
+impl LargeFlow {
+    fn new() -> Self {
+        let file = large_message_stream_capture(HEAD_MESSAGES, LARGE);
+        let mut packets = Vec::new();
+        let mut at = 24;
+        while at < file.len() {
+            let len = u32::from_le_bytes(file[at + 8..at + 12].try_into().unwrap()) as usize;
+            packets.push(file[at + 16..at + 16 + len].to_vec());
+            at += 16 + len;
+        }
+        let pieces = (packets.len() - HANDSHAKE_ROWS) / HEAD_MESSAGES;
+        let message = packets[packets.len() - pieces..].to_vec();
+        let stream_bytes = message.iter().map(|p| (p.len() - UNIT_AT) as u32).sum();
+        Self {
+            head: packets,
+            message,
+            stream_bytes,
+            pieces: pieces as u32,
+        }
+    }
+
+    /// Push message `k`; the first `HEAD_MESSAGES` go in with the handshake at 0.
+    fn push(&mut self, handle: *mut LiveDissection, k: usize) {
+        let ts = |k: usize| 1_000_000_000 + k as u64 * 100_000_000;
+        if k == 0 {
+            for packet in &self.head {
+                push_packet(handle, ts(0), packet);
+            }
+            return;
+        }
+        for packet in &mut self.message {
+            let seq = u32::from_be_bytes(packet[SEQ_AT..SEQ_AT + 4].try_into().unwrap());
+            packet[SEQ_AT..SEQ_AT + 4]
+                .copy_from_slice(&seq.wrapping_add(self.stream_bytes).to_be_bytes());
+            let sn = u32::from(packet[SN_AT] & 0x7f) | (u32::from(packet[SN_AT + 1]) << 7);
+            let sn = sn + self.pieces;
+            assert!(sn < 1 << 14, "the sequence number outgrew its two bytes");
+            packet[SN_AT] = (sn & 0x7f) as u8 | 0x80;
+            packet[SN_AT + 1] = (sn >> 7) as u8;
+            push_packet(handle, ts(k), packet);
+        }
+    }
+}
+
+fn push_packet(handle: *mut LiveDissection, ts_ns: u64, packet: &[u8]) {
+    let rc = unsafe { wz_dissect_live_push(handle, 1, ts_ns, packet.as_ptr(), packet.len()) };
+    assert_eq!(rc, WZ_DISSECT_OK, "push rc");
+}
+
+/// What a live handle holds of the large-message flow, a reader reading as it grows.
+struct Held {
+    /// Records drained: one a fragment.
+    records: usize,
+    /// Values read, one a message.
+    values: usize,
+    /// Bytes the allocator counted when the last message was read.
+    now: isize,
+    /// The most it counted at any point, the documents and buffers of the calls in it.
+    peak: isize,
+    /// The `total` of the handle's own report.
+    reported: usize,
+}
+
+/// Open a live tap whose chains admit a [`LARGE`] message, push `messages` of them ten a
+/// second and, after each, ask what a viewer asks: the new records, the word of a selector on
+/// each new row, the facts of the new rows and one field of the new samples.
+///
+/// `ceiling` is the most bytes of bodies the handle may keep.
+fn hold(messages: usize, ceiling: usize) -> Held {
+    let mut flow = LargeFlow::new();
+    let mut records = vec![blank(); 4096];
+    let mut facts: Vec<u8> = Vec::with_capacity(16 * LARGE * HEAD_MESSAGES);
+    let mut scratch = String::with_capacity(2048);
+    let options = WzDissectLiveOptions {
+        size: core::mem::size_of::<WzDissectLiveOptions>(),
+        limits: WZ_DISSECT_LIMITS_LIVE_TAP,
+        serial_link_type_count: 0,
+        serial_link_types: core::ptr::null(),
+        frames_per_flow: 0,
+        frames_total: 0,
+        stream_bytes_per_direction: 0,
+        reassembly_window_ms: 0,
+        chain_bytes: 2 * LARGE as u64,
+        stream_bytes_total: ceiling as u64,
+    };
+    let base = outstanding();
+    peak_from_here();
+    let mut handle: *mut LiveDissection = core::ptr::null_mut();
+    let rc = unsafe { wz_dissect_live_open_with(&options, &mut handle) };
+    assert_eq!(rc, WZ_DISSECT_OK, "open rc");
+    let declarations = c"large/**=text";
+    let (mut drained, mut values) = (0, 0);
+    let (mut selected, mut valued) = (0u64, 0u64);
+    for k in 0..=messages - HEAD_MESSAGES {
+        flow.push(handle, k);
+        let mut written = 0;
+        let rc = unsafe { wz_dissect_live_drain(handle, records.as_mut_ptr(), 4096, &mut written) };
+        assert_eq!(rc, WZ_DISSECT_OK, "drain rc");
+        drained += written;
+        let mut needed = 0;
+        let rc = unsafe {
+            wz_dissect_live_row_facts_since_flagged(
+                handle,
+                core::ptr::null(),
+                0,
+                declarations.as_ptr(),
+                selected,
+                0,
+                0,
+                facts.as_mut_ptr(),
+                facts.capacity(),
+                &mut needed,
+            )
+        };
+        assert_eq!(rc, WZ_DISSECT_OK, "row facts rc");
+        assert!(needed <= facts.capacity(), "the facts take {needed} B");
+        let mut out: *mut c_char = core::ptr::null_mut();
+        let rc = unsafe {
+            wz_dissect_live_selection_since(handle, c"kind == put".as_ptr(), selected, &mut out)
+        };
+        selected = number_after(&take_string(rc, out, "selection"), "\"through_seq\":") as u64;
+        let mut out: *mut c_char = core::ptr::null_mut();
+        let rc = unsafe {
+            wz_dissect_live_field_values_since(
+                handle,
+                declarations.as_ptr(),
+                c"".as_ptr(),
+                c"$".as_ptr(),
+                valued,
+                &mut out,
+            )
+        };
+        let text = take_string(rc, out, "values");
+        valued = number_after(&text, "\"through_seq\":") as u64;
+        values += text.matches("\"state\":\"decoded\"").count();
+    }
+    let (now, peak) = (outstanding() - base, PEAK.with(Cell::get) - base);
+    let reported = report(handle, &mut scratch);
+    unsafe { wz_dissect_live_close(handle) };
+    // Counted before the line below: a test's captured output is allocated on its thread.
+    let left = outstanding() - base;
+    eprintln!("{messages} messages of {LARGE} B: {now} B held, {peak} B at most, {scratch}");
+    assert_eq!(left, 0, "bytes left after the close");
+    Held {
+        records: drained,
+        values,
+        now,
+        peak,
+        reported,
+    }
+}
+
+/// A ceiling six messages fill: the `HEAD_MESSAGES` pushed before the first read fit it, and a
+/// run of a few more is a run past it.
+const CEILING: usize = 12 * 1024 * 1024;
+/// The byte ceiling of the live tap's preset (`DissectionLimits::for_live_tap`).
+const LIVE_TAP_BYTES: usize = 80 * 1024 * 1024;
+
+/// What a live handle may hold beside the bodies: a message being joined, and one a reader's
+/// next call passes. A third is a copy held where no ceiling sees it.
+const LARGE_BESIDE: isize = 2 * LARGE as isize + LARGE as isize / 2;
+
+/// A tap of large messages holds what its ceiling says, however long it runs and whatever its
+/// reader asks as it grows, and says so itself.
+#[test]
+fn a_live_handle_over_large_messages_holds_its_ceiling() {
+    let (small, large) = (hold(10, CEILING), hold(20, CEILING));
+    for (messages, held) in [(10, &small), (20, &large)] {
+        assert_eq!(held.values, messages, "every message was read whole, once");
+        assert!(held.records > messages, "{} records", held.records);
+        assert!(
+            held.now <= CEILING as isize + LARGE_BESIDE,
+            "{messages} messages: {} B held over a ceiling of {CEILING}",
+            held.now
+        );
+        assert!(
+            held.now - held.reported as isize <= LARGE_BESIDE,
+            "{messages} messages: {} B held and {} reported",
+            held.now,
+            held.reported
+        );
+    }
+    assert!(
+        large.peak - small.peak < LARGE as isize,
+        "twice the messages take {} B more at their most",
+        large.peak - small.peak
+    );
+}
+
+/// The flow of a long run, some 900 MB, under the preset's own ceiling: for a measurement by
+/// hand, which takes minutes and asserts nothing the shorter runs do not.
+#[test]
+#[ignore = "a measurement by hand of a 900 MB flow"]
+fn a_long_run_of_large_messages_measured() {
+    let held = hold(450, LIVE_TAP_BYTES);
+    assert!(
+        held.now <= LIVE_TAP_BYTES as isize + LARGE_BESIDE,
+        "{} B",
+        held.now
+    );
 }

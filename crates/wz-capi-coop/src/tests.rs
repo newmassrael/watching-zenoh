@@ -8095,6 +8095,15 @@ mod router_group;
 // A peer found by the engine's own scout over the host's loopback multicast.
 #[cfg(feature = "scout-answer")]
 mod scout_answer;
+// Which peer a query that states no target is asked of, in the simulated world of the listener's
+// tests.
+#[cfg(all(
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod best_matching;
 // A get addressed to one node, in the simulated world of the listener's tests.
 #[cfg(all(
     feature = "get-to-peer",
@@ -8366,6 +8375,9 @@ mod close_drain;
 // The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
+// A port to listen on whose endpoint names its host.
+#[cfg(feature = "listen-host-names")]
+mod listen_names;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read
 // a build whose read steps every face itself enters, under the face's locks or, in the one-lock
 // form, under the session's.

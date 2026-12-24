@@ -66,13 +66,12 @@ use wz_session_core::face_table::FaceKind;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use wz_session_core::filter_verdicts::FilterWays;
 /// The put each write filter's plan prepared, the faces it goes to a set of the session's places:
-/// kept and read under the session's send lock where every send is made under it, and under the
-/// puts' own lock where each face's send is apart (`Session::prepared_lock`).
+/// kept by a take, under the session's lock, and read by a put with nothing of the session taken.
 #[cfg(wz_prepared_puts)]
 type PreparedPuts = wz_session_core::filter_verdicts::HeldPuts<{ crate::arena::FACE_SLOT_WORDS }>;
 /// One of them, as the take that sent it kept it.
 #[cfg(wz_prepared_puts)]
-type KeptPut = wz_session_core::filter_verdicts::Kept<{ crate::arena::FACE_SLOT_WORDS }>;
+type Kept = wz_session_core::filter_verdicts::Kept<{ crate::arena::FACE_SLOT_WORDS }>;
 use wz_session_core::filter_verdicts::FilterVerdicts;
 #[cfg(not(wz_on_use))]
 use wz_session_core::key_arena::{KeySpace, KeysLocked};
@@ -3072,12 +3071,6 @@ pub struct Session<
     /// (`direct::WakeWait`).
     #[cfg(wz_tx_coalesce)]
     readers_waiting: crate::atomic::AtomicUsize,
-    /// The lock every keep and read of the prepared puts is made under where each face's send is
-    /// apart: held for a copy of one slot and nothing more, under the session's lock by a take
-    /// that keeps one, and alone by a put that reads one, as zenoh-pico's put reads its
-    /// publisher's facts under no lock but its transmit lock.
-    #[cfg(all(wz_prepared_puts, wz_face_places))]
-    prepared_lock: wz_host_sync::in_place::Mutex<()>,
     /// Where the session keeps its own entries in the reader's seat, the session's own due
     /// (`direct::SessionDue`): one word as a face row's due is, which every hold writes as it lets
     /// go and the read task reads with nothing of the session held.
@@ -4725,9 +4718,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             left_empty(addr_of_mut!((*at.as_ptr()).ways));
             #[cfg(wz_prepared_puts)]
             left_empty(addr_of_mut!((*at.as_ptr()).prepared));
-            #[cfg(all(wz_prepared_puts, wz_face_places))]
-            addr_of_mut!((*at.as_ptr()).prepared_lock)
-                .write(wz_host_sync::in_place::Mutex::new(()));
             #[cfg(feature = "threads")]
             os::monitor::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at.as_ptr()).changed)));
             #[cfg(all(test, feature = "std"))]
@@ -10771,6 +10761,84 @@ fn answered_by_tables(
     }
 }
 
+/// The faces an issue asks, as it keeps them: read as of the take that decides the get where the
+/// request is written after it, else the legs themselves.
+#[cfg(all(
+    feature = "query",
+    any(feature = "listen", feature = "group"),
+    wz_request_after_take
+))]
+type AskedFaces = DroppedOn;
+/// See the form of a build that writes the request after the take.
+#[cfg(all(
+    feature = "query",
+    any(feature = "listen", feature = "group"),
+    not(wz_request_after_take)
+))]
+type AskedFaces = registry::LinkLegs;
+
+/// Whether `asked` names one place alone, of its first word: what the get of a session with one
+/// link up reads of the choice of a peer.
+#[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+#[inline(always)]
+fn asks_one(asked: &AskedFaces) -> bool {
+    #[cfg(wz_request_after_take)]
+    let words = asked.held();
+    #[cfg(not(wz_request_after_take))]
+    let words = asked.words();
+    matches!(words, [word, rest @ ..] if word.is_power_of_two() && rest.iter().all(|word| *word == 0))
+}
+
+/// Narrow `asked`, the faces a query on `keyexpr` reaches, to those its target asks, by what
+/// their peers told unasked: whether one peer was chosen for it, which is then the only one asked.
+///
+/// A query that asks the `complete` ones is asked of every face but those whose peers are known to
+/// have declared no complete queryable whose key includes `keyexpr`, as upstream asks a face whose
+/// declarations it does not hold whole (`zenoh/src/net/routing/dispatcher/queries.rs` @
+/// `.filter(|q| q.info.is_none_or(|info| info.complete) && filter(q))`). Any other states no target
+/// and is asked of the first face whose peer covers the key, the peers of a session lying at one
+/// distance (the same file @
+/// `.find(|q| q.info.is_some_and(|info| info.complete) && filter(q))`), and of every face where no
+/// peer is known to.
+#[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+#[inline(never)]
+fn narrow_to_target<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    core: &EngineState<L, C, Abi>,
+    keyexpr: &str,
+    complete: bool,
+    asked: &mut AskedFaces,
+) -> bool {
+    asked.narrow(!complete, |at| {
+        core.faces.face(at).is_some_and(|face| {
+            let told = face.row.peer.remote_queryables();
+            // Answered `true` where the rows miss a declaration too.
+            let covers = told.answers_query(keyexpr, true);
+            if complete {
+                covers || !told_whole(face)
+            } else {
+                covers && !told.misses()
+            }
+        })
+    })
+}
+
+/// Whether the peer of `face`, whose link is up, told all it declares, so what it did not name it
+/// does not declare: it ended its initial declarations, or is a client, which tells each as it
+/// makes it and ends none. A router tells a declaration only where it is asked, so it is never one.
+#[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
+fn told_whole<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    face: &FaceLocked<C, L, Abi>,
+) -> bool {
+    face.row
+        .peer
+        .remote_subscribers()
+        .initial_declarations_final()
+        || face
+            .facts
+            .get()
+            .is_some_and(|facts| facts.whatami == Some(WhatAmI::Client.to_wire()))
+}
+
 #[cfg(all(test, feature = "query", feature = "std"))]
 fn snapshot_of_test(wire: &WireKey) -> wz_capi_port::GetOrder<'_> {
     wz_capi_port::GetOrder::plain(
@@ -16543,8 +16611,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ways: _,
                 #[cfg(wz_prepared_puts)]
                     prepared: _,
-                #[cfg(all(wz_prepared_puts, wz_face_places))]
-                    prepared_lock: _,
                 #[cfg(any(feature = "listen", feature = "group"))]
                     due: _,
                 #[cfg(all(test, feature = "std"))]
@@ -17476,13 +17542,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// forget it.
     #[cfg(all(test, feature = "std", wz_prepared_puts))]
     pub(crate) fn prepared_stands(&self, filter: FilterId) -> bool {
-        #[cfg(wz_send_lock)]
-        let _send = self.send_held();
-        #[cfg(wz_face_places)]
-        let _puts = self.prepared_lock.lock();
-        // SAFETY: the test holds the filter's entity across the reads, as a put of it does, and the
-        // puts' lock is held: the send lock where the faces share one.
-        row_of(filter).is_some_and(|row| unsafe { self.prepared.read(row).is_some() })
+        row_of(filter).is_some_and(|row| self.prepared.read(row).is_some())
     }
 
     /// A hold of the session that writes the faces' peer tables, which the plan of write filter
@@ -20723,7 +20783,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// where it does; a query is asked on the links it states. Under `write-filter-scope = link` a
     /// querier's get is asked only of the faces and groups whose peers declared a queryable its
     /// filter counts; under the other scopes, and for a filter the tables hold no more, as a get of
-    /// the session is. A query's Requests and a snapshot's Interests go out by one walk of the
+    /// the session is. Of the faces a query reaches it is asked of those its target names
+    /// (`narrow_to_target`), beside the session's own queryables. A query's Requests and a snapshot's Interests go out by one walk of the
     /// faces, whose first hold owes them all, as zenoh-pico counts a query's Finals before it
     /// sends it (`vendor/zenoh-pico/src/net/primitives.c` @
     /// `size_t remaining_finals = (allow_local ? 1 : 0) + remote_targets;`), the last Final ending
@@ -21127,6 +21188,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         let _ = reached.owe(at, leg);
                     }
                 }
+                // Whether a group is asked beside the links, unless one link's peer is the one asked.
+                #[cfg(feature = "group")]
+                let beside = remote
+                    && query.is_some()
+                    && (!reach.addresses_a_node() || reach.fallback_node().is_some())
+                    && link_sets::may_reach_a_group(links)
+                    && groups_of(&core.faces).placed().next().is_some();
+                // A query is asked of the faces its target names (`narrow_to_target`): one that states
+                // none goes to the one peer that covers its key, where the session knows of one and
+                // has another to ask, and to nobody more where that peer goes before it answers.
+                #[cfg(any(feature = "listen", feature = "group"))]
+                let chosen = {
+                    #[cfg(wz_request_after_take)]
+                    let asked = &mut after;
+                    #[cfg(not(wz_request_after_take))]
+                    let asked = &mut reached;
+                    let one = asks_one(asked);
+                    #[cfg(feature = "group")]
+                    let one = one && (!beside || reach.addresses_a_node());
+                    let target = query.map(|query| query.parts.target);
+                    let narrows = match target {
+                        Some(None) => !one,
+                        Some(Some(target)) => {
+                            target == wz_session_core::query_mode::QueryTarget::AllComplete
+                        }
+                        None => false,
+                    };
+                    narrows
+                        && narrow_to_target(core, keyexpr, target != Some(None), asked)
+                };
+                #[cfg(all(feature = "listen", not(feature = "group")))]
+                let _ = chosen;
                 #[cfg(wz_request_after_take)]
                 let next = |from| after.next_from(from);
                 #[cfg(not(wz_request_after_take))]
@@ -21218,12 +21311,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     routed.set(Some((rid, get)));
                 }
                 #[cfg(feature = "group")]
-                if remote
-                    && query.is_some()
-                    && (!reach.addresses_a_node() || reach.fallback_node().is_some())
-                    && link_sets::may_reach_a_group(links)
-                    && groups_of(&core.faces).placed().next().is_some()
-                {
+                if beside && !chosen {
                     let _ = owing.owe(registry::ISSUE_PLACE, leg);
                     asks_groups = true;
                 }

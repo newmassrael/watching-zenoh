@@ -1690,6 +1690,7 @@
 # asking again each window and lending each Hello as it arrives (`scout-survey`). The two rows
 # above scout without them, so the one-count arm runs there.
 "wz-capi-coop:scout::tests:::9cdf9a9d" = "wz-capi-coop|hook|scout::tests::|"
+"wz-capi-coop:scout::tests:::9cdf9a9d open-plan" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout-group-socket" = ""
 "wz-capi-coop:scout::tests:::9cdf9a9d scout-rx-verdicts" = ""
@@ -1980,6 +1981,16 @@
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 connectivity" = ""
 "wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 listen" = ""
+
+# The peer a query is asked of beside a group (`multicast-beside-unicast` with `group`, `push`,
+# `listen`, `query` and `queryable`), which no build of every test has on together.
+"wz-capi-coop:tests::best_matching:::757ebee7" = "wz-capi-coop|hook|tests::best_matching::|"
+"wz-capi-coop:tests::best_matching:::757ebee7 group" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 listen" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 multicast-beside-unicast" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 push" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 query" = ""
+"wz-capi-coop:tests::best_matching:::757ebee7 queryable" = ""
 
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
@@ -9133,6 +9144,11 @@
 "wz-session-core:reply::in_place:::794a5576 rx-lent-only" = ""
 "wz-session-core:reply::in_place:::794a5576 rx-push" = ""
 "wz-session-core:reply::in_place:::794a5576 rx-response" = ""
+
+# A monotonic get's reply with no timestamp, under both rules of `consolidation-tie`: `last` runs
+# in this leg alone, as in the next. Scope `lane`, as that leg.
+"wz-session-core:reply_hold::tests::a_monotonic_reply_with_no_timestamp_leaves_the_time_held:c412d79b" = "wz-session-core|lane|reply_hold::tests::a_monotonic_reply_with_no_timestamp_leaves_the_time_held|"
+"wz-session-core:reply_hold::tests::a_monotonic_reply_with_no_timestamp_leaves_the_time_held:c412d79b @env:WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on" = ""
 
 # The hold of a consolidating get keeps of a tie the reply its get's `consolidation-tie` names,
 # in a build whose domain allows `last` (`WZ_POLICY_CONSOLIDATION_TIE_ALLOWS_LAST=on`): the
