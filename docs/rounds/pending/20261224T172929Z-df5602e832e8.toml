@@ -1,0 +1,20 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+The profiles that turn every extension on are what a lane builds to hold every capability at once, and session-groups was missing from both, so no such lane held it. They carry it now, and the config check compares the two with the packaged profiles of their threading arm: a capability a packaged profile turns on and they do not is a finding by name. The receiver's door is also held to the gap ceiling a profile states.
+'''
+changes = '''
+- host-peer-all.conf and host-peer-all-st.conf turn session-groups on
+- wz_config.py: --check finds what a packaged profile turns on and the every-extension profile of its arm does not
+- wz-capi-pico: a test of the receiver door's max_gap against a profile's max_gap_ceiling
+'''
+verification = '''
+- cargo test of wz-capi-pico with the receiver, sender, cell and pool features, a_gap_past_the_profiles_ceiling_is_refused_through_the_door: 1 passed
+- clippy of wz-capi-pico in that form with all targets and warnings denied: exit 0
+- wz_config.py --check exit 0, --selftest 1083 of 1083
+- the static gates and the four checks of wz-verify: exit 0
+- not run: the lanes that build host-peer-all
+'''
+carry = '''
+- The heap of every extension after an open is not read yet from host-peer-all: a link's interface names and a held TLS session take the heap there, and the lane moves once they do not
+- The check compares capabilities the profiles state, not limits or policies
+'''
