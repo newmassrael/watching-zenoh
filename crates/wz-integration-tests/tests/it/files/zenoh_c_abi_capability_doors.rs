@@ -62,6 +62,7 @@ const CAPABILITIES: &[Capability] = &[
     Capability {
         name: "advanced",
         doors: &[
+            "wz_capi_c_declare_advanced_publisher_ext",
             "ze_advanced_publisher_cache_options_default",
             "ze_advanced_publisher_declare_background_matching_listener",
             "ze_advanced_publisher_declare_matching_listener",
@@ -108,7 +109,6 @@ const CAPABILITIES: &[Capability] = &[
             "ze_undeclare_advanced_publisher",
             "ze_undeclare_advanced_subscriber",
             "ze_undeclare_sample_miss_listener",
-            "wz_capi_c_declare_advanced_publisher_ext",
         ],
     },
     Capability {

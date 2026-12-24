@@ -165,8 +165,9 @@ pub(crate) struct ExtParts<'a> {
     pub(crate) mode: WhatAmI,
     /// The session's id.
     pub(crate) zid: &'a [u8],
-    /// The policies the session runs under.
-    pub(crate) policy: SessionPolicy,
+    /// The policies the session runs under, read where the open holds them and copied into the
+    /// state only where a door reads them.
+    pub(crate) policy: &'a SessionPolicy,
     /// The session limits the session runs under, copied into the state only where a door reads
     /// them.
     pub(crate) limits: &'a SessionLimits,
@@ -244,9 +245,9 @@ impl PicoSessionExt {
         // build; the cooperative engine's open built the session's in its place.
         let _ = zid;
         #[cfg(feature = "advanced")]
-        let sweeps_sources = crate::advanced::sweeps_sources(&policy);
+        let sweeps_sources = crate::advanced::sweeps_sources(policy);
         #[cfg(feature = "advanced")]
-        let time_grammar = crate::advanced_block::reads_time_grammar(&policy);
+        let time_grammar = crate::advanced_block::reads_time_grammar(policy);
         // A snapshot's value is inside the build's domain, so the build default is never taken.
         let entity_keys = Bound::select(policy.entity_key_declaration()).unwrap_or_default();
         // Every field named, so a field added to the state and not written here does not compile.
@@ -334,7 +335,7 @@ impl PicoSessionExt {
                     )
                 )
             ))]
-            addr_of_mut!((*at).policy).write(policy);
+            addr_of_mut!((*at).policy).write(*policy);
             #[cfg(all(
                 feature = "query",
                 any(
@@ -475,7 +476,7 @@ mod heapless_tests {
                     ExtParts {
                         mode: WhatAmI::Client,
                         zid: &[0x2d; 16],
-                        policy: SessionPolicy::defaults(),
+                        policy: &SessionPolicy::defaults(),
                         limits: &limits,
                         #[cfg(feature = "entity-link-table")]
                         entity_sets: crate::link_table::EntitySets::default(),

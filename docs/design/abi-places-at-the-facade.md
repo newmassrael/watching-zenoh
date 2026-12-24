@@ -164,7 +164,7 @@ The lookup's place is not a fact of the façade. The sockets are the platform's
 (`look_up.rs`, "Which sockets is the ABI's" only because the platform's modules still live in the
 pico crate, which section 3 L4 sends to L0), and the engine's dial walk alone opens and closes
 them. Its place is an L0 row: laid by the driver from the layout of the `LookupPort` the walk is
-given (`look_up.rs` @ `pub port: &'static LookupPort,`), held with the walk the face lifecycle
+given (`look_up.rs` @ `pub port: LookupPort,`), held with the walk the face lifecycle
 owns (step 6b). The path that does the work owns the row, so the row moves once, with the walk,
 in 6b (ruling Q1). 6a-1 leaves its row as it is: the plan's lookup term and the layout the pico ABI states for it
 stay (`HeldPlaces` but its lookup layout goes). With `PlaceTables` gone, the open hands the

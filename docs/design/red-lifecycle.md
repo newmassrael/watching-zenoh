@@ -201,7 +201,8 @@ draw checks.
 
 - **The record.** A pass at a key whose entry is a fail does not replace it. The key becomes flaky
   (`Manifest.flaky`: the key with its failing and passing run and attempt), which a plan never
-  reuses and always runs again, as an observation. A fail at a key that was flaky keeps it flaky. A
+  reuses and always runs again, as an observation. A fail at a key that held a pass makes it flaky
+  too, and a fail at a key that was flaky keeps it flaky. A
   flaky key leaves that state only by aging out of the manifest (`KEEP_DAYS`), and by then the
   repair has moved the key anyway. The same holds for two attempts of one run.
 - **The commit's verdict.** A unit whose observations at a commit disagree is `fail` there, with

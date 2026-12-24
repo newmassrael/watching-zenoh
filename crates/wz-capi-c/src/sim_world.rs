@@ -16,6 +16,13 @@
 //! unread, no accepted stream untaken, no byte held for the program), and no session holds input
 //! its next step takes at once. Guards are counts of passes, never time.
 //!
+//! With `time-base` the time is the world's too: every session opens on the world's time base
+//! (`wz_capi_c_time_base_*`), which stands still while the world turns and moves only when the
+//! world rests and a turn waits on something that has not come about, to the soonest deadline the
+//! sessions' last steps reported (`next_due_ms`), or when a test runs it on
+//! ([`World::run_ms`]). A period or a timeout therefore passes in a number of passes, never in the
+//! host's time. A build without the door times its sessions by the host's clock.
+//!
 //! A world listens on as many locators as its sessions state, each a stream listener of the
 //! session that opened it; a dial of a locator no session listens on is refused at once.
 
@@ -24,6 +31,8 @@ use std::ffi::CString;
 use std::sync::Arc;
 
 use wz_host_sync::{Mutex, MutexGuard};
+#[cfg(feature = "time-base")]
+use wz_host_test_support::still_clock::StillClock;
 
 use crate::abi::{z_moved_config_t, z_moved_session_t, z_owned_config_t, z_owned_session_t};
 use crate::app_transport::{
@@ -39,14 +48,122 @@ use crate::app_transport::{
 use crate::config::{z_config_default, z_config_loan_mut, zc_config_insert_json5};
 use crate::drive_mode::{wz_capi_c_config_drive, WZ_CAPI_C_DRIVE_APPLICATION};
 use crate::result::{ZResult, WZ_CAPI_C_E_LINK_FULL, Z_OK};
-use crate::session::{session_handle, z_open, z_session_drop, z_session_loan};
-#[cfg(feature = "transfer-endpoint")]
-use crate::session::{z_close, z_session_loan_mut};
-use crate::session_step::wz_capi_c_session_step;
+use crate::session::{
+    session_handle, z_close, z_open, z_session_drop, z_session_loan, z_session_loan_mut,
+};
+use crate::session_step::{wz_capi_c_session_step, wz_capi_c_session_step_report_t};
+#[cfg(feature = "time-base")]
+use crate::time_base::{
+    wz_capi_c_config_time_base, wz_capi_c_owned_time_base_t, wz_capi_c_time_base_advanced,
+    wz_capi_c_time_base_drop, wz_capi_c_time_base_loan, wz_capi_c_time_base_move,
+    wz_capi_c_time_base_new, wz_capi_c_time_base_storage_t, wz_capi_c_time_base_t,
+};
 
 /// The most passes a turn makes: a script that never brings its outcome about fails rather than
 /// hangs.
 const TURNS: usize = 1_024;
+
+/// The most reads of the world's time between two turns: a wait nothing ends reads it at each look,
+/// and the other calls a test makes with no turn between them read it a few times each.
+#[cfg(feature = "time-base")]
+const LOOKS: usize = 16 * TURNS;
+
+/// The world's time a step of [`World::run_ms`] moves on: a step of a program's cycle.
+#[cfg(feature = "time-base")]
+const CYCLE_MS: u64 = 5;
+
+/// The world's time and the program's reference to the time base that reads it, at a place of the
+/// world's own; null once the world has ended.
+#[cfg(feature = "time-base")]
+struct WorldTime {
+    clock: Arc<StillClock>,
+    time_base: core::sync::atomic::AtomicPtr<wz_capi_c_owned_time_base_t>,
+}
+
+#[cfg(feature = "time-base")]
+impl WorldTime {
+    /// A time that stands at zero, and the time base over it.
+    fn new() -> Self {
+        let clock = Arc::new(StillClock::new(LOOKS));
+        let calls = wz_capi_c_time_base_t {
+            context: Arc::into_raw(Arc::clone(&clock)).cast_mut().cast(),
+            now_ns: Some(world_now_ns),
+            drop: Some(world_time_dropped),
+        };
+        let time_base = Box::into_raw(Box::new(wz_capi_c_owned_time_base_t {
+            handle: core::ptr::null_mut(),
+        }));
+        // The world's time bases stand until the process ends: their storages are let be.
+        let storage = Box::leak(Box::new(wz_capi_c_time_base_storage_t::new()));
+        // SAFETY: a place of the world's own, a storage nothing else is given, and the calls,
+        // which the time base copies.
+        assert_eq!(
+            unsafe { wz_capi_c_time_base_new(time_base, storage, &calls) },
+            Z_OK
+        );
+        let told = time_base as usize;
+        clock.say_by(move || {
+            // SAFETY: the program's reference to the world's time base, which stands until the
+            // word is silenced. A time base takes the program's word from inside its read: the
+            // read holds it shared, and the word takes no more.
+            let told = unsafe {
+                wz_capi_c_time_base_advanced(wz_capi_c_time_base_loan(
+                    told as *const wz_capi_c_owned_time_base_t,
+                ))
+            };
+            assert_eq!(told, Z_OK, "the word to the world's time base");
+        });
+        Self {
+            clock,
+            time_base: core::sync::atomic::AtomicPtr::new(time_base),
+        }
+    }
+
+    /// Have the session opened from `config` time its deadlines by the world's time.
+    ///
+    /// # Safety
+    /// `config` is an owned config.
+    unsafe fn give(&self, config: &mut z_owned_config_t) {
+        let time_base = self.time_base.load(core::sync::atomic::Ordering::SeqCst);
+        // SAFETY: the caller's config, and the program's reference to the world's time base.
+        let given = unsafe {
+            wz_capi_c_config_time_base(
+                z_config_loan_mut(config),
+                wz_capi_c_time_base_loan(time_base),
+            )
+        };
+        assert_eq!(given, Z_OK, "the world has not ended");
+    }
+
+    /// Let go of the program's reference: the time base goes with the last session that holds it.
+    fn end(&self) {
+        self.clock.silence();
+        let time_base = self
+            .time_base
+            .swap(core::ptr::null_mut(), core::sync::atomic::Ordering::SeqCst);
+        if !time_base.is_null() {
+            // SAFETY: the program's reference the world made, let go of once, then its place.
+            unsafe {
+                wz_capi_c_time_base_drop(wz_capi_c_time_base_move(time_base));
+                drop(Box::from_raw(time_base));
+            }
+        }
+    }
+}
+
+/// The world's time base's read of its time.
+#[cfg(feature = "time-base")]
+unsafe extern "C" fn world_now_ns(context: *mut c_void) -> u64 {
+    // SAFETY: the context is a reference to the world's time the time base holds until its drop.
+    unsafe { &*context.cast::<StillClock>() }.read_ns()
+}
+
+/// The world's time base's drop: its reference to the world's time let go of.
+#[cfg(feature = "time-base")]
+unsafe extern "C" fn world_time_dropped(context: *mut c_void) {
+    // SAFETY: the reference `WorldTime::new` made for the time base, let go of once, here.
+    drop(unsafe { Arc::from_raw(context.cast::<StillClock>().cast_const()) });
+}
 
 /// One end of a stream: the transport it is a link of, by the index the world made it under, and
 /// the link.
@@ -91,6 +208,8 @@ impl State {
 /// A network of streams between sessions of this ABI, and the turns that step them.
 pub(crate) struct World {
     state: Mutex<State>,
+    #[cfg(feature = "time-base")]
+    time: WorldTime,
 }
 
 /// What a transport's calls are made with: the world, and the transport's index in it. Let go of
@@ -128,6 +247,8 @@ impl World {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State::default()),
+            #[cfg(feature = "time-base")]
+            time: WorldTime::new(),
         })
     }
 
@@ -185,6 +306,8 @@ impl World {
                 wz_capi_c_config_drive(z_config_loan_mut(&mut config), WZ_CAPI_C_DRIVE_APPLICATION),
                 Z_OK
             );
+            #[cfg(feature = "time-base")]
+            self.time.give(&mut config);
             z_open(
                 &mut *node.0,
                 (&mut config as *mut z_owned_config_t).cast::<z_moved_config_t>(),
@@ -349,25 +472,35 @@ impl World {
         }
     }
 
-    /// One pass: each session of the world stepped once, waiting for nothing.
-    fn pass(&self) {
+    /// One pass: each session of the world stepped once, waiting for nothing. The soonest a
+    /// session stepped is next due, in milliseconds of the time it reads: `u32::MAX` with nothing
+    /// due.
+    fn pass(&self) -> u32 {
+        #[cfg(feature = "time-base")]
+        self.time.clock.turned();
+        let mut soonest = u32::MAX;
         let stepped = self.state().stepped.clone();
         for session in stepped {
-            // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`).
+            let mut report = wz_capi_c_session_step_report_t::default();
+            // SAFETY: a session of the world's, whose handle stands while it is stepped (`Node`),
+            // and a report of this frame.
             let step = unsafe {
                 wz_capi_c_session_step(
                     z_session_loan(session as *const z_owned_session_t),
                     0,
-                    core::ptr::null_mut(),
+                    &mut report,
                 )
             };
-            if step != Z_OK {
+            if step == Z_OK {
+                soonest = soonest.min(report.next_due_ms);
+            } else {
                 let mut state = self.state();
                 if state.refused.is_none() {
                     state.refused = Some(step);
                 }
             }
         }
+        soonest
     }
 
     /// Whether transport `index` owes nothing to the sessions over it or to the program
@@ -389,15 +522,41 @@ impl World {
             && stepped.into_iter().all(|session| !holds_input(session))
     }
 
-    /// Turn the world until `done` holds, at most [`TURNS`] passes; whether it holds.
+    /// Turn the world until `done` holds, at most [`TURNS`] passes; whether it holds. A pass that
+    /// leaves the world at rest with `done` not holding moves the world's time to the soonest
+    /// deadline of its sessions, as nothing but time can then bring `done` about.
     fn turn_until(&self, done: impl Fn() -> bool) -> bool {
         for _ in 0..TURNS {
             if done() {
                 return true;
             }
-            self.pass();
+            let due = self.pass();
+            #[cfg(feature = "time-base")]
+            if due != u32::MAX && !done() && self.rests() {
+                self.time.clock.advance_ms(u64::from(due.max(1)));
+            }
+            #[cfg(not(feature = "time-base"))]
+            let _ = due;
         }
         done()
+    }
+
+    /// Run the world for `ms` of its time, a pass each [`CYCLE_MS`] as a program's cycle steps its
+    /// sessions, and until it rests after: what a test that asserts an absence, or that nothing
+    /// more came, lets pass first.
+    #[cfg(feature = "time-base")]
+    pub(crate) fn run_ms(&self, ms: u64) {
+        for _ in 0..ms.div_ceil(CYCLE_MS) {
+            let _ = self.pass();
+            self.time.clock.advance_ms(CYCLE_MS);
+        }
+        self.turns_to_rest();
+    }
+
+    /// The world's time, in whole milliseconds.
+    #[cfg(feature = "time-base")]
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.time.clock.now_ms()
     }
 
     /// Turn the world until it rests ([`Self::rests`]); past [`TURNS`] passes the run stalled, and
@@ -455,7 +614,6 @@ impl World {
 
     /// Close `node` (`z_close`), on the test's thread, which steps it: its links close, and the
     /// other end of each is told. The turns step it no more; the code the close answered.
-    #[cfg(feature = "transfer-endpoint")]
     pub(crate) fn close(&self, node: &mut Node) -> ZResult {
         let key = node.key();
         self.state().stepped.retain(|&session| session != key);
@@ -483,6 +641,8 @@ impl World {
                 drop(Box::from_raw(owned));
             }
         }
+        #[cfg(feature = "time-base")]
+        self.time.end();
     }
 }
 
@@ -629,6 +789,29 @@ mod tests {
         );
         assert_eq!(world.carry(dialling, b"\x00\x01"), Some(WZ_CAPI_C_LINK_OK));
         assert!(!world.rests(), "a stream taken with bytes unread");
+        world.end([listening]);
+    }
+
+    /// The world's time stands still while its sessions are stepped, and is run on by exactly what
+    /// the test says. Turned red by a pass that moves the time, or by a run whose rest moves it
+    /// further.
+    #[cfg(all(feature = "peer", feature = "time-base"))]
+    #[test]
+    fn the_worlds_time_moves_as_far_as_it_is_run() {
+        let world = World::new();
+        let listening = world.opened(
+            &[
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", format!("[\"{}\"]", World::locator(0))),
+            ],
+            "the listener opens",
+        );
+        world.turns_to_rest();
+        let before = world.now_ms();
+        world.pass();
+        assert_eq!(world.now_ms(), before, "a pass takes no time");
+        world.run_ms(1_000);
+        assert_eq!(world.now_ms(), before + 1_000);
         world.end([listening]);
     }
 

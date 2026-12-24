@@ -3531,9 +3531,9 @@ mod tests {
     /// a move whatever key it read, tables that read every key as met
     /// (`SessionTables::write_filters_meet`), or a filter declared that moves no count
     /// (`SessionTables::filter_moves`), or a declaration naming a key of our own space handed none
-    /// of it (`LentDeclare::names_own_space`), or a key's record handed to the planes
-    /// (`SlotObserverOf::dispatch_declare_record` without its return), or returned before its alias
-    /// is bound.
+    /// of it (`LentDeclare::names_own_space`, `LentDeclare::declares_under_an_id`), or a key's
+    /// record handed to the planes (`SlotObserverOf::dispatch_declare_record` without its return),
+    /// or returned before its alias is bound.
     #[cfg(feature = "rx-control")]
     #[test]
     fn a_declares_own_entry_moves_the_filters_only_where_its_key_meets_one() {
@@ -3682,6 +3682,34 @@ mod tests {
         assert!(
             moves(&mut observer, undeclare(5), None),
             "a key named by an id of our own space is the key we declared"
+        );
+        let scoped = DeclareViewVariant::CodecZenohDeclKexpr(DeclKexprView {
+            id: 11,
+            keyexpr: WireexprView {
+                body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: own.id,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
+                }),
+            },
+            ..Default::default()
+        });
+        moves(&mut observer, scoped, None);
+        let on_eleven = DeclareViewVariant::CodecZenohDeclSubscriber(DeclSubscriberView {
+            id: 7,
+            keyexpr: WireexprView {
+                body: WireexprViewVariant::WireexprLocal(WireexprLocalView {
+                    id: 11,
+                    suffix_len: Default::default(),
+                    suffix: Default::default(),
+                }),
+            },
+            ..Default::default()
+        });
+        moves(&mut observer, on_eleven, None);
+        assert!(
+            moves(&mut observer, undeclare(7), None),
+            "a key declared under an id of our own space is bound to the key we declared"
         );
     }
 

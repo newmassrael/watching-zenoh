@@ -11,14 +11,15 @@
 //!
 //! - The library is started on the first use, on memory the program placed for it
 //!   ([`place_arena`]) or else on a block of the heap ([`HOST_ARENA`]).
-//! - An identity or a set of roots is made once for each distinct PEM and lent for the program
-//!   (the channel borrows `'static`), so a program that opens the same session a thousand times
-//!   makes one of each.
+//! - An identity or a pre-shared key is made once for the sessions open with it and wiped with
+//!   the last of them ([`OpenMaterial`]); a set of roots, which is no secret, is made once for each
+//!   distinct PEM and lent for the program.
 //! - The time of each dial and of each accept is stated to the roots first
 //!   ([`Trust::set_now`]), so a certificate that lapsed while the program ran is refused at the
 //!   next handshake and not accepted for as long as the program lives.
 
 use core::convert::Infallible;
+use core::ffi::CStr;
 use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 
@@ -30,11 +31,13 @@ use alloc::vec::Vec;
 use crate::arena::ArenaMemory;
 use core::alloc::Layout;
 use wz_platform::os::Mutex;
+use wz_platform::secret_bytes::{SecretBytes, WipedBytes};
 #[cfg(feature = "link-tls-psk")]
 use wz_tls_mbedtls::channel::Psk;
 use wz_tls_mbedtls::channel::{self, Identity, TlsError, Trust};
-use wz_tls_mbedtls::stream::{ChainTrust, MbedPolicy};
+use wz_tls_mbedtls::stream::{ChainTrust, MbedPolicy, Shared};
 
+use super::shared::OpenMaterial;
 use super::{HostChannel, HostTlsError};
 
 /// The bytes the library's allocations come from on a host. The memory is zeroed and so reserved
@@ -288,7 +291,20 @@ pub fn release_arena() -> Result<(), ArenaRefused> {
 }
 
 fn c_string(pem: &[u8]) -> Result<CString, HostTlsError<TlsError>> {
-    CString::new(pem).map_err(|_| HostTlsError::Config("a PEM holds a NUL byte"))
+    CString::new(pem).map_err(|_| NUL_IN_PEM)
+}
+
+/// Why a PEM the library is to read as a C string is refused.
+const NUL_IN_PEM: HostTlsError<TlsError> = HostTlsError::Config("a PEM holds a NUL byte");
+
+/// The identity of the PEM `chain` and `key`. The library reads the key with its NUL, so it is
+/// handed a copy, wiped once it is read.
+fn identity_of(chain: &[u8], key: &SecretBytes) -> Result<Identity, HostTlsError<TlsError>> {
+    let mut text = WipedBytes::from(Vec::with_capacity(key.len().saturating_add(1)));
+    text.extend_from_slice(key);
+    text.push(0);
+    let key = CStr::from_bytes_with_nul(&text).map_err(|_| NUL_IN_PEM)?;
+    Ok(Identity::from_pem(&c_string(chain)?, key)?)
 }
 
 /// The wall clock in seconds since the Unix epoch, which every certificate of a chain is held
@@ -307,7 +323,7 @@ pub struct MbedTls;
 impl HostChannel for MbedTls {
     type Error = TlsError;
     type Material = Infallible;
-    type Identity = Identity;
+    type Identity = Shared<Identity>;
     type Roots = Trust;
     type Policy = MbedPolicy;
 
@@ -315,18 +331,13 @@ impl HostChannel for MbedTls {
         ARENA.started(channel::start)
     }
 
-    /// The identity made from `chain` and `key`, made once for each distinct pair.
-    fn identity(chain: &[u8], key: &[u8]) -> Result<&'static Identity, HostTlsError<TlsError>> {
-        type Entry = (Vec<u8>, Vec<u8>, &'static Kept<Identity>);
-        static MADE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
-        let mut made = MADE.lock();
-        if let Some((_, _, kept)) = made.iter().find(|(c, k, _)| c == chain && k == key) {
-            return Ok(&kept.0);
-        }
-        let id = Identity::from_pem(&c_string(chain)?, &c_string(key)?)?;
-        let kept: &'static Kept<Identity> = Box::leak(Box::new(Kept(id)));
-        made.push((chain.to_vec(), key.to_vec(), kept));
-        Ok(&kept.0)
+    fn identity(
+        chain: &[u8],
+        key: &SecretBytes,
+    ) -> Result<Shared<Identity>, HostTlsError<TlsError>> {
+        static OPEN: OpenMaterial<Identity> = OpenMaterial::new();
+        let made = OPEN.of(chain, key, || identity_of(chain, key))?;
+        Ok(made)
     }
 
     /// The roots made from `roots` (PEM), made once for each distinct bundle.
@@ -349,12 +360,12 @@ impl HostChannel for MbedTls {
     }
 
     fn chain(
-        identity: Option<&'static Identity>,
+        identity: Option<Shared<Identity>>,
         roots: Option<&'static Trust>,
         mutual: bool,
         verify_name: bool,
     ) -> Result<MbedPolicy, HostTlsError<TlsError>> {
-        Ok(MbedPolicy::chain(ChainTrust {
+        Ok(MbedPolicy::chain_counted(ChainTrust {
             identity,
             roots,
             mutual,
@@ -362,19 +373,12 @@ impl HostChannel for MbedTls {
         }))
     }
 
-    /// The policy of the pre-shared key `key` named by `identity`, its key made once for each
-    /// distinct pair.
+    /// The policy of the pre-shared key `key` named by `identity`.
     #[cfg(feature = "link-tls-psk")]
-    fn psk(key: &[u8], identity: &[u8]) -> Result<MbedPolicy, HostTlsError<TlsError>> {
-        type Entry = (Vec<u8>, Vec<u8>, &'static Kept<Psk>);
-        static MADE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
-        let mut made = MADE.lock();
-        if let Some((_, _, kept)) = made.iter().find(|(k, i, _)| k == key && i == identity) {
-            return Ok(MbedPolicy::psk(&kept.0));
-        }
-        let kept: &'static Kept<Psk> = Box::leak(Box::new(Kept(Psk::new(key, identity)?)));
-        made.push((key.to_vec(), identity.to_vec(), kept));
-        Ok(MbedPolicy::psk(&kept.0))
+    fn psk(key: &SecretBytes, identity: &[u8]) -> Result<MbedPolicy, HostTlsError<TlsError>> {
+        static OPEN: OpenMaterial<Psk> = OpenMaterial::new();
+        let made = OPEN.of(identity, key, || Psk::new(key, identity))?;
+        Ok(MbedPolicy::psk_counted(made))
     }
 
     /// The roots are told the time of each dial and accept, so a chain that lapsed while the

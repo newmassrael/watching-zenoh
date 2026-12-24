@@ -235,7 +235,7 @@ impl ScoutWindow {
     /// zenoh-pico keeps searching past each. The verdict is taken at one place, so every datagram
     /// lands in exactly one of the record's Hellos (recorded, or counted as refused) and the
     /// ignored counts.
-    pub fn datagram(&mut self, record: &mut dyn HelloRecord, bytes: &[u8]) {
+    pub fn datagram<R: HelloRecord + ?Sized>(&mut self, record: &mut R, bytes: &[u8]) {
         let exit_on_first = self.params().exit_on_first;
         let advanced = if names_hello(bytes) {
             let staged = record.stage(bytes, exit_on_first);
@@ -264,7 +264,7 @@ impl ScoutWindow {
     /// for it: one whose header names a Hello is counted by the record as a Hello it had no room
     /// for ([`HelloRecord::cut_short`]), and none advances the window, as zenoh-pico's decoder
     /// takes nothing from a datagram read cut short.
-    pub fn cut(&mut self, record: &mut dyn HelloRecord, head: &[u8]) {
+    pub fn cut<R: HelloRecord + ?Sized>(&mut self, record: &mut R, head: &[u8]) {
         if names_hello(head) {
             record.cut_short();
         }
@@ -276,7 +276,7 @@ impl ScoutWindow {
     /// no address are ordinary on a group, a datagram that does not decode or names no scouting
     /// message is not.
     #[cfg(feature = "scout-rx-verdicts")]
-    fn not_taken(&mut self, record: &mut dyn HelloRecord, bytes: &[u8]) {
+    fn not_taken<R: HelloRecord + ?Sized>(&mut self, record: &mut R, bytes: &[u8]) {
         if !self.verdicts {
             self.ignored.count_one();
             return;
@@ -310,7 +310,7 @@ impl ScoutWindow {
     /// Count one datagram the window did not take, in the one count a window keeps without the
     /// verdicts.
     #[cfg(not(feature = "scout-rx-verdicts"))]
-    fn not_taken(&mut self, _record: &mut dyn HelloRecord, _bytes: &[u8]) {
+    fn not_taken<R: HelloRecord + ?Sized>(&mut self, _record: &mut R, _bytes: &[u8]) {
         self.ignored.count_one();
     }
 
@@ -355,7 +355,12 @@ impl ScoutWindow {
     ///
     /// A host with no socket has no window: nothing is sent and nothing recorded, as zenoh-pico's
     /// scout ends with no link. A window whose last socket is let go of ends with what it has.
-    pub fn run(&mut self, io: &mut dyn ScoutIo, record: &mut dyn HelloRecord, buffer: &mut [u8]) {
+    pub fn run<R: HelloRecord + ?Sized>(
+        &mut self,
+        io: &mut dyn ScoutIo,
+        record: &mut R,
+        buffer: &mut [u8],
+    ) {
         if io.gone() {
             return;
         }

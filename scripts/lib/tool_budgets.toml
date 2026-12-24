@@ -779,6 +779,14 @@ where = "local"
 mem_mb = 128
 where = "local"
 
+[tool."hosted_artifacts.py"]
+mem_mb = 512
+where = "local"
+
+[tool."hosted_artifacts.py --selftest"]
+mem_mb = 128
+where = "local"
+
 [tool."hosted_cancelled_kind.py"]
 mem_mb = 512
 where = "local"
@@ -1088,6 +1096,14 @@ where = "local"
 
 [tool."nda_scan_selftest.py"]
 mem_mb = 512
+where = "local"
+
+[tool."neutral_basis_gate.py"]
+mem_mb = 512
+where = "local"
+
+[tool."neutral_basis_gate.py --selftest"]
+mem_mb = 128
 where = "local"
 
 [tool."night_dispatch.py"]
@@ -2051,6 +2067,14 @@ mem_mb = 512
 where = "local"
 
 [tool."zephyr_cargo_lines.py --selftest"]
+mem_mb = 128
+where = "local"
+
+[tool."zephyr_fault.py"]
+mem_mb = 512
+where = "local"
+
+[tool."zephyr_fault.py --selftest"]
 mem_mb = 128
 where = "local"
 

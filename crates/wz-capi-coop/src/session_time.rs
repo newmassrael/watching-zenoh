@@ -23,6 +23,7 @@ use crate::{ClockSource, CoopLinks, EngineHold, LinksAt, OpenError, OpenKeyIds, 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::session_drive::LinksShape;
 use wz_runtime_coop::session_runtime::LinksEntropy;
+use wz_session_core::placed::ValueWritten;
 use wz_session_core::policy::SessionPolicy;
 
 /// The clock a session whose host's clock is `H` runs on: the time base the program supplies where
@@ -272,14 +273,13 @@ where
     /// the engine keeps them, and the time base's word handed beside the input, which the open's
     /// frames hand on where it lies. The one way a session of any C ABI is assembled; the answer is
     /// the engine's own.
-    // Inlined into its one caller per ABI: a body of its own would only hand its arguments on, a
-    // copy of the open's input among them.
+    // Inlined into its one caller per ABI: a body of its own would only hand its arguments on.
     #[inline(always)]
     pub fn assemble_timed<M, S: RegionSet + ?Sized>(
         clocked: Clocked<'_, '_, H, M>,
         entropy: <L as LinksEntropy>::Source,
-        input: OpenInput<'_>,
-        policy: SessionPolicy,
+        input: ValueWritten<'_, OpenInput<'_>>,
+        policy: &SessionPolicy,
         key_ids: OpenKeyIds,
         storage: OpenStorage<S>,
     ) -> Result<EngineHold<Self>, OpenError>

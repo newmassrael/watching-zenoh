@@ -98,7 +98,9 @@ impl DebugSecret for SecretString {}
 impl CloneableSecret for SecretString {}
 impl Zeroize for SecretString {
     fn zeroize(&mut self) {
-        self.0 = "".to_string();
+        // Emptied where it lies: an empty string in its place gives the old one's bytes back as
+        // they are.
+        self.0.zeroize();
     }
 }
 
@@ -2067,6 +2069,22 @@ impl fmt::Display for GenericConfig {
 
 #[cfg(test)]
 mod tests {
+    /// A wiped secret is the empty string, and its bytes are overwritten where they lie: the text
+    /// keeps its block, which is read here while it is the text's own. Turned red by a wipe that
+    /// puts an empty string in the old one's place.
+    #[test]
+    fn a_wiped_secret_string_keeps_no_byte() {
+        use secrecy::Zeroize;
+        const SECRET: &str = "0badc0de";
+        let mut secret = super::SecretString(SECRET.to_string());
+        secret.zeroize();
+        assert_eq!(*secret, "");
+        assert!(secret.0.capacity() >= SECRET.len(), "the block it had");
+        // SAFETY: the text's own live block, whose first bytes were written as `SECRET`.
+        let block = unsafe { std::slice::from_raw_parts(secret.0.as_ptr(), SECRET.len()) };
+        assert_eq!(block, [0; SECRET.len()]);
+    }
+
     // What the TOML test alone uses is gated with it, so a build without `unstable` has no
     // unused import.
     #[cfg(feature = "unstable")]

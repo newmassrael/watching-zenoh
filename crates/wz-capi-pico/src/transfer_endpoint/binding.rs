@@ -41,8 +41,8 @@ use super::port::{
     TimeBaseLoan, POLICY_OFF,
 };
 use super::{
-    behind, clear_refusal, guarded, locked, node_of, read_in, utf8_arg, write_defaults,
-    write_refusal, z_owned_string_t, zid_of, Binding, SizedIn, State,
+    behind, clear_refusal, guarded, locked, node_of, read_in, utf8_arg, write_refusal,
+    z_owned_string_t, zid_of, Binding, SizedIn, State,
 };
 use crate::option_defaults::Defaults;
 
@@ -84,16 +84,9 @@ unsafe impl SizedIn for zext_transfer_binding_options_t {
     const BASE: usize = core::mem::size_of::<Self>();
 }
 
-static BINDING_DEFAULTS: Defaults = Defaults::sized::<zext_transfer_binding_options_t>(&[]);
-
-/// Fill in the default binding options: the host's monotonic clock.
-///
-/// # Safety
-/// `this_` is null or holds `struct_size` writable bytes, which the defaults go no further than.
-pub(super) unsafe fn options_default(this_: *mut zext_transfer_binding_options_t) {
-    // SAFETY: the caller's.
-    unsafe { write_defaults(this_.cast(), &BINDING_DEFAULTS) };
-}
+/// The defaults [`super::zext_transfer_binding_options_default`] writes.
+pub(super) static BINDING_DEFAULTS: Defaults =
+    Defaults::sized::<zext_transfer_binding_options_t>(&[]);
 
 /// The times a bound endpoint keeps, in milliseconds from its clock's origin.
 struct Times {
@@ -482,4 +475,53 @@ pub(super) unsafe fn drive(this_: *const *mut c_void, next_ms: *mut u64) -> ZRes
         }
         OK
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A put's key is text that names one key: not text that is no UTF-8, none at all, or one
+    /// with a wildcard. Turned red by a rule left out of `putting_key`.
+    #[test]
+    fn a_put_is_bound_to_a_key_that_names_one() {
+        // SAFETY: each text ends with its NUL.
+        unsafe {
+            assert_eq!(putting_key(c"home/a".as_ptr()), Ok("home/a"));
+            assert!(putting_key(c"\xff".as_ptr()).is_err());
+            assert!(putting_key(c"".as_ptr()).is_err());
+            assert!(putting_key(c"home/*".as_ptr()).is_err());
+        }
+    }
+
+    /// Neither door reads through a null pointer or the gravestone: a bind and a drive of either
+    /// answer a null argument, and the drive writes no time. Turned red by a door that takes the
+    /// word's value unchecked.
+    #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
+    fn the_gravestone_is_neither_bound_nor_driven() {
+        let gravestone: *mut c_void = core::ptr::null_mut();
+        let mut next_ms = 9;
+        for word in [core::ptr::null(), core::ptr::from_ref(&gravestone)] {
+            // SAFETY: `word` is null or a word whose value is null, and the rest is null or a
+            // live local.
+            unsafe {
+                let bound = bind(
+                    word,
+                    core::ptr::null(),
+                    core::ptr::null(),
+                    0,
+                    core::ptr::null(),
+                    core::ptr::null_mut(),
+                );
+                assert_eq!(bound, NULL);
+                assert_eq!(drive(word, &mut next_ms), NULL);
+            }
+        }
+        assert_eq!(next_ms, 9);
+    }
 }

@@ -1,0 +1,15 @@
+title = "a step before its session's next time ends at its wait, with no row turned and no look"
+design = "docs/size/steps/rx-session.md"
+section = "2.4"
+status = "branch"
+branch = "rxs-4a-2-1223"
+change = "I1d92e30dbe1d53832740a4d10d40d54f825cb21a"
+families = ["read-turn", "open-close"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "rx-session-1223"
+# Judged on instructions, measured (note 2.4): a settle step 1,459 to 1,224, a step before the time
+# to dial again 3,169 to 1,050, the recover about 3,485,000 to 1,319,589. Receiving got worse:
+# receive/8 5,186 to 5,302 instructions and 242.25 to 270.25 L1 misses, a receive of 1,024 B 260 to
+# 285 misses, in pump and row_turn. IDLE-1 gives it back first, and one-read (step 5) what IDLE-1 leaves.
+estimate = [-100, 100]
+deletes = ["the look and the session's turn at each step while a lost link waits to be dialled again", "the turn of a row that holds no link and has nothing due", "the turn of every row for the session's wake alone, in a look of no time"]

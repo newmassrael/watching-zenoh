@@ -115,7 +115,7 @@ pub struct PublishOptions<'a> {
     /// ([`crate::link_report`]): `None` (the default, and upstream's behaviour) reports nothing.
     /// Lent for the call: options kept past it hold none.
     #[cfg(feature = "link-report")]
-    pub link_report: Option<&'a dyn crate::link_report::LinkReport>,
+    pub link_report: Option<crate::link_report::ReportRef<'a>>,
     /// Link-layer reliability hint propagated to (a) the wire frame's reliable-flag (zenoh-pico
     /// `FLAG_T_FRAME_R`) and (b) the loopback `Sample.reliability` field.
     pub reliability: Reliability,
@@ -540,8 +540,8 @@ impl<'a> PublishOptions<'a> {
 
     /// Have the engine note in `report` what became of each send of the publish, link by link.
     #[cfg(feature = "link-report")]
-    pub fn with_link_report(mut self, report: &'a dyn crate::link_report::LinkReport) -> Self {
-        self.link_report = Some(report);
+    pub fn with_link_report(mut self, report: &'a impl crate::link_report::LinkReport) -> Self {
+        self.link_report = Some(crate::link_report::ReportRef::of(report));
         self
     }
 
@@ -1309,10 +1309,7 @@ impl From<SendWireError> for PublishError {
             SendWireError::FeatureDisabled => PublishError::FeatureDisabled,
             SendWireError::TransportUnavailable => PublishError::TransportUnavailable,
             SendWireError::UnsupportedVariant => PublishError::RequiresUnicast,
-            // Both mean "too large to send; no wire bytes emitted" — one bound is the codec's,
-            // the other the reassembly slot's.
-            SendWireError::ExceedsReassemblyCap => PublishError::ExceedsCapacity,
-            // R2238 — kept SEPARATE from the two above precisely because the "no wire bytes
+            // R2238 — kept SEPARATE from the codec's precisely because the "no wire bytes
             // emitted" half does not hold; see `PublishError::FragmentChainAbandoned`.
             SendWireError::FragmentTxBudgetExhausted => PublishError::FragmentChainAbandoned,
             // The lend-only profile's refusal: the link refused the frame before it was built,

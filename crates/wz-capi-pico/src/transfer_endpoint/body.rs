@@ -1548,3 +1548,138 @@ fn verdict_of(
     };
     value(reason).map(Verdict::Reject)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::free_held;
+    use super::super::tests::{PLACE_BYTES, PROTOCOL};
+    use super::*;
+
+    /// A shape of one message, one receiver and one place, and options that send at once.
+    fn asked() -> (
+        zext_transfer_endpoint_shape_t,
+        zext_transfer_endpoint_options_t,
+    ) {
+        let shape = zext_transfer_endpoint_shape_t {
+            messages: 1,
+            receivers: 1,
+            places: 1,
+            place_bytes: PLACE_BYTES,
+            ..zext_transfer_endpoint_shape_t::default()
+        };
+        let options = zext_transfer_endpoint_options_t {
+            me: 1,
+            piece_bytes: 10,
+            continues: 1,
+            ..zext_transfer_endpoint_options_t::default()
+        };
+        (shape, options)
+    }
+
+    /// An endpoint made over the program's storage takes a message, writes the offer it owes into
+    /// the program's struct from its own sample area, and is let go of before the storage it
+    /// borrows. Turned red by an endpoint that keeps a borrow the drop outlives, or a put of a
+    /// sample area that is not the endpoint's.
+    #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
+    fn an_endpoint_over_the_programs_storage_owes_the_offer_of_its_message() {
+        let (shape, options) = asked();
+        let message = [7u8; 30];
+        let to = zext_transfer_recipient_t {
+            number: 2,
+            node: z_id_t { id: [2; 16] },
+        };
+        let mut bytes = 0;
+        let mut word: *mut c_void = core::ptr::null_mut();
+        let mut put = zext_transfer_put_t::default();
+        // SAFETY: every pointer is a live local's, the storage and the message outlive the
+        // endpoint, and its handle is let go of once.
+        unsafe {
+            assert_eq!(storage_size(&shape, &mut bytes), OK);
+            assert_eq!(bytes, PLACE_BYTES);
+            let mut storage = vec![0u8; bytes];
+            let made = new_in(
+                &mut word,
+                storage.as_mut_ptr(),
+                storage.len(),
+                &shape,
+                PROTOCOL.as_ptr().cast(),
+                &options,
+                core::ptr::null_mut(),
+            );
+            assert_eq!(made, OK);
+            assert_eq!(poll(&word, 0), OK);
+            assert_eq!(next_put(&word, &mut put), NOT_FOUND, "nothing is sent yet");
+            let sent = send_message(
+                &word,
+                (message.as_ptr(), message.len()),
+                5,
+                None,
+                (&to, 1),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            );
+            assert_eq!(sent, OK);
+            assert_eq!(next_put(&word, &mut put), OK);
+            assert_eq!(put.kind, ZEXT_TRANSFER_CLASS_OFFER);
+            assert_eq!(bytes_arg(put.bytes, put.len).first(), Some(&1), "its op");
+            free_held::<State>(word);
+        }
+    }
+
+    /// Storage shorter than the shape takes makes no endpoint and leaves the gravestone. Turned
+    /// red by a length not compared, or a refusal that leaves the word as it was.
+    #[test]
+    #[cfg_attr(
+        all(miri, wz_additional_library),
+        ignore = "the door reaches a C import of the core library here, which the \
+                  interpreter does not call"
+    )]
+    fn short_storage_makes_no_endpoint() {
+        let (shape, options) = asked();
+        let mut storage = [0u8; PLACE_BYTES - 1];
+        let mut word: *mut c_void = core::ptr::NonNull::<c_void>::dangling().as_ptr();
+        // SAFETY: every pointer is a live local's, and the word is written before it is read.
+        unsafe {
+            let made = new_in(
+                &mut word,
+                storage.as_mut_ptr(),
+                storage.len(),
+                &shape,
+                PROTOCOL.as_ptr().cast(),
+                &options,
+                core::ptr::null_mut(),
+            );
+            assert_eq!(made, INVALID);
+            assert!(word.is_null());
+        }
+    }
+
+    /// The doors read the structs the program sized and answer the gravestone as a null argument,
+    /// the put written then holding no sample. Turned red by a door that reads through the
+    /// gravestone, or one that leaves the program's struct as it was.
+    #[test]
+    fn a_door_of_the_gravestone_answers_null_and_writes_no_sample() {
+        let (shape, _) = asked();
+        let gravestone: *mut c_void = core::ptr::null_mut();
+        let mut bytes = 0;
+        let mut due = 9;
+        let mut put = zext_transfer_put_t {
+            len: 4,
+            ..zext_transfer_put_t::default()
+        };
+        // SAFETY: every pointer is a live local's, and the word's value is null.
+        unsafe {
+            assert_eq!(storage_size(&shape, &mut bytes), OK);
+            assert_eq!(poll(&gravestone, 0), NULL);
+            assert_eq!(get_next_due(&gravestone, &mut due), NULL);
+            assert_eq!(next_put(&gravestone, &mut put), NULL);
+        }
+        assert_eq!((bytes, due, put.len), (PLACE_BYTES, 9, 0));
+        assert!(put.bytes.is_null());
+    }
+}

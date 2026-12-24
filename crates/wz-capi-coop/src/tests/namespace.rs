@@ -113,6 +113,75 @@ fn a_namespaced_session_declares_and_puts_under_its_namespace_and_reads_its_keys
     });
 }
 
+/// The keys a listener of the namespace `at_listener` and a client of `at_client` that dials it
+/// each hear of the other in the world of `seed`, once each subscribed to `demo/**`, each put one
+/// sample under it, and the world rested.
+#[cfg(all(feature = "push", feature = "listen", feature = "connectivity"))]
+fn heard_across(seed: u64, at_listener: &str, at_client: &str) -> (Vec<String>, Vec<String>) {
+    use super::transport_mode::{dialler, hear, listener, Heard};
+    let within = |name: &str| {
+        super::client_config().with(|config| CoopConfig {
+            namespace: Some(OwnedNonWildKeyExpr::new(name).expect("a namespace")),
+            ..config
+        })
+    };
+    let sim = Sim::new(seed);
+    let (listener, endpoint) = listener(&sim, within(at_listener));
+    let client = dialler(&sim, &listener, &endpoint, within(at_client));
+    let by_listener = hear(&listener, "demo/**");
+    let by_client = hear(&client, "demo/**");
+    sim.turns_to_rest();
+    for (from, key) in [(&client, "demo/of_client"), (&listener, "demo/of_listener")] {
+        from.publish_on_wire_all(
+            key,
+            &WireKey::literal(),
+            b"x",
+            &PublishOptions::put().with_locality(Locality::Remote),
+        )
+        .expect("a put the link carries");
+    }
+    sim.turns_to_rest();
+    assert_eq!(
+        (listener.faces_up(), client.faces_up()),
+        (1, 1),
+        "the link between the two stays up"
+    );
+    let keys = |heard: &Heard| {
+        heard
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect()
+    };
+    (keys(&by_listener), keys(&by_client))
+}
+
+/// Two linked sessions of different namespaces hear nothing of each other's puts, though each
+/// names the same bare keys, whichever dialled. One namespace being the front of the other's text
+/// makes them no less apart. The CONTROL is the same two sessions under one namespace, each of
+/// which hears the other's put with the namespace taken off. Turned red by an ingress that takes
+/// off a namespace without telling whether it is the session's own, or that tells it by its text
+/// and not by its chunks.
+#[test]
+#[cfg(all(feature = "push", feature = "listen", feature = "connectivity"))]
+fn two_sessions_of_different_namespaces_hear_nothing_of_each_other() {
+    let none: (Vec<String>, Vec<String>) = Default::default();
+    each_seed(|seed| {
+        assert_eq!(heard_across(seed, "one", "two"), none);
+        assert_eq!(heard_across(seed, "one", "one_more"), none);
+        assert_eq!(heard_across(seed, "one_more", "one"), none);
+        assert_eq!(
+            heard_across(seed, "one", "one"),
+            (
+                vec!["demo/of_client".to_owned()],
+                vec!["demo/of_listener".to_owned()]
+            ),
+            "CONTROL: one namespace"
+        );
+    });
+}
+
 /// The namespace's keys are the two words the session's source gives once the open drew the keys
 /// before them (its groups' member index, where its groups keep one), none drawn for the zid its
 /// config states: its ingress hashes alike in every run of one seed. Turned red by keys drawn of

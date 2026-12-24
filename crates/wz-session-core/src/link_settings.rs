@@ -610,26 +610,38 @@ impl LinkSettings {
         words: &crate::locator_grammar::PickedWords<'_, ENDPOINT_BITS, ENDPOINT_WORDS>,
     ) -> Self {
         use crate::locator_grammar::LinkKey;
-        let number = |key| words.get(key).and_then(|word| word.parse::<u64>().ok());
-        if !self.retry_stated().states() {
-            self.put(LinkMember::Retry, number(LinkKey::RetryPeriodInitMs));
-            self.put(LinkMember::RetryMost, number(LinkKey::RetryPeriodMaxMs));
-            // Only a schedule grows a wait by a factor other than two.
-            #[cfg(feature = "retry-schedule")]
-            {
+        let retry_stated = self.retry_stated().states();
+        // Only a schedule grows a wait by a factor other than two.
+        #[cfg(feature = "retry-schedule")]
+        {
+            if !retry_stated {
                 let factor = words
                     .get(LinkKey::RetryPeriodIncreaseFactor)
                     .and_then(|word| word.parse::<f64>().ok());
                 self.put(LinkMember::RetryFactor, factor.map(f64::to_bits));
             }
         }
-        for (member, key) in [
-            (LinkMember::Attempt, LinkKey::ReconnectAttemptTimeoutMs),
-            (LinkMember::Send, LinkKey::WaitBeforeCloseMs),
-            (LinkMember::NoProgress, LinkKey::TxNoProgressWindowUs),
+        // One loop, so the parse of a number is one copy of its code; a wait of a schedule may be
+        // zero, a bound may not.
+        for (member, key, schedule) in [
+            (LinkMember::Retry, LinkKey::RetryPeriodInitMs, true),
+            (LinkMember::RetryMost, LinkKey::RetryPeriodMaxMs, true),
+            (
+                LinkMember::Attempt,
+                LinkKey::ReconnectAttemptTimeoutMs,
+                false,
+            ),
+            (LinkMember::Send, LinkKey::WaitBeforeCloseMs, false),
+            (LinkMember::NoProgress, LinkKey::TxNoProgressWindowUs, false),
         ] {
-            if self.get(member).is_none() {
-                self.put(member, number(key).filter(|value| *value != 0));
+            let stated = if schedule {
+                retry_stated
+            } else {
+                self.get(member).is_some()
+            };
+            if !stated {
+                let number = words.get(key).and_then(|word| word.parse::<u64>().ok());
+                self.put(member, number.filter(|value| schedule || *value != 0));
             }
         }
         self
@@ -740,14 +752,15 @@ impl LinkSettings {
     /// its endpoint; a member the statement made for the endpoint through the door states keeps
     /// the statement's value, and a value the open refused states nothing.
     pub fn with_endpoint_config(self, endpoint: &str) -> Self {
-        use crate::locator_grammar::{endpoint_config, read_link_words, PairRule};
+        use crate::locator_grammar::{endpoint_config, PairRule, PickedWords};
+        let config = endpoint_config(endpoint);
+        if config.is_empty() {
+            return self;
+        }
         // The words of the keys read alone: the frame of a link's open holds no room for the
         // reading of every key of the build.
-        let words = read_link_words::<ENDPOINT_BITS, ENDPOINT_WORDS>(
-            endpoint_config(endpoint),
-            PairRule::OF_THE_BUILD,
-        );
-        let (written, _) = words.rows();
+        let mut words = PickedWords::<ENDPOINT_BITS, ENDPOINT_WORDS>::new();
+        let (written, _) = words.read_in(config, PairRule::OF_THE_BUILD);
         let read_batch = self
             .with_batch_size(self.batch_size().or(written.batch))
             .with_unbatched(self.unbatched() || written.unbatched);
@@ -779,6 +792,9 @@ impl LinkSettings {
             endpoint_config, read_link_config, BadStreamBuffer, LinkKey, PairRule, BATCH_SIZE_KEY,
         };
         let config = endpoint_config(endpoint);
+        if config.is_empty() {
+            return Ok(());
+        }
         let read = read_link_config(config, Self::ENDPOINT_KEYS, PairRule::OF_THE_BUILD);
         if let Some(bad) = read.bad {
             return Err(bad);
@@ -1512,7 +1528,7 @@ mod tests {
     /// the second the session's, so neither is run under the other's. A value upstream's parse
     /// refuses states nothing (`zparse_default!`), and a member the statement made for the
     /// endpoint keeps the statement's. Turned red by a link that reads no time of its endpoint's,
-    /// or one read off another endpoint's text.
+    /// one read off another endpoint's text, or a bound of zero read as one.
     #[cfg(feature = "link-times")]
     #[test]
     fn two_links_each_read_the_times_their_own_endpoint_states() {
@@ -1550,6 +1566,18 @@ mod tests {
             (Some(40), Some(900))
         );
         assert_eq!(own.life_times().attempt_ms, Some(40));
+        let zeros = none.with_endpoint_config(
+            "tcp/192.0.2.7:7447#retry_period_init_ms=0;wait_before_close_ms=0;tx_no_progress_window_us=0",
+        );
+        assert_eq!(
+            (
+                zeros.retry_stated().first_ms,
+                zeros.send_ms(),
+                zeros.no_progress_us()
+            ),
+            (Some(0), None, None),
+            "a wait of a schedule may be zero, a bound may not"
+        );
     }
 
     /// The open refuses an endpoint whose config states a time of wz's own that is no number above
