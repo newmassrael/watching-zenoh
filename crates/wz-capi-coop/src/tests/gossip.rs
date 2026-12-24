@@ -616,14 +616,14 @@ fn a_face_that_takes_nothing_holds_back_no_other_and_hears_the_list_first() {
 mod searches {
     use super::super::sim::{every_schedule, recorded_beside};
     use super::*;
-    use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wz_host_sync::model::scope;
     use wz_host_sync::Parker;
 
     /// Wherever the put reaches C, which it does only once M holds C's face up, A was told of C
-    /// before it. The put sleeps until M answered C's first message, so the schedules searched are
-    /// those of the end of the handshake, where the face comes up. The CONTROL is that among the schedules the put reached C and that it missed it.
+    /// before it. The put sleeps until C answered M's first message, the last M waits for, so the
+    /// schedules searched are those in which M takes C's face up and tells A. The CONTROL is that
+    /// among the schedules the put reached C and that it missed it.
     /// Turned red by a face up before the lists its coming up makes are its neighbours' debts
     /// (`Session::gossip_owes_faces` left to a later hold of the session).
     #[test]
@@ -634,20 +634,22 @@ mod searches {
             let told = Told::new(sim);
             let m: &IpEngine = &told.m;
             let answered = Arc::new(Parker::new());
-            let _c = scope(|threads| {
-                let putting = threads.spawn({
-                    let answered = Arc::clone(&answered);
-                    move || {
-                        answered.park();
-                        put(m, b"beside");
+            let mut since_m_spoke = 0;
+            sim.beside_stream_writes({
+                let answered = Arc::clone(&answered);
+                move || {
+                    if !recorded_beside().is_empty() {
+                        since_m_spoke += 1;
                     }
-                });
-                let left = Cell::new(true);
-                let _beside = sim.beside_each_turn(move || {
-                    if left.get() && recorded_beside() > 0 {
-                        left.set(false);
+                    if since_m_spoke == 2 {
                         answered.unpark();
                     }
+                }
+            });
+            let _c = scope(|threads| {
+                let putting = threads.spawn(move || {
+                    answered.park();
+                    put(m, b"beside");
                 });
                 // The open turns the world until C is up.
                 let c = told.joined(sim);
