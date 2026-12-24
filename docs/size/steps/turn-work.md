@@ -175,6 +175,7 @@ gone, and `gated` goes with its step. RAM +0.
 | ST-RX3-7 | the receive answers what it leaves in the link (section 9.2, B) | the two calls of `input_held` and the one of `waits_for_buffer` in a turn | 5 to 6 lines **E** | open |
 | ST-RX3-8 | the turn answers whether its row rests and when it is due (section 9.2, C) | `SiteFacts::turned_to_rest`; the second reading of the row's dues in `turn_marked` | 4 lines **E** | open |
 | ST-RX3-9 | the arms no common turn takes are said cold, so they lie behind the bodies (section 9.3) | the arms between the turn's lines | not estimated: the count of the full lines is in 9.3 | made |
+| ST-RX3-10 | the marked turn is a pass of the pump over the rows the marks name, in the one walk of the rows (section 8.2) | `turn_marked` as a body of its own; the second loop over the rows | not estimated; the frames of 8.2 are its measure | open |
 | `CHAINS` | row 17 as a bit | | the build of one thread pays nothing for 17 as it is | open: made only if a count in the build of threads shows it pays |
 
 The figures above are the design's estimates, and the 80 B is the frame of `read_direct` as painted at `69c8dff1743`.
@@ -269,7 +270,12 @@ measured on the joined tip.
 | what repays it | whose |
 |---|---|
 | the door's frame is gone before the read is called: 80 **M** as painted | ST-RX3-1 |
-| the marked turn and the pump stand in one frame, not on each other | the one body of the rows, `rx-session.md` |
+| the marked turn and the pump stand in one frame, not on each other | ST-RX3-10, the one body of the rows, `rx-session.md` |
+| `receive`'s frame grew 32 B with the unit's answer returned (ST-RX3-6): 616 to 648 in nostd, 504 to 536 in pdef, less 16 of `row_turn` and of `row_step` **R** | the end of the replacement; not found yet |
+
+The second is repaid by none of ST-RX3-6 to ST-RX3-9: they leave the two bodies as they are. The frames in the third are read
+off the images at `cef7f9f5385` against `e898d61c586`, and no stack is painted there. ST-RX3-10 was written once on an older
+tip, whose bodies have changed since: it is written anew over these, and names the four changes it takes the place of.
 
 ### 8.3 Cells lost now that were not
 
