@@ -908,8 +908,9 @@ dial-address-reader = [
 # leaves the span out of the text it hands over, as its link never reads one.
 endpoint-metadata = ["wz-runtime-coop/endpoint-metadata"]
 # `listen-host-names`: an endpoint to listen on may name its host, bound on the first of the
-# addresses the host's resolver answers that takes the port, as zenoh's listener binds one. The
-# runtime's feature of the same name. Without it a listener's endpoint names an address.
+# addresses the host's resolver answers that takes the port, as zenoh's listener and zenoh-pico's
+# bind one. The runtime's feature of the same name. Without it, and over a network without a
+# resolver, a listener's endpoint names an address.
 listen-host-names = ["listen", "wz-runtime-coop/listen-host-names"]
 # `handshake-regions`: the region extensions of the unicast establishment, the session core's
 # feature of the same name: the peer's region name and bound read, a malformed one refusing the
