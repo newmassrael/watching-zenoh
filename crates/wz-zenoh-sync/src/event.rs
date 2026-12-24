@@ -282,22 +282,31 @@ impl Waiter {
     }
 
     /// The one body of the blocking waits. `heard` waits for the listener it is handed until the
-    /// `limit` and says whether the listener heard a notification before it.
-    fn wait_within<L>(
+    /// limit and says whether the listener heard a notification before it. The wait sets its
+    /// `limit` once, at its first listener: upstream's wait with a timeout starts the whole of it
+    /// again each time another waiter took the notification it was woken for, and lasts for as long
+    /// as that goes on.
+    fn wait_within<L: Copy>(
         &self,
-        limit: impl Fn() -> L,
+        limit: impl FnOnce() -> L,
         heard: impl Fn(EventListener, L) -> bool,
     ) -> Result<(), WaitDeadlineError> {
-        while let Some(listener) = self
-            .0
-            .listen_unless_set()
-            .map_err(|WaitError| WaitDeadlineError::WaitError)?
-        {
-            if !heard(listener, limit()) {
-                return Err(WaitDeadlineError::Deadline);
+        let listen = || {
+            self.0
+                .listen_unless_set()
+                .map_err(|WaitError| WaitDeadlineError::WaitError)
+        };
+        let Some(mut listener) = listen()? else {
+            return Ok(());
+        };
+        let limit = limit();
+        while heard(listener, limit) {
+            match listen()? {
+                Some(next) => listener = next,
+                None => return Ok(()),
             }
         }
-        Ok(())
+        Err(WaitDeadlineError::Deadline)
     }
 }
 
@@ -341,7 +350,7 @@ impl Drop for Waiter {
 // another thread would do meanwhile is done where it would fall.
 #[cfg(test)]
 mod tests {
-    use std::{pin::pin, sync::Arc, task::Poll, time::Duration};
+    use std::{cell::Cell, pin::pin, sync::Arc, task::Poll, time::Duration};
 
     use event_listener::Listener;
     use wz_host_test_support::turns::{polled, Woken};
@@ -372,6 +381,40 @@ mod tests {
                 Err(WaitDeadlineError::Deadline)
             ));
         }
+    }
+
+    /// The limit of a wait is set once, as it begins to wait: one woken for a notification another
+    /// waiter took goes on with what is left of its time. A notification kept is taken with no limit
+    /// set, so with no reading of the clock. The clock here is a number the wait moves: it is woken
+    /// at 6 of 10, and its time is over at 12. Turned red by a wait that sets its limit again.
+    #[test]
+    fn a_wait_whose_notification_another_took_keeps_its_limit() {
+        let (notifier, waiter) = new();
+        let other = waiter.clone();
+        let (now, set) = (Cell::new(0), Cell::new(0));
+        let wait = || {
+            waiter.wait_within(
+                || {
+                    set.set(set.get() + 1);
+                    now.get() + 10
+                },
+                |listener, limit| {
+                    assert_eq!(limit, 10, "the limit of the wait that began at 0");
+                    now.set(now.get() + 6);
+                    if now.get() > limit {
+                        return false;
+                    }
+                    notifier.notify().unwrap();
+                    other.wait_timeout(Duration::ZERO).unwrap();
+                    listener.wait_timeout(Duration::ZERO).is_some()
+                },
+            )
+        };
+        assert!(matches!(wait(), Err(WaitDeadlineError::Deadline)));
+        assert_eq!((now.get(), set.get()), (12, 1));
+        notifier.notify().unwrap();
+        wait().unwrap();
+        assert_eq!((now.get(), set.get()), (12, 1), "one kept is taken at once");
     }
 
     /// Every wait ends with an error once the last notifier is gone, a notification kept or not,
