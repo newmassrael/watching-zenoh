@@ -401,11 +401,15 @@ fn replies_the_full_socket_has_no_room_for_are_the_transports_drops() {
         let transport =
             AppTransport::over_port(AppLinkTable::new(), Filling(Arc::clone(&full)), None);
         let config = member_config(1, GROUP);
-        let mut policy = crate::engine::resolve_policy(&config);
+        let policy = crate::engine::resolve_policy(&config);
         #[cfg(feature = "multicast-send-hold")]
-        policy
-            .select_multicast_send_hold(MulticastSendHold::from(holds))
-            .expect("a build carrying multicast-send-hold admits it on");
+        let policy = {
+            let mut policy = policy;
+            policy
+                .select_multicast_send_hold(MulticastSendHold::from(holds))
+                .expect("a build carrying multicast-send-hold admits it on");
+            policy
+        };
         let links: AppLinks<SeededEntropy> =
             app_links(SessionTransport::new(transport, &config.limits));
         let member = crate::Session::<_, SetClock>::open_stated_under(

@@ -59,6 +59,12 @@ impl GroupTransport for Sender {
         let _ = self.socket.send_to(self.group, datagram);
     }
 
+    // What a put that finds the session held waits on for the group's room: the socket, asked before
+    // the group's link takes it and says what it does with a datagram it has no room for.
+    fn room_wait(&self) -> Option<WaitOn> {
+        self.socket.input_wait()
+    }
+
     fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
         false
     }
