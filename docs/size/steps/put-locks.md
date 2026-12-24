@@ -344,8 +344,9 @@ So the body starts from a measured tip that holds LC-7, LC-8, N and R, and its s
 
 What the body is held to:
 
-- The judgement stays one in the source (`session_actions/judged.rs`), and the callers beside a kept put, a taken
-  put, a callback's, a group's and a router's, keep the one body built today. Only a kept put's leg lays it in place.
+- The judgement stays one in the source (`dispatch_network_message_in` in `session_actions.rs`), and the callers
+  beside a kept put, a taken put, a callback's, a group's and a router's, keep the one body built today. Only a kept
+  put's leg lays it in place.
 - Its price is that second copy. The shared bodies are 2,537 B in `pdef` and in `api` (`push_within` 1,191, the
   dispatch 907, `push` 237, `send_kept` 202) and 2,498 B in `nostd` (742 and 1,756, `push_within` laid in `push`),
   which holds no kept put and is to pay nothing. The copy is smaller by what a kept put never asks, a group's stage and the second ask, taken out by type and not by a flag;
