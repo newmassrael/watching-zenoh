@@ -30,5 +30,8 @@ and `deploy/size_register.toml`.
   that changes the moved code. The `use` lists meet because rustfmt flows a list again when one
   name is added; `imports_granularity = "Item"` reads on the stable rustfmt 1.11.0 and would end
   that, at the price of rewriting the imports of every file once (252 files of wz-capi-coop alone).
+  Measured again 2026-12-24, `engine/direct.rs` too, over the 1,074 merges of three days, main's and
+  the lanes': 27 stopped in the two files, and all 27 still stop with every function, method and
+  type a file of its own (99 hunks, 94 left). No division into modules is finer than that one.
 - S4: `deploy/wz-config.toml` as one file an item, its order an `order` key of the item.
 - S5: the rows of `files.md` by crate, so a lane that adds a file writes its own crate's rows.

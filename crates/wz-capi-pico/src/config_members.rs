@@ -37,7 +37,7 @@ use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer, TextRoom};
 #[cfg(feature = "listen-set")]
 use wz_session_core::json5_rows::{after_element, next_element, open_list, read_whole};
-use wz_session_core::json5_rows::{after_member, next_member, open_object, Refused};
+use wz_session_core::json5_rows::{after_member, open_object, Refused};
 #[cfg(feature = "listen-set")]
 use wz_session_core::listen_shares::{ListenShare, ListenShares};
 use wz_session_core::policy_document::EXT_MEMBER;
@@ -877,7 +877,7 @@ impl<'t> DocumentKeys<'t> {
             open_object(lex)?;
             let mut seen = 0u64;
             let (mut endpoint, mut binds, mut accept_pending) = (None, None, 0);
-            while let Some(name) = next_member(lex)? {
+            while let Some(name) = lex.next_member()? {
                 let at = MEMBERS
                     .iter()
                     .position(|known| name.eq_str(known))
@@ -1230,7 +1230,7 @@ impl<'t, R: ReadsRows<'t> + ?Sized> Walk<'_, 't, R> {
         depth: usize,
     ) -> Result<(), Refused> {
         let mut seen = 0u64;
-        while let Some(name) = next_member(lex)? {
+        while let Some(name) = lex.next_member()? {
             let (at, member) = find(members, name)?;
             // `null` for `zext` states nothing and is not counted, as the zenoh-c ABI's reader
             // of the same document keeps the last value of a member stated twice.
@@ -1261,7 +1261,7 @@ pub(crate) fn read_document<'t, R: ReadsRows<'t> + ?Sized>(
         walk.read_members(TOP_MEMBERS, lex, MEMBER_DEPTH)?;
     } else {
         let mut seen = 0u64;
-        while let Some(name) = next_member(lex)? {
+        while let Some(name) = lex.next_member()? {
             match find(TOP_MEMBERS, name) {
                 Ok((at, member)) if matches!(member.read, Read::RowsObject(_)) => {
                     if lex.peek() == Some(b'{') {
@@ -1316,7 +1316,7 @@ fn read_stated<'t>(
     open_object(lex)?;
     let mut values = [Value::Nothing; 3];
     let mut seen = 0u64;
-    while let Some(name) = next_member(lex)? {
+    while let Some(name) = lex.next_member()? {
         let at = MODES
             .iter()
             .position(|mode| name.eq_str(mode))

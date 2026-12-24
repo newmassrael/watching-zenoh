@@ -47,7 +47,7 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
-# Checks 5 to 17 follow: the identity and the home paths a commit would
+# Checks 5 to 18 follow: the identity and the home paths a commit would
 # publish, the locks a staged manifest moves, that every staged shell script
 # parses, that no caller is left of a python module the commit removes, that
 # a module of scripts/lib puts its own directory on sys.path before it imports
@@ -57,6 +57,7 @@
 # pico ABI crate's `pinning-lock` names every feature of the crate, and that the
 # commit puts no finding into the tree that four gates of Layer C0 would refuse,
 # that a package's header holds what its reference export and a package take,
+# that each tool of scripts/lib the commit moves has its memory budgets,
 # and, before every other, that a merge carries its conflict resolution alone.
 # Owner decision 2026-12-05: local verification takes minutes,
 # and every other check is judged by hosted CI on each push to main. The lock
@@ -774,6 +775,31 @@ if [[ -n "$staged_shipped" ]]; then
     elif (( shipped_rc )); then
         echo "  Write what each finding above asks of the package's header, and stage it." >&2
         exit 1
+    fi
+fi
+
+# ─── Check 18: each tool this commit moves has its memory budgets (2026-12-24) ─
+# grades: index-content
+#
+# A tool of scripts/lib, or a --selftest one gains, with no row in tool_budgets.toml
+# was refused where its tip was submitted, after its checks had passed. The same
+# judgment is asked here of the index, no selftest run; after a merge it is asked of
+# what the merge took too, whose repair is the next commit's.
+staged_tools=$(_staged_matching '^scripts/lib/([^/]+\.py|tool_budgets\.toml)$') || exit 1
+if [[ -n "$staged_tools" ]] || (( merge_follows )); then
+    tools_from=HEAD
+    if (( merge_follows )); then
+        tools_from='HEAD^1'
+    fi
+    tools_rc=0
+    python3 -I -B scripts/lib/tool_memory_gate.py --staged "$tools_from" || tools_rc=$?
+    if (( tools_rc )); then
+        if _merge_owes 'the memory budgets named above'; then
+            echo "    each row the check names above" >&2
+        else
+            echo "  Add each row named above to scripts/lib/tool_budgets.toml (docs/design/tool-memory-budgets.md) and stage it." >&2
+            exit 1
+        fi
     fi
 fi
 

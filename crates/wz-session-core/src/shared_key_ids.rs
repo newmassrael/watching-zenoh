@@ -76,7 +76,7 @@ use crate::json5::number_as_u64;
 use crate::json5::Json5Value;
 use crate::json5_lex::Lexer;
 use crate::json5_rows::{
-    after_member, first, next_member, open_object, read_rows, Refused, RowMember, RowValue,
+    after_member, first, open_object, read_rows, Refused, RowMember, RowValue,
 };
 #[cfg(feature = "shared-key-ids")]
 use crate::keyexpr_canon::validate_keyexpr;
@@ -1095,7 +1095,7 @@ pub fn read_member_in(
     #[cfg(feature = "shared-key-ids")]
     let mut dictionary = false;
     let mut links = false;
-    while let Some(name) = next_member(lex)? {
+    while let Some(name) = lex.next_member()? {
         #[cfg(feature = "shared-key-ids")]
         if name.eq_str("dictionary") {
             first(&mut dictionary)?;
