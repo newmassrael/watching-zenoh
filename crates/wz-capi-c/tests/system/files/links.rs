@@ -4,7 +4,9 @@
 //! The links a session opens on the host, by the scheme of an endpoint, and the socket options it
 //! gives them. The links with material or a device of their own are files beside this one.
 
-use wz_capi_c::result::{Z_ENETWORK, Z_OK};
+use wz_capi_c::result::Z_ENETWORK;
+#[cfg(any(feature = "config-verdict", feature = "transport_ws"))]
+use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::z_internal_session_check;
 
 use crate::session::{a_put_crosses, dialled, dialling, listening, port_of};
