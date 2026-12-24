@@ -601,6 +601,47 @@ Memory is taken inside the open call alone, and a config refused is refused to t
 the same error, with nothing left taken. One hold with a mark of how far the open got lets go of what
 stands; where the tables take their memory on use that hold exists (`OpenHold`).
 
+**ST-8j2** is the line of the host's pages. The open takes the session's block before it reads the
+config and reads the limits and the engine's config (1,168 B) where the engine keeps them; the
+assembly finds them there and moves neither. The block's size is a guess: the open names the kind of
+session its locators seem to open and asks for that kind's region, under the limits the region was
+laid out by. The guess decides nothing. The assembly asks for its block from the config as before,
+and lies in the one taken where both asks are the same: the layout, where the arena starts, the rows
+committed late. Where they are not, it takes its own, the config moves there, and the first goes
+back when the open's first step ends. So a session of limits of its own, of several places to dial
+or groups, or of `udp/` alone maps two blocks for that step and one after it, and one with no room
+for the second is refused where it was not before.
+
+| memory | the open reads its config |
+|---|---|
+| the host's pages, tables in the block | into the block, where it is that memory that answers |
+| a memory a program provides, a session's own region | in the open's frame: it is asked once, for the size the config came to |
+| the allocator, a static region, tables that take memory on use | in the open's frame, in one body: no code of the block |
+| a plan | in the open's frame: it takes nothing |
+
+A refusal answers as before, in the same order, and leaves no block out. Before the block: a mode no
+session opens in. With it, unused: the reading, the drive, the links' parts, the engine's judging of
+the config. With the session in it: a table the memory has no room for, the bind, the dial. The
+config is dropped before the block it lies in: the holder of the block counts itself among the
+image's, and lets go last.
+
+By the frames of the pdef image **M**: the open's own body 1,128 to 816 in two frames (184 and 632),
+the assembly 688 to 504 (with ST-8c), the reading 376 to 424. In the single-threaded package form the
+body's 3,136 less the 1,168, with the thin frame, is about 2,170 **E**. What the reading still holds
+in the open's frame, 616, and the links' parts are the next step's, and so are the locators, read
+once for the guess and once for the open.
+
+**Where ST-8 and the allocation's lane meet.** The allocation's lane (`tables-at-open.md`) owns
+how a plan is counted and laid out, and what a region answers without a walk (`ArenaPlan`,
+`LaidFrom`, `CountedRows`, `OpenGround`). ST-8 owns where what the open reads and lends is written
+(`open_ahead.rs`, `image.rs`'s `take_block` and what follows it, `lend_session`). The seam is one
+value each way: a plan's bytes, asked once, and the block they are laid in.
+
+**The forms a change of the lend is checked in.** Two choices of a build cross in `arena.rs` and
+`engine/open/`: rows laid out when it is compiled or grown with the peers, and tables in the block or
+taken on use. Two legs read all four sides: `wz-capi-c` in its default form and `wz-capi-coop` in
+the form of leg `329fc648` of `scripts/lib/nondefault_test_legs.toml`. A change there runs both.
+
 **ST-8f** then calls the stages one after another from one thin body, no stage under another: read
 the config (its chain 2,830 **E**), count the arena (1,890), lend the tables (3,070), write the engine
 (2,320), what they hand on lying in the head.
