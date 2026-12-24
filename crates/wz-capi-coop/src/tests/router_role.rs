@@ -6054,6 +6054,8 @@ mod searches {
     /// How long, in microseconds of the world's clock, C's link has no room: twenty turns of the
     /// close's drain for the other threads to run beside. Each turn is walked in every schedule, so
     /// a link left without room to the drain's bound costs a search thousands that differ in none.
+    /// A link without room to that bound is given up on in `wz_runtime_coop::faces`' test
+    /// `a_drain_gives_up_on_a_full_stack_at_its_close_wait_counted_on_its_waits`.
     const ROOM_AFTER_US: u64 = 20_000;
 
     /// The hub's close beside a step of B and a read of the hub, each on a thread of its own.
