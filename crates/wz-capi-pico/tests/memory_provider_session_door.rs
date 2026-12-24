@@ -204,7 +204,7 @@ fn a_refused_open_answers_the_same_code_and_leaves_no_block_out_in_either_memory
     let refused: [&[(u8, &CStr)]; 5] = [
         &[
             (Z_CONFIG_MODE_KEY, c"neither"),
-            (Z_CONFIG_LISTEN_KEY, &free),
+            (Z_CONFIG_CONNECT_KEY, &held),
         ],
         &[
             (Z_CONFIG_SESSION_ZID_KEY, c"no zid"),
