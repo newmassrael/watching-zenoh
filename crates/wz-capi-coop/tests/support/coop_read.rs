@@ -8,7 +8,7 @@
 //! engine's read steps its session over the receive in place, the delivery lane that hands
 //! samples to the subscriber's callback, and the queryable's answers.
 //!
-//! Input: one byte of arguments, then the units (`wz_fuzz_ingress_common::units`).
+//! Input: one byte of arguments, then the units (`wz_host_test_support::fed_input::units`).
 //!
 //! | byte | argument |
 //! |------|----------|
@@ -21,8 +21,8 @@
 //! - every sample handed to the subscriber names a key;
 //! - the live heap grows by less than `GROWTH_LIMIT` while the engine reads the input.
 //!
-//! One body for two callers: the fuzz target (`coop_read.rs`), and the engine's own test
-//! (`wz-capi-coop`, `tests/fuzz_coop_read.rs`), which runs the inputs that once failed.
+//! One body for two callers: the engine's own test (`tests/fuzz_coop_read.rs`), which runs the
+//! inputs that once failed, and the fuzz target `coop_read`, which reads this file.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -36,8 +36,8 @@ use wz_capi_coop::{CoopConfig, OpenKeyIds, Session};
 use wz_capi_port::{
     ListenerAsk, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
-use wz_fuzz_ingress_common::{
-    advance_ms, handshake_replies, now_us, reset_clock, units, Window, BATCH, GROWTH_LIMIT,
+use wz_host_test_support::fed_input::{
+    advance_ms, now_us, reset_clock, units, Window, GROWTH_LIMIT,
 };
 use wz_runtime_coop::session_drive::{
     BodyPlace, HeapBody, Locator, SessionDatagramLink, SessionLinks,
@@ -56,11 +56,12 @@ use wz_session_core::session_zid::SessionZid;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
+use wz_session_wire_fixtures::opening::{handshake_replies, BATCH};
 
 /// The reads the engine is given once the last unit is in, for what it holds back.
 const TAIL_READS: usize = 4;
 
-/// The time the harness moves (`wz_fuzz_ingress_common::now_us`).
+/// The time the harness moves (`wz_host_test_support::fed_input::now_us`).
 #[derive(Clone, Copy)]
 struct Clock;
 

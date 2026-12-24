@@ -4726,7 +4726,6 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-ext-pubsub",
- "wz-fuzz-ingress-common",
  "wz-heap",
  "wz-host-net",
  "wz-host-sync",
@@ -4745,6 +4744,7 @@ dependencies = [
  "wz-session-core",
  "wz-session-core-test-support",
  "wz-session-mcu",
+ "wz-session-wire-fixtures",
  "wz-shm-host",
  "wz-tls-mbedtls",
  "wz-tls-rustls",
@@ -5119,13 +5119,6 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "wz",
-]
-
-[[package]]
-name = "wz-fuzz-ingress-common"
-version = "0.1.0"
-dependencies = [
- "wz-session-wire-fixtures",
 ]
 
 [[package]]

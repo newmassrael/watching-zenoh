@@ -21,6 +21,9 @@ pub mod still_clock;
 // The seeds the simulated worlds of the tests run under.
 pub mod seeds;
 
+// What a harness that feeds a session bytes shares with the next.
+pub mod fed_input;
+
 // The kernel buffers of this process's own sockets, found by their port.
 #[cfg(unix)]
 pub mod socket_buffers;

@@ -7,9 +7,9 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use wz_fuzz_ingress_common::CountingAlloc;
+use wz_host_test_support::fed_input::CountingAlloc;
 
-#[path = "coop_read/fed.rs"]
+#[path = "../../../wz-capi-coop/tests/support/coop_read.rs"]
 mod fed;
 
 #[global_allocator]
