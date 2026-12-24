@@ -107,6 +107,7 @@ use wz_session_core::send_wire_error::SendWireError;
 use wz_session_core::session_actions::{Unsent, UnsentShared};
 
 use super::face_runtime::FaceRuntime;
+use super::face_table::FacePlace;
 use super::held_route::SharedCarrier;
 use super::{peer_label, FaceRouter, OnTables, Tables};
 use crate::counter::{Counter, Gauge};
@@ -226,7 +227,7 @@ impl Default for EgressBudget {
 /// What a face is gated on: a destination that holds its budget, or the router's pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum GateOn {
-    Destination(FaceId),
+    Destination(FacePlace),
     Pool,
 }
 
@@ -563,7 +564,7 @@ pub(super) struct Credit<L: RouterEngine> {
     gated: GatedFaces<L>,
     /// The faces that hold at least one message, so that a pass over them does not visit the
     /// faces that hold none (a router holds thousands).
-    holding: L::Lock<HashSet<FaceId>>,
+    holding: L::Lock<HashSet<FacePlace>>,
     /// Messages held now, over every destination.
     held: Gauge,
     /// What they cost together, in bytes: the pool the router's budget is spent from.
@@ -1175,7 +1176,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
                 face.actions.watch_link_room(Some(Arc::clone(waker)));
                 L::wake(&self.credit.loop_wake);
             }
-            L::with(&self.credit.holding, |holding| holding.insert(dest));
+            L::with(&self.credit.holding, |holding| holding.insert(face.place()));
             (queue.bytes(), pool_bytes)
         };
         // A control message gates no face. What it holds back is topology, which every face
@@ -1208,7 +1209,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             && gated
                 .entry(source)
                 .or_default()
-                .insert(GateOn::Destination(dest))
+                .insert(GateOn::Destination(face.place()))
         {
             asserted = true;
             wz_session_core::diag_debug!(
@@ -1248,13 +1249,14 @@ impl<
         if self.credit.held.get() == 0 {
             return;
         }
-        let holding: Vec<FaceId> = L::with(&self.credit.holding, |holding| {
+        let holding: Vec<FacePlace> = L::with(&self.credit.holding, |holding| {
             holding.iter().copied().collect()
         });
         let faces = &self.tables.faces;
         let mut lessened = false;
-        for id in holding {
-            let Some(state) = faces.get(&id) else {
+        for place in holding {
+            let id = place.id;
+            let Some(state) = faces.at(place) else {
                 L::with(&self.credit.holding, |holding| holding.remove(&id));
                 continue;
             };
@@ -1427,13 +1429,14 @@ impl<
             return;
         }
         let now = (self.clock)();
-        let holding: Vec<FaceId> = L::with(&self.credit.holding, |holding| {
+        let holding: Vec<FacePlace> = L::with(&self.credit.holding, |holding| {
             holding.iter().copied().collect()
         });
         let faces = &self.tables.faces;
         let mut closed_any = false;
-        for id in holding {
-            let Some(state) = faces.get(&id) else {
+        for place in holding {
+            let id = place.id;
+            let Some(state) = faces.at(place) else {
                 continue;
             };
             let mut data = state.runtime.held.data.guard();
@@ -1490,7 +1493,7 @@ impl<
         // answer and keeps its gate; one that filled after it is gated again by the next message
         // that finds its budget reached, so a gate released here on a reading that is a moment old
         // costs the frame its face had already read.
-        let destinations: HashSet<FaceId> = self
+        let destinations: HashSet<FacePlace> = self
             .credit
             .gated
             .guard()
@@ -1501,13 +1504,13 @@ impl<
                 GateOn::Pool => None,
             })
             .collect();
-        let held: HashMap<FaceId, Option<usize>> = destinations
+        let held: HashMap<FacePlace, Option<usize>> = destinations
             .into_iter()
             .map(|dest| {
                 // The data lane only: a face is gated on what a destination holds of the
                 // messages that come from faces, and control gates none.
                 let bytes = faces
-                    .get(&dest)
+                    .at(dest)
                     .map(|state| state.runtime.held.data.guard().bytes());
                 (dest, bytes)
             })
@@ -1747,7 +1750,10 @@ mod gated_faces_tests {
             let mut held = gated.guard();
             held.entry(FaceId(4))
                 .or_default()
-                .insert(GateOn::Destination(FaceId(9)));
+                .insert(GateOn::Destination(FacePlace {
+                    id: FaceId(9),
+                    row: crate::rows::Rows::<()>::new().next_place(),
+                }));
             held.remove(&FaceId(3));
         }
         assert!(!gated.none(), "one face gated still, another");

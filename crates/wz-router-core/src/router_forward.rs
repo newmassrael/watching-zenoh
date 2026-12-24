@@ -507,7 +507,7 @@ mod face_table;
 mod face_watch_tests;
 use face_runtime::FaceRuntime;
 use face_seats::{FaceSeat, LeftSeat};
-use face_table::{Face, FaceTable};
+use face_table::{Face, FacePlace, FaceTable};
 mod held_route;
 use held_route::{AliasRoutes, HeldFaceContext, LiteralPush, SharedCarrier};
 
@@ -2413,6 +2413,49 @@ enum InboundFace<'a, F: FaceIo, L: RouterEngine> {
     SourceOnly,
     /// No such face: it closed, or it never existed.
     Gone,
+}
+
+// Written out: a derive would ask `F: Copy`, and the face is only borrowed.
+impl<F: FaceIo, L: RouterEngine> Clone for InboundFace<'_, F, L> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: FaceIo, L: RouterEngine> Copy for InboundFace<'_, F, L> {}
+
+/// The face a Push arrived on, found once for every leg of its route.
+struct Inbound<'a, F: FaceIo, L: RouterEngine> {
+    id: FaceId,
+    face: InboundFace<'a, F, L>,
+}
+
+// Written out, as [`InboundFace`]'s are.
+impl<F: FaceIo, L: RouterEngine> Clone for Inbound<'_, F, L> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: FaceIo, L: RouterEngine> Copy for Inbound<'_, F, L> {}
+
+impl<'a, F: FaceIo, L: RouterEngine> Inbound<'a, F, L> {
+    /// The face of a frame whose place its run keeps ([`FrameRun`]), as `faces` holds it now.
+    fn at(faces: &'a FaceTable<F, L>, place: FacePlace) -> Self {
+        Self {
+            id: place.id,
+            face: faces.at(place).map_or(InboundFace::Gone, InboundFace::Held),
+        }
+    }
+
+    /// The face `id`, a reserved one among them.
+    #[cfg(any(test, feature = "router-multicast-faces"))]
+    fn of(faces: &'a FaceTable<F, L>, id: FaceId) -> Self {
+        Self {
+            id,
+            face: classify_inbound(faces, id),
+        }
+    }
 }
 
 /// Classify an inbound [`FaceId`] against an already-borrowed face table.
@@ -10425,13 +10468,14 @@ impl<
     /// inbound alias drops the whole Push (each leg would independently drop it).
     fn route_push(
         &self,
-        inbound: FaceId,
+        from: Inbound<'_, F, L>,
         tier: Region,
         reliable: bool,
         priority: Priority,
         push: RoutedPush<'_, '_>,
         group: Option<GroupMember>,
     ) {
+        let inbound = from.id;
         let inbound_is_mcast = group.is_some();
         // transport-shm -- hold the chunk of every shared-memory slice the Push carries for as
         // long as it is routed, FIRST: a Push routing then drops (an alias that does not resolve,
@@ -10443,8 +10487,7 @@ impl<
             return;
         };
         let mut composed = KeyexprBuf::new();
-        let Some((keyexpr, alias)) = self.resolve_inbound_keyexpr(inbound, push, &mut composed)
-        else {
+        let Some((keyexpr, alias)) = self.resolve_inbound_keyexpr(from, push, &mut composed) else {
             return;
         };
         // A key not in canon form is routed, and passed on, as its form, and one with none is
@@ -10490,10 +10533,10 @@ impl<
             "node {} receives from face {:?} (remote {:?}, region {:?}): {}",
             self.own_zid,
             inbound,
-            self.tables
-                .faces
-                .get(&inbound)
-                .and_then(|s| s.runtime.peer_zid),
+            match from.face {
+                InboundFace::Held(s) => s.runtime.peer_zid,
+                InboundFace::SourceOnly | InboundFace::Gone => None,
+            },
             tier,
             Crossing::Push(&stamp)
         );
@@ -10509,7 +10552,7 @@ impl<
         let (src_zid, fwd_zid) = match group {
             _ if is_leaf(tier, self.tables.node_mode) => (None, None),
             Some(member) => (member.zid, member.zid),
-            None => self.push_origin(inbound, tier, push),
+            None => self.push_origin(from, tier, push),
         };
         // Blocks 1 & 2 — within-tier transit (ungated, the resolved-source route).
         // R311y224/y225 — the received band is threaded through EVERY unicast pubsub
@@ -10518,7 +10561,7 @@ impl<
         // so a relayed Put keeps its priority end-to-end. The mcast-group egress
         // (broadcast_to_mcast_groups) is the one remaining DEFAULT wire egress — the
         // 2-channel mcast plane has no per-priority conduit (residual, not inert).
-        self.forward_push_tier(inbound, tier, reliable, priority, &stamp, &keyexpr);
+        self.forward_push_tier(from, tier, reliable, priority, &stamp, &keyexpr);
         // Blocks 1 & 2 — the filtered cross-mesh bridge (a received-frame transit
         // re-injected into the other mesh; preserves the band).
         let origin = (src_zid.as_ref(), fwd_zid.as_ref());
@@ -10910,17 +10953,16 @@ impl<
     /// of the face's aliases with no suffix ([`RoutedKey`]).
     fn resolve_inbound_keyexpr<'k>(
         &'k self,
-        inbound: FaceId,
+        from: Inbound<'k, F, L>,
         push: RoutedPush<'k, '_>,
         composed: &'k mut KeyexprBuf,
     ) -> Option<InboundKey<'k, L>> {
-        let faces = &self.tables.faces;
         let key = push.key();
         // R2734 — this is the ONE site that recognised the sentinel before the
         // classifier existed, and it is why Push worked at all while every other
         // kind died at its lookup. It now asks the same question the other eleven
         // ask, so the special case is the enum's rather than this function's.
-        match classify_inbound(faces, inbound) {
+        match from.face {
             InboundFace::Held(s) => {
                 let text = lent_keyexpr(key, s.key_spaces(), composed)?;
                 // A key that resolved from an id with no suffix is the face's alias for that id,
@@ -10993,16 +11035,13 @@ impl<
     /// self), and the forwarder `None` for a face no longer held.
     fn push_origin(
         &self,
-        inbound: FaceId,
+        from: Inbound<'_, F, L>,
         tier: Region,
         push: RoutedPush<'_, '_>,
     ) -> (Option<Zid>, Option<Zid>) {
-        let (inbound_zid, inbound_link) = {
-            let faces = &self.tables.faces;
-            match classify_inbound(faces, inbound) {
-                InboundFace::Held(s) => (s.runtime.peer_zid, s.facts.link),
-                InboundFace::SourceOnly | InboundFace::Gone => return (None, None),
-            }
+        let (inbound_zid, inbound_link) = match from.face {
+            InboundFace::Held(s) => (s.runtime.peer_zid, s.facts.link),
+            InboundFace::SourceOnly | InboundFace::Gone => return (None, None),
         };
         // R2893 — the origin alone, which needs no graph node (a peer-hat
         // region's single-hop gossip `Network` has none for a new neighbour).
@@ -11111,7 +11150,7 @@ impl<
     /// (unresolvable source / no interested subscriber / hop-exhausted) is silent.
     fn forward_push_tier(
         &self,
-        inbound: FaceId,
+        from: Inbound<'_, F, L>,
         tier: Region,
         reliable: bool,
         priority: Priority,
@@ -11131,10 +11170,9 @@ impl<
         let Some(hat) = self.mesh_hat(tier) else {
             return; // Client tier: no mesh -> within-tier routes nowhere (C2/C3).
         };
-        // The inbound face's zid and link, in one scoped borrow; its key is the one the
+        // The inbound face's zid and link; its key is the one the
         // [`route_push`](Self::route_push) head resolved against the same face's aliases.
         let (inbound_zid, inbound_link) = {
-            let faces = &self.tables.faces;
             // R2734 — SourceOnly declines, and this one is a REAL routing
             // decision rather than a formality: the within-tier mesh transit of a
             // group-ingress Push is NOT this path. It is the primary-gateway-gated
@@ -11143,7 +11181,7 @@ impl<
             // group-sharing mesh peers cannot echo-loop. Letting a source-only face
             // through here would re-forward the same Push a second time, ungated
             // by that rule.
-            let s = match classify_inbound(faces, inbound) {
+            let s = match from.face {
                 InboundFace::Held(s) => s,
                 InboundFace::SourceOnly | InboundFace::Gone => return,
             };
@@ -11173,7 +11211,7 @@ impl<
         // router twin of the peer plane's `forward_push` (R311y221). DEFAULT under a
         // non-QoS session (the `dispatch_push` clamp).
         self.fan_out_tier_shared(tier, reliable, priority, false, &carrier, |id, zid| {
-            is_tree_forward_target(id, zid, inbound, inbound_zid, &children)
+            is_tree_forward_target(id, zid, from.id, inbound_zid, &children)
         });
     }
 
@@ -16711,7 +16749,7 @@ impl<
                 initial_final: false,
                 alias_routes: Arc::default(),
             },
-            |marks| FaceRuntime::new(id, tier, actions.clone(), marks),
+            |place, marks| FaceRuntime::new(place, tier, actions.clone(), marks),
         );
         self.shed_registry.add(id, actions.clone());
         let graph_done = self.now_us();
@@ -17182,7 +17220,7 @@ impl<
         // re-injected it into the peer region too; the hat serving that region relays
         // only what came from another region, so it must not.
         self.route_push(
-            MCAST_INGRESS_FACE,
+            Inbound::of(&self.tables.faces, MCAST_INGRESS_FACE),
             mcast_ingress_region(),
             reliable,
             priority,
@@ -17354,8 +17392,9 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> ReadRun<'a, F,
 struct FrameRun<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     fwd: &'a FaceRouter<F, L, C>,
     /// The face the frame is routed as (a joined link's primary), its tier and its remote's mode;
-    /// `None` for a face that is not registered, whose messages are dropped.
-    face: Option<(FaceId, Region, WhatAmI)>,
+    /// `None` for a face that is not registered, whose messages are dropped. Found by its id once,
+    /// as the frame begins; each of its messages reads the row where it lies.
+    face: Option<(FacePlace, Region, WhatAmI)>,
     reliable: bool,
     sn: u64,
     priority: Priority,
@@ -17397,7 +17436,8 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
             .tables
             .faces
             .get(&id)
-            .map(|s| (id, s.runtime.tier, peer_whatami_routing(&s.runtime.actions)));
+            .map(|s| s.runtime)
+            .map(|face| (face.place(), face.tier, peer_whatami_routing(&face.actions)));
         if face.is_none() {
             wz_session_core::diag_debug!(
                 "router forward: DROP inbound message(s) from unregistered face {id:?}"
@@ -17437,9 +17477,10 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
     /// before the next message is routed.
     fn route(&mut self, message: &NetworkMessage) {
         let fwd = self.fwd;
-        let Some((id, tier, whatami)) = self.face else {
+        let Some((place, tier, whatami)) = self.face else {
             return;
         };
+        let id = place.id;
         let (reliable, priority) = (self.reliable, self.priority);
         // What upstream routes is the message its decoder made, which holds exactly the
         // extensions the message's kind declares, a repeated one once as its last entry: the
@@ -17593,7 +17634,8 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
                 // a no-op and the behavior is the pre-C4 route.
                 NetworkMessage::Push(push) => {
                     fwd.data_seen.bump();
-                    on.route_push(id, tier, reliable, priority, RoutedPush::Held(push), None);
+                    let from = Inbound::at(&on.tables.faces, place);
+                    on.route_push(from, tier, reliable, priority, RoutedPush::Held(push), None);
                 }
                 // A Query Request: count the reception (the query-plane witness),
                 // then route it through [`route_request`](Self::route_request) — the
@@ -17652,9 +17694,10 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
     /// where it lies, and its route computed on its view.
     fn route_lent_push(&mut self, record: &InPlaceRecord<'_, '_>, push: RoutedPush<'_, '_>) {
         let fwd = self.fwd;
-        let Some((id, tier, _)) = self.face else {
+        let Some((place, tier, _)) = self.face else {
             return;
         };
+        let id = place.id;
         let (reliable, priority) = (self.reliable, self.priority);
         // A Push reads the tables: a write the frame held is published first.
         self.writing = None;
@@ -17675,7 +17718,8 @@ impl<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FrameRun<'a, F
             return;
         }
         fwd.data_seen.bump();
-        on.route_push(id, tier, reliable, priority, push, None);
+        let from = Inbound::at(&on.tables.faces, place);
+        on.route_push(from, tier, reliable, priority, push, None);
         if deliveries.owes() {
             self.reading = None;
         }

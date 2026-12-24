@@ -340,6 +340,31 @@ fn a_blocking_put_that_finds_no_room_is_held_and_leaves_when_there_is_room() {
     assert_eq!(rig.fwd.egress_abandoned(), 0, "and nothing was lost");
 }
 
+/// A frame finds its face by its id once, as it begins, however many Puts it carries and however
+/// many destinations take or hold them, and offering the destinations that hold messages room, or
+/// releasing none, finds none: each is read where its row lies. Turned red by a leg of a Put's
+/// route, a pass over what is held or a gate that looks a face up by its id.
+#[test]
+fn a_frame_of_puts_finds_its_face_once() {
+    let rig = Rig::new(false);
+    let full = rig.add_destination(FaceId(4), zid(0xCD), true);
+    let found = |of: &dyn Fn()| {
+        let before = super::face_table::FACES_FOUND.get();
+        of();
+        super::face_table::FACES_FOUND.get() - before
+    };
+    let puts = |n: usize| forward_frame(&rig.fwd, SOURCE, (0..n).map(filler).collect());
+    // The first Put of a key names the faces of its route by finding them.
+    puts(1);
+    assert_eq!(rig.fwd.egress_held(), 1, "one destination holds, one takes");
+    assert_eq!(found(&|| puts(1)), 1, "one Put");
+    assert_eq!(found(&|| puts(5)), 1, "five Puts of one frame");
+    assert_eq!(rig.fwd.egress_held(), 7);
+    full.set_full(false);
+    assert_eq!(found(&|| rig.fwd.on_tables().drain_egress()), 0, "a pass");
+    assert_eq!(rig.fwd.egress_held(), 0, "CONTROL: the pass sent them");
+}
+
 /// A Put held at two destinations is held as one counted copy of its bytes that both share, and
 /// the copy is let go of once nothing is held; the next held fan-out has a copy of its own. Turned
 /// red by a copy made per destination, or one kept after every destination drained.

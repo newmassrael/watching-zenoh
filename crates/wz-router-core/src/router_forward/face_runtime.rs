@@ -14,17 +14,21 @@ use super::declaration_ids::DeclarationIds;
 use super::egress::Queues;
 #[cfg(feature = "shared-key-ids")]
 use super::face_key_form::FaceKeyForm;
+use super::face_table::FacePlace;
 use super::Zid;
 use crate::face::FaceId;
 use crate::face_io::FaceIo;
 use crate::face_marks::FaceMark;
 use crate::router_engine::RouterEngine;
+use crate::rows::Place;
 use wz_session_core::extbound::Region;
 
 /// What one face is while it is up: what a send to it reads, and what the data path writes of it.
 pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
     /// The number the engine gave the face.
     pub(super) id: FaceId,
+    /// Where the face's row lies in every version of the tables that holds it.
+    row: Place,
     /// The region the face was placed in as it registered, whose hat owns it. A later flood or
     /// purge then reaches the net the face joined, whatever its handshake would say now.
     pub(super) tier: Region,
@@ -54,9 +58,14 @@ pub(super) struct FaceRuntime<F: FaceIo, L: RouterEngine> {
 }
 
 impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
-    /// Face `id`, which has just registered in `tier`, in the seat whose marks are `marks`:
-    /// nothing held, no gate, no declaration numbered yet, no chain being sent.
-    pub(super) fn new(id: FaceId, tier: Region, actions: F, marks: FaceMark<L::Wake>) -> Self {
+    /// The face of `place`, which has just registered in `tier`, in the seat whose marks are
+    /// `marks`: nothing held, no gate, no declaration numbered yet, no chain being sent.
+    pub(super) fn new(
+        place: FacePlace,
+        tier: Region,
+        actions: F,
+        marks: FaceMark<L::Wake>,
+    ) -> Self {
         let key_table = actions.key_table_reading();
         #[cfg(feature = "shared-key-ids")]
         let key_form = FaceKeyForm::of(
@@ -64,7 +73,8 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
             actions.peer_whatami_wire() == Some(wz_session_core::WhatAmI::Router.to_wire()),
         );
         Self {
-            id,
+            id: place.id,
+            row: place.row,
             tier,
             peer_zid: super::peer_zid_routing(&actions),
             actions,
@@ -74,6 +84,14 @@ impl<F: FaceIo, L: RouterEngine> FaceRuntime<F, L> {
             #[cfg(feature = "shared-key-ids")]
             key_form,
             key_table,
+        }
+    }
+
+    /// The face's id and where its row lies, for whoever is to find it in the tables again.
+    pub(super) fn place(&self) -> FacePlace {
+        FacePlace {
+            id: self.id,
+            row: self.row,
         }
     }
 

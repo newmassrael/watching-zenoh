@@ -12,6 +12,7 @@
 //! given to another face.
 
 use alloc::sync::Arc;
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 /// How many lanes a destination sends in, each with a chain of its own.
@@ -59,37 +60,36 @@ impl<W> MarkRun<W> {
 
     /// The marks of the face that seat `at` of the run holds now.
     pub fn of(&self, at: usize) -> FaceMark<W> {
+        let row = &self.0[at];
         FaceMark {
-            count: self.0[at].word.load(Ordering::SeqCst) & !MARKS,
-            run: Arc::clone(&self.0),
-            at,
+            count: row.word.load(Ordering::SeqCst) & !MARKS,
+            row: NonNull::from(row),
+            _run: Arc::clone(&self.0),
         }
-    }
-
-    /// Seat `at` holds its face no more: whoever holds a mark of it marks nothing from here on.
-    pub fn next_face(&self, at: usize) {
-        let _ = self.0[at]
-            .word
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
-                Some((word & !MARKS).wrapping_add(FACE))
-            });
     }
 }
 
 /// The marks of one face, held beside its seat or away from it.
 pub struct FaceMark<W> {
-    run: Arc<[MarkRow<W>]>,
-    at: usize,
+    /// The seat's row, in `_run`: every message to every destination reads it, so it is found once.
+    row: NonNull<MarkRow<W>>,
+    _run: Arc<[MarkRow<W>]>,
     /// The faces the seat held before this one, in the bits of the word that say so.
     count: u32,
 }
+
+// SAFETY: `row` is read by shared reference alone and lies in the run the `Arc` beside it holds,
+// so this may go and be shared where that `Arc` may.
+unsafe impl<W> Send for FaceMark<W> where Arc<[MarkRow<W>]>: Send {}
+// SAFETY: as above.
+unsafe impl<W> Sync for FaceMark<W> where Arc<[MarkRow<W>]>: Sync {}
 
 // Written out: a derive would ask `W: Clone`, and the wake is shared.
 impl<W> Clone for FaceMark<W> {
     fn clone(&self) -> Self {
         Self {
-            run: Arc::clone(&self.run),
-            at: self.at,
+            row: self.row,
+            _run: Arc::clone(&self._run),
             count: self.count,
         }
     }
@@ -97,7 +97,9 @@ impl<W> Clone for FaceMark<W> {
 
 impl<W> FaceMark<W> {
     fn row(&self) -> &MarkRow<W> {
-        &self.run[self.at]
+        // SAFETY: the row lies in the run this holds a share of, and rows are never written but
+        // through their atomics.
+        unsafe { self.row.as_ref() }
     }
 
     /// Give the marks as `change` makes them of what they are, while the seat holds this face.
@@ -109,6 +111,18 @@ impl<W> FaceMark<W> {
                 (word & !MARKS == self.count).then(|| change(word))
             })
             .ok()
+    }
+
+    /// The seat holds this face no more: whoever holds a mark of it marks nothing from here on.
+    /// Answers the marks of the seat's next face, which start with none made.
+    pub fn leave(&self) -> Self {
+        let count = self.count.wrapping_add(FACE);
+        let left = self.change(|_| count);
+        debug_assert!(left.is_some(), "a face leaves its seat once");
+        Self {
+            count,
+            ..self.clone()
+        }
     }
 
     /// What a gated face waits on.
@@ -182,8 +196,8 @@ mod tests {
         before.set_chain(0, true);
         before.tell_room();
         beside.set_chain(1, true);
-        run.next_face(0);
-        let next = run.of(0);
+        let next = before.leave();
+        assert_eq!(next.count, run.of(0).count);
         assert!(!next.chain_goes(0), "it starts with no chain");
         assert!(!next.take_room(), "and no room told");
         next.set_chain(1, true);

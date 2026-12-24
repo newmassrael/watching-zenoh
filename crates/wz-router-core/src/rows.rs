@@ -215,6 +215,23 @@ impl<T> Rows<T> {
         self.held == 0
     }
 
+    /// The place the next row is put in.
+    pub(crate) fn next_place(&self) -> Place {
+        self.free.unwrap_or_else(|| Place::nth(self.slots.len))
+    }
+
+    /// The row at `place`, which may be of a row taken out: `None`, or the row put there since.
+    #[inline]
+    pub(crate) fn get(&self, place: Place) -> Option<&T> {
+        if place.at() >= self.slots.len {
+            return None;
+        }
+        match self.slots.get(place.at()) {
+            Some(Slot::Held(row)) => Some(row),
+            _ => None,
+        }
+    }
+
     /// Every row with its place, in the order of the places.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Place, &T)> + '_ {
         (0..self.slots.len).filter_map(|at| match self.slots.get(at) {
@@ -228,11 +245,11 @@ impl<T: Clone> Rows<T> {
     /// Put `row` in a place, and say which.
     pub(crate) fn insert(&mut self, row: T) -> Place {
         self.held += 1;
-        let Some(place) = self.free else {
-            let place = Place::nth(self.slots.len);
+        let place = self.next_place();
+        if self.free.is_none() {
             self.slots.push(Slot::Held(row));
             return place;
-        };
+        }
         let slot = self.slots.get_mut(place.at()).expect("a freed place");
         let Slot::Free(before) = core::mem::replace(slot, Slot::Held(row)) else {
             unreachable!("a place on the free list holds no row");

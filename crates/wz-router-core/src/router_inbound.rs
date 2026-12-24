@@ -165,7 +165,7 @@ mod tests {
         let seats = MarkRun::new(1, || AtomicBool::new(false));
         let face = seats.of(0);
         let gate = FaceGate::new(face.clone());
-        seats.next_face(0);
+        let _next = face.leave();
         face.gate().store(true, Ordering::SeqCst);
         drop((face, seats));
         assert!(gate.load(Ordering::SeqCst), "through the gate");

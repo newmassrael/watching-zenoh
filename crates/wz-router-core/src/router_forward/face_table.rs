@@ -40,6 +40,35 @@ impl<F: FaceIo, L: RouterEngine> Clone for Face<'_, F, L> {
 
 impl<F: FaceIo, L: RouterEngine> Copy for Face<'_, F, L> {}
 
+/// A face by its id and by where its row lies, which stays the same while the face is held: what is
+/// kept to find the face again with no chain walked ([`FaceTable::at`]). It is the face `id`
+/// whatever is said of the row, and compares and hashes as that.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FacePlace {
+    pub(super) id: FaceId,
+    pub(super) row: Place,
+}
+
+impl PartialEq for FacePlace {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for FacePlace {}
+
+impl std::hash::Hash for FacePlace {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+impl std::borrow::Borrow<FaceId> for FacePlace {
+    fn borrow(&self) -> &FaceId {
+        &self.id
+    }
+}
+
 #[derive(Clone)]
 struct RouterFaceRow<L: RouterEngine> {
     id: FaceId,
@@ -68,6 +97,12 @@ impl<L: RouterEngine> Chained for RouterFaceRow<L> {
     fn set_next(&mut self, next: Option<Place>) {
         self.next_in_chain = next;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many faces this thread found by their ids, through the chains.
+    pub(super) static FACES_FOUND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The first and the last face of a tier that holds any.
@@ -108,6 +143,8 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
     }
 
     fn row(&self, id: FaceId) -> Option<(Place, &RouterFaceRow<L>)> {
+        #[cfg(test)]
+        FACES_FOUND.set(FACES_FOUND.get() + 1);
         self.by_id.find(&self.rows, hash_of(id), |row| row.id == id)
     }
 
@@ -123,6 +160,16 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
     /// The face `id`.
     pub(super) fn get(&self, id: &FaceId) -> Option<Face<'_, F, L>> {
         self.row(*id).map(|(_, row)| self.face(row))
+    }
+
+    /// The face `place` names, read where its row lies. Found by its id where the row is another's:
+    /// the face left, and one that came up since may have its id.
+    #[inline]
+    pub(super) fn at(&self, place: FacePlace) -> Option<Face<'_, F, L>> {
+        match self.rows.get(place.row) {
+            Some(row) if row.id == place.id => Some(self.face(row)),
+            _ => self.get(&place.id),
+        }
     }
 
     /// The face `id`, which the caller knows is held.
@@ -188,15 +235,16 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
     }
 
     /// Hold face `id`, of which this version says `facts`: `make` answers what it is at run time,
-    /// of the marks of the seat it is put in. An id is one face's for as long as it is held.
+    /// of where its row lies and the marks of the seat it is put in. An id is one face's for as long as it is held.
     pub(super) fn insert(
         &mut self,
         id: FaceId,
         facts: RouterFaceState<L>,
-        make: impl FnOnce(FaceMark<L::Wake>) -> FaceRuntime<F, L>,
+        make: impl FnOnce(FacePlace, FaceMark<L::Wake>) -> FaceRuntime<F, L>,
     ) {
         assert!(!self.contains_key(&id), "the id of a face that is held");
-        let seat = self.seats.take(make);
+        let row = self.rows.next_place();
+        let seat = self.seats.take(|marks| make(FacePlace { id, row }, marks));
         // SAFETY: the seat was taken by this write, which has it until the tables hold it.
         let tier = unsafe { self.seats.at(seat) }.tier;
         let before = self.by_tier.get(&tier).and_then(|ends| ends.last);
@@ -208,6 +256,7 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
             after: None,
             facts,
         });
+        debug_assert_eq!(place, row, "the face was told where its row lies");
         self.by_id.enter(&mut self.rows, place);
         if let Some(before) = before {
             self.rows.at_mut(before).after = Some(place);
@@ -240,5 +289,41 @@ impl<F: FaceIo, L: RouterEngine> FaceTable<F, L> {
             None => self.ends_of(tier).last = row.before,
         }
         Some((LeftSeat::new(&self.seats, row.seat), row.facts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::egress_tests::{client_over, zid, RoomLink};
+    use super::super::test_session::TestRouter;
+    use super::*;
+
+    /// A place kept past its face names no other: neither the face whose row lies there since, nor
+    /// a face of the seat. One that comes up under the id again is found, wherever its row lies.
+    /// Turned red by a place read without a look at the id of the row.
+    #[test]
+    fn a_place_is_its_own_faces_alone() {
+        let fwd = TestRouter::new(zid(0x01));
+        let link = RoomLink::new(false);
+        let up = |id| fwd.register(id, &client_over(&link, zid(0xA0 + id.0 as u8)));
+        let read = |place: FacePlace| {
+            let on = fwd.on_tables();
+            let face = on.tables.faces.at(place);
+            face.map(|face| face.runtime.place())
+        };
+        let (first, second) = (FaceId(1), FaceId(2));
+        up(first);
+        let place = fwd.on_tables().tables.faces.held(first).runtime.place();
+        assert_eq!(read(place), Some(place));
+        fwd.deregister(first);
+        assert_eq!(read(place), None, "it left");
+        up(second);
+        let taken = fwd.on_tables().tables.faces.held(second).runtime.place();
+        assert_eq!(taken.row, place.row, "CONTROL: its row is another's");
+        assert_eq!(read(place), None, "and is not read as its own");
+        up(first);
+        let again = read(place).expect("the id is held again");
+        assert_eq!(again.id, first);
+        assert_ne!(again.row, place.row);
     }
 }
