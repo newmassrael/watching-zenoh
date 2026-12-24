@@ -1,0 +1,23 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A link's read keeps the Push it handed last and knows the next one by its first bytes. Until now those bytes ended at the body's header, so a message that says an encoding was read part by part each time, and sixteen of them in one batch were handed in a delivery each. The encoding is now among the bytes a kept Push is known by, where no time stands before it, and a stretch hands all the messages of one front in one delivery, whatever parts each says after it. The C sample forgets the views it wrote for the message before as the next is laid in its place. A front that would not fit the kept bytes, or whose encoding's number does not fit its place, is kept to its header as before. The arms no repeat takes are said cold where they stand, so they lie behind the body with no call and no body of their own. This is step rxs-V1 of the receiving session's structural replacement.
+'''
+changes = '''
+- crates/wz-session-core/src/pubsub/repeated_push.rs: a front runs through the encoding; FrameRepeat::next says what the next message of a stretch changes; FrameRepeat::payload, says_payload_alone and the kind kept beside the header are gone
+- crates/wz-session-core/src/callbacks.rs and crates/wz-capi-pico/src/pubsub.rs: a callback is handed samples of one key in one call, and the C sample drops its written views between two of them
+- crates/wz-capi-coop/src/engine/push/repeats.rs: one delivery for a stretch of any parts; the arms no repeat takes said cold there, and in wz-session-core's app_link_table.rs received_meta
+- Tests: an encoding known by its bytes, stretches of messages with a time, an encoding and an attachment, and the views of a C sample in a stretch
+- docs/size/steps/rx-session.md 2.23, docs/design/one-message-paths.md and deploy/size-steps rows rxs-V1
+'''
+verification = '''
+- On 1e7dab9f3d6: wz-session-core --all-features, repeated_push and callbacks ran 19; wz-capi-coop push_runs with push-runs ran 16 with threads and 16 in one thread; wz-capi-pico the stretch and the subscriber's callback ran 4; none failed
+- cargo clippy --all-targets -D warnings, exit 0, on the same tip: wz-session-core --all-features, wz-capi-coop in its default build and one leg, wz-capi-pico in its default build and one leg. On 08f23ce37e4, two commits before: wz-session-core in its default build
+- Images from main bd451fe66a8 to 1e7dab9f3d6: nostd, pdef, api and ship +0 in flash and in RAM; each leaves push-runs off
+- Static gates on 1e7dab9f3d6: 18 exit 0
+'''
+carry = '''
+- The instructions and L1 misses of this step are not measured. It is judged on the gathered receives that say an encoding or a time, on the single receive that says an encoding, 3,803 instructions where the reference takes 3,792, and on a gathered receive of plain messages, which must not go up.
+- A publisher that says another encoding in each message keeps a front each time, and pays for it: that form is asked to be measured, eight encodings in turn.
+- What the cold arms give back of the lines a receive passes is not measured.
+- A message that states its source is still read part by part. It is the next step.
+'''
