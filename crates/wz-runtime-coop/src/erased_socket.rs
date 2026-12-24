@@ -1764,7 +1764,6 @@ unsafe fn drop_socket<S>(place: &mut SocketPlace) {
 /// A stream's failure as the link acts on it: its link ends, for the cause the stream names.
 // Out of line: each call of the stream that can fail maps its failure, and each inlined carried
 // the reading of the cause of its own.
-#[cold]
 #[inline(never)]
 fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
     SocketFault {
@@ -1777,7 +1776,6 @@ fn stream_fault<S: StreamSocket>(error: S::Error) -> SocketFault {
 /// says so.
 // Out of line: the send and each receive map their failure, and each inlined carried the reading
 // of the cause and of the datagram lost of its own.
-#[cold]
 #[inline(never)]
 fn datagram_fault<S: DatagramSocket>(error: S::Error) -> SocketFault {
     SocketFault {
