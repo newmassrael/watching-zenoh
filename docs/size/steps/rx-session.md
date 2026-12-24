@@ -1371,7 +1371,7 @@ tail, and the bodies above go. V2 goes first: d9's cells of rxs-F1 lose on an at
 - What a link holds is not to grow: where the encoding's schema lies and its packed id take three bytes, within the padding.
 - Left: a message that is no Push on a link that does keep one is still asked, and forgets it.
 
-**S1, a repeat is told by its front alone** (`rxs-S1`), not measured yet. At main `705ac2c67ac` d9 counts a
+**S1, a repeat is told by its front alone** (`rxs-S1`). At main `705ac2c67ac` d9 counts a
 receive of a Put that says a source, with threads and in one thread, and the same with none:
 
 | receive | with a source | with none |
@@ -1407,22 +1407,27 @@ and nothing of the body is.
   mark of `RepeatedPush`.
 - What a link holds is the same.
 
-**Finished when** every receive below is at its figure or under, instructions, with threads and in one thread:
+**Measured** (d9, instructions a receive, `bd451fe66a8` to the step with the group lane's in one tree, `5a325e2b08f`; the
+one thread's build has `push-runs` on, as its package does; the reference's figure where it has one):
 
-| receive | one | sixteen in a batch |
-|---|---:|---:|
-| with a source | 5,037 / 5,628 | 41,937 / 40,128 |
-| of one encoding | 3,558 / - | 9,081 / - |
-| plain | the base's | 6,838 / the base's |
-| an encoding of eight in turn | 3,796 / 4,379 | 18,199 / 20,144 |
-| two nodes' sources in turn | 5,037 / 5,628 | 41,937 / 40,128 |
-| a source here and gone; a put and a deletion in turn | the base's | the base's |
+| receive | one, threads | sixteen, threads | one, one thread | sixteen, one thread |
+|---|---|---|---|---|
+| with a source, one node's | 6,001 to 3,646 (5,037) | 49,891 to 10,248 (41,937) | 5,984 to 3,260 (5,628) | 55,160 to 10,402 (40,128) |
+| two nodes' sources in turn | 6,001 to 3,646 | 49,891 to 10,248 | 5,984 to 3,260 | 55,160 to 10,402 |
+| a source here and gone | 4,719 to 3,735 | 37,807 to 10,468 | 4,514 to 3,342 | 46,472 to 10,872 |
+| a deletion with a source | 5,790 to 3,551 (5,719) | 46,523 to 8,736 (52,849) | 5,782 to 3,165 (6,189) | 51,936 to 8,890 (49,104) |
+| of one encoding | 3,702 to 3,584 | 15,345 to 9,062 | 3,311 to 3,197 | 14,789 to 9,260 |
+| an encoding of eight in turn | 3,880 to 4,086 (3,796) | 18,199 to 15,591 (22,081) | 3,489 to 3,692 (4,379) | 17,643 to 16,029 (20,144) |
+| a put and a deletion in turn | 3,449 to 3,563 (4,358) | 12,877 to 7,630 (30,569) | 5,393 to 3,169 (4,853) | 39,002 to 8,034 (27,728) |
+| plain | 3,608 to 3,612 | 6,838 to 6,877 | 3,200 to 3,198 | 7,091 to 7,075 |
 
-The base is `bd451fe66a8`, V2 as it landed. Where it is over the reference the reference's figure is the one: an encoding
-of eight in turn takes the base 3,880 and 5,227 for one and 18,199 and 46,591 for the batch, two nodes' sources in turn
-6,001 and 5,690, and 49,891 and 54,067 (d9). An encoding of eight in turn is then to call nothing of the read of a whole
-Push either: at `1e7dab9f3d6` that is 25 functions and 25,084 instructions of such a batch, `pull::lend_view` 5,288 and
-`walk_chain_with` 2,884 the most of them (d9, with threads).
+None of the 25 functions of the read of a whole Push that a changing encoding called at `1e7dab9f3d6` is called.
+
+**Owed**, and the next step's: one receive whose body does not begin as the last's, 206 more with threads and 203 in one
+thread for an encoding of eight in turn (which loses to the reference with threads, as it did before by 84), 114 with
+threads for a put and a deletion in turn; one of one encoding, 26 over what the first form of V1 took, 3,558; sixteen
+plain ones, 39 more with threads. A record that turns the kept Push is compared twice and copied into its room, which a
+stretch of one gets nothing back for.
 
 ## 3. Axis 1: the read of the link
 

@@ -7,13 +7,13 @@ change = "I121a9f2e323301d1815e2a3cbbab1736471aa515"
 families = ["read-turn"]
 cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
 owner = "multi-listen-1224"
-# Judged on the receives of one message and of sixteen in a batch, with threads and in one thread. With a source,
-# at main 705ac2c67ac: 6,022 and 5,993 for one, 49,898 and 55,139 for the batch; finished at 5,037 and 5,628, and
-# at 41,937 and 40,128, or under, one node's or two nodes' in turn. An encoding of eight in turn: 3,880 and 5,227,
-# 18,199 and 46,591 at bd451fe66a8; finished at 3,796 and 4,379, and at 18,199 and 20,144, or under. Finished too
-# when plain ones, a source here and gone, and a put and a deletion in turn are at bd451fe66a8's figures or under,
-# and when sixteen of one encoding are at rxs-V1's 9,081 or under. A changing encoding is then to call none of the
-# read of a whole Push (pull::lend_view, walk_chain_with, walk_behind_front, read_push, KeyFacts::of, call_pinned,
-# sample_of and what they call), 25,084 instructions of such a batch at 1e7dab9f3d6. Not measured yet.
+# Judged on the receives of one message and of sixteen in a batch. Measured by d9 at 5a325e2b08f against
+# bd451fe66a8, with threads and in one thread: with a source, one 6,001 to 3,646 and 5,984 to 3,260, sixteen 49,891
+# to 10,248 and 55,160 to 10,402, two nodes' in turn the same; of one encoding, sixteen 15,345 to 9,062 and 14,789 to
+# 9,260; an encoding of eight in turn, sixteen 18,199 to 15,591 and 17,643 to 16,029; a put and a deletion in turn,
+# sixteen 12,877 to 7,630 and 39,002 to 8,034.
+# Owed, and paid by the next step: one of an encoding of eight in turn, 3,880 to 4,086 and 3,489 to 3,692 (the
+# reference 3,796 and 4,379); one of a put and a deletion in turn with threads, 3,449 to 3,563; one of one encoding
+# with threads, 3,584 against 3,558 at 1e7dab9f3d6; sixteen plain ones with threads, 6,838 to 6,877.
 deletes = ["the &mut Option<SourceInfo> of KeptNaming::lend, SubscriberPeer::lend_in_place_apart, lend_in_place_kept, lend_sample, sample_of and Session::lend_push", "the 16 bytes decode_source_info_payload copied for a sample handed on", "SampleParts::source_info and its pointing anew in SampleMarshal::write_over", "the place of the key and the plain mark of a kept Push", "the receive buffer named for each message of a stretch"]
 after = ["rxs-V1"]
