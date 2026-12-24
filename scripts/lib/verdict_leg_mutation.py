@@ -589,7 +589,7 @@ def _relax_field(*fields: str) -> str:
 
 
 PREDICATES = [
-    # `DissectionDrops::any` -- six counters ORed. Each is its own question:
+    # `DissectionDrops::any` -- counters ORed. Each is its own question:
     # "is there a capture that gave up exactly one of THESE".
     *[
         (
@@ -606,6 +606,7 @@ PREDICATES = [
             "flows",
             "scouting",
             "scout_askers",
+            "bodies",
         )
     ],
     # R311y860 -- `SkipCensus::bytes_absent`, six counters SUMMED. Same unit as

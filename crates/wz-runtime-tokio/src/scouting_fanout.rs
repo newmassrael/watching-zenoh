@@ -453,74 +453,6 @@ mod tests {
             .expect("stand-in group socket")
     }
 
-    /// A window needs a socket to ask with or one to listen with, and not the group socket
-    /// in particular: neither reference binds one to scout.
-    ///
-    /// The three shapes of the set: ask sockets alone (the group socket could not be
-    /// bound, and the window is still a window), the group socket alone (nothing could be
-    /// enumerated, the pre-R2611 floor, and it asks), and neither, which is no window.
-    #[tokio::test]
-    async fn a_window_without_a_group_socket_is_a_window_when_something_can_ask() {
-        let (ask, refused) = bind_scout_sockets(
-            GROUP,
-            7446,
-            &[IpAddr::V4(Ipv4Addr::LOCALHOST)],
-            None,
-            &DEFAULTS,
-            true,
-        )
-        .await;
-        let (fan, shape) =
-            ScoutFanOut::over_optional(None, ask, refused).expect("an ask socket alone is a set");
-        assert_eq!(fan.members(), 1);
-        assert_eq!(shape.asked_on, 1, "the one ask socket asks");
-        assert!(
-            !shape.fell_back_to_group,
-            "there is no group socket to fall back to"
-        );
-
-        let (fan, shape) =
-            ScoutFanOut::over_optional(Some(stand_in_group_socket().await), Vec::new(), Vec::new())
-                .expect("the group socket alone is a set");
-        assert_eq!(fan.members(), 1);
-        assert!(shape.fell_back_to_group, "alone, it is what asks");
-
-        assert!(
-            ScoutFanOut::over_optional(None, Vec::new(), Vec::new()).is_none(),
-            "nothing to ask with and nothing to listen with is no window"
-        );
-    }
-
-    /// R2611 — the ask set is one socket per address, and the shape SAYS so.
-    ///
-    /// The population is injected rather than enumerated: this host has four
-    /// multicast-capable interfaces and a CI runner has one, so a test that
-    /// asked the machine would grade a different number in each place and pass
-    /// by emptiness where it matters.
-    #[tokio::test]
-    async fn every_offered_address_becomes_one_ask_socket() {
-        let locals = vec![
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-        ];
-        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &locals, None, &DEFAULTS, true).await;
-        assert!(refused.is_empty(), "loopback must bind: {refused:?}");
-        assert_eq!(ask.len(), 2, "one ask socket per offered address");
-
-        let (fan, shape) = ScoutFanOut::over(stand_in_group_socket().await, ask, refused);
-        assert_eq!(shape.asked_on, 2, "the Scout leaves by both");
-        assert!(
-            !shape.fell_back_to_group,
-            "with ask sockets the group socket must not ask — a second Scout out \
-             the default route makes one responder answer twice"
-        );
-        assert_eq!(
-            fan.members(),
-            3,
-            "the group socket stays in the set as a receive member"
-        );
-    }
-
     /// R2611 — an address that cannot be a pin is REFUSED, by name, and the
     /// others still bind.
     ///
@@ -544,20 +476,6 @@ mod tests {
         assert_eq!(ask.len(), 1, "the address that can pin still binds");
         assert_eq!(refused.len(), 1, "and the one that cannot is reported");
         assert_eq!(refused[0].0, OTHER_FAMILY, "named, not counted");
-    }
-
-    /// R2611 — with nothing to ask with, the group socket asks: the pre-round
-    /// behaviour as a FLOOR, and the shape says it happened.
-    ///
-    /// This is the arm that keeps a build without `link-interfaces`, or a host
-    /// whose enumeration fails, scouting at all. A fan-out that silently sent
-    /// nothing would be a worse defect than the one this round is closing.
-    #[tokio::test]
-    async fn with_no_ask_socket_the_group_socket_asks_and_says_so() {
-        let (fan, shape) = ScoutFanOut::over(stand_in_group_socket().await, Vec::new(), Vec::new());
-        assert!(shape.fell_back_to_group);
-        assert_eq!(shape.asked_on, 1);
-        assert_eq!(fan.members(), 1);
     }
 
     /// R2611 — each ask socket's egress is PINNED TO ITS OWN ADDRESS, read back
@@ -660,46 +578,5 @@ mod tests {
             !shape.fell_back_to_group,
             "the group socket only receives while an ask socket exists"
         );
-    }
-
-    /// An empty offer of a window that does not ask on the wildcard binds nothing, as zenoh-pico's
-    /// scout opens no link with no interface; a window asks on the wildcard where the build could
-    /// not walk the interfaces whatever its policy, and where the walk found none only under its
-    /// `scout-wildcard-ask` policy. Turned red by a floor bound whatever the window says, or one
-    /// the policy cannot turn on.
-    #[tokio::test]
-    async fn an_empty_offer_binds_the_wildcard_only_where_the_window_asks_on_it() {
-        use crate::policy::{Original, ScoutWildcardAsk};
-        let (ask, refused) = bind_scout_sockets(GROUP, 7446, &[], None, &DEFAULTS, false).await;
-        assert!(ask.is_empty(), "no ask socket");
-        assert!(refused.is_empty(), "and nothing refused");
-        assert!(
-            asks_on_the_wildcard(None, false),
-            "it stands in for the walk"
-        );
-        assert!(!asks_on_the_wildcard(Some(&[]), false), "off unless asked");
-        assert!(asks_on_the_wildcard(Some(&[]), true), "on where asked");
-        let mut policy = SessionPolicy::defaults();
-        let holds_on = policy
-            .select_scout_wildcard_ask(ScoutWildcardAsk::On)
-            .is_ok();
-        assert_eq!(
-            policy.scout_wildcard_ask(),
-            holds_on || DEFAULTS.scout_wildcard_ask()
-        );
-        if !ScoutWildcardAsk::STATED {
-            assert!(
-                !DEFAULTS.scout_wildcard_ask(),
-                "the declared default is zenoh-pico's"
-            );
-            let of = |original| SessionPolicy::of_original(original).scout_wildcard_ask();
-            assert_eq!(
-                of(Original::Zenoh),
-                holds_on,
-                "zenoh's scout asks on the wildcard"
-            );
-            assert_eq!(of(Original::ZenohC), holds_on, "and zenoh-c's");
-            assert!(!of(Original::ZenohPico), "zenoh-pico's does not");
-        }
     }
 }

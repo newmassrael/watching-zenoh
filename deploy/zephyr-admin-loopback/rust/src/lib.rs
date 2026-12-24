@@ -844,7 +844,7 @@ fn start_server(
                 CoopLocalSet::new(&runtime),
                 &SERVER.sessions,
                 &SERVER.pumps,
-                stack,
+                stack.clone(),
             )
         })
         .ok_or(c"wz: FAIL - the admin node's arena is too small")?;
