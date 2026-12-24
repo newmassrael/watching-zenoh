@@ -4124,7 +4124,8 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
         //
         // What a batch left lies in is let go of once its session is done with it, as this end
         // would (`Self::let_go_lent`).
-        let left = self.rx.asked.get() == Asked::Left;
+        let asked = self.rx.asked.get();
+        let left = asked == Asked::Left;
         if PLACED_READS && in_place {
             // The callback returned, so the stream may write over what was read: let go of now, not
             // at the next receive, so a stream whose link keeps up finds the place free.
@@ -4137,19 +4138,17 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
             }
             start = 0;
             held = 0;
-        } else if pooled && start == held {
+        } else if pooled && start == held && !left {
             start = 0;
             held = 0;
-            if !left {
-                buf.idle();
-            }
+            buf.idle();
         }
         self.rx.spent.set(start);
         self.rx.held.set(held);
         self.rx.behind.set(Behind::after(last, more));
         #[cfg(all(feature = "link-pipeline", not(feature = "session-slot")))]
         self.keep_pool(buf);
-        self.rx.asked.get() != Asked::Lend
+        asked != Asked::Lend
     }
 
     /// Take the receive pool the session told the link to keep (`Self::shape_rx_pool`) where the
@@ -5629,10 +5628,16 @@ impl<P: PlacedSockets, C: CellFlag> StreamFlow<P, C> {
     pub(crate) fn let_go_lent(&self) {
         #[cfg(feature = "placed-reads")]
         self.let_go_left();
+        // As the receive's end would have: a pooled buffer whose bytes are all spent holds nothing of
+        // the link's.
         #[cfg(feature = "session-unicast-accept")]
-        if self.rx.held.get() == 0 {
-            if let Ok(mut buf) = self.rx.buf.try_borrow_mut() {
-                buf.idle();
+        if self.rx.spent.get() == self.rx.held.get() {
+            if let Ok(mut reading) = self.rx.reading.try_borrow_mut() {
+                if reading.buf.is_pooled() {
+                    self.rx.spent.set(0);
+                    self.rx.held.set(0);
+                    reading.buf.idle();
+                }
             }
         }
     }
