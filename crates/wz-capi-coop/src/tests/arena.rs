@@ -235,7 +235,9 @@ pub(super) fn plan_into<
     let holds = crate::Session::<L, C>::open_holds();
     #[cfg(feature = "lookup-walk")]
     let holds = crate::engine::OpenHolds {
-        lookup: config.look_ask().map(|ask| ask.port.layout()),
+        lookup: config
+            .look_ask()
+            .map(|ask| crate::look_up::lookup_place(ask.port)),
         ..holds
     };
     crate::engine::lay_out_open(plan, &holds, config.shape(), &config.limits)
@@ -1217,9 +1219,9 @@ fn the_rows_of_a_sessions_group_take_these_bytes() {
     assert_eq!(
         rows,
         [
+            ("group rows", 1, 11_224),
             ("link group receive buffers", 1, 2_048),
             ("link group transmit slots", 1, 1_450),
-            ("group rows", 1, 11_224),
         ],
         "the rows that hold the group"
     );
@@ -1244,7 +1246,8 @@ fn the_holders_of_a_sessions_group_take_these_bytes() {
             ("join", 8),
             ("session place", 136),
             ("join row", 1_016),
-            ("join facts", 936),
+            ("join parameters", 872),
+            ("join facts", 64),
             ("row cells", 80),
             ("member table", 9_600),
             ("member buffers", 48),
