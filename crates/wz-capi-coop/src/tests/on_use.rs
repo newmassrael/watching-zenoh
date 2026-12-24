@@ -221,7 +221,8 @@ fn an_on_use_plan_lays_out_no_place_for_the_rooms_or_the_runtime() {
             lookup: None,
         },
         PlanShape::dial_only(1, 1024, &wz_session_core::policy::SessionPolicy::defaults()),
-        &SessionLimits::BUILD,
+        crate::arena::LaidLimits::of(&SessionLimits::BUILD),
+        &crate::arena::CountedRows::BUILD,
     )
     .expect("the holds lay out");
     assert!(

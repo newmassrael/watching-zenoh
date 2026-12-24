@@ -115,7 +115,7 @@ pub(super) unsafe fn stops<E: SubscriberHost>(
 /// # Safety
 /// In the column's turn.
 unsafe fn close<E: SubscriberHost>(shared: &Shared<E>, peer: GateKey, now: u64) -> bool {
-    let until = now.saturating_add(u64::from(shared.timeout_ms));
+    let until = wz_session_core::dues::deadline_after(now, u64::from(shared.timeout_ms));
     // SAFETY: the caller's.
     let Some(Ok(ticket)) = (unsafe { with_gates(shared, |gates| gates.close(peer, until)) }) else {
         return false;
