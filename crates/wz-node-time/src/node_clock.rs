@@ -324,6 +324,24 @@ pub enum DataStamp {
     NoClock,
 }
 
+/// One reading of a clock ([`NodeHlcRef::read_stamp`]): the time it was read at and the stamp made
+/// of it, so what is judged against the reading after the stamp does not read the clock again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockReading {
+    /// The time the source said, as an NTP64 word.
+    pub now: u64,
+    /// The stamp made of it, as an NTP64 word: the reading itself for a clock that keeps no
+    /// order, the node clock's next stamp for one that does.
+    pub stamp: u64,
+}
+
+impl ClockReading {
+    /// A reading of a clock that keeps no order of its own, which is its own stamp.
+    pub const fn plain(now: u64) -> Self {
+        Self { now, stamp: now }
+    }
+}
+
 /// The clock plus the identity its stamps carry. Held behind one `Arc` so a
 /// clone cannot separate the two: a stamp pairing one node's time word with
 /// another's zid would be the same uniqueness break this module exists to remove.
@@ -1378,6 +1396,41 @@ impl<'c> NodeHlcRef<'c> {
         }
     }
 
+    /// [`Self::clock_stamp`] with the reading it was made of and without the identity, for a caller
+    /// that puts its own identity on the stamp and has more to judge at the same instant
+    /// ([`Self::absorb_word_at`]). The source is read once.
+    pub fn read_stamp(self) -> Option<ClockReading> {
+        #[cfg(feature = "time-hlc")]
+        {
+            let clock = self.clock?;
+            let now = clock.hlc.read().ok()?;
+            Some(ClockReading {
+                now: now.as_word(),
+                stamp: clock.hlc.core().new_timestamp(now).as_word(),
+            })
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            None
+        }
+    }
+
+    /// Whether every stamp this clock gives from now on is above `word`: its last stamp is at
+    /// `word` or past it. `false` for a node that holds no clock. The source is not read.
+    pub fn is_past(self, word: u64) -> bool {
+        #[cfg(feature = "time-hlc")]
+        {
+            self.clock
+                .and_then(|clock| clock.hlc.core().last())
+                .is_some_and(|last| last.as_word() >= word)
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            let _ = word;
+            false
+        }
+    }
+
     /// The next stamp of this node's clock, as its time word, for a caller that holds the clock
     /// itself as upstream's crates hold `uhlc`'s (`HLC::new_timestamp`), or `None` for a node that
     /// holds no clock.
@@ -1415,21 +1468,37 @@ impl<'c> NodeHlcRef<'c> {
     pub fn absorb_word(self, remote: u64) -> Option<bool> {
         #[cfg(feature = "time-hlc")]
         {
-            let clock = self.clock?;
-            let remote = wz_session_core::ntp64::Ntp64::from_word(remote);
-            let verdict = match clock.hlc.update_with_timestamp(remote) {
-                Ok(verdict) => verdict,
-                Err(_) => clock.hlc.core().update_with_timestamp(
-                    wz_session_core::ntp64::Ntp64::from_word(0),
-                    remote,
-                    clock.hlc.max_delta(),
-                ),
-            };
-            Some(verdict.is_ok())
+            let now = self
+                .clock?
+                .hlc
+                .read()
+                .unwrap_or(wz_session_core::ntp64::Ntp64::from_word(0));
+            self.absorb_word_at(remote, now.as_word())
         }
         #[cfg(not(feature = "time-hlc"))]
         {
             let _ = remote;
+            None
+        }
+    }
+
+    /// [`Self::absorb_word`] at the instant `now`, which the caller has read already: the bound is
+    /// judged against that reading and the source is not read.
+    pub fn absorb_word_at(self, remote: u64, now: u64) -> Option<bool> {
+        #[cfg(feature = "time-hlc")]
+        {
+            use wz_session_core::ntp64::Ntp64;
+            let hlc = &self.clock?.hlc;
+            let verdict = hlc.core().update_with_timestamp(
+                Ntp64::from_word(now),
+                Ntp64::from_word(remote),
+                hlc.max_delta(),
+            );
+            Some(verdict.is_ok())
+        }
+        #[cfg(not(feature = "time-hlc"))]
+        {
+            let _ = (remote, now);
             None
         }
     }

@@ -1430,18 +1430,48 @@ fn session_stamp(
     // program chose.
     #[cfg(feature = "clock-source")]
     let reading = if wz_node_time::instruments::clocks().is_empty() {
-        Some(wall_clock_ntp64())
+        Some(wz_node_time::node_clock::ClockReading::plain(
+            wall_clock_ntp64(),
+        ))
     } else {
         clock_reading(clock)
     };
-    #[cfg(not(feature = "clock-source"))]
-    let reading = Some(wall_clock_ntp64());
-    // The node clock learns every time the session gives, where the session has one.
+    #[cfg(all(feature = "advanced", not(feature = "clock-source")))]
+    let reading = Some(wz_node_time::node_clock::ClockReading::plain(
+        wall_clock_ntp64(),
+    ));
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
-    let give = |reading| time.give_learned(reading, clock);
+    {
+        learned_timestamp(reading, time, clock, zid, ts)
+    }
     #[cfg(not(any(feature = "advanced", feature = "clock-source")))]
-    let give = |reading| time.give(reading);
-    session_timestamp(reading, give, zid, ts)
+    {
+        session_timestamp(
+            Some(wall_clock_ntp64()),
+            |reading| time.give(reading),
+            zid,
+            ts,
+        )
+    }
+}
+
+/// [`session_timestamp`] for a session with a node clock, which learns the time given at the
+/// instant `reading` says: whatever the session gives was made of that one reading.
+#[cfg(any(feature = "advanced", feature = "clock-source"))]
+fn learned_timestamp(
+    reading: Option<wz_node_time::node_clock::ClockReading>,
+    time: &crate::last_timestamp::SessionTime,
+    clock: wz_node_time::node_clock::NodeHlcRef<'_>,
+    zid: [u8; crate::zid::Z_ID_SIZE],
+    ts: &mut z_timestamp_t,
+) -> ZResult {
+    let now = reading.map_or(0, |reading| reading.now);
+    session_timestamp(
+        reading.map(|reading| reading.stamp),
+        |stamp| time.give_learned(wz_node_time::node_clock::ClockReading { now, stamp }, clock),
+        zid,
+        ts,
+    )
 }
 
 /// Write into `ts` what [`z_timestamp_new`] gives a session whose times are given by `give` (the
@@ -1561,12 +1591,15 @@ mod session_timestamp_tests {
 /// the advanced plane's in a build with `advanced-node-clock`.
 #[cfg(all(test, feature = "advanced", feature = "advanced-node-clock"))]
 mod one_session_time_tests {
-    use wz_node_time::node_clock::{NodeHlc, NodeHlcRef, TimestampingEnabled};
+    use alloc::sync::Arc;
+    use core::sync::atomic::{AtomicU32, Ordering};
+
+    use wz_node_time::node_clock::{ClockReading, NodeHlc, NodeHlcRef, TimestampingEnabled};
     use wz_session_core::epoch::{EpochSource, EpochUnavailable, SinceEpoch};
     use wz_session_core::ntp64::Ntp64;
     use wz_session_core::WhatAmI;
 
-    use super::{session_timestamp, z_timestamp_t};
+    use super::{learned_timestamp, z_timestamp_t};
     use crate::last_timestamp::SessionTime;
 
     const ZID: [u8; crate::zid::Z_ID_SIZE] = [0x4b; crate::zid::Z_ID_SIZE];
@@ -1587,33 +1620,47 @@ mod one_session_time_tests {
         }
     }
 
+    /// [`StandingClock`], counting how often it is read.
+    struct CountedClock(Arc<AtomicU32>);
+
+    impl EpochSource for CountedClock {
+        fn try_since_epoch(&self) -> Result<SinceEpoch, EpochUnavailable> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            StandingClock.try_since_epoch()
+        }
+    }
+
     fn node_clock() -> NodeHlc {
+        node_clock_over(StandingClock)
+    }
+
+    fn node_clock_over(source: impl EpochSource + Send + Sync + 'static) -> NodeHlc {
         NodeHlc::for_node_over_source_by(
             &ZID,
             WhatAmI::Peer,
             TimestampingEnabled::all(true),
-            StandingClock,
+            source,
             &wz_session_core::policy::SessionPolicy::defaults(),
             &wz_session_core::limits::RuntimeLimits::BUILD,
         )
         .with_trusted_only_stamping(false)
     }
 
-    /// What `z_timestamp_new` gives for a clock that reads `reading`, on a session whose node
+    /// What `z_timestamp_new` gives for a wall clock that reads `wall`, on a session whose node
     /// clock is `hlc`.
-    fn program(reading: Option<u64>, time: &SessionTime, hlc: NodeHlcRef<'_>) -> u64 {
+    fn program(wall: u64, time: &SessionTime, hlc: NodeHlcRef<'_>) -> u64 {
+        given(Some(ClockReading::plain(wall)), time, hlc)
+    }
+
+    /// What `z_timestamp_new` gives for `reading`, on a session whose node clock is `hlc`.
+    fn given(reading: Option<ClockReading>, time: &SessionTime, hlc: NodeHlcRef<'_>) -> u64 {
         let mut given = z_timestamp_t {
             valid: false,
             id: crate::zid::z_id_t::empty(),
             time: 0,
         };
         assert_eq!(
-            session_timestamp(
-                reading,
-                |reading| time.give_learned(reading, hlc),
-                ZID,
-                &mut given
-            ),
+            learned_timestamp(reading, time, hlc, ZID, &mut given),
             crate::result::Z_OK,
             "the program is given a time"
         );
@@ -1637,7 +1684,7 @@ mod one_session_time_tests {
         let node = node_clock();
         let hlc = node.view();
         let time = SessionTime::new();
-        assert_eq!(program(Some(u64::MAX), &time, hlc), u64::MAX);
+        assert_eq!(program(u64::MAX, &time, hlc), u64::MAX);
         let proposed = hlc.stamp().expect("a clock under `always` stamps").time;
         assert_eq!(
             time.order_data_stamp(proposed, hlc),
@@ -1647,8 +1694,8 @@ mod one_session_time_tests {
 
     /// A program stamp from the wall clock, a sample, a program stamp from the node clock (a
     /// registered clock is read through it), the wall clock again far behind once the clock is
-    /// removed, and a sample: each strictly after the one before, and each sample is the node
-    /// clock's own proposal, because the clock learned every program stamp before it.
+    /// removed, and a sample: each strictly after the one before, and a sample is the node clock's
+    /// own proposal where the clock learned the program's stamp before it.
     #[test]
     fn a_programs_and_a_publishers_stamps_are_one_order_across_a_change_of_clock() {
         let node = node_clock();
@@ -1657,7 +1704,7 @@ mod one_session_time_tests {
         let clock = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
         let within_bound = hlc.max_delta_word().expect("the node holds a clock") / 2;
 
-        let p1 = program(Some(clock + within_bound), &time, hlc);
+        let p1 = program(clock + within_bound, &time, hlc);
         assert_eq!(p1, clock + within_bound, "the wall clock, as it reads");
         let (proposed, d1) = sample(hlc, &time);
         assert!(
@@ -1666,24 +1713,21 @@ mod one_session_time_tests {
         );
         assert_eq!(d1, proposed, "and the sample carries the clock's own time");
 
-        let p2 = program(hlc.clock_stamp().map(|stamp| stamp.time), &time, hlc);
+        let p2 = given(hlc.read_stamp(), &time, hlc);
         assert!(
             p2 > d1,
             "the node clock read for the program: {p2} after {d1}"
         );
 
-        let p3 = program(Some(clock - 3_600 * (1u64 << 32)), &time, hlc);
+        let p3 = program(clock - 3_600 * (1u64 << 32), &time, hlc);
         assert_eq!(p3, p2 + 1, "the wall clock is behind: the stamp goes on");
-        let (proposed, d2) = sample(hlc, &time);
-        assert!(
-            proposed > p3,
-            "the node clock learned that stamp too: {proposed} after {p3}"
-        );
-        assert_eq!(d2, proposed);
+        let (_, d2) = sample(hlc, &time);
+        assert!(d2 > p3, "and so does the sample: {d2} after {p3}");
     }
 
-    /// A time the node clock cannot learn (further ahead of its reading than it accepts) still
-    /// orders the next sample: the last time given steps in where the clock could not.
+    /// A time the node clock cannot learn (a history clock's, further ahead of the node clock's
+    /// reading than it accepts) still orders the next sample: the last time given steps in where
+    /// the clock could not.
     #[test]
     fn a_sample_after_a_stamp_the_clock_could_not_learn_still_comes_after_it() {
         let node = node_clock();
@@ -1692,10 +1736,43 @@ mod one_session_time_tests {
         let clock = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
         let beyond_bound = hlc.max_delta_word().expect("the node holds a clock") * 4;
 
-        let p1 = program(Some(clock + beyond_bound), &time, hlc);
+        let p1 = time
+            .order_data_stamp(clock + beyond_bound, hlc)
+            .expect("the session has time left");
+        assert_eq!(p1, clock + beyond_bound);
         let (proposed, d1) = sample(hlc, &time);
         assert!(proposed < p1, "the clock did not learn it: {proposed} {p1}");
         assert_eq!(d1, p1 + 1);
+    }
+
+    /// A stamp reads the session's clock once, and the clock has learned it: a program's stamp
+    /// through the node clock, one given past that clock's own because the session's last time was
+    /// ahead of it, one from the wall clock, which reads the node clock not at all, and a sample.
+    /// Turned red by a learn that reads the clock again.
+    #[test]
+    fn a_stamp_reads_the_clock_once() {
+        let reads = Arc::new(AtomicU32::new(0));
+        let node = node_clock_over(CountedClock(Arc::clone(&reads)));
+        let hlc = node.view();
+        let time = SessionTime::new();
+        let taken = || reads.swap(0, Ordering::Relaxed);
+        let clock = Ntp64::from_unix(CLOCK_SECS, 0).as_word();
+
+        let first = given(hlc.read_stamp(), &time, hlc);
+        assert_eq!((first, taken()), (clock, 1), "the clock's own stamp");
+
+        assert_eq!(time.give(clock + 100), Some(clock + 100));
+        let stepped = given(hlc.read_stamp(), &time, hlc);
+        assert_eq!((stepped, taken()), (clock + 101, 1));
+        assert!(hlc.is_past(stepped), "learned with no second reading");
+
+        let wall = program(clock + 200, &time, hlc);
+        assert_eq!((wall, taken()), (clock + 200, 0));
+        assert!(hlc.is_past(wall), "the wall clock's reading is learned");
+
+        let (proposed, given) = sample(hlc, &time);
+        assert_eq!(given, proposed);
+        assert_eq!(taken(), 1, "a sample reads the clock it is proposed from");
     }
 
     /// A program and a publisher stamping one session from threads of their own are each given
@@ -1705,7 +1782,6 @@ mod one_session_time_tests {
     #[cfg(feature = "model")]
     #[test]
     fn programs_and_publishers_on_threads_are_given_distinct_increasing_times() {
-        use alloc::sync::Arc;
         use alloc::vec::Vec;
         use wz_platform::sync::Lock;
         const EACH: usize = 2;
@@ -1727,7 +1803,7 @@ mod one_session_time_tests {
                 (thread, given)
             };
             let threads = [
-                start(|hlc, time, wall| program(Some(wall), time, hlc)),
+                start(|hlc, time, wall| program(wall, time, hlc)),
                 start(|hlc, time, _| sample(hlc, time).1),
             ];
             let mut all = Vec::new();
@@ -1755,8 +1831,10 @@ mod one_session_time_tests {
 /// registered: the session's node clock's next time, with no stamping policy applied, or `None`
 /// when the clock cannot say what time it is.
 #[cfg(feature = "clock-source")]
-fn clock_reading(hlc: wz_node_time::node_clock::NodeHlcRef<'_>) -> Option<u64> {
-    hlc.clock_stamp().map(|stamp| stamp.time)
+fn clock_reading(
+    hlc: wz_node_time::node_clock::NodeHlcRef<'_>,
+) -> Option<wz_node_time::node_clock::ClockReading> {
+    hlc.read_stamp()
 }
 
 #[cfg(all(test, feature = "clock-source"))]
@@ -1786,10 +1864,12 @@ mod clock_reading_tests {
             hlc.stamp().is_none(),
             "no reference reported: no data is stamped"
         );
-        let first = clock_reading(hlc.view()).expect("the program is given the time");
+        let first = clock_reading(hlc.view())
+            .expect("the program is given the time")
+            .stamp;
         assert!(hlc.report_sync_acquired());
         let stamped = hlc.stamp().expect("a trusted clock stamps data").time;
-        let second = clock_reading(hlc.view()).expect("and given it again");
+        let second = clock_reading(hlc.view()).expect("and given it again").stamp;
         assert!(
             first < stamped && stamped < second,
             "one clock: {first} {stamped} {second}"

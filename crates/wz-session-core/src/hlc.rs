@@ -166,10 +166,17 @@ impl<S: EpochSource> Hlc<S> {
         }
     }
 
+    /// One reading of the source, or [`EpochUnavailable`] when it cannot say what time it is. A
+    /// caller that takes a stamp and judges a word against the same instant hands this one reading
+    /// to [`Self::core`] for both.
+    pub fn read(&self) -> Result<Ntp64, EpochUnavailable> {
+        self.source.try_now_ntp64()
+    }
+
     /// The next stamp, or [`EpochUnavailable`] when the source cannot say what time it is: no
     /// stamp is made from a clock that does not know the date.
     pub fn new_timestamp(&self) -> Result<Ntp64, EpochUnavailable> {
-        Ok(self.core.new_timestamp(self.source.try_now_ntp64()?))
+        Ok(self.core.new_timestamp(self.read()?))
     }
 
     /// Absorb a remote timestamp. `Ok(Err(..))` is a refusal for being too far ahead;
@@ -178,7 +185,7 @@ impl<S: EpochSource> Hlc<S> {
         &self,
         remote: Ntp64,
     ) -> Result<Result<(), ForwardStepRefused>, EpochUnavailable> {
-        let now = self.source.try_now_ntp64()?;
+        let now = self.read()?;
         Ok(self.core.update_with_timestamp(now, remote, self.max_delta))
     }
 

@@ -23,8 +23,10 @@
 //!
 //! pico has no node clock beside it; wz's session has one (the HLC its advanced publisher
 //! proposes stamps from, and a registered clock is read through), so the session's node clock
-//! learns every time given (`NodeHlcRef::absorb_word`), and its own next reading is past it: the
+//! learns every time given that it is not past already, and its own next reading is past it: the
 //! two are one order, and the last time given has to step in only where the clock could not learn.
+//! What a give learns is judged at the reading the time was made of, so a stamp reads its clock
+//! once.
 //! The clock is not held here: each give that it learns is lent it by its caller, which reaches the
 //! session's engine (`crate::session_ext::NodeClockHold`).
 //!
@@ -37,7 +39,7 @@
 //! any other build keeps it in the session's own state. Neither takes memory of the heap.
 
 #[cfg(any(feature = "advanced", feature = "clock-source"))]
-use wz_node_time::node_clock::NodeHlcRef;
+use wz_node_time::node_clock::{ClockReading, NodeHlcRef};
 use wz_platform::sync::Lock;
 
 /// Every time one session gives; see the module doc.
@@ -64,13 +66,17 @@ impl SessionTime {
         self.last.give(reading)
     }
 
-    /// [`Self::give`], which `clock`, the session's node clock, then learns.
+    /// [`Self::give`] of the stamp `reading` made, which `clock`, the session's node clock, then
+    /// learns at the reading's own instant: no clock is read here.
     #[cfg(any(feature = "advanced", feature = "clock-source"))]
-    pub(crate) fn give_learned(&self, reading: u64, clock: NodeHlcRef<'_>) -> Option<u64> {
-        let given = self.give(reading)?;
-        // A time further ahead of the clock's own reading than the clock accepts leaves the clock
-        // as it was; the last time given still orders the next stamp, whichever clock reads it.
-        let _ = clock.absorb_word(given);
+    pub(crate) fn give_learned(&self, reading: ClockReading, clock: NodeHlcRef<'_>) -> Option<u64> {
+        let given = self.give(reading.stamp)?;
+        // The clock's own stamp, given as it was made, is behind the clock's next one already.
+        if !clock.is_past(given) {
+            // A time further ahead of the reading than the clock accepts leaves the clock as it
+            // was; the last time given still orders the next stamp, whichever clock reads it.
+            let _ = clock.absorb_word_at(given, reading.now);
+        }
         Some(given)
     }
 
@@ -116,8 +122,15 @@ impl SessionTime {
         proposed: u64,
         clock: NodeHlcRef<'_>,
     ) -> Result<u64, wz_session_core::publish_options::PublishError> {
-        self.give_learned(proposed, clock)
-            .ok_or(wz_session_core::publish_options::PublishError::TimestampExhausted)
+        let given = self
+            .give(proposed)
+            .ok_or(wz_session_core::publish_options::PublishError::TimestampExhausted)?;
+        // Read here, and only for a time the clock did not propose itself: the proposal may be a
+        // history clock's, whose reading is not one to judge the node clock's bound by.
+        if !clock.is_past(given) {
+            let _ = clock.absorb_word(given);
+        }
+        Ok(given)
     }
 }
 
