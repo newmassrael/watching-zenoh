@@ -1,0 +1,14 @@
+title = "a checked view's text judged in one reading"
+design = "docs/size/steps/declare-walks.md"
+section = "2"
+status = "branch"
+branch = "declare-count-1225"
+change = "I02a7d0133d27a005e0d09c0a799d75f292e697d2"
+families = ["keyexpr"]
+cases = ["*"]
+owner = "relocation"
+# A diet step.
+deletes = [
+    "the reading of a checked view's text as UTF-8 before its form",
+    "the split of a key's text into chunks apart from the reading of their bytes",
+]

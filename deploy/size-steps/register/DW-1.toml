@@ -1,0 +1,14 @@
+title = "a kind's rows counted only where the table's slots reach its bound"
+design = "docs/size/steps/declare-walks.md"
+section = "1"
+status = "branch"
+branch = "declare-count-1225"
+change = "I448df4080c25042104c2c424c11e1406f0dcb4f2"
+families = ["declare"]
+cases = ["*"]
+owner = "relocation"
+# A diet step. In the two declarations of a second session's open the walks were 425 instructions
+# and 10 lines of code on the packaged library.
+deletes = [
+    "the walk of the table's rows and of its kept slots under a kind's bound",
+]
