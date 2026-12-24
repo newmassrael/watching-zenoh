@@ -1,0 +1,22 @@
+impact = ["watching-zenoh/build-and-verify"]
+decision = '''
+A kept put is now made in the frame of the call that sends it, of its head, its payload and its body, and the send is a line of that call. It was lent to a closure before, which the compiler kept as a body of its own beside each of the two that call it. This is step LC-K3 of the put's link choice, a structural replacement, and not its last. Its first condition is a cell the step before turned to lost: sixteen deletes with a report, sent with threads, are to come back under 57,547 instructions from 57,721.
+'''
+changes = '''
+- crates/wz-session-core/src/session_actions.rs: KeptPut::of makes a kept put of a HeadPut and of what HeadPut::saying says of it; KeptPut::lend is gone
+- crates/wz-capi-coop/src/engine/push/put.rs: both forms of put_prepared make the put and send it in their own body, with no closure
+- Tests: the four tests of a kept put make it the same way
+- docs/design/put-link-choice.md 12.7 and deploy/size-steps rows LC-K, LC-K2 and LC-K3, with the lost cell and where it went
+'''
+verification = '''
+- wz-capi-coop put_targets and plain_put: ran 65 with --all-features, 28 in the build of one thread with one send lock, none failed; wz-session-core a_kept_: ran 39 with --all-features, none failed
+- cargo clippy --all-targets -D warnings exit 0: wz-capi-coop and wz-session-core, each in its default build and with --all-features
+- Images of 1b65f3dd619 over main 5ef54e15bd9, with every step of the branch under it: nostd +2,304, pdef +4,560, api +4,416, ship +4,768, RAM +0. Against the step before over the same main: 0, 0, 0 and 16 less
+- Static gates: 18 exit 0
+- Not run: the legs of other crates the range names
+'''
+carry = '''
+- Not measured yet: whether the lost cell is won back, 11 instructions a put, and whether a bare put gathered in one thread loses its last 42
+- What put_own and publish_kept grew by beside the closure is not told apart by line
+- A publisher that holds its own source or encoding still goes by a take here; lc9-p1c sends it from the kept head
+'''
