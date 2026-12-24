@@ -16,8 +16,8 @@ use wz_capi_port::{QueryRow, QueryableSink, SessionDrive, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::limit_binding::Quota;
 use wz_session_core::locality::Locality;
+use wz_session_core::policy::{SessionPolicy, UnwritableReply};
 use wz_session_core::query_sink::{QueryRef, ReplyError};
-#[cfg(wz_owes_answers)]
 use wz_session_core::reply_stage::ReplyParts;
 
 #[cfg(wz_owes_answers)]
@@ -2455,9 +2455,18 @@ fn a_reply_past_the_replies_held_for_a_link_with_no_room_is_refused_and_counted(
     });
 }
 
+/// The policies of a session of `config`, with `unwritable-reply` at `value`.
+fn answering_unwritable(config: &CoopConfig, value: UnwritableReply) -> SessionPolicy {
+    let mut policy = crate::engine::resolve_policy(config);
+    policy
+        .select_unwritable_reply(value)
+        .expect("policy-selection keeps every value in the test build's domain");
+    policy
+}
+
 /// While the session's link to the router takes no bytes, a callback's replies whose own bytes the
 /// codec refuses (an encoding schema past the protocol's `u8` length), made between replies it
-/// writes, are held as the Err in their place: once the link takes bytes again the router hears
+/// writes, are held as the Err in their place under `unwritable-reply` = `answer-err`: once the link takes bytes again the router hears
 /// every reply answered `Ok` in the order made, each unwritable one as its Err, and the query's
 /// Final after them. The CONTROL is the reply past those held, refused for room, which shows the
 /// replies before it were held. Turned red by a held reply whose Err is not written in its place
@@ -2475,13 +2484,14 @@ fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_er
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
-        let engine = sim.open_ip(
+        let engine = sim.open_ip_under(
             sim.config()
                 .with(|config| CoopConfig {
                     zid: config_zid(0xf7),
                     ..config
                 })
                 .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+            answering_unwritable(&sim.config(), UnwritableReply::AnswerErr),
         );
         let made: Arc<Mutex<Vec<Made>>> = Arc::default();
         let into = made.clone();
@@ -2550,6 +2560,108 @@ fn an_unwritable_reply_held_for_a_link_with_no_room_reaches_the_router_as_its_er
             router.seen(|s| s.answers.clone()),
             answers,
             "the Final after them"
+        );
+    });
+}
+
+/// Under `unwritable-reply` = `refuse` a reply whose own bytes the codec cannot write, made while
+/// replies before it are held for a link that takes no bytes, is refused to its callback and not
+/// held: once the link takes bytes again the router hears the replies made before it and the Final,
+/// and nothing in its place. The CONTROL is as many written replies, the last where the unwritable
+/// one is, which all go, so the refusal is not the room's. Turned red by a held reply whose Err is written in its
+/// place whatever the policy (`SessionLinkActions::write_reply_parts`).
+#[cfg(wz_owes_answers)]
+#[test]
+fn an_unwritable_reply_made_behind_held_replies_is_refused_under_refuse() {
+    /// More replies than a link's batch and the replies held take together.
+    const REPLIES_AT_MOST: usize = 2000;
+    each_seed(|seed| {
+        // What a callback that makes up to `written` replies, and then one it cannot write where
+        // `then_unwritable`, was answered, and what the router heard once the link had room.
+        let run = |written: usize, then_unwritable: bool| {
+            let sim = Sim::new(seed);
+            let router = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::None);
+            let engine = sim.open_ip_under(
+                sim.config()
+                    .with(|config| CoopConfig {
+                        zid: config_zid(0xf6),
+                        ..config
+                    })
+                    .dial(vec![format!("tcp/{STAND_IN_AT}")]),
+                answering_unwritable(&sim.config(), UnwritableReply::Refuse),
+            );
+            let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+            let into = made.clone();
+            let schema = "s".repeat(300);
+            declare(&engine, "demo/unwritable/**", move |engine, query, row| {
+                let key = query.keyexpr;
+                let mut made = into.lock().unwrap();
+                let mut reply = |answer: AnswerParts<'_>| {
+                    let answer = engine.reply_query(
+                        row,
+                        key,
+                        &answer.into(),
+                        wz_session_core::query_sink::ReplyFrom::default(),
+                    );
+                    made.push(answer);
+                    answer.is_ok()
+                };
+                if (0..written).all(|_| reply(AnswerParts::keyed(key, &[0x5a; 512])))
+                    && then_unwritable
+                {
+                    let encoding = (5 << 1) | 1;
+                    reply(AnswerParts::keyed_encoded_parts(
+                        key,
+                        b"answer",
+                        encoding,
+                        Some(&schema),
+                    ));
+                }
+            });
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            sim.rest(&engine);
+            sim.withhold_room(STAND_IN_AT);
+            router.send(Command::Query(5, "demo/unwritable/a"));
+            sim.steps_until(&engine, 0, "the callback to run", || {
+                !made.lock().unwrap().is_empty()
+            });
+            sim.give_room(STAND_IN_AT);
+            sim.rest(&engine);
+            let made = made.lock().unwrap().clone();
+            (
+                made,
+                router.seen(|s| (s.answers.clone(), s.responses.clone())),
+            )
+        };
+        let (made, _) = run(REPLIES_AT_MOST, false);
+        assert_eq!(
+            made.last(),
+            Some(&Err(ReplyError::NoRoom)),
+            "CONTROL: the link took no more, so the reply before it was held"
+        );
+        let whole = made.len() - 1;
+        let (made, heard) = run(whole, false);
+        assert_eq!(made, vec![Ok(()); whole], "CONTROL: each written reply");
+        assert_eq!(heard.1.len(), whole, "CONTROL: and heard");
+        let (made, heard) = run(whole - 1, true);
+        assert_eq!(made.len(), whole);
+        assert!(
+            made[..whole - 1].iter().all(Result::is_ok),
+            "CONTROL: each reply before it"
+        );
+        assert_eq!(
+            made[whole - 1],
+            Err(ReplyError::Unwritable),
+            "seed {seed:#x}: the unwritable reply is refused to its callback"
+        );
+        let mut answers = vec!["reply"; whole - 1];
+        answers.push("final");
+        assert_eq!(
+            heard,
+            (answers, vec![None; whole - 1]),
+            "nothing reaches the router in its place"
         );
     });
 }
@@ -3805,12 +3917,100 @@ fn a_reply_stamped_by_an_id_that_names_no_clock_is_refused_and_writes_nothing() 
             "CONTROL: seed {seed:#x}: a reply stamped by a named clock"
         );
         assert_eq!(made.len(), 2, "both replies were made");
-        assert_eq!(made[1], Err(ReplyError::UnnamedClock), "seed {seed:#x}");
+        assert_eq!(made[1], Err(ReplyError::Unwritable), "seed {seed:#x}");
         assert_eq!(
             router.seen(|s| s.answers.clone()),
             vec!["reply", "final"],
             "a refused reply writes nothing"
         );
+    });
+}
+
+/// A reply whose own bytes the codec cannot write (an encoding schema past the protocol's `u8`
+/// length) is answered as the session's `unwritable-reply` says: under `refuse` it is refused to
+/// its callback and nothing of it reaches the router, as zenoh-pico's send fails it
+/// (`vendor/zenoh-pico/src/net/primitives.c` @
+/// `if (_z_send_n_msg(zn, &z_msg, Z_RELIABILITY_RELIABLE, Z_CONGESTION_CONTROL_BLOCK, NULL) != _Z_RES_OK) {`);
+/// under `answer-err` it is answered `Ok` and the router hears the Err in its place. A session
+/// opened with no policy stated is zenoh-pico's. The CONTROL is a reply the codec writes, made
+/// before it. Turned red by a session that writes the Err in a reply's place whatever its policy
+/// (`SessionLinkActions::send_reply_or_err`), or tells a callback a reply it refused was sent
+/// (`Session::send_reply`).
+#[test]
+fn an_unwritable_reply_is_answered_as_the_sessions_policy_says() {
+    each_seed(|seed| {
+        for stated in [
+            None,
+            Some(UnwritableReply::Refuse),
+            Some(UnwritableReply::AnswerErr),
+        ] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let config = sim.config();
+            let engine = match stated {
+                Some(value) => {
+                    let policy = answering_unwritable(&config, value);
+                    sim.open_under(config, policy)
+                }
+                None => sim.open(config),
+            };
+            let made: Arc<Mutex<Vec<Result<(), ReplyError>>>> = Arc::default();
+            let into = made.clone();
+            let schema = "s".repeat(300);
+            declare(&engine, "demo/unwritable/**", move |engine, query, row| {
+                let key = query.keyexpr;
+                let mut made = into.lock().unwrap();
+                for parts in [
+                    AnswerParts::keyed(key, b"written"),
+                    AnswerParts::keyed_encoded_parts(key, b"answer", (5 << 1) | 1, Some(&schema)),
+                ] {
+                    made.push(engine.reply_query(
+                        row,
+                        key,
+                        &parts.into(),
+                        wz_session_core::query_sink::ReplyFrom::default(),
+                    ));
+                }
+            });
+            sim.steps_until(&engine, 0, "the router to see the queryable", || {
+                router.seen(|s| s.declares) >= 1
+            });
+            router.send(Command::Query(44, "demo/unwritable/a"));
+            sim.steps_until(&engine, 0, "the final", || {
+                router.seen(|s| s.answers.contains(&"final"))
+            });
+            sim.rest(&engine);
+            let made = made.lock().unwrap().clone();
+            assert_eq!(made.len(), 2, "both replies were made");
+            assert_eq!(
+                made[0],
+                Ok(()),
+                "CONTROL: seed {seed:#x}: a reply the codec writes"
+            );
+            let heard = router.seen(|s| (s.answers.clone(), s.responses.clone()));
+            if stated == Some(UnwritableReply::AnswerErr) {
+                assert_eq!(made[1], Ok(()), "seed {seed:#x}: answered as sent");
+                assert_eq!(
+                    heard,
+                    (
+                        vec!["reply", "reply", "final"],
+                        vec![None, Some(ReplyParts::UNWRITABLE_PAYLOAD.to_vec())]
+                    ),
+                    "the router hears the Err in its place"
+                );
+            } else {
+                assert_eq!(
+                    made[1],
+                    Err(ReplyError::Unwritable),
+                    "seed {seed:#x}, {stated:?}: refused to its callback"
+                );
+                assert_eq!(
+                    heard,
+                    (vec!["reply", "final"], vec![None]),
+                    "{stated:?}: nothing of it reaches the router"
+                );
+            }
+        }
     });
 }
 

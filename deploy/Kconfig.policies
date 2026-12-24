@@ -2678,38 +2678,6 @@ config WZ_POLICY_TX_HELD_WAIT_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
-config WZ_POLICY_DIAL_IN_FLIGHT
-	bool "dial-in-flight"
-	default y if !WZ_POLICY_RUN_TIME_SELECTION
-	depends on WZ_CAP_DIAL_IN_FLIGHT
-	help
-	  Whether a stream link's dial holds the session while it connects. Off, as
-	  zenoh-pico's open, a dial connects and waits in the call that begins it, walking
-	  the host's addresses there, so a connect the other end does not answer holds the
-	  open or the redial for as long. On, the connect is begun without waiting and
-	  asked at each later step, and a connect refused once under way passes to the
-	  next address its host resolved to. A build without the dial-in-flight
-	  capability has only off.
-	  Upstream: zenoh-pico's open connects and waits in one call, walking the
-	  resolver's addresses there.
-
-config WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_OFF
-	bool "dial-in-flight allows off" if WZ_POLICY_DIAL_IN_FLIGHT
-	default y
-	help
-	  Whether `off` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
-config WZ_POLICY_DIAL_IN_FLIGHT_ALLOWS_ON
-	bool "dial-in-flight allows on" if !WZ_POLICY_DIAL_IN_FLIGHT
-	default y
-	depends on WZ_CAP_DIAL_IN_FLIGHT
-	help
-	  Whether `on` stays selectable after the build; the chosen default always does.
-	  A target with no operating system, or a build where nothing selects a policy after it,
-	  keeps only the default unless this is set here.
-
 config WZ_POLICY_DIAL_ADDRESS_READER
 	bool "dial-address-reader"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -4100,6 +4068,50 @@ config WZ_POLICY_REPLY_ERR_QOS_ALLOWS_QUERY
 	depends on WZ_CAP_ZENOH_SESSION_RULES
 	help
 	  Whether `query` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+choice WZ_POLICY_UNWRITABLE_REPLY
+	prompt "unwritable-reply"
+	default WZ_POLICY_UNWRITABLE_REPLY_REFUSE
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  What a session does with a reply whose own bytes its codec cannot write: a
+	  field past its protocol bound, or a timestamp whose id names no clock.
+	  `refuse`, as zenoh-pico does, sends nothing of it and refuses it to its
+	  replier, as a send that failed. `answer-err` sends the querier an Err of the
+	  same envelope in its place, so the query is answered rather than left waiting,
+	  and answers its replier with success. Either way the reply is counted as one
+	  the session could not write.
+	  A build without the zenoh-session-rules capability has only refuse.
+	  Upstream: Has no reply its codec cannot write: a timestamp's `uhlc::ID` is
+	  never zero and its fields hold what the wire carries, and the writer of a
+	  message it fragments unwraps its encoding
+	  (`io/zenoh-transport/src/common/pipeline.rs` @
+	  `codec.write(&mut writer, msg).unwrap();`).
+
+config WZ_POLICY_UNWRITABLE_REPLY_REFUSE
+	bool "refuse"
+
+config WZ_POLICY_UNWRITABLE_REPLY_ANSWER_ERR
+	bool "answer-err"
+
+endchoice
+
+config WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_REFUSE
+	bool "unwritable-reply allows refuse" if !WZ_POLICY_UNWRITABLE_REPLY_REFUSE
+	default y
+	help
+	  Whether `refuse` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_UNWRITABLE_REPLY_ALLOWS_ANSWER_ERR
+	bool "unwritable-reply allows answer-err" if !WZ_POLICY_UNWRITABLE_REPLY_ANSWER_ERR
+	default y
+	depends on WZ_CAP_ZENOH_SESSION_RULES
+	help
+	  Whether `answer-err` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 

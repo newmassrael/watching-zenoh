@@ -54,7 +54,6 @@ use std::hash::{Hash, Hasher};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::AssertUnwindSafe;
 use std::rc::{Rc, Weak};
-#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "link-times"))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -88,14 +87,7 @@ use wz_capi_port::SessionDrive;
     wz_initial_final
 ))]
 use wz_capi_port::StepRefused;
-#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "link-times"))]
 use wz_capi_port::SubscriberSink;
-#[cfg(any(
-    feature = "push",
-    feature = "dial-in-flight",
-    feature = "link-times",
-    feature = "queryable"
-))]
 use wz_capi_port::WireKey;
 #[cfg(all(wz_owners, feature = "driven-reader"))]
 use wz_capi_port::{DriveHandle, DrivenOwner, DrivenTurn};
@@ -130,16 +122,9 @@ use wz_session_core::link::{
     BoxedLinkDriver, LinkDropCause, LinkEnds, LinkRoom, LinkSendOutcome, LinkSubject, RoomAnswer,
     RoomWait, TxLent, TxSlot, DEFAULT_LINK_MTU, SESSION_TX_SLOTS,
 };
-#[cfg(any(
-    feature = "push",
-    feature = "dial-in-flight",
-    feature = "link-times",
-    feature = "queryable"
-))]
 use wz_session_core::locality::Locality;
 use wz_session_core::qos::Priority;
 use wz_session_core::reliability::Reliability;
-#[cfg(any(feature = "push", feature = "dial-in-flight", feature = "link-times"))]
 use wz_session_core::sink::SampleRef;
 use wz_session_core::transport_refusal::LinkOpenError;
 use wz_session_core::WhatAmI;
@@ -410,6 +395,8 @@ struct NetState {
     clock: SetClock,
     queues: BTreeMap<SocketAddr, VecDeque<Datagram>>,
     ends: BTreeMap<usize, SocketAddr>,
+    /// The ends each multicast group's datagrams reach (`SimUdpSocket::receive_group`).
+    members: BTreeMap<SocketAddr, BTreeSet<SocketAddr>>,
     streams: BTreeMap<usize, StreamEnd>,
     listeners: BTreeMap<usize, Listening>,
     /// How often the network has moved: a datagram sent or taken, a connection made, taken or
@@ -1102,6 +1089,9 @@ impl NetState {
     fn release(&mut self, id: usize, at: SocketAddr) {
         self.queues.remove(&at);
         self.ends.remove(&id);
+        for members in self.members.values_mut() {
+            members.remove(&at);
+        }
     }
 }
 
@@ -1176,9 +1166,17 @@ impl Net {
     }
 
     /// `bytes` from `from` to the end at `to`; a datagram for an end nobody bound is lost, as
-    /// UDP loses it.
+    /// UDP loses it. One for a group reaches each of its members but those on its sender's host.
     fn deliver(&self, from: SocketAddr, to: SocketAddr, bytes: &[u8]) {
-        uncounted(|| self.deliver_counted_by_none(from, to, bytes));
+        uncounted(|| {
+            let members = self.state().members.get(&to).cloned();
+            let Some(members) = members else {
+                return self.deliver_counted_by_none(from, to, bytes);
+            };
+            for member in members.iter().filter(|member| member.ip() != from.ip()) {
+                self.deliver_counted_by_none(from, *member, bytes);
+            }
+        });
     }
 
     /// [`Self::deliver`], whose allocations are the world's.
@@ -2277,9 +2275,11 @@ impl PendingDial<SimBody, crate::LinkCount> for PlannedDial {
         Some(answer)
     }
 
-    fn answer_wait(&self) -> Option<WaitOn> {
+    fn answer_wait(&self) -> Option<LinkWait> {
         match self {
-            Self::Told { id, .. } => u64::try_from(*id).ok().map(WaitOn::AppLink),
+            Self::Told { id, .. } => u64::try_from(*id)
+                .ok()
+                .map(|id| LinkWait::room(WaitOn::AppLink(id))),
             Self::Later { .. } | Self::Silent => None,
         }
     }
@@ -2428,6 +2428,23 @@ impl SimUdpSocket {
         // The network's book of the address is the world's, as a host's stack's is its own.
         let (id, local) = uncounted(|| net.state().claim(claim)).ok_or(AddressHeld)?;
         Ok(Self { net, local, id })
+    }
+
+    /// Receive the datagrams sent to `group` from here on, until the socket is let go of.
+    #[cfg(all(
+        feature = "group",
+        feature = "multicast-beside-unicast",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable",
+        feature = "threads",
+        feature = "push"
+    ))]
+    pub(super) fn receive_group(&self, group: SocketAddr) {
+        uncounted(|| {
+            let mut state = self.net.state();
+            state.members.entry(group).or_default().insert(self.local);
+        });
     }
 }
 
@@ -3267,9 +3284,34 @@ impl Sim {
     /// [`Self::open`] taken only as far as its first dial (`OpenUntil::DialBegun`): nothing is
     /// waited for and the world is not turned, so the handshake is left to the steps the test makes.
     pub(super) fn open_begun(&self, config: crate::tests::Stated) -> EngineHold<SimEngine> {
+        let policy = crate::engine::resolve_policy(&config);
+        self.begun_over(self.links(), config, policy)
+    }
+
+    /// [`Self::open_begun`] on links bound to the session's host, under
+    /// `tests::delivering_locally`: a session its program drives whose own get reaches its own
+    /// queryables.
+    #[cfg(feature = "local-queryable")]
+    pub(super) fn open_delivering_begun(
+        &self,
+        config: crate::tests::Stated,
+    ) -> EngineHold<IpEngine> {
+        let policy = super::delivering_locally(&config);
+        self.begun_over(self.ip_links(SESSION_HOST), config, policy)
+    }
+
+    /// The session [`Self::open_begun`] opens, over `links` and under `policy`.
+    fn begun_over<L>(
+        &self,
+        links: L,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+    ) -> EngineHold<Session<L, SetClock>>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         use crate::open_source::OpenSource;
-        let policy = crate::engine::resolve_policy(&config);
         let storage = crate::arena::OpenStorage {
             memory: &crate::arena::AllocatorMemory,
             plan: crate::arena::PlanFrom::config(),
@@ -3277,7 +3319,7 @@ impl Sim {
         let engine = config
             .open_with(|input| {
                 Session::assemble(
-                    self.links(),
+                    links,
                     self.clock(),
                     self.entropy(),
                     input,
@@ -3447,9 +3489,24 @@ impl Sim {
         policy: wz_session_core::policy::SessionPolicy,
         key_ids: crate::OpenKeyIds,
     ) -> Result<EngineHold<IpEngine>, crate::OpenError> {
+        self.open_over(self.ip_links(host), host, config, policy, key_ids)
+    }
+
+    /// [`Self::open_ip_keyed`] over `links`, made of the world's sockets on `host`.
+    pub(super) fn open_over<L>(
+        &self,
+        links: L,
+        host: IpAddr,
+        config: crate::tests::Stated,
+        policy: wz_session_core::policy::SessionPolicy,
+        key_ids: crate::OpenKeyIds,
+    ) -> Result<EngineHold<Session<L, SetClock>>, crate::OpenError>
+    where
+        L: CoopLinks + crate::LinksEntropy<Source = SeededEntropy> + 'static,
+    {
         opening(&config);
         Session::open_made_in(
-            self.ip_links(host),
+            links,
             self.clock(),
             self.entropy_on(host),
             config,
@@ -4516,15 +4573,15 @@ impl Sim {
         feature = "queryable",
         feature = "threads"
     ))]
-    pub(super) fn read_task_at_each_rest(
+    pub(super) fn read_task_at_each_rest<L: CoopLinks + 'static>(
         &self,
-        session: &EngineHold<IpEngine>,
+        session: &EngineHold<Session<L, SetClock>>,
         at_rest: impl FnMut(usize) -> bool + 'static,
     ) {
         /// The hook of rest `rest`, which sets the next one's.
-        fn at_rest_from(
+        fn at_rest_from<L: CoopLinks + 'static>(
             at_rest: Rc<RefCell<dyn FnMut(usize) -> bool>>,
-            session: EngineHold<IpEngine>,
+            session: EngineHold<Session<L, SetClock>>,
             ended: Rc<Cell<bool>>,
             rest: usize,
         ) {
@@ -5569,7 +5626,10 @@ impl StandIn {
     /// Turn the stand-in alone, no session and no other stand-in turned: what it was told to send
     /// is at its peer's end before any session reads again, whatever the schedule of the world's
     /// next turn draws.
-    #[cfg(all(feature = "connectivity", feature = "push", feature = "listen"))]
+    #[cfg(all(
+        feature = "push",
+        any(wz_one_lock, all(feature = "connectivity", feature = "listen"))
+    ))]
     pub(super) fn turn_alone(&self) {
         self.inner.turn();
         WORLD.with(World::moved);
@@ -6126,7 +6186,7 @@ fn a_told_dial_answers_once_told_and_names_its_answer_to_a_wait() {
     let names = |dial: &HeldDial<PlannedDial, SimBody, crate::LinkCount>| {
         dial.pending().and_then(PendingDial::answer_wait)
     };
-    let answer = LinkWait::room(names(&dial).expect("a told dial names its answer"));
+    let answer = names(&dial).expect("a told dial names its answer");
     sim.advance_ms(3_600_000);
     assert!(dial.poll().is_none(), "not answered before it is told");
     assert!(
@@ -6197,9 +6257,7 @@ fn a_datagram_end_names_no_wait_for_room_and_has_room_whatever_is_withheld() {
 /// that ran out, it dials again, and a dial answered 200 ms of the session's clock after it began
 /// brings the session back only then. The CONTROL is the 150 ms of steps after the dial began,
 /// in which the new stand-in hears nothing. Turned red by a planned dial made as it begins, and
-/// by steps of the world that leave out an engine of planned links. A build without
-/// `dial-in-flight` makes each dial the waiting way, which answers as the call returns.
-#[cfg(feature = "dial-in-flight")]
+/// by steps of the world that leave out an engine of planned links.
 #[test]
 fn a_session_dials_again_over_a_dial_answered_later() {
     use wz_capi_port::PeerLists;
@@ -6364,7 +6422,7 @@ fn a_session_that_dials_behind_its_open_opens_with_no_link() {
 /// exchange under way: the Init's where the InitSyn is not answered, the Open's, counted from the
 /// InitAck, where the OpenSyn is not; a read asked with no bound of its own wakes for it. The
 /// CONTROL is the same peer with no bound stated, given up at the whole open's timeout. Turned red
-/// by a bound that does not reach the link's timers (`TransportState::build_wire`).
+/// by a bound that does not reach the link's timers (`TransportState::place_wire`).
 #[cfg(feature = "link-times")]
 #[test]
 fn an_exchange_unanswered_ends_the_dialled_link_at_its_own_bound() {
@@ -6485,7 +6543,6 @@ fn a_lost_link_is_dialled_again_at_its_endpoints_own_waits() {
 /// look of the clock later; on a clock the program moves, which need not move meanwhile, never. So
 /// does a wait that keeps the last one's entries (`ReaderOwn::kept_ms`) while the dial is under way:
 /// the dial's answer is put anew at each.
-#[cfg(feature = "dial-in-flight")]
 #[test]
 fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
     each_seed(|seed| {
@@ -6527,7 +6584,6 @@ fn a_session_dials_again_over_a_dial_answered_while_it_reads() {
 /// step that leaves the dial to its paced look: one that makes no wait that finds the answer
 /// (`Session::dial_answered`), or, where a step bounded at nothing makes none, one that does not
 /// ask the dial (`Session::ask_dial_at_step`).
-#[cfg(feature = "dial-in-flight")]
 #[test]
 fn steps_bounded_at_nothing_read_a_dial_answered_between_them() {
     each_seed(|seed| {
@@ -6578,7 +6634,7 @@ fn steps_bounded_at_nothing_read_a_dial_answered_between_them() {
 /// red by a read that leaves the face of an answered dial unlooked at: a face new beside the
 /// session's is stepped with no look until its life's time comes, so each read after the answer
 /// finds the answer at once and looks at nothing, until the reads run out.
-#[cfg(all(feature = "dial-in-flight", feature = "listen"))]
+#[cfg(feature = "listen")]
 #[test]
 fn a_face_dialled_beside_after_the_open_comes_up_on_its_dials_answer() {
     let second_at = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 3)), 7447);
@@ -6609,7 +6665,6 @@ fn a_face_dialled_beside_after_the_open_comes_up_on_its_dials_answer() {
 }
 
 /// A subscriber on `demo/**` of `engine` that counts what it is handed.
-#[cfg(any(feature = "dial-in-flight", feature = "link-times", feature = "push"))]
 fn counting_subscriber<L: CoopLinks + 'static>(engine: &Session<L, SetClock>) -> Arc<AtomicUsize> {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();

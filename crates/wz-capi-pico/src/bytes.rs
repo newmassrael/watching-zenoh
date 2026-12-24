@@ -2038,9 +2038,6 @@ impl SliceMode {
     const BYTES_COPY: Self = Self::row(Makes::Bytes, true, false, NullSource::Counted, false);
     /// `z_bytes_copy_from_str`.
     const BYTES_COPY_STR: Self = Self::row(Makes::Bytes, true, true, NullSource::Refused, false);
-    /// `z_bytes_from_static_buf`: the payload describes the source and never frees it; a null
-    /// buffer of some length is refused, as a payload that describes no bytes it counts.
-    const BYTES_STATIC: Self = Self::row(Makes::Bytes, false, false, NullSource::Counted, false);
     /// `z_bytes_from_buf`: the payload describes the source, its deleter owed on every path; a
     /// null buffer of some length is refused, as `z_bytes_from_static_buf` refuses it.
     const BYTES_TAKE: Self = Self::row(Makes::Bytes, false, false, NullSource::Counted, true);
@@ -2071,8 +2068,8 @@ impl SliceMode {
 }
 
 /// Make at `out` what `mode` says of the `len` bytes at `data` (of its NUL-terminated text for
-/// a `_str` mode): the one body of every constructor of a payload, a slice and a string, each
-/// export a shell over it. What each refuses, and what it writes in `out` before it refuses, is
+/// a `_str` mode): the one body of every constructor of a payload, a slice and a string but
+/// [`bytes_from_static_buf`], each export a shell over it. What each refuses, and what it writes in `out` before it refuses, is
 /// what its export answered as a body of its own, which the table test below holds.
 ///
 /// # Safety
@@ -2132,6 +2129,13 @@ unsafe fn slice_from(
                 )
             }
             (makes @ (Makes::Bytes | Makes::Slice | Makes::String), false) => {
+                // Bytes that no deleter releases take no block; a slice's view reads its extent as a
+                // length, so only a payload stands.
+                if matches!(makes, Makes::Bytes) && release.owes_nothing() {
+                    // SAFETY: the caller's: `out` is a payload's place, and the bytes live as long
+                    // as any holder reads them.
+                    return unsafe { bytes_from_static_buf(out.cast(), data, len) };
+                }
                 // A payload's and a slice's deleter is owed on every path, so its release is made
                 // before any refusal; a string's only once the string is made.
                 let release = match makes {
@@ -2143,13 +2147,7 @@ unsafe fn slice_from(
                     Some(start) => (start, len),
                     None => (NonNull::dangling(), 0),
                 };
-                // Bytes that no deleter releases take no block (`ByteBuf::standing`); a slice's
-                // view reads its extent as a length, so only a payload stands.
-                if matches!(makes, Makes::Bytes) && release.owes_nothing() {
-                    Ok(ByteBuf::standing(start, len))
-                } else {
-                    ByteBuf::aliased(start.as_ptr(), len, release)
-                }
+                ByteBuf::aliased(start.as_ptr(), len, release)
             }
             (Makes::SliceView | Makes::StringView, _) => {
                 // A slice's view and a string's are one layout of a start and a length.
@@ -2247,25 +2245,40 @@ pub(crate) unsafe fn bytes_from_buf(
     )
 }
 
-/// [`crate::platform::z_bytes_from_static_buf`]'s body: the payload describes the caller's
-/// buffer and never frees it.
+/// [`crate::platform::z_bytes_from_static_buf`]'s body, and the one that makes every payload no
+/// deleter releases ([`ByteBuf::standing`]): it describes the caller's buffer and never frees it. A
+/// null buffer of some length is refused, as a payload that describes no bytes it counts, and one
+/// of no bytes is empty.
+///
+/// Apart from [`slice_from`], which calls it for such a payload: a program makes one for every put
+/// of bytes it keeps, and none of that body's modes, releases or refusals for want of room is this
+/// payload's.
 ///
 /// # Safety
-/// As the export's.
-#[inline(always)]
+/// `bytes` is null or valid and writable as an owned payload; `data` is null or points at `len`
+/// readable bytes, valid and unchanged for as long as any holder of the payload reads them.
+#[inline(never)]
 pub(crate) unsafe fn bytes_from_static_buf(
     bytes: *mut z_owned_bytes_t,
     data: *const u8,
     len: usize,
 ) -> ZResult {
-    slice_from(
-        bytes.cast(),
-        data,
-        len,
-        None,
-        core::ptr::null_mut(),
-        SliceMode::BYTES_STATIC,
-    )
+    if bytes.is_null() {
+        return Z_ERR_NULL;
+    }
+    let start = match NonNull::new(data.cast_mut()) {
+        Some(start) => start,
+        None if len == 0 => NonNull::dangling(),
+        // SAFETY: the caller's: `bytes` is not null, so writable as an owned payload.
+        None => return unsafe { refuse_owned(bytes) },
+    };
+    // SAFETY: the caller's, both of the place and of the bytes. The tag word is cleared, as an owned
+    // payload's is, and the payload lies in the words before it.
+    unsafe {
+        *bytes = z_owned_bytes_t::null_value();
+        bytes.cast::<ByteBuf>().write(ByteBuf::standing(start, len));
+    }
+    Z_OK
 }
 
 /// Build a payload from a statically allocated C string (pico
@@ -3374,8 +3387,8 @@ pub(crate) mod block_tests {
     /// and neither does its clone, and neither counts itself: both read the caller's bytes where
     /// they lie, and a writer it is appended to holds them as a piece of its own that reads them
     /// where they lie, after the writer's bytes or alone; none of them taken is an empty payload
-    /// of no block. CONTROL: the same bytes with a deleter are a block's. Turned red by `slice_from` taking a block for them, by a clone
-    /// that copies them, or by a chain's readers reading the bit they stand by as [`CHAIN`].
+    /// of no block. CONTROL: the same bytes with a deleter are a block's. Turned red by a door
+    /// taking a block for them, by a clone that copies them, or by a chain's readers reading the bit they stand by as [`CHAIN`].
     #[test]
     fn a_payload_no_deleter_releases_holds_no_block_of_a_pool() {
         let text = c"standing";
@@ -4941,7 +4954,7 @@ mod slice_from_tests {
     /// Every constructor of a payload, a slice and a string reads its source as its mode says: a
     /// copy holds its bytes after the source is written over, and a view, a static alias and a
     /// taken buffer describe the source itself. Turned red by a view and a copy swapped, or by
-    /// `SliceMode::BYTES_STATIC` made a copy.
+    /// `bytes_from_static_buf` making a copy.
     #[test]
     fn each_constructor_copies_or_describes_its_source_as_its_mode_says() {
         // SAFETY: each pointer handed over is null or points at a live value of its type, which
@@ -5160,7 +5173,7 @@ mod slice_from_tests {
     /// is empty, every other null source, a string copied from a null text among them, is
     /// refused; a payload or a slice that takes a buffer runs its deleter when refused, and a
     /// string does not. Turned red by one mode's rule read as another's, such as
-    /// `SliceMode::BYTES_STATIC` refusing a null buffer of no bytes.
+    /// `bytes_from_static_buf` refusing a null buffer of no bytes.
     #[test]
     fn each_constructor_answers_a_null_source_as_its_export_did() {
         // SAFETY: as above.
@@ -5256,6 +5269,63 @@ mod slice_from_tests {
                 Z_ERR_NULL,
                 "no place to write in"
             );
+        }
+    }
+
+    /// Every door that makes a payload no deleter releases leaves the same whole value over words that
+    /// were set: the bytes' start, their length as a standing payload's, no block and no borrow tag;
+    /// one it refuses is left null in every word, and no place to write in is an error. Turned red
+    /// by `bytes_from_static_buf` keeping the tag word it finds (the payload would read as a borrow
+    /// and never be let go), by its refusal leaving a word as it was, or by `slice_from` making such
+    /// a payload another way.
+    #[test]
+    fn a_standing_payload_is_a_whole_value_whichever_door_makes_it() {
+        type Words = [usize; 4];
+        /// An owned payload's words as a program that never cleared them hands them over, and as
+        /// `make` leaves them, beside its answer.
+        fn made(make: impl FnOnce(*mut z_owned_bytes_t) -> ZResult) -> (ZResult, Words) {
+            let mut words: Words = [usize::MAX; 4];
+            let answer = make(core::ptr::from_mut(&mut words).cast());
+            (answer, words)
+        }
+        let text = c"abc";
+        let at = text.as_ptr().cast::<u8>();
+        let none = core::ptr::null_mut();
+        let whole = (Z_OK, [at as usize, 3 | STANDING, 0, 0]);
+        let refused = (Z_ERR_NULL, [0; 4]);
+        // SAFETY: each place is null or an owned payload's four words, aligned as they are
+        // (asserted beside `ByteBuf`); the text outlives every value made over it, and a payload that
+        // holds no block owes no drop.
+        unsafe {
+            assert_eq!(made(|out| bytes_from_static_buf(out, at, 3)), whole);
+            assert_eq!(
+                made(|out| z_bytes_from_static_str(out, text.as_ptr())),
+                whole
+            );
+            assert_eq!(made(|out| bytes_from_buf(out, at, 3, None, none)), whole);
+            assert_eq!(
+                made(|out| z_bytes_from_str(out, text.as_ptr().cast_mut(), None, none)),
+                whole
+            );
+
+            let null = core::ptr::null::<u8>();
+            assert_eq!(made(|out| bytes_from_static_buf(out, null, 3)), refused);
+            assert_eq!(
+                made(|out| z_bytes_from_static_str(out, null.cast())),
+                refused
+            );
+            assert_eq!(
+                made(|out| bytes_from_buf(out, null, 3, None, none)),
+                refused
+            );
+            let (answer, empty) = made(|out| bytes_from_static_buf(out, null, 0));
+            assert_eq!(answer, Z_OK, "CONTROL: a null buffer of no bytes is empty");
+            assert_ne!(empty[0], 0, "a payload, not a null value");
+            assert_eq!(empty[1..], [STANDING, 0, 0]);
+
+            let nowhere = core::ptr::null_mut();
+            assert_eq!(bytes_from_static_buf(nowhere, at, 3), Z_ERR_NULL);
+            assert_eq!(z_bytes_from_static_str(nowhere, text.as_ptr()), Z_ERR_NULL);
         }
     }
 

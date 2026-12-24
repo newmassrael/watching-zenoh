@@ -133,6 +133,12 @@ pub fn endpoint_config(endpoint: &str) -> &str {
     split_once_byte(endpoint, LOCATOR_CONFIG_SEPARATOR).map_or("", |(_, config)| config)
 }
 
+/// The locator of an endpoint: its text before its first `?` or `#`, as zenoh-pico's link names
+/// the locator it opens ([`crate::endpoint::EndpointView::locator`]), read without the parts after it.
+pub fn endpoint_locator(endpoint: &str) -> &str {
+    split_tail(endpoint).0
+}
+
 /// `text` before its first `?` or `#`, the metadata a `?` before every `#` opens up to the first
 /// `#`, the config after the first `#`, and whether either separator was met: the one cut of an
 /// endpoint's tail, for an endpoint's text ([`crate::endpoint::read_endpoint`]) and a locator's
@@ -1466,6 +1472,15 @@ fn read_span<'a>(
     rule: PairRule,
     words: WordsAt<'_, 'a>,
 ) -> SpanRead<'a> {
+    // Most endpoints state no config, and each is read by the open and by each link made of it:
+    // the words hold none and stay so, and no key's row is looked for among them.
+    if config.is_empty() {
+        return SpanRead {
+            extent: ConfigExtent::default(),
+            row: LinkConfigRow::default(),
+            bad: None,
+        };
+    }
     let WordsAt { keys: kept, words } = words;
     let extent = walk_pairs(
         config,
@@ -2530,6 +2545,19 @@ mod tests {
             }
             assert_eq!(picked.get(LinkKey::SoSndbuf), None, "a key not asked for");
             assert_eq!(rows, (whole.row, whole.bad));
+        }
+        // A span of nothing states nothing, as one that holds a separator alone does.
+        for config in ["", ";"] {
+            let mut picked = PickedWords::<KEYS, 5>::new();
+            let rows = picked.read_in(config, PairRule::ZENOH);
+            assert_eq!(rows, (super::LinkConfigRow::default(), None), "{config:?}");
+            assert_eq!(picked, PickedWords::new(), "{config:?}");
+            let whole = read_link_config(config, keys, PairRule::ZENOH);
+            assert_eq!(
+                (whole.left, whole.taken),
+                (false, config.len()),
+                "{config:?}"
+            );
         }
         // A value a row refuses is told as it is of a reading of every key, and states nothing.
         let refused = "batching=on;batch_size=0;retry_period_init_ms=5";

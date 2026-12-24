@@ -23,7 +23,6 @@ deploy/mcu-multicast-e2e fixed-memory on
 deploy/mcu-multicast-e2e heap off
 deploy/zephyr-admin-node/rust * built
 deploy/zephyr-capi-pico/rust * built
-deploy/zephyr-pico-compare/rust * built
 examples/pinned-library/library * built
 oracles/zenoh-stats-golden * built
 spawner scripts/formal/upstream_traces.py

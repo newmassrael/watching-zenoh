@@ -266,10 +266,13 @@ impl PathTasks {
                 }
             }
         };
-        make(0, None);
-        make(1, Some(LEASE_TASK));
-        #[cfg(feature = "link-dispatch")]
-        make(2, Some(DISPATCH_TASK));
+        // An open whose paths ask no task, the most common one, walks its statements no more.
+        if count != 0 {
+            make(0, None);
+            make(1, Some(LEASE_TASK));
+            #[cfg(feature = "link-dispatch")]
+            make(2, Some(DISPATCH_TASK));
+        }
         // SAFETY: the loop made a task in every place: there are as many as the paths ask, which it
         // walked as the count did.
         let tasks = unsafe { tasks.assume_init() };
@@ -857,6 +860,22 @@ mod tests {
             ]
         );
         assert_eq!(made.path_of("tcp/127.0.0.1:7001"), Some(1));
+    }
+
+    /// Paths that ask no task are given none, and a link at one's endpoint stands at no path of a
+    /// task. Turned red by a task counted for a path that asks none, or by such a path kept among
+    /// the members.
+    #[test]
+    fn paths_that_ask_no_task_are_given_none() {
+        let mut statements = LinkStatements::new();
+        let member = "tcp/127.0.0.1:7000";
+        statements
+            .state_path("p", &[member], LinkSettings::default(), Asked::NONE)
+            .expect("a path of one endpoint");
+        let made = PathTasks::of(&statements, &SessionLimits::defaults()).expect("room");
+        assert!(made.tasks.is_empty());
+        assert_eq!((made.reads, made.leases_end(), made.dispatches), (0, 0, 0));
+        assert_eq!(made.path_of(member), None);
     }
 
     /// The heap refusing the tasks' block, or the block or the area of either lane, refuses the

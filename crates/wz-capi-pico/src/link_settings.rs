@@ -352,13 +352,13 @@ fn refusal_code(refused: LinkSettingsRefused) -> ZResult {
 }
 
 /// The defaults [`zext_link_settings_default`] writes.
-static SETTINGS_DEFAULTS: crate::option_defaults::Defaults =
-    crate::option_defaults::Defaults::sized::<zext_link_settings_t>(
-        crate::option_defaults::image!(&[
-            crate::option_defaults::preset!(zext_link_settings_t, sn_resolution: zext_sn_resolution_t = ZEXT_SN_RESOLUTION_SESSION),
-            crate::option_defaults::preset!(zext_link_settings_t, carrier: zext_link_carrier_t = ZEXT_LINK_CARRIER_CONFIG),
-        ]),
-    );
+const SETTINGS_DEFAULTS: crate::option_defaults::Defaults = crate::option_defaults::defaults!(
+    sized zext_link_settings_t,
+    &[
+        crate::option_defaults::preset!(zext_link_settings_t, sn_resolution: zext_sn_resolution_t = ZEXT_SN_RESOLUTION_SESSION),
+        crate::option_defaults::preset!(zext_link_settings_t, carrier: zext_link_carrier_t = ZEXT_LINK_CARRIER_CONFIG),
+    ]
+);
 
 /// Fill in the default statement: the session's width, the config's carrier, the derived origin;
 /// no further than the program's `struct_size` (`crate::option_defaults::write_defaults`).
@@ -368,7 +368,7 @@ static SETTINGS_DEFAULTS: crate::option_defaults::Defaults =
 #[no_mangle]
 pub unsafe extern "C" fn zext_link_settings_default(settings: *mut zext_link_settings_t) {
     // SAFETY: the caller's.
-    unsafe { crate::option_defaults::write_defaults(settings.cast(), &SETTINGS_DEFAULTS) };
+    unsafe { crate::option_defaults::write_defaults(settings.cast(), SETTINGS_DEFAULTS) };
 }
 
 /// State what the link to `locator` is opened with apart from the session's: `locator` is an
@@ -695,16 +695,16 @@ pub(crate) enum SessionStacks {
     Both,
 }
 
-/// The stacks a session opened from `cfg` under `policy` opens over: those its links ride, or, when
+/// The stacks a session opened from `cfg` opens over: those its links ride, or, when
 /// it names no link, the program's transport if the config is handed one. Its links are the group
-/// its keys join alone, which is their one transport (`crate::session::opened_group`), and
+/// its keys join alone (`group`), which is their one transport (`crate::session::read_open`), and
 /// otherwise every connect locator and the listen locator; and beside them the groups the config's
 /// rows join, which ride a stack as the keys' links do.
 #[cfg(feature = "app-transport")]
 pub(crate) fn session_stacks(
     cfg: &ConfigState,
     open: &OpenConfig<'_>,
-    policy: &wz_session_core::policy::SessionPolicy,
+    group: Option<&str>,
 ) -> SessionStacks {
     let mut stacks = None;
     // Every link is read, as two links of one stack say nothing of the third.
@@ -719,7 +719,7 @@ pub(crate) fn session_stacks(
             _ => Some(on),
         };
     };
-    if let Some(group) = crate::session::opened_group(open.listen, open.connect, policy) {
+    if let Some(group) = group {
         read(group);
     } else {
         #[cfg(not(feature = "listen-set"))]
@@ -873,7 +873,7 @@ mod tests {
     #[test]
     fn the_statement_is_read_and_defaulted_no_further_than_its_size() {
         crate::sized_options::the_default_writes_no_further_than_its_size(
-            &SETTINGS_DEFAULTS,
+            SETTINGS_DEFAULTS,
             &zext_link_settings_t::DEFAULT,
             |a, b| a == b,
             // SAFETY: the check's buffers hold their `struct_size` bytes, or are null.
@@ -2072,6 +2072,14 @@ mod tests {
             }
         }
 
+        // The stacks of an open under `policy`, whose choice of a group is the policy's.
+        let stacks = |cfg: &ConfigState,
+                      open: &OpenConfig<'_>,
+                      policy: &wz_session_core::policy::SessionPolicy| {
+            let group = crate::session::opened_group(open.listen, open.connect, policy);
+            session_stacks(cfg, open, group)
+        };
+
         let program = statement(ZEXT_SN_RESOLUTION_SESSION, None, ZEXT_LINK_CARRIER_PROGRAM);
         let system = statement(ZEXT_SN_RESOLUTION_SESSION, None, ZEXT_LINK_CARRIER_SYSTEM);
 
@@ -2098,7 +2106,7 @@ mod tests {
         assert!(!matches!(read(&cfg), Err(OpenRefused::NotCarried(_))));
         let open = open_config(&cfg).unwrap();
         assert_eq!(
-            session_stacks(&cfg, &open, &crate::session::opening_policy()),
+            stacks(&cfg, &open, &crate::session::opening_policy()),
             SessionStacks::System
         );
 
@@ -2107,7 +2115,7 @@ mod tests {
         handed(&mut cfg);
         let open = open_config(&cfg).unwrap();
         assert_eq!(
-            session_stacks(&cfg, &open, &crate::session::opening_policy()),
+            stacks(&cfg, &open, &crate::session::opening_policy()),
             SessionStacks::Program
         );
 
@@ -2117,7 +2125,7 @@ mod tests {
         assert!(admitted(&cfg).is_ok(), "the links ride both stacks");
         let open = open_config(&cfg).unwrap();
         assert_eq!(
-            session_stacks(&cfg, &open, &crate::session::opening_policy()),
+            stacks(&cfg, &open, &crate::session::opening_policy()),
             SessionStacks::Both
         );
         let mut cfg = config(true);
@@ -2125,14 +2133,14 @@ mod tests {
         assert_eq!(state(&mut cfg, LISTEN, &system), Z_OK);
         let open = open_config(&cfg).unwrap();
         assert_eq!(
-            session_stacks(&cfg, &open, &crate::session::opening_policy()),
+            stacks(&cfg, &open, &crate::session::opening_policy()),
             SessionStacks::Both
         );
         assert_eq!(state(&mut cfg, DIAL, &system), Z_OK);
         assert!(admitted(&cfg).is_ok(), "both links on the sockets");
         let open = open_config(&cfg).unwrap();
         assert_eq!(
-            session_stacks(&cfg, &open, &crate::session::opening_policy()),
+            stacks(&cfg, &open, &crate::session::opening_policy()),
             SessionStacks::System
         );
 
@@ -2149,13 +2157,13 @@ mod tests {
         assert_eq!(open.connect.first(), Some(unknown), "CONTROL: tried first");
         #[cfg(feature = "connect-joins-group")]
         assert_eq!(
-            session_stacks(&cfg, &open, &crate::session::joining_policy()),
+            stacks(&cfg, &open, &crate::session::joining_policy()),
             SessionStacks::System
         );
         // A session that joins no group it connects to dials the group's locator as a unicast UDP
         // endpoint on the sockets, beside the locator stated for none, which rides the transport.
         assert_eq!(
-            session_stacks(&cfg, &open, &crate::session::opening_policy()),
+            stacks(&cfg, &open, &crate::session::opening_policy()),
             SessionStacks::Both
         );
     }

@@ -46,6 +46,10 @@ feature-sets = [
     { name = "slot", except = ["alloc"], clippy-targets = ["--lib"] },
 ]
 
+# The basis of a feature no upstream has (docs/design/neutral-basis.md).
+[package.metadata.wz.basis]
+model = "use: A program that reads and writes one TLS stream from two threads searches every order the threads can run in and finds a wait that never ends or a byte that is lost before it ships."
+
 [dependencies]
 # The stream port the channel implements (`stream_link::StreamSocket`, `StreamDial`) and the
 # dial's error (`transport_refusal::LinkOpenError` of wz-session-core). Its streams hold records
@@ -127,6 +131,10 @@ vendored = ["dep:wz-heap"]
 # lock in place, over its own calls, with `std` or without), which takes no memory when it is
 # first taken on any host and asks nothing of the runtime.
 host-lock = ["dep:wz-host-sync"]
+# The model checker (`wz-host-sync`'s `model`): the library's lock and each stream's are its, so a
+# test searches every schedule of two threads on one stream up to the search's bound. Outside a
+# search each is the host's. The crate's tests turn it on; no library a program links carries it.
+model = ["host-lock", "wz-host-sync/model"]
 # RSA keys and signatures, beside the P-256 ones: a certificate authority's chain as the stock
 # zenoh-pico examples and zenoh's own tests carry it is RSA-2048 (signed with
 # `sha256WithRSAEncryption`, its keys `RSA PRIVATE KEY`), measured in Layer E (step T4 of L6), and

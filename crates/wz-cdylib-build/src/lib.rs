@@ -74,6 +74,11 @@
 //! [`target_c_control_flow_guard`] says whether a build script compiles its C with
 //! [`CONTROL_FLOW_GUARD_C_FLAG`]: on an MSVC target whose Rust is compiled with the guard's checks.
 //!
+//! # How the C a library compiles calls an import
+//!
+//! [`target_c_no_plt`] says whether a build script compiles its C with [`NO_PLT_C_FLAG`]: in a
+//! shared library of x86-64 Linux that is bound when it is loaded.
+//!
 //! # What a static library defines
 //!
 //! [`archive_defines`] reads the index of a static library a build script made, so the script can
@@ -96,6 +101,7 @@
 //! and the same symbols wherever they ran.
 
 mod archive;
+mod bind;
 mod c_paths;
 mod dll_name;
 mod guard;
@@ -106,6 +112,7 @@ mod unwind;
 mod version_resource;
 
 pub use archive::archive_defines;
+pub use bind::{c_no_plt, rust_binds_now, target_c_no_plt, NO_PLT_C_FLAG};
 pub use c_paths::{c_path_map_flags, cmake_flags_word, rust_path_remaps, target_c_path_map_flags};
 pub use dll_name::{dll_file_name, ProductVersion, VERSION_PART_MAX};
 pub use guard::{

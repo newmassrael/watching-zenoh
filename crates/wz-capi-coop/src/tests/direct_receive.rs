@@ -1778,9 +1778,8 @@ fn a_look_with_no_replay_turn_due_holds_no_send_place_for_one() {
 /// Every unit of the link is read on from, so the next one its link holds whole comes in the same
 /// take: one that called nothing of the program (the peer's declarations, its keep-alives) and one
 /// that handed something out (a sample, or the token a liveliness subscriber is told of) alike, with
-/// no clock read between. The CONTROL is that every declaration was read. Turned red by a sink that
-/// does not read on from a unit it called the program for (`DirectSink::reads_on`), or a receive
-/// that does not ask its link to (`LinkSession::take_input`).
+/// no clock read between. The CONTROL is that every declaration was read. Turned red by a receive that
+/// does not ask its link to read on from a unit (`LinkSession::take_input`).
 #[test]
 #[cfg(feature = "push")]
 fn every_unit_is_read_on_from_whatever_it_called() {
