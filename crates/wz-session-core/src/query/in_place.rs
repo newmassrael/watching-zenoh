@@ -154,24 +154,18 @@ pub(crate) struct RequestAsk<'f> {
     key: ViewedParts<'f>,
     /// Whether the Request arrives owing a Final ([`arrives_owing`]).
     owes: bool,
-    /// The Query the Request carries: `None` for a publication and for a body that is neither.
+    /// What a queryable is lent of the Query the Request carries, each part under the gate the owned
+    /// projection reads it under: `None` for a publication and for a body that is neither. Read off
+    /// the entries the Query's view keeps of its chain, each the last of its identity, it borrows
+    /// the frame and nothing of the view, so it outlives it.
     #[cfg(feature = "request-query")]
-    query: Option<AskedQuery<'f>>,
-}
-
-/// The Query of a [`RequestAsk`]: what a queryable is shown of it, each field under the gate the
-/// owned projection reads it under, and none of the shareable forms, whose bytes are the link's,
-/// lent for the call. Read off the entries the Query's view keeps of its chain, each the last of its
-/// identity, the bytes stay in the frame: it borrows the frame and nothing of the view, so it
-/// outlives it.
-#[cfg(feature = "request-query")]
-struct AskedQuery<'f> {
-    lent: LentQueryParts<'f>,
-    /// Whether the value is a list of slices, which the lent form does not represent.
+    query: Option<LentQueryParts<'f>>,
+    /// Whether the Query's value is a list of slices, which the lent form does not represent.
+    #[cfg(feature = "request-query")]
     sliced: bool,
-    /// The stack the nodes recorded on the Request, decoded off the entry its reader kept into a
-    /// value of its own, as the owned path decodes it.
-    #[cfg(feature = "pubsub-ts-stack")]
+    /// The stack the nodes recorded on a Request that carries a Query, decoded off the entry its
+    /// reader kept into a value of its own, as the owned path decodes it.
+    #[cfg(all(feature = "request-query", feature = "pubsub-ts-stack"))]
     ts_stack: Option<crate::ts_stack::TsStack>,
 }
 
@@ -185,49 +179,45 @@ impl core::fmt::Debug for RequestAsk<'_> {
 }
 
 #[cfg(feature = "request-query")]
-impl<'f> AskedQuery<'f> {
-    /// The Query `query` of `request`.
-    fn of(query: &QueryView<'f>, request: &RequestView<'f>) -> Self {
+impl<'f> LentQueryParts<'f> {
+    /// What the Query `query` lends where it lies.
+    fn of(query: &QueryView<'f>) -> Self {
         #[cfg(any(
             feature = "query-attachment",
             all(feature = "alloc", feature = "query-value")
         ))]
         use crate::ext_view::ExtEntryBytes;
-        #[cfg(not(feature = "pubsub-ts-stack"))]
-        let _ = request;
         Self {
-            lent: LentQueryParts {
-                parameters: view_parameters(query),
-                // The view keeps this entry by its whole identity, so it is asked for its bytes alone.
-                #[cfg(feature = "query-attachment")]
-                attachment: query
-                    .attachment
-                    .as_option()
-                    .and_then(ExtEntryBytes::plain_zbuf_in),
-                #[cfg(not(feature = "query-attachment"))]
-                attachment: None,
-                #[cfg(feature = "query-source-info")]
-                source_info: crate::sample::extract_source_info_in(query.source_info.as_option()),
-                #[cfg(not(feature = "query-source-info"))]
-                source_info: None,
-                #[cfg(all(feature = "alloc", feature = "query-value"))]
-                plain_value: query
-                    .value
-                    .as_option()
-                    .and_then(ExtEntryBytes::value_parts_in),
-                #[cfg(all(feature = "alloc", not(feature = "query-value")))]
-                plain_value: None,
-            },
-            sliced: has_sliced_value(query),
-            #[cfg(feature = "pubsub-ts-stack")]
-            ts_stack: crate::ts_stack::read_ts_stack(request.ts_stack.as_option()),
+            parameters: view_parameters(query),
+            // The view keeps this entry by its whole identity, so it is asked for its bytes alone.
+            #[cfg(feature = "query-attachment")]
+            attachment: query
+                .attachment
+                .as_option()
+                .and_then(ExtEntryBytes::plain_zbuf_in),
+            #[cfg(not(feature = "query-attachment"))]
+            attachment: None,
+            #[cfg(feature = "query-source-info")]
+            source_info: crate::sample::extract_source_info_in(query.source_info.as_option()),
+            #[cfg(not(feature = "query-source-info"))]
+            source_info: None,
+            #[cfg(all(feature = "alloc", feature = "query-value"))]
+            plain_value: query
+                .value
+                .as_option()
+                .and_then(ExtEntryBytes::value_parts_in),
+            #[cfg(all(feature = "alloc", not(feature = "query-value")))]
+            plain_value: None,
         }
     }
+}
 
-    /// What a queryable is shown of the Query, for one dispatch.
-    fn shown(&self) -> QueryProjection<'_> {
+impl<'f> RequestAsk<'f> {
+    /// What a queryable is shown of the Query `lent` of this Request, for one dispatch.
+    #[cfg(feature = "request-query")]
+    fn shown<'a>(&'a self, lent: &LentQueryParts<'a>) -> QueryProjection<'a> {
         QueryProjection {
-            lent: self.lent.clone(),
+            lent: lent.clone(),
             #[cfg(feature = "alloc")]
             shared_value: None,
             #[cfg(feature = "alloc")]
@@ -236,9 +226,7 @@ impl<'f> AskedQuery<'f> {
             ts_stack: self.ts_stack.as_ref(),
         }
     }
-}
 
-impl<'f> RequestAsk<'f> {
     /// Whether the Request's body is a Query.
     #[cfg(wz_asked_requests)]
     pub(crate) fn carries_query(&self) -> bool {
@@ -308,6 +296,10 @@ impl<'f> RequestAsk<'f> {
             owes: arrives_owing(&request.body),
             #[cfg(feature = "request-query")]
             query: None,
+            #[cfg(feature = "request-query")]
+            sliced: false,
+            #[cfg(all(feature = "request-query", feature = "pubsub-ts-stack"))]
+            ts_stack: None,
         }
     }
 
@@ -317,7 +309,12 @@ impl<'f> RequestAsk<'f> {
     pub(crate) fn read_query(&mut self, read: &RequestRead<'f>) {
         #[cfg(feature = "request-query")]
         if let RequestViewVariant::CodecZenohQuery(query) = &read.view.body {
-            self.query = Some(AskedQuery::of(query, &read.view));
+            self.query = Some(LentQueryParts::of(query));
+            self.sliced = has_sliced_value(query);
+            #[cfg(feature = "pubsub-ts-stack")]
+            {
+                self.ts_stack = crate::ts_stack::read_ts_stack(read.view.ts_stack.as_option());
+            }
         }
         #[cfg(not(feature = "request-query"))]
         let _ = read;
@@ -510,7 +507,7 @@ impl QueryPeer {
         // A sliced value is refused before the key is read: the owned path un-swaps it even where
         // routing then refuses the query.
         #[cfg(feature = "request-query")]
-        if ask.query.as_ref().is_some_and(|query| query.sliced) {
+        if ask.sliced {
             return lent_form_refused(ask.envelope.qos, arrival);
         }
         let keyexpr = match ask.key.resolve(spaces, (&mut composed).into()) {
@@ -536,9 +533,9 @@ impl QueryPeer {
             // it they are, as the owned projection of the same Request hands them
             // (`project_owned_query`).
             #[cfg(feature = "rx-shared-bytes")]
-            let shown = in_frame(query.shown(), frame);
+            let shown = in_frame(ask.shown(query), frame);
             #[cfg(not(feature = "rx-shared-bytes"))]
-            let shown = query.shown();
+            let shown = ask.shown(query);
             let envelope = QueryEnvelope {
                 request: ask.envelope,
                 reply_keys: self.reply_keys,
@@ -603,14 +600,14 @@ impl QueryPeer {
         let accept = ask.query.as_ref().map(|query| {
             crate::reply_acceptance::ReplyKeyExpr::from_parameter_bytes_in(
                 self.reply_keys,
-                query.lent.parameters,
+                query.parameters,
             )
         });
         let Some(arrival) = Arrival::asked(&mut *pending_final_rids, ask.envelope.rid, accept, qos)
         else {
             return Ok(None);
         };
-        if ask.query.as_ref().is_some_and(|query| query.sliced) {
+        if ask.sliced {
             return lent_form_refused(qos, arrival).map(|()| None);
         }
         let spaces = MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender());
@@ -639,8 +636,8 @@ impl QueryPeer {
         // A pinned query is handed its value and attachment borrowed, never as ranges.
         let (max_parameters, max_attachment) = self.query_size_bounds();
         if super::request_past_bounds(
-            query.lent.parameters,
-            query.lent.attachment,
+            query.parameters,
+            query.attachment,
             max_parameters,
             max_attachment,
         ) {
@@ -649,7 +646,7 @@ impl QueryPeer {
             return Ok(None);
         }
         #[cfg(all(feature = "alloc", feature = "query-value"))]
-        let plain = query.lent.plain_value;
+        let plain = query.plain_value;
         #[cfg(all(feature = "alloc", feature = "query-value"))]
         let (payload, encoding) = match plain {
             Some(parts) => (Some(parts.payload), Some((parts.packed_id, parts.schema))),
@@ -668,9 +665,9 @@ impl QueryPeer {
             requester: self.requester(),
             keyexpr,
             facts: crate::keyexpr_match::KeyFacts::of(keyexpr),
-            parameters: query.lent.parameters,
-            attachment: query.lent.attachment,
-            source_info: query.lent.source_info.clone(),
+            parameters: query.parameters,
+            attachment: query.attachment,
+            source_info: query.source_info.clone(),
             #[cfg(feature = "alloc")]
             payload,
             encoding,
@@ -679,7 +676,7 @@ impl QueryPeer {
             #[cfg(feature = "alloc")]
             attachment_shared: None,
             #[cfg(all(feature = "alloc", feature = "pubsub-ts-stack"))]
-            ts_stack: query.ts_stack.clone(),
+            ts_stack: ask.ts_stack.clone(),
             face: self.face,
             #[cfg(feature = "carries-local-queryable")]
             own: false,
