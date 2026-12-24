@@ -15,7 +15,7 @@ use crate::handed::FaceSlots;
 use crate::lent_push::{KeptHead, PutHead};
 use crate::named_key::NamedKey;
 use crate::publish_options::SendAs;
-use crate::qos::Priority;
+use crate::qos::{CongestionControl, Priority};
 use crate::sample::QosLevel;
 use crate::wire_id::ExprId;
 
@@ -35,7 +35,7 @@ enum Goes {
 pub struct Kept<const WORDS: usize> {
     /// The text of the row's key, where the session's key arena keeps it.
     key: NonNull<str>,
-    send: SendAs,
+    rides: Rides,
     goes: Goes,
     /// The faces the take reached, none for a put of the groups.
     reached: FaceSlots<WORDS>,
@@ -87,7 +87,14 @@ impl<const WORDS: usize> Kept<WORDS> {
     /// How the Put rides.
     #[inline(always)]
     pub fn send(&self) -> SendAs {
-        self.send
+        self.rides.send()
+    }
+
+    /// Whether the Put is reliable, and its congestion control, the default's where it states no
+    /// QoS byte: what decides whether it may be dropped on a link with no room.
+    #[inline(always)]
+    pub fn rides(&self) -> (bool, CongestionControl) {
+        (self.rides.has(RELIABLE), self.rides.qos().congestion())
     }
 
     /// The faces the take that kept it reached.
@@ -378,7 +385,7 @@ impl<const WORDS: usize> HeldPuts<WORDS> {
         let text = slice_from_raw_parts_mut(key, key_len) as *mut str;
         Some(Kept {
             key: NonNull::new(text)?,
-            send: rides.send(),
+            rides,
             goes,
             reached,
         })
@@ -586,6 +593,9 @@ mod tests {
                     unsafe { puts.keep(row, "demo/facts", headed, send, &every) };
                     let put = puts.read(row).expect("the put kept");
                     assert_eq!((put.head(), put.send()), (Some(headed), send));
+                    // The byte the head is written with, the default's where none rides it.
+                    let written = headed.0.qos().congestion();
+                    assert_eq!(put.rides(), (send.reliable, written));
                     assert!(*put.reached() == every, "a set of every face");
                     assert_eq!(put.of_groups(), None);
                     // SAFETY: as above.
@@ -595,6 +605,7 @@ mod tests {
                         (put.of_groups(), put.send()),
                         (Some((ExprId::MAX, Some(qos))), send)
                     );
+                    assert_eq!(put.rides(), (send.reliable, qos.congestion()));
                     assert!(put.reached().is_empty() && put.head().is_none());
                 }
             }

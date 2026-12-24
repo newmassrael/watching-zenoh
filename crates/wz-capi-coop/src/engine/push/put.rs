@@ -1328,7 +1328,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// with the entity's filter's row (`filter-room`, [`Session::change_write_filter`]), and in
     /// this crate's tests, which change them in each of its forms. A put of any other build is
     /// judged once, as a kept put of every build is where each face has a place of its own
-    /// ([`Self::drops_plain`]).
+    /// ([`Self::drops_kept`]).
     #[cfg(all(any(test, feature = "filter-room"), not(wz_one_link)))]
     #[inline(always)]
     fn rides_anew(&self, put: &PutOn<'_>, droppable: bool) -> bool {
@@ -1341,17 +1341,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Whether a plain put sent from `params` is dropped on a link with no room for it
-    /// ([`Self::drops`]): of a put a take kept, what the kept put says, which is what is sent, so
-    /// a change of its entity's settings since is of the put after it.
-    #[cfg(any(
-        wz_face_places,
-        all(wz_send_lock, any(test, feature = "filter-room")),
-        all(wz_one_lock, any(feature = "listen", feature = "group"))
-    ))]
+    /// Whether `kept`, a put a take kept, is dropped on a link with no room for it
+    /// ([`Self::drops`]): by what it was kept with, which is what is sent, so a change of its
+    /// entity's settings since is of the put after it.
+    #[cfg(any(wz_face_places, all(wz_send_lock, any(test, feature = "filter-room"))))]
     #[inline(always)]
-    fn drops_plain(&self, params: &PlainPutParams) -> bool {
-        let (reliable, congestion) = PutBy::plain_rides(params);
+    fn drops_kept(&self, kept: &Kept) -> bool {
+        let (reliable, congestion) = kept.rides();
         self.drops(reliable, congestion)
     }
 
@@ -1411,10 +1407,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         match put.by {
             PutBy::Options(_) => None,
             PutBy::Plain(params) => Some(params),
-            PutBy::Bare(_) => self
-                .ways
-                .plain_way(row_of(put.filter()?)?)
-                .filter(|way| self.drops_plain(way)),
+            PutBy::Bare(_) => self.ways.plain_way(row_of(put.filter()?)?).filter(|way| {
+                let (reliable, congestion) = PutBy::plain_rides(way);
+                self.drops(reliable, congestion)
+            }),
         }
     }
 
@@ -2566,7 +2562,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         #[cfg(wz_face_places)]
         let sent = {
-            let droppable = self.drops_plain(&params);
+            let droppable = self.drops_kept(&kept);
             self.put_on_group_rows(group_put, droppable, None).answer()
         };
         #[cfg(wz_send_lock)]
