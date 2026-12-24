@@ -2353,6 +2353,10 @@ impl AskPlace {
 
 /// Whether the walk just made left its host a Request ([`EventSink::ask_place`]), after which
 /// nothing more is read before the host is handed it.
+#[cfg(all(
+    feature = "storage-profile",
+    any(feature = "session-unicast", feature = "session-multicast")
+))]
 #[inline(always)]
 pub(crate) fn left_ask<S: EventSink + ?Sized>(sink: &mut S) -> bool {
     sink.ask_place().is_some_and(|place| place.holds())
