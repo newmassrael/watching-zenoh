@@ -82,6 +82,8 @@ faults! {
     DropsBestEffort,
     /// It indicates no reply that is an error.
     DropsErrors,
+    /// It drops a network message that has an optional extension it does not know.
+    DropsExtended,
     /// It drops a Fragment marked as the first of its message where one before it is missing.
     DropsFirstAfterGap,
     /// It drops what it had of a message at its last Fragment.
@@ -1109,6 +1111,12 @@ impl Implementation {
         }
     }
 
+    /// Closes the session over a message it does not take.
+    fn refuses(&mut self, now: Instant) {
+        self.closed = true;
+        self.puts(now, &[0x23, 0x02]);
+    }
+
     /// Ends the link its peer closed the session of.
     fn ends_link(&mut self, now: Instant) {
         self.closed = true;
@@ -1353,6 +1361,14 @@ impl Implementation {
         const REQUEST: u8 = 0x1c;
         const RESPONSE: u8 = 0x1b;
         const RESPONSE_FINAL: u8 = 0x1a;
+        let plain = without_extensions(message);
+        match self.fault {
+            _ if plain.len() == message.len() => {}
+            Fault::RefusesOptional => return self.refuses(now),
+            Fault::DropsExtended => return,
+            _ => {}
+        }
+        let message = &plain[..];
         // The key of a Declare or a Request, whose id is of one byte.
         let key = |at: usize| {
             let (length, rest) = (usize::from(message[at + 1]), &message[at + 2..]);
@@ -1460,10 +1476,7 @@ impl Implementation {
             CLOSE => return self.confirms(now, 1, 5),
             KEEP_ALIVE => {
                 match self.fault {
-                    Fault::RefusesOptional if message[0] & EXTENDED != 0 => {
-                        self.closed = true;
-                        self.puts(now, &[0x23, 0x02]);
-                    }
+                    Fault::RefusesOptional if message[0] & EXTENDED != 0 => self.refuses(now),
                     // The number of the Frame that follows.
                     Fault::CountsKeepAlive => self.taken = [1; 2],
                     _ => {}
@@ -1489,7 +1502,13 @@ impl Implementation {
                     0 => 0,
                     _ => 1,
                 };
-                let (number, carried) = read_number(&message[1..]);
+                let (number, mut carried) = read_number(&message[1..]);
+                if of == FRAME && message[0] & EXTENDED != 0 {
+                    if self.fault == Fault::RefusesOptional {
+                        return self.refuses(now);
+                    }
+                    carried = past_extensions(carried);
+                }
                 let last = std::mem::replace(&mut self.taken[channel], number);
                 if !self.comes_after(number, last) {
                     self.taken[channel] = last;
@@ -1558,6 +1577,100 @@ fn read_number(octets: &[u8]) -> (u64, &[u8]) {
         .rev()
         .fold(0, |value, octet| value << 7 | u64::from(octet & 0x7f));
     (value, rest)
+}
+
+/// What follows the chain of extensions that begins `octets`.
+fn past_extensions(octets: &[u8]) -> &[u8] {
+    const CHAINED: u8 = 0x80;
+    let (header, body) = (octets[0], &octets[1..]);
+    let rest = match header >> 5 & 0x03 {
+        0b00 => body,
+        0b01 => read_number(body).1,
+        0b10 => {
+            let (length, bytes) = read_number(body);
+            &bytes[usize::try_from(length).unwrap()..]
+        }
+        _ => panic!("{header} is of the reserved encoding"),
+    };
+    match header & CHAINED {
+        0 => rest,
+        _ => past_extensions(rest),
+    }
+}
+
+/// A network message read to be given without its extensions.
+struct Plain<'a> {
+    /// What it has of the message, with no extension.
+    plain: Vec<u8>,
+    /// What it has not read of it.
+    rest: &'a [u8],
+}
+
+impl Plain<'_> {
+    /// Takes a header and the `before - 1` octets that stand before its extensions.
+    fn takes(&mut self, before: usize) {
+        const EXTENDED: u8 = 0x80;
+        let (taken, rest) = self.rest.split_at(before);
+        self.plain.push(taken[0] & !EXTENDED);
+        self.plain.extend(&taken[1..]);
+        self.rest = match taken[0] & EXTENDED {
+            0 => rest,
+            _ => past_extensions(rest),
+        };
+    }
+
+    /// Where the key at `at` ends: a scope of one byte, and a suffix of a one-byte length where N
+    /// is set.
+    fn past_key(&self, at: usize) -> usize {
+        const NAMED: u8 = 0x20;
+        match self.rest[0] & NAMED {
+            0 => at + 1,
+            _ => at + 2 + usize::from(self.rest[at + 1]),
+        }
+    }
+
+    /// Where the number after the header ends.
+    fn past_number(&self) -> usize {
+        self.rest.len() - read_number(&self.rest[1..]).1.len()
+    }
+}
+
+/// The network message `message` with no extension on it or on what it holds, as what reads one here
+/// takes it. A message that nothing here reads with an extension is given back as it is.
+fn without_extensions(message: &[u8]) -> Vec<u8> {
+    const RESPONSE_FINAL: u8 = 0x1a;
+    const RESPONSE: u8 = 0x1b;
+    const REQUEST: u8 = 0x1c;
+    const PUSH: u8 = 0x1d;
+    const DECLARE: u8 = 0x1e;
+    const REPLY: u8 = 0x04;
+    let mut of = Plain {
+        plain: Vec::new(),
+        rest: message,
+    };
+    match message[0] & 0x1f {
+        PUSH => {
+            of.takes(of.past_key(1));
+            of.takes(1);
+        }
+        REQUEST | RESPONSE => {
+            of.takes(of.past_key(of.past_number()));
+            let replies = of.rest[0] & 0x1f == REPLY;
+            of.takes(1);
+            if replies {
+                of.takes(1);
+            }
+        }
+        RESPONSE_FINAL => of.takes(of.past_number()),
+        DECLARE if message[0] & 0x20 == 0 => {
+            of.takes(1);
+            if of.rest[0] & 0x1f == 0 {
+                of.takes(of.past_key(of.past_number()));
+            }
+        }
+        _ => return message.to_vec(),
+    }
+    [&of.plain[..], of.rest].concat()
 }
 
 /// The text of fewer than 24 bytes that begins `octets`, in CBOR.
