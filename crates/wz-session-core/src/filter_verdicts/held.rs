@@ -18,6 +18,7 @@ use crate::publish_options::SendAs;
 use crate::qos::{CongestionControl, Priority};
 use crate::sample::QosLevel;
 use crate::wire_id::ExprId;
+use crate::wire_key::MappedId;
 
 /// One row's put, as the take that kept it read it ([`HeldPuts::read`]): how it rides, and either
 /// the head it is written from and the faces it goes to, or what the session's groups are told its
@@ -57,7 +58,7 @@ impl Kept {
     #[inline(always)]
     pub unsafe fn named<'k>(&self) -> Option<NamedKey<'k>> {
         // SAFETY: the caller's contract.
-        NamedKey::by_head(unsafe { self.text() }, &self.head()?.0)
+        NamedKey::by_id(unsafe { self.text() }, MappedId::new(self.head()?.0.id())?)
     }
 
     /// The Put's head, as a link judged it, `None` for a put of the groups.
@@ -463,7 +464,7 @@ mod tests {
         keep(7, &[0, 64 + 3]);
         let (put, to) = read(row).expect("the put kept");
         assert_eq!(named(&put).text(), key);
-        assert!(head(7).0.names(named(&put).wire()), "named by the head");
+        assert_eq!(named(&put).wire().id(), 7, "named by the head");
         assert_eq!((put.head(), put.send()), (Some(head(7)), SEND));
         assert!(to == reached(5, &[0, 64 + 3]));
         assert!(
