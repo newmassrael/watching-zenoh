@@ -3215,8 +3215,9 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             return false;
         }
         // A plan is of a write of the payload alone, which an entity whose writes carry more makes
-        // none of.
-        let plans = self.plain.get().is_some_and(|way| !way.bodied);
+        // none of, and one sent from it goes to every face, which a write addressed to one node
+        // does not.
+        let plans = self.node().is_none() && self.plain.get().is_some_and(|way| !way.bodied);
         let id = match named.wire() {
             crate::wire_key::WireKey::Id(id) if plans => Some(id),
             _ => None,
@@ -4759,13 +4760,15 @@ impl<'a, F: RowCallbacks, P: Storage> GetSlot<'a, F, P> {
 /// ([`SessionTables::declare_keyexpr_on`]): any `Fn(ExprId) -> bool`, or a caller's rule of its
 /// own, one type for every caller of the engine so the key step is one body whichever asks it.
 pub trait KeyIdRule {
-    /// Whether a declaration may take `id`.
-    fn admits(&self, id: ExprId) -> bool;
+    /// The first id from `from` on, never 0, that a declaration may take; `None` when it may take
+    /// none up to the last. One question however many ids lie refused in a row, as a dictionary's
+    /// do from 1 on.
+    fn next_from(&self, from: ExprId) -> Option<ExprId>;
 }
 
 impl<R: Fn(ExprId) -> bool> KeyIdRule for R {
-    fn admits(&self, id: ExprId) -> bool {
-        self(id)
+    fn next_from(&self, from: ExprId) -> Option<ExprId> {
+        (from..=ExprId::MAX).find(|id| self(*id))
     }
 }
 
@@ -6111,8 +6114,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// of those. The rows are searched for the id only once ids are minted again: two keys share
     /// none before then.
     fn mint_expr(&mut self, usable: impl KeyIdRule) -> Option<ExprId> {
-        for _ in 0..=usize::from(ExprId::MAX) {
-            let id = self.next_expr.max(1);
+        // Every id once, those `usable` passes at once among them.
+        let mut left = usize::from(ExprId::MAX).saturating_add(1);
+        while left != 0 {
+            let from = self.next_expr.max(1);
+            let found = usable.next_from(from);
+            // A rule that refuses every id up to the last refuses the last.
+            let id = found.unwrap_or(ExprId::MAX);
+            let passed = usize::from(id.saturating_sub(from)).saturating_add(1);
+            left = left.saturating_sub(passed);
             self.next_expr = id.wrapping_add(1);
             // The last id is none the count went past yet: no row holds it but where one below was
             // minted again.
@@ -6122,8 +6132,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             if crate::static_key_ids::BUILT.slot_of_id(id).is_some() {
                 continue;
             }
-            if usable.admits(id) && (!reused || keyexpr_row_by_id(self.keyexprs(), id).is_none()) {
-                return Some(id);
+            if found.is_some() && (!reused || keyexpr_row_by_id(self.keyexprs(), id).is_none()) {
+                return found;
             }
         }
         None
@@ -7578,7 +7588,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The verdict of write filter `row` as the session reads itself by `judging` and its peers by
     /// `peers`: whether it holds a write back, by the reach its row keeps and by each half of a
     /// reach ([`Self::write_filter_row_answer`]), and whether one of the session's own subscribers
-    /// wants what its key carries. A filter no peer's declarations judge holds nothing back, nor
+    /// wants what its key carries, which none is asked of a filter addressed to one node. A filter no peer's declarations judge holds nothing back, nor
     /// does one addressed to no node while a filter of the session was left unasked.
     pub fn judge_filter(
         &self,
@@ -7596,6 +7606,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         crate::filter_verdicts::RowVerdict {
             holds_back: answer.is_some_and(|answer| !answer.by_row),
             wanted_here: judging.own_subscribers
+                && row.node().is_none()
                 && crate::pubsub::LocalSubscribers::has_local_matching(self, row.key()),
             shut_own: answer.is_some_and(|answer| !answer.own),
             shut_peers: answer.is_some_and(|answer| !answer.peers),
@@ -7773,8 +7784,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         // A way stated again is planned again.
         #[cfg(feature = "codec-push")]
         row.planned.set(None);
-        // A write addressed to one node is never sent the plain way, which writes to every face.
-        let plain = plain.filter(|_| row.node().is_none());
         if let Some(levels) = plain {
             row.words.facts.keep_levels(levels);
         }

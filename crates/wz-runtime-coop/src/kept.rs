@@ -13,7 +13,7 @@ use core::marker::PhantomData;
 use core::ops::Deref;
 use core::ptr::{self, NonNull};
 
-use wz_own::{CountLayout, Owed, RetiresFirst};
+use wz_own::{CountLayout, Owed, RetiresFirst, ONE_THREAD_LETS_GO};
 
 /// A count of the holders of something, and what the last of them does when it lets go: the
 /// ownership kernel's (`wz_own::DynCount`), taken and given back only by the holders below.
@@ -587,6 +587,29 @@ impl<T> SharedWeak<T> {
         // SAFETY: the value's place stands while this holds the count `WeakAt` names: the
         // memory it is placed in, or the value itself.
         unsafe { Shared::retain_live(self.0.at()) }
+    }
+
+    /// What `read` reads of the value while a holder of it is left; `None` once its last holder let
+    /// go. No count is taken for it in a build of one thread, where nothing but `read` runs while it
+    /// reads ([`ONE_THREAD_LETS_GO`]); elsewhere the value is held for as long, as another thread may
+    /// let go of its last holder at any time.
+    ///
+    /// # Safety
+    /// `read` lets go of no holder of the value, and runs nothing that may: no call of the program's.
+    #[inline(always)]
+    pub unsafe fn read<R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {
+        if !ONE_THREAD_LETS_GO {
+            return self.upgrade().map(|held| read(&held));
+        }
+        let value = self.0.at();
+        // SAFETY: the value's place stands while this holds the count `WeakAt` names, its count of
+        // holders with it.
+        if unsafe { HeldAt::<T>::count(value).as_ref() }.holders() == 0 {
+            return None;
+        }
+        // SAFETY: a holder is left, on the one thread there is, which lets go of none while it
+        // reads (the caller's), so the value stands whole for the read.
+        Some(read(unsafe { value.as_ref() }))
     }
 
     /// Where the value lies, whether or not it is still held.
@@ -1381,8 +1404,13 @@ mod tests {
         let held = weak.upgrade().expect("a holder is left");
         assert!(Shared::ptr_eq(&held, &value));
         drop(held);
+        // SAFETY: the read lets go of no holder.
+        let drops_read = || unsafe { weak.read(|counted| counted.0.get()) };
+        assert_eq!(drops_read(), Some(0), "read while a holder is left");
+        assert_eq!(Shared::holders(&value), 1, "a read leaves no count behind");
         drop(value);
         assert_eq!(drops.get(), 1, "the last holder dropped the value");
+        assert_eq!(drops_read(), None, "a dropped value is not read again");
         assert!(
             weak.upgrade().is_none(),
             "a dropped value is not held again"

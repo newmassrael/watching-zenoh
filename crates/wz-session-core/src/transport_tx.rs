@@ -2972,10 +2972,10 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
 #[cfg(feature = "transport-batching")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Drained {
-    /// Whether every conduit walked was taken and drained.
-    pub(crate) every: bool,
     /// Whether the link failed a frame the walk handed it.
     pub(crate) lost: bool,
+    /// Whether every conduit walked was taken and drained.
+    pub(crate) every: bool,
 }
 
 /// The limits a group's frames are cut and numbered by, settled when the group is joined: a

@@ -1,0 +1,20 @@
+title = "the place of a stream stays held between two records left in it"
+design = "docs/size/steps/session2-stack.md"
+section = "9.15"
+status = "branch"
+branch = "s2q18-cursor-1226"
+change = "Ie380fcbeaab1dc6ae15a0511e77c55006a0d5b88"
+families = ["query", "inbound", "read-turn"]
+cases = ["pico-api-coop-nostd", "pico-client-coop-nostd", "pico-peer-coop"]
+owner = "s2stack-1222"
+# Step 1 of the payment of S2Q-16's instructions. query-stream with one thread is 206,344 after it,
+# 213,035 before and 193,453 at 1ad0159f047; stream-reply-error with one thread is 196,840 and still
+# loses to 190,593. No frame moves. The images are read over 7056f5263f6, static RAM 0 in each; the
+# nostd's 48 are its receive's packed state.
+measured = ["nostd=+48", "pdef=-36", "api=-36"]
+deletes = [
+    "a stream's place held and let go of for each record left in it",
+    "RxHalf::left, the flag of a batch left in a place",
+]
+adds = ["LeftPlace, where a place held on starts", "whether the walk reads on, told as a record is let go of"]
+after = ["S2Q-16"]

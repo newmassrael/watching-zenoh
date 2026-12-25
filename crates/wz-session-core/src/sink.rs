@@ -298,6 +298,12 @@ impl<'a> SampleRef<'a> {
 
     /// Name this sample's payload as its range of `frame`, the frame its record lies in, in the place
     /// of the range it named: a sample written over the one of the record before it.
+    // Of the builds that hand a repeated Push alone, its one caller: the frame's type is a link's,
+    // which a build with no session profile has none of.
+    #[cfg(all(
+        feature = "storage-profile",
+        any(feature = "pubsub-put", feature = "pubsub-delete")
+    ))]
     #[inline(always)]
     pub fn lie_in(&mut self, frame: crate::link::UnitFrame<'a>) {
         #[cfg(feature = "rx-shared-bytes")]

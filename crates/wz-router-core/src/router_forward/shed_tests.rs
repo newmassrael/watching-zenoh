@@ -43,6 +43,22 @@ fn the_newest_sessions_are_ordered_closed_and_the_oldest_are_kept() {
     assert_eq!(registry.total(), 2);
 }
 
+/// The registry is of the sessions held as it is first asked for, and of those that come up and leave
+/// from then on; asked for again it is the same. Turned red by a registry made empty, or made again.
+#[test]
+fn a_registry_asked_for_late_holds_the_sessions_that_were_there() {
+    let (fwd, _held) = router_holding(3);
+    let registry = fwd.shed_registry();
+    assert_eq!(registry.live(), 3);
+    let link = RoomLink::new(false);
+    fwd.register(FaceId(9), &client_over(&link, zid(0x40)));
+    for left in [0, 1] {
+        crate::router_inbound::RouterInbound::deregister(&fwd, FaceId(left));
+    }
+    assert_eq!(registry.live(), 2);
+    assert!(Arc::ptr_eq(&registry, &fwd.shed_registry()));
+}
+
 /// Asking again for the number already kept closes nothing: a session on its way out is not
 /// ordered out again, and the sessions that have not left the table yet are not counted as kept.
 #[test]
@@ -123,6 +139,29 @@ fn a_session_ordered_closed_stops_its_keepalives_and_tells_its_peer_at_once() {
         shed.take_congestion_close(),
         "and the machine is asked to take the session down"
     );
+}
+
+/// The one session named is asked to close, with no capacity control on the router, and a face the
+/// router holds no more asks nothing of any. Turned red by a close handed to another face, or by an
+/// answer that one was asked where none is held.
+#[test]
+fn a_face_asked_to_close_is_the_one_named_and_one_that_left_is_not_asked() {
+    let (fwd, held) = router_holding(3);
+    assert!(crate::router_inbound::RouterInbound::close_face(
+        &fwd,
+        FaceId(1)
+    ));
+    let closing: Vec<bool> = held
+        .iter()
+        .map(|actions| actions.take_congestion_close())
+        .collect();
+    assert_eq!(closing, [false, true, false]);
+    fwd.deregister(FaceId(1));
+    assert!(
+        !crate::router_inbound::RouterInbound::close_face(&fwd, FaceId(1)),
+        "it left"
+    );
+    assert!(held.iter().all(|actions| !actions.take_congestion_close()));
 }
 
 /// A session the router deregisters is no longer held by the registry, so that the registry holds

@@ -1190,7 +1190,7 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
 
 /// [`a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends`] where reads run
 /// beside each other: the read that lets the handshake go turns its face beside the reader's seat
-/// and serves the session's entry there (`Session::serve_stepped`), so no turn in the seat tells
+/// and serves the session's entry there (`Session::session_turn`), so no turn in the seat tells
 /// the next wait that the port is to be waited on again. Turned red by a seat that keeps the
 /// session's entries across a pass that left a row lent (`Session::lead`), whose waits leave out
 /// the port the handshake held. Run under each seed of `SEEDS`.
@@ -6195,7 +6195,7 @@ fn owned_trips(seed: u64, asking: bool, trips: usize) -> (Vec<OwnedRest>, usize,
 /// or passes over (a face left with the seat, `Session::give_owner`), a second wait of the owner
 /// (a wait bounded at nothing, `Session::owned_wait_ms`), a turn whole or a walk of the rows a
 /// message costs (`Session::step_lent` reached as a gathered pass), a lock take more or less
-/// (`Session::serve_stepped` taking the lock where the session's entry did not come), or a run's
+/// (`Session::session_turn` taking the lock where the session's entry did not come), or a run's
 /// end that takes the lock after the callback (`DirectSink::drain_pushes`). Run under each seed of
 /// `SEEDS`.
 #[cfg(all(
