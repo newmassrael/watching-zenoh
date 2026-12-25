@@ -457,6 +457,15 @@ def memory_unit(known: dict[str, Last], span: str, most: int, budget: int) -> li
                                      lambda units: dict.fromkeys(units, "near" if near else "under"), 0)]
 
 
+def account_cargo(env: dict[str, str], home: Path) -> None:
+    """Give `env` the directory cargo's programs are in, after its own, where its PATH names no `rustc`: a turn's plan is
+    started by the queue's integrator, a service, whose PATH is the system's and none of its account's."""
+    path = env.get("PATH", os.defpath)
+    own = Path(env.get("CARGO_HOME") or home / ".cargo") / "bin"
+    if shutil.which("rustc", path=path) is None and os.access(own / "rustc", os.X_OK):
+        env["PATH"] = f"{path}{os.pathsep}{own}"
+
+
 def print_plan(root: Path, env: dict[str, str], lanes: Callable[[list[str]], list[dict]] | None = None,
                parts: Callable[[str], list[str]] = parts_here,
                derive: Callable[[Path, str], leg_forms.Report] | None = None,
@@ -1182,6 +1191,26 @@ def selftest() -> int:
         expect("a copy that could not be laid out is a hole", code == EXIT_USAGE and "no bx-wt" in doc["tips"][tip]["why"], doc)
         git(root, "checkout", "-q", "-B", "master", later)
 
+        # A plan started by a service. Red if it has no compiler where its account has one: 23 turns in a row of
+        # 2026-12-25 ended so and judged nothing.
+        account = root / "account"
+        found = account / ".cargo" / "bin" / "rustc"
+        found.parent.mkdir(parents=True)
+        found.write_text("#!/bin/sh\n", encoding="utf-8")
+        found.chmod(0o755)
+        bare = {"PATH": "/nowhere"}
+        account_cargo(bare, account)
+        expect("a plan with no rustc on its PATH has the account's", bare["PATH"] == f"/nowhere{os.pathsep}{found.parent}", bare)
+        said_once, had, none = dict(bare), {"PATH": str(found.parent)}, {"PATH": "/nowhere"}
+        account_cargo(bare, account)
+        account_cargo(had, root / "another")
+        account_cargo(none, root / "another")
+        expect("one that has one, or whose account has none, is left as it is",
+               bare == said_once and had == {"PATH": str(found.parent)} and none == {"PATH": "/nowhere"}, (bare, had, none))
+        elsewhere = {"PATH": "/nowhere", "CARGO_HOME": str(account / ".cargo")}
+        account_cargo(elsewhere, root / "another")
+        expect("and CARGO_HOME says where the account's is", elsewhere["PATH"].endswith(str(found.parent)), elsewhere)
+
         # The plan of a turn bx takes. Three packages wait: `b` longest, one of its units never answered.
         def line(unit: str, **more: object) -> str:
             return json.dumps({"unit": unit, **more})
@@ -1427,6 +1456,7 @@ def main(argv: list[str]) -> int:
     if args.selftest:
         return selftest()
     if args.plan:
+        account_cargo(os.environ, Path.home())
         return print_plan(ROOT, dict(os.environ))
     if args.start:
         return start(ROOT)

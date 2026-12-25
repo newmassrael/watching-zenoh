@@ -20312,6 +20312,12 @@ layer_epico_library_oracles() {
         # Layer A4 reads "this lane is in ci.yml" as evidence its proofs executed.
         # The library is the default build, in the directory the legs below read.
         _runci_leg default-library -- pico_build_default
+        # The size and the field offsets of each struct a pico C program allocates or reads, in
+        # wz's build and in the reference headers as the host's C compiler lays them out.
+        wz_test_args wz-capi-pico pico_abi_option_layout
+        _runci_leg option-layout -- _runci_guarded_test "Epico option struct layout" \
+            cargo test -p wz-capi-pico --features unstable-api,connectivity \
+            "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1
         wz_test_args wz-integration-tests pico_transport_decode_differential
         _runci_leg decode-differential --after default-library -- _runci_guarded_test "Epico transport-decode differential" \
             cargo test -p wz-integration-tests \
@@ -23758,7 +23764,7 @@ PY
     # exported symbols. Serial, for the group space.
     wz_test_args wz-capi-pico connect_group_roundtrip
     _runci_leg a-pico-c-abi-session-joins-the-group-its-connect-names -- _runci_guarded_test "M a pico C ABI session joins the group its connect names" \
-        cargo test -p wz-capi-pico --features object-pool "${WZ_TEST_ARGS[@]}" \
+        cargo test -p wz-capi-pico --features connect-joins-group,config-policy "${WZ_TEST_ARGS[@]}" \
         -- --ignored --test-threads=1
     _runci_legs_close
 }
@@ -30066,6 +30072,9 @@ layer_e19_zenoh_on_the_cooperative_engine() {
     # protocol, each answer held to its row and to what an upstream node saw.
     _runci_leg upper-tester-upstream -- _runci_guarded_test "Layer E19 (the upper tester above upstream's zenoh)" \
         cargo test --locked --manifest-path ../conformance/ut-zenoh/Cargo.toml
+    # The same program above wz's crate of that API (`conformance/ut-zenoh-wz`), held to the same rows.
+    _runci_leg upper-tester-wz -- _runci_guarded_test "Layer E19 (the upper tester above wz's zenoh)" \
+        cargo test --locked --manifest-path ../conformance/ut-zenoh-wz/Cargo.toml
     _runci_legs_close
 }
 

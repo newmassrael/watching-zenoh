@@ -60,8 +60,8 @@ use crate::abi::{
 };
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
 use crate::e2e::{
-    bytes_arg, clear_refusal, keyexpr_text, locked, session_facts, utf8_arg, write_refusal, Mutex,
-    ReplayPolicies,
+    bytes_arg, clear_refusal, keyexpr_text, locked, session_facts, utf8_arg, write_refusal,
+    ReplayPolicies, ThreadsMutex,
 };
 use crate::ext_interface::{
     zext_after_answer_t, zext_interface_after_answer, zext_interface_declare_history_queryable,
@@ -271,21 +271,21 @@ pub struct zext_moved_replay_publisher_t {
 struct Shared {
     /// The cache; `None` once the program dropped it, so a query that comes after reads nothing of
     /// the program's storage.
-    cache: Mutex<Option<ReplayPublisher<'static>>>,
+    cache: ThreadsMutex<Option<ReplayPublisher<'static>>>,
     /// The segment sender of a `segmented` answer, once the cache serves.
-    segments: Mutex<Option<SegmentSender>>,
+    segments: ThreadsMutex<Option<SegmentSender>>,
     /// The segment sender of the live sends under `segmented`, numbering its transfers apart from
     /// the answers', once the cache serves.
-    live_segments: Mutex<Option<SegmentSender>>,
-    chunk_bytes: Mutex<usize>,
+    live_segments: ThreadsMutex<Option<SegmentSender>>,
+    chunk_bytes: ThreadsMutex<usize>,
     shape: ReplayReplyShape,
     /// Whether the sends made while an answer runs are held (`replay-serve-holds-sends`).
     holds_sends: bool,
     /// The region of the program's storage an answer is copied into, one answer at a time.
-    answer: Mutex<AnswerArea<'static>>,
+    answer: ThreadsMutex<AnswerArea<'static>>,
     /// The region of the program's storage a held frame is copied into as it goes out, held by the
     /// thread that sends them.
-    release: Mutex<&'static mut [u8]>,
+    release: ThreadsMutex<&'static mut [u8]>,
     /// The number of the thread that sends what was held, 0 for none.
     releasing: AtomicUsize,
     /// The program's publisher, as its loan reads.
@@ -396,7 +396,7 @@ fn storage_bytes_of(shape: &Shape) -> Option<usize> {
 struct Handle {
     shared: Arc<Shared>,
     session: z_loaned_session_t,
-    queryable: Mutex<Option<z_owned_queryable_t>>,
+    queryable: ThreadsMutex<Option<z_owned_queryable_t>>,
 }
 
 impl zext_owned_replay_publisher_t {
@@ -801,14 +801,14 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
             }
         };
         let shared = Arc::new(Shared {
-            cache: Mutex::new(Some(cache)),
-            segments: Mutex::new(None),
-            live_segments: Mutex::new(None),
-            chunk_bytes: Mutex::new(0),
+            cache: ThreadsMutex::for_threads(Some(cache)),
+            segments: ThreadsMutex::for_threads(None),
+            live_segments: ThreadsMutex::for_threads(None),
+            chunk_bytes: ThreadsMutex::for_threads(0),
             shape: policy.reply_shape,
             holds_sends: policy.serve_holds_sends,
-            answer: Mutex::new(answer),
-            release: Mutex::new(release),
+            answer: ThreadsMutex::for_threads(answer),
+            release: ThreadsMutex::for_threads(release),
             releasing: AtomicUsize::new(0),
             // The loan's words, copied as a C program copies the struct its header declares.
             publisher: core::ptr::read(publisher),
@@ -824,7 +824,7 @@ pub unsafe extern "C" fn zext_replay_publisher_new(
         let handle = Box::new(Handle {
             shared,
             session: core::ptr::read(session),
-            queryable: Mutex::new(None),
+            queryable: ThreadsMutex::for_threads(None),
         });
         (*this_).handle = Box::into_raw(handle).cast::<c_void>();
         Z_OK
